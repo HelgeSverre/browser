@@ -841,7 +841,7 @@ private final class PaintPass {
         let observe = observesGeometry && retained == nil && !box.isGenerated
         if observe { result.ancestorClips.record(box, parent: observationParent, path: pageClip?.bounds) }
         let isHidden = Box.isVisibilityHidden(visibility)
-        if isHidden, box.isCollapsedTrack { return nil }
+        if isHidden && box.isCollapsedTrack || box.isInCollapsedTrack { return nil }
         if isHidden, !Box.isVisibilityHidden(inheritedVisibility), !engine.hasVisibleDescendant(box) {
             return nil
         }
@@ -929,7 +929,8 @@ private final class PaintPass {
         let scrolled = box.scrolledContent(in: local)
         let origin = space.map(scrolled).origin
         let clip =
-            (box.clipsContents && !box.propagatesOverflowToViewport) || box.isReplaced && radii != .zero
+            (box.clipsContents && !box.propagatesOverflowToViewport) || box.clipsCollapsedSpan
+            || box.isReplaced && radii != .zero
         let positioned = order?.contexts[ObjectIdentifier(box)]
         let background = positioned?.behind.isEmpty == false ? paintMark : nil
         let flow = positioned == nil ? inheritedFlow : nil
@@ -1300,6 +1301,7 @@ private final class PaintPass {
         viewport: CGRect
     ) {
         guard !space.map(local).isEmpty,
+            !box.hidesEmptyTableCell,
             box.collapsedBorder == nil || !cellsBelowBorders.contains(ObjectIdentifier(box))
         else { return }
         let grid = box.tableGridFrame(in: local)
@@ -1380,9 +1382,16 @@ private final class PaintPass {
         let tableGrid = box.tableGridFrame(in: local)
         let grid = tableGrid ?? local
         let radii = tableGrid.map { box.cornerRadii(in: $0.size) } ?? radii
-        let area = box.isReplaced ? content : box.overflowClip(in: local)
+        let area =
+            if box.isReplaced {
+                content
+            } else if box.clipsCollapsedSpan {
+                box.overflowClip(in: local).intersection(local.inset(by: box.border))
+            } else {
+                box.overflowClip(in: local)
+            }
         let innerRadii =
-            box.overflow.clipsX == box.overflow.clipsY
+            box.clipsCollapsedSpan || box.overflow.clipsX == box.overflow.clipsY
             ? radii.inset(from: grid, to: area) : .zero
         let snapped = space.snapped(area)
         let command = DrawCommand.clip(snapped, radii: innerRadii)
@@ -1407,11 +1416,16 @@ private final class PaintPass {
         result.displayList.commands.append(.clip(edges, radii: radii.fitted(to: edges.size)))
     }
 
+    private static let supportedOutlineStyles: Set<String> = [
+        "none", "solid", "dotted", "dashed", "double", "groove", "ridge", "inset", "outset", "auto",
+    ]
+
     private func paintOutline(of box: Box, bounds: CGRect, viewport: CGRect) {
-        guard let style = box.style["outline-style"]?.lowercased(), style == "solid" || style == "none"
+        guard let style = box.style["outline-style"]?.lowercased(),
+            Self.supportedOutlineStyles.contains(style)
         else { return }
         result.overridesNativeFocus.insert(ObjectIdentifier(box.node))
-        guard style == "solid" else { return }
+        guard style != "none" else { return }
         box.paintOutline(
             in: interactions.outlineRects(for: box, bounds: bounds),
             scale: scale,
@@ -1475,8 +1489,12 @@ private final class PaintPass {
             let id = ObjectIdentifier(child)
             if !inTransform, !bandChecked, retained?.bands[id]?.misses(visible) == true { return }
             let visibility = child["visibility"].isEmpty ? inherited : child["visibility"]
-            // A hidden row can have visible cells.
-            if Box.isVisibilityHidden(visibility), child.isTableCell || child.isCollapsedTrack { return }
+            // A hidden row can have visible cells; collapsed tracks always hide their cells.
+            if child.isInCollapsedTrack
+                || Box.isVisibilityHidden(visibility) && (child.isTableCell || child.isCollapsedTrack)
+            {
+                return
+            }
             let local = child.frame.offsetBy(dx: point.x, dy: point.y)
             guard child.isTableCell else {
                 paintCellBackgrounds(
@@ -1598,6 +1616,15 @@ private final class PaintPass {
         let origin = target.origin
         if box.usesNativeRange, !target.isHidden, target.bounds.intersects(target.viewport) {
             box.paintRange(in: target.space.snapped(target.content), commands: &result.displayList.commands)
+        }
+        if box.usesNativeProgress, !target.isHidden, target.bounds.intersects(target.viewport) {
+            box.paintProgress(
+                in: target.space.snapped(target.content),
+                commands: &result.displayList.commands
+            )
+        }
+        if box.usesNativeMeter, !target.isHidden, target.bounds.intersects(target.viewport) {
+            box.paintMeter(in: target.space.snapped(target.content), commands: &result.displayList.commands)
         }
         if let field = box.textGeometry, !target.isHidden {
             paintTextControl(field, in: target)
@@ -1729,18 +1756,16 @@ private final class PaintPass {
             interactions.textOrigin = origin
         }
         guard target.bounds.intersects(target.viewport) else { return }
-        var hint = box.color
-        if field.showsPlaceholder {
-            let rules = engine.sheet.match(box.node, pseudoElement: "placeholder")
-            let style = engine.sheet.style(
-                for: rules,
-                inheriting: box.style,
-                containers: box.childContainers,
-                rootFontSize: box.rootFontSize
+        let placeholder =
+            field.showsPlaceholder
+            ? TextControlPlaceholderStyle(
+                box: box,
+                sheet: engine.sheet,
+                viewport: engine.viewport,
+                fonts: engine.fonts,
+                scale: scale
             )
-            hint = style["color"].flatMap(parseColor) ?? Color(0, 0, 0, 1)
-            if let opacity = normalizedComponent(style["opacity"] ?? "") { hint.w *= Float(opacity) }
-        }
+            : nil
         let highlight = engine.sheet.selectionStyle(for: box.node, originatingStyle: box.style)
             .colors(currentColor: box.color)
         let palette =
@@ -1751,7 +1776,7 @@ private final class PaintPass {
             box: box,
             bounds: target.space.map(target.content),
             origin: origin,
-            placeholderColor: hint,
+            placeholder: placeholder,
             palette: palette,
             scale: scale,
             commands: &result.displayList.commands
@@ -2014,9 +2039,15 @@ extension Box {
 }
 
 extension Box {
-    fileprivate func shadows(in rect: CGRect, radii: CornerRadii) -> [BoxShadow] {
+    var hasBoxShadow: Bool {
+        let value = self["box-shadow"]
+        return !value.isEmpty && value != "none"
+    }
+
+    func shadows(in rect: CGRect, radii: CornerRadii, border: Edges? = nil) -> [BoxShadow] {
         let value = self["box-shadow"]
         guard !value.isEmpty, value != "none" else { return [] }
+        let activeBorder = border ?? self.border
         return splitTopLevel(value, separator: ",").reversed().compactMap { entry in
             let tokens = splitWhitespace(entry)
             let inset = tokens.contains("inset")
@@ -2027,7 +2058,7 @@ extension Box {
             }
             guard (2...4).contains(sizes.count), sizes.count == 2 || sizes[2] >= 0 else { return nil }
             let ink = tokens.compactMap { parseColor($0, currentColor: color) }.first ?? color
-            let box = inset ? rect.inset(by: border) : rect
+            let box = inset ? rect.inset(by: activeBorder) : rect
             return BoxShadow(
                 box,
                 color: ink,

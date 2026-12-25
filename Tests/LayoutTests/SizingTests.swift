@@ -726,6 +726,33 @@ import Testing
         let flexChildFrame = try #require(result.frames[ObjectIdentifier(flexChild)])
         #expect(flexChildFrame.width == 150)
         #expect(flexChildFrame.height == 48)
+
+        // Name-only @container matches a container-type: normal ancestor without hijacking cqw units.
+        let namedDoc = HTMLParser.parse(
+            """
+            <!DOCTYPE html>
+            <html><body>
+              <div id="region"><div id="item"></div></div>
+            </body></html>
+            """
+        )
+        let item = try #require(namedDoc.descendants.first { $0["id"] == "item" })
+        let namedCSS = """
+            body { margin: 0; }
+            #region { container-name: region; width: 300px; }
+            #item { width: 50cqw; height: 10px; }
+            @container region { #item { height: 24px; } }
+            @container region (min-width: 100px) { #item { margin-top: 9px; } }
+            """
+        let namedResult = LayoutEngine.render(
+            namedDoc,
+            css: namedCSS,
+            viewport: CGSize(width: 800, height: 600)
+        )
+        let itemFrame = try #require(namedResult.frames[ObjectIdentifier(item)])
+        #expect(itemFrame.width == 400)
+        #expect(itemFrame.height == 24)
+        #expect(itemFrame.minY == 0)
     }
 
     @Test func slottedAndPartRulesAffectShadowDOMLayoutGeometry() throws {
@@ -820,5 +847,166 @@ import Testing
         #expect(blockMin.width < blockMax.width / 2)
         // fit-content inside the 40px anchor clamps to max(min-content, 40) < max-content.
         #expect(blockFit.width >= 40 && blockFit.width < blockMax.width)
+    }
+
+    @Test func intrinsicSizeKeywordsInMinMaxWidthHeightAndPrefixedAliases() throws {
+        let document = HTMLParser.parse(
+            """
+            <div class="cb">
+              <div id="w-fit-mid" class="sample">Alpha beta gamma delta</div>
+              <div id="w-fit-low" class="sample">Alpha beta gamma delta</div>
+              <div id="w-fit-high" class="sample">Alpha beta gamma delta</div>
+              <div id="w-fit-bb" class="sample">Alpha beta gamma delta</div>
+              <div id="w-min-kw" class="sample">Alpha beta gamma delta</div>
+              <div id="w-max-kw" class="sample">Alpha beta gamma delta</div>
+              <div id="w-max-fit" class="sample">Alpha beta gamma delta</div>
+              <div id="w-min-wins" class="sample">Alpha beta gamma delta</div>
+              <div id="w-webkit-fill"></div>
+              <div id="w-moz-fit" class="sample">Alpha beta gamma delta</div>
+              <div id="w-webkit-min" class="sample">Alpha beta gamma delta</div>
+              <div id="w-moz-max" class="sample">Alpha beta gamma delta</div>
+              <div id="w-abs-max">Alpha beta gamma delta</div>
+              <div id="h-min"><span class="tall"></span></div>
+              <div id="h-max"><span class="tall"></span></div>
+              <div id="h-fit"><span class="tall"></span><span class="pct"></span></div>
+              <div id="h-webkit-fill"></div>
+              <div id="h-moz-min"><span class="tall"></span></div>
+              <div id="h-webkit-max"><span class="tall"></span></div>
+            </div>
+            """
+        )
+        let css = """
+            body { margin: 0; font: 12px Menlo, monospace; }
+            .cb { position: relative; width: 240px; height: 200px; }
+            .tall { display: block; height: 60px; }
+            .pct { display: block; height: 50%; }
+            #w-fit-mid { width: fit-content(120px); }
+            #w-fit-low { width: fit-content(10px); }
+            #w-fit-high { width: fit-content(400px); }
+            #w-fit-bb { box-sizing: border-box; padding: 10px; width: fit-content(120px); }
+            #w-min-kw { width: 10px; min-width: min-content; }
+            #w-max-kw { width: 400px; max-width: max-content; }
+            #w-max-fit { width: 400px; max-width: fit-content(120px); }
+            #w-min-wins { width: 10px; min-width: max-content; max-width: 80px; }
+            #w-webkit-fill { margin: 0 20px; width: -webkit-fill-available; }
+            #w-moz-fit { width: -moz-fit-content; }
+            #w-webkit-min { width: -webkit-min-content; }
+            #w-moz-max { width: -moz-max-content; }
+            #w-abs-max { position: absolute; width: 400px; max-width: max-content; }
+            #h-min { height: 20px; min-height: min-content; }
+            #h-max { height: 150px; max-height: max-content; }
+            #h-fit { height: fit-content; }
+            #h-webkit-fill { margin: 10px 0; height: -webkit-fill-available; }
+            #h-moz-min { height: 20px; min-height: -moz-min-content; }
+            #h-webkit-max { height: 150px; max-height: -webkit-max-content; }
+            """
+        let result = LayoutEngine.render(document, css: css, viewport: CGSize(width: 480, height: 300))
+        func size(_ id: String) throws -> CGSize {
+            let node = try #require(document.descendants.first { $0["id"] == id })
+            return try #require(result.frames[ObjectIdentifier(node)]?.size)
+        }
+
+        let minW = try size("w-webkit-min").width
+        let maxW = try size("w-moz-max").width
+        #expect(minW > 0 && maxW > minW * 2)
+        #expect(try size("w-fit-mid").width == 120)
+        #expect(try size("w-fit-low").width == minW)
+        #expect(try size("w-fit-high").width == maxW)
+        #expect(try size("w-fit-bb").width == 120)
+        #expect(try size("w-min-kw").width == minW)
+        #expect(try size("w-max-kw").width == maxW)
+        #expect(try size("w-max-fit").width == 120)
+        #expect(try size("w-min-wins").width == maxW)
+        #expect(try size("w-webkit-fill").width == 200)
+        #expect(try size("w-moz-fit").width == min(maxW, max(minW, 240)))
+        #expect(try size("w-abs-max").width == maxW)
+
+        #expect(try size("h-min").height == 60)
+        #expect(try size("h-max").height == 60)
+        // height: fit-content is indefinite, so its 50% child resolves to auto (0).
+        #expect(try size("h-fit").height == 60)
+        #expect(try size("h-webkit-fill").height == 180)
+        #expect(try size("h-moz-min").height == 60)
+        #expect(try size("h-webkit-max").height == 60)
+    }
+
+    @Test(
+        "align-content aligns block container flow vertically and respects safe overflow",
+        arguments: [
+            ("start", 100, 20, 0),
+            ("flex-start", 100, 20, 0),
+            ("normal", 100, 20, 0),
+            ("baseline", 100, 20, 0),
+            ("first baseline", 100, 20, 0),
+            ("center", 100, 20, 40),
+            ("end", 100, 20, 80),
+            ("flex-end", 100, 20, 80),
+            ("last baseline", 100, 20, 80),
+            ("center", 40, 100, 0),
+            ("safe center", 40, 100, 0),
+            ("unsafe center", 40, 100, -30),
+            ("unsafe end", 40, 100, -60),
+        ]
+    )
+    func blockAlignContent(
+        align: String,
+        containerHeight: Int,
+        childHeight: Int,
+        expectedTop: CGFloat
+    ) throws {
+        let document = HTMLParser.parse("<main><p></p></main>")
+        let child = try #require(document.descendants.first { $0.tag == "p" })
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body, p { margin:0 }
+                main { width:120px; height:\(containerHeight)px; align-content:\(align) }
+                p { height:\(childHeight)px }
+                """,
+            viewport: CGSize(width: 240, height: 240)
+        )
+        #expect(result.frames[ObjectIdentifier(child)]?.minY == expectedTop)
+    }
+
+    @Test("Block align-content respects padding/border, skips auto height, and leaves abspos anchored")
+    func blockAlignContentBoundaries() throws {
+        let document = HTMLParser.parse(
+            """
+            <main><p></p><b id="top"></b><b id="bottom"></b></main>
+            <section><span id="auto"></span></section>
+            <div id="flex"><div id="item"><span id="stretched"></span></div></div>
+            """
+        )
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body, p, span { margin:0; display:block }
+                main { position:relative; width:100px; height:100px; padding:10px; border:5px solid; align-content:center }
+                p { height:20px }
+                #top, #bottom { position:absolute; left:0; width:10px; height:10px }
+                #top { top:0 }
+                #bottom { bottom:0 }
+                section { width:100px; align-content:center }
+                #auto { height:20px }
+                #flex { display:flex; width:100px; height:100px }
+                #item { width:100px; align-content:center }
+                #stretched { height:20px }
+                """,
+            viewport: CGSize(width: 240, height: 320)
+        )
+        func frame(_ id: String) throws -> CGRect {
+            let node = try #require(document.descendants.first { $0.tag == id || $0["id"] == id })
+            return try #require(result.frames[ObjectIdentifier(node)])
+        }
+
+        // Content box spans y=15..115; centered 20px child sits at y=55..75.
+        #expect(try frame("p").minY == 55)
+        // Abspos children remain anchored to the padding box (y=5..125).
+        #expect(try frame("top").minY == 5)
+        #expect(try frame("bottom").maxY == 125)
+        // Auto-height container has zero free space.
+        #expect(try frame("auto").minY == frame("section").minY)
+        // Stretched block flex item recomputes flowOffsetY instead of reusing unaligned layout.
+        #expect(try frame("stretched").minY - frame("item").minY == 40)
     }
 }

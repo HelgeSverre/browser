@@ -4,12 +4,15 @@ struct BoxAlignment {
     let position: String
     /// Whether an overflowing box starts at the start edge.
     let isSafe: Bool
+    /// Whether an overflowing box is explicitly allowed to overflow the start edge.
+    let isUnsafe: Bool
 
     init(_ value: String) {
         let value = value.lowercased()
         isSafe = value.hasPrefix("safe ")
+        isUnsafe = value.hasPrefix("unsafe ")
         position =
-            isSafe || value.hasPrefix("unsafe ")
+            isSafe || isUnsafe
             ? String(value.drop { $0 != " " }.drop { $0 == " " }) : value
     }
 

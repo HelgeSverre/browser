@@ -1,3 +1,4 @@
+import CSS
 import CoreText
 import Foundation
 import Graphics
@@ -114,5 +115,359 @@ struct DefaultStyleTests {
             boxes("<div><\(tag)>a b</\(tag)></div>", css: css + tag + " { letter-spacing:2px }")[tag]
         )
         #expect(styled.spacing.letter == 2)
+    }
+
+    @Test func tableBodyAndImagePresentationalAttributes() throws {
+        let document = HTMLParser.parse(
+            """
+            <!doctype html>
+            <body bgcolor="#eef" text="#123" marginwidth="12" marginheight="14">
+              <table id="t0" border="0" cellpadding="0" bgcolor="#f6f6ef" width="0">
+                <tr id="r0" bgcolor="#112233">
+                  <td id="c0" bgcolor="#cc1010" align="right" nowrap>a</td>
+                  <td id="c0b">
+                    <table id="inner"><tr><td id="inner-cell">nested</td></tr></table>
+                  </td>
+                </tr>
+              </table>
+              <table id="t3" border="3" cellpadding="9" align="center" style="border-top-width:5px">
+                <tr><td id="c3">b</td></tr>
+              </table>
+              <table id="te" border="" align="left"><tr><td id="ce">c</td></tr></table>
+              <table id="tr" align="right"><tr><td>d</td></tr></table>
+              <img id="i1" align="left" hspace="4" vspace="6" border="2">
+              <img id="i2" align="absmiddle" border="0">
+            </body>
+            """
+        )
+        let layout = LayoutEngine(
+            document,
+            css: "",
+            viewport: CGSize(width: 400, height: 300),
+            images: [:],
+            fonts: [:]
+        )
+        var byID: [String: Box] = [:]
+        var bodyBox: Box?
+        func visit(_ box: Box) {
+            if box.node.tag == "body" { bodyBox = box }
+            if let id = box.node["id"] { byID[id] = box }
+            box.children.forEach(visit)
+        }
+        visit(layout.root)
+
+        #expect(bodyBox?["background-color"] == "rgb(238, 238, 255)")
+        #expect(bodyBox?["color"] == "rgb(17, 34, 51)")
+        #expect(bodyBox?["margin-left"] == "12px")
+        #expect(bodyBox?["margin-right"] == "12px")
+        #expect(bodyBox?["margin-top"] == "14px")
+        #expect(bodyBox?["margin-bottom"] == "14px")
+
+        let t0 = try #require(byID["t0"])
+        #expect(t0["background-color"] == "rgb(246, 246, 239)")
+        #expect(t0["border-top-width"].isEmpty)
+        #expect(t0["width"].isEmpty)
+        #expect(byID["r0"]?["background-color"] == "rgb(17, 34, 51)")
+
+        let c0 = try #require(byID["c0"])
+        #expect(c0["background-color"] == "rgb(204, 16, 16)")
+        #expect(c0["padding-top"] == "0px")
+        #expect(c0["text-align"] == "-webkit-right")
+        #expect(c0["text-wrap-mode"] == "nowrap")
+        #expect(c0["border-top-width"].isEmpty)
+
+        // Nested table does not inherit outer table's cellpadding or border.
+        let innerCell = try #require(byID["inner-cell"])
+        #expect(innerCell["padding-top"] == "1px")
+        #expect(innerCell["border-top-width"].isEmpty)
+
+        // Author CSS overrides presentational border width.
+        let t3 = try #require(byID["t3"])
+        #expect(t3["border-top-width"] == "5px")
+        #expect(t3["border-left-width"] == "3px")
+        #expect(t3["border-top-style"] == "outset")
+        #expect(t3["margin-left"] == "auto" && t3["margin-right"] == "auto")
+
+        let c3 = try #require(byID["c3"])
+        #expect(c3["padding-top"] == "9px")
+        #expect(c3["border-top-width"] == "1px")
+        #expect(c3["border-top-style"] == "inset")
+
+        let te = try #require(byID["te"])
+        #expect(te["border-top-width"] == "1px")
+        #expect(te["border-top-style"] == "outset")
+        #expect(te["float"] == "left")
+        #expect(byID["ce"]?["border-top-width"] == "1px")
+        #expect(byID["ce"]?["border-top-style"] == "inset")
+        #expect(byID["tr"]?["float"] == "right")
+
+        let i1 = try #require(byID["i1"])
+        #expect(i1["float"] == "left")
+        #expect(i1["margin-left"] == "4px" && i1["margin-right"] == "4px")
+        #expect(i1["margin-top"] == "6px" && i1["margin-bottom"] == "6px")
+        #expect(i1["border-top-width"] == "2px" && i1["border-top-style"] == "solid")
+
+        let i2 = try #require(byID["i2"])
+        #expect(i2["vertical-align"] == "middle")
+        #expect(i2["border-top-width"] == "0px")
+        #expect(i2["border-top-style"].isEmpty)
+    }
+
+    @Test func tableInheritanceResetsInQuirksAndStandardsModes() throws {
+        func styles(doctype: String, containerStyle: String, tableStyle: String = "") -> (
+            table: Box, cell: Box
+        )? {
+            let document = HTMLParser.parse(
+                "\(doctype)<div style=\"\(containerStyle)\"><table id=\"t\" style=\"\(tableStyle)\"><tr><td id=\"d\">x</td></tr></table></div>"
+            )
+            let layout = LayoutEngine(
+                document,
+                css: "",
+                viewport: CGSize(width: 400, height: 300),
+                images: [:],
+                fonts: [:]
+            )
+            var found: [String: Box] = [:]
+            func visit(_ box: Box) {
+                if let id = box.node["id"] { found[id] = box }
+                box.children.forEach(visit)
+            }
+            visit(layout.root)
+            guard let t = found["t"], let d = found["d"] else { return nil }
+            return (t, d)
+        }
+
+        let inherited =
+            "font-size:24px;font-weight:bold;font-style:italic;line-height:40px;white-space:nowrap;text-align:right"
+        let quirks = try #require(styles(doctype: "", containerStyle: inherited))
+        #expect(quirks.table.fontSize == 16)
+        #expect(quirks.table["font-weight"] == "400" || quirks.table["font-weight"].isEmpty)
+        #expect(quirks.table["font-style"].isEmpty || quirks.table["font-style"] == "normal")
+        #expect(quirks.table["line-height"].isEmpty || quirks.table["line-height"] == "normal")
+        #expect(quirks.table["text-wrap-mode"].isEmpty || quirks.table["text-wrap-mode"] == "wrap")
+        #expect(quirks.table["text-align"].isEmpty || quirks.table["text-align"] == "start")
+        #expect(quirks.cell.fontSize == 16)
+
+        // Author CSS on a quirks-mode table overrides the UA reset.
+        let quirksAuthor = try #require(
+            styles(doctype: "", containerStyle: inherited, tableStyle: "font-size:12px;text-align:center")
+        )
+        #expect(quirksAuthor.table.fontSize == 12)
+        #expect(quirksAuthor.table["text-align"] == "center")
+
+        // Standards-mode tables keep inherited typography and normal text-align.
+        let standards = try #require(styles(doctype: "<!doctype html>", containerStyle: inherited))
+        #expect(standards.table.fontSize == 24)
+        #expect(standards.table["font-weight"] == "700")
+        #expect(standards.table["font-style"] == "italic")
+        #expect(standards.table["text-wrap-mode"] == "nowrap")
+        #expect(standards.table["text-align"] == "right")
+
+        // Both modes reset inherited legacy -webkit-* alignment on table to start.
+        let legacyCenter = try #require(
+            styles(doctype: "<!doctype html>", containerStyle: "text-align:-webkit-center")
+        )
+        #expect(legacyCenter.table["text-align"] == "start")
+        #expect(legacyCenter.cell["text-align"] == "start")
+    }
+
+    @Test("HTML align, <center>, <font>, and -webkit-center align block children per HTML §15.3")
+    func presentationalTextAndBlockAlignment() throws {
+        let document = HTMLParser.parse(
+            """
+            <center><div id="cbox"></div><table id="ctbl"><tr><td>a</td></tr></table></center>
+            <div align="center"><p id="dcenter"></p></div>
+            <div align="center" style="text-align:left"><p id="override"></p></div>
+            <div style="text-align:center"><p id="stdcenter"></p></div>
+            <div style="text-align:-webkit-center"><p id="autoleft"></p></div>
+            <p align="right" id="pright">x</p>
+            <h1 align="center" id="hcenter">x</h1>
+            <div id="wright" style="text-align:-webkit-right"><p id="rbox"></p></div>
+            <font id="f1" size="5" color="#f00" face="monospace">a</font>
+            <font id="f2" size="+2">b</font>
+            <font id="f3" size="-1">c</font>
+            <font id="f4" size="99">d</font>
+            <font id="f5" size="0">e</font>
+            """
+        )
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body, p, h1 { margin:0 }
+                #cbox, #dcenter, #override, #stdcenter, #autoleft, #rbox { width:100px; height:10px }
+                #ctbl { width:100px; border-collapse:collapse }
+                #autoleft { margin-left:0; margin-right:auto }
+                """,
+            viewport: CGSize(width: 400, height: 400)
+        )
+        func frame(_ id: String) throws -> CGRect {
+            let node = try #require(document.descendants.first { $0["id"] == id })
+            return try #require(result.frames[ObjectIdentifier(node)])
+        }
+
+        // <center>, <div align="center">, and <table width="100"> center inside 400px.
+        #expect(try frame("cbox").minX == 150)
+        #expect(try frame("ctbl").minX == 150)
+        #expect(try frame("dcenter").minX == 150)
+        // Author CSS text-align:left overrides presentational align="center".
+        #expect(try frame("override").minX == 0)
+        // Standard text-align:center does not center block boxes.
+        #expect(try frame("stdcenter").minX == 0)
+        // Auto margin overrides -webkit-center.
+        #expect(try frame("autoleft").minX == 0)
+        // -webkit-right shifts non-auto-margin block box to right edge.
+        #expect(try frame("rbox").minX == 300)
+
+        let fontBoxes = boxes(
+            """
+            <p align="right" id="pright">x</p>
+            <h1 align="center" id="hcenter">x</h1>
+            <font id="f1" size="5" color="#f00" face="monospace">a</font>
+            <font id="f2" size="+2">b</font>
+            <font id="f3" size="-1">c</font>
+            <font id="f4" size="99">d</font>
+            <font id="f5" size="0">e</font>
+            """
+        )
+        #expect(fontBoxes["p"]?["text-align"] == "-webkit-right")
+        #expect(fontBoxes["h1"]?["text-align"] == "-webkit-center")
+        let fonts = document.descendants.filter { $0.tag == "font" }
+        try #require(fonts.count == 5)
+        let sheet = StyleSheet("", viewportWidth: 400)
+        #expect(sheet.style(for: fonts[0])["font-size"] == "20px")
+        #expect(sheet.style(for: fonts[0])["color"] == "rgb(255, 0, 0)")
+        #expect(sheet.style(for: fonts[0])["font-family"] == "monospace")
+        #expect(sheet.style(for: fonts[1])["font-size"] == "24px")
+        #expect(sheet.style(for: fonts[2])["font-size"] == "13px")
+        #expect(sheet.style(for: fonts[3])["font-size"] == "48px")
+        #expect(sheet.style(for: fonts[4])["font-size"] == "10px")
+    }
+
+    @Test func textControlAppliesTextTransformIndentAndEllipsis() throws {
+        func paintedTexts(
+            _ html: String,
+            css: String,
+            focused: Bool = false
+        ) -> [(text: String, x: Double, y: Double)] {
+            let document = HTMLParser.parse("<!doctype html>" + html)
+            if focused, let control = document.descendants.first(where: { $0.isTextEntryControl }) {
+                control.userActionState.insert(.focus)
+            }
+            let result = LayoutEngine.render(
+                document,
+                css: "body { margin:0 } input, textarea { border:0; padding:0; font:16px/20px Menlo }" + css,
+                viewport: CGSize(width: 200, height: 100)
+            )
+            return result.displayList.commands.compactMap { command in
+                if case .text(let text, _, _, let origin, _) = command {
+                    return (text, origin.x, origin.y)
+                }
+                return nil
+            }
+        }
+
+        // text-transform on value, placeholder, password, and length-changing ß -> SS.
+        let upper = paintedTexts(
+            "<input value='hello'>",
+            css: "input { text-transform: uppercase }"
+        )
+        #expect(upper.map(\.text).joined() == "HELLO")
+
+        let placeholder = paintedTexts(
+            "<input placeholder='enter name'>",
+            css: "input { text-transform: capitalize }"
+        )
+        #expect(placeholder.map(\.text).joined() == "Enter Name")
+
+        let password = paintedTexts(
+            "<input type='password' value='secret'>",
+            css: "input { text-transform: uppercase }"
+        )
+        #expect(password.map(\.text).joined() == "••••••")
+
+        let sharpS = paintedTexts(
+            "<input value='straße'>",
+            css: "input { text-transform: uppercase }"
+        )
+        #expect(sharpS.map(\.text).joined() == "STRASSE")
+
+        // text-indent on input and each-line textarea (with text-transform: lowercase).
+        let unindented = try #require(paintedTexts("<input value='hi'>", css: "").first)
+        let indented = try #require(
+            paintedTexts("<input value='hi'>", css: "input { text-indent: 20px }").first
+        )
+        #expect(indented.x - unindented.x == 20)
+
+        let area = paintedTexts(
+            "<textarea>FIRST\nSECOND</textarea>",
+            css:
+                "textarea { width:160px; height:60px; text-transform: lowercase; text-indent: 16px each-line }"
+        )
+        #expect(area.map(\.text) == ["first", "second"])
+        #expect(area.allSatisfy { $0.x == 16 })
+
+        // text-overflow: ellipsis on unfocused input value, placeholder, and clipping textarea.
+        let elidedValue = paintedTexts(
+            "<input value='long overflow text value'>",
+            css: "input { width:60px; text-overflow: ellipsis }"
+        )
+        #expect(elidedValue.contains { $0.text == "…" })
+
+        let focusedValue = paintedTexts(
+            "<input value='long overflow text value'>",
+            css: "input { width:60px; text-overflow: ellipsis }",
+            focused: true
+        )
+        #expect(!focusedValue.contains { $0.text == "…" })
+
+        let elidedPlaceholder = paintedTexts(
+            "<input placeholder='long overflow placeholder'>",
+            css: "input { width:60px; text-overflow: ellipsis }"
+        )
+        #expect(elidedPlaceholder.contains { $0.text == "…" })
+
+        let elidedArea = paintedTexts(
+            "<textarea>long overflow textarea line</textarea>",
+            css:
+                "textarea { width:60px; height:30px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }"
+        )
+        #expect(elidedArea.contains { $0.text == "…" })
+    }
+
+    @Test(arguments: [
+        ("color: initial", SIMD4<Float>(0, 0, 0, 1)),
+        ("all: initial", SIMD4<Float>(0, 0, 0, 1)),
+        ("color: var(--absent, initial)", SIMD4<Float>(0, 0, 0, 1)),
+        ("all: var(--absent, initial)", SIMD4<Float>(0, 0, 0, 1)),
+        ("color: inherit", SIMD4<Float>(1, 0, 0, 1)),
+        ("color: unset", SIMD4<Float>(1, 0, 0, 1)),
+    ])
+    func colorWideKeywordsResetOrInherit(declaration: String, expected: SIMD4<Float>) throws {
+        let document = HTMLParser.parse(
+            "<!doctype html><div><p style='\(declaration)'><span>x</span></p></div>"
+        )
+        let layout = LayoutEngine(
+            document,
+            css: "body { margin:0 } div { color:red } p { margin:0 }",
+            viewport: CGSize(width: 200, height: 100),
+            images: [:],
+            fonts: [:]
+        )
+        var found: [String: Box] = [:]
+        func visit(_ box: Box) {
+            if found[box.node.tag] == nil { found[box.node.tag] = box }
+            box.children.forEach(visit)
+        }
+        visit(layout.root)
+        let paragraph = try #require(found["p"])
+        let span = try #require(found["span"])
+        #expect(paragraph.color == expected)
+        #expect(span.color == expected)
+        let paint = layout.paint(scroll: 0)
+        let textColor = paint.displayList.commands.compactMap { command -> SIMD4<Float>? in
+            if case .text("x", _, let color, _, _) = command { return color }
+            return nil
+        }.first
+        #expect(textColor == expected)
     }
 }

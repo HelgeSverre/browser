@@ -229,6 +229,8 @@ enum CSSPropertyValue {
             return MotionShorthand.normalizedList(input, for: name)
         case "cursor":
             return normalizedCursor(input)
+        case "display":
+            return normalizedDisplay(input)
         case "all":
             // Only CSS-wide keywords and pending substitutions (above) are valid.
             return nil
@@ -253,6 +255,10 @@ enum CSSPropertyValue {
             return keyword(input, in: ["auto", "loose", "normal", "strict", "anywhere"])
         case "hyphens":
             return keyword(input, in: ["none", "manual", "auto"])
+        case "quotes":
+            return normalizedQuotes(input)
+        case "hyphenate-limit-chars":
+            return normalizedHyphenateLimitChars(input)
         case "hyphenate-character":
             if input.asciiLowercased == "auto" { return "auto" }
             guard let quote = input.first, quote == "\"" || quote == "'",
@@ -261,8 +267,8 @@ enum CSSPropertyValue {
             else { return nil }
             return serializedCSSString(string.value)
         case "text-decoration", "text-decoration-line", "text-decoration-style",
-            "text-decoration-thickness", "text-align", "text-align-last", "text-justify",
-            "text-indent", "text-transform",
+            "text-decoration-thickness", "text-decoration-skip-ink", "text-align", "text-align-last",
+            "text-justify", "text-indent", "text-transform",
             "-webkit-line-clamp", "-webkit-box-orient", "-webkit-box-pack", "-webkit-box-align",
             "-webkit-box-flex", "-webkit-box-ordinal-group":
             return normalizedText(input, for: name)
@@ -327,6 +333,15 @@ enum CSSPropertyValue {
             if input.utf8.contains(0x28) { return mathFunction(input) }
             guard let number = cssNumber(input), number >= 0 else { return nil }
             return serialize(number)
+        case "flex-basis":
+            let keyword = input.asciiLowercased
+            if Self.flexBasisKeywords.contains(keyword) { return keyword }
+            if keyword.hasPrefix("fit-content(") { return Self.fitContentValue(input) }
+            if input.utf8.contains(0x28) { return mathFunction(input) }
+            guard let value = primitive(input), value.number >= 0 else { return nil }
+            if value.number == 0 && value.unit.isEmpty { return "0px" }
+            guard value.unit == "%" || lengthUnits.contains(value.unit) else { return nil }
+            return serialize(value.number) + value.unit
         case "line-height":
             if input.asciiLowercased == "normal" { return "normal" }
             return normalizedLengthPercentageOrNumber(input)
@@ -340,14 +355,23 @@ enum CSSPropertyValue {
             let keyword = input.asciiLowercased
             if keyword == "auto" && !name.hasPrefix("padding") && !name.hasPrefix("max-") { return keyword }
             if keyword == "none" && name.hasPrefix("max-") { return keyword }
-            if sizing, ["min-content", "max-content", "fit-content", "stretch"].contains(keyword) {
+            if sizing, intrinsicSizeKeywords.contains(keyword) {
                 return keyword
             }
-            if sizing && keyword.hasPrefix("fit-content(") && input.utf8.last == 0x29 { return input }
+            if sizing && keyword.hasPrefix("fit-content(") && input.utf8.last == 0x29 {
+                let limit = String(keyword.dropFirst(12).dropLast()).trimmingCSSWhitespace()
+                return isLengthOrPercentage(limit, allowNegative: false) ? "fit-content(\(limit))" : nil
+            }
             if input.utf8.contains(0x28) { return mathFunction(input) }
             guard let value = primitive(input), allowsNegative || value.number >= 0 else { return nil }
             if value.number == 0 && value.unit.isEmpty { return "0px" }
             guard value.unit == "%" || lengthUnits.contains(value.unit) else { return nil }
+            return serialize(value.number) + value.unit
+        case "tab-size":
+            if input.utf8.contains(0x28) { return mathFunction(input) }
+            guard let value = primitive(input), value.number >= 0, value.number.isFinite else { return nil }
+            if value.unit.isEmpty { return serialize(value.number) }
+            guard lengthUnits.contains(value.unit) else { return nil }
             return serialize(value.number) + value.unit
         case "row-gap", "column-gap":
             if input.asciiLowercased == "normal" { return "normal" }
@@ -357,6 +381,8 @@ enum CSSPropertyValue {
             guard value.unit == "%" || lengthUnits.contains(value.unit) else { return nil }
             return serialize(value.number) + value.unit
         case "border-top-width", "border-right-width", "border-bottom-width", "border-left-width",
+            "border-inline-start-width", "border-inline-end-width",
+            "border-block-start-width", "border-block-end-width",
             "outline-width", "column-rule-width":
             let lower = input.asciiLowercased
             if ["thin", "medium", "thick"].contains(lower) { return lower }
@@ -366,6 +392,8 @@ enum CSSPropertyValue {
             guard lengthUnits.contains(value.unit) else { return nil }
             return serialize(value.number) + value.unit
         case "border-top-style", "border-right-style", "border-bottom-style", "border-left-style",
+            "border-inline-start-style", "border-inline-end-style",
+            "border-block-start-style", "border-block-end-style",
             "outline-style", "column-rule-style":
             let lower = input.asciiLowercased
             let valid: Set<String> = [
@@ -374,7 +402,9 @@ enum CSSPropertyValue {
             if valid.contains(lower) || (name == "outline-style" && lower == "auto") { return lower }
             return nil
         case "border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius",
-            "border-bottom-left-radius":
+            "border-bottom-left-radius",
+            "border-start-start-radius", "border-start-end-radius",
+            "border-end-start-radius", "border-end-end-radius":
             let parts = splitWhitespace(input)
             guard (1...2).contains(parts.count) else { return nil }
             var normalizedParts: [String] = []
@@ -397,7 +427,9 @@ enum CSSPropertyValue {
             }
             return normalizedParts.joined(separator: " ")
         case "color", "background-color", "border-top-color", "border-left-color", "border-right-color",
-            "border-bottom-color", "outline-color", "column-rule-color", "caret-color":
+            "border-bottom-color", "border-inline-start-color", "border-inline-end-color",
+            "border-block-start-color", "border-block-end-color",
+            "outline-color", "column-rule-color", "caret-color":
             let lower = input.asciiLowercased
             if name == "caret-color", lower == "auto" { return lower }
             return serializedSpecifiedCSSColor(input)
@@ -410,6 +442,10 @@ enum CSSPropertyValue {
         case "filter", "backdrop-filter":
             if input.asciiLowercased == "none" { return "none" }
             return CSSColorFilter.parse(input) == nil ? nil : input
+        case "background-position-x", "background-position-y",
+            "-webkit-mask-position-x", "-webkit-mask-position-y":
+            let axis: CSSPositionAxis.Axis = name.hasSuffix("-x") ? .horizontal : .vertical
+            return CSSPositionAxis.normalizedList(input, axis: axis)
         case "object-position":
             return CSSPosition(splitWhitespace(input))?.text
         case "mix-blend-mode":
@@ -428,6 +464,9 @@ enum CSSPropertyValue {
                 "optimizequality",
             ]
             return keyword.flatMap { supported.contains($0) ? $0 : nil }
+        case "image-orientation":
+            let keyword = cssUnescapeIdentifier(input)?.asciiLowercased
+            return keyword == "from-image" || keyword == "none" ? keyword : nil
         case "container-type":
             let keyword = input.asciiLowercased
             return ["normal", "size", "inline-size"].contains(keyword) ? keyword : nil
@@ -462,6 +501,7 @@ enum CSSPropertyValue {
     /// The properties that break, align or decorate lines, whose readers expect the canonical spelling.
     static let lineProperties: Set<String> = [
         "overflow-wrap", "word-break", "line-break", "hyphens", "hyphenate-character",
+        "hyphenate-limit-chars",
         "text-decoration-line", "text-decoration-style", "text-decoration-thickness", "text-align",
         "text-align-last", "text-justify", "text-indent", "text-transform",
         "-webkit-line-clamp", "-webkit-box-orient", "-webkit-box-pack", "-webkit-box-align",
@@ -476,6 +516,12 @@ enum CSSPropertyValue {
     static let cssWideKeywords: Set<String> = [
         "inherit", "initial", "unset", "revert", "revert-layer", "revert-rule",
     ]
+    private static let intrinsicSizeKeywords: Set<String> = [
+        "min-content", "max-content", "fit-content", "stretch",
+        "-webkit-fill-available", "-webkit-fit-content", "-webkit-min-content", "-webkit-max-content",
+        "-moz-fit-content", "-moz-available", "-moz-min-content", "-moz-max-content",
+    ]
+
     static let lengthUnits: Set<String> = [
         "cap", "ch", "cm", "cqb", "cqh", "cqi", "cqmax", "cqmin", "cqw", "dvb", "dvh", "dvi",
         "dvmax", "dvmin", "dvw", "em", "ex", "ic", "in", "lh", "lvb", "lvh", "lvi", "lvmax",
@@ -503,6 +549,72 @@ enum CSSPropertyValue {
     private static func normalizedInteger(_ input: String) -> String? {
         guard isASCIIInteger(input), let number = cssNumber(input) else { return nil }
         return serialize(number)
+    }
+
+    static let flexBasisKeywords: Set<String> = [
+        "auto", "content", "min-content", "max-content", "fit-content",
+    ]
+
+    /// Validates and normalizes `fit-content(<length-percentage [0,∞]>)`.
+    static func fitContentValue(_ input: String) -> String? {
+        guard let open = input.utf8.firstIndex(of: 0x28), input.utf8.last == 0x29,
+            String(input[..<open]).asciiLowercased == "fit-content",
+            matchingParen(in: input, from: open) == input.utf8.index(before: input.endIndex)
+        else { return nil }
+        let inner = String(input[input.index(after: open)..<input.index(before: input.endIndex)])
+            .trimmingASCIIWhitespace()
+        if inner.utf8.contains(0x28) {
+            return mathFunction(inner).map { "fit-content(\($0))" }
+        }
+        guard let value = primitive(inner), value.number >= 0 else { return nil }
+        if value.number == 0 && value.unit.isEmpty { return "fit-content(0px)" }
+        guard value.unit == "%" || lengthUnits.contains(value.unit) else { return nil }
+        return "fit-content(\(serialize(value.number) + value.unit))"
+    }
+
+    private static func normalizedQuotes(_ input: String) -> String? {
+        let lower = input.asciiLowercased
+        if lower == "auto" || lower == "none" { return lower }
+        var strings: [String] = []
+        var index = input.startIndex
+        while index < input.endIndex {
+            while index < input.endIndex, isCSSWhitespace(input[index]) {
+                index = input.index(after: index)
+            }
+            guard index < input.endIndex else { break }
+            let quote = input[index]
+            guard quote == "\"" || quote == "'",
+                let parsed = quotedString(in: input, from: index)
+            else { return nil }
+            strings.append(parsed.value)
+            index = parsed.end
+        }
+        guard !strings.isEmpty, strings.count.isMultiple(of: 2) else { return nil }
+        return strings.map(serializedCSSString).joined(separator: " ")
+    }
+
+    /// CSS Text 4 §5.3: `auto | [ auto | <integer [1,∞]> ]{1,3}`.
+    private static func normalizedHyphenateLimitChars(_ input: String) -> String? {
+        let tokens = splitWhitespace(input)
+        guard !tokens.isEmpty, tokens.count <= 3 else { return nil }
+        var normalized: [String] = []
+        normalized.reserveCapacity(tokens.count)
+        for token in tokens {
+            if token.asciiLowercased == "auto" {
+                normalized.append("auto")
+            } else if isASCIIInteger(token), let value = cssNumber(token), value >= 1 {
+                normalized.append(serialize(value))
+            } else {
+                return nil
+            }
+        }
+        if normalized.count == 3, normalized[2] == normalized[1] {
+            normalized.removeLast()
+        }
+        if normalized.count == 2, normalized[1] == "auto" {
+            normalized.removeLast()
+        }
+        return normalized.joined(separator: " ")
     }
 
     private static let mathFunctionNames = CSSMathReduction.mathFunctions.union(["env"])
@@ -691,6 +803,72 @@ package func cssAngle(_ text: String, allowingUnitless: Bool = false) -> Double?
     guard let degrees = cssRawAngle(text, allowingUnitless: allowingUnitless) else { return nil }
     let result = degrees.truncatingRemainder(dividingBy: 360)
     return result < 0 ? result + 360 : result
+}
+
+extension CSSPropertyValue {
+    private static let singleDisplayKeywords: Set<String> = [
+        "none", "contents",
+        "inline-block", "inline-table", "inline-flex", "inline-grid",
+        "-webkit-box", "-webkit-inline-box",
+        "table-row-group", "table-header-group", "table-footer-group",
+        "table-row", "table-column-group", "table-column", "table-cell", "table-caption",
+    ]
+
+    /// CSS Display 3 §2: validates and canonicalizes single- and multi-keyword `display` values.
+    private static func normalizedDisplay(_ input: String) -> String? {
+        let tokens = splitWhitespace(input.asciiLowercased)
+        guard (1...3).contains(tokens.count) else { return nil }
+        if tokens.count == 1 {
+            let token = tokens[0]
+            if singleDisplayKeywords.contains(token) { return token }
+            switch token {
+            case "block", "inline", "flow-root", "table", "flex", "grid", "list-item": return token
+            case "flow": return "block"
+            default: return nil
+            }
+        }
+        var outside: String?
+        var inside: String?
+        var isListItem = false
+        for token in tokens {
+            switch token {
+            case "block", "inline":
+                guard outside == nil else { return nil }
+                outside = token
+            case "flow", "flow-root", "table", "flex", "grid":
+                guard inside == nil else { return nil }
+                inside = token
+            case "list-item":
+                guard !isListItem else { return nil }
+                isListItem = true
+            default:
+                return nil
+            }
+        }
+        if isListItem {
+            if let inside, inside != "flow", inside != "flow-root" { return nil }
+            switch (outside == "inline", inside == "flow-root") {
+            case (false, false): return "list-item"
+            case (true, false): return "inline list-item"
+            case (false, true): return "flow-root list-item"
+            case (true, true): return "inline flow-root list-item"
+            }
+        }
+        guard let outside, let inside else { return nil }
+        switch (outside, inside) {
+        case ("block", "flow"): return "block"
+        case ("inline", "flow"): return "inline"
+        case ("block", "flow-root"): return "flow-root"
+        case ("inline", "flow-root"): return "inline-block"
+        case ("block", "flex"): return "flex"
+        case ("inline", "flex"): return "inline-flex"
+        case ("block", "grid"): return "grid"
+        case ("inline", "grid"): return "inline-grid"
+        case ("block", "table"): return "table"
+        case ("inline", "table"): return "inline-table"
+        default: return nil
+        }
+    }
 }
 
 /// CSS Sizing 4 §4.1. A degenerate fraction is valid, but behaves like auto.
