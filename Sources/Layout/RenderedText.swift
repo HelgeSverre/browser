@@ -254,7 +254,8 @@ final class RenderedText {
                     )
                 }
             }
-            if box.clipsContents { clip = clip.intersection(box.overflow.clip(frame.inset(by: box.border))) }
+            let outerClip = clip
+            if box.clipsContents { clip = clip.intersection(box.overflowClip(in: frame)) }
             let content = box.scrolledContent(in: frame)
             for (index, source) in box.textSources.enumerated()
             where source.isVisible && (!blocked || source.owner?.isBlockedByModalDialog == false) {
@@ -285,7 +286,15 @@ final class RenderedText {
                 }
             }
             let group = !blocked && box.usedUserSelect == .all ? (atom ?? OpenGroup()) : nil
-            for child in box.children { visit(child, clip: clip, fixed: fixed, paths: paths, atom: group) }
+            for child in box.children {
+                visit(
+                    child,
+                    clip: child.escapesTableClip ? outerClip : clip,
+                    fixed: fixed,
+                    paths: paths,
+                    atom: group
+                )
+            }
             guard initialRun < ordered.count else { return }
             let range = ordered[initialRun].0.location..<string.length
             // Include exceptions anywhere below an uninterrupted chain of `all` boxes.

@@ -76,8 +76,18 @@ struct Overflow {
 }
 
 extension Box {
-    /// Overflow clips the grid box of a table, which must not hide the captions outside it.
-    var clipsContents: Bool { (overflow.clipsX || overflow.clipsY) && !hasCaptions }
+    var clipsContents: Bool { overflow.clipsX || overflow.clipsY }
+
+    /// Where overflow clips the contents of a box with this frame. A table clips its grid box, and
+    /// its captions stay outside that. Half of a collapsed table's outer borders belong to its
+    /// cells, so the table clips at the outer edge of the borders.
+    func overflowClip(in frame: CGRect) -> CGRect {
+        let grid = tableGridFrame(in: frame) ?? frame
+        return overflow.clip(hasCollapsedBorders ? grid : grid.inset(by: border))
+    }
+
+    /// Whether the overflow of the table around this box leaves it alone.
+    var escapesTableClip: Bool { isTableCaption && !outOfFlow }
     var isScrollContainer: Bool {
         overflow.scrollable && !propagatesOverflowToViewport && !isReplaced && !isGenerated
             && !isInlineContainer

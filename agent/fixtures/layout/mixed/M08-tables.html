@@ -55,3 +55,10 @@ td + td + td span { width:30px }
 <section title="Rows share the height left by a caption"><div>
 <table style="height:80px"><caption style="height:20px;background:#b4530a"></caption><tr style="height:30px"><td><span></span></td></tr><tr><td style="vertical-align:bottom"><span></span></td><td><span style="height:100%"></span></td></tr></table>
 </div></section>
+<section title="Collapsed lines stay visible around positioned rows and cells"><div>
+<table style="border-collapse:collapse"><tr style="position:relative"><td style="border:4px solid #b4530a"><span></span></td><td style="border:4px solid #b4530a"><span></span></td></tr>
+<tr><td style="border:4px solid #b4530a;position:relative"><span></span></td><td style="border:4px solid #b4530a"><span></span></td></tr></table>
+</div></section>
+<section title="Fixed columns add padding to a percentage, and overflow leaves out the caption"><div>
+<table style="table-layout:fixed;width:200px;overflow:hidden"><caption style="height:20px;background:#b4530a"></caption><tr><td style="width:20%;padding:0 10px"><span></span></td><td><span style="width:240px"></span></td></tr></table>
+</div></section>

@@ -388,10 +388,3 @@ final class CollapsedBorders {
         }
     }
 }
-
-extension Box {
-    /// A positioned cell paints after the table's borders, so its background must stay between them.
-    var paintsAfterCollapsedBorders: Bool {
-        collapsedBorder != nil && isTableCell && positioning != .static
-    }
-}

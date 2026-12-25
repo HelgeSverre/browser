@@ -4,8 +4,7 @@ import Graphics
 
 extension Box {
     func cornerRadii(in size: CGSize, slice: InlineSlice = .whole) -> CornerRadii {
-        // CSS Backgrounds §4.4. Radii do not apply to a table with collapsed borders.
-        guard hasBorderRadius, !hasCollapsedBorders, size.width > 0, size.height > 0 else { return .zero }
+        guard hasBorderRadius, size.width > 0, size.height > 0 else { return .zero }
         func corner(_ key: String) -> CGSize {
             guard let value = style[key] else { return .zero }
             let pair = splitWhitespace(value)

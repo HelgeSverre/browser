@@ -981,6 +981,90 @@ struct TableTests {
         #expect(fills.reduce(CGRect.null) { $0.union($1) } == CGRect(x: 0, y: 0, width: 52, height: 32))
     }
 
+    @Test(
+        "Collapsed borders stay visible around parts of the table that paint later",
+        arguments: [
+            "tr { position:relative }", "tbody { position:relative }", "td { position:relative }",
+            "tr { transform:translate(0) }",
+            "tr { background:red } td { background:none; position:relative }",
+        ]
+    )
+    func keepsBordersAboveLaterBackgrounds(css: String) {
+        let page = Rendering(
+            "<table><tr><td><b></b><td><b></b></table>",
+            css: Self.collapse + "td { border:4px solid blue; background:red }" + css
+        )
+        // The lines cover 0 to 4, 24 to 28 and 48 to 52.
+        for x in [1, 3, 25, 27, 49, 51] { #expect(page.color(x: Double(x), y: 9) == Self.blue) }
+        #expect(page.color(x: 10, y: 9) == Self.red)
+        #expect(page.color(x: 40, y: 9) == Self.red)
+    }
+
+    @Test("Collapsed borders paint above the backgrounds of cells and below their contents and outlines")
+    func paintsCellContentsAboveBorders() throws {
+        let page = Rendering(
+            "<table><tr><td><p></p><b></b><td><b></b></table>",
+            css: Self.collapse + """
+                td { border:4px solid blue; background:lime; outline:1px solid red }
+                p { float:left; width:10px; height:10px; margin:-2px; background:red }
+                """
+        )
+        #expect(page.color(x: 3, y: 9) == Self.red)
+        #expect(page.color(x: 1, y: 9) == Self.blue)
+        #expect(page.color(x: 27, y: 9) == Self.blue)
+        let commands = page.result.displayList.commands
+        let lastLine = try #require(
+            commands.lastIndex { if case .fill(_, Self.blue, _) = $0 { true } else { false } }
+        )
+        let firstOutline = try #require(
+            commands.firstIndex { if case .stroke = $0 { true } else { false } }
+        )
+        #expect(lastLine < firstOutline)
+    }
+
+    @Test(
+        "A table clips its grid box to its rounded corners, and not its captions",
+        arguments: [
+            // Collapsed borders lie half inside the content, so they are clipped too.
+            ("border-collapse:collapse", CGRect(x: 0, y: 10, width: 50, height: 14), 4),
+            ("border-collapse:separate", CGRect(x: 2, y: 12, width: 46, height: 10), 2),
+        ] as [(String, CGRect, Float)]
+    )
+    func clipsTableGrid(style: String, area: CGRect, radius: Float) throws {
+        let page = Rendering(
+            #"""
+            <table style="\#(style)"><caption><b></b></caption><tr><td><u></u></table>
+            """#,
+            css: """
+                table { width:50px; table-layout:fixed; overflow:hidden; border:2px solid blue;
+                        border-radius:4px; background:red }
+                """
+        )
+        let commands = page.result.displayList.commands
+        let clip = try #require(
+            commands.firstIndex { if case .clip = $0 { true } else { false } }
+        )
+        guard case .clip(let rect, let radii) = commands[clip] else { return }
+        #expect(rect == area)
+        #expect(radii.x == SIMD4(repeating: radius))
+        #expect(
+            commands[..<clip].contains {
+                if case .fill(CGRect(x: 0, y: 10, width: 50, height: 14), Self.red, let radii) = $0 {
+                    radii.x == SIMD4(repeating: 4)
+                } else {
+                    false
+                }
+            }
+        )
+        func target(x: Double, y: Double) -> String? {
+            let id = page.result.hitRegions.last { $0.contains(CGPoint(x: x, y: y)) }?.nodeID
+            return page.document.descendants.first { ObjectIdentifier($0) == id }?.tag
+        }
+        #expect(target(x: 17, y: 5) == "b")
+        #expect(target(x: 40, y: 17) == "u")
+        #expect(target(x: 70, y: 17) != "u")
+    }
+
     @Test("Only the visible part of a collapsed grid paints after scrolling")
     func scrollsCollapsedBorders() {
         let rows = String(repeating: "<tr><td><b></b>", count: 50)

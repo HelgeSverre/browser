@@ -36,7 +36,8 @@ extension LayoutEngine {
                     regions.append(ContentRegion(node: box.node, area: visible * scale, imageSource: source))
                 }
             }
-            if box.clipsContents { clip = clip.intersection(box.overflow.clip(frame.inset(by: box.border))) }
+            let outerClip = clip
+            if box.clipsContents { clip = clip.intersection(box.overflowClip(in: frame)) }
             let content = box.scrolledContent(in: frame)
             let text = box.textSources.reduce(CGRect.null) { bounds, source in
                 guard source.isVisible, case .text(let text, _, let color, _, _) = source.command,
@@ -48,7 +49,7 @@ extension LayoutEngine {
             if visible > 0, let element = box.node.elementAncestors.first {
                 regions.append(ContentRegion(node: element, area: visible, imageSource: nil))
             }
-            for child in box.children { visit(child, clip: clip) }
+            for child in box.children { visit(child, clip: child.escapesTableClip ? outerClip : clip) }
         }
         visit(root, clip: screen.offsetBy(dx: 0, dy: scroll))
         return regions
