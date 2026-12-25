@@ -105,6 +105,104 @@ enum ScriptFileSystem {
         }
     }
 
+    private final class WritableState {
+        let file: HandleState
+        var staging: Data
+        var cursor = 0
+        private var state: StreamState = .open
+
+        private enum StreamState { case open, closed, aborted }
+
+        init(file: HandleState, keepExistingData: Bool) throws {
+            let initial: Data = try file.bucket.contents.withLock { contents in
+                let entry = try contents.require(file.path, kind: .file)
+                guard !entry.locked else {
+                    throw JSHostException("NoModificationAllowedError", "The file is already locked")
+                }
+                entry.locked = true
+                return keepExistingData ? entry.data : Data()
+            }
+            self.file = file
+            self.staging = initial
+        }
+
+        deinit {
+            if state == .open {
+                state = .aborted
+                file.bucket.contents.withLock { $0.entries[file.path]?.locked = false }
+            }
+        }
+
+        func requireOpen() throws {
+            guard state == .open else {
+                throw JSError.type("The writable file stream is closed")
+            }
+        }
+
+        private func checkQuota(stagedSize: Int) throws {
+            try file.bucket.contents.withLock { contents in
+                let entry = try contents.require(file.path, kind: .file)
+                let delta = stagedSize - entry.data.count
+                guard delta <= ScriptStorageManager.defaultQuotaBytes - contents.usage else {
+                    throw JSHostException("QuotaExceededError", "The storage quota was exceeded")
+                }
+            }
+        }
+
+        func write(_ bytes: Data, at offset: Int?) throws {
+            try requireOpen()
+            let position = offset ?? cursor
+            let end = position + bytes.count
+            guard end >= position else {
+                throw JSHostException("QuotaExceededError", "The storage quota was exceeded")
+            }
+            if end > staging.count {
+                try checkQuota(stagedSize: end)
+                staging.count = end
+            }
+            staging.replaceSubrange(position..<end, with: bytes)
+            cursor = end
+        }
+
+        func seek(to position: Int) throws {
+            try requireOpen()
+            cursor = position
+        }
+
+        func truncate(to size: Int) throws {
+            try requireOpen()
+            if size > staging.count {
+                try checkQuota(stagedSize: size)
+            }
+            staging.count = size
+            cursor = min(cursor, size)
+        }
+
+        func close() throws {
+            try requireOpen()
+            let committed = staging
+            try file.bucket.contents.withLock { contents in
+                let entry = try contents.require(file.path, kind: .file)
+                let delta = committed.count - entry.data.count
+                guard delta <= ScriptStorageManager.defaultQuotaBytes - contents.usage else {
+                    throw JSHostException("QuotaExceededError", "The storage quota was exceeded")
+                }
+                entry.data = committed
+                contents.usage += delta
+                entry.locked = false
+            }
+            staging = Data()
+            state = .closed
+        }
+
+        func abort() {
+            guard state == .open else { return }
+            state = .aborted
+            staging = Data()
+            file.bucket.contents.withLock { $0.entries[file.path]?.locked = false }
+        }
+    }
+
     private final class SyncAccessState {
         let file: HandleState
         var cursor = 0
@@ -157,6 +255,7 @@ enum ScriptFileSystem {
     private static let roots = Mutex<[LocalStorage.Key: Bucket]>([:])
     private static let directoryPrototypeSlot = JSHostSlot("fileSystemDirectoryHandlePrototype")
     private static let filePrototypeSlot = JSHostSlot("fileSystemFileHandlePrototype")
+    private static let writablePrototypeSlot = JSHostSlot("fileSystemWritableFileStreamPrototype")
     private static let syncAccessPrototypeSlot = JSHostSlot("fileSystemSyncAccessHandlePrototype")
     private static let registerCleanupOnce: Void = {
         LocalStorage.registerSessionCleanup { sessionID in
@@ -244,6 +343,87 @@ enum ScriptFileSystem {
             throw JSError.type("Expected a FileSystemSyncAccessHandle")
         }
         return state
+    }
+
+    private static func requireWritable(_ value: JSValue) throws -> WritableState {
+        guard case .object(let object) = value,
+            let state = object.hostState as? WritableState
+        else {
+            throw JSError.type("Expected a FileSystemWritableFileStream")
+        }
+        return state
+    }
+
+    private static func extractWriteData(_ value: JSValue, in context: JSContext) throws -> Data {
+        switch try ScriptBlob.Part(value, in: context) {
+        case .blob(let blob): return blob.bytes
+        case .buffer(let buffer): return Data(try context.bufferSourceBytes(buffer, operation: "write"))
+        case .text(let text): return Data(text.utf8)
+        }
+    }
+
+    private static func applyWriteChunk(
+        _ chunk: JSValue,
+        to state: WritableState,
+        in context: JSContext
+    ) throws {
+        if case .object(let object) = chunk,
+            !(object.resolvingView.hostState is ScriptBlob),
+            (try? context.validateBufferSource(chunk, operation: "write")) == nil
+        {
+            let typeValue = try context.property("type", of: chunk)
+            if case .undefined = typeValue {
+                // Not a WriteParams dictionary; coerce as USVString.
+            } else {
+                let kind = try context.string(typeValue)
+                switch kind {
+                case "write":
+                    let positionValue = try context.property("position", of: chunk)
+                    let position: Int? =
+                        if case .undefined = positionValue {
+                            nil
+                        } else if case .null = positionValue {
+                            nil
+                        } else {
+                            try enforcingUnsignedLongLong(positionValue, in: context)
+                        }
+                    let dataValue = try context.property("data", of: chunk)
+                    guard case .undefined = dataValue else {
+                        if case .null = dataValue {
+                            throw JSHostException("SyntaxError", "write requires data")
+                        }
+                        let bytes = try extractWriteData(dataValue, in: context)
+                        try state.write(bytes, at: position)
+                        return
+                    }
+                    throw JSHostException("SyntaxError", "write requires data")
+                case "seek":
+                    let positionValue = try context.property("position", of: chunk)
+                    if case .undefined = positionValue {
+                        throw JSHostException("SyntaxError", "seek requires position")
+                    }
+                    if case .null = positionValue {
+                        throw JSHostException("SyntaxError", "seek requires position")
+                    }
+                    try state.seek(to: try enforcingUnsignedLongLong(positionValue, in: context))
+                    return
+                case "truncate":
+                    let sizeValue = try context.property("size", of: chunk)
+                    if case .undefined = sizeValue {
+                        throw JSHostException("SyntaxError", "truncate requires size")
+                    }
+                    if case .null = sizeValue {
+                        throw JSHostException("SyntaxError", "truncate requires size")
+                    }
+                    try state.truncate(to: try enforcingUnsignedLongLong(sizeValue, in: context))
+                    return
+                default:
+                    throw JSError.type("Unsupported write command type '\(kind)'")
+                }
+            }
+        }
+        let bytes = try extractWriteData(chunk, in: context)
+        try state.write(bytes, at: nil)
     }
 
     private static func promise(
@@ -353,6 +533,26 @@ enum ScriptFileSystem {
                     )
                 }
             }
+            interface.method("createWritable", length: 0) { [weak context] receiver, arguments in
+                guard let context else { return .undefined }
+                return try promise(in: context) {
+                    let file = try requireFile(receiver)
+                    let keepExistingData: Bool
+                    switch arguments.first ?? .undefined {
+                    case .undefined, .null:
+                        keepExistingData = false
+                    case .object(let options):
+                        keepExistingData = try context.property("keepExistingData", of: .object(options))
+                            .isTruthy
+                    default:
+                        throw JSError.type("Expected an options dictionary")
+                    }
+                    let prototype = try interfacePrototype(writablePrototypeSlot, in: context)
+                    let object = context.makeHostObject(prototype: prototype)
+                    object.hostState = try WritableState(file: file, keepExistingData: keepExistingData)
+                    return .object(object)
+                }
+            }
             if !isWindow {
                 interface.method("createSyncAccessHandle", length: 0) {
                     [weak context] receiver, _ in
@@ -369,6 +569,62 @@ enum ScriptFileSystem {
         }
 
         filePrototypeSlot[context.globalObject] = .object(file)
+        let writable = context.installHostInterface("FileSystemWritableFileStream") { interface in
+            interface.method("write", length: 1) { [weak context] receiver, arguments in
+                guard let context else { return .undefined }
+                return try promise(in: context) {
+                    let state = try requireWritable(receiver)
+                    guard let chunk = arguments.first else {
+                        throw JSError.type("write requires a data argument")
+                    }
+                    try applyWriteChunk(chunk, to: state, in: context)
+                    return .undefined
+                }
+            }
+
+            interface.method("seek", length: 1) { [weak context] receiver, arguments in
+                guard let context else { return .undefined }
+                return try promise(in: context) {
+                    let state = try requireWritable(receiver)
+                    guard let position = arguments.first else {
+                        throw JSError.type("seek requires a position argument")
+                    }
+                    try state.seek(to: try enforcingUnsignedLongLong(position, in: context))
+                    return .undefined
+                }
+            }
+
+            interface.method("truncate", length: 1) { [weak context] receiver, arguments in
+                guard let context else { return .undefined }
+                return try promise(in: context) {
+                    let state = try requireWritable(receiver)
+                    guard let size = arguments.first else {
+                        throw JSError.type("truncate requires a size argument")
+                    }
+                    try state.truncate(to: try enforcingUnsignedLongLong(size, in: context))
+                    return .undefined
+                }
+            }
+
+            interface.method("close", length: 0) { [weak context] receiver, _ in
+                guard let context else { return .undefined }
+                return try promise(in: context) {
+                    let state = try requireWritable(receiver)
+                    try state.close()
+                    return .undefined
+                }
+            }
+
+            interface.method("abort", length: 0) { [weak context] receiver, _ in
+                guard let context else { return .undefined }
+                return try promise(in: context) {
+                    let state = try requireWritable(receiver)
+                    state.abort()
+                    return .undefined
+                }
+            }
+        }
+        writablePrototypeSlot[context.globalObject] = .object(writable)
         if !isWindow {
             let sync = context.installHostInterface("FileSystemSyncAccessHandle") { interface in
                 interface.method("write", length: 1) { [weak context] receiver, arguments in
