@@ -408,7 +408,7 @@ final class JSInterpreter {
 
     func makeArray(_ values: [JSValue] = []) -> JSObject {
         let array = makeObject(prototype: arrayPrototype, kind: .array)
-        array.elements = values
+        array.elements = JSDenseElements(values)
         array.arrayLength = values.count
         return array
     }
@@ -605,6 +605,22 @@ final class JSInterpreter {
             try checkPeriodicGuards(remaining)
         }
         executionState.pointee.stepsRemaining = remaining &- 1
+    }
+
+    /// The steps of an operation that visits `count` elements at once.
+    func step(count: Int) throws {
+        guard count > 0 else { return }
+        let remaining = executionState.pointee.stepsRemaining
+        guard remaining >= count else {
+            executionState.pointee.stepsRemaining = 0
+            throw JSError.budgetExceeded("maximumSteps reached")
+        }
+        // Each step polls at its interval. Together they poll once, at the widest interval they reach.
+        let rest = remaining - count
+        if remaining >> 6 != rest >> 6 {
+            try checkPeriodicGuards(remaining & (remaining >> 8 != rest >> 8 ? ~255 : ~63))
+        }
+        executionState.pointee.stepsRemaining = rest
     }
 
     /// Two steps with nothing between them.

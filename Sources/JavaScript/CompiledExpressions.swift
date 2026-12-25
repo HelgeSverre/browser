@@ -478,16 +478,6 @@ struct JSCompiledName {
     }
 }
 
-extension [JSValue] {
-    /// Returns false when `index` is out of range.
-    @inline(__always)
-    fileprivate mutating func replace(at index: Int, with value: JSValue) -> Bool {
-        guard index < count else { return false }
-        self[index] = value
-        return true
-    }
-}
-
 extension JSInterpreter {
     @inline(__always)
     func readElement(_ base: JSValue, _ key: JSValue) throws -> JSValue {
