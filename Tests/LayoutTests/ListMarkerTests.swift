@@ -324,4 +324,82 @@ struct ListMarkerTests {
         #expect(tb.width == 40)
         #expect(fills(result.displayList.commands).count == 1)
     }
+
+    @Test func summaryDisclosureMarkerSupportsClosedOpenWebkitHidingAndStyling() throws {
+        func triangleImages(in commands: [DrawCommand]) -> [(image: CGImage, bounds: CGRect)] {
+            var images: [(CGImage, CGRect)] = []
+            for command in commands {
+                switch command {
+                case .image(let image, let bounds, _): images.append((image, bounds))
+                case .group(_, _, let nested): images += triangleImages(in: nested)
+                default: break
+                }
+            }
+            return images
+        }
+
+        func pixelRGBA(_ image: CGImage, x: Int, y: Int) -> [UInt8] {
+            var bytes = [UInt8](repeating: 0, count: 4)
+            let context = CGContext(
+                data: &bytes,
+                width: 1,
+                height: 1,
+                bitsPerComponent: 8,
+                bytesPerRow: 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )
+            context?.draw(
+                image,
+                in: CGRect(x: -x, y: -(image.height - 1 - y), width: image.width, height: image.height)
+            )
+            return bytes
+        }
+
+        let closedHTML = "<details><summary>Item</summary></details>"
+        let openHTML = "<details open><summary>Item</summary></details>"
+
+        let closed = triangleImages(in: commands(closedHTML))
+        let open = triangleImages(in: commands(openHTML))
+        #expect(closed.count == 1)
+        #expect(open.count == 1)
+        let closedImage = try #require(closed.first?.image)
+        let openImage = try #require(open.first?.image)
+        // Closed triangle points right (center-right filled, top-right empty).
+        #expect(pixelRGBA(closedImage, x: closedImage.width - 2, y: closedImage.height / 2)[3] > 0)
+        #expect(pixelRGBA(closedImage, x: closedImage.width - 2, y: 1)[3] == 0)
+        // Open triangle points down (top-center filled, bottom-left empty).
+        #expect(pixelRGBA(openImage, x: openImage.width / 2, y: 1)[3] > 0)
+        #expect(pixelRGBA(openImage, x: 1, y: openImage.height - 2)[3] == 0)
+
+        // `summary::-webkit-details-marker { display: none; }` and `list-style: none` hide the marker;
+        // standard `summary::marker { display: none; }` keeps it visible per CSS Lists 3.
+        #expect(
+            triangleImages(
+                in: commands(closedHTML, css: " summary::-webkit-details-marker { display: none; }")
+            ).isEmpty
+        )
+        #expect(triangleImages(in: commands(closedHTML, css: " summary { list-style: none; }")).isEmpty)
+        #expect(
+            triangleImages(in: commands(closedHTML, css: " summary::marker { display: none; }")).count == 1
+        )
+
+        // `::-webkit-details-marker` preserves `::marker` color when only font-size is overridden.
+        let styled = triangleImages(
+            in: commands(
+                closedHTML,
+                css: " summary::marker { color: red; } summary::-webkit-details-marker { font-size: 24px; }"
+            )
+        )
+        let styledEntry = try #require(styled.first)
+        let closedWidth = try #require(closed.first?.bounds.width)
+        #expect(styledEntry.bounds.width > closedWidth)
+        let redSample = pixelRGBA(styledEntry.image, x: 2, y: styledEntry.image.height / 2)
+        #expect(redSample[0] > 200 && redSample[1] < 20)
+
+        // `::marker { content: "+ "; }` replaces the triangle with text.
+        let replaced = commands(closedHTML, css: " summary::marker { content: '+ '; }")
+        #expect(triangleImages(in: replaced).isEmpty)
+        #expect(written(replaced).contains("+Item"))
+    }
 }

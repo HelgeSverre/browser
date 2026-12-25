@@ -707,6 +707,21 @@ import Testing
         #expect(ElementSelector(validating: "a::before.extra") == nil)
     }
 
+    @Test func webkitDetailsMarkerPseudoElementMatches() {
+        #expect(StyleSheet.supports("selector(summary::-webkit-details-marker)"))
+        let summary = Node(tag: "summary")
+        let sheet = StyleSheet(
+            "summary::-webkit-details-marker { display: none; color: red; }",
+            viewportWidth: 320
+        )
+        let style = sheet.style(
+            for: sheet.match(summary, pseudoElement: "-webkit-details-marker"),
+            inheriting: [:]
+        )
+        #expect(style["display"] == "none")
+        #expect(style["color"] == "red")
+    }
+
     @Test func modalPseudoClassMatchesOnlyOpenModalDialogs() throws {
         let document = Node.htmlDocument(title: nil)
         let body = try #require(document.descendants.first { $0.tag == "body" })

@@ -875,7 +875,7 @@ final class Box {
     var outerCounters: CounterScopes?
     /// Set on the box of a `::marker`.
     var markerContent: MarkerContent?
-    var markerImage: (image: CGImage, color: Color)?
+    var markerImage: (image: CGImage, color: Color, shape: MarkerShape, pixels: Int, isRTL: Bool)?
     /// The box of a `::marker` or its text.
     var isMarkerPart = false
     var isOutsideMarker = false
