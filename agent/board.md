@@ -98,6 +98,6 @@ To release a claim when the issue goes back to Ready, send `{"id":461021510,"val
 | In review | `df73e18b` | Awaiting review or integration |
 | Done | `98236657` | Closed and verified on main |
 
-For a handoff, push the branch and open a pull request linked to the issue, then record the PR, scope, verification commands, results and open gaps in the issue. Recheck status after pushes, issue closure and PR merges. GitHub may update the board automatically.
+For a handoff, push the branch and open a pull request linked to the issue, record the PR, scope, verification commands, results and open gaps in the issue, then move the card to In review. Linking a pull request does not change Status (that workflow is disabled); recheck status after issue closure and PR merges, which GitHub updates automatically.
 
 If field IDs change, refresh them using `gh api users/HelgeSverre/projectsV2/3/fields`. If access fails, report the issue number, owner, intended transition and command error to the integrator.
