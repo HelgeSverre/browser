@@ -17,6 +17,7 @@ struct JSFunctionCompiler {
     private let node: JSFunctionNode
     private let names: JSFunctionNames
     private let stackLimit: NativeStackLimit
+    private let caches = JSPropertyCaches()
     private var scopes: [[JSString: Name]] = []
     private var labels: [(name: JSString, identity: Int32)] = []
     private var nextLabel: Int32 = 0
@@ -95,7 +96,8 @@ struct JSFunctionCompiler {
             environment: environment,
             prologue: prologue,
             body: body,
-            result: result
+            result: result,
+            caches: caches
         )
     }
 
@@ -573,7 +575,7 @@ struct JSFunctionCompiler {
                 let key: JSObjectPattern.Key
                 switch property.key {
                 case .fixed(let name):
-                    key = .named(JSCompiledName(name: name, packed: name.packedASCII, caches: true))
+                    key = .named(JSCompiledName(name: name, packed: name.packedASCII, caches: caches))
                 case .computed(let expression): key = .computed(try self.expression(expression))
                 }
                 compiled.append((key, try element(property.element, mode)))
@@ -652,7 +654,7 @@ struct JSFunctionCompiler {
         case .member(let object, let key, let packed):
             let base = try self.expression(object)
             if case .literal(.string(let name)) = key {
-                return JSNamedMember(base, compiledName(name, packed, of: object))
+                return JSNamedMember(base, compiledName(name, packed))
             }
             return JSElement(base, try self.expression(key))
         case .privateMember(let object, let name): return JSPrivateRead(try self.expression(object), name)
@@ -682,22 +684,13 @@ struct JSFunctionCompiler {
         }
     }
 
-    private func compiledName(_ name: JSString, _ packed: PackedASCII?, of object: JSExpression)
-        -> JSCompiledName
-    {
-        let isStable: Bool
-        switch object {
-        case .identifier, .this: isStable = true
-        default: isStable = false
-        }
-        return JSCompiledName(name: name, packed: packed ?? name.packedASCII, caches: isStable)
+    private func compiledName(_ name: JSString, _ packed: PackedASCII?) -> JSCompiledName {
+        JSCompiledName(name: name, packed: packed ?? name.packedASCII, caches: caches)
     }
 
-    private mutating func key(_ key: JSExpression, of object: JSExpression, _ packed: PackedASCII? = nil)
-        throws
-        -> JSMemberTarget.Key
+    private mutating func key(_ key: JSExpression, _ packed: PackedASCII? = nil) throws -> JSMemberTarget.Key
     {
-        if case .literal(.string(let name)) = key { return .named(compiledName(name, packed, of: object)) }
+        if case .literal(.string(let name)) = key { return .named(compiledName(name, packed)) }
         return .computed(try expression(key))
     }
 
@@ -707,7 +700,7 @@ struct JSFunctionCompiler {
         switch expression {
         case .optionalMember(let object, let key):
             let base = try self.expression(object)
-            return JSOptionalMember(base, try self.key(key, of: object), endsChain: endsChain)
+            return JSOptionalMember(base, try self.key(key), endsChain: endsChain)
         case .optionalPrivateMember(let object, let name):
             return JSOptionalMember(try self.expression(object), .privateName(name), endsChain: endsChain)
         default: preconditionFailure("not an optional member")
@@ -719,7 +712,7 @@ struct JSFunctionCompiler {
         case .member(let object, let key, let packed):
             let base = try self.expression(object)
             if case .literal(.string(let name)) = key {
-                return JSNamedCallee(expression, base, compiledName(name, packed, of: object))
+                return JSNamedCallee(expression, base, compiledName(name, packed))
             }
             return JSElementCallee(expression, base, try self.expression(key))
         case .privateMember(let object, let name):
@@ -817,7 +810,7 @@ struct JSFunctionCompiler {
         switch target {
         case .member(let object, let key, let packed):
             let base = try expression(object)
-            switch try self.key(key, of: object, packed) {
+            switch try self.key(key, packed) {
             case .named(let name): return JSNamedAssignment(base, name, try expression(value))
             case .computed(let key): return JSElementAssignment(base, key, try expression(value))
             case .privateName: preconditionFailure("a member key is not a private name")
@@ -831,7 +824,7 @@ struct JSFunctionCompiler {
     private mutating func memberTarget(_ target: JSExpression) throws -> JSMemberTarget {
         switch target {
         case .member(let object, let key, let packed):
-            return JSMemberTarget(try expression(object), try self.key(key, of: object, packed))
+            return JSMemberTarget(try expression(object), try self.key(key, packed))
         case .privateMember(let object, let name):
             return JSMemberTarget(try expression(object), .privateName(name))
         default: throw Unsupported()

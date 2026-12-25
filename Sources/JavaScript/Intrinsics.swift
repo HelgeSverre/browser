@@ -597,7 +597,6 @@ extension JSInterpreter {
         }
         target.usesIntrinsicPrototype = false
         target.prototype = replacement
-        invalidateMemberStructure()
         return true
     }
 

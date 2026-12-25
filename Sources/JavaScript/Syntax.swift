@@ -346,6 +346,8 @@ final class JSIdentifier {
     var staticDelta: Int32 = 0
     var staticSlot: Int32 = -1
     var staticEpoch: UInt64 = 0
+    /// Where the object of that environment has the property.
+    var objectPlace = JSRememberedSlot()
 
     init(_ name: String) {
         self.name = name

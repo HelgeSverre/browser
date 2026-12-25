@@ -614,6 +614,7 @@ public final class JSObject: CustomStringConvertible {
             sequenceBase: shape.reserveSequences(schema.keys.count),
             materialize: materialize
         )
+        refreshShapeID()
         shape.forEachProperty { key, _ in
             if case .string(let name) = key, let index = schema.indexByKey[name] { table.markResolved(index) }
         }
@@ -762,25 +763,6 @@ public final class JSObject: CustomStringConvertible {
     /// Set for a proxy exotic object, which stores no properties of its own.
     var proxy: JSProxy? {
         didSet { refreshShapeID() }
-    }
-
-    /// A method that an array without own named properties inherits. Nil when the
-    /// ordinary property machinery must decide, as for `length` and an index.
-    @inline(__always)
-    func inheritedArrayMethod(_ packed: PackedASCII, from arrayPrototype: JSObject) -> JSValue? {
-        guard kind == .array, proxy == nil, hostProperties == nil, !hasStoredNames,
-            prototype === arrayPrototype, arrayPrototype.hostProperties == nil,
-            !packed.startsWithDigit
-        else { return nil }
-        return arrayPrototype.storedData(packed: packed)
-    }
-
-    /// A data property that a primitive value inherits from this object, the prototype of its
-    /// type. Nil when the ordinary property machinery must decide, as for an accessor.
-    @inline(__always)
-    func inheritedPrimitiveMember(_ packed: PackedASCII) -> JSValue? {
-        guard hostProperties == nil else { return nil }
-        return storedData(packed: packed)
     }
 
     /// An array whose elements all are plain data in `elements` and whose length can change.
@@ -1933,6 +1915,45 @@ extension JSObject {
         return materializeLazyProperty(name, packed: packed)
     }
 
+    /// The own property `name` of an object for which `storesName` holds, after creating its value.
+    /// It is lazy only if each lookup makes the value anew.
+    func createdProperty(_ name: JSString, _ packed: PackedASCII?) -> JSShapeProperty? {
+        if let index = storedIndex(name, packed) {
+            // Creating the value changes the shape, but not the index.
+            if shape.property(at: index).attributes.contains(.lazy) { _ = property(at: index) }
+            return shape.property(at: index)
+        }
+        guard hostProperties?.lazy != nil, materializeLazyProperty(name, packed: packed) != nil,
+            let index = storedIndex(name, packed)
+        else { return nil }
+        return shape.property(at: index)
+    }
+
+    /// The stored property under a key, if the object exposes that one.
+    func exposedProperty(_ key: JSShapeKey) -> JSShapeProperty? {
+        guard let index = shape.index(of: key) else { return nil }
+        if case .string(let name) = key {
+            guard exposesStored(name.packedASCII) else { return nil }
+        } else if proxy != nil {
+            return nil
+        }
+        return shape.property(at: index)
+    }
+
+    /// The value of a slot that was found on an object of the same shape. Debug builds check that it
+    /// still belongs to `name`, when that is given.
+    @inline(__always)
+    func cachedValue(at slot: UInt32, of name: @autoclosure () -> JSString? = nil) -> JSValue {
+        assert(holds(slot, name()), "the property has moved")
+        return self.slot(slot)
+    }
+
+    private func holds(_ slot: UInt32, _ name: JSString?) -> Bool {
+        guard let name else { return true }
+        guard let index = shape.index(of: .string(name)) else { return false }
+        return shape.property(at: index).slot == slot && exposesStored(name.packedASCII)
+    }
+
     /// The value of a stored data property.
     @inline(__always)
     func storedData(packed: PackedASCII) -> JSValue? {
@@ -1970,17 +1991,6 @@ extension JSObject {
     private func storedIndex(_ name: JSString, _ packed: PackedASCII?) -> Int? {
         if let packed { return shape.index(packed: packed) }
         return shape.index(of: .string(name))
-    }
-
-    /// Where a name is stored, for `storedData(at:expecting:)`.
-    func storedIndex(packed: PackedASCII) -> Int? { shape.index(packed: packed) }
-
-    /// The value of the data property at an index from `storedIndex(packed:)`. Nil when another key,
-    /// or none, is stored there now.
-    @inline(__always)
-    func storedData(at index: Int, expecting packed: PackedASCII) -> JSValue? {
-        guard index < Int(shape.count), shape.key(at: index).isString(packed) else { return nil }
-        return storedData(at: index)
     }
 
     // MARK: Names

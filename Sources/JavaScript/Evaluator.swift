@@ -496,8 +496,7 @@ extension JSInterpreter {
                     case .target(.identifier(let identifier)) = properties[index].element.pattern
                 else { preconditionFailure() }
                 let packed = name.packedASCII
-                let site = UnsafeRawPointer(Unmanaged.passUnretained(identifier).toOpaque())
-                var propertyValue = try getNamed(value, name, packed: packed, site: site)
+                var propertyValue = try getNamed(value, name, packed: packed)
                 if isLexical {
                     scope.bindLexical(
                         packed: identifier.packed,
@@ -551,11 +550,17 @@ extension JSInterpreter {
             !array.hasStoredSymbols,
             let arrayValues,
             let initialArrayIteratorNext,
-            case .data(.object(let iteratorMethod))? = arrayPrototype.storedProperty(
-                .symbol(symbols.iterator)
-            )?.slot,
+            case .object(let iteratorMethod)? = data(
+                of: arrayPrototype,
+                .symbol(symbols.iterator),
+                &executionState.pointee.arrayIterator
+            ),
             iteratorMethod === arrayValues,
-            case .data(.object(let nextMethod))? = arrayIteratorPrototypeObject.ownProperty("next")?.slot,
+            case .object(let nextMethod)? = data(
+                of: arrayIteratorPrototypeObject,
+                .string("next"),
+                &executionState.pointee.arrayIteratorNext
+            ),
             nextMethod === initialArrayIteratorNext,
             count <= array.elements.count || array.elements.count == array.arrayLength
         else { return nil }
@@ -1307,8 +1312,7 @@ extension JSInterpreter {
             }
             let base = try evaluate(object, in: scope)
             if case .literal(.string(let name)) = key, !JSInterpreter.isNullish(base) {
-                let site = packed.flatMap { memberSite(for: object, packed: $0) }
-                return try getNamed(base, name, packed: packed, site: site)
+                return try getNamed(base, name, packed: packed)
             }
             let keyValue = try evaluate(key, in: scope)
             if let value = try fastGetElement(base, keyValue) { return value }
@@ -1605,8 +1609,7 @@ extension JSInterpreter {
             try step()
             let base = try evaluate(object, in: scope)
             if case .literal(.string(let name)) = key, !JSInterpreter.isNullish(base) {
-                let site = packed.flatMap { memberSite(for: object, packed: $0) }
-                return (try getNamed(base, name, packed: packed, site: site), base)
+                return (try getNamed(base, name, packed: packed), base)
             }
             let keyValue = try evaluate(key, in: scope)
             if let value = try fastGetElement(base, keyValue) { return (value, base) }
@@ -1897,8 +1900,7 @@ extension JSInterpreter {
                 let base = try evaluate(objectExpression, in: scope)
                 if case .literal(.string(let name)) = keyExpression, !JSInterpreter.isNullish(base) {
                     try step()
-                    let site = packed.flatMap { memberSite(for: objectExpression, packed: $0) }
-                    let existing = try getNamed(base, name, packed: packed, site: site)
+                    let existing = try getNamed(base, name, packed: packed)
                     guard
                         let value = try combineAssignment(
                             operation,

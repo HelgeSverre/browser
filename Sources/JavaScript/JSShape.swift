@@ -653,9 +653,11 @@ final class JSShape {
         flags.noteAttributes(of: table)
     }
 
-    /// Keeps places in creation order for properties that are added later, and returns the first.
+    /// Keeps places in creation order for properties that are added later, and returns the first. The
+    /// owner has these properties from now on, so a cache may no longer rely on their absence.
     func reserveSequences(_ count: Int) -> Int32 {
         assert(isDictionary, "a shared shape does not change")
+        if flags.contains(.absenceObserved) { loseIdentity() }
         return table.reserveSequences(count)
     }
 

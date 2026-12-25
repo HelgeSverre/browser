@@ -52,13 +52,55 @@ final class JSRegExpIntrinsics {
     weak var flags: JSObject?
     weak var flagGetters: FlagGetters?
 
+    /// The slots of the properties that a match uses, on prototypes of one shape.
+    private struct Places {
+        var shape: UInt32 = .max
+        var match: UInt32 = 0
+        var exec: UInt32 = 0
+        var flags: UInt32 = 0
+        /// In the order of the entries of the table.
+        var getters: [UInt32] = []
+    }
+
+    private var places = Places()
+
     func canMatch(_ prototype: JSObject, symbol: JSSymbol) -> Bool {
-        guard case .data(.object(let method)) = prototype.storedProperty(.symbol(symbol))?.slot,
-            method === match,
-            case .data(.object(let function)) = prototype.storedProperty("exec")?.slot, function === exec,
-            case .accessor(let getter?, _) = prototype.storedProperty("flags")?.slot, getter === flags
-        else { return false }
-        return flagGetters?.unchanged(on: prototype) == true
+        guard let flagGetters else { return false }
+        if prototype.shapeID != places.shape {
+            guard let found = findPlaces(on: prototype, symbol, flagGetters) else { return false }
+            places = found
+        }
+        func holds(_ slot: UInt32, _ function: JSObject?) -> Bool {
+            guard case .object(let object) = prototype.cachedValue(at: slot) else { return false }
+            return object === function
+        }
+        guard holds(places.match, match), holds(places.exec, exec), holds(places.flags, flags) else {
+            return false
+        }
+        let entries = flagGetters.entries
+        return entries.indices.allSatisfy { holds(places.getters[$0], entries[$0].function) }
+    }
+
+    /// Nil if a property is missing or changed between data and accessor.
+    private func findPlaces(on prototype: JSObject, _ symbol: JSSymbol, _ getters: FlagGetters) -> Places? {
+        func slot(_ key: JSPropertyKey, isAccessor: Bool) -> UInt32? {
+            guard let property = prototype.exposedProperty(JSShapeKey(key)),
+                isAccessor ? property.attributes.contains(.accessor) : property.attributes.isData
+            else { return nil }
+            return property.slot
+        }
+        guard let match = slot(.symbol(symbol), isAccessor: false),
+            let exec = slot("exec", isAccessor: false), let flags = slot("flags", isAccessor: true)
+        else { return nil }
+        let slots = getters.entries.compactMap { slot($0.key, isAccessor: true) }
+        guard slots.count == getters.entries.count else { return nil }
+        return Places(
+            shape: prototype.observedShapeID(absence: false) ?? .max,
+            match: match,
+            exec: exec,
+            flags: flags,
+            getters: slots
+        )
     }
 }
 

@@ -37,7 +37,7 @@ final class JSNamedCallee: JSCompiledCallee {
     override func resolve(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> (JSValue, JSValue)
     {
         let base = try object.value(interpreter, frame)
-        return (try name.read(base, interpreter, site: self), base)
+        return (try name.read(base, interpreter), base)
     }
 }
 

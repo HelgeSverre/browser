@@ -63,6 +63,7 @@ extension PackedASCII {
     }
 
     static let length: PackedASCII = "length".packedASCII!
+    static let prototype: PackedASCII = "prototype".packedASCII!
 
     /// Whether the text could be an array index.
     @inline(__always)
