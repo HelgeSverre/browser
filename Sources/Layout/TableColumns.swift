@@ -32,6 +32,8 @@ struct TableColumn {
     var minimum = 0.0
     var maximum = 0.0
     var percentage: Double?
+    /// The padding and borders that the percentage of a cell leaves out in fixed layout.
+    var percentageInset = 0.0
     /// Whether a length sets the width, so that other columns take free space first.
     var isConstrained = false
 
@@ -53,7 +55,8 @@ struct TableColumn {
         let automatic = columns.indices.filter { columns[$0].percentage == nil && !columns[$0].isConstrained }
         let goals = columns.map { column -> Double in
             guard let percentage = column.percentage else { return column.maximum }
-            return max(column.minimum, (target * percentage / 100).layoutUnit(scale: scale))
+            let size = (target * percentage / 100).layoutUnit(scale: scale)
+            return max(column.minimum, size + column.percentageInset)
         }
         for group in [percentages, constrained, automatic] where !group.isEmpty {
             let growth = columns.indices.map { goals[$0] - columns[$0].minimum }
@@ -77,7 +80,7 @@ struct TableColumn {
         } else if !fixed.isEmpty {
             distribute(remaining, over: fixed, into: &sizes, weights: goals, scale: scale)
         } else if !percentages.isEmpty {
-            let weights = columns.map { $0.percentage ?? 0 }
+            let weights = columns.map { target * ($0.percentage ?? 0) / 100 + $0.percentageInset }
             distribute(remaining, over: percentages, into: &sizes, weights: weights, scale: scale)
         } else {
             distribute(remaining, over: columns.indices, into: &sizes, scale: scale)
@@ -87,6 +90,11 @@ struct TableColumn {
 }
 
 extension Box {
+    /// CSS Sizing 3 §5.2.1. Padding that depends on the width of the table adds nothing to it.
+    fileprivate var hasPercentagePadding: Bool {
+        self["padding-left"].contains("%") || self["padding-right"].contains("%")
+    }
+
     var isPercentageColumnBarrier: Bool { isTableCell || isFlex || isGrid }
 
     /// CSS 2.2 §17.5.2. Fixed layout needs a table width that does not come from its content.
@@ -147,16 +155,20 @@ extension Engine {
         if let measure = state.measure, measure.basis == basis { return measure }
         let grid = state.grid
         let spacing = tableSpacing(box, basis: basis)
+        let isFixed = box.usesFixedTableLayout
         var columns = tableColumns(
             for: grid,
-            isFixed: box.usesFixedTableLayout,
+            isFixed: isFixed,
             basis: basis,
             spacing: spacing.horizontal
         )
-        // Percentages over 100% in total have no effect (CSS Tables 3 §3.8.2).
+        // Percentages over 100% in total have no effect (CSS Tables 3 §3.8.2). CSS says nothing
+        // about them in fixed layout, where other engines scale all of them down.
         var remaining = 100.0
+        let total = columns.reduce(0) { $0 + ($1.percentage ?? 0) }
         for index in columns.indices {
-            guard let percentage = columns[index].percentage else { continue }
+            guard var percentage = columns[index].percentage else { continue }
+            if isFixed, total > 100 { percentage *= 100 / total }
             let share = min(percentage, remaining)
             columns[index].percentage = share > 0 ? share : nil
             remaining -= share
@@ -223,6 +235,10 @@ extension Engine {
                 case .percentage(let percentage):
                     for index in slot.columns where open[index] {
                         columns[index].percentage = percentage / count
+                        // Other engines leave the insets out for a spanning cell.
+                        if slot.columnSpan == 1, slot.cell["box-sizing"] != "border-box" {
+                            columns[index].percentageInset = slot.cell.extras.width
+                        }
                     }
                 case nil: break
                 }
@@ -291,9 +307,7 @@ extension Engine {
     /// Rounds each cell's content widths up to a layout unit before they are
     /// shared across columns. Glyph advances can lie between units.
     private func measureCell(_ cell: Box, basis: Double) -> TableColumn {
-        // CSS Sizing 3 §5.2.1. Padding that depends on the width of the table adds nothing to it.
-        let isCyclic = cell["padding-left"].contains("%") || cell["padding-right"].contains("%")
-        let basis = isCyclic ? 0 : basis
+        let basis = cell.hasPercentagePadding ? 0 : basis
         let size = cellWidth(of: cell, basis: basis)
         var column = TableColumn()
         column.minimum = minimumContentWidth(of: cell, width: basis).layoutUnit(.up, scale: scale)
@@ -317,7 +331,7 @@ extension Engine {
 
     /// The width that a cell asks for, with its padding and borders.
     private func cellWidth(of cell: Box, basis: Double) -> DimensionHint? {
-        prepare(cell, width: basis)
+        prepare(cell, width: cell.hasPercentagePadding ? 0 : basis)
         let size = cell.tableSize("width", basis: basis)
         guard case .length(let length) = size else { return size }
         return .length(cell.borderBoxLength(length, extra: cell.extras.width))

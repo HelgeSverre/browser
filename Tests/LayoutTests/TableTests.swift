@@ -585,6 +585,46 @@ struct TableTests {
                 secondRow: "<td>c</td><td>d</td>",
                 expected: [300.0, 300.0]
             ),
+            // A percentage leaves out the padding of its cell, 20% of 500 + 20.
+            (
+                width: 500,
+                firstRow: #"<td style="width:20%;padding:0 10px">a</td><td>b</td><td>c</td>"#,
+                secondRow: "<td>d</td><td>e</td><td>f</td>",
+                expected: [120.0, 190.0, 190.0]
+            ),
+            (
+                width: 500,
+                firstRow:
+                    #"<td style="width:20%;padding:0 10px;box-sizing:border-box">a</td><td>b</td><td>c</td>"#,
+                secondRow: "<td>d</td><td>e</td><td>f</td>",
+                expected: [100.0, 200.0, 200.0]
+            ),
+            // The sizes 30 + 40 and 30 grow to 300, and 120 + 60 and 120 shrink to 240.
+            (
+                width: 300,
+                firstRow: #"<td style="width:10%;padding:0 20px">a</td><td style="width:10%">b</td>"#,
+                secondRow: "<td>c</td><td>d</td>",
+                expected: [210.0, 90.0]
+            ),
+            (
+                width: 240,
+                firstRow: #"<td style="width:50%;padding:0 30px">a</td><td style="width:50%">b</td>"#,
+                secondRow: "<td>c</td><td>d</td>",
+                expected: [144.0, 96.0]
+            ),
+            (
+                width: 300,
+                firstRow: #"<td style="width:80%">a</td><td style="width:80%">b</td><td>c</td>"#,
+                secondRow: "<td>d</td><td>e</td><td>f</td>",
+                expected: [150.0, 150.0, 0.0]
+            ),
+            // Padding does not push a cell out of its column.
+            (
+                width: 80,
+                firstRow: "<td>a</td><td>b</td>",
+                secondRow: #"<td style="padding:0 30px">c</td><td>d</td>"#,
+                expected: [40.0, 40.0]
+            ),
         ]
     )
     func fixedTableDistributesRemainingWidth(
@@ -795,6 +835,60 @@ struct TableTests {
             """#
         )
         #expect(page.frames("div").map { Double($0.height) } == [expected])
+    }
+
+    @Test(
+        "A scroll container with a percentage height fits its cell",
+        arguments: [
+            ("", "height:50px", "overflow:auto", 50), ("height:50px", "", "overflow:auto", 50),
+            // Other content sets the height of the row.
+            ("", "height:50px", "overflow:hidden", 90), ("", "", "overflow:auto", 90),
+        ] as [(String, String, String, Double)]
+    )
+    func fitsScrollerInCell(table: String, cell: String, scroller: String, expected: Double) {
+        let page = Rendering(
+            #"""
+            <table style="\#(table)"><tr><td style="\#(cell)">
+            <div style="height:100%;\#(scroller)"><p style="height:90px;margin:0"></div></table>
+            """#
+        )
+        #expect(page.frames("div").map { Double($0.height) } == [expected])
+        #expect(page.frames("table").map { Double($0.height) } == [expected])
+    }
+
+    // The main thread has the stack for this depth.
+    @MainActor @Test("Nested tables with percentage heights do not multiply the work of layout")
+    func nestsPercentageHeights() {
+        // Two passes for each table inside the two passes of the table around it would never finish.
+        let depth = 20
+        let start = #"<table style="height:50px"><tr><td><div style="height:100%">"#
+        let page = Rendering(
+            String(repeating: start, count: depth) + "<p>"
+                + String(repeating: "</div></table>", count: depth),
+            css: "p { height:100%; margin:0 }"
+        )
+        #expect(page.frames("p").map(\.height) == [50])
+    }
+
+    @Test(
+        "An absolutely positioned cell is a block with a size of its own",
+        arguments: [
+            ("width:40px;height:50px", CGSize(width: 40, height: 50)),
+            ("width:40px;min-height:50px", CGSize(width: 40, height: 50)),
+            ("width:100%;height:100%", CGSize(width: 200, height: 100)),
+        ]
+    )
+    func sizesPositionedCells(style: String, size: CGSize) {
+        let page = Rendering(
+            #"""
+            <div style="position:relative;width:200px;height:100px">
+            <p style="display:table-cell;position:absolute;\#(style)"></p></div>
+            <table><tr><td><b></b><td style="position:absolute;height:50px"><b></b><td><b></b></table>
+            """#
+        )
+        #expect(page.frames("p").map(\.size) == [size])
+        // It takes no part in the row either.
+        #expect(page.frames("table") == [CGRect(x: 0, y: 100, width: 40, height: 10)])
     }
 
     @Test(

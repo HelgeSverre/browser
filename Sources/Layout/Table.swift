@@ -11,12 +11,22 @@ struct TableBackground {
     let area: CGRect
 }
 
+struct TableConstraints: Equatable {
+    let width: Double
+    let height: Double?
+    let heightLimits: ClosedRange<Double>
+    let heightCoversCaptions: Bool
+}
+
 /// What one layout pass knows about a table before its columns have a width.
 final class TableState {
     let generation: UInt64
     let grid: TableGrid
     let borders: CollapsedBorders?
-    var measure: TableMeasure?
+    /// Measuring for another width resolves the padding of the cells again, so it ends the layout.
+    var measure: TableMeasure? { didSet { layout = nil } }
+    /// What the current positions of the cells and captions follow from, and the resulting height.
+    var layout: (constraints: TableConstraints, height: Double)?
     /// The space that captions take above and below the grid box, if there are any.
     var captions: Edges?
 
@@ -29,7 +39,8 @@ final class TableState {
 
 extension Box {
     var isTable: Bool { display == "table" || display == "inline-table" }
-    var isTableCell: Bool { display == "table-cell" }
+    /// CSS Display 3 §2.7 makes an absolutely positioned cell a block, which has no row.
+    var isTableCell: Bool { display == "table-cell" && !outOfFlow }
     var isTableCaption: Bool { display == "table-caption" }
     fileprivate var isAtTableBottom: Bool { self["caption-side"].lowercased() == "bottom" }
     var hasCollapsedBorders: Bool { isTable && self["border-collapse"] == "collapse" }
@@ -68,11 +79,11 @@ extension Engine {
             wrapChildren(of: box, in: "table-row") { $0.display != "table-row" }
         case "table-row":
             discardTableWhitespace(in: box, atEdges: true)
-            wrapChildren(of: box, in: "table-cell") { $0.display != "table-cell" }
+            wrapChildren(of: box, in: "table-cell") { !$0.isTableCell }
         default:
             guard box.children.contains(where: \.needsTableParent) else { return }
             discardTableWhitespace(in: box, atEdges: false)
-            wrapChildren(of: box, in: "table-row") { $0.display == "table-cell" }
+            wrapChildren(of: box, in: "table-row", where: \.isTableCell)
             let display = box.display == "inline" ? "inline-table" : "table"
             wrapChildren(of: box, in: display, where: \.isTableChild)
         }
@@ -115,7 +126,7 @@ extension Engine {
             )
             wrapper.children = Array(children[start..<end])
             if display == "table-row" {
-                wrapChildren(of: wrapper, in: "table-cell") { $0.display != "table-cell" }
+                wrapChildren(of: wrapper, in: "table-cell") { !$0.isTableCell }
             }
             result.append(wrapper)
             start = end
@@ -126,6 +137,12 @@ extension Engine {
 
 extension Box {
     var hasCaptions: Bool { tableState?.captions != nil }
+
+    fileprivate var isPercentageHeightScroller: Bool {
+        (overflow.allowsWheelX || overflow.allowsWheelY) && self["height"].contains("%")
+            && !display.hasPrefix("inline") && !isTable && !isReplaced && !usesTextControl && select == nil
+            && ["", "none"].contains(self["float"].lowercased())
+    }
 
     /// The captions belong to the table's box, but its background, borders and
     /// shadows belong to the grid box between them (CSS 2.2 §17.4).
@@ -173,9 +190,27 @@ extension Engine {
         // The contents of a query container can change with its size.
         if box.isQueryContainer { box.tableState = nil }
         let state = tableState(of: box)
+        let constraints = TableConstraints(
+            width: width,
+            height: height,
+            heightLimits: heightLimits,
+            heightCoversCaptions: heightCoversCaptions
+        )
+        // A cell with percentage heights lays out its contents twice. Without this, the time would
+        // double with every nested table.
+        if let layout = state.layout, layout.constraints == constraints { return layout.height }
+        let result = layoutTable(box, state: state, constraints: constraints)
+        state.layout = (constraints, result)
+        return result
+    }
+
+    private func layoutTable(_ box: Box, state: TableState, constraints: TableConstraints) -> Double {
+        let width = constraints.width
+        let height = constraints.height
+        let heightLimits = constraints.heightLimits
         let captions = layoutCaptions(of: box, width: width)
         state.captions = captions
-        let covered = heightCoversCaptions ? captions?.vertical ?? 0 : 0
+        let covered = constraints.heightCoversCaptions ? captions?.vertical ?? 0 : 0
         let gridHeight = tableGrid(
             box,
             state: state,
@@ -247,10 +282,25 @@ extension Engine {
         var cellBaselines = [Double?](repeating: nil, count: grid.slots.count)
         var cellHeights = Array(repeating: 0.0, count: grid.slots.count)
         var cellHints = [DimensionHint?](repeating: nil, count: grid.slots.count)
+        // CSS Tables 3 §3.10.4. Percentage heights in a cell resolve in a second pass against its final
+        // height, if the cell or the table has a definite one.
+        var needsHeight = Set<Int>()
         for (index, slot) in grid.slots.enumerated() {
             let cell = slot.cell
             let cellWidth = trackSpan(columns, range: slot.columns, gap: spacing.horizontal)
+            let hint = cell.tableSize("height", basis: 0)
+            cellHints[index] = hint
+            var isDefinite = percentageBasis != nil
+            if case .length = hint { isDefinite = true }
+            if isDefinite, !cell.hasNoPercentageHeightInFlowDescendants() { needsHeight.insert(index) }
+            // CSS Tables 3 §3.10.4. A scroll container that fits the cell adds nothing to its height.
+            let scrollers =
+                needsHeight.contains(index) ? cell.children.filter(\.isPercentageHeightScroller) : []
+            for scroller in scrollers { scroller.ignoresContentHeight = true }
             layout(cell, width: width, forcedWidth: cellWidth)
+            for scroller in scrollers { scroller.ignoresContentHeight = false }
+            // Padding can be wider than a column of fixed layout.
+            cell.frame.size.width = cellWidth
             // The cell's own height is a minimum for the row, not for its content.
             let height = cell.frame.height
             cellHeights[index] = height
@@ -259,8 +309,6 @@ extension Engine {
                 rowBaselines[slot.row] = max(rowBaselines[slot.row], baseline)
                 if slot.rowSpan == 1 { descents[slot.row] = max(descents[slot.row], height - baseline) }
             }
-            let hint = cell.tableSize("height", basis: 0)
-            cellHints[index] = hint
             guard slot.rowSpan == 1 else { continue }
             rows[slot.row].height = max(rows[slot.row].height, height)
             switch hint {
@@ -322,13 +370,10 @@ extension Engine {
             let cell = slot.cell
             let height = trackSpan(rowHeights, range: slot.rows, gap: spacing.vertical)
             var free = max(0, height - cellHeights[index])
-            // CSS Tables 3 §3.10.4. Percentage heights in a cell resolve in a second pass against its
-            // final height, if the cell or the table has a definite one.
-            var isDefinite = percentageBasis != nil
-            if case .length = cellHints[index] { isDefinite = true }
-            if isDefinite, !cell.hasNoPercentageHeightInFlowDescendants() {
+            if needsHeight.contains(index) {
                 let cellWidth = cell.frame.width
                 layout(cell, width: width, forcedWidth: cellWidth, forcedHeight: height)
+                cell.frame.size.width = cellWidth
                 free = cell.flowOffsetY
             }
             cell.frame.origin = CGPoint(x: columnOrigins[slot.column], y: 0)

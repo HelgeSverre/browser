@@ -882,6 +882,8 @@ final class Box {
     var tableState: TableState?
     /// This table's or cell's share of the borders of a collapsed table.
     var collapsedBorder: Edges?
+    /// Set while a table measures the row around a scroll container that fits its cell.
+    var ignoresContentHeight = false
     var flowOffsetY = 0.0
     let overflow: Overflow
     var overflowExtent = CGSize.zero
@@ -2477,8 +2479,14 @@ final class Engine {
         let stretchHeight = stretch.height ? height.map { max(0, $0 - box.margin.vertical) } : nil
         // The row reads a cell's own height, and it never limits the content (CSS 2.2 §17.5.3).
         let isCell = box.isTableCell
-        let ownHeight =
-            isCell ? nil : box.dimension("height", height ?? 0, percentagesAreAuto: height == nil)
+        let ownHeight: Double? =
+            if isCell {
+                nil
+            } else if box.ignoresContentHeight {
+                extra.height
+            } else {
+                box.dimension("height", height ?? 0, percentagesAreAuto: height == nil)
+            }
         let specifiedHeight = forcedHeight ?? ownHeight ?? stretchHeight
         let transferredWidth = specifiedHeight.flatMap { ratio?.width(forHeight: $0) }
         let specifiedWidth =
