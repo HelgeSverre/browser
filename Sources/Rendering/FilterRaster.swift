@@ -17,7 +17,8 @@ func clampedBlurSigma(radius: Double, scale: Double, width: Int, height: Int) ->
 }
 
 extension Raster {
-    mutating func applyFilters(_ filters: [FilterOperation], scale: Double) {
+    /// A blur reads transparent pixels beyond the edges, or a mirror image of the raster.
+    mutating func applyFilters(_ filters: [FilterOperation], scale: Double, mirrorsEdges: Bool = false) {
         let count = width * height
         guard count > 0, !filters.isEmpty else { return }
 
@@ -44,7 +45,14 @@ extension Raster {
             case .blur(let radius) where radius > 0:
                 let sigma = clampedBlurSigma(radius: radius, scale: scale, width: width, height: height)
                 if sigma > 0 {
-                    blurRGBA(source: &buffer, scratch: &scratch, width: width, height: height, sigma: sigma)
+                    blurRGBA(
+                        source: &buffer,
+                        scratch: &scratch,
+                        width: width,
+                        height: height,
+                        sigma: sigma,
+                        mirrorsEdges: mirrorsEdges
+                    )
                 }
 
             case .blur:
@@ -195,10 +203,22 @@ private func blurRGBA(
     scratch: inout [SIMD4<Float>],
     width: Int,
     height: Int,
-    sigma: Double
+    sigma: Double,
+    mirrorsEdges: Bool
 ) {
     if sigma > directGaussianMaxSigma {
-        boxBlur3PassRGBA(source: &source, scratch: &scratch, width: width, height: height, sigma: sigma)
+        boxBlur3PassRGBA(
+            source: &source,
+            scratch: &scratch,
+            width: width,
+            height: height,
+            sigma: sigma,
+            mirrorsEdges: mirrorsEdges
+        )
+        return
+    }
+    if mirrorsEdges {
+        mirroredGaussianBlur(source: &source, scratch: &scratch, width: width, height: height, sigma: sigma)
         return
     }
     gaussianBlur(source: &source, scratch: &scratch, width: width, height: height, sigma: sigma)
@@ -262,12 +282,17 @@ private func boxBlur3PassRGBA(
     scratch: inout [SIMD4<Float>],
     width: Int,
     height: Int,
-    sigma: Double
+    sigma: Double,
+    mirrorsEdges: Bool
 ) {
     let passes = boxBlurWindows(sigma: sigma)
     // Pad the 1D scratch line by the support of the last two passes so Pass 1 does
     // not truncate blurred energy outside 0..<count that Passes 2 and 3 diffuse back in.
-    let pad = min(passes[1].left + passes[2].left, max(width, height) * 2)
+    // Mirrored pixels need the support of all three.
+    let pad =
+        mirrorsEdges
+        ? passes.reduce(0) { $0 + max($1.left, $1.right) }
+        : min(passes[1].left + passes[2].left, max(width, height) * 2)
     var line = [SIMD4<Float>](repeating: .zero, count: max(width, height) + 2 * pad)
     var out = line
 
@@ -289,9 +314,11 @@ private func boxBlur3PassRGBA(
     let paddedW = width + 2 * pad
     for y in 0..<height {
         let row = y * width
-        for i in 0..<pad { line[i] = .zero }
+        for i in 0..<pad { line[i] = mirrorsEdges ? source[row + mirrored(i - pad, count: width)] : .zero }
         for x in 0..<width { line[pad + x] = source[row + x] }
-        for i in (pad + width)..<paddedW { line[i] = .zero }
+        for i in (pad + width)..<paddedW {
+            line[i] = mirrorsEdges ? source[row + mirrored(i - pad, count: width)] : .zero
+        }
         for (left, right) in passes {
             runLine(count: paddedW, left: left, right: right)
             swap(&line, &out)
@@ -301,9 +328,13 @@ private func boxBlur3PassRGBA(
 
     let paddedH = height + 2 * pad
     for x in 0..<width {
-        for i in 0..<pad { line[i] = .zero }
+        for i in 0..<pad {
+            line[i] = mirrorsEdges ? scratch[mirrored(i - pad, count: height) * width + x] : .zero
+        }
         for y in 0..<height { line[pad + y] = scratch[y * width + x] }
-        for i in (pad + height)..<paddedH { line[i] = .zero }
+        for i in (pad + height)..<paddedH {
+            line[i] = mirrorsEdges ? scratch[mirrored(i - pad, count: height) * width + x] : .zero
+        }
         for (left, right) in passes {
             runLine(count: paddedH, left: left, right: right)
             swap(&line, &out)

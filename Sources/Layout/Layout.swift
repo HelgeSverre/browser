@@ -2069,10 +2069,10 @@ final class Engine {
                 let changed = updated.changedNames(from: box.cascadedStyle)
                 guard changed.allSatisfy({ Self.paintOnlyProperties.contains($0) }) else { return false }
                 // Adding or removing a filter can change the containing block.
-                if changed.contains("filter") {
+                for name in ["filter", "backdrop-filter"] where changed.contains(name) {
                     if hasAbsoluteBoxes || update.attributesChanged { return false }
-                    let previous = box.cascadedStyle["filter"] ?? "none"
-                    if hasFixedBoxes, (previous == "none") != ((updated["filter"] ?? "none") == "none") {
+                    let previous = box.cascadedStyle[name] ?? "none"
+                    if hasFixedBoxes, (previous == "none") != ((updated[name] ?? "none") == "none") {
                         return false
                     }
                 }
@@ -2080,7 +2080,7 @@ final class Engine {
                 // Inline groups, fragment decorations and text visibility are baked into line commands.
                 if box.isInlineContainer || box.node.tag == "#text" {
                     if changed.contains(where: {
-                        ["opacity", "filter", "mix-blend-mode", "visibility"].contains($0)
+                        ["opacity", "filter", "backdrop-filter", "mix-blend-mode", "visibility"].contains($0)
                             || $0.hasPrefix("background-")
                             || $0.hasPrefix("border-")
                     }) {
@@ -2218,7 +2218,8 @@ final class Engine {
     ]
 
     private static let paintOnlyProperties: Set<String> = [
-        "accent-color", "background-attachment", "background-blend-mode", "background-clip",
+        "accent-color", "backdrop-filter", "background-attachment", "background-blend-mode",
+        "background-clip",
         "background-color", "background-image", "background-origin", "background-position",
         "background-repeat", "background-size", "border-bottom-color", "border-left-color",
         "border-right-color", "border-top-color", "box-shadow", "caret-color", "cursor", "filter",
@@ -2227,7 +2228,7 @@ final class Engine {
 
     private static let scrollGeometryInvalidatingProperties: Set<String> = [
         "visibility", "cursor", "pointer-events", "outline-style", "box-shadow",
-        "opacity", "filter", "clip-path", "transform", "mix-blend-mode",
+        "opacity", "filter", "backdrop-filter", "clip-path", "transform", "mix-blend-mode",
     ]
 
     func prepare(_ box: Box, width: Double) {

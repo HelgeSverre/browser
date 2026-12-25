@@ -152,6 +152,7 @@ package struct CSSResolvedStyle {
             "will-change", "container-name":
             return value
         case "box-shadow", "text-shadow": return shadows(value, box: property == "box-shadow")
+        case "filter", "backdrop-filter": return filters(value)
         case "background-position", "mask-position", "object-position":
             return splitTopLevel(value, separator: ",").map(position).joined(separator: ", ")
         case "transform-origin", "perspective-origin": return position(value)
@@ -241,6 +242,33 @@ package struct CSSResolvedStyle {
             while sizes.count < (box ? 4 : 3) { sizes.append("0px") }
             return ([color(ink, for: "")] + sizes + (inset ? ["inset"] : [])).joined(separator: " ")
         }.joined(separator: ", ")
+    }
+
+    /// Filter Effects 1 §7. Amounts are numbers, and the color of a shadow comes first.
+    private func filters(_ value: String) -> String {
+        guard let functions = CSSColorFilter.parse(value), !functions.isEmpty else { return value }
+        return functions.map { function in
+            switch function {
+            case .brightness(let amount): amountFunction("brightness", amount)
+            case .contrast(let amount): amountFunction("contrast", amount)
+            case .grayscale(let amount): amountFunction("grayscale", amount)
+            case .invert(let amount): amountFunction("invert", amount)
+            case .opacity(let amount): amountFunction("opacity", amount)
+            case .saturate(let amount): amountFunction("saturate", amount)
+            case .sepia(let amount): amountFunction("sepia", amount)
+            case .hueRotate(let angle): "hue-rotate(\(cssOMNumber(angle))deg)"
+            case .blur(let radius): "blur(\(absolute(radius, zero: true)))"
+            case .dropShadow(let x, let y, let blur, let ink):
+                "drop-shadow("
+                    + ([color(ink ?? "currentcolor", for: "")]
+                    + [x, y, blur ?? "0px"].map { absolute($0, zero: true) }).joined(separator: " ")
+                    + ")"
+            }
+        }.joined(separator: " ")
+    }
+
+    private func amountFunction(_ name: String, _ amount: Float) -> String {
+        "\(name)(\(cssOMNumber(Double("\(amount)") ?? Double(amount))))"
     }
 
     /// Replaces the lengths and percentages of the translations.

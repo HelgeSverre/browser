@@ -594,6 +594,7 @@ private final class PaintPass {
             parentPerspective: parentPerspective,
             clipPath: pageClip,
             isolates: order?.isolated.contains(ObjectIdentifier(box)) == true,
+            backdrop: isHidden || in3DContext ? nil : box.backdropFilter(at: bounds, in: local, space: space),
             recording: recording
         )
         let boxTransform = effects?.currentTransform ?? .identity
@@ -643,7 +644,7 @@ private final class PaintPass {
         }
         let start = result.displayList.commands.count
         // Other shapes clip the surface of the group.
-        let clipsDirectly = clipPath != nil && clipPath?.path == nil
+        let clipsDirectly = clipPath != nil && clipPath?.path == nil && effects?.clipShape == nil
         if let clipPath, clipsDirectly { append(clipPath, in: space) }
         let filterStart = result.displayList.commands.count
         let imageStart = recording?.uncachedImages.count ?? 0
@@ -664,6 +665,8 @@ private final class PaintPass {
                 result.displayList.commands.removeSubrange(start...)
             } else if let effects {
                 if let recording {
+                    // Scrolling changes the pixels behind the element.
+                    if effects.backdrop != nil { recording.supported = false }
                     if effects.transformEffect != nil {
                         if imageStart < recording.uncachedImages.count {
                             recording.supported = false
@@ -1517,6 +1520,7 @@ extension Engine {
         parentPerspective: Transform3D?,
         clipPath: BoxClip?,
         isolates: Bool,
+        backdrop: BackdropFilter?,
         recording: ScrollSnapshot.Recording?
     ) -> GroupEffects? {
         let base = box.groupEffects
@@ -1532,12 +1536,17 @@ extension Engine {
             ? box.resolvedTransform(in: pageBounds, parentPerspective: parentPerspective) : .identity
         guard
             base != nil || box.hasImageMask || !transform.isIdentity || liveTransform != nil || preserves3D
-                || hidesBackface || isolates || clipPath?.path != nil
+                || hidesBackface || isolates || clipPath?.path != nil || backdrop != nil
         else {
             return nil
         }
         var effects = base ?? GroupEffects(opacity: 1)
         effects.clipShape = clipPath?.path.map { ClipShape(path: $0.path, evenOdd: $0.evenOdd) }
+        effects.backdrop = backdrop
+        // The shape also clips the backdrop.
+        if backdrop != nil, let clipPath, case .rounded(let radii, _) = clipPath.outline {
+            effects.clipShape = ClipShape(path: radii.path(in: clipPath.bounds), evenOdd: false)
+        }
         effects.transform = transform
         effects.transformEffect = liveTransform?.sample
         effects.transformRelease = liveTransform?.release
@@ -1553,15 +1562,7 @@ extension Box {
     var groupEffects: GroupEffects? {
         let value = self["opacity"]
         let opacity = value.isEmpty || value == "1" ? 1 : normalizedComponent(value) ?? 1
-        let filter = self["filter"]
-        let rawOperations =
-            filter.isEmpty || filter == "none"
-            ? []
-            : filterOperations(filter, lengths: lengths, currentColor: color) ?? []
-        let operations = rawOperations.filter { operation in
-            if case .blur(let radius) = operation, radius <= 0 { return false }
-            return true
-        }
+        let operations = operations(ofFilter: "filter") ?? []
         let blendMode = blendMode
         guard opacity < 1 || !operations.isEmpty || opacityEffect != nil || blendMode != .normal else {
             return nil
@@ -1616,7 +1617,7 @@ extension Array where Element == DrawCommand {
         in3DContext: Bool = false,
         recording: ScrollSnapshot.Recording? = nil
     ) {
-        guard start < count else { return }
+        guard start < count || effects.backdrop != nil else { return }
         guard !effects.isAlwaysTransparent else {
             removeSubrange(start...)
             return
@@ -1627,7 +1628,7 @@ extension Array where Element == DrawCommand {
         let hasDescendantTransform = DrawCommand.hasTransformEffect(in: contents)
         effects.hasDescendantTransformEffect = hasDescendantTransform
         let hasLiveTransform = effects.transformEffect != nil || hasDescendantTransform
-        guard var bounds = DrawCommand.paintBounds(of: contents) else {
+        guard var bounds = effects.paintBounds(of: contents) else {
             if hasLiveTransform {
                 append(.group(bounds: .null, effects: effects, commands: contents))
             }

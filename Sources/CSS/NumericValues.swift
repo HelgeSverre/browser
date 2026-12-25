@@ -280,7 +280,7 @@ enum CSSPropertyValue {
         case "position":
             let keyword = input.asciiLowercased
             return ["static", "relative", "absolute", "fixed", "sticky"].contains(keyword) ? keyword : nil
-        case "filter":
+        case "filter", "backdrop-filter":
             if input.asciiLowercased == "none" { return "none" }
             return CSSColorFilter.parse(input) == nil ? nil : input
         case "object-position":

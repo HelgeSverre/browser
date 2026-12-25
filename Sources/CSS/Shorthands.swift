@@ -90,12 +90,13 @@ extension CSSParser {
             "object-fit", "box-decoration-break", "position":
             guard let value = CSSPropertyValue.normalized(value, for: name) else { return }
             output.append(declaration(name, value))
-        case "filter", "aspect-ratio":
+        case "filter", "backdrop-filter", "aspect-ratio":
             let lower = value.asciiLowercased
             guard
                 containsSubstitutionFunction(value)
                     || CSSPropertyValue.cssWideKeywords.contains(lower)
-                    || (name == "filter" ? CSSColorFilter.parse(value) != nil : CSSAspectRatio(value) != nil)
+                    || (name == "aspect-ratio"
+                        ? CSSAspectRatio(value) != nil : CSSColorFilter.parse(value) != nil)
             else { return }
             output.append(declaration(name, value))
         case "outline":

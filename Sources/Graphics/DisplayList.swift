@@ -218,7 +218,7 @@ public struct DisplayList: Sendable {
                     if boundsNeedUpdate {
                         let local: CGRect
                         if childResult.boundsChanged {
-                            var computed = DrawCommand.paintBounds(of: children) ?? .null
+                            var computed = effects.paintBounds(of: children) ?? .null
                             computed = effects.filterOutputBounds(for: computed)
                             local = effects.covered(computed)
                         } else {
@@ -382,6 +382,8 @@ public struct GroupEffects: Sendable {
     package var mask: GroupMask?
     package var clipShape: ClipShape?
     package var blendMode = BlendMode.normal
+    /// Filters the pixels behind the group. Its commands paint over the result.
+    package var backdrop: BackdropFilter?
     /// Maps the group's page coordinates into its parent's.
     package var transform = Transform3D.identity
     package var transformEffect: TransformEffect?
@@ -412,6 +414,13 @@ public struct GroupEffects: Sendable {
         if let mask { result = result.intersection(mask.bounds).intersection(mask.clip) }
         if let clipShape { result = result.intersection(clipShape.path.boundingBoxOfPath) }
         return result
+    }
+
+    /// The bounds of the commands and of the filtered backdrop.
+    package func paintBounds(of commands: [DrawCommand]) -> CGRect? {
+        let content = DrawCommand.paintBounds(of: commands)
+        guard let area = backdrop?.area else { return content }
+        return content.map { $0.union(area) } ?? area
     }
 
     /// The group paints only shadows cast by its commands, never the commands.
@@ -681,7 +690,7 @@ public struct GroupEffects: Sendable {
     }
 
     package func offset(_ point: CGPoint, snappingFillYTo scale: Double? = nil) -> Self {
-        guard needsRasterization || localBounds != nil else { return self }
+        guard needsRasterization || localBounds != nil || backdrop != nil else { return self }
         var moved = self
         if let mask {
             moved.mask?.bounds = mask.bounds.offsetBy(dx: point.x, dy: point.y)
@@ -689,6 +698,7 @@ public struct GroupEffects: Sendable {
             moved.mask?.commands = mask.commands.map { $0.offset(point, snappingFillYTo: scale) }
         }
         moved.clipShape = clipShape?.offset(point)
+        moved.backdrop?.area = (backdrop?.area ?? .null).offsetBy(dx: point.x, dy: point.y)
         if let localBounds {
             moved.localBounds = localBounds.offsetBy(dx: point.x, dy: point.y)
         }
@@ -717,6 +727,20 @@ public struct GroupEffects: Sendable {
     package init(opacity: Double, filters: [FilterOperation], opacityEffect: OpacityEffect? = nil) {
         self.opacity = min(1, max(0, opacity))
         self.opacityEffect = opacityEffect
+        self.filters = filters
+    }
+}
+
+/// Filters for the pixels behind a rounded rectangle in the group's local CSS coordinates. The blur
+/// mirrors the pixels at the edges of the area.
+package struct BackdropFilter: Sendable {
+    package var area: CGRect
+    package let radii: CornerRadii
+    package let filters: [FilterOperation]
+
+    package init(area: CGRect, radii: CornerRadii, filters: [FilterOperation]) {
+        self.area = area
+        self.radii = radii.fitted(to: area.size)
         self.filters = filters
     }
 }
@@ -801,6 +825,14 @@ extension DrawCommand {
         // Keep every clip and restore, even when all its children are culled.
         guard let bounds = paintBounds else { return true }
         return bounds.minY <= area.maxY && bounds.maxY >= area.minY
+    }
+
+    /// Whether a group filters the pixels that are already on the target.
+    package static func hasBackdropFilter(in commands: [DrawCommand]) -> Bool {
+        commands.contains { command in
+            guard case .group(_, let effects, let children) = command else { return false }
+            return effects.backdrop != nil || hasBackdropFilter(in: children)
+        }
     }
 
     package static func hasTransformEffect(in commands: [DrawCommand]) -> Bool {

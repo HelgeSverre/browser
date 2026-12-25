@@ -250,6 +250,13 @@ import Web
         ("grid-area: a", "grid-area", "a"),
         ("color: red; text-shadow: 1px 2px", "text-shadow", "rgb(255, 0, 0) 1px 2px 0px"),
         ("background: linear-gradient(red, blue) no-repeat", "background-repeat", "no-repeat"),
+        ("backdrop-filter: Blur(1em) SATURATE(50%)", "backdrop-filter", "blur(16px) saturate(0.5)"),
+        ("position: STICKY", "position", "sticky"),
+        ("overscroll-behavior: contain none", "overscroll-behavior", "contain none"),
+        ("overscroll-behavior: contain", "overscroll-behavior", "contain"),
+        ("scroll-margin: 1em -2px", "scroll-margin", "16px -2px"),
+        ("scroll-margin-block: 1px 2px", "scroll-margin", "1px 0px 2px"),
+        ("scroll-padding: 10% auto", "scroll-padding", "10% auto"),
     ])
     func computedShorthandsCombineTheirLonghands(css: String, property: String, value: String) async throws {
         let page = Page(

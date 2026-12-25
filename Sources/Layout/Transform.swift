@@ -33,7 +33,9 @@ extension Box {
     var preserves3D: Bool {
         guard self["transform-style"].lowercased() == "preserve-3d", !isInlineContainer else { return false }
         // CSS Transforms 2 §5: grouping properties force the used value to flat.
-        if clipsContents || hasClipPath || hasImageMask || blendMode != .normal { return false }
+        if clipsContents || hasClipPath || hasImageMask || blendMode != .normal || hasBackdropFilter {
+            return false
+        }
         let opacity = self["opacity"]
         if !opacity.isEmpty, opacity != "1", (normalizedComponent(opacity) ?? 1) < 1 { return false }
         let filter = self["filter"]

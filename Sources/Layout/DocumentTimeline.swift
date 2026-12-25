@@ -135,7 +135,8 @@ package final class DocumentTimeline {
         "opacity", "transform", "translate", "rotate", "scale",
     ]
     static let mainThreadPaintOnlyProperties: Set<String> = [
-        "accent-color", "background-attachment", "background-blend-mode", "background-clip",
+        "accent-color", "backdrop-filter", "background-attachment", "background-blend-mode",
+        "background-clip",
         "background-color", "background-image", "background-origin", "background-position",
         "background-position-x", "background-position-y", "background-repeat", "background-size",
         "border-bottom-color", "border-left-color", "border-right-color", "border-top-color",
