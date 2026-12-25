@@ -4,15 +4,21 @@ import JavaScript
 
 extension ScriptBridge {
     /// CSP §4.1.2. Reports each policy that blocks the request for an external script, whose violation has
-    /// no element. The policies are those of the script's preparation.
-    func reportScriptViolation(of url: URL, options: ScriptFetchOptions, under policies: ScriptPolicy) {
+    /// no element. The policies are those of the script's preparation. After a redirect to a blocked
+    /// `address`, the violation still names the requested URL.
+    func reportScriptViolation(
+        of url: URL,
+        at address: URL,
+        options: ScriptFetchOptions,
+        under policies: ScriptPolicy
+    ) {
         for (policy, elements, _) in policies.scriptPolicies {
             guard let elements,
                 !elements.allowsScript(
-                    url,
+                    address,
                     documentURL: policies.documentURL,
                     options: options,
-                    resolvedBlob: url.scheme?.lowercased() == "blob"
+                    resolvedBlob: address.scheme?.lowercased() == "blob"
                 )
             else { continue }
             fetches.reporting?.recordCSPViolation(

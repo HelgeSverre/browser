@@ -42,16 +42,17 @@ final class DocumentLoader {
         case module(Result<String, Error>)
     }
 
-    private enum GraphJob {
-        case dynamicImport(ModuleMap.DynamicImport)
-        case script(id: ObjectIdentifier, graph: ModuleMap.Graph, integrity: String, policy: ScriptPolicy)
-
-        var graph: ModuleMap.Graph {
-            switch self {
-            case .dynamicImport(let job): job.graph
-            case .script(_, let graph, _, _): graph
-            }
+    /// Each graph requests one module at a time, beside the other graphs.
+    private struct GraphJob {
+        enum Owner {
+            case dynamicImport(ModuleMap.DynamicImport)
+            case script(ObjectIdentifier, integrity: String, policy: ScriptPolicy)
         }
+
+        let owner: Owner
+        let graph: ModuleMap.Graph
+        /// Set while the next step has every module it needs.
+        var ready: ContinuousClock.Instant?
     }
 
     private struct CSSImageReply: Sendable {
@@ -61,7 +62,7 @@ final class DocumentLoader {
 
     private weak var map: ModuleMap?
     private var graphs: [GraphJob] = []
-    private var importReady: ContinuousClock.Instant?
+    private var fetchingModules: Set<URL> = []
     private var inbox = DocumentInbox<Reply>()
     private var cssImageInbox = DocumentInbox<CSSImageReply>()
     private var active: [RequestKey: Task<Void, Never>] = [:]
@@ -78,14 +79,14 @@ final class DocumentLoader {
         _ modules: DocumentModules,
         baseURL: @escaping () -> URL?,
         referrerPolicy: @escaping () -> ReferrerPolicy,
-        didReject: @escaping (ModuleMap.Request) -> Void
+        didReject: @escaping (ModuleMap.Request, URL) -> Void
     ) {
         map = modules.map
         modules.map.didReject = didReject
         modules.map.context.setDynamicImportHandler { [weak self] request in
             guard let self, let map = self.map else { throw JSError.type("Document module loader is closed") }
             let job = try map.beginImport(request, clientBase: baseURL(), policy: referrerPolicy())
-            self.graphs.append(.dynamicImport(job))
+            self.graphs.append(GraphJob(owner: .dynamicImport(job), graph: job.graph))
             return job.value
         }
     }
@@ -130,15 +131,13 @@ final class DocumentLoader {
             let referrer = ModuleMap.Referrer(
                 base: base,
                 credentials: credentials,
-                policy: policy.referrerPolicy,
+                policy: script.referrerPolicy ?? policy.referrerPolicy,
                 options: script.options.descendant()
             )
             graphs.append(
-                .script(
-                    id: id,
-                    graph: ModuleMap.Graph(identity, from: referrer),
-                    integrity: script.options.integrity,
-                    policy: policy
+                GraphJob(
+                    owner: .script(id, integrity: script.options.integrity, policy: policy),
+                    graph: ModuleMap.Graph(identity, from: referrer)
                 )
             )
         case .failure:
@@ -209,40 +208,46 @@ final class DocumentLoader {
     func nextDeadline(now: ContinuousClock.Instant) -> ContinuousClock.Instant? {
         guard hasPending, let resources else { return nil }
         let response = ordered.first.flatMap { waiting[$0]?.ready } ?? inbox.nextDeadline
-        if let importReady { return min(importReady, response ?? importReady) }
+        if let ready = graphs.compactMap(\.ready).min() { return min(ready, response ?? ready) }
         if let response { return response }
         if active.count < resources.session.requestConcurrency {
             // Host callbacks (for example a resize) may enqueue work outside a task.
             if !highPriority.isEmpty || !pending.isEmpty { return now }
-            if let graph = graphs.first?.graph, active[.node(ObjectIdentifier(graph))] == nil {
-                return now
-            }
+            if graphs.contains(where: canStart) { return now }
         }
         return nil
     }
 
+    /// A graph waits for a module that another graph is fetching.
+    private func canStart(_ job: GraphJob) -> Bool {
+        guard let map, job.ready == nil, active[.node(ObjectIdentifier(job.graph))] == nil else {
+            return false
+        }
+        return map.pendingFetch(in: job.graph).map { !fetchingModules.contains($0.url) } ?? true
+    }
+
     func startPending(policy: ScriptPolicy, now: @escaping @Sendable () -> ContinuousClock.Instant) {
         guard let resources else { return }
-        // One graph at a time populates the shared module map.
-        if let map, importReady == nil, let job = graphs.first, case let graph = job.graph,
-            active[.node(ObjectIdentifier(graph))] == nil
-        {
-            if let request = map.pendingFetch(in: graph) {
-                guard active.count < resources.session.requestConcurrency else { return }
-                var integrity = map.resolver.integrityMetadata(for: request.url)
-                var requestPolicy = policy
-                if case .script(_, _, let metadata, let policy) = job {
-                    requestPolicy = policy
-                    if !metadata.isEmpty, request.url.absoluteString == graph.entry { integrity = metadata }
-                }
-                start(ObjectIdentifier(graph), module: request, now: now) {
-                    [integrity, requestPolicy] in
-                    try await resources.module(request, policy: requestPolicy, integrity: integrity)
-                }
-            } else {
+        for index in graphs.indices where canStart(graphs[index]) {
+            let job = graphs[index]
+            guard let map, var request = map.pendingFetch(in: job.graph) else {
                 // A cached module has no network reply to timestamp. Keep its
                 // place even if a timer becomes overdue before the next poll.
-                importReady = now()
+                graphs[index].ready = now()
+                continue
+            }
+            guard active.count < resources.session.requestConcurrency else { continue }
+            request.integrity = map.resolver.integrityMetadata(for: request.url)
+            var requestPolicy = policy
+            if case .script(_, let integrity, let policy) = job.owner {
+                requestPolicy = policy
+                if !integrity.isEmpty, request.url.absoluteString == job.graph.entry {
+                    request.integrity = integrity
+                }
+            }
+            fetchingModules.insert(request.url)
+            start(ObjectIdentifier(job.graph), module: request, now: now) { [request, requestPolicy] in
+                try await resources.module(request, policy: requestPolicy)
             }
         }
         while active.count < resources.session.requestConcurrency {
@@ -315,51 +320,58 @@ final class DocumentLoader {
         execute: (Node, Delivery) throws -> Void
     ) throws -> Bool {
         guard let ready = nextDeadline(now: now), timer.map({ ready <= $0 }) ?? true else { return false }
-        let entry: DocumentInbox<Reply>.Entry?
-        if ready == importReady {
-            importReady = nil
-            entry = nil
-        } else {
-            entry = ordered.first.flatMap { waiting.removeValue(forKey: $0) } ?? inbox.take(before: timer)
-        }
-        if let entry {
-            let reply = entry.message
-            active.removeValue(forKey: .node(reply.id))
-            let delivery: Delivery
-            switch reply.content {
-            case .module(let reply): return try advanceGraph(with: reply, now: now)
-            case .resource(let response): delivery = .resource(response)
-            case .moduleScript(let entry): delivery = .module(entry)
-            }
-            if ordered.first == reply.id {
-                ordered.removeFirst()
-            } else if ordered.contains(reply.id) {
-                // Release the network slot even if an earlier script is outstanding.
-                waiting[reply.id] = entry
-                return true
-            }
-            if let node = elements.removeValue(forKey: reply.id) { try execute(node, delivery) }
+        if let index = graphs.firstIndex(where: { $0.ready == ready }) {
+            graphs[index].ready = nil
+            try advance(graphs[index], with: nil, now: now)
             return true
         }
-        return try advanceGraph(with: nil, now: now)
+        guard
+            let entry = ordered.first.flatMap({ waiting.removeValue(forKey: $0) })
+                ?? inbox.take(before: timer)
+        else { return false }
+        let reply = entry.message
+        active.removeValue(forKey: .node(reply.id))
+        let delivery: Delivery
+        switch reply.content {
+        case .module(let module):
+            fetchingModules.remove(module.request.url)
+            if let job = graphs.first(where: { ObjectIdentifier($0.graph) == reply.id }) {
+                try advance(job, with: module, now: now)
+            }
+            return true
+        case .resource(let response): delivery = .resource(response)
+        case .moduleScript(let entry): delivery = .module(entry)
+        }
+        if ordered.first == reply.id {
+            ordered.removeFirst()
+        } else if ordered.contains(reply.id) {
+            // Release the network slot even if an earlier script is outstanding.
+            waiting[reply.id] = entry
+            return true
+        }
+        if let node = elements.removeValue(forKey: reply.id) { try execute(node, delivery) }
+        return true
     }
 
-    private func advanceGraph(with reply: ModuleMap.Reply?, now: ContinuousClock.Instant) throws -> Bool {
-        guard let map, let job = graphs.first else { return false }
+    private func advance(_ job: GraphJob, with reply: ModuleMap.Reply?, now: ContinuousClock.Instant) throws {
+        guard let map else { return }
         var completed = true
-        defer { if completed { graphs.removeFirst() } }
-        switch job {
-        case .dynamicImport(let job):
-            completed = try map.advance(job, with: reply) == nil
-        case .script(let id, let graph, _, _):
-            let result = Result { try map.advance(graph, with: reply) }
+        // An evaluated module can start imports of its own.
+        defer { if completed { graphs.removeAll { $0.graph === job.graph } } }
+        switch job.owner {
+        case .dynamicImport(let pending):
+            completed = try map.advance(pending, with: reply) == nil
+        case .script(let id, _, _):
+            let result = Result { try map.advance(job.graph, with: reply) }
             if case .success(.some) = result {
                 completed = false
             } else {
-                inbox.post(Reply(id: id, content: .moduleScript(result.map { _ in graph.entry })), at: now)
+                inbox.post(
+                    Reply(id: id, content: .moduleScript(result.map { _ in job.graph.entry })),
+                    at: now
+                )
             }
         }
-        return true
     }
 
     func cancelAll() {
@@ -378,7 +390,7 @@ final class DocumentLoader {
         inbox = DocumentInbox()
         cssImageInbox = DocumentInbox()
         graphs.removeAll()
-        importReady = nil
+        fetchingModules.removeAll()
     }
 
 }
@@ -427,7 +439,7 @@ final class DocumentModules {
                 JSSourcePosition(address: base.absoluteString, line: $0.line, column: $0.column)
             },
             credentials: credentials,
-            policy: policy.referrerPolicy,
+            policy: script.referrerPolicy ?? policy.referrerPolicy,
             options: script.options.descendant()
         )
         return identity
@@ -435,7 +447,7 @@ final class DocumentModules {
 
     func prepareDependencies(
         of identity: String,
-        options: ScriptFetchOptions,
+        for script: DocumentScript,
         credentials: ScriptCredentials,
         policy: ScriptPolicy,
         resources: inout Resources
@@ -443,25 +455,24 @@ final class DocumentModules {
         let parent = ModuleMap.Referrer(
             base: resources.base,
             credentials: credentials,
-            policy: policy.referrerPolicy,
-            options: options.descendant()
+            policy: script.referrerPolicy ?? policy.referrerPolicy,
+            options: script.options.descendant()
         )
+        let integrity = script.options.integrity
         let graph = ModuleMap.Graph(identity, from: parent)
         try await withThrowingTaskGroup(of: ModuleMap.Reply.self) { group in
             var available = resources.session.requestConcurrency
             while true {
                 try Task.checkCancellation()
-                while available > 0, let request = try map.takeRequest(in: graph) {
-                    let metadata =
-                        request.url.absoluteString == graph.entry && !options.integrity.isEmpty
-                        ? options.integrity : map.resolver.integrityMetadata(for: request.url)
-                    group.addTask { [resources] in
+                while available > 0, var request = try map.takeRequest(in: graph) {
+                    request.integrity =
+                        request.url.absoluteString == graph.entry && !integrity.isEmpty
+                        ? integrity : map.resolver.integrityMetadata(for: request.url)
+                    group.addTask { [resources, request] in
                         let result: Result<Response, Error>
                         do {
                             try Task.checkCancellation()
-                            result = .success(
-                                try await resources.module(request, policy: policy, integrity: metadata)
-                            )
+                            result = .success(try await resources.module(request, policy: policy))
                         } catch {
                             result = .failure(error)
                         }

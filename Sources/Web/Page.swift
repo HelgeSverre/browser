@@ -3176,8 +3176,13 @@ public final class Page {
             )
         case .resource(.failure(let error)):
             recordScriptLoadFailure(error)
-            if case BrowserSessionError.policyRejected = error, let url = inserted.url {
-                bridge.reportScriptViolation(of: url, options: options, under: inserted.policy)
+            if let rejection = error as? ScriptRequestRejection {
+                bridge.reportScriptViolation(
+                    of: inserted.url ?? rejection.url,
+                    at: rejection.url,
+                    options: options,
+                    under: inserted.policy
+                )
             }
             try node.dispatchEvent(DOMEvent(type: "error"))
         case .resource(.success(let response)):
@@ -3197,7 +3202,7 @@ public final class Page {
 
     private func recordScriptLoadFailure(_ error: Error) {
         switch error {
-        case BrowserSessionError.policyRejected, BrowserSessionError.corsRejected:
+        case BrowserSessionError.policyRejected, BrowserSessionError.corsRejected, is ScriptRequestRejection:
             record(.scriptPolicyRejected)
         default: record(.resourceLoadFailure)
         }
@@ -3400,8 +3405,13 @@ public final class Page {
                 recordScriptLoadFailure(error)
                 try await runTask(using: bridge, session: resources.session) {
                     try withInsertionPoint(insertion, of: bridge) {
-                        if case BrowserSessionError.policyRejected = error, let url = URL(string: path) {
-                            bridge.reportScriptViolation(of: url, options: script.options, under: policy)
+                        if let rejection = error as? ScriptRequestRejection {
+                            bridge.reportScriptViolation(
+                                of: URL(string: path) ?? rejection.url,
+                                at: rejection.url,
+                                options: script.options,
+                                under: policy
+                            )
                         }
                         try node.dispatchEvent(DOMEvent(type: "error"))
                     }
@@ -3481,7 +3491,7 @@ public final class Page {
             let identity = try prepared.get()
             try await bridge.modules.prepareDependencies(
                 of: identity,
-                options: script.options,
+                for: script,
                 credentials: credentials,
                 policy: policy,
                 resources: &resources

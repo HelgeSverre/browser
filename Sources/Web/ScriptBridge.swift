@@ -392,9 +392,14 @@ final class ScriptBridge {
             modules,
             baseURL: { [weak self] in self?.documentBaseURL.flatMap { URL(string: $0.href) } },
             referrerPolicy: { [weak self] in self?.policy.referrerPolicy ?? .noReferrer },
-            didReject: { [weak self] request in
+            didReject: { [weak self] request, address in
                 guard let self else { return }
-                reportScriptViolation(of: request.url, options: request.referrer.options, under: policy)
+                reportScriptViolation(
+                    of: request.url,
+                    at: address,
+                    options: request.referrer.options.descendant(integrity: request.integrity),
+                    under: self.policy
+                )
             }
         )
         fetches.reporting?.document = document
