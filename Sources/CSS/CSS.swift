@@ -304,7 +304,7 @@ public struct StyleSheet: Sendable {
         func collect(_ declarations: [Declaration], for selector: Selector? = nil) {
             for declaration in declarations {
                 let name = declaration.name
-                if name == "background-image" || name == "mask-image" || name.hasPrefix("--") {
+                if imageProperties.contains(name) || name.hasPrefix("--") {
                     let value = declaration.value
                     guard value.utf8.contains(0x28) else { continue }
                     guard declaration.hasSubstitution || value.asciiLowercased.contains("url(") else {
@@ -356,7 +356,7 @@ public struct StyleSheet: Sendable {
         // A URL in a custom property only becomes a potential image through
         // substitution. Consume each property once, even for cyclic definitions.
         var images = Set<String>()
-        var needed = ["background-image", "mask-image"]
+        var needed = imageProperties
         while let name = needed.popLast() {
             guard let values = imageValues.removeValue(forKey: name) else { continue }
             for value in values {
@@ -467,7 +467,7 @@ public struct StyleSheet: Sendable {
             case "":
                 if let nested = supportsCondition(inner) { return nested }
                 return firstTopLevelColon(inner) != nil && supportsDeclaration(inner)
-            case "selector": return ElementSelector(validating: inner) != nil
+            case "selector": return ElementSelector(validating: inner)?.isSupported == true
             default: return false
             }
         }
@@ -680,7 +680,7 @@ public struct StyleSheet: Sendable {
             scope: local == nil ? nil : scope,
             rules: ownRules,
             inline: pseudoElement == nil ? node.attributeList["style"].map(CSSParser.declarations) ?? [] : [],
-            presentation: node.namespace == .svg && pseudoElement == nil ? svgPresentation(node) : []
+            presentation: pseudoElement == nil ? presentationDeclarations(node) : []
         )
         if !node.hidingReasons.isEmpty {
             result.isHidden = pseudoElement == nil
@@ -1183,12 +1183,13 @@ public struct StyleSheet: Sendable {
             )
         }
         var result: ComputedStyle
-        let (winners, hasAll) = cascadeWinners(
+        let cascade = cascadeWinners(
             for: matched,
             containers: containers,
             rootFontSize: rootFontSize
         )
-        if hasAll {
+        var winners = cascade.winners
+        if cascade.hasAll {
             var candidates = cascadeCandidates(
                 for: matched,
                 containers: containers,
@@ -1198,6 +1199,9 @@ public struct StyleSheet: Sendable {
                 applyAll(resets, to: &candidates, inheriting: parent)
             }
             result = cascadedValues(candidates, inheriting: parent)
+            for name in ["padding-left", "padding-right"] {
+                winners[name] = Candidate.winner(candidates[name] ?? [])
+            }
         } else {
             result = cascadedValues(winners: winners, inheriting: parent) { name in
                 cascadeCandidates(for: matched, containers: containers, rootFontSize: rootFontSize) {
@@ -1235,6 +1239,14 @@ public struct StyleSheet: Sendable {
             }
             result["overflow-x"] = computed(x, opposite: y)
             result["overflow-y"] = computed(y, opposite: x)
+        }
+        // HTML §15.3.8 pads a list at its inline start. The cascade stores that side as the left one, so
+        // the default moves when the list is right to left, unless the page sets the right side.
+        if result["direction"]?.asciiLowercased == "rtl", let start = winners["padding-left"],
+            start.origin == .userAgent, start.declaration.isInlineStart
+        {
+            result["padding-left"] = nil
+            if winners["padding-right"] == nil { result["padding-right"] = start.declaration.value }
         }
         return resolvingFloat(in: result)
     }
@@ -1307,6 +1319,7 @@ public struct StyleSheet: Sendable {
         name == "image-rendering" || name == "overflow-x" || name == "overflow-y" || name == "text-overflow"
             || name.hasPrefix("animation-") || name.hasPrefix("transition-")
             || CSSPropertyValue.lineProperties.contains(name)
+            || name.hasPrefix("counter-") || name.hasPrefix("list-style-")
     }
 
     private func resolvingFloat(in style: ComputedStyle) -> ComputedStyle {
@@ -1430,7 +1443,7 @@ public struct StyleSheet: Sendable {
         var sourceOrder = 0
         for (styleRule, rule) in parsed.enumerated() {
             if !rule.containers.isEmpty { result.hasContainerQueries = true }
-            for selector in rule.selectors {
+            for selector in rule.selectors where !selector.isUnsupported {
                 actions.formUnion(selector.userActions)
                 sourceOrder += 1
                 let selectorRule = SelectorRule(
@@ -1665,6 +1678,16 @@ private let svgPresentationProperties = svgPaintProperties.union([
 ])
 private let svgViewportProperties = svgPresentationProperties.union(["width", "height"])
 
+private let imageProperties = ["background-image", "mask-image", "list-style-image"]
+
+private func presentationDeclarations(_ node: Node) -> [Declaration] {
+    switch node.namespace {
+    case .html: listPresentation(node)
+    case .svg: svgPresentation(node)
+    default: []
+    }
+}
+
 private func svgPresentation(_ node: Node) -> [Declaration] {
     let properties = node.tag == "svg" ? svgViewportProperties : svgPresentationProperties
     return properties.compactMap { name in
@@ -1746,6 +1769,8 @@ struct Declaration: Sendable {
     let value: String
     let important: Bool
     var pendingShorthand: String?
+    /// Whether a declaration of the left side names the inline start.
+    var isInlineStart = false
     let hasSubstitution: Bool
     let wideKeyword: CSSWideKeyword?
 

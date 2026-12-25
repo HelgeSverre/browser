@@ -243,11 +243,20 @@ public final class LayoutEngine {
 
     /// Rebuild the edited element's boxes to bind the new text nodes. Other
     /// elements keep their cascade, but line breaks can affect the whole flow.
-    package func reflowText(in element: Node) {
+    package func reflowText(in element: Node) { reflowText(in: [ObjectIdentifier(element)]) }
+
+    private func reflowText(in elements: Set<ObjectIdentifier>) {
         textIndex = nil
         engine.textMeasurements.removeAll(keepingCapacity: true)
-        root = engine.reflow(root, rebuilding: element)
+        root = engine.reflow(root, rebuilding: elements)
         engine.layoutDocument(root)
+    }
+
+    /// Shape fields again after an edit or a caret move. Selectors that depend on a value go
+    /// through `updateUserActions`, so typing never restyles the document.
+    package func reflowTextControls(_ controls: Set<ObjectIdentifier>) {
+        reflowText(in: controls)
+        didLayoutEmbeddedViewports?(embeddedViewports())
     }
 
     /// Image arrivals don't change selector matches. Keep the cascade even
@@ -642,14 +651,8 @@ public final class LayoutEngine {
     /// A missing indicated part leaves the viewport in place.
     package func fragmentScrollOffset(_ raw: String, from current: Double) -> Double {
         guard !raw.isEmpty else { return 0 }
-        let elements = root.node.descendants
-        func indicated(_ name: String) -> Node? {
-            elements.first { $0["id"] == name }
-                ?? elements.first { $0.namespace == .html && $0.tag == "a" && $0["name"] == name }
-        }
-        let decoded = raw.removingPercentEncoding ?? raw
-        guard let target = indicated(raw) ?? (decoded != raw ? indicated(decoded) : nil) else {
-            return decoded.lowercased() == "top" ? 0 : current
+        guard let target = root.node.elementIndicated(by: raw) else {
+            return (raw.removingPercentEncoding ?? raw).lowercased() == "top" ? 0 : current
         }
 
         // Use unclipped client rectangles so wrapped inlines and overflow descendants
@@ -814,6 +817,19 @@ final class Box {
     var styleChildren: [Box] { childrenBeforeFlattening ?? children }
     fileprivate var hiddenChildren: [Node] = []
     var display: String
+    var isListItem: Bool
+    var generatedContent: [GeneratedContent.Item] = []
+    var counterChanges: CounterChanges?
+    /// The counters around a query container, for contents that change during layout.
+    var outerCounters: CounterScopes?
+    /// Set on the box of a `::marker`.
+    var markerContent: MarkerContent?
+    var markerImage: (image: CGImage, color: Color)?
+    /// The box of a `::marker` or its text.
+    var isMarkerPart = false
+    var isOutsideMarker = false
+    /// The baseline of the first line that this box lays out itself, below its content edge.
+    var firstLineBaseline: Double?
     var font: CTFont { fontCascade.primary }
     private(set) var fontCascade: FontCascade
     let scale: Double
@@ -948,7 +964,7 @@ final class Box {
         return [snapshot] + ancestorContainers
     }
     var hasViewportTypography = false
-    var outOfFlow: Bool { positioning == .absolute || positioning == .fixed }
+    var outOfFlow: Bool { positioning == .absolute || positioning == .fixed || isOutsideMarker }
     var order: Int { Int(self["order"]) ?? 0 }
     var flow: [Box] {
         children.filter {
@@ -1075,7 +1091,7 @@ final class Box {
         ancestorContainers = containers
         ancestorContainerWidth = containers.first(where: { $0.width != nil })?.width
         ancestorContainerHeight = containers.first(where: { $0.height != nil })?.height
-        display = LegacyFlexbox.usedDisplay(style)
+        (display, isListItem) = Self.usedDisplay(LegacyFlexbox.usedDisplay(style))
         let resolvedPositioning: Positioning
         switch style["position"] {
         case nil, "", "static": resolvedPositioning = .static
@@ -1307,7 +1323,7 @@ final class Box {
         }
 
         if changedKeys.contains("display") || changedKeys.contains("position") {
-            display = LegacyFlexbox.usedDisplay(style)
+            (display, isListItem) = Self.usedDisplay(LegacyFlexbox.usedDisplay(style))
             return (true, true, true)
         }
 
@@ -1533,7 +1549,10 @@ final class Engine {
     /// Counts the changes that can leave the unused contents of a query container out of date.
     private var cascadeGeneration: UInt64 = 0
     private(set) var inlineOutlines = Set<ObjectIdentifier>()
-    private(set) var generatedAttributes = Set<String>()
+    var generatedAttributes = Set<String>()
+    /// Whether a box that was built since the last full build shows a counter.
+    var usesCounters = false
+    weak var counterRoot: Box?
     private(set) var topLayerBoxes: [ObjectIdentifier: Box] = [:]
 
     func discardOtherContainerContents() { cascadeGeneration &+= 1 }
@@ -1574,9 +1593,11 @@ final class Engine {
         value.isFinite && value > 0 ? value : 1
     }
 
-    func reflow(_ box: Box, parent: Box? = nil, rebuilding element: Node? = nil) -> Box {
+    func reflow(_ box: Box, parent: Box? = nil, rebuilding elements: Set<ObjectIdentifier> = []) -> Box {
         let flattened = box.childrenBeforeFlattening != nil
-        if box.node === element || (element == nil && (box.hasViewportTypography || flattened)) {
+        if elements.contains(ObjectIdentifier(box.node))
+            || (elements.isEmpty && (box.hasViewportTypography || flattened))
+        {
             return build(box.node, parent: parent)
         }
         if parent == nil { topLayerBoxes.removeAll(keepingCapacity: true) }
@@ -1591,7 +1612,7 @@ final class Engine {
         if box.isTopLayer && box.display != "none" {
             topLayerBoxes[ObjectIdentifier(box.node)] = box
             if let backdrop = box.backdrop {
-                if element == nil && backdrop.hasViewportTypography {
+                if elements.isEmpty && backdrop.hasViewportTypography {
                     box.backdrop = buildBackdrop(for: box.node, parent: box)
                 } else {
                     backdrop.viewport = viewport
@@ -1607,9 +1628,14 @@ final class Engine {
             box.childrenBeforeFlattening = nil
         }
         for index in box.children.indices {
-            box.children[index] = reflow(box.children[index], parent: box, rebuilding: element)
+            box.children[index] = reflow(
+                box.children[index],
+                parent: box.isAnonymousBox ? parent : box,
+                rebuilding: elements
+            )
         }
         if flattened { prepareFormattingChildren(of: box) }
+        if parent == nil { resolveCounters(in: box) }
         return box
     }
 
@@ -1623,6 +1649,7 @@ final class Engine {
             generatedAttributes.removeAll(keepingCapacity: true)
             topLayerBoxes.removeAll(keepingCapacity: true)
             hasQueryContainers = false
+            usesCounters = false
             hasFixedBoxes = false
             hasAbsoluteBoxes = false
             hasPositionedBoxes = false
@@ -1640,6 +1667,7 @@ final class Engine {
             inlineOutlines.insert(ObjectIdentifier(node))
         }
         box.hasViewportTypography = responsiveFont
+        box.counterChanges = CounterChanges(style: style, isListItem: box.isListItem)
         if box.isQueryContainer {
             hasQueryContainers = true
             let est = estimateContainerSize(for: box, parent: parent)
@@ -1649,6 +1677,7 @@ final class Engine {
             )
         }
         buildChildren(of: box)
+        if parent == nil { resolveCounters(in: box) }
         return box
     }
 
@@ -1667,6 +1696,10 @@ final class Engine {
                 box.children = [build(Node(tag: "#text", data: label), parent: box)]
             }
         } else if box.display != "none", !box.isReplaced, !box.usesTextControl {
+            if box.isListItem, let marker = buildMarker(for: box) {
+                box.children.append(marker)
+                box.hasViewportTypography = box.hasViewportTypography || marker.hasViewportTypography
+            }
             if let generated = buildGenerated("before", for: node, parent: box) {
                 box.children.append(generated)
                 box.hasViewportTypography = box.hasViewportTypography || generated.hasViewportTypography
@@ -1742,6 +1775,7 @@ final class Engine {
             }
         } else {
             rebuildChildren(of: box)
+            resolveCounters(inContainer: box)
         }
         timeline?.applyEffects(toContentsOf: box, fonts: fonts, sheet: sheet)
     }
@@ -1797,7 +1831,7 @@ final class Engine {
         if box.isLegacyFlexbox { wrapInlineChildren(of: box) }
     }
 
-    private func hasViewportTypography(_ cascaded: ComputedStyle) -> Bool {
+    func hasViewportTypography(_ cascaded: ComputedStyle) -> Bool {
         ["font-size", "line-height", "letter-spacing", "word-spacing", "text-indent"].contains { key in
             guard let value = cascaded[key]?.lowercased() else { return false }
             // Skip substring searches for absolute and font-relative lengths.
@@ -1805,13 +1839,6 @@ final class Engine {
             else { return false }
             return ["vw", "vh", "vi", "vb", "vmin", "vmax", "cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax"]
                 .contains { value.contains($0) }
-        }
-    }
-
-    private func generatedText(_ value: String?, on node: Node) -> String? {
-        GeneratedContent.text(from: value) { name in
-            generatedAttributes.insert(name)
-            return node[name]
         }
     }
 
@@ -1835,10 +1862,11 @@ final class Engine {
 
     private func buildGenerated(_ pseudoElement: String, for node: Node, parent: Box) -> Box? {
         guard let rules = sheet.matchGeneratedContent(node, pseudoElement: pseudoElement) else { return nil }
-        let style = cascadedStyle(for: node, parent: parent, rules: rules)
-        guard let content = generatedText(style["content"], on: node) else {
+        let cascaded = cascadedStyle(for: node, parent: parent, rules: rules)
+        guard let content = generatedContent(cascaded["content"], on: node) else {
             return nil
         }
+        let style = resolvedFontSize(in: cascaded, parent: parent)
         let generated = Node(tag: "#generated")
         // The pseudo box is never inserted into `node.children`. Its private
         // parent link lets existing inline interaction lookup reach the
@@ -1852,12 +1880,10 @@ final class Engine {
             isGenerated: true,
             pseudoElement: pseudoElement
         )
-        box.hasViewportTypography = hasViewportTypography(style)
-        if !content.isEmpty {
-            let text = Node(tag: "#text", data: content)
-            text.parent = generated
-            box.children = [build(text, parent: box)]
-        }
+        box.hasViewportTypography = hasViewportTypography(cascaded)
+        box.counterChanges = CounterChanges(style: style, isListItem: box.isListItem)
+        addText(content, to: box)
+        if box.isListItem, let marker = buildMarker(for: box) { box.children.insert(marker, at: 0) }
         return box.display == "none" ? nil : box
     }
 
@@ -1881,6 +1907,7 @@ final class Engine {
         }
 
         let source = node.tag == "#generated" ? node.parent ?? node : node
+        if pseudoElement == "marker", let parent { return markerStyle(for: source, parent: parent) }
         let rules: StyleSheet.MatchedRules
         if let pseudoElement {
             rules = sheet.match(source, pseudoElement: pseudoElement)
@@ -1999,12 +2026,11 @@ final class Engine {
         let shouldRecascade: Bool
         let isAncestor: Bool
         if let changedIDs = update.changedIDs, let ancestorIDs = update.ancestorIDs {
-            let isAnonymous = box.node.tag == "#anonymous-box"
             let isGeneratedChanged =
                 box.isGenerated
                 && box.node.parent.map { changedIDs.contains(ObjectIdentifier($0)) } == true
             let isSelfChanged = changedIDs.contains(nodeID) || isGeneratedChanged
-            isAncestor = ancestorIDs.contains(nodeID) || isAnonymous
+            isAncestor = ancestorIDs.contains(nodeID) || box.isAnonymousBox
             if parent != nil, !parentInheritedChanged, !isSelfChanged, !isSVGInvalidated, !isAncestor {
                 return true
             }
@@ -2022,6 +2048,18 @@ final class Engine {
             return false
         }
         if box.backdrop != nil, shouldRecascade { return false }
+        if box.isAnonymousBox {
+            for child in box.styleChildren
+            where !updatePaintStyles(
+                child,
+                parent: parent,
+                parentInheritedChanged: parentInheritedChanged,
+                update: &update
+            ) {
+                return false
+            }
+            return true
+        }
 
         var styleChanged = false
         if shouldRecascade {
@@ -2030,7 +2068,7 @@ final class Engine {
             if update.attributesChanged, !box.hasViewportTypography, hasViewportTypography(cascaded) {
                 return false
             }
-            let updated = box.isGenerated ? cascaded : resolvedFontSize(in: cascaded, parent: parent)
+            let updated = resolvedFontSize(in: cascaded, parent: parent)
             if updated != box.cascadedStyle {
                 styleChanged = true
                 let changed = updated.changedNames(from: box.cascadedStyle)
@@ -2144,10 +2182,10 @@ final class Engine {
     }
 
     private func generatedContentMatches(_ box: Box) -> Bool {
-        for (pseudo, child) in [("before", box.styleChildren.first), ("after", box.styleChildren.last)] {
-            let existing = child.flatMap {
-                $0.pseudoElement == pseudo ? $0.children.first?.node.data ?? "" : nil
-            }
+        if box.isListItem, !markerMatches(box) { return false }
+        let children = box.styleChildren.dropFirst(box.markerBox == nil ? 0 : 1)
+        for (pseudo, child) in [("before", children.first), ("after", children.last)] {
+            let existing = child.flatMap { $0.pseudoElement == pseudo ? $0.generatedContent : nil }
             guard let rules = sheet.matchGeneratedContent(box.node, pseudoElement: pseudo) else {
                 if existing != nil { return false }
                 continue
@@ -2160,13 +2198,13 @@ final class Engine {
             )
             let expected =
                 style["display"] == "none"
-                ? nil : generatedText(style["content"], on: box.node)
+                ? nil : generatedContent(style["content"], on: box.node)
             if existing != expected { return false }
         }
         return true
     }
 
-    private static let textInheritedProperties = [
+    static let textInheritedProperties = [
         "font-family", "font-size", "font-weight", "font-width", "font-style", "color", "letter-spacing",
         "word-spacing", "line-height", "white-space-collapse", "text-wrap-mode", "text-wrap-style",
         "text-transform", "text-shadow",
@@ -2487,6 +2525,7 @@ final class Engine {
         box.overflowExtent = .zero
         box.startOverflow = 0
         box.ellipsized = nil
+        box.firstLineBaseline = nil
         box.lines.removeAll(keepingCapacity: true)
         box.textStrokes.removeAll(keepingCapacity: true)
         box.textSources.removeAll(keepingCapacity: true)
@@ -2608,7 +2647,7 @@ final class Engine {
             for child in box.children {
                 let topLayer = child.isTopLayer
                 let fixed = child.positioning == .fixed || topLayer
-                if child.outOfFlow {
+                if child.outOfFlow, !child.isOutsideMarker {
                     // Painting and hit testing still walk the original parent chain,
                     // except top-layer elements which use the initial containing block.
                     let area =

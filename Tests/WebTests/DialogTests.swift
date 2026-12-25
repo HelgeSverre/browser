@@ -547,6 +547,7 @@ import Testing
                   #bgBtn { position: fixed; left: 10px; top: 10px; width: 80px; height: 30px; }
                   #bgLink { position: fixed; left: 10px; top: 50px; width: 80px; height: 20px; display: block; }
                   #modal { position: fixed; left: 150px; top: 10px; width: 120px; height: 80px; margin: 0; padding: 0; border: 0; }
+                  #modal::backdrop { pointer-events: none; }
                   #insideBtn { width: 100px; height: 30px; }
                 </style>
                 <button id=bgBtn>Outside</button>
@@ -628,6 +629,91 @@ import Testing
         #expect(page.title.contains("insideBtn:click"))
         #expect(!page.title.contains("bgBtn:"))
         #expect(!page.title.contains("bgLink:"))
+    }
+
+    @Test func backdropInputTargetsTheTopmostDialog() async throws {
+        let page = Page(
+            html: """
+                <style>
+                  body { margin: 0; height: 600px }
+                  #behind { position: fixed; inset: 0 }
+                  dialog { inset: 20px auto auto 20px; margin: 0; border: 0; padding: 0; width: 60px; height: 40px }
+                  dialog::backdrop { cursor: crosshair }
+                  p { margin: 0; height: 200px }
+                </style>
+                <div id=behind></div>
+                <dialog id=first></dialog>
+                <dialog id=second><p id=content></p></dialog>
+                <script>
+                  const log = [];
+                  addEventListener("click", event => {
+                    const { target, clientX, clientY } = event;
+                    log.push(target.id + "/" + document.elementFromPoint(clientX, clientY).id);
+                    document.title = log.join();
+                    if (target.localName === "dialog") target.close();
+                  }, true);
+                  first.showModal();
+                  second.showModal();
+                </script>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        let viewport = CGSize(width: 200, height: 150)
+        try await page.prepare(session: session, viewport: LayoutViewport(size: viewport))
+        #expect(page.diagnostics.isEmpty)
+        let behind = try #require(page.document.descendants.first { $0["id"] == "behind" })
+        let first = try #require(page.document.descendants.first { $0["id"] == "first" })
+        let second = try #require(page.document.descendants.first { $0["id"] == "second" })
+        let inside = CGPoint(x: 30, y: 30)
+        let outside = CGPoint(x: 150, y: 100)
+
+        func send(_ phase: AutomationPointerPhase, at point: CGPoint) async throws {
+            _ = try await page.automationDispatchPointer(
+                phase: phase,
+                x: point.x,
+                y: point.y,
+                button: phase == .move ? "none" : "left",
+                buttons: phase == .down ? 1 : 0,
+                viewport: viewport,
+                session: session
+            )
+        }
+        func click(at point: CGPoint) async throws {
+            try await send(.down, at: point)
+            try await send(.up, at: point)
+        }
+        func wheel(at point: CGPoint) async throws -> Double {
+            try await page.automationDispatchWheel(
+                x: point.x,
+                y: point.y,
+                deltaX: 0,
+                deltaY: 30,
+                viewport: viewport,
+                session: session
+            ).newScrollY
+        }
+
+        try await send(.move, at: outside)
+        #expect(second.userActionState.contains(.hover))
+        #expect(!first.userActionState.contains(.hover) && !behind.userActionState.contains(.hover))
+        // The cursor comes from the pseudo-element, not from the dialog.
+        let regions = page.inputRegions(in: page.layout(viewport: viewport))
+        #expect(regions.last { $0.contains(outside) }?.cursor == "crosshair")
+        #expect(regions.last { $0.contains(inside) }?.cursor == "auto")
+        // The backdrop is outside the dialog's scroll container, so the wheel moves the page.
+        #expect(try await wheel(at: outside) == 30)
+        #expect(try await wheel(at: inside) == 0)
+
+        try await click(at: inside)
+        #expect(second.isModalDialog)
+        try await click(at: outside)
+        #expect(!second.isModalDialog && first.isModalDialog)
+        try await click(at: outside)
+        #expect(!first.isModalDialog)
+        try await click(at: outside)
+        #expect(page.title == "content/content,second/second,first/first,behind/behind")
     }
 
     @Test func modalDialogExcludesBackgroundTextFromFindAndSelection() async throws {

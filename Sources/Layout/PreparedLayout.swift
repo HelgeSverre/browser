@@ -93,6 +93,9 @@ extension Engine {
         discardOtherContainerContents()
         var update = ImageUpdate.paint
         root.visitStyleTree { box in
+            if box.isListItem, box["list-style-image"].contains("("), !markerMatches(box) {
+                update = .rebuild
+            }
             let resolved =
                 box.node.tag == "img" || box.node.tag == "video"
                 ? provider(box.node, viewport).image : nil

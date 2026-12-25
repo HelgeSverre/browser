@@ -280,7 +280,7 @@ struct Resources: Sendable {
             let hop = inspector?.begin(url)
             guard let resolved = blob ?? policy.blobURLs.resolve(url.absoluteString),
                 let blobResponse = resolved.response(url: url, range: nil),
-                policy.allowsResolvedBlobScript(blobResponse)
+                policy.allowsResolvedBlobScript(blobResponse, options: script.options)
             else {
                 let error = BrowserSessionError.policyRejected
                 hop?.fail(error)
@@ -293,11 +293,11 @@ struct Resources: Sendable {
                 url,
                 kind: script.kind,
                 policy: policy,
-                nonce: script.nonce,
+                options: script.options,
                 referrer: (base, script.referrerPolicy ?? policy.referrerPolicy)
             )
         }
-        try response.verifyScriptIntegrity(script.integrity, from: base)
+        try response.verifyScriptIntegrity(script.options.integrity, from: base)
         return response
     }
 
@@ -311,7 +311,7 @@ struct Resources: Sendable {
             request.url,
             kind: .module(parent.credentials),
             policy: policy,
-            nonce: parent.nonce,
+            options: parent.options.descendant(integrity: integrity),
             initiator: parent.base,
             referrer: (parent.base, parent.policy)
         )
@@ -323,11 +323,11 @@ struct Resources: Sendable {
         _ url: URL,
         kind: ScriptKind,
         policy: ScriptPolicy,
-        nonce: String?,
+        options: ScriptFetchOptions,
         initiator: URL? = nil,
         referrer: (source: URL, policy: ReferrerPolicy)? = nil
     ) async throws -> Response {
-        let boundary = policy.externalScriptRequestPolicy(for: kind, nonce: nonce)
+        let boundary = policy.externalScriptRequestPolicy(for: kind, options: options)
         let inspector = network?.source(.script, from: initiator ?? base, policy: "Script policy")
         guard boundary.allows(url) else {
             inspector?.begin(url).fail(BrowserSessionError.policyRejected)

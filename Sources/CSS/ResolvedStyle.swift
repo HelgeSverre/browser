@@ -317,24 +317,6 @@ package struct CSSResolvedStyle {
             guard let value = declared("place-" + property.drop { $0 != "-" }.dropFirst()) else { return nil }
             let parts = splitWhitespace(value)
             return property.hasPrefix("align") ? parts.first : parts.last
-        case "list-style-type", "list-style-position", "list-style-image":
-            guard let value = declared("list-style") else { return nil }
-            var type: String?
-            var place: String?
-            var image: String?
-            var nones = 0
-            for token in splitWhitespace(value) {
-                switch token.asciiLowercased {
-                case "none": nones += 1
-                case "inside", "outside": place = token.asciiLowercased
-                case let lower where lower.contains("(") && !lower.hasPrefix("symbols("): image = token
-                default: type = token
-                }
-            }
-            // One `none` applies to whichever of the type and image has no other value.
-            if nones > 0, type == nil { type = "none" }
-            return property == "list-style-type"
-                ? type : property == "list-style-position" ? place : image
         case "column-width", "column-count":
             guard let value = declared("columns") else { return nil }
             let count = splitWhitespace(value).first { Int($0) != nil }

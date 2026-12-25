@@ -70,6 +70,9 @@ final class JSInterpreter {
         var stepsRemaining = 0
         var callDepth = 0
         var strict = false
+        /// The script or module of the evaluated code, and the compiled function around it.
+        var referrer: JSDynamicImportReferrer?
+        var referrerFrame: JSFramePointer?
         var stackLimit = NativeStackLimit()
         var hasSourceStack = false
         var memberStructEpoch: UInt64 = 1
@@ -201,8 +204,7 @@ final class JSInterpreter {
     var arrayPush: JSObject?
     /// The string that a script indexes repeatedly.
     var codeUnits = JSCodeUnitCache()
-    /// Emptied argument lists of calls to built-in functions, for the next such calls.
-    var argumentLists: [[JSValue]] = []
+    let argumentLists = JSArgumentLists()
     /// Initial `%ArrayIteratorPrototype%.next`, used to guard fast array destructuring.
     var initialArrayIteratorNext: JSObject?
     var generatorPrototypeObject = JSObject(prototype: nil)
@@ -383,7 +385,6 @@ final class JSInterpreter {
         scope.isCatchParameter = false
         scope.thisValue = nil
         scope.importMeta = nil
-        scope.dynamicImportReferrer = nil
         scope.function = nil
         scope.newTarget = nil
         scope.awaitsSuper = false
@@ -408,7 +409,7 @@ final class JSInterpreter {
 
     func makeArray(_ values: [JSValue] = []) -> JSObject {
         let array = makeObject(prototype: arrayPrototype, kind: .array)
-        array.elements = values
+        array.elements = JSDenseElements(values)
         array.arrayLength = values.count
         return array
     }
@@ -442,7 +443,7 @@ final class JSInterpreter {
         arrayValues = nil
         arrayPush = nil
         codeUnits.removeAll()
-        argumentLists = []
+        argumentLists.removeAll()
         promiseConstructor = nil
         iteratorConstructor = nil
         regExpConstructor = nil
@@ -457,7 +458,7 @@ final class JSInterpreter {
         sourceStart: JSSourcePosition? = nil,
         goal: JSParser.Goal = .script,
         strict: Bool = false,
-        context: JSParser.EvalContext = JSParser.EvalContext()
+        context: JSParser.EvalContext? = nil
     ) throws -> JSProgramNode {
         guard source.utf8.count <= limits.maximumSourceLength else {
             throw JSError.budgetExceeded("source is larger than maximumSourceLength")
@@ -487,13 +488,11 @@ final class JSInterpreter {
     /// Runs a script in the global scope. Uncaught exceptions surface as `JSThrow` or `JSError`.
     func run(_ program: JSProgramNode) throws -> JSValue {
         beginActivation()
-        let savedStrict = strict
-        strict = program.strict
+        let saved = beginCode(strict: program.strict, referrer: program.dynamicImportReferrer)
         defer {
+            endCode(saved)
             endActivation()
-            strict = savedStrict
         }
-        globalScope.dynamicImportReferrer = .script(program.sourceName)
         try instantiateGlobalDeclarations(of: program)
         if case .normal(let value) = try executeList(program.body, in: globalScope) {
             return value ?? .undefined
@@ -607,6 +606,22 @@ final class JSInterpreter {
         executionState.pointee.stepsRemaining = remaining &- 1
     }
 
+    /// The steps of an operation that visits `count` elements at once.
+    func step(count: Int) throws {
+        guard count > 0 else { return }
+        let remaining = executionState.pointee.stepsRemaining
+        guard remaining >= count else {
+            executionState.pointee.stepsRemaining = 0
+            throw JSError.budgetExceeded("maximumSteps reached")
+        }
+        // Each step polls at its interval. Together they poll once, at the widest interval they reach.
+        let rest = remaining - count
+        if remaining >> 6 != rest >> 6 {
+            try checkPeriodicGuards(remaining & (remaining >> 8 != rest >> 8 ? ~255 : ~63))
+        }
+        executionState.pointee.stepsRemaining = rest
+    }
+
     /// Two steps with nothing between them.
     @inline(__always) func stepTwice() throws {
         let remaining = executionState.pointee.stepsRemaining
@@ -645,7 +660,7 @@ final class JSInterpreter {
     }
 
     func enqueuePromiseResolveThenable(_ promise: JSObject, thenable: JSObject, then: JSObject) throws {
-        try enqueueJob(.promiseResolveThenable(promise, thenable, then))
+        try enqueueJob(.promiseResolveThenable(promise, thenable, then, activeReferrer))
     }
 
     private func enqueueJob(_ job: JSJob) throws {
@@ -1528,7 +1543,7 @@ final class JSInterpreter {
         case .null: return 0
         case .boolean(let value): return value ? 1 : 0
         case .number(let value): return value
-        case .string(let value): return JSNumber.parse(value.text)
+        case .string(let value): return value.withUTF8(JSNumber.parse)
         case .object: return try toNumber(try toPrimitive(value, hint: .number))
         case .symbol: throw JSError.type("cannot convert a Symbol to a number")
         case .bigInt: throw JSError.type("cannot implicitly convert a BigInt to a number")
@@ -1551,6 +1566,7 @@ final class JSInterpreter {
         case .string(let value): return value
         case .object: return try toJSString(try toPrimitive(value, hint: .string))
         case .symbol: throw JSError.type("cannot convert a Symbol to a string")
+        case .number(let number): return JSNumber.text(from: number)
         default: return JSString(value.description)
         }
     }
@@ -1566,7 +1582,7 @@ final class JSInterpreter {
             {
                 return .string(JSString.unpackPackedASCII(packed))
             }
-            return .string(JSNumber.string(from: value))
+            return .string(JSNumber.text(from: value))
         case .object:
             let primitive = try toPrimitive(value, hint: .string)
             if case .symbol(let symbol) = primitive { return .symbol(symbol) }
@@ -1593,11 +1609,18 @@ final class JSInterpreter {
         return wrapper
     }
 
-    func toInt32(_ value: JSValue) throws -> Int32 { JSNumber.toInt32(try toNumber(value)) }
-    func toUint32(_ value: JSValue) throws -> UInt32 { JSNumber.toUint32(try toNumber(value)) }
+    /// `toNumber` without a call for a number, which most arguments are.
+    @inline(__always)
+    private func toNumberInPlace(_ value: JSValue) throws -> Double {
+        if case .number(let number) = value { return number }
+        return try toNumber(value)
+    }
+
+    func toInt32(_ value: JSValue) throws -> Int32 { JSNumber.toInt32(try toNumberInPlace(value)) }
+    func toUint32(_ value: JSValue) throws -> UInt32 { JSNumber.toUint32(try toNumberInPlace(value)) }
 
     func toIntegerOrInfinity(_ value: JSValue) throws -> Double {
-        JSNumber.toIntegerOrInfinity(try toNumber(value))
+        JSNumber.toIntegerOrInfinity(try toNumberInPlace(value))
     }
 
     /// `ToLength`, clamped to 2^53 - 1.
@@ -1835,6 +1858,12 @@ final class JSInterpreter {
         }
         switch operation {
         case .add:
+            if case .string(let text) = left, case .number(let number) = right {
+                return try concatenate(text, JSNumber.text(from: number))
+            }
+            if case .number(let number) = left, case .string(let text) = right {
+                return try concatenate(JSNumber.text(from: number), text)
+            }
             let a = try toPrimitive(left)
             let b = try toPrimitive(right)
             if case .string(let text) = a { return try concatenate(text, try toJSString(b)) }
@@ -2117,14 +2146,13 @@ final class JSInterpreter {
         }
         callDepth += 1
         sourceStack?.push(node.name ?? node.inferredName, ObjectIdentifier(node))
-        let savedStrict = strict
+        let saved = beginCode(strict: node.strict, referrer: node.dynamicImportReferrer)
         defer {
             sourceStack?.pop()
             callDepth -= 1
-            strict = savedStrict
+            endCode(saved)
         }
 
-        strict = node.strict
         do {
             let environments = try prepareUser(
                 node,
@@ -2217,17 +2245,16 @@ final class JSInterpreter {
         }
         let savedDepth = executionState.pointee.callDepth
         guard savedDepth < limits.maximumCallDepth else { throw JSError.range("maximumCallDepth reached") }
-        let savedStrict = executionState.pointee.strict
         let savedNodeRaw = executionState.pointee.currentNodeRaw
         let hasStack = executionState.pointee.hasSourceStack
         executionState.pointee.callDepth = savedDepth + 1
-        executionState.pointee.strict = node.strict
+        let saved = beginCode(strict: node.strict, referrer: node.dynamicImportReferrer)
         executionState.pointee.currentNodeRaw = Unmanaged.passUnretained(node).toOpaque()
         if hasStack { sourceStack?.push(node.name ?? node.inferredName, ObjectIdentifier(node)) }
         defer {
             if hasStack { sourceStack?.pop() }
             executionState.pointee.callDepth = savedDepth
-            executionState.pointee.strict = savedStrict
+            endCode(saved)
             executionState.pointee.currentNodeRaw = savedNodeRaw
         }
         if node.formals == nil, !node.usesArguments {
@@ -2341,7 +2368,6 @@ final class JSInterpreter {
                     + node.declarations.lexicals.count + node.declarations.functions.count
             )
         }
-        if node.usesDynamicImport { scope.dynamicImportReferrer = node.dynamicImportReferrer }
         scope.isVarScope = true
         scope.varScopeRaw = Unmanaged.passUnretained(scope).toOpaque()
         setStaticLayout(scope, raw: Unmanaged.passUnretained(node).toOpaque(), dynamic: node.usesDirectEval)
@@ -2401,17 +2427,16 @@ final class JSInterpreter {
     @inline(never)
     func runSimpleUserBody(_ node: JSFunctionNode, scope: JSScope) throws -> JSValue {
         let savedDepth = executionState.pointee.callDepth
-        let savedStrict = executionState.pointee.strict
         let savedNodeRaw = executionState.pointee.currentNodeRaw
         let hasStack = executionState.pointee.hasSourceStack
         executionState.pointee.callDepth = savedDepth + 1
-        executionState.pointee.strict = node.strict
+        let saved = beginCode(strict: node.strict, referrer: node.dynamicImportReferrer)
         executionState.pointee.currentNodeRaw = Unmanaged.passUnretained(node).toOpaque()
         if hasStack { sourceStack?.push(node.name ?? node.inferredName, ObjectIdentifier(node)) }
         defer {
             if hasStack { sourceStack?.pop() }
             executionState.pointee.callDepth = savedDepth
-            executionState.pointee.strict = savedStrict
+            endCode(saved)
             executionState.pointee.currentNodeRaw = savedNodeRaw
             recycleFunctionScope(scope, for: node)
         }
@@ -2469,9 +2494,6 @@ final class JSInterpreter {
                     + node.declarations.lexicals.count + node.declarations.functions.count
             )
         }
-        if node.usesDynamicImport {
-            scope.dynamicImportReferrer = node.dynamicImportReferrer
-        }
         scope.isVarScope = true
         scope.varScopeRaw = Unmanaged.passUnretained(scope).toOpaque()
         setStaticLayout(scope, raw: Unmanaged.passUnretained(node).toOpaque(), dynamic: node.usesDirectEval)
@@ -2523,10 +2545,6 @@ final class JSInterpreter {
                 node.parameters.count + node.varNames.count + node.declarations.lexicals.count
                     + node.declarations.functions.count + (node.usesArguments ? 1 : 0)
             )
-        }
-        // Parameter initializers and direct eval also use the defining script or module.
-        if node.usesDynamicImport || node.usesArguments {
-            functionScope.dynamicImportReferrer = node.dynamicImportReferrer
         }
         var scope = functionScope
         scope.isVarScope = true
@@ -3233,15 +3251,6 @@ final class JSInterpreter {
         throw JSError.syntax("'import.meta' is only valid in modules")
     }
 
-    func dynamicImportReferrer(in scope: JSScope) -> JSDynamicImportReferrer {
-        var current: JSScope? = scope
-        while let candidate = current {
-            if let referrer = candidate.dynamicImportReferrer { return referrer }
-            current = candidate.parent
-        }
-        return .script(nil)
-    }
-
     func varScope(of scope: JSScope) -> JSScope {
         var current = scope
         while !current.isVarScope, let parent = current.parent { current = parent }
@@ -3272,7 +3281,8 @@ final class JSInterpreter {
         let program: JSProgramNode
         do {
             var context = JSParser.EvalContext()
-            if let callerScope { context.dynamicImportReferrer = dynamicImportReferrer(in: callerScope) }
+            // Both forms of eval keep the ScriptOrModule of the running code.
+            context.dynamicImportReferrer = activeReferrer
             if let callerScope, let function = functionScope(of: callerScope)?.function {
                 context.allowsNewTarget = true
                 context.allowsSuperProperty = function.homeObject != nil

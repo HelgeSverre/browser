@@ -65,10 +65,10 @@ extension ScriptBridge {
                 clientGeometry.ensureLayout()
                 style = computedStyle(node, pseudo)
             }
-            if let pseudo, pseudo == "before" || pseudo == "after" {
+            if let pseudo, ["before", "after", "marker"].contains(pseudo) {
                 if property == "content" {
                     guard let content = style[property], content.lowercased() != "normal" else {
-                        return "none"
+                        return pseudo == "marker" ? "normal" : "none"
                     }
                     return GeneratedContent.serialized(content) { node[$0] } ?? content
                 }
