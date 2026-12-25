@@ -454,7 +454,18 @@ enum CSSPropertyValue {
             return CSSPosition(splitWhitespace(input))?.text
         case "mix-blend-mode":
             let keyword = input.asciiLowercased
-            return blendModes.contains(keyword) ? keyword : nil
+            return mixBlendModes.contains(keyword) ? keyword : nil
+        case "background-blend-mode":
+            let items = CSSComponentScanner.splitTopLevel(input, separator: ",", keepEmptyLast: true)
+            guard !items.isEmpty else { return nil }
+            var normalized: [String] = []
+            normalized.reserveCapacity(items.count)
+            for item in items {
+                let keyword = item.asciiLowercased
+                guard blendModes.contains(keyword) else { return nil }
+                normalized.append(keyword)
+            }
+            return normalized.joined(separator: ", ")
         case "isolation":
             let keyword = input.asciiLowercased
             return ["auto", "isolate"].contains(keyword) ? keyword : nil
@@ -499,8 +510,8 @@ enum CSSPropertyValue {
     private static let blendModes: Set<String> = [
         "normal", "multiply", "screen", "overlay", "darken", "lighten", "color-dodge", "color-burn",
         "hard-light", "soft-light", "difference", "exclusion", "hue", "saturation", "color", "luminosity",
-        "plus-lighter",
     ]
+    private static let mixBlendModes: Set<String> = blendModes.union(["plus-lighter"])
 
     /// The properties that break, align or decorate lines, whose readers expect the canonical spelling.
     static let lineProperties: Set<String> = [

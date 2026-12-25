@@ -719,4 +719,107 @@ struct CompositingRenderingTests {
         )
         #expect(isClose(malformed[0], [0, 128, 0], within: 2))
     }
+
+    @Test("background-blend-mode blends layers and color in an isolated group", arguments: renderers)
+    func backgroundBlendMode(metal: Bool) throws {
+        // Blend modes against background-color do not bleed into the backdrop behind.
+        for (mode, expected) in [
+            ("multiply", [47, 42, 11]),
+            ("screen", [173, 198, 109]),
+            ("difference", [20, 120, 60]),
+        ] {
+            let result = try colors(
+                "<div></div>",
+                css: """
+                    body { background:rgb(255, 0, 0) }
+                    div {
+                        width:20px; height:20px;
+                        background-color:rgb(100, 60, 30);
+                        background-image:linear-gradient(rgb(120, 180, 90), rgb(120, 180, 90));
+                        background-blend-mode:\(mode);
+                    }
+                    """,
+                at: [(10, 10), (40, 10)],
+                metal: metal
+            )
+            #expect(isClose(result[0], expected), "\(mode): \(result[0]) not \(expected)")
+            #expect(result[1] == [255, 0, 0])
+        }
+
+        // Transparent background-color isolates the layer from the parent backdrop.
+        let isolated = try colors(
+            "<section><div></div></section>",
+            css: """
+                section { background:yellow; height:30px }
+                div {
+                    width:20px; height:20px;
+                    background-image:linear-gradient(cyan, cyan);
+                    background-blend-mode:multiply;
+                }
+                """,
+            at: [(10, 10), (40, 10)],
+            metal: metal
+        )
+        #expect(isClose(isolated[0], [0, 255, 255]))
+        #expect(isClose(isolated[1], [255, 255, 0]))
+
+        // Multiple layers blend bottom-to-top, cycling the shorter blend-mode list.
+        // Base (100,100,100) + screen blue -> (100,100,255)
+        // + multiply red -> (100,0,0) + screen lime -> (100,255,0).
+        let multi = try colors(
+            "<div></div>",
+            css: """
+                body { background:white }
+                div {
+                    width:20px; height:20px;
+                    background-color:rgb(100, 100, 100);
+                    background-image:
+                        linear-gradient(rgb(0, 255, 0), rgb(0, 255, 0)),
+                        linear-gradient(rgb(255, 0, 0), rgb(255, 0, 0)),
+                        linear-gradient(rgb(0, 0, 255), rgb(0, 0, 255));
+                    background-blend-mode:screen, multiply;
+                }
+                """,
+            at: [(10, 10)],
+            metal: metal
+        )
+        #expect(isClose(multi[0], [100, 255, 0]), "multi: \(multi[0])")
+
+        // Rounded corners clip the blended layer inside the element.
+        let rounded = try colors(
+            "<div></div>",
+            css: """
+                body { background:red }
+                div {
+                    width:30px; height:30px; border-radius:10px;
+                    background-color:cyan;
+                    background-image:linear-gradient(yellow, yellow);
+                    background-blend-mode:multiply;
+                }
+                """,
+            at: [(15, 15), (0, 0)],
+            metal: metal
+        )
+        #expect(isClose(rounded[0], [0, 255, 0]))
+        #expect(isClose(rounded[1], [255, 0, 0]))
+
+        // Per-layer background-clip limits where the blended layer mixes with background-color.
+        let clipped = try colors(
+            "<div></div>",
+            css: """
+                body { background:red }
+                div {
+                    width:20px; height:20px; padding:10px;
+                    background-color:cyan;
+                    background-image:linear-gradient(yellow, yellow), none;
+                    background-clip:content-box, border-box;
+                    background-blend-mode:multiply, normal;
+                }
+                """,
+            at: [(20, 20), (5, 5)],
+            metal: metal
+        )
+        #expect(isClose(clipped[0], [0, 255, 0]))
+        #expect(isClose(clipped[1], [0, 255, 255]))
+    }
 }

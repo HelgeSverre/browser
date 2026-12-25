@@ -139,6 +139,12 @@ extension Engine {
         let canvas = recording?.canvas ?? CGRect(origin: .zero, size: viewport)
         let layers = hasImages ? splitTopLevel(image, separator: ",") : ["none"]
         let clips = BackgroundValues(box["background-clip"], initial: "border-box")
+        let blendModes = BackgroundValues(box["background-blend-mode"], initial: "normal")
+        let mayBlend =
+            hasImages
+            && layers.indices.contains {
+                layers[$0] != "none" && (BlendMode(name: blendModes[$0]) ?? .normal) != .normal
+            }
 
         func clip(_ index: Int) -> (CGRect, CornerRadii) {
             if root != nil { return (canvas, .zero) }
@@ -166,9 +172,17 @@ extension Engine {
                 maskTextLayers(in: &commands)
             }
         }
-        defer { maskTextLayers(in: &commands) }
         // Color uses the bottom layer's clip even when its image is none.
         let backgroundStart = commands.count
+        var hasBlendedLayer = false
+        defer {
+            maskTextLayers(in: &commands)
+            // CSS Compositing 1 §3.1: background layers blend with each other and
+            // background-color inside an isolated group, never with content behind.
+            if hasBlendedLayer {
+                commands.isolate(GroupEffects(opacity: 1), from: backgroundStart)
+            }
+        }
         let bottom = max(0, layers.count - 1)
         if let color, color.w > 0 {
             begin(bottom, in: &commands)
@@ -237,8 +251,9 @@ extension Engine {
                     : .tile(bitmap, geometry.bounds, pattern: geometry.pattern)
             } else if let gradient = Gradient(gradientLayer, box: box, geometry: geometry) {
                 // Painting a hidden fill applies fractional edge coverage twice.
-                // An opaque gradient must cover the same clip without gaps.
-                if commands.count > backgroundStart, clipsToText(index) == clipsToText(bottom),
+                // An opaque gradient must cover the same clip without gaps, and
+                // blended backgrounds keep background-color to blend against.
+                if !mayBlend, commands.count > backgroundStart, clipsToText(index) == clipsToText(bottom),
                     case .fill(let fill, _, let radii) = commands[backgroundStart],
                     fill == bounds, radii == corner, geometry.bounds.contains(fill),
                     geometry.pattern.step == geometry.pattern.size,
@@ -251,7 +266,15 @@ extension Engine {
                 continue
             }
             begin(index, in: &commands)
+            let layerStart = commands.count
             commands.append(command, bounds: geometry.bounds, clippedTo: bounds, radii: corner)
+            let mode = BlendMode(name: blendModes[index]) ?? .normal
+            if mode != .normal {
+                hasBlendedLayer = true
+                var effects = GroupEffects(opacity: 1)
+                effects.blendMode = mode
+                commands.isolate(effects, from: layerStart)
+            }
         }
     }
 }
