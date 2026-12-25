@@ -2636,7 +2636,7 @@ final class Engine {
         } else if box.select != nil, box.node.isListBox {
             natural = box.layoutListBox(width: w)
         } else if box.isGrid {
-            natural = grid(box, width: w, height: h)
+            natural = grid(box, width: w, height: h, heightLimits: minimum...maximum)
         } else if box.isFlex {
             natural = flex(box, width: w, height: h, heightLimits: minimum...maximum)
         } else if box.isTable {

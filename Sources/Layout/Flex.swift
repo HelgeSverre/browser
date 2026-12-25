@@ -206,6 +206,7 @@ extension Engine {
         distributeFlexLines(
             &lines,
             box: box,
+            wraps: flexWraps(wrap),
             usedCross: usedCross,
             gap: crossGap,
             reverse: wrap == "wrap-reverse"
@@ -668,15 +669,16 @@ extension Engine {
     fileprivate func distributeFlexLines(
         _ lines: inout [FlexLine],
         box: Box,
+        wraps: Bool,
         usedCross: Double,
         gap: Double,
         reverse: Bool
     ) {
         guard !lines.isEmpty else { return }
-        // A single flex line has the flex container's entire inner cross size.
-        // `align-content` distributes a set of lines, while `align-items`
-        // places items within this one line.
-        if lines.count == 1 {
+        // The line of a container that cannot wrap has the entire inner cross
+        // size. `align-content` distributes the lines of one that can, even if
+        // there is only one, while `align-items` places items within a line.
+        if !wraps {
             lines[0].cross = usedCross
             lines[0].crossStart = 0
             return
