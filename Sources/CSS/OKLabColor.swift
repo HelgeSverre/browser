@@ -155,14 +155,18 @@ func clippedEncodedSRGB(_ linear: SIMD3<Double>) -> SIMD3<Double> {
     )
 }
 
-private func srgbTransfer(_ component: Double) -> Double {
-    if component <= 0.0031308 { return 12.92 * component }
-    return 1.055 * pow(component, 1 / 2.4) - 0.055
+func srgbTransfer(_ component: Double) -> Double {
+    let sign = component < 0 ? -1.0 : 1.0
+    let absValue = abs(component)
+    if absValue <= 0.0031308 { return sign * 12.92 * absValue }
+    return sign * (1.055 * pow(absValue, 1 / 2.4) - 0.055)
 }
 
-private func inverseSRGBTransfer(_ component: Double) -> Double {
-    if component <= 0.04045 { return component / 12.92 }
-    return pow((component + 0.055) / 1.055, 2.4)
+func inverseSRGBTransfer(_ component: Double) -> Double {
+    let sign = component < 0 ? -1.0 : 1.0
+    let absValue = abs(component)
+    if absValue <= 0.04045 { return sign * absValue / 12.92 }
+    return sign * pow((absValue + 0.055) / 1.055, 2.4)
 }
 
 private func clampSRGB(_ component: Double) -> Double {

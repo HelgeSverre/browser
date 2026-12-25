@@ -90,6 +90,94 @@ struct ColorParser {
     }
 }
 
+private enum PredefinedColorSpace: String {
+    case srgb
+    case srgbLinear = "srgb-linear"
+    case displayP3 = "display-p3"
+    case a98RGB = "a98-rgb"
+    case prophotoRGB = "prophoto-rgb"
+    case rec2020
+    case xyz
+    case xyzD50 = "xyz-d50"
+    case xyzD65 = "xyz-d65"
+
+    /// CSS Color 4 §15.5: `xyz` serializes as its alias `xyz-d65`.
+    var canonicalName: String { self == .xyz ? "xyz-d65" : rawValue }
+
+    /// Converts three components in this space into gamma-encoded sRGB.
+    func toEncodedSRGB(_ c: SIMD3<Double>) -> SIMD3<Double> {
+        switch self {
+        case .srgb:
+            return SIMD3(clamp(c.x), clamp(c.y), clamp(c.z))
+        case .srgbLinear:
+            return clippedEncodedSRGB(c)
+        case .displayP3:
+            let lin = SIMD3(inverseSRGBTransfer(c.x), inverseSRGBTransfer(c.y), inverseSRGBTransfer(c.z))
+            let xyz = SIMD3(
+                0.4865709486482162 * lin.x + 0.26566769316909306 * lin.y + 0.1982172852343625 * lin.z,
+                0.2289745640697488 * lin.x + 0.6917385218365064 * lin.y + 0.079286914093745 * lin.z,
+                0.04511338185890264 * lin.y + 1.043944368900976 * lin.z
+            )
+            return clippedEncodedSRGB(xyzD65ToLinearSRGB(xyz))
+        case .a98RGB:
+            func invA98(_ v: Double) -> Double { (v < 0 ? -1 : 1) * pow(abs(v), 563.0 / 256.0) }
+            let lin = SIMD3(invA98(c.x), invA98(c.y), invA98(c.z))
+            let xyz = SIMD3(
+                0.5766690429101305 * lin.x + 0.1855582379065463 * lin.y + 0.1882286462349947 * lin.z,
+                0.29734497525053605 * lin.x + 0.6273635662554661 * lin.y + 0.07529145849399788 * lin.z,
+                0.02703136138641234 * lin.x + 0.07068885253582723 * lin.y + 0.9913375368376388 * lin.z
+            )
+            return clippedEncodedSRGB(xyzD65ToLinearSRGB(xyz))
+        case .prophotoRGB:
+            func invProPhoto(_ v: Double) -> Double {
+                let a = abs(v)
+                return a <= 16.0 / 512.0 ? v / 16.0 : (v < 0 ? -1 : 1) * pow(a, 1.8)
+            }
+            let lin = SIMD3(invProPhoto(c.x), invProPhoto(c.y), invProPhoto(c.z))
+            let xyzD50 = SIMD3(
+                0.7977604896723027 * lin.x + 0.13518583717574031 * lin.y + 0.0313493495815248 * lin.z,
+                0.2880711282292934 * lin.x + 0.7118432178101014 * lin.y + 0.00008565396060525902 * lin.z,
+                0.8251046025104601 * lin.z
+            )
+            return clippedEncodedSRGB(xyzD65ToLinearSRGB(xyzD50ToD65(xyzD50)))
+        case .rec2020:
+            func invRec2020(_ v: Double) -> Double {
+                let alpha = 1.09929682680944
+                let beta = 0.018053968510807
+                let a = abs(v)
+                return a < beta * 4.5 ? v / 4.5 : (v < 0 ? -1 : 1) * pow((a + alpha - 1) / alpha, 1 / 0.45)
+            }
+            let lin = SIMD3(invRec2020(c.x), invRec2020(c.y), invRec2020(c.z))
+            let xyz = SIMD3(
+                0.6369580483012914 * lin.x + 0.14461690358620832 * lin.y + 0.1688809751641721 * lin.z,
+                0.2627002120112671 * lin.x + 0.6779980715188708 * lin.y + 0.05930171646986196 * lin.z,
+                0.028072693049087428 * lin.y + 1.060985057710791 * lin.z
+            )
+            return clippedEncodedSRGB(xyzD65ToLinearSRGB(xyz))
+        case .xyz, .xyzD65:
+            return clippedEncodedSRGB(xyzD65ToLinearSRGB(c))
+        case .xyzD50:
+            return clippedEncodedSRGB(xyzD65ToLinearSRGB(xyzD50ToD65(c)))
+        }
+    }
+
+    private func xyzD50ToD65(_ xyz: SIMD3<Double>) -> SIMD3<Double> {
+        SIMD3(
+            0.9554734527042182 * xyz.x - 0.023098536874261423 * xyz.y + 0.0632593086610217 * xyz.z,
+            -0.028369706963208136 * xyz.x + 1.0099954580058226 * xyz.y + 0.021041398966943008 * xyz.z,
+            0.012314001688319899 * xyz.x - 0.020507696433477912 * xyz.y + 1.3303659366080753 * xyz.z
+        )
+    }
+
+    private func xyzD65ToLinearSRGB(_ xyz: SIMD3<Double>) -> SIMD3<Double> {
+        SIMD3(
+            3.2409699419045226 * xyz.x - 1.537383177570094 * xyz.y - 0.4986107602930034 * xyz.z,
+            -0.9692436362808796 * xyz.x + 1.8759675015077202 * xyz.y + 0.04155505740717559 * xyz.z,
+            0.05563007969699366 * xyz.x - 0.20397695888897652 * xyz.y + 1.0569715142428786 * xyz.z
+        )
+    }
+}
+
 private enum MixSpace {
     case srgb
     case srgbLinear
@@ -194,6 +282,133 @@ extension ColorParser {
         if token.last == ")" { return min(100, max(0, value)) }
         return (0...100).contains(value) ? value : nil
     }
+}
+
+/// Serializes a specified CSS color per CSS Color 4 §15 / CSS Color 5 §2.4.
+/// Legacy sRGB syntaxes serialize to `rgb(...)`/`rgba(...)` (keywords stay lowercase);
+/// `color(<space> ...)`, `color-mix(...)`, `oklab(...)`, `oklch(...)`, `light-dark(...)`,
+/// and relative colors keep their specified modern form without eager flattening.
+func serializedSpecifiedCSSColor(_ source: String) -> String? {
+    let trimmed = source.trimmingCharacters(in: .cssWhitespace)
+    guard !trimmed.isEmpty else { return nil }
+    let lower = trimmed.asciiLowercased
+    if lower == "transparent" || lower == "currentcolor" || CSSNamedColors.rgb[lower] != nil {
+        return lower
+    }
+    if lower.first == "#" {
+        return serializedCSSColor(lower)
+    }
+    guard let open = lower.firstIndex(of: "("), lower.last == ")" else { return nil }
+    let function = String(lower[..<open])
+    let body = String(lower[lower.index(after: open)..<lower.index(before: lower.endIndex)])
+    switch function {
+    case "rgb", "rgba", "hsl", "hsla", "hwb":
+        if body.trimmingCharacters(in: .cssWhitespace).hasPrefix("from") {
+            return isCSSColor(lower) ? trimmed : nil
+        }
+        return serializedCSSColor(lower)
+    case "color":
+        return serializedColorFunction(body)
+    case "color-mix":
+        return serializedColorMix(body)
+    case "light-dark":
+        let sides = CSSComponentScanner.splitTopLevel(body, separator: ",", keepEmptyLast: true)
+        guard sides.count == 2,
+            let light = serializedSpecifiedCSSColor(sides[0]),
+            let dark = serializedSpecifiedCSSColor(sides[1])
+        else { return nil }
+        return "light-dark(\(light), \(dark))"
+    case "oklab", "oklch":
+        return isCSSColor(lower) ? trimmed : nil
+    default:
+        return nil
+    }
+}
+
+private func serializedColorFunction(_ body: String) -> String? {
+    let text = body.trimmingCharacters(in: .cssWhitespace)
+    guard let spaceEnd = text.firstIndex(where: isCSSWhitespace) else { return nil }
+    let spaceName = String(text[..<spaceEnd])
+    guard let space = PredefinedColorSpace(rawValue: spaceName) else { return nil }
+    let rest = String(text[spaceEnd...])
+    guard let arguments = ColorArguments(rest, ColorParser.standalone), !arguments.isLegacy,
+        let c0 = arguments.number(0, percentageReference: 1),
+        let c1 = arguments.number(1, percentageReference: 1),
+        let c2 = arguments.number(2, percentageReference: 1),
+        let alpha = arguments.alpha
+    else { return nil }
+    func channel(_ index: Int, _ value: Double) -> String {
+        arguments.isNone(index) ? "none" : cssOMNumber(value)
+    }
+    let components = "\(channel(0, c0)) \(channel(1, c1)) \(channel(2, c2))"
+    if arguments.isNone(3) {
+        return "color(\(space.canonicalName) \(components) / none)"
+    }
+    if alpha < 1 {
+        return "color(\(space.canonicalName) \(components) / \(cssOMNumber(alpha)))"
+    }
+    return "color(\(space.canonicalName) \(components))"
+}
+
+private func serializedColorMix(_ body: String) -> String? {
+    guard ColorParser.standalone.color("color-mix(\(body))") != nil else { return nil }
+    let arguments = CSSComponentScanner.splitTopLevel(body, separator: ",", keepEmptyLast: true)
+    guard arguments.count >= 2 else { return nil }
+    let spaceTokens = splitWhitespace(arguments[0])
+    guard spaceTokens.count == 2, spaceTokens[0] == "in" else { return nil }
+    let spaceText = "in \(spaceTokens[1])"
+
+    var parsed: [(color: String, percentage: Double?)] = []
+    for item in arguments.dropFirst() {
+        let parts = splitWhitespace(item)
+        guard (1...2).contains(parts.count) else { return nil }
+        if parts.count == 1 {
+            guard let color = serializedSpecifiedCSSColor(parts[0]) else { return nil }
+            parsed.append((color, nil))
+        } else if let weight = parseMixPercentage(parts[1]),
+            let color = serializedSpecifiedCSSColor(parts[0])
+        {
+            parsed.append((color, weight))
+        } else if let weight = parseMixPercentage(parts[0]),
+            let color = serializedSpecifiedCSSColor(parts[1])
+        {
+            parsed.append((color, weight))
+        } else {
+            return nil
+        }
+    }
+
+    func format(_ color: String, _ percentage: Double?) -> String {
+        guard let percentage else { return color }
+        return "\(color) \(cssOMNumber(percentage))%"
+    }
+
+    // CSS Color 5 §2.4: normalize omitted / complementary 2-color percentages.
+    if parsed.count == 2 {
+        var p1 = parsed[0].percentage
+        var p2 = parsed[1].percentage
+        if p1 == nil, let right = p2 {
+            p1 = 100 - right
+            p2 = nil
+        } else if let left = p1, let right = p2, abs((left + right) - 100) < 1e-9 {
+            p2 = nil
+        }
+        if let left = p1, p2 == nil, abs(left - 50) < 1e-9 {
+            p1 = nil
+        }
+        let first = format(parsed[0].color, p1)
+        let second = format(parsed[1].color, p2)
+        return "color-mix(\(spaceText), \(first), \(second))"
+    }
+
+    let formatted = parsed.map { format($0.color, $0.percentage) }.joined(separator: ", ")
+    return "color-mix(\(spaceText), \(formatted))"
+}
+
+private func parseMixPercentage(_ token: String) -> Double? {
+    guard let value = CSSLength.calculatedPercentage(token) else { return nil }
+    if token.last == ")" { return min(100, max(0, value)) }
+    return (0...100).contains(value) ? value : nil
 }
 
 /// Serializes a parsed CSS color in the legacy CSSOM form used by computed
@@ -319,14 +534,17 @@ extension ColorParser {
 
     fileprivate func colorFunction(_ body: String) -> SIMD4<Float>? {
         let text = body.trimmingCharacters(in: .cssWhitespace)
-        guard text.hasPrefix("srgb"), let next = text.dropFirst(4).first, isCSSWhitespace(next),
-            let arguments = ColorArguments(String(text.dropFirst(4)), self), !arguments.isLegacy,
-            let red = arguments.number(0, percentageReference: 1),
-            let green = arguments.number(1, percentageReference: 1),
-            let blue = arguments.number(2, percentageReference: 1),
+        guard let spaceEnd = text.firstIndex(where: isCSSWhitespace) else { return nil }
+        let spaceName = String(text[..<spaceEnd])
+        guard let space = PredefinedColorSpace(rawValue: spaceName),
+            let arguments = ColorArguments(String(text[spaceEnd...]), self), !arguments.isLegacy,
+            let c0 = arguments.number(0, percentageReference: 1),
+            let c1 = arguments.number(1, percentageReference: 1),
+            let c2 = arguments.number(2, percentageReference: 1),
             let alpha = arguments.alpha
         else { return nil }
-        return SIMD4(Float(clamp(red)), Float(clamp(green)), Float(clamp(blue)), Float(alpha))
+        let encoded = space.toEncodedSRGB(SIMD3(c0, c1, c2))
+        return SIMD4(Float(encoded.x), Float(encoded.y), Float(encoded.z), Float(alpha))
     }
 }
 
@@ -349,6 +567,7 @@ private func hslToSRGB(hue: Double, saturation: Double, lightness: Double, alpha
 /// The three components and the alpha value of a color function.
 struct ColorArguments {
     private enum Component {
+        case none
         case number(Double)
         case percentage(Double)
         case angle(Double)
@@ -358,7 +577,7 @@ struct ColorArguments {
             if text == "none" {
                 // Without interpolation a missing component is zero.
                 guard !isLegacy else { return nil }
-                self = .number(0)
+                self = .none
             } else if let number = cssNumber(text) ?? keywords[text] {
                 self = .number(number)
             } else {
@@ -414,15 +633,23 @@ struct ColorArguments {
 
     func number(_ index: Int, percentageReference: Double) -> Double? {
         switch components[index] {
+        case .none: 0
         case .number(let value): value
         case .percentage(let value): value * percentageReference / 100
         case .angle: nil
         }
     }
 
+    func isNone(_ index: Int) -> Bool {
+        guard index < components.count else { return false }
+        if case .none = components[index] { return true }
+        return false
+    }
+
     /// In degrees from 0 up to 360.
     func hue(_ index: Int) -> Double? {
         switch components[index] {
+        case .none: return 0
         case .number(let value), .angle(let value):
             let hue = value.truncatingRemainder(dividingBy: 360)
             return hue < 0 ? hue + 360 : hue
