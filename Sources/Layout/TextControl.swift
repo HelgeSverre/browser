@@ -24,12 +24,44 @@ extension Box {
                 node.tag == "textarea"
                 ? hint
                 : hint.replacingOccurrences(of: "\r", with: "").replacingOccurrences(of: "\n", with: "")
-            return (display, true, node.isPasswordField ? [0] : [])
+            let transformed = transformControlText(display)
+            return (
+                transformed.text, true,
+                node.isPasswordField && transformed.offsets.isEmpty ? [0] : transformed.offsets
+            )
         }
-        guard node.isPasswordField else { return (value, false, []) }
+        guard node.isPasswordField else {
+            let transformed = transformControlText(value)
+            return (transformed.text, false, transformed.offsets)
+        }
         var offsets = [0]
         for cluster in value { offsets.append(offsets[offsets.count - 1] + cluster.utf16.count) }
         return (String(repeating: "•", count: offsets.count - 1), false, offsets)
+    }
+
+    private func transformControlText(_ raw: String) -> (text: String, offsets: [Int]) {
+        let transform = textTransform
+        let mapped = transform.apply(to: raw)
+        guard mapped != raw else { return (raw, []) }
+        guard mapped.utf16.count != raw.utf16.count else { return (mapped, []) }
+        var text = ""
+        var offsets = [0]
+        var sourcePos = 0
+        var insideWord = false
+        for cluster in raw {
+            let piece = String(cluster)
+            let pieceLength = piece.utf16.count
+            let converted = transform.apply(to: piece, continuesWord: insideWord)
+            text += converted
+            let convertedLength = converted.utf16.count
+            if convertedLength > 1 {
+                for _ in 1..<convertedLength { offsets.append(sourcePos) }
+            }
+            sourcePos += pieceLength
+            if convertedLength > 0 { offsets.append(sourcePos) }
+            insideWord = TextTransform.endsInsideWord(piece, after: insideWord)
+        }
+        return (text, offsets)
     }
 
     var textControlLineHeight: Double {
@@ -179,6 +211,7 @@ final class TextControlGeometry {
         let paragraphOffset: Int
         let localRange: Range<Int>
         let advance: Double
+        let indent: Double
         let left: Double
         let top: Double
 
@@ -267,7 +300,14 @@ final class TextControlGeometry {
         let display = content.text
         offsets = content.offsets
         showsPlaceholder = content.placeholder
-        placeholderText = showsPlaceholder ? display : nil
+        if showsPlaceholder, let hint = node["placeholder"], !hint.isEmpty {
+            placeholderText =
+                multiline
+                ? hint
+                : hint.replacingOccurrences(of: "\r", with: "").replacingOccurrences(of: "\n", with: "")
+        } else {
+            placeholderText = nil
+        }
         wraps = multiline && node["wrap"]?.asciiLowercased != "off" && box["text-wrap-mode"] != "nowrap"
         let firstTop = multiline ? 0 : (size.height - height) / 2
         lines = Self.makeLines(
@@ -277,12 +317,13 @@ final class TextControlGeometry {
             lineHeight: height,
             direction: box["direction"],
             alignment: box["text-align"],
+            textIndent: TextIndent(box, basis: size.width),
             width: size.width,
             firstTop: firstTop,
             wraps: wraps
         )
         // Leave room for the insertion caret after the final glyph.
-        let width = lines.lazy.map(\.advance).max() ?? 0
+        let width = lines.lazy.map { $0.indent + $0.advance }.max() ?? 0
         overflowExtent =
             showsPlaceholder
             ? .zero
@@ -299,6 +340,7 @@ final class TextControlGeometry {
         lineHeight: Double,
         direction: String,
         alignment: String,
+        textIndent: TextIndent?,
         width: Double,
         firstTop: Double,
         wraps: Bool
@@ -307,7 +349,7 @@ final class TextControlGeometry {
         var offset = 0
         let rtl = direction == "rtl"
         let paragraphs = text.split(separator: "\n", omittingEmptySubsequences: false)
-        for paragraph in paragraphs.isEmpty ? [""] : paragraphs {
+        for (paragraphIndex, paragraph) in (paragraphs.isEmpty ? [""] : paragraphs).enumerated() {
             let string = String(paragraph)
             let contents = string as NSString
             let attributed = NSMutableAttributedString(string: "")
@@ -334,9 +376,13 @@ final class TextControlGeometry {
             let typesetter = CTTypesetterCreateWithAttributedString(attributed)
             var start = 0
             repeat {
+                let lineStart: TextIndent.LineStart =
+                    start > 0 ? .soft : (paragraphIndex == 0 ? .first : .forced)
+                let lineIndent = textIndent?.advance(at: lineStart) ?? 0
+                let availableWidth = max(0, width - lineIndent)
                 var length = contents.length - start
                 if wraps, length > 0 {
-                    let suggested = CTTypesetterSuggestLineBreak(typesetter, start, max(0, width))
+                    let suggested = CTTypesetterSuggestLineBreak(typesetter, start, availableWidth)
                     length =
                         suggested > 0
                         ? min(length, suggested) : contents.rangeOfComposedCharacterSequence(at: start).length
@@ -344,14 +390,14 @@ final class TextControlGeometry {
                 let end = start + length
                 let line = CTTypesetterCreateLine(typesetter, CFRange(location: start, length: length))
                 let advance = CTLineGetTypographicBounds(line, nil, nil, nil)
-                let free = max(0, width - advance)
+                let free = max(0, width - advance - lineIndent)
                 let left: Double =
                     switch alignment {
-                    case "center": free / 2
-                    case "right": free
-                    case "left": 0
-                    case "end": rtl ? 0 : free
-                    default: rtl ? free : 0
+                    case "center": rtl ? free / 2 : lineIndent + free / 2
+                    case "right": rtl ? free : lineIndent + free
+                    case "left": rtl ? 0 : lineIndent
+                    case "end": rtl ? 0 : lineIndent + free
+                    default: rtl ? free : lineIndent
                     }
                 lines.append(
                     Line(
@@ -361,6 +407,7 @@ final class TextControlGeometry {
                         paragraphOffset: offset,
                         localRange: start..<end,
                         advance: advance,
+                        indent: lineIndent,
                         left: left,
                         top: firstTop + Double(lines.count) * lineHeight
                     )
@@ -462,9 +509,12 @@ final class TextControlGeometry {
         if showsPlaceholder, let placeholder {
             paintPlaceholder(
                 placeholder,
+                box: box,
+                focused: focused,
                 bounds: bounds,
                 clippedBounds: clippedBounds,
                 origin: origin,
+                scale: scale,
                 commands: &commands
             )
             if let selection, selection.isEmpty {
@@ -486,11 +536,33 @@ final class TextControlGeometry {
         }
         let selected = displayRange(selection)
         let marked = displayRange(focused ? box.node.markedTextRange : nil)
+        let clipsForEllipsis =
+            !focused && box["text-overflow"].asciiLowercased == "ellipsis"
+            && (box.node.tag == "input" || box.overflow.clipsX)
+        let ellipsisWidth =
+            clipsForEllipsis ? Self.ellipsisWidth(font: box.font, spacing: box.spacing) : 0
         for line in lines {
             let top = origin.y + line.top
             guard top < bounds.maxY, top + height > bounds.minY else { continue }
             let baselineOrigin = CGPoint(x: origin.x, y: top + baseline)
             let color = box.textInk
+            if clipsForEllipsis, line.left + line.advance > bounds.width + 0.001 {
+                Self.paintElidedLine(
+                    line,
+                    top: top,
+                    height: height,
+                    baselineOrigin: baselineOrigin,
+                    font: box.font,
+                    color: color,
+                    spacing: box.spacing,
+                    ellipsisWidth: ellipsisWidth,
+                    bounds: bounds,
+                    origin: origin,
+                    scale: scale,
+                    commands: &commands
+                )
+                continue
+            }
             let highlights = selected.map(line.selectedIntervals) ?? []
             let rects = highlights.map {
                 CGRect(
@@ -536,11 +608,73 @@ final class TextControlGeometry {
         commands.append(.restore)
     }
 
+    private static func ellipsisWidth(font: CTFont, spacing: TextSpacing) -> Double {
+        let ellipsisLine = CTLineCreateWithAttributedString(
+            attributedText("…", font: font, spacing: spacing)
+        )
+        return CTLineGetTypographicBounds(ellipsisLine, nil, nil, nil)
+    }
+
+    private static func paintElidedLine(
+        _ line: Line,
+        top: Double,
+        height: Double,
+        baselineOrigin: CGPoint,
+        font: CTFont,
+        color: Color,
+        spacing: TextSpacing,
+        ellipsisWidth: Double,
+        bounds: CGRect,
+        origin: CGPoint,
+        scale: Double,
+        commands: inout [DrawCommand]
+    ) {
+        let available = max(0, bounds.width - line.left)
+        let keep = max(0, available - ellipsisWidth)
+        var fitEnd = line.localRange.lowerBound
+        var fitWidth = 0.0
+        var cursor = line.localRange.lowerBound
+        while cursor < line.localRange.upperBound {
+            let cluster = line.paragraph.rangeOfComposedCharacterSequence(at: cursor)
+            let next = min(NSMaxRange(cluster), line.localRange.upperBound)
+            let nextX = CTLineGetOffsetForStringIndex(line.shaped, next, nil)
+            if nextX > keep + 0.001 { break }
+            fitEnd = next
+            fitWidth = nextX
+            cursor = next
+        }
+        if fitEnd > line.localRange.lowerBound, fitWidth > 0 {
+            let prefixClip = CGRect(
+                x: bounds.minX,
+                y: top,
+                width: max(0, line.left + fitWidth),
+                height: height
+            ).snapped(to: scale)
+            commands.append(.clip(prefixClip, radii: .zero))
+            commands.append(
+                contentsOf: line.commands(at: baselineOrigin, color: color, spacing: spacing)
+            )
+            commands.append(.restore)
+        }
+        commands.append(
+            .text(
+                "…",
+                font,
+                color,
+                origin: CGPoint(x: origin.x + line.left + fitWidth, y: baselineOrigin.y),
+                spacing: spacing
+            )
+        )
+    }
+
     private func paintPlaceholder(
         _ placeholder: TextControlPlaceholderStyle,
+        box: Box,
+        focused: Bool,
         bounds: CGRect,
         clippedBounds: CGRect,
         origin: CGPoint,
+        scale: Double,
         commands: inout [DrawCommand]
     ) {
         let placeholderStart = commands.count
@@ -568,15 +702,39 @@ final class TextControlGeometry {
             lineHeight: placeholderLineHeight,
             direction: placeholder.style["direction"] ?? "",
             alignment: placeholder.style["text-align"] ?? "",
+            textIndent: TextIndent(box, basis: contentSize.width),
             width: contentSize.width,
             firstTop: firstTop,
             wraps: wraps
         )
+        let clipsForEllipsis =
+            !focused && box["text-overflow"].asciiLowercased == "ellipsis"
+            && (box.node.tag == "input" || box.overflow.clipsX)
+        let ellipsisWidth =
+            clipsForEllipsis
+            ? Self.ellipsisWidth(font: placeholder.fontCascade.primary, spacing: placeholder.spacing) : 0
         for line in placeholderLines {
             let top = origin.y + line.top
             guard top < bounds.maxY, top + placeholderLineHeight > bounds.minY else { continue }
             let baselineY = top + placeholderBaseline
             let baselineOrigin = CGPoint(x: origin.x, y: baselineY)
+            if clipsForEllipsis, line.left + line.advance > bounds.width + 0.001 {
+                Self.paintElidedLine(
+                    line,
+                    top: top,
+                    height: placeholderLineHeight,
+                    baselineOrigin: baselineOrigin,
+                    font: placeholder.fontCascade.primary,
+                    color: textColor,
+                    spacing: placeholder.spacing,
+                    ellipsisWidth: ellipsisWidth,
+                    bounds: bounds,
+                    origin: origin,
+                    scale: scale,
+                    commands: &commands
+                )
+                continue
+            }
             let lineLeft = origin.x + line.left
             let lineRight = lineLeft + line.advance
             if let decoration = placeholder.textDecoration {

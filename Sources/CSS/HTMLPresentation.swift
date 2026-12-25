@@ -4,6 +4,7 @@ import DOM
 func htmlPresentation(_ node: Node) -> [Declaration] {
     switch node.tag {
     case "ol", "ul", "li": listPresentation(node)
+    case "br": breakPresentation(node)
     case "hr": rulePresentation(node)
     case "table": tablePresentation(node)
     case "thead", "tbody", "tfoot", "tr", "td", "th": tablePartPresentation(node)
@@ -13,6 +14,17 @@ func htmlPresentation(_ node: Node) -> [Declaration] {
 
 private func hint(_ name: String, _ value: String) -> Declaration {
     Declaration(name: name, value: value, important: false)
+}
+
+/// HTML §15.3.13.
+private func breakPresentation(_ node: Node) -> [Declaration] {
+    switch node["clear"]?.asciiLowercased {
+    case "left": [hint("clear", "left")]
+    case "right": [hint("clear", "right")]
+    case "all", "both": [hint("clear", "both")]
+    case "none": [hint("clear", "none")]
+    default: []
+    }
 }
 
 /// HTML §15.3.12. The size includes the border. The default style fills a rule that has a color.

@@ -9,6 +9,27 @@ extension Box {
         style["visibility"]?.lowercased() == "collapse" && isTableTrack
     }
 
+    /// CSS 2.2 §17.6.1.1. In the separated-borders model, empty cells with `empty-cells: hide`
+    /// suppress their borders and backgrounds (including track backgrounds).
+    var hidesEmptyTableCell: Bool {
+        isTableCell && collapsedBorder == nil
+            && style["empty-cells"]?.lowercased() == "hide"
+            && isEmptyTableCell
+    }
+
+    private var isEmptyTableCell: Bool {
+        guard !isHidden else { return true }
+        for child in children where !child.isCollapsibleWhitespace {
+            if child.positioning == .absolute || child.positioning == .fixed { continue }
+            if child.node.tag == "#text" {
+                if !child.isHidden { return false }
+                continue
+            }
+            return false
+        }
+        return true
+    }
+
     /// The bitmap and the shapes of an `svg` element depend on the styles of its descendants.
     func discardSVGImage() {
         image = nil
