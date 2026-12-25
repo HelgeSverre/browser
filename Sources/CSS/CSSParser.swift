@@ -708,7 +708,7 @@ final class CSSParser {
     static func normalizedValue(_ value: String, for name: String, validateShorthand: Bool = true) -> String?
     {
         guard let normalized = CSSPropertyValue.normalized(value, for: name) else { return nil }
-        guard validateShorthand, name == "white-space" || name == "animation" || name == "transition",
+        guard validateShorthand, ["white-space", "animation", "transition", "list-style"].contains(name),
             !CSSPropertyValue.cssWideKeywords.contains(normalized)
         else {
             return normalized

@@ -141,6 +141,7 @@ extension Engine {
     func blockWithFloats(_ box: Box, width: Double, height: Double?, parent: BlockParent?) -> Double {
         let inherited = parent?.context(for: box, width: width)
         let context = inherited ?? FloatContext(width: width)
+        let outerFloats = context.count
         var y = 0.0
         var adjoining = AdjoiningMargins()
         var inlineRun: [InlineContent] = []
@@ -232,6 +233,19 @@ extension Engine {
         }
         for child in box.children where !child.outOfFlow { visit(child) }
         flushInlineRun()
+        if box.isListItem, let marker = box.markerBox, marker.isOutsideMarker {
+            let bottom = placeOutsideMarker(
+                marker,
+                of: box,
+                width: width,
+                height: y,
+                beside: context,
+                before: outerFloats
+            )
+            if !hasInFlowBox, bottom > y { adjoining = AdjoiningMargins() }
+            hasInFlowBox = true
+            y = bottom
+        }
 
         if !hasInFlowBox, inherited != nil, box.extras.height == 0, box.display == "block",
             height == nil || height == 0
@@ -349,11 +363,12 @@ extension Engine {
             return Self(width: width, offset: point, edge: placement.joined ?? placement, storage: storage)
         }
 
-        func span(at y: Double, lineHeight: Double) -> FloatSpan {
+        /// The space between the floats at a line, or only between those before the given index.
+        func span(at y: Double, lineHeight: Double, before end: Int? = nil) -> FloatSpan {
             let probe = CGRect(x: origin.x, y: y + origin.y, width: width, height: max(1 / 64, lineHeight))
             var left = 0.0
             var right = width
-            for record in storage.records where record.marginBox.intersects(probe) {
+            for record in storage.records.prefix(end ?? count) where record.marginBox.intersects(probe) {
                 switch record.side {
                 case .left: left = max(left, record.marginBox.maxX - origin.x)
                 case .right: right = min(right, record.marginBox.minX - origin.x)
