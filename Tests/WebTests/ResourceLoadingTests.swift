@@ -2345,6 +2345,13 @@ struct ResourceLoadingTests {
         page.close()
     }
 
+                  const root = 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="8" height="9"';
+                  const openSvg = new Image();
+                  openSvg.src = root + '><rect/>';
+                  checkReject('open-svg', openSvg.decode(), 'EncodingError');
+                  const emptySvg = new Image();
+                  emptySvg.src = root + '/>';
+                  jobs.push(emptySvg.decode().then(() => out.push('empty-svg:' + emptySvg.naturalWidth)));
     @Test func imageDecodeHandlesInFlightNetworkConcurrencyAndSourceMutation() async throws {
         ResourceWindowProtocol.reset()
         defer { ResourceWindowProtocol.reset() }
@@ -2407,6 +2414,8 @@ struct ResourceLoadingTests {
                     const ephemeral = new Image();
                     ephemeral.src = '/ephemeral.svg';
                     jobs.push(
+        #expect(parts.contains("open-svg:EncodingError"))
+        #expect(parts.contains("empty-svg:8"))
                       ephemeral.decode().then((v) => {
                         out.push('ephemeral:' + (v === undefined) + ':' + ephemeral.naturalWidth);
                       })
