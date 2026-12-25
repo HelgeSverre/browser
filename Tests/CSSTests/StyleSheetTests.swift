@@ -214,6 +214,38 @@ struct StyleSheetTests {
         #expect(StyleSheet.supports("\(property): \(value)") == !expected.isEmpty)
     }
 
+    /// CSS Text Decoration 4 §2.6: the components come in any order, and an omitted one resets.
+    @Test(arguments: [
+        ("underline wavy red 2px", ["underline", "wavy", "red", "2px"]),
+        ("10% DOTTED Line-Through UNDERLINE", ["underline line-through", "dotted", nil, "10%"]),
+        ("rgb(1 2 3) from-font overline", ["overline", nil, "rgb(1 2 3)", "from-font"]),
+        ("none", ["none", nil, nil, nil]), ("dashed", ["none", "dashed", nil, nil]),
+        ("var(--line) double", ["overline", "double", nil, nil]),
+        ("initial", [nil, nil, nil, nil]),
+        // Invalid declarations leave the earlier one in place.
+        ("underline none", ["blink", "wavy", "blue", "9px"]),
+        ("underline underline", ["blink", "wavy", "blue", "9px"]),
+        ("underline solid dotted", ["blink", "wavy", "blue", "9px"]),
+        ("underline sample", ["blink", "wavy", "blue", "9px"]),
+    ])
+    func textDecorationExpandsIntoItsLonghands(value: String, expected: [String?]) {
+        let sheet = StyleSheet(
+            "p { --line: overline; text-decoration: blink wavy blue 9px; text-decoration: \(value) }",
+            viewportWidth: 100
+        )
+        let style = sheet.style(for: Node(tag: "p"))
+        #expect(["line", "style", "color", "thickness"].map { style["text-decoration-\($0)"] } == expected)
+        #expect(style["text-decoration"] == nil)
+        // Decorations propagate through boxes instead of inheriting.
+        #expect(sheet.style(for: Node(tag: "b"), inheriting: style)["text-decoration-line"] == nil)
+
+        let later = StyleSheet(
+            "p { text-decoration: underline; text-decoration-line: line-through }",
+            viewportWidth: 100
+        )
+        #expect(later.style(for: Node(tag: "p"))["text-decoration-line"] == "line-through")
+    }
+
     @Test func insetClipPathRejectsUnsupportedAndMalformedValues() {
         let sheet = StyleSheet(
             """

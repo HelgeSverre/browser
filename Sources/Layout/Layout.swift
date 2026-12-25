@@ -778,6 +778,8 @@ final class Box {
     }
 
     let pseudoElement: String?
+    /// The box whose text decorations also cross this one.
+    private(set) unowned var decorationParent: Box?
     var opacityEffect: (sample: OpacityEffect, release: ContinuousClock.Instant?)?
     var transformEffect:
         (
@@ -1095,6 +1097,12 @@ final class Box {
             positioning = resolvedPositioning
             if positioning != .static || style["z-index"] != nil { engine.hasPositionedBoxes = true }
         }
+        decorationParent =
+            Self.inheritsDecorations(
+                display: display,
+                style: style,
+                outOfFlow: positioning == .absolute || positioning == .fixed
+            ) ? parent : nil
         let parentSize = parent?.fontSize ?? 16
         let size =
             CSSLength(
@@ -1207,7 +1215,8 @@ final class Box {
 
     static func isInheritedAnimatedProperty(_ key: String) -> Bool {
         key == "color" || key == "visibility" || key == "cursor" || key == "pointer-events"
-            || typographyProperties.contains(key) || key.hasPrefix("text-")
+            || typographyProperties.contains(key)
+            || key.hasPrefix("text-") && !key.hasPrefix("text-decoration")
     }
 
     func inheritsAnimatedProperty(_ key: String, from parent: Box, sheet: StyleSheet?) -> Bool {
@@ -2141,8 +2150,7 @@ final class Engine {
     private static let textInheritedProperties = [
         "font-family", "font-size", "font-weight", "font-width", "font-style", "color", "letter-spacing",
         "word-spacing", "line-height", "white-space-collapse", "text-wrap-mode", "text-wrap-style",
-        "text-transform", "text-decoration", "text-decoration-line", "text-decoration-color",
-        "text-decoration-thickness", "text-underline-offset", "text-underline-position", "text-shadow",
+        "text-transform", "text-shadow",
         "-webkit-text-fill-color", "overflow-wrap", "word-break", "line-break", "hyphens",
         "hyphenate-character",
         "cursor", "pointer-events", "visibility",

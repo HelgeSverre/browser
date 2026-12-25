@@ -62,7 +62,10 @@ final class SelectionPaint {
         {
             var painted: [DrawCommand] = []
             var bounds = CGRect.null
+            // The position in `painted` of each command.
+            var starts: [Int] = []
             for command in commands {
+                starts.append(painted.count)
                 switch command {
                 case .group(_, let effects, _) where effects.paintsOnlyShadows:
                     // Text shadows repeat runs that are counted where they paint.
@@ -93,12 +96,14 @@ final class SelectionPaint {
                     let foreground: Color? = if let custom { custom.foreground } else { palette.foreground }
                     let rects = fragments.map { $0.snapped(to: scale) }.filter { !$0.isEmpty }
                     if background.w > 0 {
-                        for rect in rects {
-                            // Inline decorations precede their text. Place the
-                            // highlight above the decoration and below the glyphs.
-                            painted.append(.fill(rect, background, radius: 0))
-                            bounds = bounds.union(rect)
-                        }
+                        // Place the highlight above the backgrounds of inline boxes,
+                        // and below the glyphs and their underlines.
+                        let position = starts[max(0, starts.count - 1 - source.underlay)]
+                        painted.insert(
+                            contentsOf: rects.map { .fill($0, background, radius: 0) },
+                            at: position
+                        )
+                        bounds = rects.reduce(bounds) { $0.union($1) }
                     }
                     guard drawText else { continue }
                     guard let foreground, foreground != color, !rects.isEmpty else {

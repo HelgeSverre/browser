@@ -140,6 +140,32 @@ final class RendererTests: XCTestCase {
         check(try MetalRenderer().render(result.displayList))
     }
 
+    /// A wave keeps its middle on one row, and its crests reach the same distance above and
+    /// below it. Two pixels of thickness repeat every 1 + 2 * round(4.5) = 11 pixels.
+    func testWavyLinesRepeatWithoutSeamsInBothRenderers() throws {
+        try requireMetal()
+        for (color, ink) in [("red", 0), ("rgb(255 0 0 / 50%)", 128)] {
+            let list = LayoutEngine.render(
+                HTMLParser.parse("<a>abc<b>def</b> ghi</a>"),
+                css: """
+                    body { margin: 0; font: 20px/40px Menlo; color: transparent }
+                    a { text-decoration: underline wavy \(color) 2px }
+                    """,
+                viewport: CGSize(width: 140, height: 40)
+            ).displayList
+            for image in [try SoftwareRenderer.render(list), try MetalRenderer().render(list)] {
+                let columns = (0..<110).map { x in (0..<40).map { pixel(image, x: x, y: $0)[1] } }
+                for x in 0..<(columns.count - 11) { XCTAssertEqual(columns[x], columns[x + 11], "\(x)") }
+                let rows = (0..<40).map { y in columns.contains { $0[y] < 250 } }
+                let top = try XCTUnwrap(rows.firstIndex(of: true))
+                XCTAssertEqual(rows.lastIndex(of: true), top + 6)
+                XCTAssertEqual(rows.count { $0 }, 7)
+                let darkest = columns.joined().min() ?? 255
+                XCTAssertEqual(Double(darkest), Double(ink), accuracy: 3)
+            }
+        }
+    }
+
     /// A one-color background clipped to transparent text looks like text of that color.
     /// Padding keeps overhanging glyph edges inside the border box, which clips them.
     func testBackgroundsClippedToTextShowOnlyThroughGlyphsAndDecorations() throws {

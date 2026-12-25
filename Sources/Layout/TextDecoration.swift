@@ -1,0 +1,250 @@
+import CSS
+import CoreText
+import Foundation
+import Graphics
+
+/// The lines that one box draws along the text inside it (CSS Text Decoration 4 §2). Every line
+/// keeps the color, thickness and position of that box while it crosses its descendants.
+struct TextDecoration {
+    private enum Style: String { case solid, double, dotted, dashed, wavy }
+
+    /// Offsets and sizes are device pixels, below the baseline of `reference`.
+    private struct Stroke {
+        /// The top edge of the solid line, before rounding.
+        let top: Double
+        /// The distance from this line to the second line or the middle of the wave.
+        let spread: Double
+        let isAboveText: Bool
+    }
+
+    let origin: Box
+    /// The box whose font and baseline place the lines.
+    let reference: Box
+    private let color: Color
+    private let style: Style
+    private let thickness: Double
+    private let strokes: [Stroke]
+    private let scale: Double
+
+    /// Whether the lines repeat a pattern, which continues from one text to the next.
+    var isPatterned: Bool { style != .solid && style != .double }
+
+    /// `root` is the block that holds the line. It places the lines of a box around it.
+    init?(origin: Box, isInline: Bool, root: Box, scale: Double) {
+        let lines = splitWhitespace(origin["text-decoration-line"])
+        let color = parseColor(origin["text-decoration-color"]) ?? origin.textInk
+        guard lines.contains(where: { $0 != "none" && $0 != "blink" }) else { return nil }
+        let reference = isInline ? origin : root
+        self.origin = origin
+        self.reference = reference
+        self.color = color
+        self.scale = scale
+        style = Style(rawValue: origin["text-decoration-style"]) ?? .solid
+
+        // Lengths round to device pixels. The automatic thickness is a tenth of an em.
+        let requested = origin["text-decoration-thickness"]
+        let font = reference.font
+        if requested == "from-font", CTFontGetUnderlineThickness(font) > 0 {
+            thickness = max(1, (CTFontGetUnderlineThickness(font) * scale).rounded())
+        } else if let length = origin.length(requested, origin.fontSize), length >= 0 {
+            thickness = max(1, (length * scale).rounded())
+        } else {
+            thickness = max(1, reference.fontSize * scale / 10)
+        }
+
+        let metrics = reference.fontMetrics
+        var strokes: [Stroke] = []
+        if lines.contains("underline") {
+            let offset = origin.value("text-underline-offset", origin.fontSize).map { $0 * scale }
+            let top =
+                switch origin["text-underline-position"].lowercased() {
+                case "from-font": -CTFontGetUnderlinePosition(font) * scale + (offset ?? 0)
+                case "under": metrics.descent * scale + (offset ?? 0)
+                default: offset ?? max(1, ceil(thickness / 2))
+                }
+            strokes.append(Stroke(top: top, spread: thickness + 1, isAboveText: false))
+        }
+        if lines.contains("overline") {
+            let top = -metrics.ascent * scale - floor(thickness)
+            strokes.append(Stroke(top: top, spread: -thickness - 1, isAboveText: false))
+        }
+        if lines.contains("line-through") {
+            let top = -metrics.ascent * scale / 3 - thickness / 2
+            // The wave stays on the line. A second line goes below the first.
+            strokes.append(Stroke(top: top, spread: style == .wavy ? 0 : thickness + 1, isAboveText: true))
+        }
+        self.strokes = strokes
+    }
+
+    /// The part of the lines from `x` to `end` on either side of the glyphs. A pattern
+    /// starts at `span.start` and fits `span`, the whole extent of the decorated text.
+    func commands(
+        aboveText: Bool,
+        from x: Double,
+        to end: Double,
+        baseline: Double,
+        span: (start: Double, end: Double)
+    ) -> [DrawCommand] {
+        guard end > x else { return [] }
+        var result: [DrawCommand] = []
+        func fill(_ x: Double, _ top: Double, _ width: Double, _ height: Double, radius: Double = 0) {
+            guard width > 0 else { return }
+            let rect = CGRect(x: x, y: baseline + top / scale, width: width, height: height / scale)
+            result.append(.fill(rect, color, radius: radius / scale))
+        }
+        for stroke in strokes where stroke.isAboveText == aboveText {
+            switch style {
+            case .solid, .double:
+                fill(x, stroke.top.roundedHalfUp, end - x, floor(thickness))
+                if style == .double {
+                    fill(x, (stroke.top + stroke.spread).roundedHalfUp, end - x, floor(thickness))
+                }
+            case .dotted, .dashed:
+                let width = thickness.rounded()
+                let top = floor(stroke.top + thickness / 2) - floor(width / 2)
+                let dash = style == .dotted ? width : width * (width >= 3 ? 2 : 3)
+                var gap = style == .dotted || width >= 3 ? width : width * 2
+                // Small dots are square and keep an exact rhythm.
+                let isRound = style == .dotted && width > 3
+                if style == .dashed || isRound {
+                    gap = Self.fittingGap(length: (span.end - span.start) * scale, dash: dash, gap: gap)
+                }
+                forEachUnit(of: (dash + gap) / scale, from: x, to: end, start: span.start) { start in
+                    let length = min(dash / scale, span.end - start)
+                    fill(start, top, length, width, radius: isRound ? width / 2 : 0)
+                }
+            case .wavy:
+                var ink = color
+                ink.w = 1
+                guard let wave = Wave.image(thickness: thickness, color: ink) else { continue }
+                let period = Double(wave.width) / scale
+                let start = (span.start * scale).rounded() / scale
+                var units: ClosedRange<Double>?
+                forEachUnit(of: period, from: x, to: end, start: start) {
+                    units = (units?.lowerBound ?? $0)...$0
+                }
+                guard let units else { continue }
+                let middle = (stroke.top + stroke.spread).roundedHalfUp
+                let rect = CGRect(
+                    x: units.lowerBound,
+                    y: baseline + (middle - Double(wave.height / 2)) / scale,
+                    width: min(units.upperBound + period, span.end) - units.lowerBound,
+                    height: Double(wave.height) / scale
+                )
+                guard rect.width > 0 else { continue }
+                let size = CGSize(width: period, height: rect.height)
+                let first = result.count
+                result.append(.tile(wave, rect, pattern: TilePattern(size: size)))
+                if color.w < 1 {
+                    result.isolate(GroupEffects(opacity: Double(color.w)), from: first)
+                }
+            }
+        }
+        return result
+    }
+
+    /// Each repetition belongs to the text in which it starts, so none is divided.
+    private func forEachUnit(
+        of period: Double,
+        from x: Double,
+        to end: Double,
+        start: Double,
+        _ body: (Double) -> Void
+    ) {
+        guard period.isFinite else {
+            if x <= start { body(start) }
+            return
+        }
+        let tolerance = 1e-6
+        var index = max(0, ceil((x - start) / period - tolerance))
+        while start + index * period < end - tolerance * period {
+            body(start + index * period)
+            index += 1
+        }
+    }
+
+    /// Adjust the gap so that the line starts and ends with a whole dash, as Chrome does.
+    private static func fittingGap(length: Double, dash: Double, gap: Double) -> Double {
+        let count = floor((length + gap) / (dash + gap))
+        let wide = count > 1 ? (length - count * dash) / (count - 1) : .infinity
+        let narrow = count > 0 ? (length - (count + 1) * dash) / count : .infinity
+        return narrow <= 0 || abs(wide - gap) < abs(narrow - gap) ? wide : narrow
+    }
+
+    /// One period of a wavy line, in device pixels.
+    private enum Wave {
+        nonisolated(unsafe) private static let images = NSCache<NSString, CGImage>()
+
+        static func image(thickness: Double, color: Color) -> CGImage? {
+            let key = "\(thickness) \(color)" as NSString
+            if let image = images.object(forKey: key) { return image }
+            // The proportions match Chrome's. Whole periods tile without a seam.
+            let period = 1 + 2 * (2 * thickness + 0.5).rounded()
+            let reach = 0.5 + (3 * thickness + 0.5).rounded()
+            let half = ceil(reach * 0.3 + thickness / 2) + 1
+            let height = 2 * half + 1
+            guard period.isFinite, height.isFinite, let width = Int(exactly: period),
+                let rows = Int(exactly: height), let space = CGColorSpace(name: CGColorSpace.sRGB),
+                let context = CGContext(
+                    data: nil,
+                    width: width,
+                    height: rows,
+                    bitsPerComponent: 8,
+                    bytesPerRow: 0,
+                    space: space,
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                )
+            else { return nil }
+            context.translateBy(x: 0, y: height / 2)
+            context.scaleBy(x: 1, y: -1)
+            context.move(to: CGPoint(x: -period, y: 0))
+            for start in [-period, 0, period] {
+                context.addCurve(
+                    to: CGPoint(x: start + period, y: 0),
+                    control1: CGPoint(x: start + period / 2, y: reach),
+                    control2: CGPoint(x: start + period / 2, y: -reach)
+                )
+            }
+            context.setLineWidth(thickness)
+            context.setStrokeColor(color.cgColor)
+            context.strokePath()
+            guard let image = context.makeImage() else { return nil }
+            images.setObject(image, forKey: key)
+            return image
+        }
+    }
+}
+
+extension Double {
+    fileprivate var roundedHalfUp: Double { floor(self + 0.5) }
+}
+
+extension Box {
+    private static func isAtomicInline(_ display: String) -> Bool {
+        display != "inline" && (display.hasPrefix("inline") || display.hasPrefix("-webkit-inline"))
+    }
+
+    /// Whether this box takes over the decorations of its parent. Floats, atomic inlines
+    /// and boxes out of flow do not (CSS Text Decoration 4 §2.1).
+    static func inheritsDecorations(display: String, style: ComputedStyle, outOfFlow: Bool) -> Bool {
+        guard !outOfFlow, !isAtomicInline(display) else { return false }
+        let float = style["float"] ?? "none"
+        return float.isEmpty || float == "none"
+    }
+
+    /// The boxes that decorate this text, outermost first.
+    var decoratingBoxes: [Box] {
+        var result: [Box] = []
+        var current: Box? = self
+        while let box = current {
+            // A box without a principal box of its own draws nothing.
+            if box.node.tag != "#text", box.display != "contents",
+                let line = box.style["text-decoration-line"], line != "none"
+            {
+                result.append(box)
+            }
+            current = box.decorationParent
+        }
+        return result.reversed()
+    }
+}

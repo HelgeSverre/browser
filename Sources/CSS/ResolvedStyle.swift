@@ -317,22 +317,6 @@ package struct CSSResolvedStyle {
             guard let value = declared("place-" + property.drop { $0 != "-" }.dropFirst()) else { return nil }
             let parts = splitWhitespace(value)
             return property.hasPrefix("align") ? parts.first : parts.last
-        case "text-decoration-line", "text-decoration-style", "text-decoration-color",
-            "text-decoration-thickness":
-            guard let value = declared("text-decoration") else { return nil }
-            var parts: [String: [String]] = [:]
-            for token in splitWhitespace(value) {
-                let lower = token.asciiLowercased
-                let part =
-                    switch lower {
-                    case "none", "underline", "overline", "line-through", "blink": "line"
-                    case "solid", "double", "dotted", "dashed", "wavy": "style"
-                    case "auto", "from-font": "thickness"
-                    default: isLengthOrPercentage(token) ? "thickness" : "color"
-                    }
-                parts["text-decoration-" + part, default: []].append(part == "color" ? token : lower)
-            }
-            return parts[property]?.joined(separator: " ")
         case "list-style-type", "list-style-position", "list-style-image":
             guard let value = declared("list-style") else { return nil }
             var type: String?

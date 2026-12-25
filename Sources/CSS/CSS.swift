@@ -1295,7 +1295,7 @@ public struct StyleSheet: Sendable {
     private func storesNormalizedSubstitution(_ name: String) -> Bool {
         name == "image-rendering" || name == "overflow-x" || name == "overflow-y" || name == "text-overflow"
             || name.hasPrefix("animation-") || name.hasPrefix("transition-")
-            || CSSPropertyValue.lineBreaking.contains(name)
+            || CSSPropertyValue.lineProperties.contains(name)
     }
 
     private func resolvingFloat(in style: ComputedStyle) -> ComputedStyle {

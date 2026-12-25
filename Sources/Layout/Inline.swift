@@ -1014,6 +1014,10 @@ private struct InlineLineAccumulator {
     private var fragmentText: [[DrawCommand]] = []
     private var textFragments: [ObjectIdentifier: Int] = [:]
     private var clipsBackgroundsToText: Bool { !fragmentText.isEmpty }
+    /// The decorations of the last text. The words of one text follow each other.
+    private var decorated: (box: Box, decorations: [TextDecoration])?
+    /// The extent of the patterned decorations that continue from the last text.
+    private var decorationSpans: [ObjectIdentifier: (start: Double, end: Double)] = [:]
 
     init(engine: Engine, container: Box, y: Double, width: Double, floats: Engine.FloatContext?) {
         self.engine = engine
@@ -1724,7 +1728,8 @@ private struct InlineLineAccumulator {
     }
 
     private mutating func paintCurrentLine() {
-        let (positions, height, baseline) = alignLine()
+        let (positions, height, rootBaseline) = alignLine()
+        decorationSpans.removeAll(keepingCapacity: true)
         let elide =
             used - hanging > limit && container.overflow.clipsX && container["text-overflow"] == "ellipsis"
         if elide { transition(to: []) }
@@ -1823,8 +1828,29 @@ private struct InlineLineAccumulator {
                 let generated = box.node.parent?.tag == "#generated"
                 var remaining = string.utf8.count
                 let shadowStart = container.lines.count
-                let advance = engine.textWidth(string, box: box, spacing: spacing, measured: run.advanceWidth)
-                {
+                let itemWidth = measure(item) + leading + trailing
+                let decorations = box.isHidden ? [] : self.decorations(of: run)
+                func decorate(aboveText: Bool) {
+                    for decoration in decorations {
+                        let id = ObjectIdentifier(decoration.origin)
+                        let line = decoration.reference === decoration.origin ? positions[id] : nil
+                        container.lines += decoration.commands(
+                            aboveText: aboveText,
+                            from: x,
+                            to: x + itemWidth,
+                            baseline: line.map { $0.group.offset + $0.baseline } ?? rootBaseline,
+                            span: decorationSpans[id] ?? (x, x + itemWidth)
+                        )
+                    }
+                }
+                for decoration in decorations where decoration.isPatterned {
+                    let id = ObjectIdentifier(decoration.origin)
+                    if let span = decorationSpans[id], x + itemWidth / 2 < span.end { continue }
+                    let end = decorationEnd(of: decoration.origin, from: index, at: x, leading: leading)
+                    decorationSpans[id] = (x, end)
+                }
+                decorate(aboveText: false)
+                _ = engine.textWidth(string, box: box, spacing: spacing, measured: run.advanceWidth) {
                     run,
                     font,
                     offset,
@@ -1860,23 +1886,19 @@ private struct InlineLineAccumulator {
                             selectable: visible && !generated && !isHyphen && box.usedUserSelect != .none,
                             isVisible: visible,
                             isHyphen: isHyphen,
+                            underlay: container.lines.count - shadowStart,
                             styleSource: box
                         )
                     )
                     if visible && !generated && !isHyphen { separator = .none }
                     container.lines.append(command)
                 }
-                let itemWidth = advance + leading + trailing
-                appendTextDecorations(
-                    for: box,
-                    x: x,
-                    baseline: baseline,
-                    width: itemWidth
-                )
+                decorate(aboveText: true)
                 if visibleGroup {
                     let ink = container.lines[shadowStart...].map(\.opaqueSilhouette)
                     for stroke in ink {
-                        if case .fill = stroke { container.textStrokes.append(stroke) }
+                        if case .text = stroke { continue }
+                        container.textStrokes.append(stroke)
                     }
                     var ancestor = clipsBackgroundsToText ? context : nil
                     while let inline = ancestor {
@@ -1933,7 +1955,7 @@ private struct InlineLineAccumulator {
             if container.ellipsized == nil {
                 container.ellipsized = EllipsizedContent(lines: Array(container.lines[..<lineStart]))
             }
-            appendEllipsizedLine(from: lineStart, baseline: baseline)
+            appendEllipsizedLine(from: lineStart, baseline: rootBaseline)
         } else if container.ellipsized != nil {
             transition(to: [])
             container.ellipsized?.lines.append(contentsOf: container.lines[lineStart...])
@@ -2017,6 +2039,15 @@ private struct InlineLineAccumulator {
             }
         }
 
+        func reversed(_ rect: CGRect) -> CGRect {
+            let start = max(rect.minX + width - used, edge - limit)
+            return CGRect(
+                x: start,
+                y: rect.minY,
+                width: rect.maxX + width - used - start,
+                height: rect.height
+            )
+        }
         func truncate(_ commands: ArraySlice<DrawCommand>) -> [DrawCommand] {
             var visible: [DrawCommand] = []
             let ordered = rtl ? ArraySlice(commands.reversed()) : commands
@@ -2048,16 +2079,11 @@ private struct InlineLineAccumulator {
                     if rtl { origin.x = edge - offset - length }
                     visible.append(.text(painted, font, color, origin: origin, spacing: spacing))
                 case .fill(var rect, let color, let radii):
-                    // Inline fills are decorations belonging to the preceding run.
-                    if rtl {
-                        rect.origin.x += width - used
-                        let right = rect.maxX
-                        rect.origin.x = max(rect.minX, edge - limit)
-                        rect.size.width = right - rect.origin.x
-                    } else {
-                        rect.size.width = min(rect.width, edge + retained - rect.minX)
-                    }
+                    if rtl { rect = reversed(rect) }
                     if rect.size.width > 0 { visible.append(.fill(rect, color, radii: radii)) }
+                case .tile(let image, let rect, let pattern) where rtl:
+                    let rect = reversed(rect)
+                    if rect.size.width > 0 { visible.append(.tile(image, rect, pattern: pattern)) }
                 case .group(_, let effects, let children):
                     let group = visible.count
                     // A shadow repeats the run that follows it and must not
@@ -2072,7 +2098,9 @@ private struct InlineLineAccumulator {
             if rtl { visible.reverse() }
             return visible
         }
-        let visible = truncate(container.lines[start...])
+        var visible = truncate(container.lines[start...])
+        // Decorations end with the last visible text.
+        if !rtl { visible = visible.compactMap { $0.clippingFills(to: edge + retained) } }
         container.ellipsized?.lines.append(contentsOf: visible)
         guard retained < width else { return }
         let x = rtl ? edge - retained - markerWidth : edge + retained
@@ -2285,59 +2313,41 @@ private struct InlineLineAccumulator {
         used += measure(hyphen)
     }
 
-    private func appendTextDecorations(for box: Box, x: Double, baseline: Double, width: Double) {
-        let decoration = box["text-decoration"]
-        let line = box["text-decoration-line"]
-        guard width > 0, !decoration.isEmpty || !line.isEmpty else { return }
-        if decoration.isEmpty && line == "none" { return }
-        let declaration: String
-        if decoration.isEmpty {
-            declaration = line.lowercased()
-        } else if line.isEmpty {
-            declaration = decoration.lowercased()
-        } else {
-            declaration = (decoration + " " + line).lowercased()
-        }
-        let underline = declaration.contains("underline")
-        let strike = declaration.contains("line-through")
-        guard underline || strike, !declaration.contains("none") else { return }
-        let color = parseColor(box["text-decoration-color"]) ?? box.color
-        // CSS Text Decoration §2.4 rounds strokes in device pixels. For auto,
-        // choose a tenth of an em, as in Blink's TextDecorationThickness.
-        let scale = engine.scale
-        let requested = box["text-decoration-thickness"]
-        let thicknessPixels: Double
-        if requested.lowercased() == "from-font", CTFontGetUnderlineThickness(box.font) > 0 {
-            thicknessPixels = (CTFontGetUnderlineThickness(box.font) * scale).rounded()
-        } else if let length = box.length(requested, box.fontSize), length >= 0 {
-            thicknessPixels = (length * scale).rounded()
-        } else {
-            thicknessPixels = box.fontSize * scale / 10
-        }
-        let thickness = max(1, thicknessPixels.rounded(.down)) / scale
-        if underline {
-            let offset = box.value("text-underline-offset", box.fontSize)
-            let gap = max(1, ceil(thicknessPixels / 2)) / scale
-            let distance: Double
-            switch box["text-underline-position"].lowercased() {
-            case "from-font":
-                distance = -CTFontGetUnderlinePosition(box.font) + (offset ?? 0)
-            case "under":
-                distance = box.fontMetrics.descent + (offset ?? gap)
-            default:
-                distance = offset ?? gap
-            }
-            let position = baseline + (distance * scale).rounded() / scale
-            container.lines.append(
-                .fill(CGRect(x: x, y: position, width: width, height: thickness), color, radius: 0)
+    /// The boxes that decorate this text. The line places the decorations of the inline boxes on it.
+    private mutating func decorations(of run: InlineTextRun) -> [TextDecoration] {
+        if let decorated, decorated.box === run.box { return decorated.decorations }
+        let decorations = run.box.decoratingBoxes.compactMap { origin in
+            var context = run.context
+            while let inline = context, inline.box !== origin { context = inline.parent }
+            return TextDecoration(
+                origin: origin,
+                isInline: context != nil,
+                root: container,
+                scale: engine.scale
             )
         }
-        if strike {
-            let position = baseline - Double(CTFontGetXHeight(box.font)) * 0.35
-            container.lines.append(
-                .fill(CGRect(x: x, y: position, width: width, height: thickness), color, radius: 0)
-            )
+        decorated = (run.box, decorations)
+        return decorations
+    }
+
+    /// The end of the adjoining texts that share this decoration.
+    private mutating func decorationEnd(of origin: Box, from index: Int, at x: Double, leading: Double)
+        -> Double
+    {
+        var end = x
+        var leading = leading
+        let groups = items[index].context?.groups.count
+        for next in index..<items.count {
+            let item = items[next]
+            if item.joinsText { continue }
+            guard case .text(let run) = item, item.context?.groups.count == groups,
+                decorations(of: run).contains(where: { $0.origin === origin })
+            else { break }
+            let trailing = engine.kerning(from: item.text, to: followingText(after: next)) / 2
+            end += measure(item) + leading + trailing
+            leading = trailing
         }
+        return end
     }
 
     private mutating func cachedInteractionOwner(for node: DOM.Node) -> DOM.Node? {
@@ -2438,6 +2448,26 @@ extension DrawCommand {
         )
     }
 
+    /// The command without the part of its fills beyond the edge, or nil when nothing remains.
+    fileprivate func clippingFills(to edge: Double) -> DrawCommand? {
+        func clipped(_ rect: CGRect) -> CGRect {
+            CGRect(x: rect.minX, y: rect.minY, width: min(rect.width, edge - rect.minX), height: rect.height)
+        }
+        switch self {
+        case .fill(let rect, _, _) where rect.minX >= edge: return nil
+        case .tile(_, let rect, _) where rect.minX >= edge: return nil
+        case .fill(let rect, let color, let radii): return .fill(clipped(rect), color, radii: radii)
+        case .tile(let image, let rect, let pattern): return .tile(image, clipped(rect), pattern: pattern)
+        case .group(let bounds, let effects, let commands):
+            return .group(
+                bounds: bounds,
+                effects: effects,
+                commands: commands.compactMap { $0.clippingFills(to: edge) }
+            )
+        default: return self
+        }
+    }
+
     /// The command with opaque ink, so its shape casts a full-strength shadow.
     var opaqueSilhouette: DrawCommand {
         switch self {
@@ -2447,6 +2477,8 @@ extension DrawCommand {
         case .fill(let rect, var color, let radii):
             color.w = 1
             return .fill(rect, color, radii: radii)
+        case .group(_, _, let commands) where commands.count == 1:
+            return commands[0].opaqueSilhouette
         default:
             return self
         }
