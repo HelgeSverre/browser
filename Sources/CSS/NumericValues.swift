@@ -536,6 +536,13 @@ package enum CSSAspectRatio {
     case auto(fallback: Double? = nil)
     case ratio(Double)
 
+    package var value: Double? {
+        switch self {
+        case .auto(let ratio): ratio
+        case .ratio(let ratio): ratio
+        }
+    }
+
     package init?(_ text: String) {
         var tokens = text.split(whereSeparator: \.isWhitespace)[...]
         let leadingAuto = tokens.first.map { String($0).asciiLowercased == "auto" } ?? false

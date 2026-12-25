@@ -277,6 +277,23 @@ import Web
         #expect(page.title == "value:" + value)
     }
 
+    @Test func dimensionAttributesMapToAnAspectRatio() async throws {
+        let page = Page(
+            html: """
+                <video width=60 height=30.5></video><img width=4 height=3 style="aspect-ratio: auto">
+                <img width=4 height=0><canvas width=2 height=1 style="aspect-ratio: 3 / 1"></canvas>
+                <script>
+                  document.title = [...document.querySelectorAll('video, img, canvas')]
+                    .map(element => getComputedStyle(element).aspectRatio).join('|');
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "auto 60 / 30.5|auto|auto|3 / 1")
+    }
+
     @Test func computedTransformResolvesToAMatrix() async throws {
         let page = Page(
             html: """

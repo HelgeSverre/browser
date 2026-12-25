@@ -51,27 +51,4 @@ extension Box {
             || (node.tag == "svg" && node.namespace == .svg && style["overflow-x"] == nil
                 && node["overflow"] != "visible")
     }
-
-    private var hasOnlyNaturalRatio: Bool {
-        guard isReplaced, !autoSizes else { return false }
-        if node.tag == "svg" {
-            let natural = SVGNaturalSize(node, lengths: lengths)
-            return !natural.hasDimensions && natural.ratio != nil
-        }
-        guard canvasSize == nil, let image else { return false }
-        return !image.hasIntrinsicDimensions && image.hasNaturalRatio
-    }
-
-    /// CSS 2 §10.3.2. A replaced element with a natural ratio but no natural size fills the
-    /// available width. Limits of its height apply through the ratio. Returns a border-box
-    /// width, or nil for every other box and for one with a definite height. `height` is that of
-    /// the containing block, if it is definite.
-    func widthFromRatio(filling available: Double, height: Double?) -> Double? {
-        guard hasOnlyNaturalRatio, let ratio = preferredRatio,
-            dimension("height", height ?? 0, percentagesAreAuto: height == nil) == nil
-        else { return nil }
-        let limits = heightLimits(in: height)
-        let width = max(available, extras.width, ratio.width(forHeight: limits.lowerBound))
-        return limits.upperBound.isFinite ? min(width, ratio.width(forHeight: limits.upperBound)) : width
-    }
 }

@@ -118,6 +118,7 @@ extension Engine {
             let item = items[index].box
             let alignment = flexAlignment(of: item, default: defaultAlignment)
             if !alignment.isEmpty, alignment != "normal" { items[index].alignment = alignment }
+            items[index].fillsWidth = isColumn && !flexWraps(wrap) && !items[index].fitsCrossContent
             let extra = isColumn ? item.extras.height : item.extras.width
             let properties = flexProperties(of: item)
             items[index].grow = properties.grow
@@ -324,6 +325,9 @@ extension Engine {
         var cross = 0.0
         var alignment = "stretch"
         var baseline: Double?
+        // Flexbox §9.4. The width of the only column is known before the heights of its items, so an
+        // item that stretches takes its width at once and transfers it through a ratio.
+        var fillsWidth = false
 
         // Flexbox §9.2 and §9.4: an item's automatic cross size fits its
         // contents unless it stretches. Auto cross margins prevent stretch.
@@ -463,7 +467,12 @@ extension Engine {
         // Measure the content without supplying a percentage height basis.
         // The post-flexing main size is definite only if the container is
         // definite or we resolved a definite basis above (Flexbox §9.8).
-        layout(box, width: cross, fitContentWidth: item.fitsCrossContent)
+        layout(
+            box,
+            width: cross,
+            stretch: (item.fillsWidth, false),
+            fitContentWidth: item.fitsCrossContent
+        )
         return (max(0, Double(box.frame.height)), false)
     }
 
@@ -472,7 +481,12 @@ extension Engine {
     private func columnMinimum(of item: FlexItem, width: Double) -> Double {
         let id = ObjectIdentifier(item.box)
         if let cached = columnMinimums[id], cached.width == width { return cached.height }
-        layout(item.box, width: width, fitContentWidth: item.fitsCrossContent)
+        layout(
+            item.box,
+            width: width,
+            stretch: (item.fillsWidth, false),
+            fitContentWidth: item.fitsCrossContent
+        )
         let height = Double(item.box.frame.height)
         columnMinimums[id] = (width, height)
         return height
@@ -625,6 +639,7 @@ extension Engine {
                     layout(
                         item.box,
                         width: containerWidth,
+                        stretch: (item.fillsWidth, false),
                         fitContentWidth: item.fitsCrossContent,
                         forcedHeight: item.target,
                         forcedHeightIsDefinite: item.mainIsDefinite
@@ -745,10 +760,7 @@ extension Engine {
                 crossOffset += max(0, crossSpace)
             } else if alignment == "center" {
                 crossOffset += max(0, crossSpace) / 2
-            } else if alignment == "stretch",
-                item.box[isColumn ? "width" : "height"].isEmpty
-                    || item.box[isColumn ? "width" : "height"] == "auto"
-            {
+            } else if alignment == "stretch", item.box.isAutomatic(isColumn ? "width" : "height") {
                 // Flexbox §9.4: the item's own limits still apply when it stretches.
                 let limits =
                     isColumn

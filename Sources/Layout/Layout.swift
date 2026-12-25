@@ -853,8 +853,12 @@ final class Box {
     }
     var isReplaced: Bool {
         image != nil || canvasSize != nil || autoSizes || node.tag == "svg" || node.tag == "video"
-            || embedsDocument
+            || embedsDocument || reservesImage
     }
+    /// Whether an `img` element has a size to keep free for its image. Generated content takes the
+    /// place of an image that is missing.
+    var reservesImage: Bool { hasImageSize && children.isEmpty && image == nil }
+    private let hasImageSize: Bool
     var embeddedViewportSize: CGSize? {
         embedsDocument ? CGSize(width: 300, height: 150) : nil
     }
@@ -870,7 +874,7 @@ final class Box {
             let natural = SVGNaturalSize(node, lengths: lengths)
             return (natural.size, natural.ratio)
         }
-        guard let size = canvasSize ?? image?.naturalSize else { return nil }
+        guard let size = canvasSize ?? image?.naturalSize else { return reservesImage ? (.zero, nil) : nil }
         let hasRatio =
             size.width > 0 && size.height > 0 && (canvasSize != nil || image?.hasNaturalRatio == true)
         let ratio: Double? = hasRatio ? size.width / size.height : nil
@@ -1084,7 +1088,6 @@ final class Box {
         }
         self.pseudoElement = pseudoElement
         cascadedStyle = style
-        aspectRatio = style["aspect-ratio"].flatMap(CSSAspectRatio.init) ?? .auto()
         viewport = engine.viewport
         let containers = parent?.childContainers ?? []
         ancestorContainers = containers
@@ -1181,6 +1184,10 @@ final class Box {
                 }
             }
         }
+        let ratioHint = node.dimensionRatio(source: source?.dimensions).map { $0.width / $0.height }
+        aspectRatio =
+            style["aspect-ratio"].map { CSSAspectRatio($0) ?? .auto() } ?? .auto(fallback: ratioHint)
+        hasImageSize = node.tag == "img" && (aspectRatio.value != nil || node.setsSize(in: computed))
         self.style = computed
         overflow = Overflow(style: computed, node: node)
         color = parseColor(style["color"] ?? "") ?? parent?.color ?? Color(0, 0, 0, 1)
@@ -1672,7 +1679,7 @@ final class Engine {
             if !label.isEmpty {
                 box.children = [build(Node(tag: "#text", data: label), parent: box)]
             }
-        } else if box.display != "none", !box.isReplaced, !box.usesTextControl {
+        } else if box.display != "none", !box.isReplaced || box.reservesImage, !box.usesTextControl {
             if let generated = buildGenerated("before", for: node, parent: box) {
                 box.children.append(generated)
                 box.hasViewportTypography = box.hasViewportTypography || generated.hasViewportTypography
@@ -2311,6 +2318,9 @@ final class Engine {
             let height = box.dimension("height", height ?? 0, percentagesAreAuto: height == nil)
         {
             preferred = max(0, ratio.width(forHeight: height) - box.extras.width)
+            if box.hasAutomaticContentWidth {
+                preferred = max(preferred, minimumContent(of: box, width: avail))
+            }
         } else if let control = box.select {
             preferred = control.widestLabel
         } else if box.usesTextControl {
@@ -2344,7 +2354,9 @@ final class Engine {
         }
         return box.clampWidth(
             preferred + box.extras.width,
+            through: ratio,
             in: width,
+            height: height,
             defaultMax: maxContent ? .infinity : width
         )
     }
@@ -2408,19 +2420,39 @@ final class Engine {
             }
             return natural
         }
-        let (result, usesHeight) = measuring(box) { _ in measureMinimumContentWidth(of: box, width: width) }
+        let (result, usesHeight) = measuring(box) { height in
+            measureMinimumContentWidth(of: box, width: width, height: height)
+        }
         if usesHeight { key.height = definiteHeight.value }
         minimumWidths[key] = result
         return result
     }
 
-    private func measureMinimumContentWidth(of box: Box, width: Double) -> Double {
+    private func measureMinimumContentWidth(of box: Box, width: Double, height: Double?) -> Double {
         let available = max(0, width - box.extras.width)
+        let ratio = box.preferredRatio
+        if ratio != nil, box.usesPercentageHeight { definiteHeight.isUsed = true }
         var content = 0.0
         if box.isQueryContainer {
             // Inline-axis size containment breaks the cycle between container size and descendants.
             content = 0
-        } else if box.isGrid {
+        } else if let ratio,
+            let height = box.dimension("height", height ?? 0, percentagesAreAuto: height == nil)
+        {
+            content = max(0, ratio.width(forHeight: height) - box.extras.width)
+            if box.hasAutomaticContentWidth {
+                content = max(content, minimumContent(of: box, width: available))
+            }
+        } else {
+            content = minimumContent(of: box, width: available)
+        }
+        return box.clampWidth(content + box.extras.width, through: ratio, in: width, height: height)
+    }
+
+    /// The narrowest content box that fits the contents of a box that is not replaced.
+    private func minimumContent(of box: Box, width available: Double) -> Double {
+        var content = 0.0
+        if box.isGrid {
             content = preferredGridWidth(of: box, width: available, constraint: .minContent)
         } else if box.isFlex {
             content = preferredFlexWidth(
@@ -2442,7 +2474,7 @@ final class Engine {
                 content = max(content, childWidth + child.margin.horizontal)
             }
         }
-        return box.clampWidth(content + box.extras.width, in: width)
+        return content
     }
 
     func layoutDocument(_ root: Box) {
@@ -2529,9 +2561,12 @@ final class Engine {
         let specifiedHeight =
             forcedHeight ?? box.dimension("height", height ?? 0, percentagesAreAuto: height == nil)
             ?? stretchHeight
-        let transferredWidth = specifiedHeight.flatMap { ratio?.width(forHeight: $0) }
-        let specifiedWidth =
-            forcedWidth ?? preferred ?? box.dimension("width", width) ?? (stretch.width ? available : nil)
+        let definiteWidth = forcedWidth ?? box.dimension("width", width) ?? (stretch.width ? available : nil)
+        let specifiedWidth = forcedWidth ?? preferred ?? definiteWidth
+        var transferredWidth: Double?
+        if specifiedWidth == nil, let specifiedHeight, let ratio {
+            transferredWidth = self.width(of: box, through: ratio, height: specifiedHeight, in: width)
+        }
         lazy var fittedWidth = shrinkToFit(box, width: width, available: available, percentagesAreAuto: true)
         var outer: Double
         if let resolved = specifiedWidth ?? transferredWidth {
@@ -2552,7 +2587,12 @@ final class Engine {
             if box.style["max-width"] == "fit-content" {
                 outer = min(outer, fittedWidth)
             }
-            outer = box.clampWidth(outer, in: width, defaultMax: outer)
+            outer = box.clampWidth(
+                outer,
+                through: definiteWidth == nil ? ratio : nil,
+                in: width,
+                height: height
+            )
         }
         let w = max(0, outer - extra.width)
         if parent != nil {

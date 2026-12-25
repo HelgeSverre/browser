@@ -59,10 +59,7 @@ extension Engine {
     ) -> Double? {
         item.stretchedHeight = nil
         let ratio = item.preferredRatio
-        guard height != nil || ratio != nil, stretches(),
-            item["height"].isEmpty || item["height"] == "auto",
-            item.dimension("height", 0) == nil
-        else { return nil }
+        guard height != nil || ratio != nil, stretches(), item.isAutomatic("height") else { return nil }
         if ratio != nil { definiteHeight.isUsed = true }
         guard let height else { return nil }
         let limits = item.heightLimits(in: height)
@@ -74,6 +71,6 @@ extension Engine {
         guard let ratio, item.dimension("width", width, percentagesAreAuto: percentagesAreAuto) == nil else {
             return nil
         }
-        return ratio.width(forHeight: stretched)
+        return self.width(of: item, through: ratio, height: stretched, in: width)
     }
 }
