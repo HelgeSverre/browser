@@ -207,26 +207,6 @@ struct TableTests {
         )
     }
 
-    @Test("complete column map prevents a spanning cell from widening a legacy table")
-    func preservesDeclaredTrackWidth() {
-        let table = Node(tag: "table", attributes: ["width": "240"])
-        let columns = Node(tag: "colgroup")
-        columns.append(Node(tag: "col", attributes: ["width": "80"]))
-        columns.append(Node(tag: "col", attributes: ["width": "160"]))
-        let row = Node(tag: "tr")
-        let cell = Node(tag: "td", attributes: ["colspan": "2"])
-        cell.append(Node(tag: "#text", data: String(repeating: "unbreakable", count: 40)))
-        row.append(cell)
-        table.append(columns)
-        table.append(row)
-
-        let engine = makeEngine()
-        let tableBox = engine.build(table)
-        _ = engine.table(tableBox, width: 240)
-        #expect(tableBox.children[1].frame.width == 240)
-        #expect(tableBox.children[1].children[0].frame.width == 240)
-    }
-
     @Test("header groups lead footer groups in the rendered grid")
     func ordersSections() throws {
         let document = HTMLParser.parse(
@@ -403,7 +383,7 @@ struct TableTests {
         #expect(cells[0].frame.width < fullWidth)
         #expect(abs(cells[0].frame.width + cells[1].frame.width - 160) < 0.001)
 
-        _ = engine.table(tableBox, width: 520)
+        engine.layout(tableBox, width: 520)
         #expect(cells[0].frame.width == fullWidth)
         #expect(cells[1].frame.maxX == fullWidth + sideWidth)
     }
@@ -634,6 +614,211 @@ struct TableTests {
         #expect(widths == expected.map { CGFloat($0) })
     }
 
+    /// The content of a cell is a 20px, 60px or 100px wide box, 10px high.
+    private struct Rendering {
+        static let css = """
+            body, caption { margin:0 }
+            body { line-height:0 }
+            table { border-spacing:0 }
+            td { padding:0 }
+            b, i, u { display:inline-block; vertical-align:top; width:20px; height:10px }
+            i { width:60px }
+            u { width:100px }
+            """
+        let document: Node
+        let layout: LayoutEngine
+        let result: LayoutResult
+
+        init(_ html: String, css: String = "", viewport: CGSize = CGSize(width: 400, height: 300)) {
+            document = HTMLParser.parse("<!doctype html>" + html)
+            layout = LayoutEngine(document, css: Self.css + css, viewport: viewport, images: [:], fonts: [:])
+            result = layout.paint(scroll: 0)
+        }
+
+        func frames(_ tag: String) -> [CGRect] {
+            document.descendants.filter { $0.tag == tag }.compactMap { result.frames[ObjectIdentifier($0)] }
+        }
+
+        func color(x: Double, y: Double) -> SIMD4<Float>? {
+            result.displayList.commands.reversed().compactMap { command in
+                guard case .fill(let rect, let color, _) = command, rect.contains(CGPoint(x: x, y: y))
+                else { return nil }
+                return color
+            }.first
+        }
+    }
+
+    @Test(
+        "Automatic columns follow lengths, percentages and content",
+        arguments: [
+            // A length excludes the padding of its cell. The automatic column takes the rest.
+            (#"width:300px"#, #"<tr><td style="width:40px;padding:0 10px"><td>"#, [60, 240]),
+            ("width:300px", #"<tr><td width="50" style="padding:0 1px"><td>"#, [52, 248]),
+            (
+                "width:300px", #"<tr><td style="width:40px;padding:0 10px;box-sizing:border-box"><td>"#,
+                [40, 260]
+            ),
+            // A spanning cell adds 200 - 80 = 120px in proportion to the content below it.
+            ("", #"<tr><td colspan="2" style="width:200px"><tr><td><b></b><td><i></i>"#, [200, 50, 150]),
+            // It adds everything to a column without a length.
+            (
+                "", #"<tr><td colspan="2" style="width:200px"><tr><td style="width:50px"><td><b></b>"#,
+                [200, 50, 150]
+            ),
+            // Only columns with lengths: they grow in proportion.
+            ("width:300px", #"<tr><td style="width:50px"><td style="width:100px">"#, [100, 200]),
+            ("width:300px", #"<tr><td style="width:20%"><td style="width:40%">"#, [100, 200]),
+            // The other half of the table has to hold 60px.
+            ("", #"<tr><td style="width:50%"><b></b><td><i></i>"#, [60, 60]),
+            (
+                "width:300px",
+                #"<tr><td><table><tr><td style="width:50%"><b></b><td><i></i></table>"#, [300, 60, 60]
+            ),
+            // Percentages over 100% in total have no effect.
+            ("width:300px", #"<tr><td style="width:80%"><td style="width:80%"><td><b></b>"#, [224, 56, 20]),
+            (
+                "width:200px",
+                #"<col style="width:36px"><col width="25%"><col><tr><td><td><td>"#, [36, 50, 114]
+            ),
+            ("", #"<colgroup width="60"><col><col style="width:30px"></colgroup><tr><td><td>"#, [60, 30]),
+            // Content wraps in a column whose length comes from another cell.
+            ("", #"<tr><td style="width:70px"><tr><td><b></b><b></b><b></b><b></b>"#, [70, 70]),
+            // Columns where no cell starts have neither width nor spacing.
+            ("width:100px;border-spacing:5px", #"<tr><td colspan="3">"#, [90]),
+            // Lengths are not minimums, but the content is.
+            ("width:100px", #"<tr><td style="width:150px"><td style="width:150px">"#, [50, 50]),
+            ("width:100px", #"<tr><td><u></u><td><i></i>"#, [100, 60]),
+            (
+                "width:240px",
+                #"<col width="80"><col width="160"><tr><td colspan="2"><u style="width:600px"></u>"#, [600]
+            ),
+            ("width:300px", #"<tr><td style="max-width:0;width:100%"><u></u><td><i></i>"#, [240, 60]),
+        ] as [(String, String, [Double])]
+    )
+    func automaticColumnWidths(style: String, content: String, expected: [Double]) {
+        let page = Rendering(#"<table style="\#(style)">\#(content)</table>"#)
+        #expect(page.frames("td").map { Double($0.width) } == expected)
+    }
+
+    @Test("Percentage padding of a cell adds nothing to its column")
+    func ignoresPercentagePaddingInColumns() {
+        let page = Rendering(
+            #"<table style="width:300px"><tr><td style="padding:0 10%"><b></b><td><b></b></table>"#
+        )
+        #expect(page.frames("td").map(\.width) == [150, 150])
+        #expect(page.frames("b").map(\.minX) == [30, 150])
+    }
+
+    @Test(
+        "Columns fill a width that the table gets from its limits or its container",
+        arguments: [
+            ("display:block", "min-width:300px"), ("display:flex", "flex:1"), ("display:grid", ""),
+        ]
+    )
+    func columnsFillExternalWidth(container: String, table: String) {
+        let page = Rendering(
+            #"<div style="width:300px;\#(container)"><table style="\#(table)"><tr><td><b></b><td><b></b></table></div>"#
+        )
+        #expect(page.frames("table").map(\.width) == [300])
+        #expect(page.frames("td").map(\.width) == [150, 150])
+    }
+
+    @Test("A table grows to its content and scrolls in a narrower container")
+    func tableOverflowsItsContainer() throws {
+        let page = Rendering(
+            """
+            <div style="width:100px;overflow:auto"><table style="width:100%;border:2px solid;padding:3px">
+            <tr><td><u></u><td><i></i></table></div>
+            """
+        )
+        #expect(page.frames("table").map(\.width) == [170])
+        let scroller = try #require(page.document.descendants.first { $0.tag == "div" })
+        #expect(page.layout.clientBoxes(scroll: 0)[ObjectIdentifier(scroller)]?.scrollSize.width == 170)
+    }
+
+    @Test(
+        "Rows share the height of the table",
+        arguments: [
+            // The height of a row or cell is a minimum. A cell's height excludes its padding.
+            ("", #"<tr style="height:30px"><td><b></b><tr style="height:5px"><td><b></b>"#, [30, 10]),
+            (
+                "", #"<tr><td style="height:50px;padding:5px"><tr><td height="20" style="padding:1px">"#,
+                [60, 22]
+            ),
+            // Rows without a height grow in proportion to their content, before the others.
+            ("height:120px", #"<tr><td><b></b><tr><td><b style="height:30px"></b>"#, [30, 90]),
+            ("height:100px", #"<tr style="height:20px"><td><tr><td><b></b>"#, [20, 80]),
+            ("height:100px", #"<tr style="height:20px"><td><tr style="height:30px"><td>"#, [40, 60]),
+            ("height:200px", #"<tr style="height:25%"><td><tr><td><b></b>"#, [50, 150]),
+            ("min-height:80px", "<tr><td><b></b><tr><td><b></b>", [40, 40]),
+            ("height:100px;max-height:50px", "<tr><td><b></b>", [50]),
+            // Bodies grow before headers and footers.
+            (
+                "height:100px", "<thead><tr><td><b></b><tfoot><tr><td><b></b><tbody><tr><td><b></b>",
+                [10, 10, 80]
+            ),
+            ("", #"<tbody style="height:60px"><tr><td><b></b><tr><td><b></b>"#, [30, 30]),
+            // A spanning cell ends with its section, and a span of zero fills it.
+            (
+                "",
+                #"<tr><td rowspan="0"><b style="height:80px"></b><td><b></b><tr><td><b style="height:30px"></b>"#,
+                [80, 20, 60]
+            ),
+            (
+                "", #"<tbody><tr><td rowspan="3"><b></b><td><tbody><tr><td><b></b>"#,
+                [10, 10, 10]
+            ),
+            // The 4px edges and gutters, 3px padding and 2px borders leave 100 - 12 - 10 = 78px.
+            (
+                "height:100px;border-spacing:4px;padding:3px;border:2px solid",
+                "<tr><td><b></b><tr><td><b></b>", [39, 39]
+            ),
+        ] as [(String, String, [Double])]
+    )
+    func rowHeights(style: String, content: String, expected: [Double]) {
+        let page = Rendering(#"<table style="\#(style)">\#(content)</table>"#)
+        #expect(page.frames("td").map { Double($0.height) } == expected)
+    }
+
+    @Test(
+        "Percentage heights resolve in a cell when it or its table has a height",
+        arguments: [
+            ("height:90px", "", "", 90), ("", "", "height:60px", 60), ("", "height:60px", "", 10),
+            ("", "", "", 10),
+        ] as [(String, String, String, Double)]
+    )
+    func percentageHeightInCell(table: String, row: String, cell: String, expected: Double) {
+        let page = Rendering(
+            #"""
+            <table style="\#(table)"><tr style="\#(row)"><td style="\#(cell)">
+            <div style="height:100%"><b></b></div></table>
+            """#
+        )
+        #expect(page.frames("div").map { Double($0.height) } == [expected])
+    }
+
+    @Test(
+        "Cells align their content in the height of the row",
+        arguments: [("top", 0), ("middle", 35), ("bottom", 70)]
+    )
+    func alignsContentOfTallCells(alignment: String, y: Double) {
+        let cells = [
+            #"<table><tr><td height="80" valign="\#(alignment)"><b></b></table>"#,
+            #"<table style="height:80px"><tr><td style="vertical-align:\#(alignment)"><b></b></table>"#,
+            """
+            <div style="display:table;height:80px">
+            <div style="display:table-cell;vertical-align:\(alignment)"><b></b></div></div>
+            """,
+        ]
+        for cell in cells {
+            #expect(Rendering(cell).frames("b").map { Double($0.minY) } == [y])
+        }
+        // Alignment uses the height that a percentage leaves.
+        let half = #"<table><tr><td height="80" valign="\#(alignment)"><p></table>"#
+        let page = Rendering(half, css: "p { margin:0; width:20px; height:50% }")
+        #expect(page.frames("p") == [CGRect(x: 0, y: y * 4 / 7, width: 20, height: 40)])
+    }
+
     private func makeEngine(scale: Double = 1) -> Engine {
         Engine(
             viewport: CGSize(width: 400, height: 300),
@@ -646,7 +831,7 @@ struct TableTests {
 
     private func textOrigin(in box: Box) -> Double {
         for command in box.lines {
-            if case .text(_, _, _, let origin, _) = command { return origin.y }
+            if case .text(_, _, _, let origin, _) = command { return origin.y + box.flowOffsetY }
         }
         return 0
     }

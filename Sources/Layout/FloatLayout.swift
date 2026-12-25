@@ -37,7 +37,7 @@ extension Box {
         return value.isEmpty || value == "none"
     }
 
-    private func hasNoPercentageHeightInFlowDescendants() -> Bool {
+    func hasNoPercentageHeightInFlowDescendants() -> Bool {
         for child in children where !child.outOfFlow {
             if child.usesPercentageHeight { return false }
             if child.isInlineContainer && !child.hasNoPercentageHeightInFlowDescendants() {
