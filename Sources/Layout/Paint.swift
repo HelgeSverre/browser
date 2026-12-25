@@ -511,6 +511,7 @@ private final class PaintPass {
         let inheritedVisibility: String
         let ancestorTextVisible: Bool
         let flow: FlowPaint?
+        let fixedBackgroundArea: CGRect?
 
         init(
             clips: ClipState,
@@ -519,7 +520,8 @@ private final class PaintPass {
             enclosingPort: ScrollPort?,
             inheritedVisibility: String,
             ancestorTextVisible: Bool,
-            flow: FlowPaint?
+            flow: FlowPaint?,
+            fixedBackgroundArea: CGRect? = nil
         ) {
             self.clips = clips
             self.transform3D = transform3D
@@ -528,6 +530,7 @@ private final class PaintPass {
             self.inheritedVisibility = inheritedVisibility
             self.ancestorTextVisible = ancestorTextVisible
             self.flow = flow
+            self.fixedBackgroundArea = fixedBackgroundArea
         }
 
         static func root(canvas: CGRect) -> VisitContext {
@@ -583,6 +586,7 @@ private final class PaintPass {
         let scrollLayer: CGRect?
         let target: BoxPaintTarget
         let ellipsized: EllipsizedContent?
+        let fixedBackgroundArea: CGRect?
 
         init(
             box: Box,
@@ -623,7 +627,8 @@ private final class PaintPass {
             imageStart: Int,
             scrollLayer: CGRect?,
             target: BoxPaintTarget,
-            ellipsized: EllipsizedContent?
+            ellipsized: EllipsizedContent?,
+            fixedBackgroundArea: CGRect?
         ) {
             self.box = box
             self.context = context
@@ -664,6 +669,7 @@ private final class PaintPass {
             self.scrollLayer = scrollLayer
             self.target = target
             self.ellipsized = ellipsized
+            self.fixedBackgroundArea = fixedBackgroundArea
         }
     }
 
@@ -914,6 +920,10 @@ private final class PaintPass {
         }
         if let ellipsized { elidedAtomics.formUnion(ellipsized.hidden) }
         if box === canvasGroup { paintCanvasBackground() }
+        let ownFixedBackgroundArea =
+            box.establishesFixedContainingBlock
+            ? space.snapped(local.inset(by: box.border))
+            : context.fixedBackgroundArea
         if !isHidden {
             paintBoxDecorations(
                 box,
@@ -921,7 +931,8 @@ private final class PaintPass {
                 bounds: bounds,
                 radii: radii,
                 in: space,
-                viewport: paintViewport
+                viewport: paintViewport,
+                fixedArea: ownFixedBackgroundArea
             )
         }
         let content = box.contentBox(in: local)
@@ -1014,7 +1025,8 @@ private final class PaintPass {
             imageStart: imageStart,
             scrollLayer: scrollLayer,
             target: target,
-            ellipsized: ellipsized
+            ellipsized: ellipsized,
+            fixedBackgroundArea: ownFixedBackgroundArea
         )
     }
 
@@ -1062,7 +1074,8 @@ private final class PaintPass {
             port: frame.port,
             visibility: frame.visibility,
             textVisible: frame.textVisible,
-            flow: delayed ? nil : flow
+            flow: delayed ? nil : flow,
+            fixedBackgroundArea: frame.fixedBackgroundArea
         )
         let point = fixed ? .zero : child.attachmentOrigin(frame.scrolledOrigin)
         let space = fixed ? viewportSpace : frame.space
@@ -1275,7 +1288,8 @@ private final class PaintPass {
         port: ScrollPort?,
         visibility: String,
         textVisible: Bool,
-        flow: FlowPaint?
+        flow: FlowPaint?,
+        fixedBackgroundArea: CGRect?
     ) -> VisitContext {
         let fixed = child.isViewportFixed
         var port = fixed ? nil : port
@@ -1287,7 +1301,8 @@ private final class PaintPass {
             enclosingPort: port,
             inheritedVisibility: visibility,
             ancestorTextVisible: textVisible,
-            flow: flow
+            flow: flow,
+            fixedBackgroundArea: fixed ? nil : fixedBackgroundArea
         )
     }
 
@@ -1298,7 +1313,8 @@ private final class PaintPass {
         bounds: CGRect,
         radii: CornerRadii,
         in space: PaintSpace,
-        viewport: CGRect
+        viewport: CGRect,
+        fixedArea: CGRect? = nil
     ) {
         guard !space.map(local).isEmpty,
             !box.hidesEmptyTableCell,
@@ -1313,7 +1329,8 @@ private final class PaintPass {
             in: space,
             viewport: viewport,
             // The borders of the table are below this cell and must stay visible around it.
-            insideBorders: box.isTableCell && box.collapsedBorder != nil
+            insideBorders: box.isTableCell && box.collapsedBorder != nil,
+            fixedArea: fixedArea
         )
     }
 
@@ -1527,7 +1544,8 @@ private final class PaintPass {
         radii: CornerRadii,
         in space: PaintSpace,
         viewport: CGRect,
-        insideBorders: Bool = false
+        insideBorders: Bool = false,
+        fixedArea: CGRect? = nil
     ) {
         let shadows = box.shadows(in: bounds, radii: radii)
         for var shadow in shadows where !shadow.inset {
@@ -1555,6 +1573,7 @@ private final class PaintPass {
                 tableCell: insideBorders ? local.inset(by: box.border) : local,
                 recording: recording,
                 unclipped: unclipped,
+                fixedArea: fixedArea,
                 commands: &result.displayList.commands
             )
         }
@@ -1567,6 +1586,7 @@ private final class PaintPass {
                 insideBorders: insideBorders,
                 recording: recording,
                 unclipped: unclipped,
+                fixedArea: fixedArea,
                 textMask: { bounds in
                     let origin = space.map(box.scrolledContent(in: local)).origin
                     return GroupMask(

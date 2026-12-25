@@ -886,6 +886,81 @@ final class RendererTests: XCTestCase {
         XCTAssertEqual(rgbaBytes(try MetalRenderer().render(list)), rgbaBytes(image))
     }
 
+    func testBackgroundAttachmentLocalAndFixedInsideTransformInBothRenderers() throws {
+        // 1. background-attachment: local shifts with element scrollTop, while scroll stays fixed.
+        let scrollDoc = HTMLParser.parse(
+            """
+            <!doctype html>
+            <body>
+              <div id="local"><div class="tall"></div></div>
+              <div id="scroll"><div class="tall"></div></div>
+            </body>
+            """
+        )
+        let localNode = try XCTUnwrap(scrollDoc.descendants.first { $0["id"] == "local" })
+        let scrollNode = try XCTUnwrap(scrollDoc.descendants.first { $0["id"] == "scroll" })
+        let scrollEngine = LayoutEngine(
+            scrollDoc,
+            css: """
+                body { margin: 0; background: white; }
+                #local, #scroll {
+                  width: 40px; height: 20px; overflow: auto;
+                  background-image: linear-gradient(to bottom, rgb(255, 0, 0) 0px, rgb(255, 0, 0) 20px, rgb(0, 0, 255) 20px, rgb(0, 0, 255) 40px);
+                  background-size: 40px 40px;
+                }
+                #local { background-attachment: local; }
+                #scroll { background-attachment: scroll; }
+                .tall { height: 60px; }
+                """,
+            viewport: CGSize(width: 40, height: 40),
+            images: [:],
+            fonts: [:]
+        )
+        _ = scrollEngine.paint(scroll: 0)
+        _ = scrollEngine.scroll(at: ObjectIdentifier(localNode), by: CGVector(dx: 0, dy: 20))
+        _ = scrollEngine.scroll(at: ObjectIdentifier(scrollNode), by: CGVector(dx: 0, dy: 20))
+        let scrollList = scrollEngine.paint(scroll: 0).displayList
+        let scrollSW = try SoftwareRenderer.render(scrollList)
+        // #local scrolled down 20px shows blue; #scroll stays on red.
+        XCTAssertEqual(pixel(scrollSW, x: 10, y: 5), [0, 0, 255, 255])
+        XCTAssertEqual(pixel(scrollSW, x: 10, y: 25), [255, 0, 0, 255])
+        try requireMetal()
+        let scrollMetal = try MetalRenderer().render(scrollList)
+        XCTAssertEqual(rgbaBytes(scrollMetal), rgbaBytes(scrollSW))
+
+        // 2. background-attachment: fixed inside a transformed ancestor anchors to its padding box.
+        let fixedDoc = HTMLParser.parse(
+            """
+            <!doctype html>
+            <body>
+              <div id="host"><div id="inner"></div></div>
+            </body>
+            """
+        )
+        let fixedList = LayoutEngine.render(
+            fixedDoc,
+            css: """
+                body { margin: 0; background: white; }
+                #host { margin: 20px 0 0 30px; padding: 10px; transform: translateX(0); }
+                #inner {
+                  width: 40px; height: 20px;
+                  background-image: linear-gradient(to right, rgb(255, 0, 0) 0px, rgb(255, 0, 0) 20px, rgb(0, 0, 255) 20px, rgb(0, 0, 255) 40px);
+                  background-size: 40px 20px;
+                  background-repeat: no-repeat;
+                  background-attachment: fixed;
+                }
+                """,
+            viewport: CGSize(width: 100, height: 80)
+        ).displayList
+        let fixedSW = try SoftwareRenderer.render(fixedList)
+        // #host padding box starts at x=30, so #inner (x=40..80) spans red [30..50) and blue [50..70):
+        // x=45 is red, x=55 is blue (viewport-anchored would have painted empty white at x=45).
+        XCTAssertEqual(pixel(fixedSW, x: 45, y: 35), [255, 0, 0, 255])
+        XCTAssertEqual(pixel(fixedSW, x: 55, y: 35), [0, 0, 255, 255])
+        let fixedMetal = try MetalRenderer().render(fixedList)
+        XCTAssertEqual(rgbaBytes(fixedMetal), rgbaBytes(fixedSW))
+    }
+
     func testPropagatedBackgroundCanPaintBeyondAnEmptyPositioningBox() throws {
         let document = HTMLParser.parse("<body><div></div></body>")
         let red: [UInt8] = [255, 0, 0, 255]
