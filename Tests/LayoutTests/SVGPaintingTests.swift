@@ -679,4 +679,246 @@ struct SVGPaintingTests {
         )
         #expect(engine.svgTransform(of: svg, toOutermost: true) == .identity)
     }
+
+    @Test func markersPlaceAtStartMidAndEndVertices() throws {
+        let image = try raster(
+            """
+            <defs>
+              <marker id='s' markerUnits='userSpaceOnUse' markerWidth='6' markerHeight='6' refX='3' refY='3'>
+                <rect width='6' height='6' fill='red'/>
+              </marker>
+              <marker id='m' markerUnits='userSpaceOnUse' markerWidth='6' markerHeight='6' refX='3' refY='3'>
+                <rect width='6' height='6' fill='lime'/>
+              </marker>
+              <marker id='e' markerUnits='userSpaceOnUse' markerWidth='6' markerHeight='6' refX='3' refY='3'>
+                <rect width='6' height='6' fill='blue'/>
+              </marker>
+            </defs>
+            <polyline points='10,10 50,10 90,10' fill='none' stroke='black' stroke-width='2'
+                      marker-start='url(#s)' marker-mid='url(#m)' marker-end='url(#e)'/>
+            """
+        )
+        #expect(image.matches(10, 10, Self.red))
+        #expect(image.matches(50, 10, Self.lime))
+        #expect(image.matches(90, 10, Self.blue))
+
+        let shorthand = try raster(
+            """
+            <defs>
+              <marker id='Dot' markerUnits='userSpaceOnUse' markerWidth='6' markerHeight='6' refX='3' refY='3'>
+                <rect width='6' height='6' fill='red'/>
+              </marker>
+            </defs>
+            <path d='M10 10 L50 10 L90 10' fill='none' stroke='none'/>
+            """,
+            css: "path { marker: url(#Dot); marker-end: none; }"
+        )
+        #expect(shorthand.matches(10, 10, Self.red))
+        #expect(shorthand.matches(50, 10, Self.red))
+        #expect(shorthand.matches(90, 10, Self.clear))
+    }
+
+    @Test func markersHonorOrientAndTangentBisectors() throws {
+        let size = CGSize(width: 100, height: 100)
+        func renderOrient(_ orient: String) throws -> Raster {
+            try raster(
+                """
+                <defs>
+                  <marker id='arr' markerUnits='userSpaceOnUse' markerWidth='12' markerHeight='6'
+                          refX='0' refY='3' orient='\(orient)'>
+                    <rect x='6' y='0' width='6' height='6' fill='red'/>
+                  </marker>
+                </defs>
+                <path d='M20 20 L60 20 L60 60' fill='none' stroke='none'
+                      marker-start='url(#arr)' marker-mid='url(#arr)' marker-end='url(#arr)'/>
+                """,
+                size: size
+            )
+        }
+
+        let auto = try renderOrient("auto")
+        #expect(auto.matches(28, 20, Self.red))
+        #expect(auto.matches(12, 20, Self.clear))
+        // Mid vertex bisects +x and +y -> +45deg (down-right).
+        #expect(auto.matches(66, 26, Self.red))
+        #expect(auto.matches(60, 68, Self.red))
+
+        let reversed = try renderOrient("auto-start-reverse")
+        #expect(reversed.matches(12, 20, Self.red))
+        #expect(reversed.matches(28, 20, Self.clear))
+        #expect(reversed.matches(66, 26, Self.red))
+        #expect(reversed.matches(60, 68, Self.red))
+
+        let fixed = try renderOrient("90deg")
+        #expect(fixed.matches(20, 28, Self.red))
+        #expect(fixed.matches(28, 20, Self.clear))
+
+        // Geometry checks for curves, zero-length segments, closed subpaths, and 180deg reversals.
+        let path = CGMutablePath()
+        path.move(to: CGPoint(x: 0, y: 0))
+        path.addLine(to: CGPoint(x: 0, y: 0))
+        path.addLine(to: CGPoint(x: 20, y: 0))
+        path.addLine(to: CGPoint(x: 0, y: 0))
+        path.closeSubpath()
+        let reversedVertices = SVGMarker.vertices(of: path)
+        #expect(reversedVertices.count == 5)
+        #expect(reversedVertices.allSatisfy { $0.angle.isFinite })
+        #expect(abs(reversedVertices[0].angle) < 1e-6 || abs(abs(reversedVertices[0].angle) - .pi / 2) < 1e-6)
+        #expect(abs(reversedVertices[2].angle - .pi / 2) < 1e-6)
+
+        let curved = CGMutablePath()
+        curved.move(to: CGPoint(x: 0, y: 0))
+        curved.addQuadCurve(to: CGPoint(x: 20, y: 20), control: CGPoint(x: 20, y: 0))
+        curved.addCurve(
+            to: CGPoint(x: 40, y: 20),
+            control1: CGPoint(x: 20, y: 40),
+            control2: CGPoint(x: 40, y: 40)
+        )
+        let curvedVertices = SVGMarker.vertices(of: curved)
+        #expect(curvedVertices.count == 3)
+        #expect(abs(curvedVertices[0].angle) < 1e-6)
+        #expect(abs(curvedVertices[1].angle - .pi / 2) < 1e-6)
+        #expect(abs(curvedVertices[2].angle + .pi / 2) < 1e-6)
+    }
+
+    @Test func markersHonorMarkerUnitsViewBoxAndOverflow() throws {
+        let size = CGSize(width: 60, height: 40)
+        let strokeScaled = try raster(
+            """
+            <defs>
+              <marker id='box' viewBox='0 0 10 10' markerWidth='4' markerHeight='4'
+                      refX='center' refY='center'>
+                <rect width='10' height='10' fill='red'/>
+              </marker>
+            </defs>
+            <line x1='30' y1='20' x2='50' y2='20' stroke='none' stroke-width='3'
+                  marker-start='url(#box)'/>
+            """,
+            size: size
+        )
+        // 4 * strokeWidth(3) = 12x12 centered at (30, 20) -> [24..36, 14..26].
+        #expect(strokeScaled.ink == CGRect(x: 24, y: 14, width: 12, height: 12))
+
+        let zeroStrokeWidth = try raster(
+            """
+            <defs>
+              <marker id='sw' markerWidth='4' markerHeight='4'><rect width='4' height='4' fill='red'/></marker>
+              <marker id='us' markerUnits='userSpaceOnUse' markerWidth='6' markerHeight='6'
+                      refX='3' refY='3'><rect width='6' height='6' fill='blue'/></marker>
+            </defs>
+            <line x1='10' y1='20' x2='40' y2='20' stroke='none' stroke-width='0'
+                  marker-start='url(#sw)' marker-end='url(#us)'/>
+            """,
+            size: size
+        )
+        #expect(zeroStrokeWidth.ink == CGRect(x: 37, y: 17, width: 6, height: 6))
+        #expect(zeroStrokeWidth.matches(40, 20, Self.blue))
+
+        let clipped = try raster(
+            """
+            <defs>
+              <marker id='clip' markerUnits='userSpaceOnUse' markerWidth='10' markerHeight='10'>
+                <rect x='-10' y='-10' width='30' height='30' fill='red'/>
+              </marker>
+            </defs>
+            <line x1='20' y1='15' x2='50' y2='15' stroke='none' marker-start='url(#clip)'/>
+            """,
+            size: size
+        )
+        #expect(clipped.ink == CGRect(x: 20, y: 15, width: 10, height: 10))
+
+        let unclipped = try raster(
+            """
+            <defs>
+              <marker id='open' markerUnits='userSpaceOnUse' markerWidth='10' markerHeight='10'
+                      overflow='visible'>
+                <rect x='-5' y='-5' width='20' height='20' fill='red'/>
+              </marker>
+            </defs>
+            <line x1='20' y1='15' x2='50' y2='15' stroke='none' marker-start='url(#open)'/>
+            """,
+            size: size
+        )
+        #expect(unclipped.ink == CGRect(x: 15, y: 10, width: 20, height: 20))
+    }
+
+    @Test func markersResolveContextPaintAndPaintOrder() throws {
+        let contextPaint = try raster(
+            """
+            <defs>
+              <marker id='ctx' markerUnits='userSpaceOnUse' markerWidth='12' markerHeight='12'
+                      refX='6' refY='6'>
+                <rect x='1' y='1' width='10' height='10' fill='context-fill'
+                      stroke='context-stroke' stroke-width='2'/>
+              </marker>
+            </defs>
+            <path d='M20 10 H60' fill='lime' stroke='blue' stroke-width='2' marker-end='url(#ctx)'/>
+            <rect x='0' y='0' width='10' height='10' fill='context-fill'/>
+            """
+        )
+        #expect(contextPaint.matches(60, 10, Self.lime))
+        #expect(contextPaint.matches(55, 10, Self.blue))
+        #expect(contextPaint.matches(5, 5, Self.clear))
+
+        let defaultOrder = try raster(
+            """
+            <defs>
+              <marker id='dot' markerUnits='userSpaceOnUse' markerWidth='10' markerHeight='10'
+                      refX='5' refY='5'>
+                <rect width='10' height='10' fill='blue'/>
+              </marker>
+            </defs>
+            <path d='M10 10 H50' fill='none' stroke='red' stroke-width='6' marker-end='url(#dot)'/>
+            """
+        )
+        #expect(defaultOrder.matches(48, 10, Self.blue))
+
+        let markersBehindStroke = try raster(
+            """
+            <defs>
+              <marker id='dot' markerUnits='userSpaceOnUse' markerWidth='10' markerHeight='10'
+                      refX='5' refY='5'>
+                <rect width='10' height='10' fill='blue'/>
+              </marker>
+            </defs>
+            <path d='M10 10 H50' fill='none' stroke='red' stroke-width='6'
+                  paint-order='markers stroke' marker-end='url(#dot)'/>
+            """
+        )
+        #expect(markersBehindStroke.matches(48, 10, Self.red))
+        #expect(markersBehindStroke.matches(53, 10, Self.blue))
+    }
+
+    @Test func recursiveMarkerReferencesDoNotLoop() throws {
+        let selfCycle = try raster(
+            """
+            <defs>
+              <marker id='self' markerUnits='userSpaceOnUse' markerWidth='10' markerHeight='10'
+                      refX='5' refY='5'>
+                <path d='M0 0 H10 V10 H0 Z' fill='red' marker-end='url(#self)'/>
+              </marker>
+            </defs>
+            <path d='M20 10 H50' fill='none' stroke='none' marker-end='url(#self)'/>
+            """
+        )
+        #expect(selfCycle.matches(50, 10, Self.red))
+
+        let mutualCycle = try raster(
+            """
+            <defs>
+              <marker id='a' markerUnits='userSpaceOnUse' markerWidth='10' markerHeight='10'
+                      refX='5' refY='5'>
+                <path d='M0 0 H10 V10 H0 Z' fill='red' marker-end='url(#b)'/>
+              </marker>
+              <marker id='b' markerUnits='userSpaceOnUse' markerWidth='6' markerHeight='6'
+                      refX='3' refY='3'>
+                <path d='M0 0 H6 V6 H0 Z' fill='blue' marker-end='url(#a)'/>
+              </marker>
+            </defs>
+            <path d='M20 10 H50' fill='none' stroke='none' marker-end='url(#a)'/>
+            """
+        )
+        #expect(mutualCycle.matches(45, 5, Self.blue))
+        #expect(mutualCycle.matches(52, 12, Self.red))
+    }
 }
