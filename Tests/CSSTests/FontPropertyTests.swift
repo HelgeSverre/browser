@@ -62,6 +62,17 @@ struct FontPropertyTests {
         #expect(abs(size.number - expected) < 1e-9)
     }
 
+    @Test(arguments: [
+        ("red", "red"), (" RED ", "red"), ("#f80", "rgb(255, 136, 0)"), ("#123456", "rgb(18, 52, 86)"),
+        // Missing digits and other characters are zeros.
+        ("f00", "rgb(15, 0, 0)"), ("12345", "rgb(18, 52, 80)"), ("#g1h2i3", "rgb(1, 2, 3)"),
+        // Each third drops its first digits down to eight, and then the zeros that all of them share.
+        ("012034056", "rgb(18, 52, 86)"), ("", nil), ("transparent", nil),
+    ])
+    func legacyColorsAcceptAlmostAnyText(input: String, expected: String?) {
+        #expect(legacyHTMLColor(input) == expected)
+    }
+
     @Test func variationSettingsInterpolateOnlyBetweenTheSameAxes() {
         func middle(_ from: String, _ to: String) -> (String, Bool) {
             let name = "font-variation-settings"

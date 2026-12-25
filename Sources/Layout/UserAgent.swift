@@ -26,6 +26,8 @@ let userAgentCSS = """
     p,dir,menu,ol,ul,dl,pre,blockquote,figure { margin-top:1em; margin-bottom:1em }
     :is(dir,dl,menu,ol,ul) dir,:is(dir,dl,menu,ol,ul) dl,:is(dir,dl,menu,ol,ul) menu,:is(dir,dl,menu,ol,ul) ol,:is(dir,dl,menu,ol,ul) ul { margin-top:0; margin-bottom:0 }
     blockquote,figure { margin-left:40px; margin-right:40px }
+    hr { color:gray; border:1px inset; margin-top:.5em; margin-bottom:.5em; margin-left:auto; margin-right:auto; overflow:hidden }
+    hr[color],hr[noshade] { border-style:solid; background-color:currentcolor }
     dir,menu,ol,ul { padding-inline-start:40px; counter-reset:list-item }
     ol { list-style-type:decimal }
     dir,menu,ul { list-style-type:disc }

@@ -61,6 +61,31 @@ struct DefaultStyleTests {
         #expect(layout.updateAttributeStyles() == .rebuild)
     }
 
+    @Test(arguments: [
+        // The body is 400px wide. The borders add 2px to the content.
+        ("", 0.0, 400.0, 2.0), ("size=1", 0, 400, 1), ("size=5", 0, 400, 5), ("size=0", 0, 400, 1),
+        ("size=-3", 0, 400, 2), ("width=98", 150, 100, 2), ("width=98 align=LEFT", 0, 100, 2),
+        ("width=50% align=right", 198, 202, 2), ("width=98 size=10 color=red align=center", 150, 100, 10),
+        ("size=10 style='height:20px; border-width:3px'", 0, 400, 26),
+    ])
+    func horizontalRules(attributes: String, x: Double, width: Double, height: Double) throws {
+        let rule = try #require(boxes("<hr \(attributes)>")["hr"])
+        #expect(rule.frame == CGRect(x: x, y: rule.frame.minY, width: width, height: height))
+        #expect(rule.margin.top == 8 && rule.margin.bottom == 8)
+    }
+
+    @Test(arguments: [
+        ("", SIMD4<Float>(0.5, 0.5, 0.5, 1), false), ("noshade", SIMD4(0.5, 0.5, 0.5, 1), true),
+        ("color=red", SIMD4(1, 0, 0, 1), true), ("color=red style='color:blue'", SIMD4(0, 0, 1, 1), true),
+        ("color=transparent", SIMD4(0.5, 0.5, 0.5, 1), true),
+    ])
+    func ruleColors(attributes: String, color: SIMD4<Float>, isFilled: Bool) throws {
+        let rule = try #require(boxes("<hr \(attributes)>")["hr"])
+        for channel in 0..<4 { #expect(abs(rule.color[channel] - color[channel]) < 0.01) }
+        #expect(rule["border-top-style"] == (isFilled ? "solid" : "inset"))
+        #expect((rule.backgroundColor?.w ?? 0) == (isFilled ? 1 : 0))
+    }
+
     @Test(arguments: ["button", "input", "select", "textarea"])
     func controlsDoNotInheritTextStyles(tag: String) throws {
         let css = """

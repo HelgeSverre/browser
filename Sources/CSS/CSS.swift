@@ -1764,7 +1764,7 @@ private let imageProperties = ["background-image", "mask-image", "list-style-ima
 
 private func presentationDeclarations(_ node: Node) -> [Declaration] {
     switch node.namespace {
-    case .html: listPresentation(node)
+    case .html: htmlPresentation(node)
     case .svg: svgPresentation(node)
     default: []
     }
