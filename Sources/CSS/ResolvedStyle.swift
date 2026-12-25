@@ -116,6 +116,10 @@ package struct CSSResolvedStyle {
                 result["border-\(logical)-\(part)"] = "border-\(side)-\(part)"
             }
         }
+        result["border-start-start-radius"] = "border-top-left-radius"
+        result["border-start-end-radius"] = "border-top-right-radius"
+        result["border-end-start-radius"] = "border-bottom-left-radius"
+        result["border-end-end-radius"] = "border-bottom-right-radius"
         let prefixed = [
             "align-content", "align-items", "align-self", "backface-visibility", "background-clip",
             "background-origin", "background-size", "box-shadow", "box-sizing", "filter", "flex",

@@ -1474,6 +1474,94 @@ struct StyleSheetTests {
         #expect(style["border-top-color"] == "blue")
         #expect(style["border-bottom-width"] == "0")
         #expect(style["border-bottom-style"] == "none")
+
+        let twoSide = StyleSheet(
+            """
+            .sides {
+                --b: 3px solid red;
+                --w: 2px 6px;
+                border-inline: var(--b);
+                border-inline-width: var(--w);
+                border-inline-style: solid dashed;
+                border-inline-color: navy teal;
+                border-block-width: 4px 8px;
+                border-block-style: dotted;
+                border-block-color: orange purple;
+                border-block-start: var(--b);
+                border-inline-width: 1px 2px 3px;
+                border-block-color: 10px;
+                border-inline-style: auto;
+                border-inline: bogus;
+            }
+            """,
+            viewportWidth: 900
+        ).style(for: Node(tag: "div", attributes: ["class": "sides"]))
+        #expect(twoSide["border-left-width"] == "2px")
+        #expect(twoSide["border-right-width"] == "6px")
+        #expect(twoSide["border-left-style"] == "solid")
+        #expect(twoSide["border-right-style"] == "dashed")
+        #expect(twoSide["border-left-color"] == "navy")
+        #expect(twoSide["border-right-color"] == "teal")
+        #expect(twoSide["border-top-width"] == "3px")
+        #expect(twoSide["border-top-style"] == "solid")
+        #expect(twoSide["border-top-color"] == "red")
+        #expect(twoSide["border-bottom-width"] == "8px")
+        #expect(twoSide["border-bottom-style"] == "dotted")
+        #expect(twoSide["border-bottom-color"] == "purple")
+
+        let parent: ComputedStyle = [
+            "border-left-width": "5px", "border-right-width": "7px",
+            "border-top-style": "solid", "border-bottom-style": "dashed",
+            "border-top-color": "green", "border-bottom-color": "blue",
+        ]
+        let keywords = StyleSheet(
+            """
+            .kw {
+                border-inline: 2px solid red;
+                border-inline: initial;
+                border-inline-width: inherit;
+                border-block-style: unset;
+                border-block-color: inherit;
+                border-block-end: 9px solid black;
+                border-block-end: revert;
+            }
+            """,
+            viewportWidth: 900
+        )
+        let kwStyle = keywords.style(
+            for: Node(tag: "div", attributes: ["class": "kw"]),
+            inheriting: parent
+        )
+        #expect(kwStyle["border-left-width"] == "5px")
+        #expect(kwStyle["border-right-width"] == "7px")
+        #expect(kwStyle["border-left-style"] == nil)
+        #expect(kwStyle["border-left-color"] == nil)
+        #expect(kwStyle["border-top-style"] == nil)
+        #expect(kwStyle["border-top-color"] == "green")
+        #expect(kwStyle["border-bottom-style"] == nil)
+        #expect(kwStyle["border-bottom-color"] == nil)
+        #expect(kwStyle["border-bottom-width"] == nil)
+        let blockColorInherit = keywords.style(
+            for: Node(
+                tag: "div",
+                attributes: ["style": "border-block-color: inherit"]
+            ),
+            inheriting: parent
+        )
+        #expect(blockColorInherit["border-top-color"] == "green")
+        #expect(blockColorInherit["border-bottom-color"] == "blue")
+
+        #expect(StyleSheet.supports("border-inline: 3px solid red"))
+        #expect(StyleSheet.supports("border-inline: var(--b)"))
+        #expect(StyleSheet.supports("border-inline: initial"))
+        #expect(StyleSheet.supports("border-inline-width: 2px 4px"))
+        #expect(StyleSheet.supports("border-block-style: solid dashed"))
+        #expect(StyleSheet.supports("border-block-color: red blue"))
+        #expect(!StyleSheet.supports("border-inline: bogus"))
+        #expect(!StyleSheet.supports("border-inline-width: 1px 2px 3px"))
+        #expect(!StyleSheet.supports("border-inline-width: 50%"))
+        #expect(!StyleSheet.supports("border-inline-style: auto"))
+        #expect(!StyleSheet.supports("border-block-color: 10px"))
     }
 
     @Test("function-heavy compact shorthands retain each value")
