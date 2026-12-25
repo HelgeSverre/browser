@@ -38,6 +38,10 @@ describe("Intl services", () => {
         expect(name("dateTimeField", "month")).toBe("month");
         expect(name("region", "QX")).toBe("QX");
         expect(name("region", "QX", { fallback: "none" })).toBe(undefined);
+        expect(name("calendar", "unknown-calendar")).toBe("unknown-calendar");
+        expect(name("calendar", "unknown-calendar", { fallback: "none" })).toBe(undefined);
+        expect(name("currency", "QQQ")).toBe("QQQ");
+        expect(name("currency", "QQQ", { fallback: "none" })).toBe(undefined);
         expect(() => name("region", "Norway")).toThrow(RangeError);
         expect(() => new Intl.DisplayNames("en")).toThrow(TypeError);
     });

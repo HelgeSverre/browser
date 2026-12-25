@@ -247,6 +247,78 @@ struct InlineTests {
         }
     }
 
+    @Test func inlineBoxShadowPaintsOuterAndInsetFragments() throws {
+        // Inline box with only box-shadow (no background, border, padding, or margin).
+        let bareResult = LayoutEngine.render(
+            HTMLParser.parse("<div><span>hi</span></div>"),
+            css:
+                "body { margin:0 } div { font:16px/20px Menlo } span { box-shadow: 2px 3px 0 #ff0000, inset 0 1px 0 #0000ff }",
+            viewport: CGSize(width: 200, height: 100)
+        )
+        let bareShadows = bareResult.displayList.commands.compactMap { command -> BoxShadow? in
+            if case .shadow(let shadow) = command { return shadow }
+            return nil
+        }
+        #expect(bareShadows.count == 2)
+        #expect(bareShadows.contains { !$0.inset && $0.offset == CGSize(width: 2, height: 3) })
+        #expect(bareShadows.contains { $0.inset && $0.offset == CGSize(width: 0, height: 1) })
+
+        for mode in ["slice", "clone"] {
+            let result = LayoutEngine.render(
+                HTMLParser.parse("<div><span>ab<br>cd</span></div>"),
+                css: """
+                    body { margin: 0 }
+                    div { font: 16px/20px Menlo }
+                    span {
+                        background: #eeeeee;
+                        border: 4px solid #000000;
+                        border-radius: 6px;
+                        box-shadow: 2px 4px 0 #ff0000, inset 1px 2px 0 #00ff00;
+                        box-decoration-break: \(mode);
+                    }
+                    """,
+                viewport: CGSize(width: 200, height: 100)
+            )
+            let commands = result.displayList.commands
+            let outerIndices = commands.indices.filter {
+                if case .shadow(let s) = commands[$0], !s.inset { return true }
+                return false
+            }
+            let bgIndices = commands.indices.filter {
+                if case .fill(_, let color, _) = commands[$0], abs(color.x - 0.933) < 0.01 { return true }
+                return false
+            }
+            let insetIndices = commands.indices.filter {
+                if case .shadow(let s) = commands[$0], s.inset { return true }
+                return false
+            }
+            #expect(outerIndices.count == 2)
+            #expect(bgIndices.count == 2)
+            #expect(insetIndices.count == 2)
+            // Per fragment: outer shadow -> background -> inset shadow.
+            for index in 0..<2 {
+                #expect(outerIndices[index] < bgIndices[index])
+                #expect(bgIndices[index] < insetIndices[index])
+            }
+            if case .shadow(let firstOuter) = commands[outerIndices[0]],
+                case .shadow(let firstInset) = commands[insetIndices[0]],
+                case .shadow(let secondOuter) = commands[outerIndices[1]],
+                case .shadow(let secondInset) = commands[insetIndices[1]]
+            {
+                // First fragment always has left/top/bottom border; right border is omitted on slice.
+                #expect(firstInset.box.minX - firstOuter.box.minX == 4)
+                #expect(firstOuter.box.maxX - firstInset.box.maxX == (mode == "slice" ? 0 : 4))
+                #expect(firstInset.box.minY - firstOuter.box.minY == 4)
+                // Second fragment always has right/top/bottom border; left border is omitted on slice.
+                #expect(secondInset.box.minX - secondOuter.box.minX == (mode == "slice" ? 0 : 4))
+                #expect(secondOuter.box.maxX - secondInset.box.maxX == 4)
+                #expect(secondInset.box.minY - secondOuter.box.minY == 4)
+            } else {
+                Issue.record("expected shadow commands for both fragments")
+            }
+        }
+    }
+
     @Test(arguments: [
         ("ltr", "slice", [(0.0, 160.0), (-60.0, 160.0)], [70.0]),
         ("rtl", "slice", [(80.0, 160.0), (140.0, 160.0)], [210.0]),

@@ -112,7 +112,7 @@ extension Engine {
                         }
                     case .preservedSpace("\t", _):
                         append(tabAdvance(from: line + (pendingSpace ?? 0), box: item), text: nil)
-                    case .word(let word, let advanceWidth, _), .preservedSpace(let word, let advanceWidth):
+                    case .word(let word, let advanceWidth, _, _), .preservedSpace(let word, let advanceWidth):
                         append(advanceWidth ?? textWidth(word, box: item), text: (word, item, baselineRoot))
                     }
                 }
@@ -237,15 +237,15 @@ extension Engine {
             case .preservedSpace(let space, let advanceWidth):
                 // CSS Text §4.1.3: preserved spaces hang at the end of each line.
                 advance += advanceWidth ?? textWidth(space, box: box)
-            case .word(let word, _, _) where breakWithinWords:
+            case .word(let word, _, _, _) where breakWithinWords:
                 for cluster in word { measure(String(cluster)) }
-            case .word(let word, let advanceWidth, let breaks):
+            case .word(let word, let advanceWidth, let breaks, let hyphenBreaks):
                 if breaks.isEmpty {
                     measure(word, advanceWidth: advanceWidth)
                     continue
                 }
                 var start = 0
-                for end in breaks {
+                for end in breaks where !hyphenBreaks.contains(end) {
                     let segment = word.slice(start..<end)
                     let showsHyphen = hyphens && segment.endsWithSoftHyphen
                     measure(segment, hyphen: showsHyphen ? textWidth(box.hyphenText, box: box) : 0)
@@ -450,6 +450,7 @@ extension Engine {
                 spacing: TextSpacing,
                 advanceWidth: Double?,
                 breaks: [Int] = [],
+                hyphenBreaks: [Int] = [],
                 precedesPreservedSpace: Bool = false,
                 endsParagraph: Bool = false
             ) {
@@ -461,7 +462,8 @@ extension Engine {
                     breakBefore: breakBefore,
                     spacing: spacing,
                     advanceWidth: advanceWidth,
-                    breaks: breaks
+                    breaks: breaks,
+                    hyphenBreaks: hyphenBreaks
                 )
                 output.add(
                     .text(run),
@@ -507,7 +509,7 @@ extension Engine {
                         advanceWidth: advanceWidth
                     )
                     collapsingSpace = false
-                case .word(let value, let advanceWidth, let breaks):
+                case .word(let value, let advanceWidth, let breaks, let hyphenBreaks):
                     let breakBefore = output.allowsBreak(before: value, in: context)
                     add(
                         value,
@@ -515,7 +517,8 @@ extension Engine {
                         breakBefore: breakBefore,
                         spacing: box.spacing,
                         advanceWidth: advanceWidth,
-                        breaks: breaks
+                        breaks: breaks,
+                        hyphenBreaks: hyphenBreaks
                     )
                     collapsingSpace = false
                 }
@@ -593,8 +596,15 @@ extension Engine {
 
         func finishWord() {
             if !word.isEmpty {
-                let breaks = rules.opportunities(in: word)
-                result.append(.word(word, singleRunWidth(word, box: box, spacing: box.spacing), breaks))
+                let opportunities = rules.opportunities(in: word)
+                result.append(
+                    .word(
+                        word,
+                        singleRunWidth(word, box: box, spacing: box.spacing),
+                        opportunities.breaks,
+                        opportunities.autoHyphens
+                    )
+                )
                 word = ""
             }
         }
@@ -602,7 +612,7 @@ extension Engine {
             if !space.isEmpty {
                 if mode.collapses {
                     let previous: Character?
-                    if case .word(let value, _, _) = result.last {
+                    if case .word(let value, _, _, _) = result.last {
                         previous = value.last
                     } else {
                         previous = nil
@@ -611,7 +621,7 @@ extension Engine {
                 } else {
                     let advanceWidth = singleRunWidth(space, box: box, spacing: box.spacing)
                     result.append(
-                        mode.wraps ? .preservedSpace(space, advanceWidth) : .word(space, advanceWidth, [])
+                        mode.wraps ? .preservedSpace(space, advanceWidth) : .word(space, advanceWidth, [], [])
                     )
                 }
                 space = ""
@@ -763,8 +773,9 @@ final class InlineTextCache {
 }
 
 private enum InlinePiece {
-    /// The text, its advance and the UTF-8 offsets where a line can end inside it.
-    case word(String, Double?, [Int])
+    /// The text, its advance, the UTF-8 offsets where a line can end inside it,
+    /// and the subset of those offsets created by automatic hyphenation.
+    case word(String, Double?, [Int], [Int])
     case space(Character?, Character?)
     /// White space that is kept and hangs at the end of a line.
     case preservedSpace(String, Double?)
@@ -840,6 +851,7 @@ final class InlineContext {
             isContainingBlock || box.padding.horizontal != 0 || box.padding.vertical != 0
             || box.margin.left != 0 || box.margin.right != 0
             || box.border.horizontal != 0 || box.border.vertical != 0 || box.hasBackground
+            || box.hasBoxShadow
         clones = decorated && box.clonesDecoration
         let outer = parent?.clonedEdges
         clonedEdges =
@@ -929,6 +941,14 @@ final class InlineTextRun {
     let advanceWidth: Double?
     /// The UTF-8 offsets where a line can end inside the text.
     let breaks: [Int]
+    /// The subset of `breaks` created by automatic hyphenation.
+    let hyphenBreaks: [Int]
+    /// Whether this fragment ends at an automatic hyphenation break point.
+    let endsWithAutoHyphen: Bool
+
+    var endsWithHyphen: Bool {
+        endsWithAutoHyphen || (text.endsWithSoftHyphen && box.hyphenatesAtSoftHyphens)
+    }
 
     init(
         text: String,
@@ -938,7 +958,9 @@ final class InlineTextRun {
         breakBefore: Bool = false,
         spacing: TextSpacing,
         advanceWidth: Double? = nil,
-        breaks: [Int] = []
+        breaks: [Int] = [],
+        hyphenBreaks: [Int] = [],
+        endsWithAutoHyphen: Bool = false
     ) {
         self.text = text
         self.kind = kind
@@ -948,11 +970,16 @@ final class InlineTextRun {
         self.spacing = spacing
         self.advanceWidth = advanceWidth
         self.breaks = breaks
+        self.hyphenBreaks = hyphenBreaks
+        self.endsWithAutoHyphen = endsWithAutoHyphen
     }
 
     /// A piece of the word. Its first character keeps the break before the word.
-    func part(_ range: Range<Int>, breaks: [Int] = []) -> InlineTextRun {
+    func part(_ range: Range<Int>, breaks: [Int] = [], hyphenBreaks: [Int] = []) -> InlineTextRun {
         if range == 0..<text.utf8.count { return self }
+        let atAutoHyphen =
+            range.upperBound == text.utf8.count
+            ? endsWithAutoHyphen : self.hyphenBreaks.contains(range.upperBound)
         return InlineTextRun(
             text: text.slice(range),
             kind: kind,
@@ -960,7 +987,9 @@ final class InlineTextRun {
             context: context,
             breakBefore: range.lowerBound == 0 && breakBefore,
             spacing: spacing,
-            breaks: breaks
+            breaks: breaks,
+            hyphenBreaks: hyphenBreaks,
+            endsWithAutoHyphen: atAutoHyphen
         )
     }
 
@@ -976,7 +1005,11 @@ final class InlineTextRun {
     /// The rest of the word with its remaining break opportunities.
     func suffix(from start: Int) -> InlineTextRun {
         if start == 0 { return self }
-        return part(start..<text.utf8.count, breaks: breaks.compactMap { $0 > start ? $0 - start : nil })
+        return part(
+            start..<text.utf8.count,
+            breaks: breaks.compactMap { $0 > start ? $0 - start : nil },
+            hyphenBreaks: hyphenBreaks.compactMap { $0 > start ? $0 - start : nil }
+        )
     }
 }
 
@@ -1517,7 +1550,7 @@ private struct InlineLineAccumulator {
 
     /// The hyphen that a line shows when it ends after this text.
     private func hyphen(after run: InlineTextRun) -> InlineItem? {
-        guard run.kind == .word, run.text.endsWithSoftHyphen, run.box.hyphenatesAtSoftHyphens else {
+        guard run.kind == .word, run.endsWithHyphen else {
             return nil
         }
         return .text(
@@ -1629,8 +1662,8 @@ private struct InlineLineAccumulator {
         let box = InlineContext.common(left.context, right.context)?.box ?? container
         guard box.canBreakLongWords(), wraps(box) else { return false }
         guard case .text(let run) = left else { return true }
-        // The break at a soft hyphen needs room for the hyphen.
-        if run.text.endsWithSoftHyphen, run.box.hyphenatesAtSoftHyphens { return false }
+        // The break at a hyphen needs room for the hyphen.
+        if run.endsWithHyphen { return false }
         guard case .text(let following) = right, let last = run.text.last, let first = following.text.first
         else { return true }
         // Combining marks in another box stay with their character.
@@ -2097,18 +2130,36 @@ private struct InlineLineAccumulator {
                 let decorated = (left: x + offset.x, right: x + offset.x + itemWidth)
                 let shadows = box.textShadows
                 let decorations = isHidden ? [] : self.decorations(of: run)
+                var textRuns: [TextDecoration.Run] = []
+                if decorations.contains(where: { $0.skipInk != .none }) {
+                    _ = engine.textWidth(string, box: box, spacing: spacing, measured: run.advanceWidth) {
+                        piece,
+                        font,
+                        runOffset,
+                        _ in
+                        textRuns.append(
+                            TextDecoration.Run(
+                                text: piece,
+                                font: font,
+                                origin: CGPoint(x: paintX + runOffset + offset.x, y: baseline + offset.y),
+                                spacing: spacing
+                            )
+                        )
+                    }
+                }
                 func strokes(aboveText: Bool) -> [SolidDecorations.Strokes] {
                     decorations.map { decoration in
                         let id = ObjectIdentifier(decoration.origin)
                         let line = decoration.reference === decoration.origin ? positions[id] : nil
-                        let commands = decoration.commands(
+                        let built = decoration.commands(
                             aboveText: aboveText,
                             from: decorated.left,
                             to: decorated.right,
                             baseline: offset.y + (line.map { $0.group.offset + $0.baseline } ?? rootBaseline),
-                            span: decorationSpans[id] ?? (decorated.left, decorated.right)
+                            span: decorationSpans[id] ?? (decorated.left, decorated.right),
+                            runs: aboveText ? [] : textRuns
                         )
-                        return (decoration, commands)
+                        return (decoration, built.commands, built.skipped)
                     }
                 }
                 var decorationStart = shadowStart
@@ -2308,6 +2359,11 @@ private struct InlineLineAccumulator {
         let space = PaintSpace(scale: engine.scale)
         let painted = rect.offsetBy(dx: shift, dy: 0)
         let radii = box.cornerRadii(in: painted.size, slice: slice)
+        let bounds = space.snapped(painted)
+        let shadows = box.shadows(in: bounds, radii: radii, border: slice.edges(box.border))
+        for shadow in shadows where !shadow.inset {
+            container.lines.append(.shadow(shadow))
+        }
         // The text of this fragment follows its background.
         let textMask = fragmentText.count
         if box["background-clip"].lowercased().contains("text") {
@@ -2326,7 +2382,6 @@ private struct InlineLineAccumulator {
                 )
             )
             slicedGroups[ObjectIdentifier(box), default: []].append(id)
-            let bounds = space.snapped(painted)
             var placeholder = GroupEffects(opacity: 1)
             placeholder.mask = GroupMask(commands: [], bounds: bounds, clip: bounds, fragment: -(id + 1))
             container.lines.append(.group(bounds: bounds, effects: placeholder, commands: []))
@@ -2341,7 +2396,9 @@ private struct InlineLineAccumulator {
                 commands: &container.lines
             )
         }
-        let bounds = space.snapped(painted)
+        for shadow in shadows where shadow.inset {
+            container.lines.append(.shadow(shadow))
+        }
         box.paintBorder(
             in: bounds,
             radii: radii,

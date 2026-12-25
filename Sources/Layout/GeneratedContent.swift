@@ -11,15 +11,29 @@ package enum GeneratedContent {
         case counter(name: String, separator: String?, style: String)
     }
 
+    private struct Parsed {
+        let items: [Item]
+        let altText: [Item]?
+    }
+
     static func items(from value: String?, attribute: (String) -> String?) -> [Item]? {
         guard let value else { return nil }
         var parser = Parser(value)
-        return parser.parse(attribute: attribute)
+        return parser.parse(attribute: attribute)?.items
     }
 
-    /// CSSOM preserves the separate strings in the computed content list.
+    /// CSSOM preserves the separate strings in the computed content list, including
+    /// alternative text after `/`.
     package static func serialized(_ value: String, attribute: (String) -> String?) -> String? {
-        items(from: value, attribute: attribute)?.map { item in
+        var parser = Parser(value)
+        guard let parsed = parser.parse(attribute: attribute) else { return nil }
+        let primary = serialize(parsed.items)
+        guard let altText = parsed.altText else { return primary }
+        return "\(primary) / \(serialize(altText))"
+    }
+
+    private static func serialize(_ items: [Item]) -> String {
+        items.map { item in
             switch item {
             case .text(let string): return serializedCSSString(string)
             case .counter(let name, let separator, let style):
@@ -32,36 +46,208 @@ package enum GeneratedContent {
         }.joined(separator: " ")
     }
 
+    private enum AttrType {
+        case string
+        case unit(String)
+        case syntax(String)
+
+        private static let lengthUnits: Set<String> = [
+            "px", "em", "rem", "ex", "rex", "ch", "rch", "cap", "rcap", "ic", "ric", "lh", "rlh",
+            "vw", "vh", "vi", "vb", "vmin", "vmax", "svw", "svh", "svi", "svb", "svmin", "svmax",
+            "lvw", "lvh", "lvi", "lvb", "lvmin", "lvmax", "dvw", "dvh", "dvi", "dvb", "dvmin", "dvmax",
+            "cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax", "cm", "mm", "q", "in", "pc", "pt",
+        ]
+
+        private static let angleTimeUnits: Set<String> = [
+            "deg", "grad", "rad", "turn", "s", "ms", "hz", "khz",
+        ]
+
+        static let validUnits: Set<String> = lengthUnits.union(angleTimeUnits)
+
+        static let validSyntaxes: Set<String> = [
+            "<string>", "<number>", "<integer>", "<length>", "<percentage>", "<length-percentage>", "<color>",
+        ]
+
+        func format(_ raw: String) -> String? {
+            switch self {
+            case .string:
+                return raw
+            case .unit(let unit):
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard let number = cssNumber(trimmed) else { return nil }
+                return Self.formatNumber(number) + unit
+            case .syntax(let syntax):
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                switch syntax {
+                case "<string>", "*":
+                    return raw
+                case "<number>":
+                    guard let number = cssNumber(trimmed) else { return nil }
+                    return Self.formatNumber(number)
+                case "<integer>":
+                    guard !trimmed.isEmpty, !trimmed.contains("."), !trimmed.contains("e"),
+                        !trimmed.contains("E"), let number = cssNumber(trimmed), number.rounded() == number
+                    else { return nil }
+                    return Self.formatNumber(number)
+                case "<length>":
+                    guard let parsed = Self.parseDimension(trimmed),
+                        parsed.unit.isEmpty ? parsed.number == 0 : Self.lengthUnits.contains(parsed.unit)
+                    else { return nil }
+                    return Self.formatNumber(parsed.number) + parsed.unit
+                case "<percentage>":
+                    guard let parsed = Self.parseDimension(trimmed), parsed.unit == "%" else { return nil }
+                    return Self.formatNumber(parsed.number) + "%"
+                case "<length-percentage>":
+                    guard let parsed = Self.parseDimension(trimmed),
+                        parsed.unit.isEmpty
+                            ? parsed.number == 0
+                            : (parsed.unit == "%" || Self.lengthUnits.contains(parsed.unit))
+                    else { return nil }
+                    return Self.formatNumber(parsed.number) + parsed.unit
+                case "<color>":
+                    guard parseColor(trimmed) != nil else { return nil }
+                    return trimmed
+                default:
+                    return nil
+                }
+            }
+        }
+
+        private static func formatNumber(_ number: Double) -> String {
+            let value = number == 0 ? 0 : number
+            if value.rounded() == value, abs(value) < 1e15 {
+                return String(Int64(value))
+            }
+            return String(value)
+        }
+
+        private static func parseDimension(_ text: String) -> (number: Double, unit: String)? {
+            guard !text.isEmpty else { return nil }
+            var index = text.startIndex
+            if text[index] == "+" || text[index] == "-" {
+                index = text.index(after: index)
+            }
+            var digits = false
+            while index < text.endIndex, text[index].isNumber {
+                digits = true
+                index = text.index(after: index)
+            }
+            if index < text.endIndex, text[index] == "." {
+                let afterDot = text.index(after: index)
+                guard afterDot < text.endIndex, text[afterDot].isNumber else { return nil }
+                index = afterDot
+                while index < text.endIndex, text[index].isNumber {
+                    digits = true
+                    index = text.index(after: index)
+                }
+            }
+            guard digits, let number = cssNumber(String(text[..<index])) else { return nil }
+            return (number, String(text[index...]).lowercased())
+        }
+    }
+
     private struct Parser {
         private let input: [Character]
         private var position = 0
 
         init(_ value: String) { input = Array(value) }
 
-        mutating func parse(attribute: (String) -> String?) -> [Item]? {
+        mutating func parse(attribute: (String) -> String?) -> Parsed? {
             skipWhitespace()
             let remaining = String(input[position...]).lowercased()
             if remaining == "none" || remaining == "normal" { return nil }
+            guard let items = parseItems(stoppingAtSlash: true, attribute: attribute) else { return nil }
+            guard take("/") else { return Parsed(items: items, altText: nil) }
+            guard let altText = parseItems(stoppingAtSlash: false, attribute: attribute) else { return nil }
+            return Parsed(items: items, altText: altText)
+        }
+
+        private mutating func parseItems(
+            stoppingAtSlash: Bool,
+            attribute: (String) -> String?
+        ) -> [Item]? {
             var result: [Item] = []
+            skipWhitespace()
             while position < input.count {
-                if input[position] == "\"" || input[position] == "'" {
-                    guard let string = quoted() else { return nil }
-                    result.append(.text(string))
-                } else if take("attr(") {
-                    guard let name = identifier(), take(")") else { return nil }
-                    result.append(.text(attribute(name.lowercased()) ?? ""))
-                } else if take("counter(") {
-                    guard let item = counter(isNested: false) else { return nil }
-                    result.append(item)
-                } else if take("counters(") {
-                    guard let item = counter(isNested: true) else { return nil }
-                    result.append(item)
-                } else {
-                    return nil
-                }
+                if stoppingAtSlash, input[position] == "/" { break }
+                guard let item = parseItem(attribute: attribute) else { return nil }
+                result.append(item)
                 skipWhitespace()
             }
             return result.isEmpty ? nil : result
+        }
+
+        private mutating func parseItem(attribute: (String) -> String?) -> Item? {
+            if input[position] == "\"" || input[position] == "'" {
+                return quoted().map(Item.text)
+            }
+            if take("attr(") {
+                return parseAttr(attribute: attribute)
+            }
+            if take("counter(") {
+                return counter(isNested: false)
+            }
+            if take("counters(") {
+                return counter(isNested: true)
+            }
+            return nil
+        }
+
+        /// CSS Values 5: `attr(<name> <type-or-unit>?, <fallback>?)`.
+        private mutating func parseAttr(attribute: (String) -> String?) -> Item? {
+            skipWhitespace()
+            guard let name = identifier() else { return nil }
+            skipWhitespace()
+            var type: AttrType = .string
+            if position < input.count, input[position] != ",", input[position] != ")" {
+                guard let parsedType = parseAttrType() else { return nil }
+                type = parsedType
+                skipWhitespace()
+            }
+            var fallback: Item?
+            if take(",") {
+                skipWhitespace()
+                guard position < input.count, input[position] != ")",
+                    let parsedFallback = parseItem(attribute: attribute)
+                else { return nil }
+                fallback = parsedFallback
+                skipWhitespace()
+            }
+            guard take(")") else { return nil }
+            if let raw = attribute(name.lowercased()), let formatted = type.format(raw) {
+                return .text(formatted)
+            }
+            return fallback ?? .text("")
+        }
+
+        private mutating func parseAttrType() -> AttrType? {
+            if take("type(") {
+                skipWhitespace()
+                let syntax: String
+                if take("*") {
+                    syntax = "*"
+                } else {
+                    guard take("<"), let name = identifier()?.lowercased(), take(">"),
+                        AttrType.validSyntaxes.contains("<\(name)>")
+                    else { return nil }
+                    syntax = "<\(name)>"
+                }
+                skipWhitespace()
+                return take(")") ? .syntax(syntax) : nil
+            }
+            if take("%") { return .unit("%") }
+            guard let token = identifier()?.lowercased() else { return nil }
+            switch token {
+            case "string", "raw-string": return .string
+            case "number": return .syntax("<number>")
+            case "integer": return .syntax("<integer>")
+            case "length": return .syntax("<length>")
+            case "percentage": return .syntax("<percentage>")
+            case "length-percentage": return .syntax("<length-percentage>")
+            case "color": return .syntax("<color>")
+            default:
+                return AttrType.validUnits.contains(token) ? .unit(token) : nil
+            }
         }
 
         /// The arguments of `counter()`, or of `counters()` with its separator.

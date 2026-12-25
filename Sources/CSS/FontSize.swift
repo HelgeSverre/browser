@@ -100,7 +100,7 @@ enum CSSFontSize {
     /// evaluating one again does no harm.
     static func dependsOnParent(_ value: String) -> Bool {
         guard let length = CSSPropertyValue.primitive(value) else { return true }
-        return ["em", "%", "ex", "ch", "lh"].contains(length.unit)
+        return ["em", "%", "ex", "cap", "ch", "ic", "lh"].contains(length.unit)
     }
 
     /// The factor of a value that is a plain multiple of the font size of the parent.

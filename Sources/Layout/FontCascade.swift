@@ -108,8 +108,28 @@ package final class FontCascade {
     private(set) lazy var zeroAdvance: Double = {
         var zero: UniChar = 48
         var glyph: CGGlyph = 0
-        CTFontGetGlyphsForCharacters(primary, &zero, &glyph, 1)
-        return CTFontGetAdvancesForGlyphs(primary, .horizontal, &glyph, nil, 1)
+        guard CTFontGetGlyphsForCharacters(primary, &zero, &glyph, 1), glyph != 0 else {
+            return Double(CTFontGetSize(primary)) * 0.5
+        }
+        let advance = CTFontGetAdvancesForGlyphs(primary, .horizontal, &glyph, nil, 1)
+        return advance > 0 ? advance : Double(CTFontGetSize(primary)) * 0.5
+    }()
+    private(set) lazy var xHeight: Double = {
+        let height = Double(CTFontGetXHeight(primary))
+        return height > 0 ? height : Double(CTFontGetSize(primary)) * 0.5
+    }()
+    private(set) lazy var capHeight: Double = {
+        let height = Double(CTFontGetCapHeight(primary))
+        return height > 0 ? height : Double(CTFontGetAscent(primary))
+    }()
+    private(set) lazy var icAdvance: Double = {
+        var water: UniChar = 0x6C34
+        var glyph: CGGlyph = 0
+        guard CTFontGetGlyphsForCharacters(primary, &water, &glyph, 1), glyph != 0 else {
+            return Double(CTFontGetSize(primary))
+        }
+        let advance = CTFontGetAdvancesForGlyphs(primary, .horizontal, &glyph, nil, 1)
+        return advance > 0 ? advance : Double(CTFontGetSize(primary))
     }()
     package let primary: CTFont
     private let primaryMetrics: FontMetricOverrides
