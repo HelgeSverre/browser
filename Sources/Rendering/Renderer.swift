@@ -360,9 +360,7 @@ final class SoftwarePass {
                     else { continue }
                     guard var contentBounds = DrawCommand.paintBounds(of: commands) else { continue }
                     contentBounds = effects.filterOutputBounds(for: contentBounds)
-                    if let mask = effects.mask {
-                        contentBounds = contentBounds.intersection(mask.bounds).intersection(mask.clip)
-                    }
+                    contentBounds = effects.covered(contentBounds)
                     guard !contentBounds.isEmpty, !contentBounds.isNull else { continue }
                     // Resolve coverage in the element's own coordinate space,
                     // then transform the masked result about its origin.
@@ -460,6 +458,22 @@ final class SoftwarePass {
         return layer
     }
 
+    /// Applies the mask before a projective transform resamples the layer.
+    private func applyCoverage(of effects: GroupEffects, to layer: inout Raster, in bounds: CGRect) throws {
+        guard let mask = effects.mask else { return }
+        let image = try layer.makeImage()
+        let coverage = try rasterize(mask.clippedCommands, in: bounds).makeImage()
+        layer = try SoftwareRenderer.bitmap(in: bounds, scale: scale) { context in
+            let area = pixelRect(bounds, scale: 1 / scale)
+            withFlippedRect(area, in: context) {
+                let target = CGRect(origin: .zero, size: area.size)
+                context.clip(to: target, mask: coverage)
+                context.interpolationQuality = .none
+                context.draw(image, in: target)
+            }
+        }
+    }
+
     private func paint(_ plane: Plane3D, visible: CGRect, in context: CGContext) throws {
         guard plane.effects.opacity > 0 else { return }
         if plane.effects.hidesBackface && plane.transform.facesBackward { return }
@@ -480,10 +494,7 @@ final class SoftwarePass {
             guard inverted.a.isFinite, inverted.b.isFinite, inverted.c.isFinite,
                 inverted.d.isFinite, inverted.tx.isFinite, inverted.ty.isFinite
             else { return }
-            var contentBounds = plane.bounds
-            if let mask = plane.effects.mask {
-                contentBounds = contentBounds.intersection(mask.bounds).intersection(mask.clip)
-            }
+            let contentBounds = plane.effects.covered(plane.bounds)
             let clipped = contentBounds.intersection(area.applying(inverted))
             guard !clipped.isEmpty, !clipped.isNull else { return }
             let local = pixelRect(clipped, scale: scale).integral
@@ -523,7 +534,8 @@ final class SoftwarePass {
             source.width <= RenderLimits.maximumDimension,
             source.height <= RenderLimits.maximumDimension
         else { return }
-        let layer = try rasterizeFiltered(plane.commands, in: source, effects: plane.effects)
+        var layer = try rasterizeFiltered(plane.commands, in: source, effects: plane.effects)
+        try applyCoverage(of: plane.effects, to: &layer, in: source)
         let warped = try layer.warped(from: source, through: plane.transform, into: target, scale: scale)
         let image = try warped.makeImage()
         context.saveGState()

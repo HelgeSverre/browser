@@ -232,6 +232,19 @@ struct StyleSheetTests {
         #expect(!StyleSheet.supports("clip-path: inset(0 round 4px round 2px)"))
     }
 
+    @Test("The mask shorthand sets each layer")
+    func maskLayers() {
+        let style = StyleSheet(
+            "p { mask: linear-gradient(red, blue) 1px 2px / 3px no-repeat, none content-box }",
+            viewportWidth: 80
+        ).style(for: Node(tag: "p"))
+        #expect(style["mask-image"] == "linear-gradient(red, blue), none")
+        #expect(style["mask-position"] == "1px 2px, 0% 0%")
+        #expect(style["mask-size"] == "3px, auto")
+        #expect(style["mask-repeat"] == "no-repeat, repeat")
+        #expect(style["mask-clip"] == "border-box, content-box")
+    }
+
     @Test func filterSupportsBlurAndDropShadowAndRejectsInvalidSyntax() {
         #expect(StyleSheet.supports("filter: blur()"))
         #expect(StyleSheet.supports("filter: blur(0)"))

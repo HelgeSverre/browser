@@ -145,9 +145,7 @@ public struct DisplayList: Sendable {
                     }
                     childViewport = mapped
                 }
-                if let mask = effects.mask, !childViewport.isNull {
-                    childViewport = childViewport.intersection(mask.bounds).intersection(mask.clip)
-                }
+                childViewport = effects.covered(childViewport)
                 visit(children, in: childViewport)
             }
         }
@@ -205,10 +203,7 @@ public struct DisplayList: Sendable {
                         if effects.preserves3D, mapped.isNull {
                             mapped = .infinite
                         }
-                        if let mask = effects.mask {
-                            mapped = mapped.intersection(mask.bounds).intersection(mask.clip)
-                        }
-                        childViewport = mapped
+                        childViewport = effects.covered(mapped)
                     } else {
                         childViewport = .null
                     }
@@ -225,10 +220,7 @@ public struct DisplayList: Sendable {
                         if childResult.boundsChanged {
                             var computed = DrawCommand.paintBounds(of: children) ?? .null
                             computed = effects.filterOutputBounds(for: computed)
-                            if let mask = effects.mask {
-                                computed = computed.intersection(mask.bounds).intersection(mask.clip)
-                            }
-                            local = computed
+                            local = effects.covered(computed)
                         } else {
                             local = effects.localBounds ?? bounds
                         }
@@ -405,7 +397,15 @@ public struct GroupEffects: Sendable {
     package var hidesBackface = false
 
     package var needsRasterization: Bool {
-        mask != nil || !transform.isIdentity || transformEffect != nil || preserves3D || hidesBackface
+        mask != nil || !transform.isIdentity || transformEffect != nil || preserves3D
+            || hidesBackface
+    }
+
+    /// The part of a local rectangle that the mask can show.
+    package func covered(_ rect: CGRect) -> CGRect {
+        var result = rect
+        if let mask { result = result.intersection(mask.bounds).intersection(mask.clip) }
+        return result
     }
 
     /// The group paints only shadows cast by its commands, never the commands.

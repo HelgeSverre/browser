@@ -181,7 +181,7 @@ extension Engine {
 }
 
 /// Shorter background property lists repeat to match the image list.
-private struct BackgroundValues {
+struct BackgroundValues {
     let values: [String]
 
     init(_ text: String, initial: String) {
@@ -193,7 +193,7 @@ private struct BackgroundValues {
 }
 
 extension Gradient {
-    fileprivate init?(_ layer: String, box: Box, geometry: BackgroundGeometry) {
+    init?(_ layer: String, box: Box, geometry: BackgroundGeometry) {
         let size = geometry.pattern.size
         guard let open = layer.firstIndex(of: "("), layer.last == ")", size.width > 0, size.height > 0 else {
             return nil

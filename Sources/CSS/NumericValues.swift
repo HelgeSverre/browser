@@ -299,7 +299,7 @@ enum CSSPropertyValue {
             return normalizedContainerName(input)
         case "container":
             return normalizedContainerShorthand(input)
-        case "background-image":
+        case "background-image", "mask-image":
             return normalizedBackgroundImages(input)
         case "transform":
             return normalizedTransform(input)

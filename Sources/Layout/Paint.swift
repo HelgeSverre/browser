@@ -1485,57 +1485,13 @@ extension Engine {
         effects.transformRelease = liveTransform?.release
         effects.preserves3D = preserves3D
         effects.hidesBackface = hidesBackface
-        if box.hasImageMask {
-            func area(_ name: String) -> CGRect {
-                let value = box[name]
-                return space.snapped(box.backgroundBox(value.isEmpty ? "border-box" : value, in: rect))
-            }
-            let clip = area("mask-clip")
-            let origin = area("mask-origin")
-            let repeatValue = box["mask-repeat"]
-            // A failed mask image contributes transparent black.
-            guard let url = cssResourceURLs(in: box["mask-image"]).first,
-                let source = images[url.value],
-                let geometry = BackgroundGeometry(
-                    box: box,
-                    area: origin,
-                    visible: clip,
-                    intrinsic: source.tileSize(in: origin.size),
-                    scale: scale,
-                    size: box["mask-size"],
-                    position: box["mask-position"],
-                    repeatValue: repeatValue
-                )
-            else { return GroupEffects(opacity: 0) }
-            if let recording, source.rasterize != nil {
-                if liveTransform != nil {
-                    recording.supported = false
-                } else if recording.shouldDeferImage(in: effects.transform.projectedBounds(of: clip) ?? clip)
-                {
-                    // The mask clips the entire group, including overflowing children.
-                    return GroupEffects(opacity: 0)
-                }
-            }
-            let image = source.bitmap(for: geometry.pattern.size, scale: scale)
-            effects.mask = GroupMask(
-                commands: [
-                    repeatValue == "no-repeat"
-                        ? .image(image, geometry.bounds)
-                        : .tile(image, geometry.bounds, pattern: geometry.pattern)
-                ],
-                bounds: geometry.bounds,
-                clip: clip
-            )
-        }
-        return effects
+        // A transparent mask hides the group.
+        return masked(effects, for: box, rect: rect, space: space, recording: recording)
+            ?? GroupEffects(opacity: 0)
     }
 }
 
 extension Box {
-    var hasImageMask: Bool {
-        self["mask-image"].prefix(4).lowercased() == "url("
-    }
-
     var groupEffects: GroupEffects? {
         let value = self["opacity"]
         let opacity = value.isEmpty || value == "1" ? 1 : normalizedComponent(value) ?? 1
@@ -1606,9 +1562,9 @@ extension Array where Element == DrawCommand {
             return
         }
         bounds = effects.filterOutputBounds(for: bounds)
-        if let mask = effects.mask { bounds = bounds.intersection(mask.bounds).intersection(mask.clip) }
+        bounds = effects.covered(bounds)
         guard !bounds.isNull, !bounds.isEmpty else {
-            if hasDescendantTransform, let mask = effects.mask, !mask.bounds.isEmpty, !mask.clip.isEmpty {
+            if hasDescendantTransform, effects.mask != nil, !effects.covered(.infinite).isEmpty {
                 append(.group(bounds: .null, effects: effects, commands: contents))
             }
             return

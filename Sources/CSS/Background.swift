@@ -36,19 +36,24 @@ let maskLonghands = [
     "mask-image", "mask-position", "mask-size", "mask-repeat", "mask-origin", "mask-clip",
 ]
 
-/// A single CSS image mask shares background positioning and repeat syntax.
+/// The layers of an image mask share background positioning and repeat syntax.
 func mask(_ value: String, make: (String, String) -> Declaration) -> [Declaration] {
     if CSSPropertyValue.cssWideKeywords.contains(value.lowercased()) {
         return maskLonghands.map { make($0, value) }
     }
-    guard let layer = BackgroundLayer(value, permitsColor: false, mask: true) else { return [] }
+    let sources = splitTopLevel(value, separator: ",")
+    let layers = sources.compactMap { BackgroundLayer($0, permitsColor: false, mask: true) }
+    guard !layers.isEmpty, layers.count == sources.count, !value.hasSuffix(",") else { return [] }
+    func values(_ keyPath: KeyPath<BackgroundLayer, String>) -> String {
+        layers.map { $0[keyPath: keyPath] }.joined(separator: ", ")
+    }
     return [
-        make("mask-image", layer.image),
-        make("mask-position", layer.position),
-        make("mask-size", layer.size),
-        make("mask-repeat", layer.repeatStyle),
-        make("mask-origin", layer.origin),
-        make("mask-clip", layer.clip),
+        make("mask-image", values(\.image)),
+        make("mask-position", values(\.position)),
+        make("mask-size", values(\.size)),
+        make("mask-repeat", values(\.repeatStyle)),
+        make("mask-origin", values(\.origin)),
+        make("mask-clip", values(\.clip)),
     ]
 }
 
