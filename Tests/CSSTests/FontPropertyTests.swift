@@ -27,6 +27,23 @@ struct FontPropertyTests {
         #expect(CSSParser.normalizedValue(input, for: name) == expected)
     }
 
+    @Test func variationSettingsInterpolateOnlyBetweenTheSameAxes() {
+        func middle(_ from: String, _ to: String) -> (String, Bool) {
+            let name = "font-variation-settings"
+            return (
+                CSSInterpolation.interpolate(property: name, from: from, to: to, progress: 0.25),
+                CSSInterpolation.canSmoothlyInterpolate(property: name, from: from, to: to)
+            )
+        }
+        // The first weight has no effect, and the order of the axes does not matter.
+        #expect(
+            middle(#""wght" 9, "wght" 100, "GRAD" 0"#, #""GRAD" -1, "wght" 500"#)
+                == (#""GRAD" -0.25, "wght" 200"#, true)
+        )
+        #expect(middle(#""wght" 100"#, #""GRAD" 1"#) == (#""wght" 100"#, false))
+        #expect(middle("normal", #""wght" 100"#) == ("normal", false))
+    }
+
     @Test func shorthandsSetAndResetInheritedLonghands() {
         let sheet = StyleSheet(
             """

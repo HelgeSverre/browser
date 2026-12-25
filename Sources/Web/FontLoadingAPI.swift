@@ -21,6 +21,7 @@ final class ScriptFontFace: JSReferenceHolder {
     var unicodeRange: String = "U+0-10FFFF"
     var variant: String = "normal"
     var featureSettings: String = "normal"
+    var variationSettings: String = "normal"
     var display: String = "auto"
 
     /// The descriptors that replace or scale metrics of the font, with their initial values.
@@ -109,6 +110,7 @@ final class ScriptFontFace: JSReferenceHolder {
             + [
                 ("font-style", style), ("unicode-range", unicodeRange),
                 ("font-feature-settings", featureSettings),
+                ("font-variation-settings", variationSettings),
             ]
             + metrics.map { ($0.key, $0.value) }
         let rule = FontFaceRule(
@@ -736,6 +738,7 @@ final class ScriptFontFaceSet: ScriptEventTarget {
             state.setMetrics(from: rule)
             state.style = rule.style.text
             state.featureSettings = CSSFontSetting.serialize(rule.features, as: .feature)
+            state.variationSettings = CSSFontSetting.serialize(rule.variations, as: .variation)
             if let weight = rule.weight {
                 state.weight =
                     weight.lowerBound == weight.upperBound
@@ -821,6 +824,13 @@ extension ScriptBridge {
                         state.featureSettings = try ScriptFontFace.checked(
                             context.string(context.property("featureSettings", of: descriptors)),
                             as: "font-feature-settings"
+                        )
+                    }
+                    if case .undefined = try context.property("variationSettings", of: descriptors) {
+                    } else {
+                        state.variationSettings = try ScriptFontFace.checked(
+                            context.string(context.property("variationSettings", of: descriptors)),
+                            as: "font-variation-settings"
                         )
                     }
                     if case .undefined = try context.property("stretch", of: descriptors) {
@@ -914,6 +924,9 @@ extension ScriptBridge {
         installDescriptor("variant", get: \.variant) { $0.variant = $1 }
         installDescriptor("featureSettings", get: \.featureSettings) {
             $0.featureSettings = try ScriptFontFace.checked($1, as: "font-feature-settings")
+        }
+        installDescriptor("variationSettings", get: \.variationSettings) {
+            $0.variationSettings = try ScriptFontFace.checked($1, as: "font-variation-settings")
         }
         installDescriptor("display", get: \.display) { $0.display = $1 }
 

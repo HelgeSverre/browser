@@ -144,7 +144,7 @@ package enum CSSFontFaceStyle: Equatable, Sendable {
     }
 }
 
-/// CSS Fonts 4 §6.12 and §8.5. One entry of `font-feature-settings` or `font-variation-settings`.
+/// CSS Fonts 4 §6.12 and §8.2. One entry of `font-feature-settings` or `font-variation-settings`.
 package struct CSSFontSetting: Hashable, Sendable {
     /// Four ASCII characters.
     package let tag: String
@@ -212,10 +212,23 @@ package struct CSSFontSetting: Hashable, Sendable {
 
     /// The last entry for a tag wins, and the order of tags has no meaning.
     static func computed(_ text: String, as kind: Kind) -> String {
+        serialize(effective(text, as: kind), as: kind)
+    }
+
+    private static func effective(_ text: String, as kind: Kind) -> [CSSFontSetting] {
         var values: [String: Double] = [:]
         for setting in parse(text, as: kind) { values[setting.tag] = setting.value }
-        let settings = values.sorted { $0.key < $1.key }
-        return serialize(settings.map { CSSFontSetting(tag: $0.key, value: $0.value) }, as: kind)
+        return values.sorted { $0.key < $1.key }.map { CSSFontSetting(tag: $0.key, value: $0.value) }
+    }
+
+    /// CSS Fonts 4 §8.2. Only values that set the same axes have values in between.
+    static func interpolateVariations(from: String, to: String, progress: Double) -> String? {
+        let (first, second) = (effective(from, as: .variation), effective(to, as: .variation))
+        guard first.map(\.tag) == second.map(\.tag) else { return nil }
+        let settings = zip(first, second).map {
+            CSSFontSetting(tag: $0.tag, value: $0.value + ($1.value - $0.value) * progress)
+        }
+        return serialize(settings, as: .variation)
     }
 }
 

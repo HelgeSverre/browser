@@ -55,6 +55,7 @@ package enum CSSInterpolation {
         case nonNegativeNumber  // flex-grow, flex-shrink, tab-size, stroke-miterlimit
         case fontWeight  // 1...1000
         case fontWidth  // percentage >= 0
+        case fontVariations  // numbers for the same axes
         case lineHeight  // unitless number OR length/percentage >= 0
         case length(nonNegative: Bool, allowsPercent: Bool)
         case borderWidth  // length >= 0 + thin/medium/thick
@@ -96,6 +97,8 @@ package enum CSSInterpolation {
             return .fontWeight
         case "font-width":
             return .fontWidth
+        case "font-variation-settings":
+            return .fontVariations
         case "line-height":
             return .lineHeight
         case "width", "height", "min-width", "max-width", "min-height", "max-height",
@@ -184,7 +187,8 @@ package enum CSSInterpolation {
             return "100%"
         case "font-size":
             return "16px"
-        case "line-height", "letter-spacing", "word-spacing", "row-gap", "column-gap":
+        case "line-height", "letter-spacing", "word-spacing", "row-gap", "column-gap",
+            "font-variation-settings":
             return "normal"
         case "visibility":
             return "visible"
@@ -291,6 +295,8 @@ package enum CSSInterpolation {
         case .fontWidth:
             guard let va = CSSFontWidth.number(a), let vb = CSSFontWidth.number(b) else { return false }
             return abs(va - vb) < 1e-9
+        case .fontVariations:
+            return CSSFontSetting.computed(a, as: .variation) == CSSFontSetting.computed(b, as: .variation)
         case .length(_, let allowsPercent):
             if let la = parseLinearLengthPercent(a, context: context, allowsPercent: allowsPercent),
                 let lb = parseLinearLengthPercent(b, context: context, allowsPercent: allowsPercent)
@@ -431,6 +437,9 @@ package enum CSSInterpolation {
                 let b = CSSFontWidth.number(to.trimmingCharacters(in: .cssWhitespace))
             else { return nil }
             return formatNumber(max(0, a + (b - a) * p)) + "%"
+
+        case .fontVariations:
+            return CSSFontSetting.interpolateVariations(from: from, to: to, progress: p)
 
         case .lineHeight:
             let fa = from.trimmingCharacters(in: .cssWhitespace)
