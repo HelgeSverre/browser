@@ -1316,7 +1316,9 @@ final class Box {
         overflow = Overflow(style: computed, node: node)
         containment = SizeContainment(style: computed, display: display, isGenerated: isGenerated)
         color = parseColor(style["color"] ?? "") ?? parent?.color ?? Color(0, 0, 0, 1)
-        if node.tag == "a", let href = node["href"], engine.visitedLink?(href) == true,
+        let linkHref =
+            node.namespace == .svg ? node.svgReference : (node.namespace == .html ? node["href"] : nil)
+        if node.tag == "a", let href = linkHref, engine.visitedLink?(href) == true,
             let value = engine.sheet.visitedTextColor(
                 for: node,
                 inheriting: parent?.style ?? [:],

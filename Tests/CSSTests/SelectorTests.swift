@@ -369,6 +369,34 @@ import Testing
             #expect(!ElementSelector(source).matches(node))
         }
 
+        // :link / :any-link match HTML a/area[href] and SVG a[href | xlink:href], not SVG area or XML a.
+        let svgXLink = Node(tag: "a", namespace: .svg)
+        svgXLink.updateAttribute(
+            QualifiedName("href", namespace: QualifiedName.xlink, prefix: "xlink"),
+            value: "/svg-target"
+        )
+        let svgHref = Node(tag: "a", namespace: .svg, attributes: ["href": "/svg-direct"])
+        let svgBare = Node(tag: "a", namespace: .svg)
+        let svgArea = Node(tag: "area", namespace: .svg, attributes: ["href": "/ignored"])
+        let htmlArea = Node(tag: "area", namespace: .html, attributes: ["href": "/region"])
+        let htmlXLinkOnly = Node(tag: "a", namespace: .html)
+        htmlXLinkOnly.updateAttribute(
+            QualifiedName("href", namespace: QualifiedName.xlink, prefix: "xlink"),
+            value: "/ignored"
+        )
+        let xmlLink = Node(tag: "a", namespace: .other("urn:custom"), attributes: ["href": "/xml"])
+        for pseudo in [":link", ":any-link"] {
+            let selector = ElementSelector(pseudo)
+            #expect(selector.matches(node))
+            #expect(selector.matches(htmlArea))
+            #expect(selector.matches(svgXLink))
+            #expect(selector.matches(svgHref))
+            #expect(!selector.matches(svgBare))
+            #expect(!selector.matches(svgArea))
+            #expect(!selector.matches(htmlXLinkOnly))
+            #expect(!selector.matches(xmlLink))
+        }
+
         // HTML §4.16.2 ASCII case-insensitive attribute values in HTML documents.
         let htmlDoc = Node(tag: "#document")
         let input = Node(

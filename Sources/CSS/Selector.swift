@@ -1074,9 +1074,13 @@ private enum Condition: Sendable {
             case "root": return node.parent?.tag == "#document"
             case "defined": return node.matchesDefinedPseudoClass
             case "link", "any-link", "visited":
-                guard node.tag == "a" || node.tag == "area", node.attributeList["href"] != nil else {
-                    return false
-                }
+                let isHyperlink: Bool =
+                    switch node.namespace {
+                    case .html: (node.tag == "a" || node.tag == "area") && node.attributeList["href"] != nil
+                    case .svg: node.tag == "a" && node.svgReference != nil
+                    default: false
+                    }
+                guard isHyperlink else { return false }
                 return name == "any-link" || (name == "visited") == (node === context.visitedLink)
             case "empty":
                 // Selectors §3.6.5.1: only elements and non-zero-length text affect emptiness.
