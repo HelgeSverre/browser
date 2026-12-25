@@ -231,6 +231,87 @@ struct DeclarationTests {
         }
     }
 
+    @Test("CSS Color 5 contrast-color() selects white or black with higher WCAG 2.1 contrast")
+    func contrastColor() throws {
+        let white = SIMD4<Float>(1, 1, 1, 1)
+        let black = SIMD4<Float>(0, 0, 0, 1)
+        let cases: [(String, SIMD4<Float>)] = [
+            ("black", white),
+            ("white", black),
+            ("yellow", black),
+            ("navy", white),
+            ("blue", white),
+            ("lime", black),
+            ("red", black),
+            ("rgb(115, 115, 115)", white),
+            ("rgb(120, 120, 120)", black),
+            ("rgba(0, 0, 0, 0.1)", white),
+            ("rgba(255, 255, 255, 0.1)", black),
+            ("contrast-color(contrast-color(navy))", black),
+            ("contrast-color(contrast-color(white))", white),
+        ]
+        for (input, expected) in cases {
+            let expression = input.hasPrefix("contrast-color(") ? input : "contrast-color(\(input))"
+            #expect(parseColor(expression) == expected, "\(expression)")
+        }
+
+        // Validation and specified serialization.
+        #expect(StyleSheet.supports("color: contrast-color(navy)"))
+        #expect(StyleSheet.supports("background: contrast-color(navy)"))
+        #expect(StyleSheet.supports("color: contrast-color(light-dark(black, white))"))
+        #expect(StyleSheet.supports("color: contrast-color(currentColor)"))
+        #expect(serializedSpecifiedCSSColor("contrast-color(NAVY)") == "contrast-color(navy)")
+        #expect(
+            serializedSpecifiedCSSColor("contrast-color(rgb(255, 255, 0))")
+                == "contrast-color(rgb(255, 255, 0))"
+        )
+        for invalid in [
+            "contrast-color()",
+            "contrast-color(red, blue)",
+            "contrast-color(red blue)",
+            "contrast-color(notacolor)",
+            "contrast-color(navy) extra",
+            "contrast-color(light-dark(red))",
+        ] {
+            #expect(parseColor(invalid) == nil, "\(invalid)")
+            #expect(serializedSpecifiedCSSColor(invalid) == nil, "\(invalid)")
+            #expect(!StyleSheet.supports("color: \(invalid)"), "\(invalid)")
+        }
+
+        // Element-dependent inputs: light-dark(), system colors, and currentColor.
+        let sheet = StyleSheet(
+            """
+            .light { color-scheme: light; color: contrast-color(light-dark(black, white)); background-color: contrast-color(Canvas); }
+            .dark { color-scheme: dark; color: contrast-color(light-dark(black, white)); background-color: contrast-color(Canvas); }
+            .parent { color: navy; background-color: contrast-color(currentColor); }
+            .child { color: contrast-color(currentColor); }
+            """,
+            viewportWidth: 320
+        )
+        let light = sheet.style(for: Node(tag: "div", attributes: ["class": "light"]))
+        #expect(light["color"].flatMap(serializedCSSColor) == "rgb(255, 255, 255)")
+        #expect(light["background-color"].flatMap(serializedCSSColor) == "rgb(0, 0, 0)")
+
+        let dark = sheet.style(for: Node(tag: "div", attributes: ["class": "dark"]))
+        #expect(dark["color"].flatMap(serializedCSSColor) == "rgb(0, 0, 0)")
+        #expect(dark["background-color"].flatMap(serializedCSSColor) == "rgb(255, 255, 255)")
+
+        let parent = Node(tag: "div", attributes: ["class": "parent"])
+        let child = Node(tag: "span", attributes: ["class": "child"])
+        _ = parent.append(child)
+        let parentStyle = sheet.style(for: parent)
+        let parentResolved = CSSResolvedStyle(
+            style: parentStyle,
+            viewport: CGSize(width: 320, height: 240),
+            rootFontSize: { 16 },
+            box: nil
+        )
+        #expect(parentResolved.value(for: "background-color") == "rgb(255, 255, 255)")
+
+        let childStyle = sheet.style(for: child, inheriting: parentStyle)
+        #expect(childStyle["color"].flatMap(serializedCSSColor) == "rgb(255, 255, 255)")
+    }
+
     @Test("CSS Color 4 system colors parse, serialize, compose, and follow color-scheme")
     func systemColors() throws {
         let keywords = [
