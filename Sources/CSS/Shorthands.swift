@@ -41,7 +41,10 @@ extension CSSParser {
         }
         func declaration(_ name: String, _ value: String) -> Declaration {
             var declaration = Declaration(name: name, value: value, important: important)
-            declaration.needsElement = needsElement
+            declaration.needsElement =
+                needsElement
+                || (CSSCascadedValue.mayContainSystemColor(name)
+                    && CSSSystemColors.containsKeyword(in: value))
             return declaration
         }
         func quad(_ prefix: String, values: [String]) -> [Declaration] {
