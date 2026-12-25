@@ -336,6 +336,8 @@ enum CSSPropertyValue {
             guard value.unit == "%" || lengthUnits.contains(value.unit) else { return nil }
             return serialize(value.number) + value.unit
         case "border-top-width", "border-right-width", "border-bottom-width", "border-left-width",
+            "border-inline-start-width", "border-inline-end-width",
+            "border-block-start-width", "border-block-end-width",
             "outline-width":
             let lower = input.asciiLowercased
             if ["thin", "medium", "thick"].contains(lower) { return lower }
@@ -345,6 +347,8 @@ enum CSSPropertyValue {
             guard lengthUnits.contains(value.unit) else { return nil }
             return serialize(value.number) + value.unit
         case "border-top-style", "border-right-style", "border-bottom-style", "border-left-style",
+            "border-inline-start-style", "border-inline-end-style",
+            "border-block-start-style", "border-block-end-style",
             "outline-style":
             let lower = input.asciiLowercased
             let valid: Set<String> = [
@@ -353,7 +357,9 @@ enum CSSPropertyValue {
             if valid.contains(lower) || (name == "outline-style" && lower == "auto") { return lower }
             return nil
         case "border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius",
-            "border-bottom-left-radius":
+            "border-bottom-left-radius",
+            "border-start-start-radius", "border-start-end-radius",
+            "border-end-start-radius", "border-end-end-radius":
             let parts = splitWhitespace(input)
             guard (1...2).contains(parts.count) else { return nil }
             var normalizedParts: [String] = []
@@ -376,7 +382,9 @@ enum CSSPropertyValue {
             }
             return normalizedParts.joined(separator: " ")
         case "color", "background-color", "border-top-color", "border-left-color", "border-right-color",
-            "border-bottom-color", "outline-color", "caret-color":
+            "border-bottom-color", "border-inline-start-color", "border-inline-end-color",
+            "border-block-start-color", "border-block-end-color",
+            "outline-color", "caret-color":
             let lower = input.asciiLowercased
             if name == "caret-color", lower == "auto" { return lower }
             return serializedSpecifiedCSSColor(input)

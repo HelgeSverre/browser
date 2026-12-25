@@ -474,6 +474,24 @@ package struct CSSStyleDeclaration: Sendable, Equatable {
             "border-right": ["border-right-width", "border-right-style", "border-right-color"],
             "border-bottom": ["border-bottom-width", "border-bottom-style", "border-bottom-color"],
             "border-left": ["border-left-width", "border-left-style", "border-left-color"],
+            "border-inline": [
+                "border-left-width", "border-left-style", "border-left-color",
+                "border-right-width", "border-right-style", "border-right-color",
+            ],
+            "border-block": [
+                "border-top-width", "border-top-style", "border-top-color",
+                "border-bottom-width", "border-bottom-style", "border-bottom-color",
+            ],
+            "border-inline-start": ["border-left-width", "border-left-style", "border-left-color"],
+            "border-inline-end": ["border-right-width", "border-right-style", "border-right-color"],
+            "border-block-start": ["border-top-width", "border-top-style", "border-top-color"],
+            "border-block-end": ["border-bottom-width", "border-bottom-style", "border-bottom-color"],
+            "border-inline-width": ["border-left-width", "border-right-width"],
+            "border-inline-style": ["border-left-style", "border-right-style"],
+            "border-inline-color": ["border-left-color", "border-right-color"],
+            "border-block-width": ["border-top-width", "border-bottom-width"],
+            "border-block-style": ["border-top-style", "border-bottom-style"],
+            "border-block-color": ["border-top-color", "border-bottom-color"],
             "outline": ["outline-width", "outline-style", "outline-color"],
             "overflow": ["overflow-x", "overflow-y"],
             "overscroll-behavior": ["overscroll-behavior-x", "overscroll-behavior-y"],
@@ -695,6 +713,20 @@ package struct CSSStyleDeclaration: Sendable, Equatable {
             return lines.allSatisfy { $0 == lines[0] } ? lines[0] : ""
         case "border-top", "border-right", "border-bottom", "border-left":
             return borderLine(name)
+        case "border-inline", "border-block":
+            let ends = name == "border-inline" ? ["left", "right"] : ["top", "bottom"]
+            let lines = ends.map { borderLine("border-" + $0) }
+            return lines[0] == lines[1] ? lines[0] : ""
+        case "border-inline-start": return borderLine("border-left")
+        case "border-inline-end": return borderLine("border-right")
+        case "border-block-start": return borderLine("border-top")
+        case "border-block-end": return borderLine("border-bottom")
+        case "border-inline-width", "border-inline-style", "border-inline-color":
+            let part = name.split(separator: "-")[2]
+            return pair("border-left-\(part)", "border-right-\(part)")
+        case "border-block-width", "border-block-style", "border-block-color":
+            let part = name.split(separator: "-")[2]
+            return pair("border-top-\(part)", "border-bottom-\(part)")
         case "outline":
             return omitInitial(
                 ["outline-color", "outline-style", "outline-width"],

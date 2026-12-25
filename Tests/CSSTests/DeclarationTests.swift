@@ -384,6 +384,40 @@ struct DeclarationTests {
         #expect(style["border-top-right-radius"] == "2em")
         #expect(style["border-bottom-right-radius"] == "7px 4px")
         #expect(style["border-bottom-left-radius"] == "20% 10px")
+
+        let logical = StyleSheet(
+            """
+            div {
+                --corner: 6px 8px;
+                border-start-start-radius: 5px;
+                border-start-end-radius: var(--corner);
+                border-end-start-radius: 10% 20%;
+                border-end-end-radius: 4px;
+                border-start-start-radius: -2px;
+                border-end-end-radius: 1px 2px 3px;
+            }
+            """,
+            viewportWidth: 320
+        ).style(for: Node(tag: "div"))
+        #expect(logical["border-top-left-radius"] == "5px")
+        #expect(logical["border-top-right-radius"] == "6px 8px")
+        #expect(logical["border-bottom-left-radius"] == "10% 20%")
+        #expect(logical["border-bottom-right-radius"] == "4px")
+
+        let resolved = CSSResolvedStyle(
+            style: logical,
+            viewport: CGSize(width: 320, height: 240),
+            rootFontSize: { 16 },
+            box: nil
+        )
+        #expect(resolved.value(for: "border-start-start-radius") == "5px")
+        #expect(resolved.value(for: "border-start-end-radius") == "6px 8px")
+        #expect(resolved.value(for: "border-end-start-radius") == "10% 20%")
+        #expect(resolved.value(for: "border-end-end-radius") == "4px")
+        #expect(StyleSheet.supports("border-start-start-radius: 5px"))
+        #expect(StyleSheet.supports("border-end-end-radius: 4px 8%"))
+        #expect(!StyleSheet.supports("border-start-start-radius: -5px"))
+        #expect(!StyleSheet.supports("border-start-end-radius: 1px 2px 3px"))
     }
 
     @Test("border shorthands supply defaults and reset every side")
