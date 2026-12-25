@@ -5,8 +5,27 @@ import Metal
 import Rendering
 import Testing
 
-@Suite("Stacking, visibility, masks and clip shapes")
+@Suite("Stacking, visibility, masks, clip shapes and blending")
 struct CompositingRenderingTests {
+    private static let modes: [(name: String, color: [Int])] = [
+        ("multiply", [47, 42, 11]),
+        ("screen", [173, 198, 109]),
+        ("overlay", [94, 85, 21]),
+        ("darken", [100, 60, 30]),
+        ("lighten", [120, 180, 90]),
+        ("color-dodge", [189, 204, 46]),
+        ("color-burn", [0, 0, 0]),
+        ("hard-light", [94, 140, 21]),
+        ("soft-light", [96, 86, 22]),
+        ("difference", [20, 120, 60]),
+        ("exclusion", [126, 155, 99]),
+        ("hue", [44, 90, 20]),
+        ("saturation", [109, 58, 19]),
+        ("color", [37, 97, 7]),
+        ("luminosity", [183, 143, 113]),
+        ("plus-lighter", [220, 240, 120]),
+    ]
+
     /// Colors at the given points of a page that the software or the Metal renderer painted.
     private func colors(
         _ html: String,
@@ -30,6 +49,75 @@ struct CompositingRenderingTests {
     }
 
     private static let renderers = MTLCreateSystemDefaultDevice() == nil ? [false] : [false, true]
+
+    @Test("Compositing and Blending 1 defines a color for each blend mode", arguments: renderers)
+    func blendModes(metal: Bool) throws {
+        for (mode, expected) in Self.modes {
+            for alpha in [1, 0.5] {
+                let color = try colors(
+                    "<div></div>",
+                    css: """
+                        body { background:rgb(100, 60, 30) }
+                        div { width:20px; height:20px; background:rgb(120, 180, 90);
+                              mix-blend-mode:\(mode); opacity:\(alpha) }
+                        """,
+                    at: [(10, 10), (40, 10)],
+                    metal: metal
+                )
+                // Plus-lighter adds the premultiplied source instead of mixing with the backdrop.
+                let backdrop = mode == "plus-lighter" ? [100, 60, 30] : nil
+                let mixed = zip(expected, [100, 60, 30]).enumerated().map { index, pair in
+                    backdrop.map { $0[index] + Int(Double(pair.0 - pair.1) * alpha) }
+                        ?? Int((Double(pair.0) * alpha + Double(pair.1) * (1 - alpha)).rounded())
+                }
+                #expect(isClose(color[0], mixed), "\(mode) at \(alpha): \(color[0]) not \(mixed)")
+                #expect(color[1] == [100, 60, 30])
+            }
+        }
+    }
+
+    @Test(
+        "An element blends only with the content of its stacking context",
+        arguments: renderers,
+        [
+            // The product of yellow and cyan is green.
+            ("", [0, 255, 0]), ("position:relative", [0, 255, 0]), ("overflow:hidden", [0, 255, 0]),
+            ("isolation:isolate", [0, 255, 255]), ("position:relative; z-index:0", [0, 255, 255]),
+            ("transform:translate(0)", [0, 255, 255]), ("will-change:opacity", [0, 255, 255]),
+        ]
+    )
+    func blendingBackdrop(metal: Bool, parent: (style: String, color: [Int])) throws {
+        let color = try colors(
+            "<section><div>x</div></section>",
+            css: """
+                body { background:yellow } section { height:30px; \(parent.style) }
+                div { width:20px; height:20px; background:cyan; color:cyan; mix-blend-mode:multiply }
+                """,
+            at: [(10, 10)],
+            metal: metal
+        )
+        #expect(color[0] == parent.color)
+    }
+
+    @Test("Filters, masks and clip shapes apply before blending", arguments: renderers)
+    func blendingAfterOtherEffects(metal: Bool) throws {
+        for effect in [
+            "filter:brightness(1) blur(0.01px)", "clip-path:polygon(0 0, 20px 0, 20px 20px, 0 20px)",
+            "mask-image:linear-gradient(black, black)", "transform:rotate(90deg)",
+        ] {
+            let color = try colors(
+                "<div></div>",
+                css: """
+                    body { background:yellow }
+                    div { width:20px; height:20px; background:cyan; mix-blend-mode:multiply; \(effect) }
+                    """,
+                at: [(10, 10), (30, 10)],
+                metal: metal
+            )
+            #expect(isClose(color[0], [0, 255, 0]), "\(effect): \(color[0])")
+            #expect(color[1] == [255, 255, 0])
+        }
+    }
 
     @Test("The alpha of a gradient fades the content that it masks", arguments: renderers)
     func gradientMasks(metal: Bool) throws {
@@ -132,10 +220,10 @@ struct CompositingRenderingTests {
         #expect(result == [[255, 0, 0], [255, 255, 255]])
     }
 
-    @Test("Scroll recordings keep levels, masks and clip shapes in place")
+    @Test("Scroll recordings keep levels, masks, clip shapes and blending in place")
     func scrollRecording() throws {
         let row = """
-            <section><div class=back></div><div class=mask></div>
+            <section><div class=back></div><div class=blend></div><div class=mask></div>
             <div class=clip></div><div class=hidden><p></p></div></section>
             """
         let engine = LayoutEngine(
@@ -144,7 +232,7 @@ struct CompositingRenderingTests {
                 body { margin:0; background:yellow } p { margin:0; height:20px; visibility:visible }
                 section { position:relative; height:100px } div { height:20px; background:cyan }
                 .back { position:absolute; z-index:-1; width:30px; height:90px; background:red }
-                .clip { clip-path:circle() } .hidden { visibility:hidden }
+                .blend { mix-blend-mode:multiply } .clip { clip-path:circle() } .hidden { visibility:hidden }
                 .mask { mask-image:linear-gradient(to right, black, transparent) } p { background:blue }
                 """,
             viewport: CGSize(width: 60, height: 200),

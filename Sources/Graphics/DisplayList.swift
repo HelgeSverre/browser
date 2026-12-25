@@ -381,6 +381,7 @@ public struct GroupEffects: Sendable {
     package var filters: [FilterOperation]
     package var mask: GroupMask?
     package var clipShape: ClipShape?
+    package var blendMode = BlendMode.normal
     /// Maps the group's page coordinates into its parent's.
     package var transform = Transform3D.identity
     package var transformEffect: TransformEffect?
@@ -421,7 +422,7 @@ public struct GroupEffects: Sendable {
     /// surface (opaque or cast by a single command), returns those shadows in
     /// paint order (back-to-front).
     package func directShadows(for commands: [DrawCommand]) -> [CastShadow]? {
-        guard opacity >= 1, !needsRasterization,
+        guard opacity >= 1, !needsRasterization, blendMode == .normal,
             filters.count == 1, case .shadows(let shadows) = filters[0],
             !shadows.isEmpty,
             commands.allSatisfy({

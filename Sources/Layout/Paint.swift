@@ -584,6 +584,7 @@ private final class PaintPass {
             space: space,
             parentPerspective: parentPerspective,
             clipPath: pageClip,
+            isolates: order?.isolated.contains(ObjectIdentifier(box)) == true,
             recording: recording
         )
         let boxTransform = effects?.currentTransform ?? .identity
@@ -698,6 +699,7 @@ private final class PaintPass {
                             || outerEffects.opacity < 1
                             || outerEffects.opacityEffect != nil
                             || outerEffects.mask != nil
+                            || outerEffects.blendMode != .normal
                             || !outerEffects.transform.isIdentity
                             || outerEffects.transformEffect != nil
                             || outerEffects.preserves3D
@@ -1456,6 +1458,7 @@ extension Engine {
         space: PaintSpace,
         parentPerspective: Transform3D?,
         clipPath: BoxClip?,
+        isolates: Bool,
         recording: ScrollSnapshot.Recording?
     ) -> GroupEffects? {
         let base = box.groupEffects
@@ -1479,7 +1482,7 @@ extension Engine {
         }
         guard
             base != nil || box.hasImageMask || !transform.isIdentity || liveTransform != nil || preserves3D
-                || hidesBackface || clipPath?.path != nil
+                || hidesBackface || isolates || clipPath?.path != nil
         else {
             return nil
         }
@@ -1509,13 +1512,17 @@ extension Box {
             if case .blur(let radius) = operation, radius <= 0 { return false }
             return true
         }
-        guard opacity < 1 || !operations.isEmpty || opacityEffect != nil else { return nil }
+        let blendMode = blendMode
+        guard opacity < 1 || !operations.isEmpty || opacityEffect != nil || blendMode != .normal else {
+            return nil
+        }
         var effects = GroupEffects(
             opacity: opacity,
             filters: operations,
             opacityEffect: opacityEffect?.sample
         )
         effects.opacityRelease = opacityEffect?.release
+        effects.blendMode = blendMode
         return effects
     }
 }
@@ -1533,7 +1540,9 @@ extension Array where Element == DrawCommand {
             self[start...].contains(where: {
                 if case .text = $0 { return true }
                 return false
-            })
+            }),
+            // An overflow clip does not limit the backdrop of a blended element.
+            !self[start...].contains(where: \.isBlended)
         else { return }
         let contents = Array(self[start...])
         removeSubrange(start...)

@@ -1,5 +1,6 @@
 import CSS
 import Foundation
+import Graphics
 
 /// CSS 2 Appendix E.2, steps 3, 8 and 9. Boxes with a stacking level paint before or after the
 /// in-flow content of their nearest stacking context. An auto z-index on a relative or absolute
@@ -17,6 +18,9 @@ struct PositionedOrder {
     /// levels of an inline stacking context first.
     private(set) var behindText: Set<ObjectIdentifier> = []
     private(set) var linesWithContexts: Set<ObjectIdentifier> = []
+    /// Contexts below the root with blended descendants. They need a surface of their own, because an
+    /// element blends only with the content of its stacking context.
+    private(set) var isolated: Set<ObjectIdentifier> = []
 
     init(root: Box) {
         // The root element is a stacking context, and its background covers the canvas.
@@ -25,6 +29,7 @@ struct PositionedOrder {
         while let (context, lines) = remaining.popLast() {
             var pending = [(box: Box, allowStatic: Bool, lines: Box)]()
             var entries = [(id: ObjectIdentifier, level: Int)]()
+            var blends = false
             func descend(_ box: Box, lines: Box) {
                 guard !box.children.isEmpty else { return }
                 let lines = box.isInlineContainer ? lines : box
@@ -46,9 +51,13 @@ struct PositionedOrder {
                 } else {
                     descend(box, lines: lines)
                 }
-                if let stacking { entries.append((ObjectIdentifier(box), stacking.level)) }
+                if let stacking {
+                    entries.append((ObjectIdentifier(box), stacking.level))
+                    blends = blends || box.blendMode != .normal
+                }
             }
             guard !entries.isEmpty else { continue }
+            if blends, context !== first { isolated.insert(ObjectIdentifier(context)) }
             deferred.formUnion(entries.lazy.map(\.id))
             entries.sort { $0.level < $1.level }
             let split = entries.firstIndex { $0.level >= 0 } ?? entries.count
@@ -77,6 +86,10 @@ extension ComputedStyle {
 }
 
 extension Box {
+    var blendMode: BlendMode {
+        style["mix-blend-mode"].flatMap { BlendMode(name: $0.lowercased()) } ?? .normal
+    }
+
     fileprivate var allowsStaticIndex: Bool { isFlex || isGrid }
 
     /// CSS 2 §9.9 with the properties that other modules add. A box that is not positioned but
@@ -100,7 +113,7 @@ extension Box {
             return true
         }
         if style["isolation"]?.lowercased() == "isolate" { return true }
-        if let mode = style["mix-blend-mode"], mode.lowercased() != "normal" { return true }
+        if blendMode != .normal { return true }
         guard let hints = style["will-change"], hints != "auto" else { return false }
         return splitTopLevel(hints.lowercased(), separator: ",").contains { hint in
             switch hint.trimmingCharacters(in: .whitespacesAndNewlines) {

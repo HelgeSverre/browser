@@ -282,6 +282,12 @@ enum CSSPropertyValue {
             return CSSColorFilter.parse(input) == nil ? nil : input
         case "object-position":
             return CSSPosition(splitWhitespace(input))?.text
+        case "mix-blend-mode":
+            let keyword = input.asciiLowercased
+            return blendModes.contains(keyword) ? keyword : nil
+        case "isolation":
+            let keyword = input.asciiLowercased
+            return ["auto", "isolate"].contains(keyword) ? keyword : nil
         case "object-fit":
             let keyword = input.asciiLowercased
             return ["fill", "contain", "cover", "none", "scale-down"].contains(keyword) ? keyword : nil
@@ -307,6 +313,12 @@ enum CSSPropertyValue {
             return input
         }
     }
+
+    private static let blendModes: Set<String> = [
+        "normal", "multiply", "screen", "overlay", "darken", "lighten", "color-dodge", "color-burn",
+        "hard-light", "soft-light", "difference", "exclusion", "hue", "saturation", "color", "luminosity",
+        "plus-lighter",
+    ]
 
     static let cssWideKeywords: Set<String> = [
         "inherit", "initial", "unset", "revert", "revert-layer", "revert-rule",

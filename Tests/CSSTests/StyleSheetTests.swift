@@ -286,7 +286,7 @@ struct StyleSheetTests {
     }
 
     @Test(
-        "Invalid basic shapes are not supported",
+        "Invalid basic shapes and blend modes are not supported",
         arguments: [
             "clip-path: circle(closest-corner)", "clip-path: ellipse(1em)", "clip-path: polygon()",
             "clip-path: polygon(0 0,)", "clip-path: polygon(0 0 0)", "clip-path: path('')",
@@ -294,7 +294,7 @@ struct StyleSheetTests {
             "clip-path: rect(1px 2px 3px)", "clip-path: xywh(1px 2px -3px 4px)",
             "clip-path: shape(from 0 0)", "clip-path: shape(line to 0 0)",
             "clip-path: shape(from 0 0, arc to 1px 1px of 5px small cw small)",
-            "clip-path: circle(5px) circle(5px)",
+            "clip-path: circle(5px) circle(5px)", "mix-blend-mode: dodge", "isolation: none",
             "mask-image: 1px",
         ]
     )

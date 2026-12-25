@@ -344,6 +344,16 @@ final class SoftwarePass {
                 guard allocation.width > 0, allocation.height > 0,
                     allocation.width.isFinite, allocation.height.isFinite
                 else { continue }
+                if effects.blendMode != .normal, let bitmapOrigin {
+                    try blend(
+                        command,
+                        in: allocation,
+                        over: context,
+                        at: allocation.offsetBy(dx: -bitmapOrigin.x, dy: -bitmapOrigin.y).origin,
+                        coversPixels: clips.allSatisfy { $0 == .integral }
+                    )
+                    continue
+                }
                 context.saveGState()
                 defer { context.restoreGState() }
                 let rect = pixelRect(allocation, scale: 1 / scale)
@@ -394,7 +404,7 @@ final class SoftwarePass {
                         try paint(plane, visible: visible, in: context)
                     }
                 } else if !effects.hasSpatialFilters && (effects.colorMatrices?.isEmpty ?? false)
-                    && !effects.isPlainLayer
+                    && !effects.isPlainLayer && !commands.contains(where: \.isBlended)
                 {
                     context.clip(to: rect)
                     context.beginTransparencyLayer(auxiliaryInfo: nil)
@@ -457,6 +467,32 @@ final class SoftwarePass {
         var layer = try rasterize(commands, in: target)
         if !effects.filters.isEmpty { layer.apply(effects, scale: scale) }
         return layer
+    }
+
+    /// Mixes a group with the bitmap below it. Core Graphics has different formulas for some modes.
+    private func blend(
+        _ group: DrawCommand,
+        in bounds: CGRect,
+        over context: CGContext,
+        at position: CGPoint,
+        coversPixels: Bool
+    ) throws {
+        guard case .group(let frame, var effects, let commands) = group else { return }
+        let mode = effects.blendMode
+        effects.blendMode = .normal
+        var layer = try rasterize([.group(bounds: frame, effects: effects, commands: commands)], in: bounds)
+        if coversPixels, layer.composite(into: context, at: position, blend: mode.mix) { return }
+        // Replacing the pixels applies the partial coverage of the clip once.
+        layer.mix(over: context, at: position, blend: mode.mix)
+        let image = try layer.makeImage()
+        context.saveGState()
+        defer { context.restoreGState() }
+        context.setBlendMode(.copy)
+        let area = pixelRect(bounds, scale: 1 / scale)
+        withFlippedRect(area, in: context) {
+            context.interpolationQuality = .none
+            context.draw(image, in: CGRect(origin: .zero, size: area.size))
+        }
     }
 
     /// Applies the mask and the clipping shape before a projective transform resamples the layer.
@@ -740,7 +776,7 @@ public final class MetalRenderer {
             int kind;
             uint parameterCount;
             uint clipCount;
-            uint _pad;
+            uint blendMode;
         };
 
         struct VertexOutput {
@@ -959,6 +995,7 @@ public final class MetalRenderer {
             return sampled * coverage;
         }
 
+        \(BlendMode.shaderSource)
         fragment float4 itemFragment(
             VertexOutput input [[stage_in]],
           #if FRAMEBUFFER_FETCH
@@ -1002,6 +1039,9 @@ public final class MetalRenderer {
           #if !FRAMEBUFFER_FETCH
             float4 destination = backdrop.read(uint2(input.position.xy));
           #endif
+            if (uniforms.blendMode != \(BlendMode.normal.rawValue)) {
+                return round(blended(src, destination, uniforms.blendMode) * 255.0) / 255.0;
+            }
             if (kind == \(RenderKind.maskTexture.rawValue)) {
                 uint4 fg = uint4(round(src * 255.0));
                 uint4 bg = uint4(round(destination * 255.0));

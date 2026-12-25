@@ -2056,7 +2056,8 @@ final class Engine {
                 // Inline groups, fragment decorations and text visibility are baked into line commands.
                 if box.isInlineContainer || box.node.tag == "#text" {
                     if changed.contains(where: {
-                        ["opacity", "filter", "visibility"].contains($0) || $0.hasPrefix("background-")
+                        ["opacity", "filter", "mix-blend-mode", "visibility"].contains($0)
+                            || $0.hasPrefix("background-")
                             || $0.hasPrefix("border-")
                     }) {
                         return false
@@ -2201,7 +2202,7 @@ final class Engine {
 
     private static let scrollGeometryInvalidatingProperties: Set<String> = [
         "visibility", "cursor", "pointer-events", "outline-style", "box-shadow",
-        "opacity", "filter", "clip-path", "transform",
+        "opacity", "filter", "clip-path", "transform", "mix-blend-mode",
     ]
 
     func prepare(_ box: Box, width: Double) {
