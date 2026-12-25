@@ -95,7 +95,7 @@ extension Box {
     /// that paints in normal flow.
     fileprivate func stacking(allowStatic: Bool) -> (level: Int, isolates: Bool)? {
         if positioning != .static || allowStatic, let level = Int(self["z-index"]) { return (level, true) }
-        let isolates = positioning == .fixed || self["position"] == "sticky" || hasStackingEffect
+        let isolates = positioning == .fixed || positioning == .sticky || hasStackingEffect
         return isolates || positioning != .static ? (0, isolates) : nil
     }
 

@@ -550,7 +550,7 @@ actor Content {
         try Task.checkCancellation()
         let range = ScrollRange(viewportHeight: size.height, contentHeight: layout.contentHeight)
         let desired = page.takeRequestedScroll(in: layout) ?? scrolling?.latest ?? request.scroll
-        let matches = request.search.results(in: layout)
+        var matches = request.search.results(in: layout, scroll: desired)
         var offset =
             request.revealSearch
             ? range.revealing(matches.current, from: desired) : range.clamped(desired)
@@ -564,6 +564,8 @@ actor Content {
             offset = range.clamped(offset + rect.verticalRevealOffset(in: layout.scrollArea(of: size)))
             result = paint()
         }
+        // Matches in sticky boxes move with the scroll position.
+        matches = request.search.results(in: layout, scroll: offset)
         result.highlight(matches, scroll: offset)
         let focusTargets = page.compositedFocusTargets(in: result)
         if let settled = request.presentedFullscreen {

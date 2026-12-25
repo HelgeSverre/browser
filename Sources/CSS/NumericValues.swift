@@ -277,6 +277,9 @@ enum CSSPropertyValue {
         case "clip-path":
             if input.asciiLowercased == "none" { return "none" }
             return CSSClipPath(input)?.text
+        case "position":
+            let keyword = input.asciiLowercased
+            return ["static", "relative", "absolute", "fixed", "sticky"].contains(keyword) ? keyword : nil
         case "filter":
             if input.asciiLowercased == "none" { return "none" }
             return CSSColorFilter.parse(input) == nil ? nil : input

@@ -569,6 +569,33 @@ struct FontLoadingAndHitTestTests {
         )
     }
 
+    @Test("Sticky boxes report the place where they stick to scripts")
+    func stickyGeometryInScripts() async throws {
+        #expect(
+            try await title(
+                """
+                <div style="height:50px"></div><div id=outer style="height:400px;position:relative">
+                  <div id=box style="position:sticky;top:10px;height:20px;width:50px"></div></div>
+                <div style="height:900px"></div>
+                """,
+                """
+                const read = y => {
+                  scrollTo(0, y);
+                  const rect = box.getBoundingClientRect();
+                  return rect.top + "," + box.offsetTop + "," +
+                    (document.elementFromPoint(10, rect.top + 10) === box);
+                };
+                const found = [read(0), read(100), read(435)];
+                box.style.top = "30px";
+                found.push(read(100));
+                box.style.position = "static";
+                found.push(read(40));
+                document.title = found.join("|");
+                """
+            ) == "50,0,true|10,60,true|-5,380,true|30,80,true|10,0,true"
+        )
+    }
+
     @Test(
         "elementFromPoint and elementsFromPoint respect CSS 3D projection, preserve-3d depth, and backface-visibility"
     )

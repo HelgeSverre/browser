@@ -65,6 +65,7 @@ extension Engine {
     func paint(
         _ root: Box,
         scroll: Double,
+        stickyScroll: Double? = nil,
         canvasHeight: Double? = nil,
         scale: Double,
         candidates: [Node],
@@ -75,6 +76,7 @@ extension Engine {
         observesGeometry: Bool = false,
         recording: ScrollSnapshot.Recording? = nil
     ) -> LayoutResult {
+        sticky?.update(scroll: stickyScroll ?? scroll)
         let pass = PaintPass(
             engine: self,
             root: root,
@@ -157,9 +159,11 @@ private final class PaintPass {
         self.selection = selection
         self.controlSelectionPalette = controlSelectionPalette
         self.observesGeometry = observesGeometry
-        // Fixed descendants do not follow the document translation. Selection
+        // Fixed and sticky boxes do not follow the document translation. Selection
         // and full-page captures can also change what a line paints.
-        let canReuse = !engine.hasFixedBoxes && selection == nil && canvasHeight == nil
+        let canReuse =
+            !engine.hasFixedBoxes && engine.sticky?.followsPage != true && selection == nil
+            && canvasHeight == nil
         let retained =
             canReuse
             ? engine.scrollGeometry.flatMap {
@@ -1112,7 +1116,8 @@ private final class PaintPass {
             paintTextControl(field, in: target)
         }
         for (fragment, node) in box.interactionFragments {
-            let rect = fragment.offsetBy(dx: origin.x, dy: origin.y)
+            let shift = engine.sticky?.lineOffset(of: node) ?? .zero
+            let rect = fragment.offsetBy(dx: origin.x + shift.x, dy: origin.y + shift.y)
             if retained == nil {
                 interactions.record(node, fragment: rect, decoratedAncestors: box.decoratedInlines)
             }
@@ -1169,7 +1174,9 @@ private final class PaintPass {
         }
         effects.inlineLayer = nil
         if order?.inlineContexts.contains(layer) == true {
-            inlineLayers[layer, default: InlineLayer()].commands += children
+            let shift = engine.sticky?.inlineOffsets[layer]?.own ?? .zero
+            inlineLayers[layer, default: InlineLayer()].commands +=
+                shift == .zero ? children : children.map { $0.offset(shift) }
             // A filter can move text into the viewport.
             inlineLayers[layer]?.canCull = effects.isTrivial
             return
@@ -1405,7 +1412,8 @@ private final class PaintPass {
                 if let port { result.scrollPorts[ObjectIdentifier(owner)] = port }
                 if let node = source.styleSource?.node, let layer = inlineLayer(of: node, in: box) {
                     var source = source
-                    source.offset(origin)
+                    let shift = engine.sticky?.lineOffset(of: source.owner) ?? .zero
+                    source.offset(CGPoint(x: origin.x + shift.x, y: origin.y + shift.y))
                     inlineLayers[layer, default: InlineLayer()].text.append(source)
                 } else {
                     recordHit(of: source, at: origin, in: target)

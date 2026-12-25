@@ -130,6 +130,9 @@ extension Box {
                 isInlineContainer ? inlineOffset : relativeOffset(width: size.width, height: size.height)
             local.origin.x += offset.x
             local.origin.y += offset.y
+        } else if positioning == .sticky {
+            local.origin.x += stickyOffset.x
+            local.origin.y += stickyOffset.y
         }
         return local
     }
@@ -150,6 +153,7 @@ extension Box {
         scale: Double,
         viewport: CGSize,
         transforms: Bool,
+        sticky: StickyLayout?,
         at time: ContinuousClock.Instant = .now
     ) -> [ObjectIdentifier: ClientBox] {
         var boxes: [ObjectIdentifier: ClientBox] = [:]
@@ -248,6 +252,8 @@ extension Box {
             offsets.scroll.x += box.scrollOffset.x
             offsets.scroll.y += box.scrollOffset.y
             for (fragment, target) in box.interactionFragments {
+                let shift = sticky?.lineOffset(of: target) ?? .zero
+                let fragment = fragment.offsetBy(dx: shift.x, dy: shift.y)
                 let rect = fragment.offsetBy(dx: origin.x, dy: origin.y)
                 let start = CGPoint(
                     x: fragment.minX + content.minX + offsets.scroll.x,
