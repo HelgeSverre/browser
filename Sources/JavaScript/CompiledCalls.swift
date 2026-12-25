@@ -369,7 +369,10 @@ extension JSInterpreter {
         describedBy callee: JSCompiledCallee
     ) throws -> JSValue {
         // `object` keeps its node, code and closure alive for the call.
-        if arguments.spreads == nil, object.scriptFunction != nil, let code = try enterableCode(of: object) {
+        if arguments.spreads == nil,
+            let code = try object.enteredCode
+                ?? (object.scriptFunction == nil ? nil : enterableCode(of: object))
+        {
             return try code._withUnsafeGuaranteedRef { code in
                 try run(code, object, count: arguments.operands.count) { registers in
                     for index in 0..<arguments.operands.count {

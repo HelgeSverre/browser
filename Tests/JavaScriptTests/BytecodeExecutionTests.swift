@@ -265,6 +265,14 @@ struct BytecodeExecutionTests {
                 "const f = function (x) { let arguments = 5; return arguments + x; }, g = arguments => arguments, h = function () { return typeof arguments; function arguments() {} }; return f(a) + g(b) + h();",
                 "10function"
             ),
+            (
+                "function f(x, y) { return [this?.n, x, y, arguments.length] + ''; } const l = [a, b]; l.length = 3; return Reflect.apply(f, {n: 1}, [a, b, 4]) + '|' + Reflect.apply(f, null, l) + '|' + f.apply(null, l) + '|' + ({apply: (...x) => x.length}).apply(1, 2, [a]);",
+                "1,2,3,3|,2,3,3|,2,3,3|3"
+            ),
+            (
+                "const v = new Uint8Array(2); v[1] = 255 + a; v[2] = 1; v[-0] = b; return [v[1], v[2], v[0], v[0.5]] + '';",
+                "1,,3,"
+            ),
             // Runaway recursion ends in an error that a script can catch, and leaves nothing behind.
             (
                 "let n = 0; function f() { n++; return f() + 1; } const g = {get x() { return this.x; }}, t = f => { try { f(); } catch (e) { return e.name; } }; return t(f) + (n > 10) + t(() => g.x) + t(function m() { return [1].map(m); }) + a;",

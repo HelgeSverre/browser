@@ -189,6 +189,8 @@ enum JSOpcode: UInt8, CaseIterable {
     /// Calls `apply` with an array literal. The window has the elements instead of the array, which is
     /// created only if the function is another one.
     case applyElements
+    /// The same for `apply` of `Reflect`, which gets the function and the receiver before the array.
+    case applyElementsTo
     /// The window has the constructor, a free register and the arguments.
     case construct
     case constructWithSpread
@@ -324,7 +326,8 @@ extension JSOpcode {
         case .pushScope: Format(.block)
         case .popScope, .copyScope: Format()
         case .evaluate: Format(.destination, .expression)
-        case .call, .callMethod, .callWithSpread, .applyElements, .construct, .constructWithSpread:
+        case .call, .callMethod, .callWithSpread, .applyElements, .applyElementsTo, .construct,
+            .constructWithSpread:
             Format(.destination, .window, .arguments)
         case .matchPattern: Format(.destination, .window, .count, .pattern, .jump)
         case .evaluateCallee: Format(.window, .count, .expression)

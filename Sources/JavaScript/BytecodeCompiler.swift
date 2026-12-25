@@ -1044,13 +1044,20 @@ struct JSBytecodeCompiler {
             try array(arguments, into: temporary())
             return enter(.callWithSpread, callee, window: function, 1, into: result)
         }
-        if arguments.count == 2, case .member(_, .literal(.string("apply")), _) = callee,
-            case .array(let elements) = arguments[1],
+        if arguments.count == 2 || arguments.count == 3,
+            case .member(_, .literal(.string("apply")), _) = callee,
+            case .array(let elements)? = arguments.last,
             elements.allSatisfy({ $0?.isSpread == false })
         {
-            _ = try window([arguments[0]])
+            _ = try window(Array(arguments.dropLast()))
             _ = try window(elements.compactMap(\.self))
-            return enter(.applyElements, callee, window: function, 1 + elements.count, into: result)
+            return enter(
+                arguments.count == 2 ? .applyElements : .applyElementsTo,
+                callee,
+                window: function,
+                arguments.count - 1 + elements.count,
+                into: result
+            )
         }
         let end = assembler.makeLabel()
         if arguments.count == 1, case .regExp(let pattern) = arguments[0],

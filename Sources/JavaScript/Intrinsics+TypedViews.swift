@@ -150,6 +150,13 @@ final class JSTypedArray {
         return tracksLength ? (buffer.byteLength - byteOffset) / elementKind.byteWidth : fixedLength
     }
 
+    /// The place of an element in the buffer, or nil if there is no element with this key.
+    @inline(__always)
+    func offset(of key: Double) -> Int? {
+        guard let index = Int(exactly: key), index >= 0, !isOutOfBounds, index < length else { return nil }
+        return byteOffset + index * elementKind.byteWidth
+    }
+
     var byteLength: Int { length * elementKind.byteWidth }
     var isDetached: Bool { buffer.isDetached }
 

@@ -479,7 +479,7 @@ extension JSInterpreter {
             case .callWithSpread:
                 frame = try callWithSpread(frame, pc)
                 (registers, constants, readCaches, writeCaches, variables, pc) = parts(of: frame)
-            case .applyElements:
+            case .applyElements, .applyElementsTo:
                 frame = try applyElements(frame, pc)
                 (registers, constants, readCaches, writeCaches, variables, pc) = parts(of: frame)
             case .construct, .constructWithSpread:

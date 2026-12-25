@@ -87,6 +87,9 @@ extension JSInterpreter {
     @inline(never)
     func getElement(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
         _ = begin(frame, pc)
+        if let value = try typedElement(register(2, frame, pc), register(3, frame, pc)) {
+            return register(1, frame, pc).store(value)
+        }
         let value = try readElement(register(2, frame, pc).pointee, register(3, frame, pc).pointee)
         register(1, frame, pc).store(value)
     }
@@ -94,11 +97,47 @@ extension JSInterpreter {
     @inline(never)
     func setElement(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
         _ = begin(frame, pc)
+        if try storeTypedElement(register(1, frame, pc), register(2, frame, pc), register(3, frame, pc)) {
+            return
+        }
         try writeElement(
             register(1, frame, pc).pointee,
             register(2, frame, pc).pointee,
             register(3, frame, pc).pointee
         )
+    }
+
+    /// The element of a typed array, or nil if there is none or the object is another one. The registers keep
+    /// their values, so nothing has to count a reference.
+    @inline(__always)
+    private func typedElement(
+        _ object: UnsafeMutablePointer<JSValue>,
+        _ key: UnsafeMutablePointer<JSValue>
+    ) throws -> JSValue? {
+        guard object.isObject, key.isNumber else { return nil }
+        return try object.knownObject._withUnsafeGuaranteedRef { object in
+            guard object.kind == .typedArray, let view = object.typedArray,
+                let offset = view.offset(of: key.number)
+            else { return nil }
+            return try view.elementKind.read(from: view.buffer, at: offset)
+        }
+    }
+
+    /// Replaces an element of a typed array by a number. Returns false if that takes the general function.
+    @inline(__always)
+    private func storeTypedElement(
+        _ object: UnsafeMutablePointer<JSValue>,
+        _ key: UnsafeMutablePointer<JSValue>,
+        _ value: UnsafeMutablePointer<JSValue>
+    ) throws -> Bool {
+        guard object.isObject, key.isNumber, value.isNumber else { return false }
+        return try object.knownObject._withUnsafeGuaranteedRef { object in
+            guard object.kind == .typedArray, let view = object.typedArray, !view.elementKind.isBigInt,
+                let offset = view.offset(of: key.number)
+            else { return false }
+            try view.elementKind.write(.number(value.number), to: view.buffer, at: offset)
+            return true
+        }
     }
 
     @inline(never)

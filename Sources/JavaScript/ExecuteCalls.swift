@@ -509,21 +509,39 @@ extension JSInterpreter {
             if count == 0 { arguments.store(.undefined) }
             return try enter(window + 1, max(count - 1, 0), frame, pc, steps: 0)
         case .apply where window[1].isCallable:
-            let list = count > 1 && !JSInterpreter.isNullish(arguments[1]) ? arguments[1] : nil
-            let values = try list.map { try self.list(fromArrayLike: $0) } ?? []
+            let list = count > 1 && !JSInterpreter.isNullish(arguments[1]) ? (arguments + 1).take() : nil
             window.store(.undefined)
             try executionState.pointee.frameStack.grow(to: arguments + 1)
             if count == 0 { arguments.store(.undefined) }
-            if count > 1 { clear(arguments + 1, count: count - 1) }
-            return try call(window + 1, values, frame, pc)
+            if count > 2 { clear(arguments + 2, count: count - 2) }
+            return try call(window + 1, elementsOf: list, frame, pc)
         case .reflectApply where count == 3 && arguments[0].isCallable:
-            let values = try list(fromArrayLike: arguments[2])
-            arguments[2] = .undefined
+            let list = (arguments + 2).take()
             clear(window, count: 2)
-            return try call(window + 2, values, frame, pc)
+            return try call(window + 2, elementsOf: list, frame, pc)
         case .call, .apply, .reflectApply: break
         }
         return try callWithList(window, count, frame, pc)
+    }
+
+    /// Calls the function of a window whose receiver is in place with the elements of an array-like object, or
+    /// without arguments.
+    private func call(
+        _ window: UnsafeMutablePointer<JSValue>,
+        elementsOf list: JSValue?,
+        _ frame: JSFramePointer,
+        _ pc: UnsafePointer<Int32>
+    ) throws -> JSFramePointer {
+        guard let list else { return try call(window, [], frame, pc) }
+        guard case .object(let array) = list, array.kind == .array, !array.hasStoredNames,
+            array.elements.isComplete, window.isObject,
+            window.knownObject._withUnsafeGuaranteedRef({ $0.enteredCode }) != nil
+        else { return try call(window, self.list(fromArrayLike: list), frame, pc) }
+        let arguments = window - JSBytecode.functionRegister
+        let count = array.elements.count
+        try executionState.pointee.frameStack.grow(to: arguments + count)
+        for index in 0..<count { (arguments + index).store(array.elements[index]) }
+        return try enter(window, count, frame, pc, steps: 0)
     }
 
     /// Calls the function of a window whose receiver is in place with a list of arguments.
@@ -625,20 +643,24 @@ extension JSInterpreter {
 
     @inline(never)
     func applyElements(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws -> JSFramePointer {
-        _ = begin(frame, pc)
+        // The number of arguments before the array.
+        let leading = begin(frame, pc) == .applyElements ? 1 : 2
         let window = register(2, frame, pc)
         let count = Int(pc[3])
-        if case .object(let object) = window.pointee, object.asFunction?.forwarding == .apply,
-            window[1].isCallable
-        {
-            window.store(.undefined)
-            return try enter(window + 1, count - 1, frame, pc, steps: 2)
+        if window.isObject, (window + leading).isObject {
+            let forwarding = window.knownObject._withUnsafeGuaranteedRef { $0.asFunction?.forwarding }
+            let isCallable = (window + leading).knownObject._withUnsafeGuaranteedRef { $0.isCallable }
+            if isCallable, forwarding == (leading == 1 ? .apply : .reflectApply) {
+                window.store(.undefined)
+                if leading == 2 { (window + 1).store(.undefined) }
+                return try enter(window + leading, count - leading, frame, pc, steps: 2)
+            }
         }
-        let elements = window - JSBytecode.functionRegister + 1
-        let values = takeWindow(elements, count - 1)
+        let elements = window - JSBytecode.functionRegister + leading
+        let values = takeWindow(elements, count - leading)
         try executionState.pointee.frameStack.grow(to: elements + 1)
         elements.store(.object(makeArray(values)))
-        return try callOther(window, 2, frame, pc, steps: 2)
+        return try callOther(window, leading + 1, frame, pc, steps: 2)
     }
 
     /// The elements of the array in the first argument of a window.
