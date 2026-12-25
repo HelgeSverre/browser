@@ -1098,9 +1098,7 @@ private final class PaintPass {
         let space = target.space
         let contentClip = target.contentClip
         paintImage(target)
-        if box.node.tag == "video", box.node["controls"] != nil,
-            let state = engine.videoControlsProvider?(box.node)
-        {
+        if box.node.tag == "video", let state = engine.videoControlsProvider?(box.node) {
             result.displayList.commands.append(
                 contentsOf: videoControlsCommands(content: space.snapped(content), state: state)
             )

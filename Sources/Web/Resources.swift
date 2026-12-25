@@ -265,6 +265,21 @@ struct Resources: Sendable {
         return try await load(url, as: .video, inspector: inspector, policy: policy, video: true)
     }
 
+    func textTrack(_ source: String, policy: ResourceRequestPolicy) async throws -> String {
+        guard !source.isEmpty,
+            let url = URL(string: source, relativeTo: base)?.absoluteURL, policy.allows(url)
+        else { throw BrowserSessionError.policyRejected }
+        let inspector = network?.source(.other, from: base)
+        let response = try await load(
+            url,
+            as: .empty,
+            inspector: inspector,
+            policy: policy,
+            textTrack: true
+        )
+        return String(decoding: response.data, as: UTF8.self)
+    }
+
     func script(
         _ path: String,
         script: DocumentScript,
@@ -352,6 +367,7 @@ struct Resources: Sendable {
         policy: ResourceRequestPolicy? = nil,
         audio: Bool = false,
         video: Bool = false,
+        textTrack: Bool = false,
         credentials: ScriptCredentials? = nil,
         collectTiming: Bool = false,
         referrer: (source: URL, policy: ReferrerPolicy)? = nil,
@@ -378,7 +394,13 @@ struct Resources: Sendable {
         } else if base.isFileURL || url.scheme?.lowercased() == "data" {
             let hop = inspector?.begin(url)
             do {
-                response = try localResponse(url, policy: policy, audio: audio, video: video)
+                response = try localResponse(
+                    url,
+                    policy: policy,
+                    audio: audio,
+                    video: video,
+                    textTrack: textTrack
+                )
                 hop?.finish(response)
             } catch {
                 hop?.fail(error)
@@ -402,11 +424,15 @@ struct Resources: Sendable {
         return response
     }
 
-    private func localResponse(_ url: URL, policy: ResourceRequestPolicy?, audio: Bool, video: Bool) throws
-        -> Response
-    {
+    private func localResponse(
+        _ url: URL,
+        policy: ResourceRequestPolicy?,
+        audio: Bool,
+        video: Bool,
+        textTrack: Bool = false
+    ) throws -> Response {
         if url.scheme?.lowercased() == "data" {
-            let response = try dataResponse(url, audio: audio, video: video)
+            let response = try dataResponse(url, audio: audio, video: video, textTrack: textTrack)
             guard policy?.allows(response) ?? true else { throw BrowserSessionError.policyRejected }
             return response
         }
@@ -421,7 +447,12 @@ struct Resources: Sendable {
         return Response(data: bytes, url: file, status: 200, mimeType: nil)
     }
 
-    private func dataResponse(_ url: URL, audio: Bool = false, video: Bool = false) throws -> Response {
+    private func dataResponse(
+        _ url: URL,
+        audio: Bool = false,
+        video: Bool = false,
+        textTrack: Bool = false
+    ) throws -> Response {
         let response = try dataURLResponse(url)
         let type = response.mimeType ?? "text/plain"
         guard
@@ -429,8 +460,10 @@ struct Resources: Sendable {
                 ? type.hasPrefix("audio/")
                 : video
                     ? type.hasPrefix("video/")
-                    : type == "text/css" || type.hasPrefix("image/") || type.hasPrefix("font/")
-                        || ScriptPolicy.javaScriptTypes.contains(type)
+                    : textTrack
+                        ? (type == "text/vtt" || type == "text/plain")
+                        : type == "text/css" || type.hasPrefix("image/") || type.hasPrefix("font/")
+                            || ScriptPolicy.javaScriptTypes.contains(type)
         else { throw URLError(.unsupportedURL) }
         return response
     }

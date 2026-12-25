@@ -20,6 +20,9 @@ extension ScriptBridge {
     private func remove(_ child: Node, from parent: Node) throws {
         let reactions = customElements.removalReactions(child)
         guard parent.remove(child) else { throw JSHostException("NotFoundError", "Node is not a child") }
+        if child.namespace == .html, child.tag == "track" {
+            textTracks.trackDidDisconnect(child, from: parent)
+        }
         mediaPresentation.detach(in: child)
         invalidateLayout(rendering: parent)
         reactions?()
@@ -32,6 +35,9 @@ extension ScriptBridge {
                 let element = cachedWrapper(for: node)
             {
                 mediaPresentation.reconnect(node: node, element: element)
+            }
+            if node.namespace == .html, node.tag == "track", let parent = node.parent {
+                textTracks.trackDidConnect(node, to: parent, in: self)
             }
             pending.append(contentsOf: node.children)
         }
