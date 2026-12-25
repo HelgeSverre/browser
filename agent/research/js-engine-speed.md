@@ -470,6 +470,27 @@ Memory on a page with many host wrappers has not been measured.
 
 ## 3. #1658 Flat bytecode
 
+### 3.0 Finished code
+
+Steps 1 to 3 are done. Where the code differs from the sections below, this table is right.
+
+| Topic | Finished code | Reason |
+|---|---|---|
+| Shared parts | `ValueStorage.swift`, `Arithmetic.swift`, `ElementAccess.swift`, `EnvironmentCache.swift`. They take registers, objects, scopes and cache pointers, never a node or a frame | Both engines use them until step 9. |
+| `JSEnvironmentCache` | Holds the packed name itself, so a hit and a slot check read the cache only. The general lookup needs the `JSIdentifier` of the site, which step 6 adds as an operand or a pool | The name index of the plan would need a second table on every check. |
+| Instruction table | `JSOpcode.format` in `Bytecode.swift`: the operand kinds of each opcode and whether the next instruction can run. `JSBytecodeAssembler.emit` checks its arguments against it, and `defect` and `disassembly` walk it | A new opcode is one enum case and one line. A new operand kind is one case that the disassembler and verifier must handle to compile. |
+| Opcodes so far | Those of step 4: constants, moves, arithmetic, comparison, branches, `loop`, `return`, `throw` | Others come with the step that runs them. |
+| Fixed length | Every opcode has a fixed number of words. Anything of variable length is a register window (first register, count) or an index into a pool of the code | The loop and the code generator advance by a constant. |
+| Flags in word 0 | Unused, and the verifier requires zero. A negated branch is an opcode of its own | The loop reads no second field to decide a branch. |
+| Back edges | Only `loop` jumps back, and it charges at least one step. All other jumps go forward | No code can run for ever without charging. |
+| `JSCode` | Superclass of `JSCompiledFunction` and `JSBytecode` with name, strictness and referrer. `JSFrame.code` has this type | `activeReferrer` and traces walk frames of both engines. |
+| Frame region | `enter` puts its `JSFrame` there too, so all frames are in one place. `JSFrame` has only the fields that the tree uses. Step 4 adds the others | Unused fields would cost the tree path stores on every call. |
+| Slots -2 and -1 | The verifier knows them, but the tree path does not reserve them | The tree has no use for them. |
+| Region growth | `JSStackRegion` opens its address space in steps (1 MiB for registers, 256 KiB for frames). `endActivation` gives back all but the first step, with `MADV_FREE_REUSABLE` | The one limit check of a call also finds out how much memory was used. |
+| Stack check | `enter` checks `NativeStackLimit.hasSpace`, which no longer makes its caller carry a stack protector | Calls execute no more instructions than before. |
+
+Operand kinds that the remaining groups need, all one word each: read cache, write cache and environment cache (an index in the array of the code), window (first register, followed by a count), handler-independent pool entries (names, blocks, functions, regular expressions, literal plans, switches, jump tables, evaluated syntax), and a small immediate (completion kind, resume point). The verifier checks each index against the count of its array.
+
 ### 3.1 Data structures
 
 ```swift
