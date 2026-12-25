@@ -99,6 +99,26 @@ struct CompositingRenderingTests {
         #expect(color[0] == parent.color)
     }
 
+    @Test("A child blends with the planes behind it in a 3D context", arguments: renderers)
+    func blendingIn3D(metal: Bool) throws {
+        for transform in ["translateZ(10px)", "perspective(1000px) translateZ(10px) rotateX(1deg)"] {
+            let result = try colors(
+                "<section><div></div></section>",
+                css: """
+                    body { background:red }
+                    section { width:20px; height:20px; background:cyan; transform-style:preserve-3d }
+                    div { width:40px; height:20px; background:yellow; mix-blend-mode:multiply;
+                          transform:\(transform) }
+                    """,
+                at: [(10, 10), (30, 10), (50, 10)],
+                metal: metal
+            )
+            for (color, expected) in zip(result, [[0, 255, 0], [255, 255, 0], [255, 0, 0]]) {
+                #expect(isClose(color, expected), "\(transform): \(color)")
+            }
+        }
+    }
+
     @Test("Filters, masks and clip shapes apply before blending", arguments: renderers)
     func blendingAfterOtherEffects(metal: Bool) throws {
         for effect in [

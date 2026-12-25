@@ -400,6 +400,20 @@ final class SoftwarePass {
                     // Each plane applies its own opacity.
                     context.setAlpha(1)
                     let planes = Plane3D.depthSorted(Plane3D.collect(from: commands, effects: effects))
+                    if planes.contains(where: { $0.effects.blendMode != .normal }) {
+                        // A blended plane mixes only with the planes behind it in this context.
+                        let layer = try SoftwareRenderer.bitmap(in: allocation, scale: scale) { surface in
+                            for plane in planes {
+                                try blend(plane, visible: visible, over: surface, at: allocation.origin)
+                            }
+                        }
+                        let image = try layer.makeImage()
+                        withFlippedRect(rect, in: context) {
+                            context.interpolationQuality = .none
+                            context.draw(image, in: CGRect(origin: .zero, size: rect.size))
+                        }
+                        continue
+                    }
                     for plane in planes {
                         try paint(plane, visible: visible, in: context)
                     }
@@ -510,6 +524,26 @@ final class SoftwarePass {
                 context.draw(image, in: target)
             }
         }
+    }
+
+    /// Paints a plane onto a surface that starts at the given device pixel.
+    private func blend(
+        _ plane: Plane3D,
+        visible: CGRect,
+        over surface: CGContext,
+        at origin: CGPoint
+    ) throws {
+        let mode = plane.effects.blendMode
+        let projected = plane.transform.projectedBounds(of: plane.bounds) ?? visible
+        let target = pixelRect(projected.intersection(visible), scale: scale).integral
+        guard mode != .normal, target.width > 0, target.height > 0 else {
+            return try paint(plane, visible: visible, in: surface)
+        }
+        let layer = try SoftwareRenderer.bitmap(in: target, scale: scale) { context in
+            try paint(plane, visible: visible, in: context)
+        }
+        let position = target.offsetBy(dx: -origin.x, dy: -origin.y).origin
+        _ = layer.composite(into: surface, at: position, blend: mode.mix)
     }
 
     private func paint(_ plane: Plane3D, visible: CGRect, in context: CGContext) throws {
