@@ -263,6 +263,7 @@ final class ScriptBridge {
 
     let location: DocumentLocation
     let history: ScriptHistory
+    let navigation: ScriptNavigation
     let focus: DocumentFocus
     let clipboard: ClipboardBackend
     var viewportWidth: Double { Double(clientGeometry?.viewport?.size.width ?? 0) }
@@ -365,6 +366,7 @@ final class ScriptBridge {
             timeline: timeline
         )
         history = ScriptHistory(location: location, context: context, events: events, now: now)
+        navigation = ScriptNavigation(location: location, context: context, events: events)
         let shared = WebGlobals.installShared(
             in: context,
             rectanglePrototype: rectangles.mutable,
@@ -493,6 +495,7 @@ final class ScriptBridge {
             in: context
         )
         history.install(in: self)
+        navigation.install(in: self)
         _ = styleDeclarationPrototype
         _ = ruleInterfaces
         _ = sheetPrototype
