@@ -27,6 +27,41 @@ struct FontPropertyTests {
         #expect(CSSParser.normalizedValue(input, for: name) == expected)
     }
 
+    /// Browsers agree on 9, 10, 13, 16, 18, 24, 32 and 48px for the keywords, on a factor of 1.2 between
+    /// `larger` and its parent, and on 13px for a lone `monospace` whose size derives from the default.
+    @Test(arguments: [
+        ("", "font-size:xx-small", 9), ("", "font-size:X-Small", 10), ("", "font-size:small", 13),
+        ("font-size:20px", "font-size:medium", 16), ("", "font-size:large", 18),
+        ("", "font-size:x-large", 24), ("", "font-size:xx-large", 32), ("", "font-size:xxx-large", 48),
+        ("font-size:24px", "font-size:smaller", 20), ("font-size:20px", "font-size:larger", 24),
+        ("font-size:large", "font-size:2em", 36), ("", "font:small serif", 13),
+        ("--size:small", "font-size:var(--size)", 13), ("font-size:small", "font-size:initial", 16),
+        ("", "font-family:monospace", 13), ("", "font-family:monospace, serif", 16),
+        ("", "font-family:\"monospace\"", 16), ("font-size:small", "font-family:monospace", 12),
+        ("font-size:200%", "font-family:monospace", 26), ("", "font:1.5em monospace", 19.5),
+        ("font-family:monospace", "font-size:2em; font-family:serif", 32),
+        ("font-family:monospace", "font-family:serif", 16), ("font-size:20px", "font-family:monospace", 20),
+        ("font-size:20px", "font:2em monospace", 40), ("", "font:1rem monospace", 16),
+        ("font-size:32px", "font-family:monospace; all:unset", 32),
+    ])
+    func fontSizeKeywordsBecomeLengths(parent: String, child: String, expected: Double) throws {
+        let sheet = StyleSheet("p { \(parent) } i { \(child) }", viewportWidth: 320)
+        var style: ComputedStyle = [:]
+        for tag in ["p", "i", "span"] {
+            let parentSize = style["font-size"]
+            style = sheet.style(for: Node(tag: tag), inheriting: style)
+            absolutizeInheritedLengths(
+                in: &style,
+                parentFontSize: parentSize,
+                rootFontSize: nil,
+                viewport: .zero
+            )
+        }
+        let size = try #require(CSSPropertyValue.primitive(style["font-size"] ?? "16px"))
+        #expect(size.unit == "px")
+        #expect(abs(size.number - expected) < 1e-9)
+    }
+
     @Test func variationSettingsInterpolateOnlyBetweenTheSameAxes() {
         func middle(_ from: String, _ to: String) -> (String, Bool) {
             let name = "font-variation-settings"

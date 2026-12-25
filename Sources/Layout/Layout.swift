@@ -2232,6 +2232,7 @@ final class Engine {
                 if box.node.tag == "svg", changed.contains("visibility") { box.discardSVGImage() }
                 if !changed.isDisjoint(with: ComputedStyle.stackingProperties) { hasPositionedBoxes = true }
                 if updated.hasViewportNumbers { box.hasViewportTypography = true }
+                box.style.fontSizeBasis = updated.fontSizeBasis
                 for property in changed {
                     if box.animatedBaseStyle[property] != nil {
                         box.animatedBaseStyle.updateValue(updated[property], forKey: property)

@@ -1235,7 +1235,7 @@ public struct StyleSheet: Sendable {
                 applyAll(resets, to: &candidates, inheriting: parent)
             }
             result = cascadedValues(candidates, inheriting: parent, needingElement: &needingElement)
-            for name in ["padding-left", "padding-right"] {
+            for name in ["font-family", "font-size", "padding-left", "padding-right"] {
                 winners[name] = Candidate.winner(candidates[name] ?? [])
             }
         } else {
@@ -1248,6 +1248,12 @@ public struct StyleSheet: Sendable {
                     $0.name == name
                 }[name] ?? []
             }
+        }
+        let fontSize = winners["font-size"]?.declaration
+        if fontSize != nil || winners["font-family"] != nil {
+            CSSFontSize.compute(in: &result, inheriting: parent, declaration: fontSize)
+        } else {
+            result.fontSizeBasis = parent.fontSizeBasis
         }
         if !needingElement.isEmpty {
             let element = elementContext(
@@ -1766,7 +1772,8 @@ private func presentationDeclarations(_ node: Node) -> [Declaration] {
 
 let inheritedProperties = svgPaintProperties.union([
     "-webkit-text-fill-color",
-    "accent-color", "caption-side", "color", "color-scheme", "cursor", "pointer-events", "direction",
+    "accent-color", "caption-side", "color", "color-scheme", "cursor", "pointer-events",
+    "direction",
     "font-family",
     "font-size", "font-style",
     "font-weight", "font-width", "letter-spacing", "line-height", "text-align", "text-indent", "text-shadow",

@@ -204,6 +204,9 @@ struct KeyframesRule: Sendable {
             guard let normalized = CSSPropertyValue.normalized(trimmed, for: property),
                 let value = CSSCascadedValue(normalized, for: property)
             else { return nil }
+            if property == "font-size", !value.needsElement {
+                return CSSFontSize.length(value.text, family: parentStyle["font-family"])
+            }
             return value.needsElement ? element.computed(value.text, for: property) : value.text
         }
     }
