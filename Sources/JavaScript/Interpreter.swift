@@ -164,18 +164,6 @@ final class JSInterpreter {
     let promisePrototype: JSObject
     let datePrototype: JSObject
     let regExpPrototype: JSObject
-    // All newly allocated patterns have the same data descriptor. The map
-    // is copy-on-write, including when an individual lastIndex is changed.
-    let initialRegExpProperties: FastStringMap<JSString, JSProperty> = [
-        "lastIndex": JSProperty(slot: .data(.number(0)), enumerable: false, configurable: false)
-    ]
-    // Exec results have the same named own properties in creation order.
-    // Leave all data slots independent when replacing the template values.
-    let initialMatchProperties: FastStringMap<JSString, JSProperty> = [
-        "index": JSProperty(slot: .data(.undefined), sequence: 0),
-        "input": JSProperty(slot: .data(.undefined), sequence: 1),
-        "groups": JSProperty(slot: .data(.undefined), sequence: 2),
-    ]
     let arrayBufferPrototype: JSObject
     let typedArrayPrototype: JSObject
     var typedArrayIntrinsics: [JSTypedElementKind: (prototype: JSObject, constructor: JSObject)] = [:]
@@ -287,7 +275,8 @@ final class JSInterpreter {
         globalScope.hasDynamicLayout = false
         for object in permanentObjects {
             object.isIntrinsicPrototype = true
-            object.realm = realm
+            object.enter(realm)
+            object.useDictionaryProperties()
         }
         globalObjectScope.registeredInRealm = true
         globalScope.registeredInRealm = true
@@ -311,17 +300,8 @@ final class JSInterpreter {
 
     // MARK: Allocation
 
-    /// Versions of the property tables of `Array.prototype` and `Object.prototype`.
-    struct IndexFreeStorage: Equatable {
-        let array: UInt64
-        let object: UInt64
-    }
-
-    /// The last versions known to hold no property that is an array index.
-    var indexFreeStorage: IndexFreeStorage?
-
     func makeObject(prototype: JSObject?, kind: JSObject.Kind = .ordinary) -> JSObject {
-        let object = JSObject(prototype: prototype, kind: kind)
+        let object = JSObject(prototype: prototype, kind: kind, shapes: realm.shapes)
         realm.register(object, duringScript: activations > 0)
         return object
     }
@@ -819,15 +799,15 @@ final class JSInterpreter {
     func getNamed(_ base: JSValue, _ name: JSString, packed: PackedASCII?, site: UnsafeRawPointer?) throws
         -> JSValue
     {
-        if case .object(let object) = base, let packed, object.supportsPackedLookup {
+        if case .object(let object) = base, let packed {
             // Replacing the prototype of `object` advances the structure epoch.
             if let site { return try getNamed(object: object, name, packed: packed, site: site) }
-            if let value = object.storedData(packed: packed) { return value }
+            if let value = object.ownData(packed: packed) { return value }
         }
         return try getValue(base, .string(name), packed: packed)
     }
 
-    /// Reads a named property of an ordinary object through the cache of `site`.
+    /// Reads a named property of an object through the cache of `site`.
     @inline(__always)
     func getNamed(object: JSObject, _ name: JSString, packed: PackedASCII, site: UnsafeRawPointer) throws
         -> JSValue
@@ -876,13 +856,12 @@ final class JSInterpreter {
         let epochSlot = ownEpochs + Self.ownEpochSlot(object, packed)
         let holder: JSObject?
         let value: JSValue
-        if let own = object.storedData(packed: packed) {
+        if let own = object.ownData(packed: packed) {
             holder = nil
             value = own
         } else {
             guard !object.usesIntrinsicPrototype,
                 let proto = object.prototype,
-                proto.supportsPackedLookup,
                 object.fastContainsOwn(.string(name)) == false
             else { return nil }
             if entry.pointee.isProto,
@@ -895,7 +874,7 @@ final class JSInterpreter {
                 if entry.pointee.object === object { entry.pointee.ownEpoch = epochSlot.pointee }
                 return entry.pointee.value
             }
-            guard let inherited = proto.storedData(packed: packed) else { return nil }
+            guard let inherited = proto.ownData(packed: packed) else { return nil }
             executionState.pointee.protoHolderMask |= 1 << UInt64(Self.objectBucket(proto))
             holder = proto
             value = inherited
@@ -936,9 +915,8 @@ final class JSInterpreter {
     {
         var current: JSObject? = object
         // Pack a short name once for the whole chain, including lazy host prototypes.
-        if object.supportsPackedLookup, case .string(let name) = key, let packed = packed ?? name.packedASCII
-        {
-            while let holder = current, holder.supportsPackedLookup {
+        if case .string(let name) = key, let packed = packed ?? name.packedASCII {
+            while let holder = current, holder.storesName(packed) {
                 if let property = holder.packedProperty(name, packed) {
                     return try read(property.slot, receiver: receiver)
                 }
@@ -1009,8 +987,7 @@ final class JSInterpreter {
                     at: view.byteOffset + index * view.elementKind.byteWidth
                 )
             }
-            // An ordinary object keeps an integer key under its decimal spelling.
-            if object.supportsPackedLookup, let packed = PackedASCII.integer(index) {
+            if object.storesIntegerNames, let packed = PackedASCII.integer(index) {
                 return object.storedData(packed: packed)
             }
             return nil
@@ -1043,8 +1020,7 @@ final class JSInterpreter {
             _ = try typedArraySet(object, index: index, value: value)
             return true
         }
-        // An ordinary object keeps an integer key under its decimal spelling.
-        if object.supportsPackedLookup, let packed = PackedASCII.integer(index),
+        if object.storesIntegerNames, let packed = PackedASCII.integer(index),
             assignOrdinaryData(
                 object,
                 JSString.unpackPackedASCII(packed),
@@ -1131,7 +1107,7 @@ final class JSInterpreter {
         return true
     }
 
-    /// Assigns an own writable data property of an ordinary object, or adds the one
+    /// Assigns an own writable data property that an object stores, or adds the one
     /// that the assignment creates. Returns false without side effects when
     /// `OrdinarySet` must decide. It stays out of line so callers that recurse do
     /// not reserve stack space for it.
@@ -1144,19 +1120,18 @@ final class JSInterpreter {
         origin: JSKeyOrigin = .fixed
     ) -> Bool {
         let packed = packed ?? name.packedASCII
-        if object.fastSetOwnData(name, packed: packed, value) {
+        switch object.replaceData(name, packed: packed, value) {
+        case .stored:
             // Only packed names are cached.
             if let packed { invalidateOwnProperty(object, packed: packed) }
             return true
+        case .undecided: return false
+        case .absent: break
         }
-        guard canAppendData(object, name, packed: packed) else { return false }
         var current = prototype(of: object)
         while let holder = current {
-            guard holder.storesEveryNamedProperty else { return false }
-            if let allowed = holder.storedPropertyAllowsShadowing(name, packed: packed) {
-                guard allowed else { return false }
-                break
-            }
+            guard let (found, allowed) = holder.allowsShadowing(name, packed), allowed else { return false }
+            if found { break }
             current = prototype(of: holder)
         }
         appendData(object, name, packed: packed, value, origin: origin)
@@ -1186,16 +1161,9 @@ final class JSInterpreter {
     ) -> Bool {
         guard case .string(let name) = key else { return false }
         let packed = name.packedASCII
-        guard canAppendData(object, name, packed: packed) else { return false }
+        guard object.canAppendData(name, packed) else { return false }
         appendData(object, name, packed: packed, value, origin: origin)
         return true
-    }
-
-    @inline(__always)
-    private func canAppendData(_ object: JSObject, _ name: JSString, packed: PackedASCII?) -> Bool {
-        guard object.extensible, object.storesEveryNamedProperty else { return false }
-        if let packed { return !object.fastContainsOwnPacked(packed) }
-        return object.storedProperty(.string(name)) == nil
     }
 
     @inline(__always)
@@ -1206,7 +1174,7 @@ final class JSInterpreter {
         _ value: JSValue,
         origin: JSKeyOrigin
     ) {
-        object.appendData(name, packed: packed, value, origin: origin)
+        object.appendData(name, value, origin: origin)
         if let packed { invalidateAddedProperty(object, packed: packed) }
     }
 

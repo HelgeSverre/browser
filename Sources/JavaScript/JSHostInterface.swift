@@ -306,7 +306,7 @@ extension JSContext {
     package func frozenRecord(_ entries: [(String, JSValue)]) -> JSObject {
         let record = interpreter.makeObject(prototype: nil)
         for (name, value) in entries { record.defineConstant(name, value: value) }
-        record.extensible = false
+        record.restrictStored(.preventExtensions)
         return record
     }
 

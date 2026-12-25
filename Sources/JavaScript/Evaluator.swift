@@ -1563,9 +1563,8 @@ extension JSInterpreter {
         let raw = makeArray(site.raw.map(JSValue.string))
         for array in [raw, strings] {
             array.sparsify(from: 0)
-            for key in array.storedKeys { array.restrictStored(key, frozen: true) }
+            array.restrictStored(.freeze)
             array.lengthWritable = false
-            array.extensible = false
         }
         strings.defineOwn("raw", .constant(.object(raw)))
         site.object = strings

@@ -84,8 +84,14 @@ enum JSRelease {
         }
         // Releasing an entry can destroy holders that add entries of either kind.
         while true {
-            if queue.properties.popLast() != nil { continue }
-            if queue.objects.popLast() != nil { continue }
+            if let remains = queue.properties.popLast() {
+                remains.destroy()
+                continue
+            }
+            if let remains = queue.objects.popLast() {
+                remains.destroy()
+                continue
+            }
             if queue.scopes.popLast() != nil { continue }
             return
         }

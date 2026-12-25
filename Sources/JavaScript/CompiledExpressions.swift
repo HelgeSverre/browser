@@ -399,8 +399,14 @@ struct JSCompiledName {
 
     @inline(__always)
     func read(_ base: JSValue, _ interpreter: JSInterpreter, site: AnyObject) throws -> JSValue {
-        if case .object(let object) = base, let packed, object.supportsPackedLookup {
-            if let value = object.storedData(packed: packed) { return value }
+        if case .object(let object) = base, let packed {
+            if let value = object.ownData(packed: packed) { return value }
+            if object.kind == .array {
+                if isLength { return .number(Double(object.arrayLength)) }
+                if let method = object.inheritedArrayMethod(packed, from: interpreter.arrayPrototype) {
+                    return method
+                }
+            }
             if caches {
                 return try interpreter.getNamed(
                     base,
@@ -408,12 +414,6 @@ struct JSCompiledName {
                     packed: packed,
                     site: UnsafeRawPointer(Unmanaged.passUnretained(site).toOpaque())
                 )
-            }
-        }
-        if case .object(let object) = base, let packed, object.kind == .array {
-            if isLength { return .number(Double(object.arrayLength)) }
-            if let method = object.inheritedArrayMethod(packed, from: interpreter.arrayPrototype) {
-                return method
             }
         }
         if isLength, case .string(let text) = base { return .number(Double(text.length)) }
@@ -434,21 +434,20 @@ struct JSCompiledName {
     @inline(__always)
     func read(object: JSObject, _ interpreter: JSInterpreter, site: AnyObject) throws -> JSValue {
         if let packed {
-            if object.supportsPackedLookup {
-                if let value = object.storedData(packed: packed) { return value }
-                if caches {
-                    return try interpreter.getNamed(
-                        object: object,
-                        name,
-                        packed: packed,
-                        site: UnsafeRawPointer(Unmanaged.passUnretained(site).toOpaque())
-                    )
-                }
-            } else if object.kind == .array {
+            if let value = object.ownData(packed: packed) { return value }
+            if object.kind == .array {
                 if isLength { return .number(Double(object.arrayLength)) }
                 if let method = object.inheritedArrayMethod(packed, from: interpreter.arrayPrototype) {
                     return method
                 }
+            }
+            if caches {
+                return try interpreter.getNamed(
+                    object: object,
+                    name,
+                    packed: packed,
+                    site: UnsafeRawPointer(Unmanaged.passUnretained(site).toOpaque())
+                )
             }
         }
         // A getter can replace the variable, so the lookup holds the object itself.

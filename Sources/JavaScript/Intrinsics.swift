@@ -63,6 +63,9 @@ extension JSInterpreter {
         _ body: @escaping JSBuiltinBody
     ) -> JSObject {
         let function = makeBuiltin(name, length, constructs: true, body)
+        // Both gain many keys, and no other object has the same ones.
+        function.useDictionaryProperties()
+        prototype.useDictionaryProperties()
         function.defineOwn("prototype", .constant(.object(prototype)))
         prototype.defineOwn("constructor", .hidden(.object(function)))
         return function
@@ -184,9 +187,7 @@ extension JSInterpreter {
         let thrower = makeBuiltin("", 0) { _, _, _, _ in
             throw JSError.type("'caller', 'callee' and 'arguments' are restricted function properties")
         }
-        thrower.materializeLazyFunctionProperties()
-        for name in ["length", "name"] { thrower.restrictStored(.string(name), frozen: false) }
-        thrower.extensible = false
+        thrower.restrictStored(.seal)
         throwTypeError = thrower
         for name in ["caller", "arguments"] {
             functionPrototype.defineOwn(
@@ -643,14 +644,13 @@ extension JSInterpreter {
             }
             return
         }
-        object.materializeLazyFunctionProperties()
         object.materializeLazyProperties()
         object.sparsify(from: 0)
         if object.kind == .array, frozen { object.lengthWritable = false }
-        for key in object.storedKeys {
+        try object.shape.forEachProperty { key, _ in
             if case .string = key { try step() }
-            object.restrictStored(key, frozen: frozen)
         }
+        object.restrictStored(frozen ? .freeze : .seal)
     }
 
     func hasIntegrity(_ object: JSObject, frozen: Bool) throws -> Bool {

@@ -123,7 +123,7 @@ extension JSInterpreter {
     /// `RegExpAlloc`.
     private func allocateRegExp(prototype: JSObject) -> JSObject {
         let object = makeObject(prototype: prototype, kind: .regExp)
-        object.initializeProperties(initialRegExpProperties)
+        object.initializeStored(realm.shapes.regExp, CollectionOfOne(.number(0)))
         return object
     }
 
@@ -267,11 +267,6 @@ extension JSInterpreter {
                 if flags.contains(.hasIndices) { pairs.append(.undefined) }
             }
         }
-        let result = makeArray(values)
-        result.initializeProperties(initialMatchProperties)
-        _ = result.storeData("index", .number(Double(captures[0])))
-        _ = result.storeData("input", .string(text))
-
         // A name that several groups share stands for the one that took part in the match.
         func namedGroups(_ source: [JSValue]) throws -> JSValue {
             var groups: JSObject?
@@ -286,7 +281,14 @@ extension JSInterpreter {
             }
             return groups.map(JSValue.object) ?? .undefined
         }
-        if program.groupCount > 0 { _ = result.storeData("groups", try namedGroups(values)) }
+        let result = makeArray(values)
+        result.initializeStored(
+            realm.shapes.matchResult,
+            [
+                .number(Double(captures[0])), .string(text),
+                program.groupCount > 0 ? try namedGroups(values) : .undefined,
+            ]
+        )
         if flags.contains(.hasIndices) {
             let indices = makeArray(pairs)
             try createDataProperty(indices, "groups", try namedGroups(pairs))
@@ -520,9 +522,9 @@ extension JSInterpreter {
         regExpIntrinsics.flagGetters = getters
         regExpIntrinsics.flags = accessor("flags") { interpreter, this, _, _ in
             let object = try regExp(this, "flags")
-            // RegExpAlloc installs a non-configurable lastIndex. With no other
-            // own names, unchanged intrinsic getters can read the flags together.
-            if let state = object.regExp, object.prototype === prototype, object.storedNameCount == 1,
+            // Without another own property, unchanged intrinsic getters can read the flags together.
+            if let state = object.regExp, object.prototype === prototype,
+                object.shape === interpreter.realm.shapes.regExp,
                 getters.unchanged(on: prototype)
             {
                 return .string(state.flagText)

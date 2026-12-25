@@ -150,20 +150,10 @@ extension JSInterpreter {
     /// Whether no setter or read-only property of a prototype can intercept new elements of `array`.
     /// Otherwise `OrdinarySet` has to decide.
     private func storesNewElementsPlainly(_ array: JSObject) -> Bool {
-        guard array.extensible,
-            array.prototype === arrayPrototype, arrayPrototype.prototype === objectPrototype,
-            arrayPrototype.elements.isEmpty, objectPrototype.storesEveryNamedProperty,
-            objectPrototype.prototype == nil
-        else { return false }
-        let versions = IndexFreeStorage(
-            array: arrayPrototype.shapeID,
-            object: objectPrototype.shapeID
-        )
-        if indexFreeStorage != versions {
-            if arrayPrototype.mayHoldIndexKeys || objectPrototype.mayHoldIndexKeys { return false }
-            indexFreeStorage = versions
-        }
-        return true
+        array.extensible && array.prototype === arrayPrototype
+            && arrayPrototype.prototype === objectPrototype && objectPrototype.prototype == nil
+            && arrayPrototype.elements.isEmpty && !arrayPrototype.mayHoldIndexKeys
+            && objectPrototype.storesEveryNamedProperty && !objectPrototype.mayHoldIndexKeys
     }
 
     /// Whether `count` new elements can simply be stored at the end of `array`.

@@ -19,6 +19,9 @@ struct JSPropertyAttributes: OptionSet, Hashable {
     static let plain: Self = [.writable, .enumerable, .configurable]
 
     var slotWidth: UInt32 { contains(.accessor) ? 2 : 1 }
+    /// Whether the slot holds the value of a data property.
+    @inline(__always)
+    var isData: Bool { isDisjoint(with: [.accessor, .host, .lazy, .removed]) }
 }
 
 enum JSShapeKey: Hashable {
@@ -375,6 +378,8 @@ final class JSShape {
     }
 
     var isDictionary: Bool { flags.contains(.dictionary) }
+    /// Whether this is a shared shape that describes a new object without properties.
+    var isEmptyRoot: Bool { count == 0 && depth == 0 && !isDictionary }
     var propertyCount: Int { Int(count) - table.removed }
 
     @inline(__always)
@@ -389,9 +394,15 @@ final class JSShape {
         return index
     }
 
+    @inline(__always)
     func property(at index: Int) -> JSShapeProperty {
         assert(index < Int(count), "the entry belongs to another shape")
         return table.properties[index]
+    }
+
+    func key(at index: Int) -> JSShapeKey {
+        assert(index < Int(count), "the entry belongs to another shape")
+        return table.keys[index]
     }
 
     /// Visits the properties in creation order. The body can change the shape, which does not affect
@@ -727,6 +738,15 @@ final class JSShapeTable {
     var count: Int { all.count }
 
     func root(_ kindClass: JSKindClass) -> JSShape { roots[Int(kindClass.rawValue)] }
+
+    static func detachedRoot(_ kindClass: JSKindClass) -> JSShape { detachedRoots[Int(kindClass.rawValue)] }
+
+    /// The start that matches a detached one.
+    func root(matching detached: JSShape) -> JSShape {
+        if detached === Self.detachedFunctionRoot { return functionRoot }
+        if detached === Self.detachedConstructorRoot { return constructorRoot }
+        return root(detached.kindClass)
+    }
 
     /// `value` and `done`.
     var iteratorResult: JSShape {

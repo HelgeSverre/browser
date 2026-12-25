@@ -516,7 +516,7 @@ package final class JSModuleGraph {
                 JSProperty(slot: .accessor(getter: getter, setter: nil), configurable: false)
             )
         }
-        namespace.extensible = false
+        namespace.restrictStored(.preventExtensions)
         completed = true
         return namespace
     }

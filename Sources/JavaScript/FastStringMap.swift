@@ -67,6 +67,14 @@ extension PackedASCII {
     /// Whether the text could be an array index.
     @inline(__always)
     var startsWithDigit: Bool { 48...57 ~= word0 & 0xFF }
+    /// Whether the text could be a canonical number, such as `-0`, `Infinity` or `NaN`.
+    @inline(__always)
+    var mayBeNumeric: Bool {
+        switch UInt8(truncatingIfNeeded: word0) {
+        case 48...57, UInt8(ascii: "-"), UInt8(ascii: "I"), UInt8(ascii: "N"): true
+        default: false
+        }
+    }
 }
 
 extension String: FastStringKey {

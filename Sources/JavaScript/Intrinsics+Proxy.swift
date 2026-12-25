@@ -107,7 +107,7 @@ extension JSInterpreter {
             guard object.hostOperations == nil else { return false }
             // `IsTypedArrayFixedLength`: a later resize could add elements.
             if object.typedArray?.isResizable == true { return false }
-            object.extensible = false
+            object.restrictStored(.preventExtensions)
             return true
         }
         return try withTrap(proxy, "preventExtensions") { trap in
