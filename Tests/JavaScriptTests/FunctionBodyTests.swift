@@ -80,6 +80,49 @@ struct FunctionBodyTests {
         )
     }
 
+    @Test("A function expression reaches its own name from everywhere inside it", arguments: [false, true])
+    func ownNames(traced: Bool) throws {
+        let context = JSContext()
+        if traced { context.enableSourceTracking() }
+        let result = try context.evaluate(
+            """
+            var own = 'outer', code = 'typeof own';
+            (function () {
+              const out = [];
+              for (let i = 0; i < 2; i++) {
+                const functions = [
+                  function own() { return typeof own; },
+                  function own() { return (() => typeof own)(); },
+                  function own(a = typeof own) { return a; },
+                  function own() { return eval('typeof own'); },
+                  function own() { return (() => eval('typeof own'))(); },
+                  function own() { own = 1; return typeof own; },
+                  function own() { 'use strict'; try { own = 1; } catch (e) { return e.name; } },
+                  function own() { return new (class { value = typeof own })().value; },
+                  function own() { return `${{ [typeof own]: 1 }.function}`; },
+                  function own() { return [...function* own() { yield typeof own; }()][0]; },
+                  function own() { var own; return typeof own; },
+                  function own(own) { return typeof own; },
+                  function own() { { let own = 1; return typeof own; } },
+                  function own() { return Function('return typeof own')(); },
+                  function own() { return (0, eval)(code); },
+                  function own() { return i; },
+                  function own() { return own.name + own.length; },
+                  function other() { return typeof own; },
+                ];
+                out.push(functions.map(f => f()).join());
+              }
+              return out[0].replace(',0,', ',1,') === out[1] ? out[0] : out.join(' ');
+            })()
+            """
+        )
+        #expect(
+            result.description
+                == "function,function,function,function,function,function,TypeError,function,1,function,"
+                + "undefined,undefined,number,string,string,0,own0,string"
+        )
+    }
+
     @Test("Labels, finally, switch and evaluation order", arguments: [false, true])
     func control(traced: Bool) throws {
         let context = JSContext()

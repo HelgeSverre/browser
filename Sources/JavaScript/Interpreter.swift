@@ -1913,6 +1913,7 @@ final class JSInterpreter {
 
     func makeFunction(_ node: JSFunctionNode, scope: JSScope) -> JSObject {
         var closure = scope
+        if node.bindsOwnName { node.dropUnusedOwnName(stackLimit: executionState.pointee.stackLimit) }
         if node.bindsOwnName {
             closure = makeScope(parent: scope)
             setStaticLayout(closure, node.ownNameScopeLayout())
@@ -1926,11 +1927,13 @@ final class JSInterpreter {
         )
         realm.add(function)
         if node.bindsOwnName, let name = node.name {
-            closure.bindings[name] = JSScope.Binding(
-                value: .object(function),
-                mutable: false,
-                throwsOnAssignment: false
-            )
+            node.ownNameScopeLayout().declareNames(in: closure) {
+                closure.bindings[name] = JSScope.Binding(
+                    value: .object(function),
+                    mutable: false,
+                    throwsOnAssignment: false
+                )
+            }
         }
         return function
     }

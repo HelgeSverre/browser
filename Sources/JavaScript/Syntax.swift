@@ -1,3 +1,5 @@
+import Platform
+
 enum JSVariableKind {
     case `var`
     case `let`
@@ -114,7 +116,9 @@ final class JSFunctionNode {
     /// The script or module that supplied this function's source text.
     var dynamicImportReferrer: JSDynamicImportReferrer?
     /// A named function expression binds its own name in a scope around its closure.
-    var bindsOwnName = false
+    var bindsOwnName = false { didSet { checksOwnName = bindsOwnName } }
+    /// Whether it is still open that code of the function can use the bound name.
+    private var checksOwnName = false
     /// Methods and accessors cannot be constructed and own no `prototype` property.
     var isMethod = false
     /// The body, or an arrow function inside it, refers to `arguments` or calls `eval`.
@@ -186,6 +190,16 @@ final class JSFunctionNode {
         let token = JSLayoutToken()
         bodyScopeLayoutStorage = token
         return token
+    }
+
+    /// Decides for the first function of this node whether its code can reach its own name. Every
+    /// function of the node needs the same scopes around it, because its code remembers how far away
+    /// a name is.
+    func dropUnusedOwnName(stackLimit: NativeStackLimit) {
+        guard checksOwnName, let name else { return }
+        checksOwnName = false
+        guard let names = JSFunctionNames.names(of: self, stackLimit: stackLimit) else { return }
+        if !names.isOpen, !names.free.contains(JSString(name)) { bindsOwnName = false }
     }
 
     func ownNameScopeLayout() -> JSLayoutToken {
