@@ -63,6 +63,9 @@ extension JSInterpreter {
         _ body: @escaping JSBuiltinBody
     ) -> JSObject {
         let function = makeBuiltin(name, length, constructs: true, body)
+        // Both gain many keys, and no other object has the same ones.
+        function.useDictionaryProperties()
+        prototype.useDictionaryProperties()
         function.defineOwn("prototype", .constant(.object(prototype)))
         prototype.defineOwn("constructor", .hidden(.object(function)))
         return function
@@ -150,7 +153,7 @@ extension JSInterpreter {
     /// `CreateListFromArrayLike`.
     func list(fromArrayLike value: JSValue) throws -> [JSValue] {
         let object = try requireObject(value, "an argument list")
-        if object.kind == .array, object.storage.isEmpty, object.elements.count == object.arrayLength {
+        if object.kind == .array, !object.hasStoredNames, object.elements.count == object.arrayLength {
             return object.elements.values
         }
         let length = try lengthOfArrayLike(object)
@@ -184,9 +187,7 @@ extension JSInterpreter {
         let thrower = makeBuiltin("", 0) { _, _, _, _ in
             throw JSError.type("'caller', 'callee' and 'arguments' are restricted function properties")
         }
-        thrower.materializeLazyFunctionProperties()
-        for name in ["length", "name"] { thrower.storage[name]?.configurable = false }
-        thrower.extensible = false
+        thrower.restrictStored(.seal)
         throwTypeError = thrower
         for name in ["caller", "arguments"] {
             functionPrototype.defineOwn(
@@ -327,7 +328,7 @@ extension JSInterpreter {
             let target = try interpreter.requireObject(arguments.at(0), "Object.defineProperty")
             let key = try interpreter.toPropertyKey(arguments.at(1))
             let descriptor = try interpreter.toPropertyDescriptor(arguments.at(2))
-            guard try interpreter.defineOwnProperty(target, key, descriptor) else {
+            guard try interpreter.defineOwnProperty(target, key, descriptor, origin: .data) else {
                 throw JSError.type("cannot redefine property '\(key)'")
             }
             return arguments.at(0)
@@ -407,7 +408,12 @@ extension JSInterpreter {
             for key in try interpreter.ownPropertyKeys(target) {
                 try interpreter.step()
                 guard let property = try interpreter.getOwnProperty(target, key) else { continue }
-                try interpreter.createDataProperty(result, key, interpreter.fromPropertyDescriptor(property))
+                try interpreter.createDataProperty(
+                    result,
+                    key,
+                    interpreter.fromPropertyDescriptor(property),
+                    origin: .data
+                )
             }
             return .object(result)
         }
@@ -424,7 +430,12 @@ extension JSInterpreter {
                     }
                     let key = try interpreter.get(pair, "0")
                     let value = try interpreter.get(pair, "1")
-                    try interpreter.createDataProperty(result, try interpreter.toPropertyKey(key), value)
+                    try interpreter.createDataProperty(
+                        result,
+                        try interpreter.toPropertyKey(key),
+                        value,
+                        origin: .data
+                    )
                 }
             }
             return .object(result)
@@ -506,7 +517,7 @@ extension JSInterpreter {
                     (descriptor.setter, descriptor.hasSetter) = (function, true)
                 }
                 let key = try interpreter.toPropertyKey(arguments.at(0))
-                guard try interpreter.defineOwnProperty(target, key, descriptor) else {
+                guard try interpreter.defineOwnProperty(target, key, descriptor, origin: .data) else {
                     throw JSError.type("cannot redefine property '\(key)'")
                 }
                 return .undefined
@@ -586,7 +597,6 @@ extension JSInterpreter {
         }
         target.usesIntrinsicPrototype = false
         target.prototype = replacement
-        invalidateMemberStructure()
         return true
     }
 
@@ -608,7 +618,7 @@ extension JSInterpreter {
             descriptors.append((key, try toPropertyDescriptor(try get(source, key))))
         }
         for (key, descriptor) in descriptors {
-            guard try defineOwnProperty(target, key, descriptor) else {
+            guard try defineOwnProperty(target, key, descriptor, origin: .data) else {
                 throw JSError.type("cannot redefine property '\(key)'")
             }
         }
@@ -633,23 +643,13 @@ extension JSInterpreter {
             }
             return
         }
-        object.materializeLazyFunctionProperties()
         object.materializeLazyProperties()
         object.sparsify(from: 0)
         if object.kind == .array, frozen { object.lengthWritable = false }
-        for key in object.storage.keys {
-            try step()
-            guard var property = object.storage[key] else { continue }
-            property.configurable = false
-            if frozen, case .data = property.slot { property.writable = false }
-            object.storage[key] = property
+        try object.shape.forEachProperty { key, _ in
+            if case .string = key { try step() }
         }
-        for symbol in object.symbolStorage.keys {
-            guard var property = object.symbolStorage[symbol] else { continue }
-            property.configurable = false
-            if frozen, case .data = property.slot { property.writable = false }
-            object.symbolStorage[symbol] = property
-        }
+        object.restrictStored(frozen ? .freeze : .seal)
     }
 
     func hasIntegrity(_ object: JSObject, frozen: Bool) throws -> Bool {
@@ -734,7 +734,10 @@ extension JSInterpreter {
             try js.createDynamicFunction(args, newTarget: target, isAsync: true)
         }
         asyncFunction.prototype = function
-        asyncFunctionPrototype.storage["constructor"]?.writable = false
+        asyncFunctionPrototype.defineOwn(
+            "constructor",
+            JSProperty(slot: .data(.object(asyncFunction)), writable: false, enumerable: false)
+        )
         defineTag(asyncFunctionPrototype, "AsyncFunction")
 
         let asyncGenerator = makeConstructor(
@@ -745,7 +748,10 @@ extension JSInterpreter {
             try js.createDynamicFunction(args, newTarget: target, isAsync: true, isGenerator: true)
         }
         asyncGenerator.prototype = function
-        asyncGeneratorFunctionPrototype.storage["constructor"]?.writable = false
+        asyncGeneratorFunctionPrototype.defineOwn(
+            "constructor",
+            JSProperty(slot: .data(.object(asyncGenerator)), writable: false, enumerable: false)
+        )
 
         method(functionPrototype, "call", 1) { interpreter, this, arguments, _ in
             try interpreter.call(

@@ -745,7 +745,8 @@ extension JSInterpreter {
                     try interpreter.createDataProperty(
                         result,
                         key,
-                        .object(interpreter.makeArray(group.values))
+                        .object(interpreter.makeArray(group.values)),
+                        origin: .data
                     )
                 }
                 return .object(result)

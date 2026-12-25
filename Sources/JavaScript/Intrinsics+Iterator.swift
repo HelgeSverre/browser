@@ -346,7 +346,7 @@ extension JSInterpreter {
         }
         guard let keys = helper.keys else { return .object(makeArray(results)) }
         let object = makeObject(prototype: nil)
-        for (key, value) in zip(keys, results) { try createDataProperty(object, key, value) }
+        for (key, value) in zip(keys, results) { try createDataProperty(object, key, value, origin: .data) }
         return .object(object)
     }
 

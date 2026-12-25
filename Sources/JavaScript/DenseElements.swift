@@ -133,7 +133,7 @@ extension JSObject {
 
     /// Whether `CreateDataProperty` for `count` indexes from `position` on only extends `elements`.
     func acceptsDenseElements(_ count: Double, at position: Double) -> Bool {
-        kind == .array && proxy == nil && extensible && lengthWritable && storage.isEmpty
+        kind == .array && proxy == nil && extensible && lengthWritable && !hasStoredNames
             && position == Double(elements.count) && position + count <= 4_294_967_295
     }
 
@@ -150,22 +150,10 @@ extension JSInterpreter {
     /// Whether no setter or read-only property of a prototype can intercept new elements of `array`.
     /// Otherwise `OrdinarySet` has to decide.
     private func storesNewElementsPlainly(_ array: JSObject) -> Bool {
-        guard array.extensible,
-            array.prototype === arrayPrototype, arrayPrototype.prototype === objectPrototype,
-            arrayPrototype.elements.isEmpty, objectPrototype.storesEveryNamedProperty,
-            objectPrototype.prototype == nil
-        else { return false }
-        let versions = IndexFreeStorage(
-            array: arrayPrototype.storage.structureVersion,
-            object: objectPrototype.storage.structureVersion
-        )
-        if indexFreeStorage != versions {
-            for prototype in [arrayPrototype, objectPrototype] {
-                if prototype.storage.keys.contains(where: { JSObject.arrayIndex($0) != nil }) { return false }
-            }
-            indexFreeStorage = versions
-        }
-        return true
+        array.extensible && array.prototype === arrayPrototype
+            && arrayPrototype.prototype === objectPrototype && objectPrototype.prototype == nil
+            && arrayPrototype.elements.isEmpty && !arrayPrototype.mayHoldIndexKeys
+            && objectPrototype.storesEveryNamedProperty && !objectPrototype.mayHoldIndexKeys
     }
 
     /// Whether `count` new elements can simply be stored at the end of `array`.
@@ -247,7 +235,7 @@ extension JSInterpreter {
     {
         guard start < end,
             array.hasDenseElements(upTo: end)
-                || array.hasDenseElements(upTo: start) && array.storage.isEmpty
+                || array.hasDenseElements(upTo: start) && !array.hasStoredNames
                     && end <= Double(array.arrayLength) && storesNewElementsPlainly(array)
         else { return false }
         var index = Int(start)

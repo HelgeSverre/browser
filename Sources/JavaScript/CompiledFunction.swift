@@ -27,6 +27,8 @@ final class JSCompiledFunction {
     let body: JSCompiledStatement
     /// The value of a body that is one `return` statement.
     let result: JSCompiledExpression?
+    /// The nodes point into these.
+    private let caches: JSPropertyCaches
 
     init(
         name: String?,
@@ -42,7 +44,8 @@ final class JSCompiledFunction {
         environment: JSCompiledEnvironment,
         prologue: [JSCompiledStatement],
         body: JSCompiledStatement,
-        result: JSCompiledExpression?
+        result: JSCompiledExpression?,
+        caches: JSPropertyCaches
     ) {
         self.name = name
         self.strict = strict
@@ -63,6 +66,7 @@ final class JSCompiledFunction {
         self.prologue = JSNodeList(prologue)
         self.body = body
         self.result = result
+        self.caches = caches
     }
 }
 

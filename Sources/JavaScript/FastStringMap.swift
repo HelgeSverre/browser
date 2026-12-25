@@ -63,10 +63,19 @@ extension PackedASCII {
     }
 
     static let length: PackedASCII = "length".packedASCII!
+    static let prototype: PackedASCII = "prototype".packedASCII!
 
     /// Whether the text could be an array index.
     @inline(__always)
     var startsWithDigit: Bool { 48...57 ~= word0 & 0xFF }
+    /// Whether the text could be a canonical number, such as `-0`, `Infinity` or `NaN`.
+    @inline(__always)
+    var mayBeNumeric: Bool {
+        switch UInt8(truncatingIfNeeded: word0) {
+        case 48...57, UInt8(ascii: "-"), UInt8(ascii: "I"), UInt8(ascii: "N"): true
+        default: false
+        }
+    }
 }
 
 extension String: FastStringKey {
@@ -141,6 +150,10 @@ extension FastStringMap: Sendable where Key: Sendable, Value: Sendable {}
 
 extension Int: FastMapStoredValue {
     static var fastMapEmpty: Int { 0 }
+}
+
+extension Int32: FastMapStoredValue {
+    static var fastMapEmpty: Int32 { 0 }
 }
 
 /// A copy-on-write string map with inline storage for short ASCII keys and a
@@ -278,10 +291,6 @@ struct FastStringMap<Key: FastStringKey, Value: FastMapStoredValue>: Expressible
 
     private var table: ShortTable?
     private var long = [Key: Value]()
-    /// Monotonic counter bumped on structural mutations (insert, delete, rehash,
-    /// full-value replacement, `removeAll`). Not bumped by in-place data updates.
-    private(set) var structureVersion: UInt64 = 0
-
     init() {}
 
     init(dictionaryLiteral elements: (Key, Value)...) {
@@ -330,7 +339,6 @@ struct FastStringMap<Key: FastStringKey, Value: FastMapStoredValue>: Expressible
             }
         }
         table = newTable
-        structureVersion &+= 1
     }
 
     mutating func setPacked(_ packed: PackedASCII, _ value: Value?) {
@@ -342,13 +350,11 @@ struct FastStringMap<Key: FastStringKey, Value: FastMapStoredValue>: Expressible
             table!.values[index] = .fastMapEmpty
             table!.count -= 1
             table!.tombstones += 1
-            structureVersion &+= 1
             return
         }
         if table != nil, let index = table!.find(packed) {
             ensureUniqueTable()
             table!.values[index] = value
-            structureVersion &+= 1
             return
         }
         insertAbsent(packed, value)
@@ -373,7 +379,6 @@ struct FastStringMap<Key: FastStringKey, Value: FastMapStoredValue>: Expressible
     /// Occupies a slot for an absent key, growing or rehashing first when needed.
     @inline(__always)
     private mutating func reserveAbsentSlot(_ packed: PackedASCII) -> Int {
-        structureVersion &+= 1
         guard table != nil else {
             // A single binding or property needs only one occupied bucket
             // and one empty bucket to terminate probes.
@@ -407,9 +412,7 @@ struct FastStringMap<Key: FastStringKey, Value: FastMapStoredValue>: Expressible
                 setPacked(packed, newValue)
             } else if let newValue {
                 long[key] = newValue
-                structureVersion &+= 1
             } else if long.removeValue(forKey: key) != nil {
-                structureVersion &+= 1
             }
         }
     }
@@ -429,53 +432,8 @@ struct FastStringMap<Key: FastStringKey, Value: FastMapStoredValue>: Expressible
         return true
     }
 
-    /// Reads a stored value in place without copying the containing struct.
-    @inline(__always)
-    func withValueRead<T>(_ key: Key, _ body: (UnsafePointer<Value>) throws -> T) rethrows -> T? {
-        if let packed = key.packedASCII {
-            guard let table, let index = table.find(packed) else { return nil }
-            return try body(table.values.advanced(by: index))
-        }
-        guard var value = long[key] else { return nil }
-        return try withUnsafePointer(to: &value) { try body($0) }
-    }
-
-    /// Reads or mutates a stored value in place and returns a result, without
-    /// copying the containing struct. Returns nil when the key is absent.
-    @inline(__always)
-    mutating func withValueResult<T>(_ key: Key, _ body: (inout Value) throws -> T) rethrows -> T? {
-        if let packed = key.packedASCII {
-            guard table != nil, let index = table!.find(packed) else { return nil }
-            ensureUniqueTable()
-            return try body(&table!.values[index])
-        }
-        guard var value = long[key] else { return nil }
-        let result = try body(&value)
-        long[key] = value
-        return result
-    }
-
-    @inline(__always)
-    func withValueRead<T>(packed: PackedASCII, _ body: (UnsafePointer<Value>) throws -> T) rethrows -> T? {
-        guard let table, let index = table.find(packed) else { return nil }
-        return try body(table.values.advanced(by: index))
-    }
-
     @inline(__always)
     func containsPacked(_ packed: PackedASCII) -> Bool { table?.find(packed) != nil }
-
-    @inline(__always)
-    mutating func withValueResult<T>(packed: PackedASCII, _ body: (inout Value) throws -> T) rethrows -> T? {
-        guard table != nil, let index = table!.find(packed) else { return nil }
-        ensureUniqueTable()
-        return try body(&table!.values[index])
-    }
-
-    @inline(__always)
-    func containsKey(_ key: Key) -> Bool {
-        if let packed = key.packedASCII { return table?.find(packed) != nil }
-        return long.index(forKey: key) != nil
-    }
 
     mutating func removeAll(keepingCapacity: Bool) {
         if keepingCapacity, table != nil {
@@ -493,7 +451,6 @@ struct FastStringMap<Key: FastStringKey, Value: FastMapStoredValue>: Expressible
             table = nil
             long = [:]
         }
-        structureVersion &+= 1
     }
 
     mutating func reserveCapacity(_ minimum: Int) {
@@ -546,20 +503,6 @@ struct FastStringMap<Key: FastStringKey, Value: FastMapStoredValue>: Expressible
         return result
     }
 
-    @inline(__always)
-    func allSatisfy(_ predicate: (UnsafePointer<Value>) -> Bool) -> Bool {
-        if let table {
-            for index in 0..<table.capacity where table.slots[index].state == 1 {
-                if !predicate(table.values.advanced(by: index)) { return false }
-            }
-        }
-        for value in long.values {
-            var copy = value
-            if !withUnsafePointer(to: &copy, predicate) { return false }
-        }
-        return true
-    }
-
     func forEachValue(_ body: (Value) -> Void) {
         if let table {
             for index in 0..<table.capacity where table.slots[index].state == 1 {
@@ -567,80 +510,6 @@ struct FastStringMap<Key: FastStringKey, Value: FastMapStoredValue>: Expressible
             }
         }
         for value in long.values { body(value) }
-    }
-
-    func forEachEntry(_ body: (Key, Value) throws -> Void) rethrows {
-        if let table {
-            for index in 0..<table.capacity where table.slots[index].state == 1 {
-                try body(Key.unpackPackedASCII(table.slots[index]), table.values[index])
-            }
-        }
-        for (key, value) in long {
-            try body(key, value)
-        }
-    }
-}
-
-extension FastStringMap where Value == JSProperty {
-    @inline(__always)
-    func hasOnlyPrimitiveData() -> Bool {
-        allSatisfy { pointer in
-            guard case .data(let value) = pointer.pointee.slot else { return false }
-            if case .object = value { return false }
-            return true
-        }
-    }
-
-    /// Reads a `.data` property value directly from the slot buffer without
-    /// copying the containing `JSProperty`.
-    @inline(__always)
-    func packedDataValue(_ packed: PackedASCII) -> JSValue? {
-        guard let table, let index = table.find(packed) else { return nil }
-        if case .data(let value) = table.values[index].slot { return value }
-        return nil
-    }
-
-    /// Updates a writable `.data` property value directly inside the slot buffer
-    /// without copying the containing `JSProperty` or bumping `structureVersion`.
-    @inline(__always)
-    mutating func setPackedDataValue(_ packed: PackedASCII, _ value: JSValue) -> Bool {
-        guard table != nil, let index = table!.find(packed) else { return false }
-        guard case .data = table!.values[index].slot, table!.values[index].writable else { return false }
-        ensureUniqueTable()
-        table!.values[index].slot = .data(value)
-        return true
-    }
-
-    /// Reads a `.data` property value at a previously resolved slot index.
-    @inline(__always)
-    func readDataValue(atSlot slot: Int) -> JSValue? {
-        guard let table, slot >= 0, slot < table.capacity, table.slots[slot].state == 1 else { return nil }
-        if case .data(let value) = table.values[slot].slot { return value }
-        return nil
-    }
-
-    /// The `.data` property value at a resolved slot, if the slot still holds `packed`.
-    @inline(__always)
-    func dataValue(slot: Int, expecting packed: PackedASCII) -> JSValue? {
-        guard let table, slot >= 0, slot < table.capacity else { return nil }
-        let entry = table.slots + slot
-        guard entry.pointee.state == 1, entry.pointee.length == packed.length,
-            entry.pointee.word0 == packed.word0, entry.pointee.word1 == packed.word1,
-            case .data(let value) = table.values[slot].slot
-        else { return nil }
-        return value
-    }
-
-    /// Writes a writable `.data` property value at a previously resolved slot index.
-    @inline(__always)
-    mutating func writeDataValue(atSlot slot: Int, _ value: JSValue) -> Bool {
-        guard table != nil, slot >= 0, slot < table!.capacity, table!.slots[slot].state == 1 else {
-            return false
-        }
-        guard case .data = table!.values[slot].slot, table!.values[slot].writable else { return false }
-        ensureUniqueTable()
-        table!.values[slot].slot = .data(value)
-        return true
     }
 }
 
@@ -808,7 +677,6 @@ extension FastStringMap where Key == JSString, Value == JSScope.Binding {
             target.values[slot] = names[index].initial
         }
         target.fixedLayout = layout
-        structureVersion &+= 1
     }
 
     /// The layout whose names the table holds in fixed buckets, with the values of the table.
@@ -993,30 +861,6 @@ extension FastStringMap where Key == JSString, Value == JSScope.Binding {
 
 extension FastStringMap where Key == JSString {
     @inline(__always)
-    func withValueRead<T>(_ name: String, _ body: (UnsafePointer<Value>) throws -> T) rethrows -> T? {
-        if let packed = name.packedASCII {
-            guard let table, let index = table.find(packed) else { return nil }
-            return try body(table.values.advanced(by: index))
-        }
-        guard var value = long[JSString(name)] else { return nil }
-        return try withUnsafePointer(to: &value) { try body($0) }
-    }
-
-    @inline(__always)
-    mutating func withValueResult<T>(_ name: String, _ body: (inout Value) throws -> T) rethrows -> T? {
-        if let packed = name.packedASCII {
-            guard table != nil, let index = table!.find(packed) else { return nil }
-            ensureUniqueTable()
-            return try body(&table!.values[index])
-        }
-        let key = JSString(name)
-        guard var value = long[key] else { return nil }
-        let result = try body(&value)
-        long[key] = value
-        return result
-    }
-
-    @inline(__always)
     subscript(_ name: String) -> Value? {
         get {
             if let packed = name.packedASCII { return lookupPacked(packed) }
@@ -1027,9 +871,7 @@ extension FastStringMap where Key == JSString {
                 setPacked(packed, newValue)
             } else if let newValue {
                 long[JSString(name)] = newValue
-                structureVersion &+= 1
             } else if long.removeValue(forKey: JSString(name)) != nil {
-                structureVersion &+= 1
             }
         }
     }

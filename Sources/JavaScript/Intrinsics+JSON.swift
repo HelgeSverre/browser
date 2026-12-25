@@ -96,7 +96,7 @@ private struct JSONParser {
                 skipWhitespace()
                 guard current == ":" else { throw failure("expected ':'") }
                 index += 1
-                object.defineOwn(.string(key), JSProperty(slot: .data(try parseValue())))
+                object.defineOwn(.string(key), JSProperty(slot: .data(try parseValue())), origin: .data)
                 skipWhitespace()
                 guard index < input.count else { throw failure("unexpected end of input") }
                 if current == "," {

@@ -382,99 +382,96 @@ final class JSDeleteMember: JSCompiledExpression {
 
 // MARK: Members
 
-/// A property name in the source, with its packed key.
+/// The name of a property that one site in the source reads, with its packed key and the cache of the
+/// site.
 struct JSCompiledName {
     let name: JSString
     let packed: PackedASCII?
-    /// Caches lookups of a stable receiver, such as a variable or `this`.
-    let caches: Bool
+    private let cache: UnsafeMutablePointer<JSReadCache>
     private let isLength: Bool
+    /// Some kinds of objects have such a property without storing it, or lack it without looking at
+    /// their prototype.
+    private let isCanonicalNumber: Bool
 
-    init(name: JSString, packed: PackedASCII?, caches: Bool) {
+    /// The compiled function that holds the name holds `caches` too.
+    init(name: JSString, packed: PackedASCII?, caches: JSPropertyCaches) {
         self.name = name
         self.packed = packed
-        self.caches = caches
+        cache = caches.makeReadCache()
         isLength = name == "length"
+        isCanonicalNumber = JSObject.isCanonicalNumber(name, packed)
     }
 
     @inline(__always)
-    func read(_ base: JSValue, _ interpreter: JSInterpreter, site: AnyObject) throws -> JSValue {
-        if case .object(let object) = base, let packed, object.supportsPackedLookup {
-            if let value = object.fastOwnDataValue(packed: packed) { return value }
-            if caches {
-                return try interpreter.getNamed(
-                    base,
-                    name,
-                    packed: packed,
-                    site: UnsafeRawPointer(Unmanaged.passUnretained(site).toOpaque())
-                )
-            }
-        }
-        if case .object(let object) = base, let packed, object.kind == .array {
-            if isLength { return .number(Double(object.arrayLength)) }
-            if let method = object.inheritedArrayMethod(packed, from: interpreter.arrayPrototype) {
-                return method
-            }
-        }
+    func read(_ base: JSValue, _ interpreter: JSInterpreter) throws -> JSValue {
+        if case .object(let object) = base { return try read(object: object, interpreter) }
         if isLength, case .string(let text) = base { return .number(Double(text.length)) }
-        // A string has its length and its indexes itself, and a number has no property.
-        if let packed, !isLength, !packed.startsWithDigit {
-            if case .string = base {
-                if let member = interpreter.stringPrototype.inheritedPrimitiveMember(packed) { return member }
-            } else if case .number = base,
-                let member = interpreter.numberPrototype.inheritedPrimitiveMember(packed)
-            {
-                return member
-            }
-        }
-        return try readSlowly(base, interpreter)
+        return try readPrimitive(base, interpreter)
     }
 
     /// Reads the property of an object that the caller keeps alive in a variable.
     @inline(__always)
-    func read(object: JSObject, _ interpreter: JSInterpreter, site: AnyObject) throws -> JSValue {
-        if let packed {
-            if object.supportsPackedLookup {
-                if let value = object.fastOwnDataValue(packed: packed) { return value }
-                if caches {
-                    return try interpreter.getNamed(
-                        object: object,
-                        name,
-                        packed: packed,
-                        site: UnsafeRawPointer(Unmanaged.passUnretained(site).toOpaque())
-                    )
-                }
-            } else if object.kind == .array {
-                if isLength { return .number(Double(object.arrayLength)) }
-                if let method = object.inheritedArrayMethod(packed, from: interpreter.arrayPrototype) {
-                    return method
-                }
-            }
+    func read(object: JSObject, _ interpreter: JSInterpreter) throws -> JSValue {
+        if object.shapeID == cache.pointee.ownShape {
+            return object.cachedValue(at: cache.pointee.ownSlot, of: name)
         }
+        if isLength, object.kind == .array { return .number(Double(object.arrayLength)) }
         // A getter can replace the variable, so the lookup holds the object itself.
-        return try readSlowly(.object(object), interpreter)
+        if isCanonicalNumber { return try readUncached(.object(object), interpreter) }
+        return try interpreter.readNamed(object, name, packed, cache)
     }
 
     @inline(never)
-    private func readSlowly(_ base: JSValue, _ interpreter: JSInterpreter) throws -> JSValue {
+    private func readPrimitive(_ base: JSValue, _ interpreter: JSInterpreter) throws -> JSValue {
+        guard !isCanonicalNumber, let prototype = interpreter.primitivePrototype(of: base) else {
+            return try readUncached(base, interpreter)
+        }
+        return try interpreter.readNamed(of: base, from: prototype, name, packed, cache)
+    }
+
+    @inline(never)
+    private func readUncached(_ base: JSValue, _ interpreter: JSInterpreter) throws -> JSValue {
         if JSInterpreter.isNullish(base) { _ = try interpreter.propertyKey(.string(name), of: base) }
         return try interpreter.getValue(base, .string(name), packed: packed)
     }
+}
 
-    /// Writes the property of an object that the caller keeps alive.
+/// The name of a property that one site in the source assigns, with its packed key and the cache of the
+/// site.
+struct JSAssignedName {
+    let name: JSString
+    private let packed: PackedASCII?
+    private let cache: UnsafeMutablePointer<JSWriteCache>
+    /// Some kinds of objects keep such a property in another place, or ignore the assignment.
+    private let isCanonicalNumber: Bool
+
+    /// The compiled function that holds the name holds `caches` too.
+    init(name: JSString, packed: PackedASCII?, caches: JSPropertyCaches) {
+        self.name = name
+        self.packed = packed
+        cache = caches.makeWriteCache()
+        isCanonicalNumber = JSObject.isCanonicalNumber(name, packed)
+    }
+
+    /// Writes the property of an object that the caller keeps alive until a setter runs.
     @inline(__always)
     func write(object: JSObject, _ value: JSValue, _ interpreter: JSInterpreter) throws {
-        if interpreter.assignOrdinaryData(object, name, packed: packed, value) { return }
-        try interpreter.put(.object(object), .string(name), value)
+        if object.shapeID == cache.pointee.ownShape {
+            object.replaceCachedData(at: cache.pointee.ownSlot, of: name, value)
+            return
+        }
+        if isCanonicalNumber { return try writeUncached(.object(object), value, interpreter) }
+        try interpreter.writeNamed(object, name, packed, value, cache)
     }
 
     @inline(__always)
     func write(_ base: JSValue, _ value: JSValue, _ interpreter: JSInterpreter) throws {
-        if case .object(let object) = base,
-            interpreter.assignOrdinaryData(object, name, packed: packed, value)
-        {
-            return
-        }
+        if case .object(let object) = base { return try write(object: object, value, interpreter) }
+        try writeUncached(base, value, interpreter)
+    }
+
+    @inline(never)
+    private func writeUncached(_ base: JSValue, _ value: JSValue, _ interpreter: JSInterpreter) throws {
         try interpreter.put(base, .string(name), value)
     }
 }
@@ -531,7 +528,7 @@ extension JSInterpreter {
     @inline(never)
     private func writeElementSlowly(_ base: JSValue, _ key: JSValue, _ value: JSValue) throws {
         if try fastPutElement(base, key, value) != nil { return }
-        try put(base, try propertyKey(key, of: base), value)
+        try put(base, try propertyKey(key, of: base), value, origin: .data)
     }
 }
 
@@ -548,10 +545,10 @@ final class JSNamedMember: JSCompiledExpression {
 
     override func value(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
         if let base = objectOperand.storage(interpreter, frame)?.unretainedObject {
-            return try base._withUnsafeGuaranteedRef { try name.read(object: $0, interpreter, site: self) }
+            return try base._withUnsafeGuaranteedRef { try name.read(object: $0, interpreter) }
         }
         let base = try object.value(interpreter, frame)
-        return try name.read(base, interpreter, site: self)
+        return try name.read(base, interpreter)
     }
 }
 
@@ -633,12 +630,12 @@ final class JSPrivateRead: JSCompiledExpression {
 
 final class JSNamedAssignment: JSCompiledExpression {
     let object: JSCompiledExpression
-    let name: JSCompiledName
+    let name: JSAssignedName
     let operand: JSCompiledExpression
     private let objectOperand: JSOperand
     private let valueOperand: JSOperand
 
-    init(_ object: JSCompiledExpression, _ name: JSCompiledName, _ operand: JSCompiledExpression) {
+    init(_ object: JSCompiledExpression, _ name: JSAssignedName, _ operand: JSCompiledExpression) {
         self.object = object
         self.name = name
         self.operand = operand
@@ -803,10 +800,13 @@ final class JSMemberTarget {
 
     let object: JSCompiledExpression
     let key: Key
+    /// The name for assignments, if the key is a name.
+    let assignedName: JSAssignedName?
 
-    init(_ object: JSCompiledExpression, _ key: Key) {
+    init(_ object: JSCompiledExpression, _ key: Key, _ assignedName: JSAssignedName? = nil) {
         self.object = object
         self.key = key
+        self.assignedName = assignedName
     }
 
     @inline(__always)
@@ -826,7 +826,7 @@ final class JSMemberTarget {
         switch reference {
         case .named(let base):
             guard case .named(let name) = key else { preconditionFailure("a named reference has a name") }
-            return try name.read(base, interpreter, site: self)
+            return try name.read(base, interpreter)
         case .element(let base, let key):
             if let value = try interpreter.fastGetElement(base, key) { return value }
             let name = try interpreter.propertyKey(key, of: base)
@@ -840,7 +840,7 @@ final class JSMemberTarget {
     func write(_ reference: Reference, _ value: JSValue, _ interpreter: JSInterpreter) throws {
         switch reference {
         case .named(let base):
-            guard case .named(let name) = key else { preconditionFailure("a named reference has a name") }
+            guard let name = assignedName else { preconditionFailure("a named reference has a name") }
             if JSInterpreter.isNullish(base) {
                 _ = try interpreter.propertyKey(.string(name.name), of: base)
             }
@@ -896,7 +896,7 @@ final class JSOptionalMember: JSCompiledExpression {
     @inline(__always)
     func read(_ base: JSValue, _ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
         switch key {
-        case .named(let name): return try name.read(base, interpreter, site: self)
+        case .named(let name): return try name.read(base, interpreter)
         case .computed(let key): return try interpreter.readElement(base, key.value(interpreter, frame))
         case .privateName(let name):
             return try interpreter.privateGet(
@@ -1010,12 +1010,60 @@ final class JSObjectLiteral: JSCompiledExpression {
     }
 
     let properties: [Property]
+    private var plan: JSLiteralPlan?
+    /// The values of the properties, for a literal with a plan.
+    private let values: JSNodeList<JSCompiledExpression>
+    private let slotClass: UInt8
+    /// The properties whose values are methods, for a literal with a plan.
+    private let methods: [Int]
 
-    init(_ properties: [Property]) { self.properties = properties }
+    init(_ properties: [Property]) {
+        self.properties = properties
+        plan = JSLiteralPlan(properties.map(\.syntax))
+        values = JSNodeList(plan == nil ? [] : properties.map(\.value))
+        slotClass = JSSlotBuffer.sizeClass(for: values.count)
+        methods =
+            plan == nil
+            ? []
+            : properties.indices.filter { index in
+                if case .function(let node) = properties[index].syntax.value { return node.isMethod }
+                return false
+            }
+    }
 
     override func value(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
+        let count = values.count
+        guard count > 0 else { return try defineProperties(interpreter, frame) }
+        let slots = JSSlotBuffer.allocate(slotClass)
+        var filled = 0
+        do {
+            while filled < count {
+                (slots + filled).initialize(to: try values.value(filled, interpreter, frame))
+                filled += 1
+            }
+        } catch {
+            JSSlotBuffer.destroy(slots, slotClass, initialized: filled)
+            throw error
+        }
+        // The values can have run this literal, or freed the shape.
+        let object: JSObject
+        if let shape = plan?.shape(in: interpreter.realm.shapes) {
+            object = interpreter.makeObject(shape: shape, slots, slotClass)
+        } else {
+            object = interpreter.makeObject()
+            plan?.define(slots, on: object)
+            JSSlotBuffer.free(slots, slotClass)
+        }
+        for index in methods {
+            if case .object(let method) = object.storedValues[index] { method.homeObject = object }
+        }
+        return .object(object)
+    }
+
+    @inline(never)
+    private func defineProperties(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
         let object = interpreter.makeObject()
-        object.storage.reserveCapacity(properties.count)
+        object.reserveSlots(properties.count)
         for index in 0..<properties.count {
             let key: JSPropertyKey
             if let computed = properties[index].key {
