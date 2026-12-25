@@ -1199,6 +1199,112 @@ struct StyleSheetTests {
                 important.merging(["c": "@import 'a'; @import 'b'; @import 'a';"]) { $1 }
             ) == "red"
         )
+        // A middle anonymous layer wins when an important revert-layer rolls back later layers.
+        #expect(
+            try color(
+                "@import 'a' layer; @import 'b' layer; @import 'a' layer; @import 'c' layer; @import 'a' layer;",
+                [
+                    "a": "p { color: red }",
+                    "b": "p { color: blue }",
+                    "c": "p { color: revert-layer !important }",
+                ]
+            ) == "red"
+        )
+        // Multiple important revert-layer sheets preserve each preceding middle occurrence.
+        #expect(
+            try color(
+                "@import 'a' layer; @import 'b' layer; @import 'a' layer; @import 'c' layer; @import 'a' layer; @import 'd' layer; @import 'a' layer;",
+                [
+                    "a": "p { color: red }",
+                    "b": "p { color: blue }",
+                    "c": "p { color: var(--missing, revert-layer) !important }",
+                    "d": "p { top: 1px }",
+                ]
+            ) == "red"
+        )
+        // Mixing anonymous and named layers at each of 30 levels allows 2^30 distinct layer paths.
+        var mixedChain = Dictionary(
+            uniqueKeysWithValues: (0..<30).map {
+                (
+                    "\($0)",
+                    "@import '\($0 + 1)' layer; @import '\($0 + 1)' layer(x); p { top: \($0)px !important; left: \($0)px }"
+                )
+            }
+        )
+        mixedChain["30"] = "p { top: 30px !important; left: 30px }"
+        let mixedStyle = try importing(mixedChain["0"]!, mixedChain).style(for: Node(tag: "p"))
+        #expect(mixedStyle["top"] == "30px")
+        #expect(mixedStyle["left"] == "0px")
+        // Same 30-level mixed chain remains bounded even when every sheet contains revert-layer !important.
+        var revertChain = Dictionary(
+            uniqueKeysWithValues: (0..<30).map {
+                (
+                    "\($0)",
+                    "@import '\($0 + 1)' layer; @import '\($0 + 1)' layer(x); p { color: revert-layer !important }"
+                )
+            }
+        )
+        revertChain["30"] = "p { color: red }"
+        #expect(try color(revertChain["0"]!, revertChain) == "red")
+        // Isolated layers opened in only one pass still keep their opposite-pass descendants.
+        #expect(
+            try color(
+                "@import 'a' layer; @import 'b' layer; @import 'a' layer;",
+                [
+                    "a": "@import 'x'; @import 'y'; @import 'x';",
+                    "b": "p { color: green !important }",
+                    "x": "p { color: red !important }",
+                    "y": "p { color: blue !important }",
+                ]
+            ) == "red"
+        )
+        #expect(
+            try color(
+                "@import 'a' layer; @import 'b' layer; @import 'a' layer;",
+                [
+                    "a": "@import 'x'; @import 'y'; @import 'x';",
+                    "b": "p { color: blue }",
+                    "x": "@import 'r' layer(one);",
+                    "y": "@import 'g' layer(two);",
+                    "r": "p { color: red }",
+                    "g": "p { color: green }",
+                ]
+            ) == "green"
+        )
+        // Named layers shared with @layer statements or unlayered imports are not isolated.
+        #expect(
+            try color(
+                "@layer x; @import 'b' layer(y); @import 'a' layer; @import 'a' layer(x); @import 'a' layer;",
+                [
+                    "a": "p { color: red !important }",
+                    "b": "p { color: blue !important }",
+                ]
+            ) == "red"
+        )
+        #expect(
+            try color(
+                "@import 'b'; @import 'a' layer; @import 'a' layer(x); @import 'a' layer;",
+                [
+                    "b": "@import 'c' layer(x);",
+                    "c": "p { color: blue !important }",
+                    "a": "p { color: red !important }",
+                ]
+            ) == "red"
+        )
+        // A reopened named layer merges sublayer declarations across distinct sheets.
+        #expect(
+            try color(
+                "@import '1' layer(a); @import '2' layer(b); @import '3' layer(a);",
+                [
+                    "1": "@import 'z' layer(m); @import 'r' layer(n); @import 'y' layer(n);",
+                    "2": "@import 'y' layer(z);",
+                    "3": "@import 'y' layer(m);",
+                    "z": "",
+                    "r": "p { color: red !important }",
+                    "y": "p { color: blue !important }",
+                ]
+            ) == "blue"
+        )
         // Two anonymous layers at each of 30 levels allow 2^30 distinct layers.
         var chain = Dictionary(
             uniqueKeysWithValues: (0..<30).map {
@@ -1739,6 +1845,59 @@ struct StyleSheetTests {
             }.min()!
         }
         #expect(cost(count: 5000) < cost(count: 5) * 10)
+    }
+
+    @Test func namespaceSelectorsRespectDefaultPrefixesAndAttributes() {
+        let htmlLink = Node(tag: "a", namespace: .html, attributes: ["data-k": "1"])
+        let svgLink = Node(tag: "a", namespace: .svg, attributes: ["data-k": "1"])
+        let nullLink = Node(tag: "a", namespace: .other(nil), attributes: ["data-k": "1"])
+        let sheet = StyleSheet(
+            """
+            @namespace "http://www.w3.org/2000/svg";
+            @namespace html "http://www.w3.org/1999/xhtml";
+            a { color: green }
+            html|a { color: blue }
+            |a { color: purple }
+            *|a[data-k="1"] { margin-top: 7px }
+            unknown|a { color: red }
+            """,
+            viewportWidth: 320
+        )
+        #expect(sheet.style(for: svgLink)["color"] == "green")
+        #expect(sheet.style(for: htmlLink)["color"] == "blue")
+        #expect(sheet.style(for: nullLink)["color"] == "purple")
+        #expect(sheet.style(for: svgLink)["margin-top"] == "7px")
+        #expect(sheet.style(for: htmlLink)["margin-top"] == "7px")
+        #expect(sheet.style(for: nullLink)["margin-top"] == "7px")
+    }
+
+    @Test func scopeProximityAndDonutLimitsControlCascade() {
+        let outer = Node(tag: "div", attributes: ["class": "outer"])
+        let inner = Node(tag: "div", attributes: ["class": "inner"])
+        let hole = Node(tag: "div", attributes: ["class": "hole"])
+        let deep = Node(tag: "p")
+        let excluded = Node(tag: "p")
+        outer.append(inner)
+        inner.append(deep)
+        inner.append(hole)
+        hole.append(excluded)
+
+        // `.inner` is declared before `.outer` and before unscoped `p`, yet closer proximity wins.
+        let sheet = StyleSheet(
+            """
+            @scope (.inner) to (.hole) {
+              :scope { padding-top: 2px }
+              p { color: green }
+            }
+            @scope (.outer) { p { color: red } }
+            p { color: gray }
+            """,
+            viewportWidth: 320
+        )
+        #expect(sheet.style(for: inner)["padding-top"] == "2px")
+        #expect(sheet.style(for: deep)["color"] == "green")
+        // Inside `.hole`, the `.inner` donut excludes `excluded`, so `.outer` wins over unscoped `p`.
+        #expect(sheet.style(for: excluded)["color"] == "red")
     }
 }
 

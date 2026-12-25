@@ -476,7 +476,8 @@ public actor BrowserSession {
     /// before applying its referrer policy. An opaque initiator still has a
     /// document URL for cookie checks but sends no referrer.
     /// A `credentialless` subresource request omits cookies from every hop that
-    /// is not same-origin with the document.
+    /// is not same-origin with the document. An opaque initiator is
+    /// cross-origin with every URL, so it omits cookies on every hop.
     public func fetch(
         _ url: URL,
         topLevel: URL? = nil,
@@ -1002,7 +1003,8 @@ public actor BrowserSession {
                 let sendsCredentials =
                     script?.sendsCredentials
                     ?? (!options.credentialless
-                        || (!crossedOrigin && HTTPOrigin(current) == clientOrigin))
+                        || (!options.opaqueInitiator && !crossedOrigin
+                            && HTTPOrigin(current) == clientOrigin))
                 try form?.apply(to: &request, target: current, policy: currentReferrer?.policy ?? .noReferrer)
                 if let header = referer {
                     request.setValue(header, forHTTPHeaderField: "Referer")

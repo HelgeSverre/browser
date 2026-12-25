@@ -13,7 +13,7 @@ protocol ScriptEventTarget: JSReferenceHolder {
 /// script values it references. In particular, detail can point back to the event.
 final class EventInterfaces {
     let context: JSContext
-    private let clock: PerformanceClock
+    let clock: PerformanceClock
     private let installTrusted: (JSObject) -> Void
     private let detail = JSHostSlot("detail")
     private let timeStamp = JSHostSlot("timeStamp")

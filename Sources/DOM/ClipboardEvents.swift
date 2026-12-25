@@ -57,7 +57,7 @@ package final class DataTransfer {
     package private(set) var mode: Mode = .readWrite
     package private(set) var revision = 0
     package var dropEffect = "none"
-    package var effectAllowed = "uninitialized"
+    package var effectAllowed = "none"
 
     package init() {}
 

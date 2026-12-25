@@ -26,6 +26,10 @@ enum CSSFontSize {
     static let mediumIndex = 3
     static let initial = "medium"
 
+    static func isKeyword(_ lower: String) -> Bool {
+        lower == "smaller" || lower == "larger" || keywords.contains(lower)
+    }
+
     private static func isMonospace(_ family: String?) -> Bool {
         guard let family, family.utf8.count == 9 else { return false }
         return family.asciiLowercased == "monospace"

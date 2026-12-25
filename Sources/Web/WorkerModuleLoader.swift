@@ -44,6 +44,8 @@ final class WorkerModuleLoader {
         )
     }
 
+    var baseAddress: String { script.base.absoluteString }
+
     func errorSource(_ position: JSSourcePosition?) -> String? {
         guard let address = position?.address else {
             return mutedScripts.isEmpty ? script.base.absoluteString : nil

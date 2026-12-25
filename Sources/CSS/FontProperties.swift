@@ -367,4 +367,49 @@ package enum CSSFontProperties {
         let parts = synthesis.filter { value($0) == "auto" }.map { $0.dropFirst("font-synthesis-".count) }
         return parts.isEmpty ? "none" : parts.joined(separator: " ")
     }
+
+    private static let genericFamilies: Set<String> = [
+        "serif", "sans-serif", "cursive", "fantasy", "monospace", "system-ui",
+        "ui-serif", "ui-sans-serif", "ui-monospace", "ui-rounded", "emoji", "math", "fangsong",
+    ]
+
+    /// CSSOM §6.7.1 / CSS Fonts 4 §3.1: generic keywords serialize lowercase unquoted,
+    /// single valid non-generic identifiers stay unquoted, and quoted or multi-word names
+    /// serialize with double quotes.
+    static func normalizedFontFamily(_ input: String) -> String? {
+        let items = CSSComponentScanner.splitTopLevel(input, separator: ",", keepEmptyLast: true)
+        guard !items.isEmpty else { return nil }
+        var normalized: [String] = []
+        normalized.reserveCapacity(items.count)
+        for item in items {
+            let trimmed = item.trimmingCSSWhitespace()
+            guard !trimmed.isEmpty else { return nil }
+            if trimmed.first == "\"" || trimmed.first == "'" {
+                guard let string = quotedString(in: trimmed, from: trimmed.startIndex),
+                    string.end == trimmed.endIndex
+                else { return nil }
+                normalized.append(serializedCSSString(string.value))
+            } else {
+                let tokens = splitWhitespace(trimmed)
+                guard !tokens.isEmpty else { return nil }
+                var identifiers: [String] = []
+                identifiers.reserveCapacity(tokens.count)
+                for token in tokens {
+                    guard let ident = cssIdentifier(token) else { return nil }
+                    identifiers.append(ident)
+                }
+                if identifiers.count == 1 {
+                    let ident = identifiers[0]
+                    let lower = ident.asciiLowercased
+                    guard lower != "default", !CSSPropertyValue.cssWideKeywords.contains(lower) else {
+                        return nil
+                    }
+                    normalized.append(genericFamilies.contains(lower) ? lower : ident)
+                } else {
+                    normalized.append(serializedCSSString(identifiers.joined(separator: " ")))
+                }
+            }
+        }
+        return normalized.joined(separator: ", ")
+    }
 }

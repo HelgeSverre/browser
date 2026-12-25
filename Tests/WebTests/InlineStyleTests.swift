@@ -527,4 +527,80 @@ import Web
             ]
         )
     }
+
+    @Test func specifiedStyleSerializesShortestStandardFormsAndExpandsShorthands() async throws {
+        let page = Page(
+            html: """
+                <style>
+                  .box {
+                    margin: 1px 2px 1px 2px;
+                    inset: 0;
+                    width: calc(1px + 2px);
+                    background: url(a.png);
+                    font: 12px/1.5 'Open Sans', serif;
+                    color: color-mix(in srgb, red 50%, blue);
+                    border-color: color(display-p3 1 0.5 0);
+                    transition: 1s;
+                    animation: 1s k infinite;
+                  }
+                </style>
+                <div id=target></div>
+                <script>
+                  const rule = document.styleSheets[0].cssRules[0].style;
+                  const el = document.getElementById('target');
+                  el.style.margin = '1px';
+                  const afterMargin = [el.style.marginTop, el.style.marginRight, el.style.margin].join(',');
+                  el.style.setProperty('margin-top', '2px', 'important');
+                  const mixed = [el.style.margin, el.style.getPropertyPriority('margin'),
+                    el.style.getPropertyPriority('margin-top')].join(',');
+                  const removed = el.style.removeProperty('margin');
+                  const afterRemove = el.style.marginTop;
+
+                  el.style.margin = 'var(--gap)';
+                  const pending = [el.style.margin, el.style.marginTop, el.style.cssText].join(',');
+
+                  document.title = [
+                    rule.margin,
+                    rule.marginTop,
+                    rule.inset,
+                    rule.top,
+                    rule.width,
+                    rule.backgroundImage,
+                    rule.font,
+                    rule.color,
+                    rule.borderTopColor,
+                    rule.transition,
+                    rule.animation,
+                    afterMargin,
+                    mixed,
+                    removed + ':' + afterRemove,
+                    pending,
+                  ].join(' | ');
+                </script>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title.components(separatedBy: " | ") == [
+                "1px 2px",
+                "1px",
+                "0px",
+                "0px",
+                "calc(3px)",
+                #"url("a.png")"#,
+                #"12px / 1.5 "Open Sans", serif"#,
+                "color-mix(in srgb, red, blue)",
+                "color(display-p3 1 0.5 0)",
+                "1s",
+                "1s infinite k",
+                "1px,1px,1px",
+                ",,important",
+                ":",
+                "var(--gap),,margin: var(--gap);",
+            ]
+        )
+    }
 }

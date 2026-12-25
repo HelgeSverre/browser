@@ -1246,4 +1246,311 @@ import Testing
         page.close()
         #expect(page.nextTaskDeadline == nil)
     }
+
+    @Test func keyframeEffectAnimationEffectAndDocumentTimelinePrototypes() async throws {
+        let page = Page(
+            html: """
+                <div id="box"></div>
+                <script>
+                  const box = document.getElementById("box");
+                  const checks = [];
+                  const ok = (name, cond) => checks.push(name + ":" + Boolean(cond));
+
+                  // Prototype chains and standard member placement.
+                  ok("effectBase", Object.getPrototypeOf(KeyframeEffect.prototype) === AnimationEffect.prototype &&
+                    Object.getPrototypeOf(KeyframeEffect) === AnimationEffect &&
+                    KeyframeEffect.length === 1);
+                  ok("effectMembers", ["getTiming", "getComputedTiming", "updateTiming"]
+                    .every(m => Object.prototype.hasOwnProperty.call(AnimationEffect.prototype, m)));
+                  ok("kfMembers", ["target", "pseudoElement", "composite", "getKeyframes", "setKeyframes"]
+                    .every(m => Object.prototype.hasOwnProperty.call(KeyframeEffect.prototype, m)));
+                  ok("animMembers", ["effect", "timeline", "persist", "commitStyles"]
+                    .every(m => Object.prototype.hasOwnProperty.call(Animation.prototype, m)));
+                  ok("timelineBase", Object.getPrototypeOf(DocumentTimeline.prototype) === AnimationTimeline.prototype &&
+                    document.timeline instanceof DocumentTimeline &&
+                    document.timeline instanceof AnimationTimeline &&
+                    Object.prototype.hasOwnProperty.call(AnimationTimeline.prototype, "currentTime"));
+
+                  // Direct constructor and validation errors.
+                  let typeErrors = 0;
+                  for (const fn of [
+                    () => new AnimationEffect(),
+                    () => new AnimationTimeline(),
+                    () => new KeyframeEffect(),
+                    () => new KeyframeEffect(42, []),
+                    () => new KeyframeEffect(box, [], { composite: "auto" }),
+                    () => new Animation({}),
+                    () => new Animation(null, {}),
+                  ]) {
+                    try { fn(); } catch (e) { if (e instanceof TypeError) typeErrors++; }
+                  }
+                  ok("typeErrors", typeErrors === 7);
+
+                  let syntaxErr = "";
+                  try { new KeyframeEffect(box, [], { pseudoElement: "not-a-pseudo" }); }
+                  catch (e) { syntaxErr = e.name; }
+                  ok("pseudoSyntax", syntaxErr === "SyntaxError");
+
+                  // Default options, getTiming, getComputedTiming, getKeyframes, and copy constructor.
+                  const eff = new KeyframeEffect(
+                    box,
+                    [{ opacity: 0 }, { opacity: 0.5, easing: "ease-in" }, { opacity: 1 }],
+                    { duration: 1000, delay: 100, iterations: 2, fill: "forwards", pseudoElement: ":before" }
+                  );
+                  const timing = eff.getTiming();
+                  const computed = eff.getComputedTiming();
+                  const frames = eff.getKeyframes();
+                  ok("defaultsAndCopy",
+                    eff.target === box &&
+                    eff.pseudoElement === "::before" &&
+                    eff.composite === "replace" &&
+                    timing.duration === 1000 &&
+                    timing.delay === 100 &&
+                    timing.iterations === 2 &&
+                    timing.fill === "forwards" &&
+                    computed.activeDuration === 2000 &&
+                    computed.endTime === 2100 &&
+                    computed.localTime === null &&
+                    computed.progress === null &&
+                    computed.currentIteration === null &&
+                    frames.length === 3 &&
+                    frames[0].offset === null &&
+                    frames[0].computedOffset === 0 &&
+                    frames[1].computedOffset === 0.5 &&
+                    frames[1].easing === "ease-in" &&
+                    frames[2].computedOffset === 1 &&
+                    frames[0].opacity === "0");
+
+                  const blank = new KeyframeEffect(null, []);
+                  ok("autoDuration", blank.getTiming().duration === "auto" && blank.getComputedTiming().duration === 0);
+
+                  const copy = new KeyframeEffect(eff);
+                  copy.updateTiming({ duration: 500, direction: "alternate" });
+                  copy.composite = "add";
+                  ok("copyIsolated",
+                    copy !== eff &&
+                    copy.target === box &&
+                    copy.pseudoElement === "::before" &&
+                    copy.composite === "add" &&
+                    copy.getTiming().duration === 500 &&
+                    copy.getTiming().direction === "alternate" &&
+                    eff.getTiming().duration === 1000 &&
+                    eff.composite === "replace" &&
+                    copy.getKeyframes().length === 3);
+
+                  // Reassigning pseudoElement empty string normalizes to null.
+                  copy.pseudoElement = "";
+                  ok("pseudoEmpty", copy.pseudoElement === null);
+
+                  document.title = checks.filter(c => c.endsWith(":false")).join(",") || "ok";
+                </script>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "ok")
+    }
+
+    @Test func animationBuiltFromKeyframeEffectPlaysLikeElementAnimate() async throws {
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <style>
+                  @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
+                  #a, #b { width: 40px; height: 20px; opacity: 0; }
+                  #css { width: 40px; height: 20px; animation: fade 1000ms linear forwards; }
+                </style>
+                <div id="a"></div>
+                <div id="b"></div>
+                <div id="c"></div>
+                <div id="css"></div>
+                <script>
+                  const a = document.getElementById("a");
+                  const b = document.getElementById("b");
+                  const c = document.getElementById("c");
+                  const css = document.getElementById("css");
+                  const eff = new KeyframeEffect(
+                    a,
+                    [{ opacity: 0 }, { opacity: 1 }],
+                    { duration: 1000, fill: "forwards" }
+                  );
+                  const anim = new Animation(eff, document.timeline);
+                  const ref = b.animate(
+                    [{ opacity: 0 }, { opacity: 1 }],
+                    { duration: 1000, fill: "forwards" }
+                  );
+                  const initialIdle = anim.playState === "idle" &&
+                    anim.effect === eff &&
+                    anim.timeline === document.timeline &&
+                    ref.timeline === document.timeline &&
+                    ref.effect instanceof KeyframeEffect &&
+                    ref.effect === ref.effect &&
+                    ref.effect.target === b &&
+                    a.getAnimations().length === 0;
+                  anim.play();
+
+                  // Custom timeline with shifted originTime.
+                  const shifted = new DocumentTimeline({ originTime: 200 });
+                  const sEff = new KeyframeEffect(null, [{ opacity: 0 }, { opacity: 1 }], { duration: 1000 });
+                  const sAnim = new Animation(sEff, shifted);
+                  sAnim.play();
+
+                  // CSS animation exposes a live KeyframeEffect.
+                  const cssAnim = css.getAnimations()[0];
+                  const cssOk = cssAnim.timeline === document.timeline &&
+                    cssAnim.effect instanceof KeyframeEffect &&
+                    cssAnim.effect.target === css &&
+                    cssAnim.effect.getTiming().duration === 1000 &&
+                    cssAnim.effect.getTiming().fill === "forwards" &&
+                    cssAnim.effect.getKeyframes().length === 2;
+
+                  window.__state = { a, b, c, eff, anim, ref, shifted, sAnim, cssAnim, initialIdle, cssOk };
+                </script>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        try await page.prepare(session: session, now: { clock.withLock { $0 } })
+        #expect(page.diagnostics.isEmpty)
+
+        clock.withLock { $0 = start + .milliseconds(500) }
+        _ = try await page.evaluateConsole(
+            """
+            (() => {
+              const { a, b, c, eff, anim, ref, shifted, sAnim, cssAnim, initialIdle, cssOk } = window.__state;
+              const midOpacityA = getComputedStyle(a).opacity;
+              const midOpacityB = getComputedStyle(b).opacity;
+              const midComputed = eff.getComputedTiming();
+              const listMatch = a.getAnimations().length === 1 && a.getAnimations()[0] === anim;
+              const shiftedStart = sAnim.startTime;
+              const shiftedCurrent = sAnim.currentTime;
+              const shiftedNow = shifted.currentTime;
+
+              // setKeyframes and updateTiming on live effect update playback.
+              eff.setKeyframes([{ opacity: 0.2 }, { opacity: 0.6 }]);
+              const updatedOpacity = getComputedStyle(a).opacity;
+              eff.updateTiming({ duration: 2000 });
+              const retimedOpacity = getComputedStyle(a).opacity;
+
+              // Setting currentTime on an idle animation with a target keeps it paused.
+              const seekIdle = new Animation(new KeyframeEffect(c, [{ opacity: 0 }, { opacity: 1 }], 1000));
+              seekIdle.currentTime = 400;
+              const seekPausedOk = seekIdle.playState === "paused" &&
+                seekIdle.startTime === null &&
+                seekIdle.currentTime === 400 &&
+                getComputedStyle(c).opacity === "0.4";
+
+              // Reassigning effect to another animation detaches it from the first.
+              const other = new Animation(eff);
+              const detached = anim.effect === null && other.effect === eff;
+
+              // Detaching effect from a CSS animation does not re-materialize it on read.
+              cssAnim.effect = null;
+              const cssDetached = cssAnim.effect === null;
+
+              // Setting timeline to null pauses and preserves currentTime.
+              ref.timeline = null;
+              const nullTlOk = ref.timeline === null && ref.playState === "paused" && ref.currentTime === 500;
+
+              document.title = [
+                initialIdle,
+                cssOk,
+                midOpacityA === midOpacityB && midOpacityA === "0.5",
+                midComputed.localTime === 500 && midComputed.progress === 0.5 && midComputed.currentIteration === 0,
+                listMatch,
+                shiftedStart === -200 && shiftedCurrent === 500 && shiftedNow === 300,
+                updatedOpacity === "0.4",
+                retimedOpacity === "0.3",
+                seekPausedOk,
+                detached,
+                cssDetached,
+                nullTlOk,
+              ].join("|");
+            })();
+            """,
+            in: page.console,
+            session: session
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true|true|true|true|true|true|true|true|true|true|true|true")
+    }
+
+    @Test func animationPersistAndCommitStyles() async throws {
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <style>
+                  #box { width: 40px; height: 20px; opacity: 0; }
+                  #hidden { display: none; }
+                  #pseudo::before { content: "x"; opacity: 0; }
+                </style>
+                <div id="box"></div>
+                <div id="hidden"></div>
+                <div id="pseudo"></div>
+                <script>
+                  const box = document.getElementById("box");
+                  const hidden = document.getElementById("hidden");
+                  const pseudo = document.getElementById("pseudo");
+                  const detached = document.createElement("div");
+
+                  const anim = box.animate(
+                    [{ opacity: 0, backgroundColor: "rgb(255, 0, 0)" }, { opacity: 1, backgroundColor: "rgb(0, 0, 255)" }],
+                    { duration: 1000, fill: "forwards" }
+                  );
+                  const beforePersist = anim.replaceState;
+                  anim.persist();
+                  const afterPersist = anim.replaceState;
+
+                  anim.pause();
+                  anim.currentTime = 500;
+                  anim.commitStyles();
+                  anim.cancel();
+
+                  // commitStyles error cases.
+                  let detachedErr = "";
+                  try {
+                    const da = new Animation(new KeyframeEffect(detached, [{ opacity: 1 }], 100));
+                    da.commitStyles();
+                  } catch (e) { detachedErr = e.name; }
+
+                  let hiddenErr = "";
+                  try {
+                    const ha = new Animation(new KeyframeEffect(hidden, [{ opacity: 1 }], 100));
+                    ha.commitStyles();
+                  } catch (e) { hiddenErr = e.name; }
+
+                  let pseudoErr = "";
+                  try {
+                    const pa = new Animation(new KeyframeEffect(pseudo, [{ opacity: 1 }], { duration: 100, pseudoElement: "::before" }));
+                    pa.commitStyles();
+                  } catch (e) { pseudoErr = e.name; }
+
+                  document.title = [
+                    beforePersist,
+                    afterPersist,
+                    box.style.opacity,
+                    box.style.backgroundColor,
+                    getComputedStyle(box).opacity,
+                    detachedErr,
+                    hiddenErr,
+                    pseudoErr,
+                  ].join("|");
+                </script>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        try await page.prepare(session: session, now: { clock.withLock { $0 } })
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title
+                == "active|persisted|0.5|rgb(128, 0, 128)|0.5|InvalidStateError|InvalidStateError|NoModificationAllowedError"
+        )
+    }
 }

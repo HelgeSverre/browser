@@ -1,9 +1,36 @@
 import Foundation
+import Graphics
 import HTML
+import Layout
 import Networking
+import Synchronization
 import Testing
 
 @testable import Web
+
+private final class StubAudioOutput: AudioOutput, @unchecked Sendable {
+    var muted = false
+    private(set) var playing = false
+    private let onPlay: () -> Void
+    private let finish: @Sendable (Bool) -> Void
+
+    init(data: Data, onPlay: @escaping () -> Void, finish: @escaping @Sendable (Bool) -> Void) {
+        self.onPlay = onPlay
+        self.finish = finish
+        _ = data
+    }
+
+    func play() -> Bool {
+        playing = true
+        onPlay()
+        return true
+    }
+
+    func pause() { playing = false }
+    func stop() { playing = false }
+    func setOutputDevice(_ routingID: String?) throws {}
+    func complete() { finish(true) }
+}
 
 @Suite struct VideoElementTests {
     @Test func sourceSelectionKeepsAnExplicitEmptySourceAndSkipsUnsupportedCandidates() throws {
@@ -85,5 +112,315 @@ import Testing
         try await page.prepare(session: BrowserSession())
         #expect(page.diagnostics.isEmpty)
         #expect(page.title == "media-video")
+    }
+
+    @Test func audioConstructorPlaysSoundAndSetsMediaErrorOnFailure() async throws {
+        let played = Mutex(0)
+        let session = BrowserSession()
+        let vttAudioData = Data("RIFF".utf8).base64EncodedString()
+        let page = Page(
+            html: """
+                <script>
+                  const a = new Audio("data:audio/wav;base64,\(vttAudioData)");
+                  const checks = [
+                    Audio.prototype === HTMLAudioElement.prototype,
+                    a instanceof HTMLAudioElement,
+                    a instanceof HTMLMediaElement,
+                    a.preload === "auto",
+                    a.src.startsWith("data:audio/wav;base64,"),
+                    MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED === 4,
+                    MediaError.prototype.MEDIA_ERR_ABORTED === 1,
+                    Object.prototype.hasOwnProperty.call(TimeRanges.prototype, "length"),
+                    Object.prototype.hasOwnProperty.call(TimeRanges.prototype, "start"),
+                    Object.prototype.hasOwnProperty.call(TimeRanges.prototype, "end"),
+                  ];
+                  let badConstruct = 0;
+                  for (const fn of [() => new MediaError(), () => new TimeRanges()]) {
+                    try { fn(); } catch (e) { if (e instanceof TypeError) badConstruct++; }
+                  }
+                  checks.push(badConstruct === 2);
+                  let rangeErr = "";
+                  try { a.buffered.start(0); } catch (e) { rangeErr = e.name; }
+                  checks.push(rangeErr === "IndexSizeError");
+                  window.__audio = a;
+                  window.__checks = checks;
+                  window.__log = [];
+                  a.addEventListener("playing", () => window.__log.push("playing"));
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        page.audio.activated = true
+        page.audio.makeOutput = { data, finish in
+            StubAudioOutput(data: data, onPlay: { played.withLock { $0 += 1 } }, finish: finish)
+        }
+        try await page.prepare(session: session)
+        _ = try await page.evaluateConsole(
+            "window.__audio.play().then(() => window.__log.push('resolved'));",
+            in: page.console,
+            session: session
+        )
+        for _ in 0..<20 {
+            if played.withLock({ $0 }) > 0 { break }
+            _ = try await page.runDueTask(session: session)
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        _ = try await page.evaluateConsole(
+            "document.title = window.__checks.every(Boolean) + '|' + window.__log.join(',');",
+            in: page.console,
+            session: session
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(played.withLock { $0 } == 1)
+        #expect(page.title == "true|playing,resolved")
+
+        // Verify failure populates a real MediaError instance.
+        page.audio.makeOutput = { _, _ in throw CocoaError(.fileReadCorruptFile) }
+        _ = try await page.evaluateConsole(
+            """
+            const bad = new Audio("data:audio/wav;base64,\(vttAudioData)");
+            bad.play().catch(e => {
+              document.title = (bad.error instanceof MediaError) + '|' + bad.error.code + '|' + e.name;
+            });
+            """,
+            in: page.console,
+            session: session
+        )
+        for _ in 0..<20 {
+            _ = try await page.runDueTask(session: session)
+            if page.title.hasPrefix("true|4|") { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(page.title == "true|4|NotSupportedError")
+    }
+
+    @Test func webVTTParserHandlesHeaderNotesTimestampsAndSettings() {
+        let vtt = """
+            \u{FEFF}WEBVTT - Sample
+
+            NOTE comment block
+            ignored line
+
+            STYLE
+            ::cue { color: white; }
+
+            intro
+            00:00.500 --> 00:02.000 align:start line:10% size:80%
+            Hello world
+            Second line
+
+            00:01:05.250 --> 00:01:08.000
+            Later line
+            """
+        let cues = WebVTTParser.parse(vtt)
+        #expect(cues.count == 2)
+        #expect(cues[0].id == "intro")
+        #expect(cues[0].startTime == 0.5)
+        #expect(cues[0].endTime == 2.0)
+        #expect(cues[0].text == "Hello world\nSecond line")
+        #expect(cues[0].align == "start")
+        #expect(cues[0].line == 10)
+        #expect(!cues[0].snapToLines)
+        #expect(cues[0].size == 80)
+        #expect(cues[1].startTime == 65.25)
+        #expect(cues[1].endTime == 68.0)
+        #expect(cues[1].text == "Later line")
+    }
+
+    @Test func textTracksVTTCueAndWebVTTCaptionsShowAtCueTimes() async throws {
+        let vtt = """
+            WEBVTT
+
+            c1
+            00:00.000 --> 00:02.000
+            First caption
+
+            c2
+            00:02.000 --> 00:04.000
+            Second caption
+            """
+        let encoded = Data(vtt.utf8).base64EncodedString()
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <video id="v" width="320" height="180">
+                  <track id="t" kind="captions" srclang="en" label="English" default src="data:text/vtt;base64,\(encoded)">
+                </video>
+                <script>
+                  const v = document.getElementById("v");
+                  const tEl = document.getElementById("t");
+                  const checks = [
+                    Object.getPrototypeOf(VTTCue.prototype) === TextTrackCue.prototype,
+                    Object.getPrototypeOf(TextTrackCue.prototype) === EventTarget.prototype,
+                    Object.getPrototypeOf(TextTrack.prototype) === EventTarget.prototype,
+                    Object.getPrototypeOf(TextTrackList.prototype) === EventTarget.prototype,
+                    HTMLTrackElement.LOADED === 2,
+                    v.textTracks instanceof TextTrackList,
+                    v.textTracks.length === 1,
+                    tEl.track === v.textTracks[0],
+                    tEl.track.mode === "showing",
+                    Object.prototype.hasOwnProperty.call(HTMLMediaElement.prototype, "textTracks"),
+                    Object.prototype.hasOwnProperty.call(HTMLMediaElement.prototype, "addTextTrack"),
+                  ];
+                  const added = v.addTextTrack("metadata", "Meta", "en");
+                  const manualCue = new VTTCue(1, 3, "Manual");
+                  manualCue.id = "m1";
+                  added.addCue(manualCue);
+                  checks.push(
+                    v.textTracks.length === 2 &&
+                    added.cues.length === 1 &&
+                    added.cues.getCueById("m1") === manualCue &&
+                    manualCue.getCueAsHTML() instanceof DocumentFragment &&
+                    manualCue.getCueAsHTML().textContent === "Manual"
+                  );
+                  added.mode = "disabled";
+                  checks.push(added.cues === null && added.activeCues === null);
+                  window.__captionEvents = [];
+                  tEl.track.oncuechange = () => window.__captionEvents.push("cue:" + tEl.track.activeCues.length);
+                  tEl.addEventListener("load", () => {
+                    window.__captionEvents.push("loaded:" + tEl.track.cues.length);
+                    document.title = checks.every(Boolean) + "|" + window.__captionEvents.join(",");
+                  });
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        for _ in 0..<20 {
+            if page.title.hasPrefix("true|") { break }
+            _ = try await page.runDueTask(session: session)
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title.hasPrefix("true|"))
+        #expect(page.title.contains("loaded:2"))
+
+        // At t = 0, "First caption" is active and painted inside the video box.
+        let layout0 = page.makeLayout(viewport: CGSize(width: 400, height: 300))
+        let texts0 = layout0.paint(scroll: 0).displayList.commands.compactMap { command -> String? in
+            guard case .text(let s, _, _, _, _) = command else { return nil }
+            return s
+        }
+        #expect(texts0.contains("First caption"))
+        #expect(!texts0.contains("Second caption"))
+
+        // Advancing time to 2.5s swaps the active cue and painted caption to "Second caption".
+        try await {
+            guard let scripts = page.scripts,
+                let videoNode = page.document.descendants.first(where: { $0.tag == "video" })
+            else { return }
+            try scripts.textTracks.updateActiveCues(for: videoNode, currentTime: 2.5, in: scripts)
+        }()
+        let layout1 = page.makeLayout(viewport: CGSize(width: 400, height: 300))
+        let texts1 = layout1.paint(scroll: 0).displayList.commands.compactMap { command -> String? in
+            guard case .text(let s, _, _, _, _) = command else { return nil }
+            return s
+        }
+        #expect(!texts1.contains("First caption"))
+        #expect(texts1.contains("Second caption"))
+    }
+
+    @Test func videoPlaybackQualityFrameCallbackAndPictureInPicture() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <video id="v" width="320" height="180"></video>
+                <script>
+                  const v = document.getElementById("v");
+                  const checks = [
+                    Object.prototype.hasOwnProperty.call(HTMLVideoElement.prototype, "getVideoPlaybackQuality"),
+                    Object.prototype.hasOwnProperty.call(HTMLVideoElement.prototype, "requestVideoFrameCallback"),
+                    Object.prototype.hasOwnProperty.call(HTMLVideoElement.prototype, "cancelVideoFrameCallback"),
+                    Object.prototype.hasOwnProperty.call(HTMLVideoElement.prototype, "requestPictureInPicture"),
+                    Object.prototype.hasOwnProperty.call(HTMLVideoElement.prototype, "disablePictureInPicture"),
+                    Object.prototype.hasOwnProperty.call(Document.prototype, "pictureInPictureEnabled"),
+                    Object.prototype.hasOwnProperty.call(Document.prototype, "pictureInPictureElement"),
+                    Object.prototype.hasOwnProperty.call(Document.prototype, "exitPictureInPicture"),
+                    Object.getPrototypeOf(PictureInPictureWindow.prototype) === EventTarget.prototype,
+                    Object.getPrototypeOf(PictureInPictureEvent.prototype) === Event.prototype,
+                  ];
+
+                  const q0 = v.getVideoPlaybackQuality();
+                  checks.push(q0 instanceof VideoPlaybackQuality && q0.totalVideoFrames === 0 && q0.droppedVideoFrames === 0 && q0.corruptedVideoFrames === 0);
+
+                  let badCb = false;
+                  try { v.requestVideoFrameCallback("nope"); } catch (e) { badCb = e instanceof TypeError; }
+                  checks.push(badCb);
+
+                  const canceledHandle = v.requestVideoFrameCallback(() => { window.__canceledRan = true; });
+                  v.cancelVideoFrameCallback(canceledHandle);
+                  const liveHandle = v.requestVideoFrameCallback((now, meta) => {
+                    window.__frameMeta = meta;
+                  });
+                  checks.push(liveHandle > canceledHandle && canceledHandle >= 1);
+
+                  window.__pipLog = [];
+                  v.onenterpictureinpicture = e => window.__pipLog.push("enter:" + (e instanceof PictureInPictureEvent) + ":" + e.pictureInPictureWindow.width);
+                  v.onleavepictureinpicture = e => window.__pipLog.push("leave:" + (e instanceof PictureInPictureEvent));
+
+                  Promise.all([
+                    v.requestPictureInPicture().catch(e => window.__pipLog.push("unready:" + e.name)),
+                    document.exitPictureInPicture().catch(e => window.__pipLog.push("exitEmpty:" + e.name)),
+                  ]).then(() => {
+                    document.title = checks.every(Boolean) + "|" + window.__pipLog.join(",");
+                  });
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true|unready:InvalidStateError,exitEmpty:InvalidStateError")
+
+        // Simulate metadata ready + a presented video frame, then test rVFC and PiP enter/exit.
+        if let scripts = page.scripts,
+            let videoNode = page.document.descendants.first(where: { $0.tag == "video" })
+        {
+            let el = scripts.video.element(for: videoNode)
+            el.readyState = 4
+            el.naturalSize = CGSize(width: 640, height: 360)
+            el.totalVideoFrames = 1
+            scripts.videoFrames.notifyFrame(
+                for: videoNode,
+                mediaTime: 0.5,
+                width: 640,
+                height: 360,
+                presentedFrames: 1,
+                in: scripts
+            )
+        }
+        _ = try await page.evaluateConsole(
+            """
+            (async () => {
+              const v = document.getElementById("v");
+              const q1 = v.getVideoPlaybackQuality();
+              const win = await v.requestPictureInPicture();
+              const active = document.pictureInPictureElement === v && win instanceof PictureInPictureWindow && win.width === 640 && win.height === 360;
+              await document.exitPictureInPicture();
+              const exited = document.pictureInPictureElement === null;
+              v.disablePictureInPicture = true;
+              let disabledErr = "";
+              try { await v.requestPictureInPicture(); } catch (e) { disabledErr = e.name; }
+              document.title = [
+                q1.totalVideoFrames === 1,
+                window.__canceledRan !== true,
+                window.__frameMeta.presentedFrames === 1 && window.__frameMeta.mediaTime === 0.5 && window.__frameMeta.width === 640,
+                active,
+                exited,
+                disabledErr === "InvalidStateError",
+                window.__pipLog.includes("enter:true:640"),
+                window.__pipLog.includes("leave:true"),
+              ].join("|");
+            })();
+            """,
+            in: page.console,
+            session: session
+        )
+        try await page.settle(evaluating: [], for: .milliseconds(20), session: session)
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true|true|true|true|true|true|true|true")
     }
 }
