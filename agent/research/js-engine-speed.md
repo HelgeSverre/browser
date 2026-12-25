@@ -472,22 +472,43 @@ Memory on a page with many host wrappers has not been measured.
 
 ### 3.0 Finished code
 
-Steps 1 to 3 are done. Where the code differs from the sections below, this table is right.
+Steps 1 to 4 are done. Where the code differs from the sections below, this table is right.
 
 | Topic | Finished code | Reason |
 |---|---|---|
 | Shared parts | `ValueStorage.swift`, `Arithmetic.swift`, `ElementAccess.swift`, `EnvironmentCache.swift`. They take registers, objects, scopes and cache pointers, never a node or a frame | Both engines use them until step 9. |
 | `JSEnvironmentCache` | Holds the packed name itself, so a hit and a slot check read the cache only. The general lookup needs the `JSIdentifier` of the site, which step 6 adds as an operand or a pool | The name index of the plan would need a second table on every check. |
 | Instruction table | `JSOpcode.format` in `Bytecode.swift`: the operand kinds of each opcode and whether the next instruction can run. `JSBytecodeAssembler.emit` checks its arguments against it, and `defect` and `disassembly` walk it | A new opcode is one enum case and one line. A new operand kind is one case that the disassembler and verifier must handle to compile. |
-| Opcodes so far | Those of step 4: constants, moves, arithmetic, comparison, branches, `loop`, `return`, `throw` | Others come with the step that runs them. |
+| Opcodes so far | Those of step 4 | Others come with the step that runs them. |
 | Fixed length | Every opcode has a fixed number of words. Anything of variable length is a register window (first register, count) or an index into a pool of the code | The loop and the code generator advance by a constant. |
 | Flags in word 0 | Unused, and the verifier requires zero. A negated branch is an opcode of its own | The loop reads no second field to decide a branch. |
 | Back edges | Only `loop` jumps back, and it charges at least one step. All other jumps go forward | No code can run for ever without charging. |
 | `JSCode` | Superclass of `JSCompiledFunction` and `JSBytecode` with name, strictness and referrer. `JSFrame.code` has this type | `activeReferrer` and traces walk frames of both engines. |
 | Frame region | `enter` puts its `JSFrame` there too, so all frames are in one place. `JSFrame` has only the fields that the tree uses. Step 4 adds the others | Unused fields would cost the tree path stores on every call. |
-| Slots -2 and -1 | The verifier knows them, but the tree path does not reserve them | The tree has no use for them. |
+| Slots -2 and -1 | `JSCode.leadingRegisterCount` says how many a call reserves. The tree and most bytecode need none, and code that reads `this` needs slot -1. Nothing writes slot -2 before step 7 | Clearing two unused slots added about 65 instructions to a call. |
 | Region growth | `JSStackRegion` opens its address space in steps (1 MiB for registers, 256 KiB for frames). `endActivation` gives back all but the first step, with `MADV_FREE_REUSABLE` | The one limit check of a call also finds out how much memory was used. |
 | Stack check | `enter` checks `NativeStackLimit.hasSpace`, which no longer makes its caller carry a stack protector | Calls execute no more instructions than before. |
+
+Step 4:
+
+| Topic | Finished code | Reason |
+|---|---|---|
+| Which engine runs a function | `node.compiled` is a `JSCode`. `compile` tries `JSBytecodeCompiler` first, and the tree compiler takes the function if that throws `unsupportedSyntax`. If the native stack is too short to compile, the call throws a RangeError and a later call tries again. `JS_BYTECODE=0` in the environment turns the bytecode compiler off | |
+| Supported so far | Functions with plain parameters whose names all live in registers: no captured, global or function names, no `arguments`. Statements and expressions of step 4 only | Steps 5 to 8 remove the rest. |
+| Constant operands | A distance in bytes, as for registers | The loop adds it without a multiplication. |
+| `JSFrame.instruction` | The loop stores it only in the functions of `ExecuteSlowPaths.swift`, before anything that can throw, call or take a trace. `JSBytecode.positions` maps it to a source position | Number instructions store nothing in the frame. |
+| `JSValueWords` in `ValueStorage.swift` | The payload and tag of a `JSValue`, which the loop reads and writes directly. A tag that is not exactly the one of a number goes to the slow path, which looks at the value itself. A test checks the layout | Reading the enum costs one instruction more for each operand, and storing it became a call. |
+| `@_transparent` helpers | The helpers of the loop, `JSNumericOperation.apply` and `compare`, and `JSNumber.toInt32` | The optimizer stops inlining ordinary functions into one as long as `execute`, even with `@inline(__always)`. |
+| Out-of-line helpers that `throw` without need | The functions that release or copy a value | The loop would save the error register around the call in the common path. |
+| `toInt32` | The `fjcvtzs` instruction on arm64 | It does the whole conversion of the specification. |
+| Conditions of loops | Compiled twice, in front of the loop and at its end | One jump for each iteration. |
+| `++` and `--` with a result | `postIncrement` and `postDecrement` are opcodes | Three instructions otherwise. |
+
+The release assembly of `execute` has one jump table without a range check, no `swift_retain` or `swift_release`, and a native frame of 96 bytes. The debug build needs 9.3 KB, which matters until calls stop recursing in step 7. Common opcodes take 15 to 31 machine instructions on numbers, 6 of them for the dispatch: `add` 28, `addNumber` 24, `bitwiseAnd` 31, `move` 22, `increment` 16, `jumpIfNotLessNumber` 18, `loop` 15.
+
+Decision point: `js.sum` takes 0.53 of its earlier time. Scripts with nested loops, floats, remainders and bit operations take 0.50 to 0.56 of the cycles of the tree, and fewer than qjs and node without its compilers. A call of a function with one operator takes about 9% more cycles than in the tree.
+
+The benchmark `objects/property-writes` depends on where the native stack starts: one and the same binary took 909 or 1356 thousand cycles for a different length of its path. Compare shells with paths of equal length.
 
 Operand kinds that the remaining groups need, all one word each: read cache, write cache and environment cache (an index in the array of the code), window (first register, followed by a count), handler-independent pool entries (names, blocks, functions, regular expressions, literal plans, switches, jump tables, evaluated syntax), and a small immediate (completion kind, resume point). The verifier checks each index against the count of its array.
 
