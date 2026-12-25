@@ -926,7 +926,7 @@ final class GPUCompositor {
         let plainLayer = layer?.isPlainLayer == true
         let hasFilters = layer.map { $0.hasSpatialFilters || !($0.colorMatrices?.isEmpty ?? true) } ?? false
         let transparencyLayer = layer != nil && !hasFilters && !plainLayer
-        for command in commands {
+        for command in DrawCommand.exposingBackdrops(in: commands) {
             let isolated = command.isolatedText(
                 underIntegralClip: !transparencyLayer && clips.allIntegral
                     ? pixelRect(clips.currentBounds, scale: 1 / scale)
@@ -1107,7 +1107,7 @@ final class GPUCompositor {
                     ) {
                         continue
                     }
-                    effects.backdrop = nil
+                    effects.removeBackdrop()
                 }
                 if let direct = effects.directShadows(for: commands) {
                     for shadow in direct where shadow.color.w > 0 {
@@ -1584,7 +1584,7 @@ final class GPUCompositor {
         let filtered = try filteredBackdrop(
             in: plan.source,
             filters: backdrop.filters,
-            scale: scale,
+            scale: plan.filterScale,
             context: context
         )
         let isComplex = effects.needsRasterization || effects.hasSpatialFilters

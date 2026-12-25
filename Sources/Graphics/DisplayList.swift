@@ -384,6 +384,10 @@ public struct GroupEffects: Sendable {
     package var blendMode = BlendMode.normal
     /// Filters the pixels behind the group. Its commands paint over the result.
     package var backdrop: BackdropFilter?
+    /// The group is a Backdrop Root for a reason that its other effects do not show, such as `will-change`.
+    package var limitsBackdrop = false
+    /// Whether the group or a descendant filters pixels behind the group. Set when the group is built.
+    package var readsBackdrop = false
     /// Maps the group's page coordinates into its parent's.
     package var transform = Transform3D.identity
     package var transformEffect: TransformEffect?

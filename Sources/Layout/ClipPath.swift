@@ -18,6 +18,14 @@ struct BoxClip {
         return nil
     }
 
+    /// The clip as a shape for the surface of a group.
+    var shape: ClipShape {
+        switch outline {
+        case .rounded(let radii, _): ClipShape(path: radii.path(in: bounds), evenOdd: false)
+        case .path(let path, let evenOdd): ClipShape(path: path, evenOdd: evenOdd)
+        }
+    }
+
     func offset(by point: CGPoint) -> Self {
         let bounds = bounds.offsetBy(dx: point.x, dy: point.y)
         guard case .path(let path, let evenOdd) = outline else {

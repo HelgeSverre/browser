@@ -170,7 +170,7 @@ final class SoftwarePass {
             for _ in clips { context.restoreGState() }
         }
 
-        for command in commands {
+        for command in DrawCommand.exposingBackdrops(in: commands) {
             let isolated = command.isolatedText(
                 underIntegralClip: bitmapOrigin != nil && clips.allSatisfy { $0 == .integral }
                     ? currentClipCSS() : nil
@@ -356,7 +356,7 @@ final class SoftwarePass {
                     {
                         continue
                     }
-                    effects.backdrop = nil
+                    effects.removeBackdrop()
                 }
                 if effects.blendMode != .normal, let bitmapOrigin {
                     try blend(
@@ -508,7 +508,7 @@ final class SoftwarePass {
         guard case .group(let frame, var effects, let commands) = group else { return }
         let mode = effects.blendMode
         effects.blendMode = .normal
-        effects.backdrop = nil
+        effects.removeBackdrop()
         var layer = try rasterize([.group(bounds: frame, effects: effects, commands: commands)], in: bounds)
         if coversPixels, layer.composite(into: context, at: position, blend: mode.mix) { return }
         // Replacing the pixels applies the partial coverage of the clip once.

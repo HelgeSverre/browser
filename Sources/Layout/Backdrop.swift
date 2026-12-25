@@ -1,5 +1,6 @@
 import CSS
 import CoreGraphics
+import Foundation
 import Graphics
 
 /// Filter Effects 2 §2. The element filters what is behind its border box and paints its own
@@ -9,6 +10,25 @@ extension Box {
     var hasBackdropFilter: Bool {
         guard let value = style["backdrop-filter"], value.lowercased() != "none" else { return false }
         return node.parent?.tag != "#document"
+    }
+
+    /// Filter Effects 2 §2.1. Whether the element is a Backdrop Root, which the filters of its descendants
+    /// do not see past. An animation counts as a hint in `will-change` for as long as it applies.
+    var limitsBackdrop: Bool {
+        if hasClipPath || hasImageMask || hasBackdropFilter || blendMode != .normal || opacityEffect != nil {
+            return true
+        }
+        if let filter = style["filter"], filter.lowercased() != "none" { return true }
+        if let opacity = style["opacity"], (normalizedComponent(opacity) ?? 1) < 1 { return true }
+        guard let hints = style["will-change"]?.lowercased() else { return false }
+        return splitTopLevel(hints, separator: ",").contains { hint in
+            switch hint.trimmingCharacters(in: .whitespacesAndNewlines) {
+            case "opacity", "filter", "backdrop-filter", "-webkit-backdrop-filter", "mix-blend-mode",
+                "clip-path", "-webkit-clip-path", "mask", "-webkit-mask", "mask-image", "-webkit-mask-image":
+                true
+            default: false
+            }
+        }
     }
 
     /// The filters for the pixels behind the box, whose border box has the given bounds on the page.

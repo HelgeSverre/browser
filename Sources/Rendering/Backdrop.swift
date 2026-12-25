@@ -26,6 +26,8 @@ extension GroupEffects {
 struct BackdropPlan {
     /// The device pixels that the blur reads. It mirrors them at the edges.
     let source: CGRect
+    /// The device pixels in a unit of the filters, which use the coordinate system of the element.
+    let filterScale: Double
     /// The device pixels that the filters of the element need.
     let input: CGRect
     /// The border box on the page, whose alpha is the coverage of the filtered pixels.
@@ -46,6 +48,8 @@ struct BackdropPlan {
         else { return nil }
         source = pixelRect(area, scale: scale).integral.intersection(surface)
         guard !source.isNull, !source.isEmpty else { return nil }
+        let center = CGPoint(x: backdrop.area.midX, y: backdrop.area.midY)
+        filterScale = scale * effects.transform.scale(at: center)
         let content = effects.ofContent
         let paint = DrawCommand.paintBounds(of: commands) ?? .null
         let contentBounds = effects.transform.projectedBounds(of: paint.isNull ? backdrop.area : paint)
@@ -105,7 +109,7 @@ extension SoftwarePass {
             ),
             var layer = Raster(context, in: plan.source.offsetBy(dx: -origin.x, dy: -origin.y))
         else { return false }
-        layer.applyFilters(backdrop.filters, scale: scale, mirrorsEdges: true)
+        layer.applyFilters(backdrop.filters, scale: plan.filterScale, mirrorsEdges: true)
         layer = layer.cropped(from: plan.source, to: plan.input)
         layer.multiply(by: try rasterize(plan.shape, in: plan.input))
         if !effects.paintsBackdropDirectly {

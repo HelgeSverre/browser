@@ -127,6 +127,8 @@ private final class PaintPass {
     private var deferred: [ObjectIdentifier: () -> Void] = [:]
     /// Parts of the painted lines that wait for the box of their inline stacking context.
     private var inlineLayers: [ObjectIdentifier: InlineLayer] = [:]
+    /// Whether an element filters its backdrop.
+    private var readsBackdrop = false
     /// The root element, if its effects also apply to the canvas background.
     private let canvasGroup: Box?
 
@@ -594,9 +596,10 @@ private final class PaintPass {
             parentPerspective: parentPerspective,
             clipPath: pageClip,
             isolates: order?.isolated.contains(ObjectIdentifier(box)) == true,
-            backdrop: isHidden || in3DContext ? nil : box.backdropFilter(at: bounds, in: local, space: space),
+            backdrop: isHidden ? nil : box.backdropFilter(at: bounds, in: local, space: space),
             recording: recording
         )
+        if effects?.backdrop != nil { readsBackdrop = true }
         let boxTransform = effects?.currentTransform ?? .identity
         let childPerspective = box.childPerspective(in: rect)
         let step = context.transform3D.entering(
@@ -659,6 +662,23 @@ private final class PaintPass {
         if let ellipsized { elidedAtomics.formUnion(ellipsized.hidden) }
         // Transparent boxes retain their hit regions and focusability.
         defer {
+            var effects = effects
+            var clipsDirectly = clipsDirectly
+            if readsBackdrop, box.limitsBackdrop,
+                result.displayList.commands[start...].contains(where: \.readsBackdrop)
+            {
+                // The filters of the descendants must not see past a surface with these effects.
+                var limited = effects ?? GroupEffects(opacity: 1)
+                limited.limitsBackdrop = true
+                if clipsDirectly, limited.filters.isEmpty,
+                    case .clip(let rect, let radii) = result.displayList.commands[start]
+                {
+                    result.displayList.commands.remove(at: start)
+                    limited.clipShape = ClipShape(path: radii.path(in: rect), evenOdd: false)
+                    clipsDirectly = false
+                }
+                effects = limited
+            }
             // Elision affects only paint. Preserve all child geometry and
             // hit regions, including those behind the marker.
             if !elidedAtomics.isEmpty, elidedAtomics.contains(ObjectIdentifier(box)) {
@@ -1301,6 +1321,7 @@ private final class PaintPass {
             )
         {
             result.displayList.append(child, at: target.origin, clippedTo: contentClip.bounds)
+            readsBackdrop = readsBackdrop || child.commands.contains(where: \.readsBackdrop)
             result.embeddedDisplayLists.append(child)
             if !target.skipHits {
                 interactions.recordHit(
@@ -1541,12 +1562,9 @@ extension Engine {
             return nil
         }
         var effects = base ?? GroupEffects(opacity: 1)
-        effects.clipShape = clipPath?.path.map { ClipShape(path: $0.path, evenOdd: $0.evenOdd) }
         effects.backdrop = backdrop
         // The shape also clips the backdrop.
-        if backdrop != nil, let clipPath, case .rounded(let radii, _) = clipPath.outline {
-            effects.clipShape = ClipShape(path: radii.path(in: clipPath.bounds), evenOdd: false)
-        }
+        if backdrop != nil || clipPath?.path != nil { effects.clipShape = clipPath?.shape }
         effects.transform = transform
         effects.transformEffect = liveTransform?.sample
         effects.transformRelease = liveTransform?.release
@@ -1627,6 +1645,7 @@ extension Array where Element == DrawCommand {
         var effects = effects
         let hasDescendantTransform = DrawCommand.hasTransformEffect(in: contents)
         effects.hasDescendantTransformEffect = hasDescendantTransform
+        effects.readsBackdrop = effects.readsBackdrop(under: contents)
         let hasLiveTransform = effects.transformEffect != nil || hasDescendantTransform
         guard var bounds = effects.paintBounds(of: contents) else {
             if hasLiveTransform {

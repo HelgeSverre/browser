@@ -103,6 +103,13 @@ public struct Transform3D: Sendable, Equatable {
         return CGRect(x: xs.min()!, y: ys.min()!, width: xs.max()! - xs.min()!, height: ys.max()! - ys.min()!)
     }
 
+    /// How much the transform enlarges lengths around a point, on average over all directions.
+    package func scale(at point: CGPoint) -> Double {
+        let h = homography
+        let depth = abs(h[0].z * point.x + h[1].z * point.y + h[2].z)
+        return depth > Self.nearPlane ? (abs(h.determinant) / (depth * depth * depth)).squareRoot() : 1
+    }
+
     /// The part of the plane that can reach `area` in the parent space. A
     /// projective map that cannot be inverted keeps the whole plane.
     package func preimage(of area: CGRect) -> CGRect {
@@ -119,6 +126,11 @@ public struct Transform3D: Sendable, Equatable {
     package func converting(_ rect: CGRect, from other: Transform3D) -> CGRect? {
         guard !isSingular else { return nil }
         return Transform3D(planar: homography.inverse * other.homography).projectedBounds(of: rect)
+    }
+
+    /// Self applied after `other`, which flattens onto the plane of self.
+    package func concatenating(flattened other: Transform3D) -> Transform3D {
+        Transform3D(planar: homography * other.homography)
     }
 
     /// The transform for the contents of a box that does not preserve their depth.
