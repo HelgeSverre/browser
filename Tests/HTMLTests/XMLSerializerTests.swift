@@ -69,4 +69,106 @@ import Testing
             try XMLSerializer().serializeToString(root)
         }
     }
+
+    @Test func shadowedPrefixesDoNotLeakStaleAncestorBindings() throws {
+        let document = Node.emptyDocument()
+        let root = try document.createElement(named: "root", namespace: .other(nil))
+        root.updateAttribute(
+            QualifiedName("p", namespace: QualifiedName.xmlns, prefix: "xmlns"),
+            value: "urn:one"
+        )
+        let child = try document.createElement(named: "child", namespace: .other(nil))
+        child.updateAttribute(
+            QualifiedName("p", namespace: QualifiedName.xmlns, prefix: "xmlns"),
+            value: "urn:two"
+        )
+        child.updateAttribute(QualifiedName("old", namespace: "urn:one", prefix: "p"), value: "1")
+        child.updateAttribute(QualifiedName("new", namespace: "urn:two", prefix: "p"), value: "2")
+
+        let restored = try document.createElement(named: "restored", namespace: .other(nil))
+        restored.updateAttribute(
+            QualifiedName("p", namespace: QualifiedName.xmlns, prefix: "xmlns"),
+            value: "urn:one"
+        )
+        child.append(restored)
+        root.append(child)
+        document.append(root)
+
+        #expect(
+            try XMLSerializer().serializeToString(document)
+                == "<root xmlns:p=\"urn:one\"><child xmlns:p=\"urn:two\" xmlns:ns1=\"urn:one\" ns1:old=\"1\" p:new=\"2\"><restored xmlns:p=\"urn:one\"/></child></root>"
+        )
+    }
+
+    @Test func avoidsPrefixCollisionsWhilePreservingPreferredAttributePrefixes() throws {
+        let document = Node.emptyDocument()
+        let root = try document.createElement(named: "root", namespace: .other(nil))
+        root.updateAttribute(
+            QualifiedName("p", namespace: QualifiedName.xmlns, prefix: "xmlns"),
+            value: "urn:one"
+        )
+        root.updateAttribute(
+            QualifiedName("ns1", namespace: QualifiedName.xmlns, prefix: "xmlns"),
+            value: "urn:existing"
+        )
+
+        let elementCollision = try document.createElement(named: "p:item", namespace: .other("urn:one"))
+        elementCollision.updateAttribute(
+            QualifiedName("flag", namespace: "urn:two", prefix: "p"),
+            value: "a"
+        )
+        elementCollision.updateAttribute(QualifiedName("extra", namespace: "urn:three"), value: "b")
+
+        let preferredAttribute = try document.createElement(named: "plain", namespace: .other(nil))
+        preferredAttribute.updateAttribute(
+            QualifiedName("tag", namespace: "urn:four", prefix: "p"),
+            value: "c"
+        )
+
+        let siblingAttribute = try document.createElement(named: "attrs", namespace: .other(nil))
+        siblingAttribute.updateAttribute(
+            QualifiedName("first", namespace: "urn:one", prefix: "p"),
+            value: "1"
+        )
+        siblingAttribute.updateAttribute(
+            QualifiedName("second", namespace: "urn:five", prefix: "p"),
+            value: "2"
+        )
+
+        root.append(elementCollision)
+        root.append(preferredAttribute)
+        root.append(siblingAttribute)
+        document.append(root)
+
+        #expect(
+            try XMLSerializer().serializeToString(document)
+                == "<root xmlns:p=\"urn:one\" xmlns:ns1=\"urn:existing\"><p:item xmlns:ns2=\"urn:two\" ns2:flag=\"a\" xmlns:ns3=\"urn:three\" ns3:extra=\"b\"/><plain xmlns:p=\"urn:four\" p:tag=\"c\"/><attrs p:first=\"1\" xmlns:ns4=\"urn:five\" ns4:second=\"2\"/></root>"
+        )
+    }
+
+    @Test func handlesNullNamespaceXmlnsAndEmptyDefaultNamespaceDeclarations() throws {
+        let document = Node.emptyDocument()
+        let root = try document.createElement(named: "root", namespace: .other("urn:root"))
+        let redundantEmpty = try document.createElement(named: "inner", namespace: .other("urn:root"))
+        redundantEmpty.updateAttribute(
+            QualifiedName("xmlns", namespace: QualifiedName.xmlns),
+            value: ""
+        )
+        let resetToNone = try document.createElement(named: "bare", namespace: .other(nil))
+        resetToNone.updateAttribute(
+            QualifiedName("xmlns", namespace: QualifiedName.xmlns),
+            value: ""
+        )
+        let nullXmlns = try document.createElement(named: "fake", namespace: .other("urn:root"))
+        nullXmlns.setAttribute("xmlns", value: "urn:literal")
+        root.append(redundantEmpty)
+        root.append(resetToNone)
+        root.append(nullXmlns)
+        document.append(root)
+
+        #expect(
+            try XMLSerializer().serializeToString(document)
+                == "<root xmlns=\"urn:root\"><inner/><bare xmlns=\"\"/><fake xmlns=\"urn:literal\"/></root>"
+        )
+    }
 }

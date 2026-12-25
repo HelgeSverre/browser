@@ -40,14 +40,24 @@ package struct XMLSerializer {
         }
     }
 
-    /// A namespace prefix map keeps all declarations in encounter order. The
-    /// last declaration is preferred unless an existing node prefix remains
-    /// valid, which mirrors the specification's preferred-prefix operation.
+    /// A namespace prefix map keeps active declarations in encounter order.
+    /// Rebinding a prefix shadows any prior binding for that prefix so stale
+    /// ancestor declarations are never reused for a different namespace.
     private struct PrefixMap {
         private var prefixes: [Namespace: [String]] = [:]
+        private var bindings: [String: Namespace] = [:]
 
         mutating func add(_ prefix: String, for namespace: Namespace) {
-            prefixes[namespace, default: []].append(prefix)
+            if let previous = bindings[prefix] {
+                prefixes[previous]?.removeAll { $0 == prefix }
+                if prefixes[previous]?.isEmpty == true {
+                    prefixes.removeValue(forKey: previous)
+                }
+            }
+            bindings[prefix] = namespace
+            if namespace != .none {
+                prefixes[namespace, default: []].append(prefix)
+            }
         }
 
         func preferred(_ preferred: String?, for namespace: Namespace) -> String? {
@@ -57,7 +67,11 @@ package struct XMLSerializer {
         }
 
         func contains(_ prefix: String, for namespace: Namespace) -> Bool {
-            prefixes[namespace]?.contains(prefix) == true
+            bindings[prefix] == namespace
+        }
+
+        func isBound(_ prefix: String) -> Bool {
+            bindings[prefix] != nil
         }
     }
 
@@ -186,17 +200,21 @@ package struct XMLSerializer {
                 if prefix == "xmlns" { candidatePrefix = prefix }
 
                 if let candidatePrefix {
+                    if localPrefixes[candidatePrefix] == nil {
+                        localPrefixes[candidatePrefix] = namespace
+                    }
                     qualifiedName = "\(candidatePrefix):\(node.tag)"
                     if let localDefaultNamespace, localDefaultNamespace != Namespace(QualifiedName.xml) {
                         childNamespace = localDefaultNamespace
                     }
                     markup.append(qualifiedName)
                 } else if var prefix {
-                    if localPrefixes[prefix] != nil {
-                        prefix = generatedPrefix(for: namespace, map: &map)
+                    if localPrefixes[prefix] != nil || prefix == "xml" || prefix == "xmlns" {
+                        prefix = generatedPrefix(for: namespace, map: &map, localPrefixes: localPrefixes)
                     } else {
                         map.add(prefix, for: namespace)
                     }
+                    localPrefixes[prefix] = namespace
                     qualifiedName = "\(prefix):\(node.tag)"
                     markup.append(qualifiedName)
                     markup.append(" xmlns:\(prefix)=\"")
@@ -268,7 +286,8 @@ package struct XMLSerializer {
                     continue
                 }
                 let namespace = Namespace(attribute.value)
-                if namespace == Namespace(QualifiedName.xml)
+                if attribute.name.localName == "xml"
+                    || namespace == Namespace(QualifiedName.xml)
                     || map.contains(attribute.name.localName, for: namespace)
                 {
                     continue
@@ -306,11 +325,15 @@ package struct XMLSerializer {
                         }
                         if prefix == "xmlns" { candidatePrefix = "xmlns" }
                     } else if candidatePrefix == nil {
-                        if let prefix, localPrefixes[prefix] == nil {
+                        if let prefix, prefix != "xml", prefix != "xmlns", localPrefixes[prefix] == nil {
                             candidatePrefix = prefix
                             map.add(prefix, for: namespace)
                         } else {
-                            candidatePrefix = generatedPrefix(for: namespace, map: &map)
+                            candidatePrefix = generatedPrefix(
+                                for: namespace,
+                                map: &map,
+                                localPrefixes: localPrefixes
+                            )
                         }
                         if let candidatePrefix {
                             localPrefixes[candidatePrefix] = namespace
@@ -318,6 +341,8 @@ package struct XMLSerializer {
                             result.append(escaped(.unicode(namespace.string ?? ""), attribute: true))
                             result.append("\"")
                         }
+                    } else if let existing = candidatePrefix, localPrefixes[existing] == nil {
+                        localPrefixes[existing] = namespace
                     }
                 }
 
@@ -342,9 +367,16 @@ package struct XMLSerializer {
                 && map.contains(prefix, for: Namespace(attribute.value))
         }
 
-        private mutating func generatedPrefix(for namespace: Namespace, map: inout PrefixMap) -> String {
-            let prefix = "ns\(prefixIndex)"
-            prefixIndex += 1
+        private mutating func generatedPrefix(
+            for namespace: Namespace,
+            map: inout PrefixMap,
+            localPrefixes: [String: Namespace]
+        ) -> String {
+            var prefix: String
+            repeat {
+                prefix = "ns\(prefixIndex)"
+                prefixIndex += 1
+            } while map.isBound(prefix) || localPrefixes[prefix] != nil
             map.add(prefix, for: namespace)
             return prefix
         }
