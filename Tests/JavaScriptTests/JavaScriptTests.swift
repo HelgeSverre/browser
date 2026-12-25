@@ -1616,6 +1616,28 @@ struct JavaScriptTests {
         #expect(long.description == "object,true,TypeError")
     }
 
+    @Test("values of an invalidated context lose their properties and stay the kind of object they were")
+    func valuesOfInvalidatedContext() throws {
+        let closed = JSContext()
+        let values = try closed.evaluate(
+            "[[1, 2, , 4], [], /b+/gi, new Date(5), new RangeError('out')].map(value => (value.own = {}, value))"
+        )
+        let kept = try (0..<5).map { try closed.property(String($0), of: values) }
+        closed.invalidate()
+        let context = JSContext()
+        for (index, value) in kept.enumerated() { context.setGlobal("value\(index)", value: value) }
+        let result = try context.evaluate(
+            """
+            [
+                value0.length, 0 in value0, value1.length, RegExp.prototype.exec.call(value2, 'aBb')[0],
+                Date.prototype.getTime.call(value3), Error.isError(value4),
+                [value0, value1, value2, value3, value4].some(value => 'own' in value),
+            ].join()
+            """
+        )
+        #expect(result.description == "4,false,0,Bb,5,true,false")
+    }
+
     @Test("live property callbacks release every link when their owning object goes away")
     func releasesLivePropertyChains() {
         var head: JSObject? = JSObject()

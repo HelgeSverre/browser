@@ -15,6 +15,12 @@ struct JSDenseElements: RandomAccessCollection, MutableCollection {
         storedLength = UInt32(values.count)
     }
 
+    /// The elements of an array that is `length` long and has none of them.
+    init(holes length: Int) {
+        slots = []
+        storedLength = UInt32(length)
+    }
+
     /// The length of the array, which is at least `count`. Shortening it takes `truncate(to:)`.
     var length: Int {
         @inline(__always) get { Int(storedLength) }

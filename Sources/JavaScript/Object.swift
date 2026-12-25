@@ -1279,6 +1279,8 @@ public class JSObject: CustomStringConvertible {
     }
 
     /// Drops every reference this object holds so that reference cycles in its graph can be freed.
+    /// Like a date and an error, an array and a regular expression stay what they are: the length and
+    /// the pattern refer to no script value.
     package final func releaseReferences() {
         let storedValues = StoredValues(taking: self)
         let previousExtra = extra
@@ -1289,7 +1291,7 @@ public class JSObject: CustomStringConvertible {
         let target = asFunction?.takeTarget()
         refreshShapeID()
         storedValues.destroy()
-        elements = JSDenseElements()
+        elements = JSDenseElements(holes: kind == .array ? arrayLength : 0)
         prototype = nil
         collection?.removeAll()
         weakCollection?.removeAll()
@@ -1297,7 +1299,7 @@ public class JSObject: CustomStringConvertible {
         finalizationRegistry?.releaseReferences()
         dateTimeFormat?.releaseReferences()
         promise?.releaseReferences()
-        if builtinSlots != nil { builtinSlots = nil }
+        if builtinSlots != nil, regExp == nil { builtinSlots = nil }
         withExtendedLifetime((previousExtra, target)) {}
     }
 }
