@@ -334,10 +334,13 @@ enum CSSPropertyValue {
             let keyword = input.asciiLowercased
             if keyword == "auto" && !name.hasPrefix("padding") && !name.hasPrefix("max-") { return keyword }
             if keyword == "none" && name.hasPrefix("max-") { return keyword }
-            if sizing, ["min-content", "max-content", "fit-content", "stretch"].contains(keyword) {
+            if sizing, intrinsicSizeKeywords.contains(keyword) {
                 return keyword
             }
-            if sizing && keyword.hasPrefix("fit-content(") && input.utf8.last == 0x29 { return input }
+            if sizing && keyword.hasPrefix("fit-content(") && input.utf8.last == 0x29 {
+                let limit = String(keyword.dropFirst(12).dropLast()).trimmingCSSWhitespace()
+                return isLengthOrPercentage(limit, allowNegative: false) ? "fit-content(\(limit))" : nil
+            }
             if input.utf8.contains(0x28) { return mathFunction(input) }
             guard let value = primitive(input), allowsNegative || value.number >= 0 else { return nil }
             if value.number == 0 && value.unit.isEmpty { return "0px" }
@@ -492,6 +495,12 @@ enum CSSPropertyValue {
     static let cssWideKeywords: Set<String> = [
         "inherit", "initial", "unset", "revert", "revert-layer", "revert-rule",
     ]
+    private static let intrinsicSizeKeywords: Set<String> = [
+        "min-content", "max-content", "fit-content", "stretch",
+        "-webkit-fill-available", "-webkit-fit-content", "-webkit-min-content", "-webkit-max-content",
+        "-moz-fit-content", "-moz-available", "-moz-min-content", "-moz-max-content",
+    ]
+
     static let lengthUnits: Set<String> = [
         "cap", "ch", "cm", "cqb", "cqh", "cqi", "cqmax", "cqmin", "cqw", "dvb", "dvh", "dvi",
         "dvmax", "dvmin", "dvw", "em", "ex", "ic", "in", "lh", "lvb", "lvh", "lvi", "lvmax",
