@@ -2956,8 +2956,18 @@ final class Engine {
             }
             if isStatic.y { top = origin.y + place.point.y - area.minY }
         }
-        layoutOutOfFlow(child, in: area.size, insets: (left, right, top, bottom))
+        let justifySelf = absposSelfAlignment(child, property: "justify-self")
+        let alignSelf = absposSelfAlignment(child, property: "align-self")
+        let stretchX = justifySelf == "normal" || justifySelf == "stretch"
+        let stretchY = alignSelf == "normal" || alignSelf == "stretch"
+        layoutOutOfFlow(
+            child,
+            in: area.size,
+            insets: (left, right, top, bottom),
+            stretch: (stretchX, stretchY)
+        )
         var resolvedMargin = margin
+        var alignOffsetX = 0.0
         if let left, let right {
             let remaining = w - left - right - child.frame.width
             let autoLeft = child["margin-left"] == "auto"
@@ -2977,8 +2987,18 @@ final class Engine {
                 resolvedMargin.left = remaining - resolvedMargin.right
             } else if autoRight {
                 resolvedMargin.right = remaining - resolvedMargin.left
+            } else if !isStatic.x {
+                alignOffsetX = absposAlignOffset(
+                    justifySelf,
+                    available: w - left - right - resolvedMargin.horizontal,
+                    used: Double(child.frame.width),
+                    containerRTL: parent["direction"] == "rtl",
+                    selfRTL: child["direction"] == "rtl",
+                    isInline: true
+                )
             }
         }
+        var alignOffsetY = 0.0
         if let top, let bottom {
             let remaining = h - top - bottom - child.frame.height
             let autoTop = child["margin-top"] == "auto"
@@ -2991,6 +3011,15 @@ final class Engine {
                 resolvedMargin.top = remaining - resolvedMargin.bottom
             } else if autoBottom {
                 resolvedMargin.bottom = remaining - resolvedMargin.top
+            } else if !isStatic.y {
+                alignOffsetY = absposAlignOffset(
+                    alignSelf,
+                    available: h - top - bottom - resolvedMargin.vertical,
+                    used: Double(child.frame.height),
+                    containerRTL: false,
+                    selfRTL: false,
+                    isInline: false
+                )
             }
         }
         child.margin = resolvedMargin
@@ -3004,11 +3033,11 @@ final class Engine {
             }
         }
         let x =
-            left.map { area.minX + $0 + resolvedMargin.left }
+            left.map { area.minX + $0 + resolvedMargin.left + alignOffsetX }
             ?? right.map { area.maxX - $0 - child.frame.width - resolvedMargin.right }
             ?? (staticOrigin.x + resolvedMargin.left)
         let y =
-            top.map { area.minY + $0 + resolvedMargin.top }
+            top.map { area.minY + $0 + resolvedMargin.top + alignOffsetY }
             ?? bottom.map { area.maxY - $0 - child.frame.height - resolvedMargin.bottom }
             ?? (staticOrigin.y + resolvedMargin.top)
         child.frame.origin = CGPoint(x: x, y: y)
@@ -3016,6 +3045,44 @@ final class Engine {
             let shift = staticGridOffset(of: child, in: parent, size: content.size)
             if isStatic.x { child.frame.origin.x += shift.x }
             if isStatic.y { child.frame.origin.y += shift.y }
+        }
+    }
+
+    private func absposSelfAlignment(_ child: Box, property: String) -> String {
+        let own = child[property].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return own.isEmpty || own == "auto" ? "normal" : own
+    }
+
+    private func absposAlignOffset(
+        _ value: String,
+        available: Double,
+        used: Double,
+        containerRTL: Bool,
+        selfRTL: Bool,
+        isInline: Bool
+    ) -> Double {
+        let alignment = BoxAlignment(value)
+        let free = available - used
+        if alignment.isSafe, free < 0 {
+            return (isInline && containerRTL) ? free : 0
+        }
+        switch alignment.position {
+        case "center":
+            return free / 2
+        case "start", "flex-start":
+            return (isInline && containerRTL) ? free : 0
+        case "end", "flex-end":
+            return (isInline && containerRTL) ? 0 : free
+        case "self-start":
+            return (isInline && selfRTL) ? free : 0
+        case "self-end":
+            return (isInline && selfRTL) ? 0 : free
+        case "left", "top":
+            return 0
+        case "right", "bottom":
+            return free
+        default:
+            return 0
         }
     }
 }
