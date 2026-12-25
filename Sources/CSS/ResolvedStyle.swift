@@ -792,7 +792,7 @@ extension CSSResolvedStyle {
             ("stroke-linecap", "butt"),
             ("stroke-linejoin", "miter"), ("stroke-miterlimit", "4"), ("stroke-width", "1px"),
             ("tab-size", "8"), ("text-align-last", "auto"), ("text-decoration-skip-ink", "auto"),
-            ("text-decoration-style", "solid"),
+            ("text-decoration-style", "solid"), ("text-emphasis-position", "over right"),
             ("-webkit-line-clamp", "none"), ("-webkit-box-orient", "horizontal"),
             ("-webkit-box-pack", "start"), ("-webkit-box-align", "stretch"), ("-webkit-box-flex", "0"),
             ("-webkit-box-ordinal-group", "1"), ("text-justify", "auto"), ("text-orientation", "mixed"),

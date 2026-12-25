@@ -2240,6 +2240,15 @@ private struct InlineLineAccumulator {
                         )
                         if visible && !generated && !isHyphen { separator = .none }
                         container.lines.append(command)
+                        if visible && !isHyphen, let emphasis = TextEmphasis(box: box) {
+                            emphasis.paint(
+                                text: run,
+                                font: font,
+                                spacing: spacing,
+                                origin: origin,
+                                into: &container.lines
+                            )
+                        }
                     }
                 }
                 container.finishText(

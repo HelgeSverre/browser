@@ -164,6 +164,11 @@ extension CSSParser {
             for (longhand, value) in CSSPropertyValue.textDecoration(value) ?? [] {
                 output.append(declaration(longhand, value))
             }
+        case "text-emphasis":
+            if expandPendingOrWide(longhands: textEmphasisLonghands) { return }
+            for (longhand, value) in CSSPropertyValue.textEmphasis(value) ?? [] {
+                output.append(declaration(longhand, value))
+            }
         case "text-wrap", "white-space":
             if expandPendingOrWide(longhands: wrappingLonghands[name, default: []]) { return }
             output.append(contentsOf: wrapping(name, values: splitWhitespace(value), make: declaration))

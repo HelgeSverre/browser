@@ -235,6 +235,56 @@ struct TextDecorationTests {
         }
         return (runs, fills)
     }
+
+    @Test func textEmphasisMarksRenderOverAndUnderGlyphs() throws {
+        func textCommands(_ content: String, css: String) -> [(
+            text: String, font: CTFont, color: Color, origin: CGPoint
+        )] {
+            commands(content, css: css).compactMap { command in
+                guard case .text(let text, let font, let color, let origin, _) = command else {
+                    return nil
+                }
+                return (text, font, color, origin)
+            }
+        }
+
+        let over = textCommands("<p>a, b!</p>", css: "p { text-emphasis: filled dot red }")
+        let baseOver = try #require(over.first { $0.text == "a," })
+        let overMarks = over.filter { $0.text == "\u{2022}" }
+        #expect(overMarks.count == 2)
+        for mark in overMarks {
+            #expect(mark.color == Color(1, 0, 0, 1))
+            #expect(mark.origin.y < baseOver.origin.y)
+            #expect(CTFontGetSize(mark.font) == 10)
+        }
+
+        // Under position places marks below the base glyph baseline; shorthand preserves position.
+        let under = textCommands(
+            "<p><span>ab</span></p>",
+            css: "p { text-emphasis-position: under left; text-emphasis: open circle blue }"
+        )
+        let baseUnder = try #require(under.first { $0.text == "ab" })
+        let underMarks = under.filter { $0.text == "\u{25CB}" }
+        #expect(underMarks.count == 2)
+        for mark in underMarks {
+            #expect(mark.color == Color(0, 0, 1, 1))
+            #expect(mark.origin.y > baseUnder.origin.y)
+        }
+
+        // String style uses only the first grapheme cluster and skips whitespace/punctuation.
+        let custom = textCommands(
+            "<p>x y!</p>",
+            css: "p { text-emphasis-style: '*z'; color: rgb(0, 128, 0) }"
+        )
+        let customMarks = custom.filter { $0.text == "*" }
+        #expect(customMarks.count == 2)
+        #expect(customMarks.allSatisfy { $0.color == Color(0, 128.0 / 255.0, 0, 1) })
+
+        // text-emphasis: none emits no marks.
+        let none = textCommands("<p>ab</p>", css: "p { text-emphasis: none }")
+        #expect(none.count == 1)
+        #expect(none[0].text == "ab")
+    }
 }
 
 extension CTFont {
