@@ -655,7 +655,8 @@ extension Engine {
     fileprivate struct GridTrackList {
         var tracks: [GridTrack]
         var lineNames: [[String]]
-        let implicit: GridTrack
+        let implicit: [GridTrack]
+        let explicitEnd: Int
         let autoFit: Range<Int>?
         let offset: Int
         let placements: [GridAxisPlacement]
@@ -690,7 +691,9 @@ extension Engine {
 
         mutating func extend(to end: Int) {
             while tracks.count < end {
-                tracks.append(implicit)
+                let patternIndex =
+                    tracks.count >= explicitEnd ? (tracks.count - explicitEnd) % implicit.count : 0
+                tracks.append(implicit[patternIndex])
                 while lineNames.count < tracks.count + 1 { lineNames.append([]) }
             }
         }
@@ -769,6 +772,39 @@ extension Engine {
         }
     }
 
+    private func gridTemplateTokens(_ source: String) -> [String] {
+        var tokens: [String] = []
+        var index = source.startIndex
+        while index < source.endIndex {
+            let character = source[index]
+            if character.isWhitespace {
+                index = source.index(after: index)
+            } else if character == "[" {
+                guard let end = source[index...].firstIndex(of: "]") else { break }
+                let after = source.index(after: end)
+                tokens.append(String(source[index..<after]))
+                index = after
+            } else {
+                let start = index
+                var depth = 0
+                while index < source.endIndex {
+                    let current = source[index]
+                    if depth == 0 && (current.isWhitespace || current == "[") { break }
+                    index = source.index(after: index)
+                    if current == "(" {
+                        depth += 1
+                    } else if current == ")" {
+                        depth -= 1
+                        if depth == 0 { break }
+                    }
+                }
+                let token = String(source[start..<index])
+                if !token.isEmpty { tokens.append(token) }
+            }
+        }
+        return tokens
+    }
+
     private func gridLineNames(from token: String) -> [String]? {
         guard token.hasPrefix("["), token.hasSuffix("]") else { return nil }
         return splitWhitespace(String(token.dropFirst().dropLast()))
@@ -809,29 +845,31 @@ extension Engine {
         var entries: [Entry] = []
         var fixedTracks: [GridTrack] = []
         var autoGroup: (group: [GridTrack], fit: Bool)?
-        for token in splitWhitespace(template) {
+        for token in gridTemplateTokens(template) {
+            let lowerToken = token.lowercased()
             if let names = gridLineNames(from: token) {
                 entries.append(.names(names))
-            } else if token.hasPrefix("repeat(") && token.hasSuffix(")") {
+            } else if lowerToken.hasPrefix("repeat(") && token.hasSuffix(")") {
                 let pieces = splitTopLevel(String(token.dropFirst(7).dropLast()), separator: ",")
                 guard pieces.count == 2 else { continue }
+                let repeatKey = pieces[0].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                 // Grid §7.2.3.1 does not allow repeat() inside another repeat().
-                let bodyTokens = splitWhitespace(pieces[1])
-                guard !bodyTokens.contains(where: { $0.hasPrefix("repeat(") }) else { continue }
+                let bodyTokens = gridTemplateTokens(pieces[1])
+                guard !bodyTokens.contains(where: { $0.lowercased().hasPrefix("repeat(") }) else { continue }
                 let segment = parseTrackSegment(bodyTokens, basis: basis, lengths: lengths)
                 guard !segment.tracks.isEmpty else { continue }
-                let automatic = pieces[0] == "auto-fill" || pieces[0] == "auto-fit"
+                let automatic = repeatKey == "auto-fill" || repeatKey == "auto-fit"
                 if automatic, autoGroup == nil {
-                    autoGroup = (segment.tracks, pieces[0] == "auto-fit")
+                    autoGroup = (segment.tracks, repeatKey == "auto-fit")
                     entries.append(
                         .autoRepeat(
                             group: segment.tracks,
                             lineNames: segment.lineNames,
-                            fit: pieces[0] == "auto-fit"
+                            fit: repeatKey == "auto-fit"
                         )
                     )
                 } else {
-                    let times = automatic ? 1 : max(0, Int(pieces[0]) ?? 0)
+                    let times = automatic ? 1 : max(0, Int(repeatKey) ?? 0)
                     let room = max(0, Self.gridExpansionRange - fixedTracks.count)
                     let repetitions = min(times, max(1, room / segment.tracks.count))
                     for _ in 0..<repetitions {
@@ -1327,7 +1365,9 @@ extension Engine {
         let name = axis == .column ? "column" : "row"
         let auto = container["grid-auto-\(name)s"]
         let lengths = container.lengths
-        let implicit: GridTrack = auto.isEmpty ? .auto : gridTrack(auto, basis: basis, lengths: lengths)
+        let autoTokens = gridTemplateTokens(auto)
+        let implicit: [GridTrack] =
+            autoTokens.isEmpty ? [.auto] : autoTokens.map { gridTrack($0, basis: basis, lengths: lengths) }
         let template = gridTracks(
             container["grid-template-\(name)s"],
             basis: basis,
@@ -1339,10 +1379,24 @@ extension Engine {
         var tracks = template.tracks
         var lineNames = template.lineNames
         let hasDeclaredOrGeneratedTracks = !template.tracks.isEmpty || !items.isEmpty || minimum > 0
+        let initialCount = tracks.count
         while tracks.count < minimum {
-            tracks.append(implicit)
+            tracks.append(implicit[(tracks.count - initialCount) % implicit.count])
             while lineNames.count < tracks.count + 1 { lineNames.append([]) }
         }
+        let explicitTrackCount = tracks.count
+
+        // CSS Grid 2 §8.3. Build line-name lookup from explicit line names and implicit area edges.
+        var namedLines: [String: [Int]] = [:]
+        for (lineIndex, names) in lineNames.enumerated() {
+            for lineName in names { namedLines[lineName, default: []].append(lineIndex) }
+        }
+        for (areaName, area) in areas {
+            let range = axis == .column ? area.columns : area.rows
+            namedLines["\(areaName)-start", default: []].append(range.lowerBound)
+            namedLines["\(areaName)-end", default: []].append(range.upperBound)
+        }
+        for key in namedLines.keys { namedLines[key]?.sort() }
 
         // Resolve all lines against the explicit grid before growing it in either direction.
         // The cascade expands the placement shorthands; styles assigned
@@ -1351,19 +1405,64 @@ extension Engine {
         let startProperty = axis == .column ? "grid-column-start" : "grid-row-start"
         let endProperty = axis == .column ? "grid-column-end" : "grid-row-end"
         let areaLines = axis == .column ? [1, 3] : [0, 2]
-        func line(_ value: String, end: Bool) -> Int? {
-            if let line = gridLinePosition(value, explicitTrackCount: tracks.count) { return line }
-            // CSS Grid 2 §8.3.1. A named area implies `name-start` and
-            // `name-end` lines; a bare name selects the line for its side.
-            var name = value.trimmingCharacters(in: .whitespacesAndNewlines)
-            var edge = end
-            if areas[name] == nil, let suffix = ["-start", "-end"].first(where: name.hasSuffix) {
-                name.removeLast(suffix.count)
-                edge = suffix == "-end"
+        func resolveNamedLine(_ lineName: String, count: Int) -> Int {
+            let positions = namedLines[lineName] ?? []
+            if count > 0 {
+                if count <= positions.count { return positions[count - 1] }
+                return min(
+                    max(explicitTrackCount, Self.gridExpansionRange),
+                    explicitTrackCount + (count - positions.count)
+                )
             }
-            guard let area = areas[name] else { return nil }
-            let range = axis == .column ? area.columns : area.rows
-            return edge ? range.upperBound : range.lowerBound
+            let index = positions.count + count
+            if index >= 0 { return positions[index] }
+            return max(-Self.gridExpansionRange, index)
+        }
+        func resolveNamedSpan(_ lineName: String, count: Int, from anchor: Int, forward: Bool) -> Int {
+            let positions = namedLines[lineName] ?? []
+            if forward {
+                let candidates = positions.filter { $0 > anchor }
+                if count <= candidates.count { return candidates[count - 1] }
+                return min(
+                    max(explicitTrackCount, Self.gridExpansionRange),
+                    max(anchor, explicitTrackCount) + (count - candidates.count)
+                )
+            }
+            let candidates = positions.filter { $0 < anchor }
+            let index = candidates.count - count
+            if index >= 0 { return candidates[index] }
+            return max(-Self.gridExpansionRange, min(anchor, 0) + index)
+        }
+        func line(_ value: String, end: Bool) -> Int? {
+            if let line = gridLinePosition(value, explicitTrackCount: explicitTrackCount) { return line }
+            let pieces = splitWhitespace(value)
+            guard (1...2).contains(pieces.count), pieces[0].lowercased() != "span" else { return nil }
+            if pieces.count == 1 {
+                let ident = pieces[0]
+                if ident.lowercased() == "auto" { return nil }
+                // CSS Grid 2 §8.3.1: bare ident matches `<ident>-start`/`-end` from areas or explicit lines.
+                if let area = areas[ident] {
+                    let range = axis == .column ? area.columns : area.rows
+                    return end ? range.upperBound : range.lowerBound
+                }
+                let edgeKey = "\(ident)\(end ? "-end" : "-start")"
+                if let edgePositions = namedLines[edgeKey], let first = edgePositions.first {
+                    return first
+                }
+                return resolveNamedLine(ident, count: 1)
+            }
+            let parsed: (count: Int, ident: String)?
+            if let count = Int(pieces[0]), count != 0 {
+                parsed = (count, pieces[1])
+            } else if let count = Int(pieces[1]), count != 0 {
+                parsed = (count, pieces[0])
+            } else {
+                parsed = nil
+            }
+            guard let parsed, parsed.ident.lowercased() != "auto", parsed.ident.lowercased() != "span" else {
+                return nil
+            }
+            return resolveNamedLine(parsed.ident, count: parsed.count)
         }
         let placements = items.map { item in
             let shorthandValue = item[property]
@@ -1379,26 +1478,58 @@ extension Engine {
             let start = value(0)
             let end = value(1)
             if start.isEmpty && end.isEmpty { return GridAxisPlacement(start: nil, end: nil, span: 1) }
-            return GridAxisPlacement(
-                start: line(start, end: false),
-                end: line(end, end: true),
-                span: gridSpanValue(start) ?? gridSpanValue(end) ?? 1
-            )
+            var resolvedStart = line(start, end: false)
+            var resolvedEnd = line(end, end: true)
+            var span = 1
+            if let startSpan = gridSpanSpec(start) {
+                if let anchor = resolvedEnd, let spanName = startSpan.name {
+                    resolvedStart = resolveNamedSpan(
+                        spanName,
+                        count: startSpan.count,
+                        from: anchor,
+                        forward: false
+                    )
+                    span = max(1, anchor - (resolvedStart ?? (anchor - startSpan.count)))
+                } else {
+                    span = startSpan.count
+                }
+            } else if let endSpan = gridSpanSpec(end) {
+                if let anchor = resolvedStart, let spanName = endSpan.name {
+                    resolvedEnd = resolveNamedSpan(
+                        spanName,
+                        count: endSpan.count,
+                        from: anchor,
+                        forward: true
+                    )
+                    span = max(1, (resolvedEnd ?? (anchor + endSpan.count)) - anchor)
+                } else {
+                    span = endSpan.count
+                }
+            }
+            return GridAxisPlacement(start: resolvedStart, end: resolvedEnd, span: span)
         }
         let first = placements.compactMap { $0.range?.lowerBound }.min() ?? 0
         let offset = max(0, -first)
         if offset > 0 {
-            tracks.insert(contentsOf: repeatElement(implicit, count: offset), at: 0)
+            // CSS Grid 2 §7.6: implicit tracks before the explicit grid cycle backward from the last item.
+            let prefix = (0..<offset).map { index in
+                let distance = offset - index
+                let remainder = distance % implicit.count
+                return implicit[remainder == 0 ? 0 : implicit.count - remainder]
+            }
+            tracks.insert(contentsOf: prefix, at: 0)
             lineNames.insert(contentsOf: repeatElement([], count: offset), at: 0)
         }
+        let explicitEnd = tracks.count
         if tracks.isEmpty {
-            tracks.append(implicit)
+            tracks.append(implicit[0])
             while lineNames.count < 2 { lineNames.append([]) }
         }
         return GridTrackList(
             tracks: tracks,
             lineNames: lineNames,
             implicit: implicit,
+            explicitEnd: explicitEnd,
             autoFit: template.autoFit.map { ($0.lowerBound + offset)..<($0.upperBound + offset) },
             offset: offset,
             placements: placements,
@@ -1535,10 +1666,24 @@ extension Engine {
         return max(-Self.gridExpansionRange, explicitTrackCount + line + 1)
     }
 
-    fileprivate func gridSpanValue(_ value: String) -> Int? {
-        let pieces = value.split(whereSeparator: \.isWhitespace)
-        guard pieces.first == "span" else { return nil }
-        return pieces.dropFirst().first.flatMap { Int($0) }.map { min(Self.gridExpansionRange, max(1, $0)) }
+    fileprivate func gridSpanSpec(_ value: String) -> (count: Int, name: String?)? {
+        let pieces = splitWhitespace(value)
+        guard pieces.first?.lowercased() == "span" else { return nil }
+        let rest = Array(pieces.dropFirst())
+        guard !rest.isEmpty, rest.count <= 2 else { return nil }
+        if rest.count == 1 {
+            if let count = Int(rest[0]), count > 0 {
+                return (min(Self.gridExpansionRange, count), nil)
+            }
+            return (1, rest[0])
+        }
+        if let count = Int(rest[0]), count > 0 {
+            return (min(Self.gridExpansionRange, count), rest[1])
+        }
+        if let count = Int(rest[1]), count > 0 {
+            return (min(Self.gridExpansionRange, count), rest[0])
+        }
+        return nil
     }
 
     private func gridFind(used: GridOccupancy, rows: Range<Int>, columnSpan: Int, startColumn: Int) -> Int {
