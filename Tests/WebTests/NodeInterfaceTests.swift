@@ -160,6 +160,14 @@ import Web
         ("[frame.clientLeft, frame.clientTop].join()", "3,3"),
         ("(link.relList.add('noopener'), link.rel + link.relList.supports('noopener'))", "noopenertrue"),
         ("document.createElement('link').relList.supports('stylesheet')", "true"),
+        (
+            "[document.designMode, (() => { document.designMode = 'invalid'; return document.designMode; })(), (() => { document.designMode = 'ON'; const v = document.designMode; document.designMode = 'Off'; return v + ',' + document.designMode; })()].join()",
+            "off,off,on,off"
+        ),
+        (
+            "(() => { const d = document.implementation.createHTMLDocument('t'); const p = d.createElement('p'); p.setAttribute('contenteditable', 'false'); d.designMode = 'on'; return [Object.prototype.hasOwnProperty.call(Document.prototype, 'designMode'), d.designMode, p.isContentEditable].join(); })()",
+            "true,on,true"
+        ),
     ])
     func elementMembersFollowTheirAttributesAndTree(expression: String, expected: String) async throws {
         let page = Page(

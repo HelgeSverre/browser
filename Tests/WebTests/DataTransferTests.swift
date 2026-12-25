@@ -207,7 +207,7 @@ import Testing
             url: origin
         )
         try await page.prepare(session: BrowserSession())
-        #expect(page.title == "none|uninitialized|copy|move|link|none|copyMove|all|uninitialized")
+        #expect(page.title == "none|none|copy|move|link|none|copyMove|all|uninitialized")
         #expect(page.diagnostics.isEmpty)
     }
 

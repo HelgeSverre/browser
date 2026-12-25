@@ -592,6 +592,33 @@ struct CSSAnimationEngineTests {
         #expect(elliptical == "inset(5px round 15px / 30px)")
         #expect(StyleSheet.supports("clip-path: \(elliptical)"))
 
+        // CSS Shapes 1 §3.4. Shapes of the same kind with matching parts mix their coordinates.
+        for (from, to, middle) in [
+            ("circle(10px)", "circle(20px)", "circle(15px)"),
+            ("circle(10px)", "circle(20px at 0 0)", "circle(15px at 25% 25%)"),
+            (
+                "polygon(0 0, 10px 0, 0 100%)", "polygon(10px 0, 20px 0, 0 50%)",
+                "polygon(5px 0px, 15px 0px, 0px 75%)"
+            ),
+            ("path('M0 0h10')", "path('M0 0H20')", "path(\"M 0 0 H 15\")"),
+            ("rect(0 100% 100% 0)", "inset(10px)", "inset(5px)"),
+            (
+                "shape(from 0 0, line to 10px 0)", "shape(from 0 10px, line to 20px 0)",
+                "shape(from 0px 5px, line to 15px 0px)"
+            ),
+        ] {
+            let value = CSSInterpolation.interpolate(property: "clip-path", from: from, to: to, progress: 0.5)
+            #expect(value == middle)
+        }
+        // Different numbers of points and different fill rules have no common form.
+        for to in ["polygon(0 0, 1px 1px)", "polygon(evenodd, 0 0, 1px 1px, 2px 2px)", "circle(1px)"] {
+            let from = "polygon(0 0, 0 0, 0 0)"
+            #expect(!CSSInterpolation.canSmoothlyInterpolate(property: "clip-path", from: from, to: to))
+            #expect(
+                CSSInterpolation.interpolate(property: "clip-path", from: from, to: to, progress: 0.6) == to
+            )
+        }
+
         let filterMid = CSSInterpolation.interpolate(
             property: "filter",
             from: "blur(0px) drop-shadow(0px 0px 0px rgba(0, 0, 255, 0))",

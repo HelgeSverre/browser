@@ -85,12 +85,22 @@ struct FrameAccess {
     /// A script can call `fetch` or `Worker` of any window it can reach. Start those
     /// requests when its task ends, since that window may not run a task of its own.
     func startPendingRequests() {
-        _ = find { page in
-            if let bridge = page.scripts {
+        var pendingReloads: [(InlineFrameDocument, Page)] = []
+        _ = find { current in
+            if let bridge = current.scripts {
                 bridge.fetches.startPending(session: session, now: bridge.timers.now)
                 bridge.workers?.startPending(session: session)
             }
+            if current !== page, current.location.pending == .reload,
+                let frame = current.embeddingFrame, let frameParent = frame.parent, frame.page === current
+            {
+                current.location.pending = nil
+                pendingReloads.append((frame, frameParent))
+            }
             return false
+        }
+        for (frame, frameParent) in pendingReloads {
+            frame.navigate(.reload, parent: frameParent, session: session)
         }
     }
 
@@ -252,6 +262,7 @@ extension Page {
             }
             if destination.fragment != nil, destination.hasSameDocumentURL(as: frame.page.url) {
                 frame.page.updateFragment(to: destination)
+                frame.page.restyleTarget(in: frame.layout)
                 return (nil, true)
             }
             let followed = FrameLink(
@@ -357,7 +368,9 @@ final class InlineFrameDocument {
         case .navigate(let url, _):
             guard canLoad(url) else { return false }
             start(parent: parent, session: session, location: url, initialViewport: nil)
-        case .reload, .traverse: return false
+        case .reload:
+            start(parent: parent, session: session, reload: true, initialViewport: nil)
+        case .traverse: return false
         }
         return true
     }
@@ -374,17 +387,40 @@ final class InlineFrameDocument {
         submission: FormNavigation? = nil,
         location: URL? = nil,
         link: FrameLink? = nil,
+        reload: Bool = false,
         initialViewport: @autoclosure () -> LayoutViewport?
     ) {
         let destination = submission?.url ?? link?.url ?? location
-        guard !closed, !started || destination != nil else { return }
+        guard !closed, !started || destination != nil || reload else { return }
         guard !started || page.confirmUnload(session: session) else { return }
         // A beforeunload listener can remove the frame.
         guard !closed else { return }
         started = true
         let declared = source.declaredURL(relativeTo: parent.linkBaseURL, inheriting: parent.url)
         let destinationSource: FrameNavigation.Source
-        if let destination {
+        if reload {
+            let currentURL = page.location.documentURL
+            if currentURL.absoluteString == "about:blank" {
+                destinationSource = .inline(
+                    "",
+                    base: page.location.inheritedBaseURL ?? parent.linkBaseURL,
+                    policy: parent.framePolicy,
+                    navigation: parent.navigationContext,
+                    isBlank: true
+                )
+            } else if currentURL.absoluteString == "about:srcdoc" {
+                let html: String
+                if case .srcdoc(let value) = source { html = value } else { html = "" }
+                destinationSource = .inline(
+                    html,
+                    base: page.location.inheritedBaseURL ?? parent.linkBaseURL,
+                    policy: parent.framePolicy,
+                    navigation: parent.navigationContext
+                )
+            } else {
+                destinationSource = .network(page.url)
+            }
+        } else if let destination {
             destinationSource = .network(destination)
         } else if case .external = source, canLoad(declared) {
             destinationSource = .network(declared)
@@ -416,17 +452,18 @@ final class InlineFrameDocument {
             isObject: element.tag == "object",
             referrerPolicy: referrer,
             submission: submission,
-            initiator: location == nil ? nil : page,
-            link: link
+            initiator: location == nil && !reload ? nil : page,
+            link: link,
+            isReload: reload
         )
         let context = Self.context(for: element, parent: parent, replacing: page)
         navigation = FrameNavigation(
             source: destinationSource,
             declaredSource: declared,
-            timingClock: element.tag == "iframe" && destination == nil
+            timingClock: element.tag == "iframe" && destination == nil && !reload
                 ? parent.scripts?.performance.clock : nil,
             // Only the element's own data can turn into an image or its fallback content.
-            loadsObjectData: element.tag == "object" && destination == nil,
+            loadsObjectData: element.tag == "object" && destination == nil && !reload,
             allow: element.framePermissions,
             policy: policy,
             context: context,
@@ -556,6 +593,12 @@ final class InlineFrameDocument {
         let previous = scroll
         scroll = min(max(0, scroll + delta), max(0, painted.contentHeight - viewport.size.height))
         return scroll != previous
+    }
+
+    func stopLoading() {
+        navigation = nil
+        inlineLoad = nil
+        page.stopDocumentLoading()
     }
 
     func close(removed: Bool = false) {
@@ -832,6 +875,9 @@ extension Page {
                 layout: frame.layout
             ) {
                 if remaining.dy != 0, frame.scroll(by: remaining.dy) { remaining.dy = 0 }
+                let contains = frame.layout?.containsOverscroll ?? (x: false, y: false)
+                if contains.x { remaining.dx = 0 }
+                if contains.y { remaining.dy = 0 }
                 return layout?.scroll(at: id, by: remaining) ?? remaining
             }
         }
@@ -839,19 +885,27 @@ extension Page {
     }
 
     /// Unwind the embedding chain in local CSS pixels, starting in the focused document.
-    package func reveal(_ id: ObjectIdentifier, in result: LayoutResult, layout: LayoutEngine) -> CGRect? {
+    package func reveal(_ id: ObjectIdentifier, in result: LayoutResult, layout: LayoutEngine)
+        -> RevealedArea?
+    {
         if let target = result.programmaticFocusTargets.first(where: { $0.id == id }) {
-            return layout.reveal(id, rect: target.bounds)
+            return RevealedArea(
+                rect: layout.reveal(id, rect: layout.area(of: id, rect: target.bounds)),
+                isFixed: layout.isFixedToViewport(id)
+            )
         }
         for (element, viewport) in result.embeddedViewports {
             guard let frame = inlineFrames[element], let child = frame.paintedResult,
                 let childLayout = frame.layout,
-                var rect = frame.page.reveal(id, in: child, layout: childLayout)
+                let area = frame.page.reveal(id, in: child, layout: childLayout)
             else { continue }
             let previous = frame.scroll
-            _ = frame.scroll(by: rect.verticalRevealOffset(in: viewport.size.rect))
-            rect = rect.offsetBy(dx: viewport.minX, dy: viewport.minY - (frame.scroll - previous))
-            return layout.reveal(element, rect: rect)
+            _ = frame.scroll(by: area.scrollDistance(in: childLayout.scrollArea(of: viewport.size)))
+            let rect = area.rect.offsetBy(dx: viewport.minX, dy: viewport.minY - (frame.scroll - previous))
+            return RevealedArea(
+                rect: layout.reveal(element, rect: rect),
+                isFixed: layout.isFixedToViewport(element)
+            )
         }
         return nil
     }

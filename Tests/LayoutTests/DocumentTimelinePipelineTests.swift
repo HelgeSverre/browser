@@ -670,7 +670,8 @@ struct DocumentTimelinePipelineTests {
         let clock = Mutex(start)
         let timeline = DocumentTimeline(now: { clock.withLock { $0 } })
         let (document, _, layout) = makeLayout(
-            html: "<div id='host'><span id='inherit'>Hello</span><span id='explicit'>World</span></div>",
+            html: "<div id='host'><span id='inherit'>Hello</span><span id='explicit'>World</span>"
+                + "<b>!</b></div>",
             css: """
                 body { margin: 0 }
                 @keyframes hue {
@@ -680,6 +681,7 @@ struct DocumentTimelinePipelineTests {
                 #host { color: rgb(255, 0, 0); cursor: default; animation: hue 1s linear }
                 #host[data-flag] { background-color: rgb(240, 240, 240); cursor: wait }
                 #explicit { color: rgb(0, 128, 0) }
+                b { color: color-mix(in srgb, currentcolor 50%, white) }
                 """,
             timeline: timeline
         )
@@ -693,14 +695,20 @@ struct DocumentTimelinePipelineTests {
         var inheritBox: Box?
         var inheritText: Box?
         var explicitBox: Box?
+        var mixedBox: Box?
         layout.root.visitStyleTree { box in
             if box.node === inheritSpan {
                 inheritBox = box
                 inheritText = box.styleChildren.first { $0.node.tag == "#text" }
             } else if box.node === explicitSpan {
                 explicitBox = box
+            } else if box.node.tag == "b" {
+                mixedBox = box
             }
         }
+        // A color that depends on the parent follows: half of (128, 0, 128) and half white.
+        let mixed = try #require(mixedBox?.styleChildren.first?.color)
+        #expect(abs(mixed.x - 0.75) < 0.01 && abs(mixed.y - 0.5) < 0.01 && abs(mixed.z - 0.75) < 0.01)
         // Inheriting nested span and its #text child receive midpoint purple (128, 0, 128).
         let spanColor = try #require(inheritBox?.color)
         let textColor = try #require(inheritText?.color)
@@ -718,6 +726,7 @@ struct DocumentTimelinePipelineTests {
         #expect(inheritBox?.style["cursor"] == "pointer")
         #expect(inheritText?.style["cursor"] == "pointer")
         #expect(abs((inheritText?.color.z ?? 0) - (128.0 / 255.0)) < 0.02)
+        #expect(mixedBox?.color == mixed)
 
         // When the non-filling animation finishes, nested span and #text restore cleanly to base values.
         clock.withLock { $0 = start + .seconds(2) }
@@ -726,8 +735,51 @@ struct DocumentTimelinePipelineTests {
         let restoredText = try #require(inheritText?.color)
         #expect(abs(restoredSpan.x - 1.0) < 0.02 && restoredSpan.z < 0.02)
         #expect(abs(restoredText.x - 1.0) < 0.02 && restoredText.z < 0.02)
+        #expect(mixedBox?.color == Color(1, 0.5, 0.5, 1))
         #expect(inheritBox?.style["cursor"] == "wait")
         #expect(inheritText?.style["cursor"] == "wait")
+    }
+
+    @Test func fontSizesWithoutALengthOfTheirOwnFollowAnAnimatedParent() throws {
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        let timeline = DocumentTimeline(now: { clock.withLock { $0 } })
+        let (document, _, layout) = makeLayout(
+            html: "<div>x<code>x</code><small>x<tt>x</tt></small><i>x</i><b>x</b></div>",
+            css: """
+                @keyframes grow { to { font-size: 40px } }
+                div { animation: grow 1s linear 1s }
+                div[title] { background-color: red }
+                i { font: 2em monospace }
+                b { font-size: 20px }
+                """,
+            timeline: timeline
+        )
+        func expectSizes(_ expected: [String: Double], sourceLocation: SourceLocation = #_sourceLocation) {
+            layout.root.visitStyleTree { box in
+                guard let size = expected[box.node.tag] else { return }
+                for size in [box.fontSize - size, (box.styleChildren.first?.fontSize ?? 0) - size] {
+                    #expect(abs(size) < 1e-6, "\(box.node.tag)", sourceLocation: sourceLocation)
+                }
+            }
+        }
+        // A lone monospace family scales only a size that comes from the default.
+        let initial = ["div": 16, "code": 13, "small": 16 / 1.2, "tt": 13 / 1.2, "i": 26, "b": 20]
+        expectSizes(initial)
+
+        // Halfway from 16px to 40px.
+        clock.withLock { $0 = start + .milliseconds(1500) }
+        #expect(layout.refreshAnimatedStyles() == .rebuild)
+        let middle = ["div": 28, "code": 28, "small": 28 / 1.2, "tt": 28 / 1.2, "i": 56, "b": 20]
+        expectSizes(middle)
+        let host = try #require(document.descendants.first { $0.tag == "div" })
+        host.attributes["title"] = ""
+        #expect(layout.updateAttributeStyles() == .paint)
+        expectSizes(middle)
+
+        clock.withLock { $0 = start + .seconds(3) }
+        #expect(layout.refreshAnimatedStyles() == .rebuild)
+        expectSizes(initial)
     }
 
     @Test func animatedFilterContainingBlockTriggersRelayoutAndClipPathInvalidatesTextIndex() throws {

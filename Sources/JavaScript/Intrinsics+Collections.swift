@@ -17,45 +17,14 @@ extension JSInterpreter {
         guard try deleteProperty(object, key) else { throw JSError.type("cannot delete property '\(key)'") }
     }
 
+    /// `Set(O, "length", length, true)`. Storing the length that an array already has changes nothing.
     func setLength(_ object: JSObject, _ length: Double) throws {
-        try setOrThrow(object, "length", .number(length))
-    }
-
-    /// Whether no setter or read-only property of a prototype can intercept `count` new
-    /// elements at the end of `array`. Otherwise `OrdinarySet` has to decide.
-    private func appendsPlainly(_ count: Int, to array: JSObject) -> Bool {
-        guard array.isPlainArray, array.extensible, array.arrayLength + count <= Int(UInt32.max),
-            array.prototype === arrayPrototype, arrayPrototype.prototype === objectPrototype,
-            arrayPrototype.elements.isEmpty, objectPrototype.storesEveryNamedProperty,
-            objectPrototype.prototype == nil
-        else { return false }
-        let versions = IndexFreeStorage(
-            array: arrayPrototype.storage.structureVersion,
-            object: objectPrototype.storage.structureVersion
-        )
-        if indexFreeStorage != versions {
-            for prototype in [arrayPrototype, objectPrototype] {
-                if prototype.storage.keys.contains(where: { JSObject.arrayIndex($0) != nil }) { return false }
-            }
-            indexFreeStorage = versions
+        if object.kind == .array, object.proxy == nil, object.lengthWritable,
+            Double(object.arrayLength) == length
+        {
+            return
         }
-        return true
-    }
-
-    /// Returns false without side effects when the elements cannot simply be stored.
-    fileprivate func appendElements(_ values: [JSValue], to array: JSObject) -> Bool {
-        guard appendsPlainly(values.count, to: array) else { return false }
-        for value in values { array.elements.append(value) }
-        array.arrayLength += values.count
-        return true
-    }
-
-    /// `array.push(value)` without an argument list.
-    func appendElement(_ value: JSValue, to array: JSObject) -> Bool {
-        guard appendsPlainly(1, to: array) else { return false }
-        array.elements.append(value)
-        array.arrayLength += 1
-        return true
+        try setOrThrow(object, "length", .number(length))
     }
 
     /// Stable merge sort with a comparison that may run script and throw.
@@ -127,7 +96,7 @@ extension JSInterpreter {
                 }
                 result.arrayLength = Int(length)
             } else {
-                result.elements = arguments
+                result.elements = JSDenseElements(arguments)
                 result.arrayLength = arguments.count
             }
             return .object(result)
@@ -173,6 +142,11 @@ extension JSInterpreter {
         }
         method(arrayPrototype, "shift", 0) { interpreter, this, _, _ in
             let object = try interpreter.toObject(this)
+            if object.isPlainArray, object.arrayLength > 0 {
+                try interpreter.step(count: object.arrayLength - 1)
+                object.arrayLength -= 1
+                return object.elements.removeFirst()
+            }
             let length = try interpreter.lengthOfArrayLike(object)
             guard length > 0 else {
                 try interpreter.setLength(object, 0)
@@ -188,6 +162,17 @@ extension JSInterpreter {
             let object = try interpreter.toObject(this)
             let length = try interpreter.lengthOfArrayLike(object)
             let inserted = Double(arguments.count)
+            if inserted > 0,
+                try interpreter.replaceElements(
+                    of: object,
+                    length: length,
+                    from: 0,
+                    count: 0,
+                    with: arguments
+                )
+            {
+                return .number(length + inserted)
+            }
             if inserted > 0 {
                 guard length + inserted <= JSInterpreter.maximumSafeInteger else {
                     throw JSError.type("the array is too long")
@@ -207,6 +192,10 @@ extension JSInterpreter {
             let end = try interpreter.relativeIndex(arguments.at(1), length: length, fallback: length)
             let result = try interpreter.arraySpeciesCreate(object, max(end - index, 0))
             var position = 0.0
+            if try interpreter.copyElements(of: object, from: index, count: end - index, to: result, at: 0) {
+                position = end - index
+                index = end
+            }
             while index < end {
                 try interpreter.step()
                 let name = interpreter.arrayKey(index)
@@ -240,6 +229,9 @@ extension JSInterpreter {
             }
             let removed = try interpreter.arraySpeciesCreate(object, deleteCount)
             var offset = 0.0
+            if try interpreter.copyElements(of: object, from: start, count: deleteCount, to: removed, at: 0) {
+                offset = deleteCount
+            }
             while offset < deleteCount {
                 try interpreter.step()
                 let name = interpreter.arrayKey(start + offset)
@@ -253,6 +245,15 @@ extension JSInterpreter {
                 offset += 1
             }
             try interpreter.setLength(removed, deleteCount)
+            if try interpreter.replaceElements(
+                of: object,
+                length: length,
+                from: start,
+                count: deleteCount,
+                with: items
+            ) {
+                return .object(removed)
+            }
             let tail = length - start - deleteCount
             if inserted != deleteCount {
                 try interpreter.move(object, from: start + deleteCount, to: start + inserted, count: tail)
@@ -278,13 +279,22 @@ extension JSInterpreter {
                     guard position < JSInterpreter.maximumSafeInteger else {
                         throw JSError.type("the array is too long")
                     }
-                    try interpreter.createDataProperty(result, interpreter.arrayKey(position), item)
+                    if result.acceptsDenseElements(1, at: position) {
+                        result.appendDenseElements(CollectionOfOne(item))
+                    } else {
+                        try interpreter.createDataProperty(result, interpreter.arrayKey(position), item)
+                    }
                     position += 1
                     continue
                 }
                 let length = try interpreter.lengthOfArrayLike(source)
                 guard position + length <= JSInterpreter.maximumSafeInteger else {
                     throw JSError.type("the array is too long")
+                }
+                if try interpreter.copyElements(of: source, from: 0, count: length, to: result, at: position)
+                {
+                    position += length
+                    continue
                 }
                 var index = 0.0
                 while index < length {
@@ -317,7 +327,7 @@ extension JSInterpreter {
             while index < length {
                 try interpreter.step()
                 if index > 0 { result.append(contentsOf: separator) }
-                let element = try interpreter.get(object, interpreter.arrayKey(index))
+                let element = try interpreter.element(of: object, at: index)
                 if !JSInterpreter.isNullish(element) {
                     result.append(contentsOf: try interpreter.toJSString(element))
                 }
@@ -337,6 +347,7 @@ extension JSInterpreter {
         method(arrayPrototype, "reverse", 0) { interpreter, this, _, _ in
             let object = try interpreter.toObject(this)
             let length = try interpreter.lengthOfArrayLike(object)
+            if try interpreter.reverseElements(of: object) { return .object(object) }
             var lower = 0.0
             while lower < (length / 2).rounded(.down) {
                 try interpreter.step()
@@ -361,15 +372,15 @@ extension JSInterpreter {
             return .object(object)
         }
         method(arrayPrototype, "indexOf", 1) { interpreter, this, arguments, _ in
+            let target = arguments.at(0)
             let object = try interpreter.toObject(this)
             let length = try interpreter.lengthOfArrayLike(object)
             guard length > 0 else { return .number(-1) }
             var index = try interpreter.relativeIndex(arguments.at(1), length: length, fallback: 0)
             while index < length {
                 try interpreter.step()
-                let name = interpreter.arrayKey(index)
-                if try interpreter.hasProperty(object, name),
-                    JSInterpreter.isStrictlyEqual(try interpreter.get(object, name), arguments.at(0))
+                if let element = try interpreter.elementIfPresent(of: object, at: index),
+                    JSInterpreter.isStrictlyEqual(element, target)
                 {
                     return .number(index)
                 }
@@ -378,6 +389,7 @@ extension JSInterpreter {
             return .number(-1)
         }
         method(arrayPrototype, "lastIndexOf", 1) { interpreter, this, arguments, _ in
+            let target = arguments.at(0)
             let object = try interpreter.toObject(this)
             let length = try interpreter.lengthOfArrayLike(object)
             guard length > 0 else { return .number(-1) }
@@ -388,9 +400,8 @@ extension JSInterpreter {
             }
             while index >= 0 {
                 try interpreter.step()
-                let name = interpreter.arrayKey(index)
-                if try interpreter.hasProperty(object, name),
-                    JSInterpreter.isStrictlyEqual(try interpreter.get(object, name), arguments.at(0))
+                if let element = try interpreter.elementIfPresent(of: object, at: index),
+                    JSInterpreter.isStrictlyEqual(element, target)
                 {
                     return .number(index)
                 }
@@ -399,6 +410,7 @@ extension JSInterpreter {
             return .number(-1)
         }
         method(arrayPrototype, "includes", 1) { interpreter, this, arguments, _ in
+            let target = arguments.at(0)
             let object = try interpreter.toObject(this)
             let length = try interpreter.lengthOfArrayLike(object)
             guard length > 0 else { return .boolean(false) }
@@ -406,8 +418,8 @@ extension JSInterpreter {
             while index < length {
                 try interpreter.step()
                 if JSInterpreter.sameValueZero(
-                    try interpreter.get(object, interpreter.arrayKey(index)),
-                    arguments.at(0)
+                    try interpreter.element(of: object, at: index),
+                    target
                 ) {
                     return .boolean(true)
                 }

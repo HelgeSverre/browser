@@ -231,7 +231,7 @@ struct UIEventFields {
         in context: JSContext,
         wrap: @escaping (DOMEventTarget) -> JSValue,
         scrollOffset: @escaping () -> CGPoint,
-        targetOrigin: @escaping (Node) -> CGPoint?
+        targetOffset: @escaping (Node, CGPoint) -> CGPoint?
     ) {
         func mouseEvent(_ receiver: JSValue) throws -> (DOMEvent, MouseEventDetails) {
             guard case .object(let object) = receiver, let event = object.hostState as? DOMEvent,
@@ -241,6 +241,11 @@ struct UIEventFields {
         }
         func mouse(_ receiver: JSValue) throws -> MouseEventDetails {
             try mouseEvent(receiver).1
+        }
+        func offset(_ receiver: JSValue) throws -> CGPoint {
+            let (event, details) = try mouseEvent(receiver)
+            let point = CGPoint(x: details.clientX, y: details.clientY)
+            return (event.target as? Node).flatMap { targetOffset($0, point) } ?? point
         }
         installRelatedTarget(
             on: interface,
@@ -260,20 +265,8 @@ struct UIEventFields {
         interface.getter("movementY") { .number(try mouse($0).movementY) }
         interface.getter("pageX") { .number(try mouse($0).clientX + scrollOffset().x) }
         interface.getter("pageY") { .number(try mouse($0).clientY + scrollOffset().y) }
-        interface.getter("offsetX") { receiver in
-            let (event, details) = try mouseEvent(receiver)
-            if let node = event.target as? Node, let origin = targetOrigin(node) {
-                return .number(details.clientX - origin.x)
-            }
-            return .number(details.clientX)
-        }
-        interface.getter("offsetY") { receiver in
-            let (event, details) = try mouseEvent(receiver)
-            if let node = event.target as? Node, let origin = targetOrigin(node) {
-                return .number(details.clientY - origin.y)
-            }
-            return .number(details.clientY)
-        }
+        interface.getter("offsetX") { .number(try offset($0).x) }
+        interface.getter("offsetY") { .number(try offset($0).y) }
         installModifiers(on: interface, in: context) { try mouse($0).modifiers }
     }
 

@@ -476,7 +476,8 @@ public actor BrowserSession {
     /// before applying its referrer policy. An opaque initiator still has a
     /// document URL for cookie checks but sends no referrer.
     /// A `credentialless` subresource request omits cookies from every hop that
-    /// is not same-origin with the document.
+    /// is not same-origin with the document. An opaque initiator is
+    /// cross-origin with every URL, so it omits cookies on every hop.
     public func fetch(
         _ url: URL,
         topLevel: URL? = nil,
@@ -661,6 +662,9 @@ public actor BrowserSession {
     /// A final response head followed by one cancellable body. An opaque
     /// transfer must be drained without exposing the head or bytes to script.
     /// Response policies on this path inspect metadata before bytes arrive.
+    ///
+    /// - Parameter bodyProgress: Observes the request body on the wire. Like the upload listener of
+    ///   XMLHttpRequest §3.5.6, it forces a CORS preflight.
     package func fetchScriptStream(
         _ url: URL,
         from owner: URL,
@@ -674,7 +678,8 @@ public actor BrowserSession {
         fetchMode: ScriptFetchMode? = .cors,
         inspector: NetworkLog.Source? = nil,
         maxBytes: Int = .max,
-        clientHints: ClientHintContext? = nil
+        clientHints: ClientHintContext? = nil,
+        bodyProgress: (@Sendable (RequestBodyProgress) -> Void)? = nil
     ) async throws -> ResponseStream {
         let transfer = try await scriptRequest(
             url,
@@ -692,7 +697,8 @@ public actor BrowserSession {
                 inspector: inspector,
                 streaming: true,
                 maxBytes: maxBytes,
-                clientHints: clientHints
+                clientHints: clientHints,
+                bodyProgress: bodyProgress
             )
         )
         return ResponseStream(
@@ -767,6 +773,7 @@ public actor BrowserSession {
         var streaming: Bool = false
         var maxBytes: Int = .max
         var clientHints: ClientHintContext? = nil
+        var bodyProgress: (@Sendable (RequestBodyProgress) -> Void)? = nil
     }
 
     private struct RequestOptions {
@@ -792,6 +799,7 @@ public actor BrowserSession {
         var clientHints: ClientHintContext? = nil
         var timingForDocument: Bool = false
         var credentialless: Bool = false
+        var bodyProgress: (@Sendable (RequestBodyProgress) -> Void)? = nil
     }
 
     private func scriptRequest(
@@ -808,7 +816,8 @@ public actor BrowserSession {
                 cacheMode: options.cacheMode,
                 fetchMode: options.fetchMode,
                 method: options.opaqueImport ? .get : options.method,
-                headers: options.opaqueImport ? .init() : options.headers
+                headers: options.opaqueImport ? .init() : options.headers,
+                forcesPreflight: options.bodyProgress != nil
             )
         } catch {
             options.inspector?.begin(url, method: options.method.name).fail(error)
@@ -831,7 +840,8 @@ public actor BrowserSession {
                 streaming: options.streaming,
                 maxBytes: options.maxBytes,
                 inspector: options.inspector,
-                clientHints: options.clientHints
+                clientHints: options.clientHints,
+                bodyProgress: options.bodyProgress
             )
         )
     }
@@ -993,7 +1003,8 @@ public actor BrowserSession {
                 let sendsCredentials =
                     script?.sendsCredentials
                     ?? (!options.credentialless
-                        || (!crossedOrigin && HTTPOrigin(current) == clientOrigin))
+                        || (!options.opaqueInitiator && !crossedOrigin
+                            && HTTPOrigin(current) == clientOrigin))
                 try form?.apply(to: &request, target: current, policy: currentReferrer?.policy ?? .noReferrer)
                 if let header = referer {
                     request.setValue(header, forHTTPHeaderField: "Referer")
@@ -1025,6 +1036,14 @@ public actor BrowserSession {
                 if script?.cacheMode == .onlyIfCached, request.cachePolicy != .returnCacheDataDontLoad {
                     throw URLError(.resourceUnavailable)
                 }
+                var bodySent: (@Sendable (Int) -> Void)?
+                if let bodyProgress = options.bodyProgress {
+                    if let length = script?.method.body?.count {
+                        bodySent = { bodyProgress(RequestBodyProgress(sent: $0, finished: $0 >= length)) }
+                    } else {
+                        bodyProgress(RequestBodyProgress(sent: 0, finished: true))
+                    }
+                }
                 let collector = ResponseCollector(
                     limit: max(0, maxBytes),
                     downloadFolder: downloadFolder,
@@ -1033,7 +1052,8 @@ public actor BrowserSession {
                     streaming: streaming,
                     allowCaching: !automation.cacheDisabled && script?.cacheMode != .noStore,
                     networkHints: hints?.network,
-                    timingForDocument: collectTiming
+                    timingForDocument: collectTiming,
+                    bodySent: bodySent
                 )
                 let task = session.dataTask(with: request)
                 let fetchStart = ContinuousClock.now

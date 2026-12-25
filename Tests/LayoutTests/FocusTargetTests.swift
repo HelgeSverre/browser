@@ -273,6 +273,50 @@ struct FocusTargetTests {
         #expect(engine.reveal(link.id, rect: target.bounds).maxX == 64)
     }
 
+    @Test(
+        "Overscroll behavior keeps the rest of a wheel movement from the outer scroll containers",
+        arguments: [
+            ("auto", CGVector(dx: 30, dy: 30)), ("contain", .zero), ("none", .zero),
+            ("none auto", CGVector(dx: 0, dy: 30)), ("auto contain", CGVector(dx: 30, dy: 0)),
+        ]
+    )
+    func overscroll(value: String, rest: CGVector) throws {
+        let document = parse("<section><div><i></i></div></section>")
+        let engine = LayoutEngine(
+            document,
+            css: """
+                body { margin:0 } div { width:60px; height:60px } i { display:block; width:40px; height:40px }
+                section { overflow:auto; width:40px; height:40px; overscroll-behavior:\(value) }
+                """,
+            viewport: CGSize(width: 200, height: 100),
+            images: [:],
+            fonts: [:]
+        )
+        let target = ObjectIdentifier(try #require(document.descendants.first { $0.tag == "i" }))
+        let wheel = CGVector(dx: 30, dy: 30)
+        _ = engine.paint(scroll: 0)
+        // The first movement stops at the end of the contents.
+        #expect(engine.scroll(at: target, by: CGVector(dx: 60, dy: 60)) == .zero)
+        _ = engine.paint(scroll: 0)
+        #expect(engine.scroll(at: target, by: wheel) == rest)
+    }
+
+    @Test("Overscroll behavior applies to a scroll container without overflow")
+    func overscrollWithoutOverflow() throws {
+        let document = parse("<section><i></i></section>")
+        let engine = LayoutEngine(
+            document,
+            css: "section { overflow:auto; overscroll-behavior:contain } i { display:block; height:40px }",
+            viewport: CGSize(width: 200, height: 100),
+            images: [:],
+            fonts: [:]
+        )
+        let result = engine.paint(scroll: 0)
+        let target = ObjectIdentifier(try #require(document.descendants.first { $0.tag == "i" }))
+        #expect(engine.scroll(at: target, by: CGVector(dx: 0, dy: 30)) == .zero)
+        #expect(result.hitRegions.last { $0.contains(CGPoint(x: 20, y: 20)) }?.hasWheelTarget == true)
+    }
+
     @Test(arguments: [("hidden", 20.0), ("clip", 0.0), ("scroll", 20.0)])
     func wheelChainingAndFocusRespectOverflow(_ overflow: String, _ movement: Double) throws {
         let document = parse("<section><div><i></i><a href='/go'></a></div><b></b></section>")
@@ -491,6 +535,107 @@ struct FocusTargetTests {
         #expect(fills.last == laterOnTop)
     }
 
+    @Test(
+        "A negative level paints right above the background of its stacking context",
+        arguments: [
+            // The background of the parent covers the child unless the parent is the stacking context.
+            ("position:relative", false), ("position:relative; z-index:0", true), ("opacity:0.9", true),
+            ("isolation:isolate", true), ("will-change:transform", true), ("contain:paint", true),
+        ]
+    )
+    func negativeLevels(parent: String, childOnTop: Bool) throws {
+        let document = parse("<section><div></div><p></p></section>")
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body { margin:0 } section { height:40px; background:red; \(parent) }
+                div { position:absolute; z-index:-1; top:0; width:40px; height:40px; background:blue }
+                p { margin:0; height:10px; background:lime }
+                """,
+            viewport: CGSize(width: 60, height: 50)
+        )
+        func top(_ y: Double) -> String? {
+            let id = result.hitRegions.last { $0.contains(CGPoint(x: 10, y: y)) }?.nodeID
+            return document.descendants.first { ObjectIdentifier($0) == id }?.tag
+        }
+        func paint(_ commands: [DrawCommand]) -> [Color] {
+            commands.flatMap { command -> [Color] in
+                switch command {
+                case .fill(let rect, let color, _) where rect.contains(CGPoint(x: 10, y: 20)): [color]
+                case .group(_, _, let children): paint(children)
+                default: []
+                }
+            }
+        }
+        #expect(top(20) == (childOnTop ? "div" : "section"))
+        #expect(top(5) == "p")
+        let color = try #require(paint(result.displayList.commands).last)
+        #expect(color == (childOnTop ? Color(0, 0, 1, 1) : Color(1, 0, 0, 1)))
+    }
+
+    @Test(
+        "An inline stacking context paints and receives hits at its own level",
+        arguments: [
+            // The child covers the text after its stacking context, but not the text in it.
+            ("z-index:0", "z-index:-1", "b", "i"), ("z-index:0", "z-index:1", "i", "i"),
+            // Without a stacking context the child is behind all text and the background of the block.
+            ("", "z-index:-1", "b", "p"), ("z-index:-1", "display:none", "p", "p"),
+        ]
+    )
+    func inlineLevels(span: String, child: String, onSpan: String, onTail: String) {
+        let document = parse("<p><b>mmmm<i></i></b>mmmmmmmm</p>")
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body { margin:0 } p { margin:0; font:10px/20px serif; background:red }
+                b { position:relative; \(span) }
+                i { position:absolute; left:0; top:0; width:200px; height:20px; background:blue; \(child) }
+                """,
+            viewport: CGSize(width: 200, height: 40)
+        )
+        func top(_ x: Double) -> String? {
+            let id = result.hitRegions.last { $0.contains(CGPoint(x: x, y: 10)) }?.nodeID
+            return document.descendants.first { ObjectIdentifier($0) == id }?.tag
+        }
+        #expect(top(5) == onSpan)
+        #expect(top(60) == onTail)
+        let text = result.displayList.commands.compactMap { command -> String? in
+            switch command {
+            case .text(let text, _, _, _, _): text
+            case .fill(_, let color, _) where color == Color(0, 0, 1, 1): "child"
+            case .fill(_, let color, _) where color == Color(1, 0, 0, 1): "block"
+            default: nil
+            }
+        }
+        #expect(text.last == (onSpan == "i" ? "child" : onTail == "i" ? "mmmm" : "mmmmmmmm"), "\(text)")
+    }
+
+    @Test(
+        "Properties that create a stacking context hold the levels of their descendants",
+        arguments: [
+            ("", false), ("will-change:top", false), ("contain:size; width:20px; height:20px", false),
+            ("will-change:transform", true), ("will-change:opacity", true), ("contain:paint", true),
+            ("mask-image:none, none", false), ("clip-path:circle(50%)", true),
+            ("mask-image:linear-gradient(black, black)", true),
+            ("mix-blend-mode:multiply", true), ("view-transition-name:a", true),
+        ]
+    )
+    func stackingContexts(style: String, holdsLevels: Bool) {
+        let document = parse("<section><div></div></section><p></p>")
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body { margin:0 } section { height:20px; \(style) }
+                div { position:relative; z-index:5; height:20px }
+                p { position:relative; z-index:1; margin:-20px 0 0; height:20px }
+                """,
+            viewport: CGSize(width: 40, height: 40)
+        )
+        let id = result.hitRegions.last { $0.contains(CGPoint(x: 10, y: 10)) }?.nodeID
+        let top = document.descendants.first { ObjectIdentifier($0) == id }
+        #expect(top?.tag == (holdsLevels ? "p" : "div"))
+    }
+
     @Test("Inline content paints above a float, which covers in-flow block backgrounds")
     func floatStacking() throws {
         let document = parse("<div><span></span></div><section></section><aside></aside>")
@@ -516,6 +661,29 @@ struct FocusTargetTests {
             }
             #expect(fills.last == 1)
         }
+    }
+
+    @Test func generatedBoxesTakeHitsForTheirElementWithTheirOwnStyle() throws {
+        let document = parse("<section><p id=text>Text</p><a id=link href='/next'></a></section>")
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body, p { margin:0 } section { position:relative; width:80px; height:60px }
+                #text { width:80px; height:60px }
+                #link::before, #link::after { content:""; position:absolute; left:0; width:80px; height:20px }
+                #link::before { top:0; cursor:help }
+                #link::after { top:20px; pointer-events:none }
+                """,
+            viewport: CGSize(width: 120, height: 100)
+        )
+        let text = try #require(document.descendants.first { $0["id"] == "text" })
+        let link = try #require(document.descendants.first { $0["id"] == "link" })
+        func hit(y: Double) -> HitRegion? {
+            result.hitRegions.last { $0.contains(CGPoint(x: 70, y: y)) }
+        }
+        #expect(hit(y: 10)?.nodeID == ObjectIdentifier(link))
+        #expect(hit(y: 10)?.linkHref == "/next" && hit(y: 10)?.cursor == "help")
+        #expect(hit(y: 30)?.nodeID == ObjectIdentifier(text))
     }
 
     @Test func hitRegionsRespectPointerEventsInertnessVisibilityAndClipping() throws {

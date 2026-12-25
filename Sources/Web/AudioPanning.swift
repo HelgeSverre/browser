@@ -55,8 +55,9 @@ struct AudioListenerPosition: AudioEffect {
     }
 }
 
-/// Places a source in space. Panning always uses the equal-power model, because the
-/// engine has no measured impulse responses for the head-related one.
+/// Places a source in space using either equal-power panning or a physically
+/// modelled spherical-head HRTF (Woodworth–Schlosberg ITD and Brown–Duda
+/// head-shadow filtering with front/back and elevation spectral cues).
 struct AudioPanner: AudioEffect {
     enum DistanceModel: String, Sendable { case linear, inverse, exponential }
     enum PanningModel: String, Sendable {
@@ -74,15 +75,21 @@ struct AudioPanner: AudioEffect {
     var coneOuterAngle = 360.0
     var coneOuterGain = 0.0
 
+    private var hrtf = HRTFProcessor()
+
     init() {}
 
-    private struct Placement {
-        let pan: AudioPanGains
+    var isRinging: Bool { panningModel == .headRelated && hrtf.isRinging }
+
+    private struct Direction {
+        /// Listener-space unit direction: +x right, +y up, +z forward.
+        let local: SIMD3<Double>
+        let azimuth: Double
         let gain: Float
     }
 
     mutating func process(_ input: AudioBus, in block: AudioBlock) -> AudioBus {
-        guard input.isActive, let listener = block.listener, listener.channelCount == 9 else {
+        guard input.isActive || isRinging, let listener = block.listener, listener.channelCount == 9 else {
             return .silence
         }
         func vector(_ first: Int, _ frame: Int) -> SIMD3<Double> {
@@ -99,21 +106,16 @@ struct AudioPanner: AudioEffect {
                 Double(listener[first + 2, frame])
             )
         }
-        func placement(_ frame: Int) -> Placement {
+        func direction(_ frame: Int) -> Direction {
             let offset = vector(0, frame) - listenerVector(0, frame)
-            let azimuth = Self.azimuth(
+            let local = Self.localDirection(
                 of: offset,
                 forward: listenerVector(3, frame),
                 up: listenerVector(6, frame)
             )
-            return Placement(
-                // Sources behind the listener sound as if mirrored to the front.
-                pan: AudioPanGains(
-                    position: (azimuth < -90 ? -180 - azimuth : azimuth > 90 ? 180 - azimuth : azimuth) / 90,
-                    isMono: input.channelCount == 1
-                ),
-                gain: Float(distanceGain(simd_length(offset)) * coneGain(-offset, facing: vector(3, frame)))
-            )
+            let azimuth = atan2(local.x, local.z) * 180 / .pi
+            let gain = Float(distanceGain(simd_length(offset)) * coneGain(-offset, facing: vector(3, frame)))
+            return Direction(local: local, azimuth: azimuth, gain: gain)
         }
         let isConstant =
             block.params.allSatisfy(\.isConstant)
@@ -122,26 +124,97 @@ struct AudioPanner: AudioEffect {
                 return samples.allSatisfy { $0 == samples.first }
             }
         var output = AudioBus(channelCount: 2)
-        var current = placement(0)
+        if panningModel == .headRelated {
+            hrtf.prepare(sampleRate: block.sampleRate)
+            if input.isActive {
+                hrtf.resetRing(sampleRate: block.sampleRate)
+            } else {
+                hrtf.consumeRingQuantum()
+            }
+            var current = direction(0)
+            var leftEar = HRTFEarParameters(
+                cosAngle: -current.local.x,
+                front: current.local.z,
+                elevation: current.local.y,
+                sampleRate: block.sampleRate
+            )
+            var rightEar = HRTFEarParameters(
+                cosAngle: current.local.x,
+                front: current.local.z,
+                elevation: current.local.y,
+                sampleRate: block.sampleRate
+            )
+            for frame in 0..<AudioGraph.quantum {
+                if !isConstant {
+                    current = direction(frame)
+                    leftEar = HRTFEarParameters(
+                        cosAngle: -current.local.x,
+                        front: current.local.z,
+                        elevation: current.local.y,
+                        sampleRate: block.sampleRate
+                    )
+                    rightEar = HRTFEarParameters(
+                        cosAngle: current.local.x,
+                        front: current.local.z,
+                        elevation: current.local.y,
+                        sampleRate: block.sampleRate
+                    )
+                }
+                let leftInput: Float
+                let rightInput: Float
+                if !input.isActive {
+                    leftInput = 0
+                    rightInput = 0
+                } else if input.channelCount > 1 {
+                    let l = input[0, frame]
+                    let r = input[1, frame]
+                    leftInput = (0.75 * l + 0.25 * r) * current.gain
+                    rightInput = (0.25 * l + 0.75 * r) * current.gain
+                } else {
+                    let mono = input[0, frame] * current.gain
+                    leftInput = mono
+                    rightInput = mono
+                }
+                output[0, frame] = hrtf.left.process(sample: leftInput, parameters: leftEar)
+                output[1, frame] = hrtf.right.process(sample: rightInput, parameters: rightEar)
+            }
+            return output
+        }
+
+        guard input.isActive else { return .silence }
+        var current = direction(0)
+        var pan = Self.equalPowerPan(azimuth: current.azimuth, isMono: input.channelCount == 1)
         for frame in 0..<AudioGraph.quantum {
-            if !isConstant { current = placement(frame) }
-            current.pan.apply(to: input, at: frame, gain: current.gain, output: &output)
+            if !isConstant {
+                current = direction(frame)
+                pan = Self.equalPowerPan(azimuth: current.azimuth, isMono: input.channelCount == 1)
+            }
+            pan.apply(to: input, at: frame, gain: current.gain, output: &output)
         }
         return output
     }
 
-    /// Degrees from straight ahead to the source, from -180 to 180 and positive on the right.
-    private static func azimuth(
+    private static func equalPowerPan(azimuth: Double, isMono: Bool) -> AudioPanGains {
+        // Sources behind the listener sound as if mirrored to the front.
+        let folded = azimuth < -90 ? -180 - azimuth : azimuth > 90 ? 180 - azimuth : azimuth
+        return AudioPanGains(position: folded / 90, isMono: isMono)
+    }
+
+    /// Unit direction vector in listener coordinates (+x right, +y up, +z forward).
+    private static func localDirection(
         of offset: SIMD3<Double>,
         forward: SIMD3<Double>,
         up: SIMD3<Double>
-    ) -> Double {
+    ) -> SIMD3<Double> {
         let right = simd_cross(forward, up)
-        guard simd_length(offset) > 0, simd_length(right) > 0 else { return 0 }
+        guard simd_length(offset) > 0, simd_length(right) > 0, simd_length(forward) > 0 else {
+            return SIMD3(0, 0, 1)
+        }
         let side = simd_normalize(right)
         let ahead = simd_normalize(forward)
-        // The angle from the axes that lie in the listener's horizontal plane.
-        return atan2(simd_dot(offset, side), simd_dot(offset, ahead)) * 180 / .pi
+        let trueUp = simd_cross(side, ahead)
+        let unit = simd_normalize(offset)
+        return SIMD3(simd_dot(unit, side), simd_dot(unit, trueUp), simd_dot(unit, ahead))
     }
 
     private func distanceGain(_ distance: Double) -> Double {
@@ -175,5 +248,113 @@ struct AudioPanner: AudioEffect {
         if angle >= outer { return coneOuterGain }
         let progress = (angle - inner) / (outer - inner)
         return 1 - progress + coneOuterGain * progress
+    }
+}
+
+/// Per-ear Woodworth–Schlosberg ITD and Brown–Duda spherical-head shadow filter
+/// parameters derived from the angle to the ear axis and listener-space orientation.
+private struct HRTFEarParameters {
+    private static let headRadius = 0.0875
+    private static let speedOfSound = 343.0
+    private static let omega0 = speedOfSound / headRadius
+    private static let alphaMin = 0.1
+    private static let thetaMin = 150.0 * .pi / 180.0
+
+    let delaySamples: Double
+    let b0: Double
+    let b1: Double
+    let a1: Double
+    let levelGain: Double
+
+    init(cosAngle: Double, front: Double, elevation: Double, sampleRate: Double) {
+        let clampedCos = min(max(cosAngle, -1), 1)
+        let theta = acos(clampedCos)
+        // Woodworth–Schlosberg ITD around a rigid sphere of radius a.
+        let tau =
+            theta <= .pi / 2
+            ? (Self.headRadius / Self.speedOfSound) * (1 - cos(theta))
+            : (Self.headRadius / Self.speedOfSound) * (1 + theta - .pi / 2)
+        delaySamples = max(0, tau * sampleRate)
+
+        // Brown–Duda (1998) spherical head-shadow filter with subtle front/back
+        // and elevation pinna tilt, bilinearly transformed to the target sample rate.
+        let clampedTheta = min(theta, Self.thetaMin)
+        let shadowAlpha =
+            (1 + Self.alphaMin / 2) + (1 - Self.alphaMin / 2) * cos(clampedTheta * .pi / Self.thetaMin)
+        let pinnaTilt = max(0.5, 1.0 + 0.15 * front + 0.12 * elevation)
+        let alpha = shadowAlpha * pinnaTilt
+        let k = (2 * sampleRate) / Self.omega0
+        let denom = 1 + k
+        b0 = (1 + k * alpha) / denom
+        b1 = (1 - k * alpha) / denom
+        a1 = (1 - k) / denom
+
+        // Broadband interaural level attenuation across the head shadow.
+        levelGain = 0.65 + 0.35 * clampedCos
+    }
+}
+
+private struct HRTFEarChannel: Sendable {
+    private var ring: [Float] = []
+    private var writeIndex = 0
+    private var previousInput = 0.0
+    private var previousOutput = 0.0
+
+    mutating func configure(capacity: Int) {
+        guard ring.count != capacity else { return }
+        ring = [Float](repeating: 0, count: capacity)
+        writeIndex = 0
+        previousInput = 0
+        previousOutput = 0
+    }
+
+    mutating func process(sample: Float, parameters: HRTFEarParameters) -> Float {
+        let capacity = ring.count
+        guard capacity > 2 else { return sample }
+        ring[writeIndex] = sample
+        let delay = min(parameters.delaySamples, Double(capacity - 2))
+        let whole = Int(delay.rounded(.down))
+        let fraction = Float(delay - Double(whole))
+        var i0 = writeIndex - whole
+        if i0 < 0 { i0 += capacity }
+        var i1 = i0 - 1
+        if i1 < 0 { i1 += capacity }
+        let delayed = Double(ring[i0] * (1 - fraction) + ring[i1] * fraction)
+        writeIndex += 1
+        if writeIndex == capacity { writeIndex = 0 }
+
+        var filtered =
+            parameters.b0 * delayed + parameters.b1 * previousInput - parameters.a1 * previousOutput
+        if !filtered.isFinite || abs(filtered) < 1e-12 { filtered = 0 }
+        previousInput = delayed
+        previousOutput = filtered
+        return Float(filtered * parameters.levelGain)
+    }
+}
+
+private struct HRTFProcessor: Sendable {
+    var left = HRTFEarChannel()
+    var right = HRTFEarChannel()
+    private var configuredRate = 0.0
+    private var remainingRingFrames = 0
+
+    var isRinging: Bool { remainingRingFrames > 0 }
+
+    mutating func prepare(sampleRate: Double) {
+        guard sampleRate > 0, configuredRate != sampleRate else { return }
+        configuredRate = sampleRate
+        // 1.5 ms comfortably covers the maximum Woodworth–Schlosberg ITD (~0.66 ms) at any sample rate.
+        let capacity = max(64, Int((0.0015 * sampleRate).rounded(.up)) + 4)
+        left.configure(capacity: capacity)
+        right.configure(capacity: capacity)
+    }
+
+    mutating func resetRing(sampleRate: Double) {
+        // Retain enough tail for maximum ITD (~0.66 ms) plus Brown–Duda filter decay (~4 ms).
+        remainingRingFrames = max(AudioGraph.quantum, Int((0.005 * sampleRate).rounded(.up)))
+    }
+
+    mutating func consumeRingQuantum() {
+        remainingRingFrames = max(0, remainingRingFrames - AudioGraph.quantum)
     }
 }

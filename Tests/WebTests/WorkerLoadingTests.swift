@@ -11,7 +11,7 @@ struct WorkerLoadingTests {
     private let document = URL(string: "https://scripts.example.test/dir/page#fragment")!
 
     private func load(_ script: String, policy: [String] = []) async throws -> Page {
-        let page = Page(html: "<script>\(script)</script>", url: document)
+        let page = Page(html: "<script nonce=good>\(script)</script>", url: document)
         try await page.prepare(session: session, policyHeaders: policy)
         return page
     }
@@ -268,6 +268,35 @@ struct WorkerLoadingTests {
         )
         try await drain(page, until: "xxx")
         #expect(WorkerTransport.requests.withLock { $0.isEmpty })
+    }
+
+    @Test(arguments: [
+        ("script-src 'nonce-good' 'strict-dynamic'", true),
+        ("script-src 'nonce-good' 'strict-dynamic', script-src 'nonce-good' 'self'", true),
+        ("script-src 'nonce-good' 'strict-dynamic', worker-src 'none'", false),
+        ("script-src 'nonce-good'", false),
+        ("script-src-elem 'nonce-good' 'strict-dynamic'; script-src 'none'", false),
+        ("script-src 'nonce-good' 'strict-dynamic'; worker-src 'strict-dynamic'", false),
+        ("script-src 'nonce-good' 'strict-dynamic'; child-src 'strict-dynamic'", false),
+        ("default-src 'nonce-good' 'strict-dynamic'", false),
+    ])
+    func strictDynamicStartsWorkersOnlyWhenScriptSourcesGovernThem(
+        _ policy: String,
+        _ allowed: Bool
+    ) async throws {
+        let page = try await load(
+            """
+            const code = "value = ''; importScripts(origin + '/lib/one.js'); postMessage(value)";
+            for (const path of ['start.js', URL.createObjectURL(new Blob([code]))]) {
+              const worker = new Worker(path);
+              worker.onmessage = () => document.title += 'm';
+              worker.onerror = () => document.title += 'x';
+            }
+            """,
+            policy: [policy]
+        )
+        try await drain(page, until: allowed ? "mm" : "xx")
+        #expect(WorkerTransport.requests.withLock { $0.isEmpty } == !allowed)
     }
 
     @Test func workerEntryRestrictionsApplyAtEveryHop() async throws {
@@ -1101,6 +1130,39 @@ struct WorkerLoadingTests {
         #expect(methods == ["OPTIONS", "PUT", "PUT", "OPTIONS", "PUT"])
     }
 
+    /// Fetch §4.8 caches a preflight that only the upload listener caused, even without a method list.
+    @Test func uploadListenersForceAPreflightForASafelistedCrossOriginBody() async throws {
+        let page = try await load(
+            """
+            const send = (listen, body, url = "https://other.example.test/dir/public.txt") => new Promise(resolve => {
+              const x = new XMLHttpRequest();
+              if (listen) x.upload.onprogress = () => {};
+              x.open("POST", url);
+              x.onloadend = () => resolve(x.status);
+              x.send(body);
+            });
+            (async () => {
+              const values = [await send(false, "a"), await send(true, null)];
+              for (const url of ["preserve", undefined, "https://other.example.test/dir/detail"])
+                values.push(await send(true, "a", url));
+              document.title = values.join("/");
+            })();
+            """
+        )
+        try await drain(page, until: "200/200/200/200/0")
+        let requests = WorkerTransport.requests.withLock {
+            $0.map { "\($0.httpMethod ?? "") \($0.url?.lastPathComponent ?? "")" }
+        }
+        #expect(
+            requests == [
+                "POST public.txt", "POST public.txt",
+                "POST preserve", "OPTIONS public.txt", "POST public.txt",
+                "POST public.txt",
+                "OPTIONS detail",
+            ]
+        )
+    }
+
     @Test func opaqueFetchAndXHRDoNotAssumeTheDocumentURLOrigin() async throws {
         let page = try await load(
             """
@@ -1369,6 +1431,22 @@ private final class WorkerTransport: URLProtocol, @unchecked Sendable {
           if (!x.responseURL.endsWith("/dir/public.txt") || x.response !== "value" ||
               x.getResponseHeader("X-Hidden") !== null || x.getResponseHeader("X-Visible") !== "ok")
             return "redirect";
+          if (x.upload !== x.upload || Object.getPrototypeOf(x.upload) !== XMLHttpRequestUpload.prototype ||
+              Object.getPrototypeOf(XMLHttpRequestUpload) !== XMLHttpRequestEventTarget ||
+              !Object.hasOwn(XMLHttpRequest.prototype, "upload") ||
+              !Object.hasOwn(XMLHttpRequestEventTarget.prototype, "onprogress")) return "upload interface";
+          try { new XMLHttpRequestUpload(); return "upload constructor"; }
+          catch (e) { if (!(e instanceof TypeError)) throw e; }
+          const abortUpload = reopen => {
+            const x = new XMLHttpRequest(), seen = [];
+            for (const type of ["loadstart", "abort", "loadend"]) x.upload["on" + type] = e => seen.push(e.type);
+            x.onloadstart = () => x.abort();
+            x.onreadystatechange = () => { if (reopen && x.readyState === 4) x.open("GET", "detail"); };
+            x.open("POST", "detail");
+            x.send("a");
+            return seen.join();
+          };
+          if (abortUpload(false) !== "abort,loadend" || abortUpload(true) !== "") return "upload abort";
           return "passed";
         """
     )

@@ -28,6 +28,9 @@ public struct LayoutViewport: Sendable, Equatable {
 
 package struct ClientBox {
     package var rects: [CGRect] = []
+    /// The map of the page to the viewport by the transforms of the box and its ancestors.
+    package var transform = Transform3D.identity
+    fileprivate var untransformedRects: [CGRect]?
     package var size: CGSize = .zero
     var control: Box?
     package var offsetParent: Node?
@@ -41,10 +44,27 @@ package struct ClientBox {
     /// Nil for a box without a size of its own, such as an inline element.
     package var used: CSSUsedBox?
     package var isAbsolutelyPositioned = false
+    package var isFixedToViewport = false
     /// The width of the left border and the height of the top border.
     package var borderOffset: CGPoint = .zero
     /// The border edge relative to the page, before scrolling and transforms.
     package var pageOrigin: CGPoint = .zero
+
+    /// The rectangles before transforms.
+    package var layoutRects: [CGRect] { untransformedRects ?? rects }
+
+    /// A point of the viewport in the coordinates of `layoutRects`.
+    package func layoutPoint(_ point: CGPoint) -> CGPoint { transform.unproject(point) ?? point }
+
+    fileprivate mutating func append(_ added: [CGRect], transform: Transform3D) {
+        guard !transform.isIdentity else {
+            rects += added
+            return
+        }
+        untransformedRects = layoutRects + added
+        rects += added.map { transform.projectedBounds(of: $0) ?? $0 }
+        self.transform = transform
+    }
 }
 
 /// CSSOM View offsets use the first border edge before scrolling and transforms.
@@ -53,7 +73,7 @@ private struct OffsetContext {
     private typealias Reference = (node: Node, padding: CGPoint)
     private var positioned: Reference?
     private var inFlow: Reference?
-    private var fixed: Node?
+    private var fixed: Reference?
     var scroll: CGPoint
 
     init(scroll: Double) {
@@ -64,14 +84,17 @@ private struct OffsetContext {
         let isBody = box.node.namespace == .html && box.node.tag == "body"
         if !isBody {
             if box.isTopLayer {
+                // The viewport contains the fixed descendants again.
+                fixed = nil
                 client.offsetParent = nil
                 client.offset = origin
-            } else if box.positioning == .fixed {
-                // Fixed boxes start a fresh coordinate space in layout.
-                client.offsetParent = fixed
-                client.offset = origin
             } else {
-                let reference = box.positioning == .static ? inFlow : positioned
+                let reference =
+                    switch box.positioning {
+                    case .static: inFlow
+                    case .fixed: fixed
+                    default: positioned
+                    }
                 client.offsetParent = reference?.node
                 let padding = reference?.padding ?? .zero
                 client.offset = CGPoint(x: origin.x - padding.x, y: origin.y - padding.y)
@@ -79,7 +102,7 @@ private struct OffsetContext {
         }
         let padding = CGPoint(x: origin.x + box.border.left, y: origin.y + box.border.top)
         let establishesFixed = box.establishesFixedContainingBlock
-        if establishesFixed { fixed = box.node }
+        if establishesFixed { fixed = (box.node, padding) }
         if box.positioning != .static || establishesFixed {
             positioned = (box.node, padding)
             inFlow = positioned
@@ -99,23 +122,17 @@ private struct InlineRects {
 }
 
 extension Box {
-    var establishesFixedContainingBlock: Bool {
-        if !isInlineContainer {
-            if transformEffect != nil { return true }
-            for name in ["translate", "transform", "rotate", "scale", "perspective"] {
-                if let value = style[name], value != "none" { return true }
-            }
-        }
-        if let filter = style["filter"], filter != "none" { return true }
-        return false
-    }
-
     func positionedFrame(at point: CGPoint, parentSize: @autoclosure () -> CGSize) -> CGRect {
         var local = frame.offsetBy(dx: point.x, dy: point.y)
         if positioning == .relative {
             let size = parentSize()
-            local.origin.x += value("left", size.width) ?? -(value("right", size.width) ?? 0)
-            local.origin.y += value("top", size.height) ?? -(value("bottom", size.height) ?? 0)
+            let offset =
+                isInlineContainer ? inlineOffset : relativeOffset(width: size.width, height: size.height)
+            local.origin.x += offset.x
+            local.origin.y += offset.y
+        } else if positioning == .sticky {
+            local.origin.x += stickyOffset.x
+            local.origin.y += stickyOffset.y
         }
         return local
     }
@@ -135,6 +152,8 @@ extension Box {
         scroll: Double,
         scale: Double,
         viewport: CGSize,
+        transforms: Bool,
+        sticky: StickyLayout?,
         at time: ContinuousClock.Instant = .now
     ) -> [ObjectIdentifier: ClientBox] {
         var boxes: [ObjectIdentifier: ClientBox] = [:]
@@ -158,28 +177,35 @@ extension Box {
             guard !box.isGenerated, box.node.tag != "#text" else { return }
             let space = parent.translated(by: box)
             let local = box.positionedFrame(at: point, parentSize: parentSize)
-            let pageBounds = space.map(local)
+            // An inline containing block without a line box still has a place.
+            let place =
+                box.isInlineContainer
+                ? box.inlineFragments?.first.map { $0.offsetBy(dx: local.minX, dy: local.minY) } : nil
+            let border = place ?? local
+            let pageBounds = space.map(border)
             let boxTransform: Transform3D
             if let live = box.resolvedTransformEffect(in: pageBounds, parentPerspective: parentPerspective) {
                 let sampled = live.sample(time).transform
                 boxTransform = sampled.isIdentity ? transform : transform.concatenating(sampled)
             } else {
-                boxTransform = transform
+                let own =
+                    transforms
+                    ? box.resolvedTransform(in: pageBounds, parentPerspective: parentPerspective) : .identity
+                boxTransform = own.isIdentity ? transform : transform.concatenating(own)
             }
-            let mappedBounds =
-                boxTransform.isIdentity
-                ? pageBounds
-                : (boxTransform.projectedBounds(of: pageBounds) ?? pageBounds)
             var offsets = offsets
-            if box.positioning == .fixed || box.isTopLayer { offsets.scroll = .zero }
-            let layout = local.offsetBy(dx: offsets.scroll.x, dy: offsets.scroll.y)
+            if box.isViewportFixed || box.isTopLayer { offsets.scroll = .zero }
+            let layout = border.offsetBy(dx: offsets.scroll.x, dy: offsets.scroll.y)
             if box.node.isElement, box.display != "contents" {
                 let id = ObjectIdentifier(box.node)
                 let fragments = box.isInlineContainer ? lines[id] : nil
                 if let fragments {
-                    boxes[id] = ClientBox(rects: fragments.rects)
+                    var client = ClientBox()
+                    client.append(fragments.rects, transform: boxTransform)
+                    boxes[id] = client
                 } else {
-                    boxes[id, default: ClientBox()].rects.append(mappedBounds)
+                    boxes[id, default: ClientBox()].append([pageBounds], transform: boxTransform)
+                    boxes[id]?.isFixedToViewport = box.isViewportFixed
                     if box.usesTextControl || box.node.isRangeInput { boxes[id]?.control = box }
                     if box.node.tag == "svg" {
                         let origin = space.map(box.contentBox(in: local)).origin
@@ -193,8 +219,8 @@ extension Box {
                         boxes[id]?.borderOffset = CGPoint(x: box.border.left, y: box.border.top)
                         boxes[id]?.size = box.node === viewportElement ? viewport : padding
                         boxes[id]?.scrollSize = CGSize(
-                            width: padding.width + box.overflowExtent.width,
-                            height: padding.height + box.overflowExtent.height
+                            width: padding.width + box.scrollableExtent.width,
+                            height: padding.height + box.scrollableExtent.height
                         )
                     }
                 }
@@ -207,8 +233,8 @@ extension Box {
                     boxes[id]?.scrollsViewport = true
                     boxes[id]?.scrollOffset = initial.scroll
                     boxes[id]?.scrollSize = CGSize(
-                        width: max(viewport.width, frame.width + overflowExtent.width),
-                        height: max(viewport.height, frame.height + overflowExtent.height)
+                        width: max(viewport.width, frame.width + scrollableExtent.width),
+                        height: max(viewport.height, frame.height + scrollableExtent.height)
                     )
                 } else if box.node !== root, box.isScrollContainer {
                     boxes[id]?.scrollOffset = box.scrollOffset
@@ -226,11 +252,9 @@ extension Box {
             offsets.scroll.x += box.scrollOffset.x
             offsets.scroll.y += box.scrollOffset.y
             for (fragment, target) in box.interactionFragments {
-                let localRect = fragment.offsetBy(dx: origin.x, dy: origin.y)
-                let rect =
-                    boxTransform.isIdentity
-                    ? localRect
-                    : (boxTransform.projectedBounds(of: localRect) ?? localRect)
+                let shift = sticky?.lineOffset(of: target) ?? .zero
+                let fragment = fragment.offsetBy(dx: shift.x, dy: shift.y)
+                let rect = fragment.offsetBy(dx: origin.x, dy: origin.y)
                 let start = CGPoint(
                     x: fragment.minX + content.minX + offsets.scroll.x,
                     y: fragment.minY + content.minY + offsets.scroll.y
@@ -240,13 +264,20 @@ extension Box {
                 }
             }
             let childPerspective = box.childPerspective(in: pageBounds)
+            let contentTransform =
+                boxTransform.isIdentity || box.preserves3D ? boxTransform : boxTransform.flatteningContents
             for child in box.children {
-                let fixed = child.positioning == .fixed || child.isTopLayer
+                let fixed = child.isViewportFixed || child.isTopLayer
+                var offsets = offsets
+                for case let scroller? in child.bypassedScrollers.lazy.map(\.box) {
+                    offsets.scroll.x -= scroller.scrollOffset.x
+                    offsets.scroll.y -= scroller.scrollOffset.y
+                }
                 visit(
                     child,
-                    at: fixed ? .zero : content.origin,
+                    at: fixed ? .zero : child.attachmentOrigin(content.origin),
                     in: fixed ? viewportSpace : space,
-                    transform: fixed ? .identity : boxTransform,
+                    transform: fixed ? .identity : contentTransform,
                     parentPerspective: fixed ? nil : childPerspective,
                     parentSize: local.size,
                     offsets: offsets

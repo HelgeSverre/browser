@@ -53,8 +53,28 @@ enum DOMException {
             let name = try string(arguments.dropFirst().first, default: "Error", using: toString)
             return (JSHostException(name, message), [:])
         }
-        if publish, let base { installQuotaError(in: context, inheriting: base) }
+        if publish, let base {
+            if case .object(let constructor) = context.globalObject["DOMException"],
+                case .object(let prototype) = constructor["prototype"]
+            {
+                prototype.hostState = TypeBox(base)
+            }
+            installQuotaError(in: context, inheriting: base)
+        }
         return base
+    }
+
+    private final class TypeBox {
+        let type: JSHostExceptionType
+        init(_ type: JSHostExceptionType) { self.type = type }
+    }
+
+    static func baseType(in context: JSContext) -> JSHostExceptionType? {
+        guard case .object(let constructor) = context.globalObject["DOMException"],
+            case .object(let prototype) = constructor["prototype"],
+            let box = prototype.hostState as? TypeBox
+        else { return nil }
+        return box.type
     }
 
     private static func string(

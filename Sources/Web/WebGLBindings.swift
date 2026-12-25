@@ -693,7 +693,15 @@ final class WebGLBindings {
             guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost else { return .undefined }
-            gl.backend.blendEquation(try Self.uint32Arg(args, 0, in: realm.context))
+            let mode = try Self.uint32Arg(args, 0, in: realm.context)
+            if !gl.isWebGL2,
+                mode == WebGLConstants.min || mode == WebGLConstants.max,
+                !gl.extensions.isEnabled("EXT_blend_minmax")
+            {
+                gl.recordError(WebGLConstants.invalidEnum)
+                return .undefined
+            }
+            gl.backend.blendEquation(mode)
             return .undefined
         }
 
@@ -701,10 +709,17 @@ final class WebGLBindings {
             guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost else { return .undefined }
-            gl.backend.blendEquationSeparate(
-                modeRGB: try Self.uint32Arg(args, 0, in: realm.context),
-                modeAlpha: try Self.uint32Arg(args, 1, in: realm.context)
-            )
+            let modeRGB = try Self.uint32Arg(args, 0, in: realm.context)
+            let modeAlpha = try Self.uint32Arg(args, 1, in: realm.context)
+            if !gl.isWebGL2,
+                modeRGB == WebGLConstants.min || modeRGB == WebGLConstants.max
+                    || modeAlpha == WebGLConstants.min || modeAlpha == WebGLConstants.max,
+                !gl.extensions.isEnabled("EXT_blend_minmax")
+            {
+                gl.recordError(WebGLConstants.invalidEnum)
+                return .undefined
+            }
+            gl.backend.blendEquationSeparate(modeRGB: modeRGB, modeAlpha: modeAlpha)
             return .undefined
         }
 

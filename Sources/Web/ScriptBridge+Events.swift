@@ -26,10 +26,11 @@ extension ScriptBridge {
     ]
 
     /// HTML §8.1.8.2.1, WindowEventHandlers. `body` and `frameset` reflect them onto their window.
-    /// The pagereveal, pageswap and printing events have no source here.
+    /// The pagereveal and pageswap events have no source here.
     static let windowEventHandlerTypes = [
-        "beforeunload", "hashchange", "languagechange", "message", "messageerror", "offline", "online",
-        "pagehide", "pageshow", "popstate", "rejectionhandled", "storage", "unhandledrejection", "unload",
+        "afterprint", "beforeprint", "beforeunload", "hashchange", "languagechange", "message",
+        "messageerror", "offline", "online", "pagehide", "pageshow", "popstate", "rejectionhandled",
+        "storage", "unhandledrejection", "unload",
     ]
 
     private static let documentEventHandlerTypes =

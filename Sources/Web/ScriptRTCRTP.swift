@@ -16,6 +16,7 @@ struct ScriptRTCRtpCodecCapability: Equatable {
             return [
                 .init(mimeType: "audio/opus", clockRate: 48_000, channels: 2, sdpFmtpLine: nil),
                 .init(mimeType: "audio/PCMU", clockRate: 8_000, channels: 1, sdpFmtpLine: nil),
+                .init(mimeType: "audio/PCMA", clockRate: 8_000, channels: 1, sdpFmtpLine: nil),
             ]
         case "video":
             let h264 = Self(

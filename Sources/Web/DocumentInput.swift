@@ -115,6 +115,8 @@ package struct DocumentHitRegion: Sendable {
 
     package var cursor: String { boundary?.region.cursor ?? "auto" }
     package var hasWheelTarget: Bool { boundary?.region.hasWheelTarget == true }
+    /// The element whose scroll containers a wheel event moves before its viewport.
+    package var wheelTarget: ObjectIdentifier? { hasWheelTarget ? nodeID : nil }
     /// Whether this painted region belongs directly to an HTML video. A later
     /// author overlay can cover it without changing that identity.
     package var isVideo: Bool { boundary?.region.isVideo == true }
@@ -171,6 +173,8 @@ final class DocumentInteraction {
     let focus: DocumentFocus
     var notifyActivation: ((DocumentInput.Action) -> Void)?
     var requestCloseDialog: ((Node) throws -> Void)?
+    /// Whether a point of the viewport is in the border box of a dialog.
+    var dialogContains: ((Node, CGPoint) -> Bool)?
     /// The page supplies native video-control behavior. Keeping this as a
     /// callback means input dispatch stays independent from media decoding and
     /// still sends the normal composed pointer and click events first.
@@ -209,7 +213,12 @@ final class DocumentInteraction {
         }
     }
     private var pendingChanges: UserActionState = []
-    private var selectSession: SelectSession?
+    private var selectSession: SelectSession? {
+        didSet {
+            oldValue?.select.userActionState.remove(.pickerOpen)
+            selectSession?.select.userActionState.insert(.pickerOpen)
+        }
+    }
     private let listBox = ListBoxInteraction()
     private weak var pressedListBox: Node?
     let pointerCapture = PointerCapture()
@@ -273,6 +282,12 @@ final class DocumentInteraction {
         }
         if let pending = pointerCapture.pending, !isConnected(pending) { pointerCapture.pending = nil }
         focusDidChange()
+    }
+
+    private func dismissDialog(at target: Node?, isInside: (Node) -> Bool) throws {
+        if let dialog = document.finishDialogDismissal(at: target, isInside: isInside) {
+            try requestCloseDialog?(dialog)
+        }
     }
 
     func handle(_ input: DocumentInput) throws -> Result {
@@ -383,9 +398,9 @@ final class DocumentInteraction {
                     popover.hidePopover()
                     break
                 }
-                if let modal = document.topModalDialog, modal.dialogClosedBy != "none" {
+                if let dialog = document.dialogForCloseRequest {
                     result.handledKeyboardActivation = true
-                    try requestCloseDialog?(modal)
+                    try requestCloseDialog?(dialog)
                     break
                 }
             }
@@ -397,8 +412,8 @@ final class DocumentInteraction {
             }
             if down, let nativeTextTarget {
                 guard let focused, ObjectIdentifier(focused) == nativeTextTarget,
-                    focus.isFocusedAndEligible(focused), focused.isTextEntryControl,
-                    focused["readonly"] == nil
+                    focus.isFocusedAndEligible(focused),
+                    (focused.isTextEntryControl && focused["readonly"] == nil) || focused.isEditable
                 else {
                     result.handledKeyboardActivation = true
                     break
@@ -531,6 +546,9 @@ final class DocumentInteraction {
             let captured = phase == .move || phase == .up ? rangeInteraction.captured : nil
             let target = pointerCapture.target ?? captured ?? element(id)
             let path = target?.flatTreeElementAncestors ?? []
+            let isInsideDialog = { [dialogContains] (dialog: Node) in
+                dialogContains?(dialog, CGPoint(x: mouse.clientX, y: mouse.clientY)) ?? true
+            }
             if drag == nil, !hovered.elementsEqual(path, by: { $0 === $1 }) {
                 try transition(to: path, mouse: mouse)
                 result.changes.insert(.hover)
@@ -601,12 +619,16 @@ final class DocumentInteraction {
                     set(.active, from: [], to: path)
                     result.changes.insert(.active)
                 }
-                if target == nil { document.beginLightDismissal(at: nil) }
+                if target == nil {
+                    document.beginLightDismissal(at: nil)
+                    document.beginDialogDismissal(at: nil, isInside: isInsideDialog)
+                }
                 let allowed =
                     try target.map { target in
                         notifyActivation?(action)
                         suppressesMouse = try !sendPointer("pointerdown", to: target, mouse: mouse)
                         document.beginLightDismissal(at: target)
+                        document.beginDialogDismissal(at: target, isInside: isInsideDialog)
                         return try suppressesMouse || send("mousedown", to: target, mouse: mouse)
                     } ?? true
                 result.canceled = !allowed
@@ -647,12 +669,14 @@ final class DocumentInteraction {
                 }
                 guard let target else {
                     document.finishLightDismissal(at: nil)
+                    if original != nil { try dismissDialog(at: nil, isInside: isInsideDialog) }
                     suppressesMouse = false
                     try releasePointer(mouse: mouse)
                     break
                 }
                 try sendPointer("pointerup", to: target, mouse: mouse)
                 document.finishLightDismissal(at: target)
+                if original != nil { try dismissDialog(at: target, isInside: isInsideDialog) }
                 try releasePointer(mouse: mouse)
                 let allowed = try suppressesMouse || send("mouseup", to: target, mouse: mouse)
                 suppressesMouse = false
@@ -759,7 +783,7 @@ final class DocumentInteraction {
 
     func takePendingChanges() -> UserActionState {
         defer { pendingChanges = [] }
-        return pendingChanges
+        return pendingChanges.union(document.takeChangedElementStates())
     }
 
     private func click(_ node: Node, mouse: MouseEventDetails, byPointer: Bool) throws -> (

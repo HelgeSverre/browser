@@ -36,6 +36,7 @@ struct Strip: Codable {
     let label: String
     let previewHeight: Int
     let pixels: Int
+    let maxChannelDelta: UInt8?
     let shifts: [Shift]
     let fingerprint: String
     var known = false
@@ -112,6 +113,7 @@ func compare(_ page: Page, id: String, width: Int, environment: String, refresh:
                 label: page.labels[i],
                 previewHeight: Int(preview),
                 pixels: delta.count,
+                maxChannelDelta: delta.maximumChannelDifference,
                 shifts: geometry,
                 fingerprint: try stripFingerprint(left, right)
             )
@@ -236,8 +238,11 @@ func compare(_ page: Page, id: String, width: Int, environment: String, refresh:
                         && prior?.strips[i].shifts == strip.shifts
                     result.strips[i].known = known
                     if !known { failures += 1 }
+                    let maxDelta =
+                        strip.pixels > 0
+                        ? strip.maxChannelDelta.map { " (max Δ \($0)/255)" } ?? "" : ""
                     print(
-                        "\(id).\(i+1) \(known ? "known" : "diff"): \(strip.pixels) pixels, \(strip.shifts.count) boxes · \(strip.label)"
+                        "\(id).\(i+1) \(known ? "known" : "diff"): \(strip.pixels) pixels\(maxDelta), \(strip.shifts.count) boxes · \(strip.label)"
                     )
                 }
                 report.pages.append(result)

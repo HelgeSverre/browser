@@ -36,7 +36,7 @@ enum GopherDocument {
         let encoding = encoding(of: data)
         let document = NavigatedDocument.generatedDocument(
             "<pre></pre>",
-            style: "pre { white-space: pre-wrap }",
+            style: PackageResources.gopher_css,
             titled: title(of: address, in: encoding)
         )
         document.documentCharset = encoding.documentName

@@ -37,7 +37,7 @@ final class JSNamedCallee: JSCompiledCallee {
     override func resolve(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> (JSValue, JSValue)
     {
         let base = try object.value(interpreter, frame)
-        return (try name.read(base, interpreter, site: self), base)
+        return (try name.read(base, interpreter), base)
     }
 }
 
@@ -116,6 +116,46 @@ final class JSEvaluatedCallee: JSCompiledCallee {
     override func resolve(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> (JSValue, JSValue)
     {
         try interpreter.evaluateCallee(syntax, in: frame.pointee.environment)
+    }
+}
+
+/// Emptied argument lists of calls to built-in functions, for the next such calls.
+///
+/// They lie in memory of their own, where taking one out is a move. An array of arrays would check on
+/// every call that nothing else refers to it.
+final class JSArgumentLists {
+    /// Calls nest as deep as the script recurses. The lists of the outermost ones serve the calls that
+    /// follow, and deeper ones allocate theirs.
+    private static let capacity = 8
+    private let lists = UnsafeMutablePointer<[JSValue]>.allocate(capacity: capacity)
+    private var count = 0
+
+    deinit {
+        removeAll()
+        lists.deallocate()
+    }
+
+    @inline(__always)
+    func take() -> [JSValue] {
+        if count == 0 { return [] }
+        count -= 1
+        return (lists + count).move()
+    }
+
+    /// Keeps the storage of an argument list for a later call. A function that kept the list
+    /// has a copy, which emptying this one leaves alone.
+    @inline(__always)
+    func recycle(_ values: inout [JSValue]) {
+        // Removing them one by one is the way that stays out of the generic code of arrays.
+        while !values.isEmpty { values.removeLast() }
+        guard count < Self.capacity else { return }
+        (lists + count).initialize(to: values)
+        count += 1
+    }
+
+    func removeAll() {
+        lists.deinitialize(count: count)
+        count = 0
     }
 }
 
@@ -428,22 +468,22 @@ extension JSInterpreter {
             if appendElement(value, to: array) { return .number(Double(array.arrayLength)) }
             return try call(function, this: receiver, [value])
         }
-        if case .object(let method) = function, arguments.spreads == nil,
-            let result = try forward(method, receiver, arguments, frame)
-        {
-            return result
-        }
         if arguments.spreads == nil, arguments.operands.count > 0, case .object(let object) = function,
-            case .builtin(let body, _, _) = object.callable
+            object.forwarding == .none, case .builtin(let body, _, _) = object.callable
         {
             // The function gets a list that an earlier call emptied, where one is at hand.
-            var values = argumentLists.popLast() ?? []
-            defer { recycle(&values) }
+            var values = argumentLists.take()
+            defer { argumentLists.recycle(&values) }
             for index in 0..<arguments.operands.count {
                 values.append(try arguments.value(index, self, frame))
             }
             try checkStack()
             return try body(self, receiver, values, nil)
+        }
+        if case .object(let method) = function, arguments.spreads == nil,
+            let result = try forward(method, receiver, arguments, frame)
+        {
+            return result
         }
         let values = try arguments.values(self, frame)
         if case .object(let object) = function, case .builtin(let body, _, _) = object.callable {
@@ -454,17 +494,6 @@ extension JSInterpreter {
             throw JSError.type("\(JSInterpreter.describe(callee.syntax)) is not a function")
         }
         return try call(function, this: receiver, values)
-    }
-
-    /// Keeps the storage of an argument list for a later call. A function that kept the list
-    /// has a copy, which emptying this one leaves alone.
-    @inline(__always)
-    private func recycle(_ values: inout [JSValue]) {
-        // Removing them one by one is the way that stays out of the generic code of arrays.
-        while !values.isEmpty { values.removeLast() }
-        // Calls nest as deep as the script recurses, and the lists of the outermost ones
-        // serve the calls that follow. Deeper ones allocate theirs, as every call did.
-        if argumentLists.count < 8 { argumentLists.append(values) }
     }
 
     // MARK: Forwarded calls

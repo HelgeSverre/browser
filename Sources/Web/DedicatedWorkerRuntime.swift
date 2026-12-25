@@ -160,11 +160,25 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
         /// Error listeners run synchronously in the worker, before the next
         /// listener or microtask. Only the uncanceled report leaves this realm.
         func report(_ value: JSValue) {
+            report(value, allowMuting: true)
+        }
+
+        func report(_ value: JSValue, allowMuting: Bool) {
             guard !reportingError, let events else { return }
             reportingError = true
             defer { reportingError = false }
-            let position = context?.takeExceptionDetails()?.frames.lazy.compactMap(\.position).first
-            let source = if let modules { modules.errorSource(position) } else { position?.address ?? "" }
+            let position =
+                allowMuting
+                ? context?.takeExceptionDetails()?.frames.lazy.compactMap(\.position).first
+                : nil
+            let source: String? =
+                if !allowMuting {
+                    modules?.baseAddress ?? ""
+                } else if let modules {
+                    modules.errorSource(position)
+                } else {
+                    position?.address ?? ""
+                }
             let info: ScriptErrorInfo
             let error: JSValue
             if let filename = source {
@@ -344,6 +358,15 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
                 try? self?.emit(.scriptError(info))
             }
             context.setGlobal("self", value: .object(context.globalObject))
+            context.globalObject["reportError"] = .object(
+                context.makeHostFunction("reportError", length: 1) { [weak self] arguments in
+                    guard let value = arguments.first else {
+                        throw JSError.type("reportError requires 1 argument")
+                    }
+                    self?.report(value, allowMuting: false)
+                    return .undefined
+                }
+            )
             context.setHostFunction("close") { [weak self] _ in
                 self?.closeRequested = true
                 self?.animationFrames.cancelAll()

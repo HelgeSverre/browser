@@ -34,6 +34,9 @@ extension JSInterpreter {
 
     func getSuper(_ reference: JSSuperReference, _ key: JSPropertyKey) throws -> JSValue {
         guard let base = reference.base else { throw JSError.type("cannot read a 'super' property of null") }
+        if case .string(let name) = key, let packed = name.packedASCII {
+            return try getNamed(base, name, packed: packed, receiver: reference.receiver)
+        }
         return try get(base, key, receiver: reference.receiver)
     }
 
