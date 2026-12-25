@@ -190,7 +190,9 @@ extension CSSPropertyValue {
     /// Whether one of the colors in a value is malformed. Other grammars than that of a single color
     /// are not checked.
     static func containsInvalidColor(_ value: String) -> Bool {
-        let functions = ["rgb", "rgba", "hsl", "hsla", "hwb", "oklab", "oklch", "light-dark"]
+        let functions = [
+            "rgb", "rgba", "hsl", "hsla", "hwb", "oklab", "oklch", "contrast-color", "light-dark",
+        ]
         guard value.containsFunction(functions.contains) else { return false }
         return CSSComponentScanner.splitTopLevel(value, separator: ",").contains { layer in
             splitWhitespace(layer).contains { token in

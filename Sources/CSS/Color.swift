@@ -89,9 +89,31 @@ struct ColorParser {
         case "oklch": return oklch(body)
         case "color": return colorFunction(body)
         case "color-mix" where NativeStackLimit().hasSpace: return mix(body)
+        case "contrast-color" where NativeStackLimit().hasSpace: return contrastColor(body)
         case "light-dark" where NativeStackLimit().hasSpace: return lightDark(body)
         default: return nil
         }
+    }
+
+    /// CSS Color 5 §7. Selects white or black with higher WCAG 2.1 contrast.
+    private func contrastColor(_ body: String) -> SIMD4<Float>? {
+        let trimmed = body.trimmingCharacters(in: .cssWhitespace)
+        guard !trimmed.isEmpty,
+            CSSComponentScanner.splitTopLevel(trimmed, separator: ",", keepEmptyLast: true).count == 1,
+            let source = color(trimmed)
+        else { return nil }
+        let luminance = Self.relativeLuminance(source)
+        let contrastWithWhite = (1.0 + 0.05) / (luminance + 0.05)
+        let contrastWithBlack = (luminance + 0.05) / (0.0 + 0.05)
+        return contrastWithBlack > contrastWithWhite ? SIMD4(0, 0, 0, 1) : SIMD4(1, 1, 1, 1)
+    }
+
+    private static func relativeLuminance(_ srgb: SIMD4<Float>) -> Double {
+        func linearize(_ channel: Float) -> Double {
+            let c = min(max(Double(channel), 0), 1)
+            return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * linearize(srgb.x) + 0.7152 * linearize(srgb.y) + 0.0722 * linearize(srgb.z)
     }
 
     /// CSS Color 5 §6. Both sides must be valid.
@@ -368,6 +390,13 @@ func serializedSpecifiedCSSColor(_ source: String) -> String? {
         return serializedColorFunction(body, original: trimmed)
     case "color-mix":
         return serializedColorMix(body)
+    case "contrast-color":
+        let trimmed = body.trimmingCharacters(in: .cssWhitespace)
+        guard !trimmed.isEmpty,
+            CSSComponentScanner.splitTopLevel(trimmed, separator: ",", keepEmptyLast: true).count == 1,
+            let inner = serializedSpecifiedCSSColor(trimmed)
+        else { return nil }
+        return "contrast-color(\(inner))"
     case "light-dark":
         let sides = CSSComponentScanner.splitTopLevel(body, separator: ",", keepEmptyLast: true)
         guard sides.count == 2,
