@@ -3,16 +3,18 @@
 ///
 /// The class of an object is fixed when it is allocated, so whoever creates a function has to know
 /// what it calls. The members are not kept in `JSObject`, where every other object would pay for them.
-final class JSFunction: JSObject {
+/// An instance of this class itself is a function that a script defines. Any other one is a
+/// `JSNativeFunction`.
+class JSFunction: JSObject {
     /// The syntax of a function that a script defines, and the scope that it was created in. Each holds
     /// one reference, which a call need not count again because the function stays alive.
-    private(set) var nodeRef: Unmanaged<JSFunctionNode>?
-    private(set) var closureRef: Unmanaged<JSScope>?
-    /// What any other function does.
-    private(set) var native: JSNativeFunction?
-    var forwarding = Forwarding.none
-    /// The value of a lazy `length` property of a built-in function.
-    let builtinLength: UInt16
+    private(set) final var nodeRef: Unmanaged<JSFunctionNode>?
+    private(set) final var closureRef: Unmanaged<JSScope>?
+    fileprivate final let isNative: Bool
+    /// Only a native function has another value.
+    final var forwarding = Forwarding.none
+    /// The value of a lazy `length` property of a native function.
+    final let builtinLength: UInt16
 
     /// A built-in whose call a compiled call site carries out itself, so that the arguments
     /// of the function it calls go straight into that function's registers.
@@ -30,6 +32,7 @@ final class JSFunction: JSObject {
     init(_ node: JSFunctionNode, closure: JSScope, prototype: JSObject, shapes: JSShapeTable) {
         nodeRef = .passRetained(node)
         closureRef = .passRetained(closure)
+        isNative = false
         builtinLength = 0
         super.init(
             prototype: prototype,
@@ -39,21 +42,104 @@ final class JSFunction: JSObject {
         )
     }
 
-    /// A function that the engine or the embedding application implements. With a `length`, it has the
-    /// properties `length` and `name`, whose values are created when they are needed.
+    fileprivate init(nativeLength: UInt16, prototype: JSObject?, shape: JSShape) {
+        isNative = true
+        builtinLength = nativeLength
+        super.init(prototype: prototype, kind: .function, shape: shape, flags: .callable)
+    }
+
+    final var node: JSFunctionNode? { nodeRef?.takeUnretainedValue() }
+    final var closure: JSScope? { closureRef?.takeUnretainedValue() }
+    @inline(__always)
+    final var native: JSNativeFunction? {
+        isNative ? unsafeDowncast(self, to: JSNativeFunction.self) : nil
+    }
+
+    /// Reports what the function holds besides the references of every object.
+    final func visitTarget(_ graph: inout JSReferenceGraph) {
+        graph.visit(closure)
+        native?.visitCallee(&graph)
+    }
+
+    /// False once the function has given up its references.
+    final var holdsTarget: Bool { nodeRef != nil || native?.callee.isReleased == false }
+
+    /// What a function held. The references go away with this value.
+    struct Target {
+        fileprivate(set) var node: JSFunctionNode?
+        fileprivate(set) var closure: JSScope?
+        fileprivate(set) var callee = JSNativeFunction.Callee.released
+        fileprivate(set) var boundArguments: [JSValue] = []
+        fileprivate(set) var captures: (any JSReferenceHolder)?
+    }
+
+    /// Leaves a function that does nothing, for one that is being destroyed or gives up its references.
+    /// Returns nil if it did so before.
+    final func takeTarget() -> Target? {
+        guard holdsTarget else { return nil }
+        var target = Target(node: nodeRef?.takeRetainedValue(), closure: closureRef?.takeRetainedValue())
+        nodeRef = nil
+        closureRef = nil
+        native?.moveCallee(to: &target)
+        return target
+    }
+}
+
+/// A function that no script defines.
+final class JSNativeFunction: JSFunction {
+    enum Callee {
+        /// An intrinsic. The last closure argument is the constructor that `new` was applied to.
+        case builtin(JSBuiltinBody, constructs: Bool, initialName: String)
+        /// The name of a function that the embedding application has installed.
+        case host(String)
+        case bound(JSObject, this: JSValue)
+        /// The function has given up its references.
+        case released
+
+        fileprivate var isReleased: Bool {
+            if case .released = self { return true }
+            return false
+        }
+
+        /// The name in the source text of the function. Bound functions do not expose their target.
+        var initialName: String {
+            switch self {
+            case .builtin(_, _, let name), .host(let name): name
+            case .bound, .released: ""
+            }
+        }
+    }
+
+    private(set) var callee: Callee
+    /// The arguments that `bind` received after the receiver.
+    private(set) var boundArguments: [JSValue]
+    /// The script values a builtin function works with. Its closure reaches them through this
+    /// record, which the cycle pass can enumerate, and holds no strong reference of its own.
+    private var captures: (any JSReferenceHolder)?
+
+    /// With a `length`, the function has the properties `length` and `name`, whose values are created
+    /// when they are needed.
     ///
     /// - Parameter shapes: Those of the realm that the caller registers the function with.
-    init(_ native: JSNativeFunction, length: Int?, prototype: JSObject?, shapes: JSShapeTable? = nil) {
+    init(
+        _ callee: Callee,
+        boundArguments: [JSValue] = [],
+        captures: (any JSReferenceHolder)? = nil,
+        length: Int?,
+        prototype: JSObject?,
+        shapes: JSShapeTable? = nil
+    ) {
         let lazyLength = length.flatMap(UInt16.init(exactly:))
-        self.native = native
-        builtinLength = lazyLength ?? 0
+        self.callee = callee
+        self.boundArguments = boundArguments
+        self.captures = captures
         let shape =
             if lazyLength == nil {
                 shapes?.root(.function) ?? JSShapeTable.detachedRoot(.function)
             } else {
                 shapes?.functionRoot ?? JSShapeTable.detachedFunctionRoot
             }
-        super.init(prototype: prototype, kind: .function, shape: shape, flags: .callable)
+        super.init(nativeLength: lazyLength ?? 0, prototype: prototype, shape: shape)
         if let length, lazyLength == nil {
             defineOwn(
                 "length",
@@ -61,88 +147,24 @@ final class JSFunction: JSObject {
             )
             defineOwn(
                 "name",
-                JSProperty(slot: .data(.string(native.initialName)), writable: false, enumerable: false)
+                JSProperty(slot: .data(.string(callee.initialName)), writable: false, enumerable: false)
             )
         }
     }
 
     /// A function defined through the public host API. It receives no `this` value.
     convenience init(hostFunction name: String, length: Int, body: @escaping ([JSValue]) throws -> JSValue) {
-        let target = JSNativeFunction.Target.builtin(
+        let callee = Callee.builtin(
             { interpreter, _, arguments, _ in try interpreter.callHost(body, arguments: arguments) },
             constructs: false,
             initialName: name
         )
-        self.init(JSNativeFunction(target), length: length, prototype: nil)
+        self.init(callee, length: length, prototype: nil)
         usesIntrinsicPrototype = true
     }
 
-    var node: JSFunctionNode? { nodeRef?.takeUnretainedValue() }
-    var closure: JSScope? { closureRef?.takeUnretainedValue() }
-
-    /// Reports what the function holds besides the references of every object.
-    func visitTarget(_ graph: inout JSReferenceGraph) {
-        graph.visit(closure)
-        native?.visitReferences(&graph)
-    }
-
-    /// False once the function has given up its references.
-    var holdsTarget: Bool { nodeRef != nil || native != nil }
-
-    /// What a function held. The references go away with this value.
-    struct Target {
-        fileprivate(set) var node: JSFunctionNode?
-        fileprivate(set) var closure: JSScope?
-        fileprivate(set) var native: JSNativeFunction?
-    }
-
-    /// Leaves a function that does nothing, for one that is being destroyed or gives up its references.
-    /// Returns nil if it did so before.
-    func takeTarget() -> Target? {
-        guard holdsTarget else { return nil }
-        var target = Target(node: nodeRef?.takeRetainedValue(), closure: closureRef?.takeRetainedValue())
-        nodeRef = nil
-        closureRef = nil
-        swap(&target.native, &native)
-        return target
-    }
-}
-
-/// What a function does that no script defines.
-///
-/// The record is private to its function, which reports what the record holds as its own references.
-final class JSNativeFunction {
-    enum Target {
-        /// An intrinsic. The last closure argument is the constructor that `new` was applied to.
-        case builtin(JSBuiltinBody, constructs: Bool, initialName: String)
-        /// The name of a function that the embedding application has installed.
-        case host(String)
-        case bound(JSObject, this: JSValue)
-    }
-
-    let target: Target
-    /// The arguments that `bind` received after the receiver.
-    private(set) var boundArguments: [JSValue]
-    /// The script values a builtin function works with. Its closure reaches them through this
-    /// record, which the cycle pass can enumerate, and holds no strong reference of its own.
-    private let captures: (any JSReferenceHolder)?
-
-    init(_ target: Target, boundArguments: [JSValue] = [], captures: (any JSReferenceHolder)? = nil) {
-        self.target = target
-        self.boundArguments = boundArguments
-        self.captures = captures
-    }
-
-    /// The name in the source text of the function. Bound functions do not expose their target.
-    var initialName: String {
-        switch target {
-        case .builtin(_, _, let name), .host(let name): name
-        case .bound: ""
-        }
-    }
-
-    func visitReferences(_ graph: inout JSReferenceGraph) {
-        if case .bound(let function, let this) = target {
+    fileprivate func visitCallee(_ graph: inout JSReferenceGraph) {
+        if case .bound(let function, let this) = callee {
             graph.visit(function)
             graph.visit(this)
         }
@@ -151,6 +173,12 @@ final class JSNativeFunction {
             for argument in boundArguments { graph.visit(argument) }
         }
         if let captures { graph.visit(record: captures) }
+    }
+
+    fileprivate func moveCallee(to target: inout Target) {
+        swap(&target.callee, &callee)
+        swap(&target.boundArguments, &boundArguments)
+        swap(&target.captures, &captures)
     }
 }
 
@@ -173,7 +201,7 @@ extension JSObject {
     /// The body of an intrinsic.
     @inline(__always)
     var builtinBody: JSBuiltinBody? {
-        guard case .builtin(let body, _, _)? = asFunction?.native?.target else { return nil }
+        guard case .builtin(let body, _, _)? = asFunction?.native?.callee else { return nil }
         return body
     }
 }

@@ -10,19 +10,30 @@ extension JSInterpreter {
         capturing captures: (any JSReferenceHolder)? = nil,
         _ body: @escaping JSBuiltinBody
     ) -> JSFunction {
-        makeFunction(
-            JSNativeFunction(
-                .builtin(body, constructs: constructs, initialName: name),
-                captures: captures
-            ),
+        let function = JSNativeFunction(
+            .builtin(body, constructs: constructs, initialName: name),
+            captures: captures,
             length: length,
-            prototype: functionPrototype
+            prototype: functionPrototype,
+            shapes: realm.shapes
         )
+        realm.register(function)
+        return function
     }
 
-    /// A function with the properties `length` and `name`, if it gets a `length`.
-    func makeFunction(_ native: JSNativeFunction, length: Int? = nil, prototype: JSObject?) -> JSFunction {
-        let function = JSFunction(native, length: length, prototype: prototype, shapes: realm.shapes)
+    /// A native function without properties.
+    func makeFunction(
+        _ callee: JSNativeFunction.Callee,
+        boundArguments: [JSValue] = [],
+        prototype: JSObject?
+    ) -> JSFunction {
+        let function = JSNativeFunction(
+            callee,
+            boundArguments: boundArguments,
+            length: nil,
+            prototype: prototype,
+            shapes: realm.shapes
+        )
         realm.register(function)
         return function
     }
@@ -780,7 +791,8 @@ extension JSInterpreter {
             }
             let boundArguments = Array(arguments.dropFirst())
             let bound = interpreter.makeFunction(
-                JSNativeFunction(.bound(target, this: arguments.at(0)), boundArguments: boundArguments),
+                .bound(target, this: arguments.at(0)),
+                boundArguments: boundArguments,
                 prototype: try interpreter.getPrototypeOf(target)
             )
             var length = 0.0
@@ -807,7 +819,7 @@ extension JSInterpreter {
             }
             if let source = object.asFunction?.node?.sourceText { return .string(source) }
             // Bound functions and proxies do not expose their targets or consult a name getter.
-            let name = object.asFunction?.native?.initialName ?? ""
+            let name = object.asFunction?.native?.callee.initialName ?? ""
             return .string("function \(Self.isNativeFunctionName(name) ? name : "")() { [native code] }")
         }
     }

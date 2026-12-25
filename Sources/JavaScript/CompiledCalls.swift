@@ -555,7 +555,7 @@ extension JSInterpreter {
         let operands = arguments.operands
         switch method.forwarding {
         case .none:
-            guard let native = method.native, case .bound(let function, let this) = native.target,
+            guard let native = method.native, case .bound(let function, let this) = native.callee,
                 let target = directTarget(function)
             else { return nil }
             // Evaluating an operand can release what the function holds.

@@ -209,8 +209,8 @@ final class JSInterpreter {
         executionState = UnsafeMutablePointer<ExecutionState>.allocate(capacity: 1)
         executionState.initialize(to: ExecutionState())
         objectPrototype = JSObject(prototype: nil)
-        functionPrototype = JSFunction(
-            JSNativeFunction(.builtin({ _, _, _, _ in .undefined }, constructs: false, initialName: "")),
+        functionPrototype = JSNativeFunction(
+            .builtin({ _, _, _, _ in .undefined }, constructs: false, initialName: ""),
             length: 0,
             prototype: objectPrototype
         )
@@ -1518,11 +1518,11 @@ final class JSInterpreter {
     static func isConstructor(_ object: JSObject) -> Bool {
         guard let function = object.asFunction else { return object.constructsProxy }
         if let node = function.node { return node.kind != .normal || node.isOrdinaryConstructor }
-        return switch function.native?.target {
+        return switch function.native?.callee {
         case .builtin(_, let constructs, _): constructs
         case .bound(let target, _): isConstructor(target)
         case .host: true
-        case nil: false
+        case .released, nil: false
         }
     }
 
@@ -1635,7 +1635,7 @@ final class JSInterpreter {
 
     func ordinaryHasInstance(_ constructor: JSObject, _ value: JSValue) throws -> Bool {
         guard constructor.isCallable else { return false }
-        if case .bound(let target, _)? = constructor.asFunction?.native?.target {
+        if case .bound(let target, _)? = constructor.asFunction?.native?.callee {
             return try instanceOf(value, .object(target))
         }
         guard case .object(let object) = value else { return false }
@@ -1782,7 +1782,7 @@ final class JSInterpreter {
     private func callNative(_ native: JSNativeFunction, this: JSValue, _ arguments: [JSValue]) throws
         -> JSValue
     {
-        switch native.target {
+        switch native.callee {
         case .host(let name):
             guard let body = hostFunctions[name] else {
                 throw JSError.reference("host function '\(name)' is unavailable")
@@ -1791,6 +1791,7 @@ final class JSInterpreter {
         case .builtin(let body, _, _): return try body(self, this, arguments, nil)
         case .bound(let target, let boundThis):
             return try call(.object(target), this: boundThis, native.boundArguments + arguments)
+        case .released: throw JSError.type("value is not a function")
         }
     }
 
@@ -1888,7 +1889,7 @@ final class JSInterpreter {
             return .object(object)
         }
         guard let native = function.native else { throw JSError.type("value is not a constructor") }
-        switch native.target {
+        switch native.callee {
         case .builtin(let body, _, _): return try body(self, .undefined, arguments, target)
         case .bound(let boundTarget, _):
             return try construct(
@@ -1896,7 +1897,7 @@ final class JSInterpreter {
                 native.boundArguments + arguments,
                 newTarget: target === constructor ? boundTarget : target
             )
-        case .host: return try callNative(native, this: .undefined, arguments)
+        case .host, .released: return try callNative(native, this: .undefined, arguments)
         }
     }
 

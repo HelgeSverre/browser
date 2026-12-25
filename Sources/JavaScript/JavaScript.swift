@@ -680,7 +680,7 @@ public final class JSContext {
         guard !invalidated else { return }
         interpreter.hostFunctions[name] = body
         let function = interpreter.makeFunction(
-            JSNativeFunction(.host(name)),
+            .host(name),
             prototype: interpreter.functionPrototype
         )
         function.defineOwn("name", .hidden(.string(name)))

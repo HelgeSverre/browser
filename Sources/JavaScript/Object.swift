@@ -545,7 +545,7 @@ public class JSObject: CustomStringConvertible {
     private final func lazyNameValue(of function: JSFunction) -> JSString? {
         if let override = extra?.functionName { return override }
         if let node = function.node { return JSString(node.name ?? node.inferredName ?? "") }
-        return function.native.map { JSString($0.initialName) }
+        return function.native.map { JSString($0.callee.initialName) }
     }
 
     /// The value of a lazy property of a function. A new `prototype` object is stored, so that each
@@ -941,10 +941,10 @@ public class JSObject: CustomStringConvertible {
         getter: @escaping () throws -> JSValue,
         setter: ((JSValue) throws -> Void)?
     ) -> JSProperty {
-        let get = JSFunction(hostFunction: "get \(name)", length: 0) { _ in try getter() }
+        let get = JSNativeFunction(hostFunction: "get \(name)", length: 0) { _ in try getter() }
         realm?.register(get)
         let set = setter.map { setter in
-            let function = JSFunction(hostFunction: "set \(name)", length: 1) { arguments in
+            let function = JSNativeFunction(hostFunction: "set \(name)", length: 1) { arguments in
                 try setter(arguments.first ?? .undefined)
                 return .undefined
             }
@@ -960,7 +960,7 @@ public class JSObject: CustomStringConvertible {
         length: Int = 0,
         body: @escaping ([JSValue]) throws -> JSValue
     ) {
-        let function = JSFunction(hostFunction: property, length: length, body: body)
+        let function = JSNativeFunction(hostFunction: property, length: length, body: body)
         realm?.register(function)
         defineOwn(property, JSProperty(slot: .data(.object(function))))
     }

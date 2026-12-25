@@ -985,7 +985,7 @@ struct JavaScriptTests {
         let context = JSContext()
         let realm = context.interpreter.realm
         let empty = JSObject()
-        let function = JSFunction(hostFunction: "missing", length: 1) { _ in .undefined }
+        let function = JSNativeFunction(hostFunction: "missing", length: 1) { _ in .undefined }
         let filled = JSObject()
         filled["a"] = .number(1)
         for object in [empty, function, filled] {
@@ -1556,7 +1556,7 @@ struct JavaScriptTests {
     )
     func cyclePassDuringBoundCall(call: String) throws {
         let context = JSContext()
-        let collect = JSFunction(hostFunction: "collect", length: 0) { [unowned context] _ in
+        let collect = JSNativeFunction(hostFunction: "collect", length: 0) { [unowned context] _ in
             let interpreter = context.interpreter
             interpreter.realm.collectCycles(in: interpreter, cache: nil)
             return .string("middle")
