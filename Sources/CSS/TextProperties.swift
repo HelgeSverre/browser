@@ -8,6 +8,44 @@ extension CSSPropertyValue {
         switch name {
         case "text-decoration":
             return textDecoration(input) == nil ? nil : input
+        case "text-emphasis":
+            return textEmphasis(input) == nil ? nil : input
+        case "text-emphasis-style":
+            if tokens == ["none"] { return "none" }
+            if let first = input.first, first == "\"" || first == "'" {
+                guard let string = quotedString(in: input, from: input.startIndex),
+                    string.end == input.endIndex
+                else { return nil }
+                return serializedCSSString(string.value)
+            }
+            var fill: String?
+            var shape: String?
+            guard (1...2).contains(tokens.count) else { return nil }
+            for token in tokens {
+                if fill == nil, emphasisFills.contains(token) {
+                    fill = token
+                } else if shape == nil, emphasisShapes.contains(token) {
+                    shape = token
+                } else {
+                    return nil
+                }
+            }
+            return "\(fill ?? "filled") \(shape ?? "circle")"
+        case "text-emphasis-position":
+            var vertical: String?
+            var horizontal: String?
+            guard (1...2).contains(tokens.count) else { return nil }
+            for token in tokens {
+                if vertical == nil, token == "over" || token == "under" {
+                    vertical = token
+                } else if horizontal == nil, token == "right" || token == "left" {
+                    horizontal = token
+                } else {
+                    return nil
+                }
+            }
+            guard let vertical else { return nil }
+            return "\(vertical) \(horizontal ?? "right")"
         case "text-decoration-line":
             if tokens == ["none"] { return "none" }
             guard !tokens.isEmpty, Set(tokens).count == tokens.count,
@@ -72,6 +110,84 @@ extension CSSPropertyValue {
 
     private static let decorationLines = ["underline", "overline", "line-through", "blink"]
     private static let decorationStyles: Set<String> = ["solid", "double", "dotted", "dashed", "wavy"]
+    private static let emphasisFills: Set<String> = ["filled", "open"]
+    private static let emphasisShapes: Set<String> = ["dot", "circle", "double-circle", "triangle", "sesame"]
+
+    /// CSS Text Decoration 4 §3.3. Resets `text-emphasis-style` and `text-emphasis-color`,
+    /// leaving `text-emphasis-position` untouched.
+    static func textEmphasis(_ input: String) -> [(name: String, value: String)]? {
+        guard let tokens = emphasisTokens(in: input), !tokens.isEmpty else { return nil }
+        var styleTokens: [String] = []
+        var hasStringOrNone = false
+        var color: String?
+        for token in tokens {
+            let lower = token.asciiLowercased
+            if lower == "none" {
+                guard styleTokens.isEmpty, !hasStringOrNone else { return nil }
+                styleTokens.append(lower)
+                hasStringOrNone = true
+            } else if let first = token.first, first == "\"" || first == "'" {
+                guard styleTokens.isEmpty, !hasStringOrNone,
+                    normalizedText(token, for: "text-emphasis-style") != nil
+                else { return nil }
+                styleTokens.append(token)
+                hasStringOrNone = true
+            } else if emphasisFills.contains(lower) || emphasisShapes.contains(lower) {
+                guard !hasStringOrNone else { return nil }
+                styleTokens.append(token)
+            } else if color == nil, normalized(token, for: "color") != nil {
+                color = token
+            } else {
+                return nil
+            }
+        }
+        var style: String?
+        if !styleTokens.isEmpty {
+            guard
+                let normalized = normalizedText(
+                    styleTokens.joined(separator: " "),
+                    for: "text-emphasis-style"
+                )
+            else { return nil }
+            style = normalized
+        }
+        return zip(textEmphasisLonghands, [style, color]).map { ($0, $1 ?? "initial") }
+    }
+
+    private static func emphasisTokens(in input: String) -> [String]? {
+        var tokens: [String] = []
+        var index = input.startIndex
+        while index < input.endIndex {
+            while index < input.endIndex, isCSSWhitespace(input[index]) {
+                index = input.index(after: index)
+            }
+            guard index < input.endIndex else { break }
+            let start = index
+            let ch = input[index]
+            if ch == "\"" || ch == "'" {
+                guard let string = quotedString(in: input, from: index) else { return nil }
+                tokens.append(String(input[start..<string.end]))
+                index = string.end
+            } else {
+                var depth = 0
+                while index < input.endIndex {
+                    let current = input[index]
+                    if current == "(" {
+                        depth += 1
+                    } else if current == ")" {
+                        guard depth > 0 else { return nil }
+                        depth -= 1
+                    } else if depth == 0, isCSSWhitespace(current) {
+                        break
+                    }
+                    index = input.index(after: index)
+                }
+                guard depth == 0 else { return nil }
+                tokens.append(String(input[start..<index]))
+            }
+        }
+        return tokens
+    }
 
     /// CSS Text Decoration 4 §2.6. An omitted component resets to its initial value.
     static func textDecoration(_ input: String) -> [(name: String, value: String)]? {
@@ -109,6 +225,8 @@ extension CSSPropertyValue {
 let textDecorationLonghands = [
     "text-decoration-line", "text-decoration-style", "text-decoration-color", "text-decoration-thickness",
 ]
+
+let textEmphasisLonghands = ["text-emphasis-style", "text-emphasis-color"]
 
 extension ComputedStyle {
     /// The style of an anonymous box, which has only inherited values.

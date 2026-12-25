@@ -1497,4 +1497,47 @@ struct DeclarationTests {
         )
         #expect(resolved.value(for: "field-sizing") == "fixed")
     }
+
+    @Test func textEmphasisValidatesExpandsAndInherits() {
+        #expect(StyleSheet.propertyValue("none", for: "text-emphasis-style") == "none")
+        #expect(StyleSheet.propertyValue("filled", for: "text-emphasis-style") == "filled circle")
+        #expect(StyleSheet.propertyValue("open", for: "text-emphasis-style") == "open circle")
+        #expect(StyleSheet.propertyValue("dot", for: "text-emphasis-style") == "filled dot")
+        #expect(StyleSheet.propertyValue("sesame open", for: "text-emphasis-style") == "open sesame")
+        #expect(StyleSheet.propertyValue("'*'", for: "text-emphasis-style") == "\"*\"")
+        #expect(StyleSheet.propertyValue("over", for: "text-emphasis-position") == "over right")
+        #expect(StyleSheet.propertyValue("left under", for: "text-emphasis-position") == "under left")
+        #expect(StyleSheet.supports("text-emphasis: open triangle red"))
+        #expect(StyleSheet.supports("text-emphasis-position: under left"))
+        #expect(!StyleSheet.supports("text-emphasis-style: filled open"))
+        #expect(!StyleSheet.supports("text-emphasis-style: dot circle"))
+        #expect(!StyleSheet.supports("text-emphasis-style: none dot"))
+        #expect(!StyleSheet.supports("text-emphasis-position: left"))
+        #expect(!StyleSheet.supports("text-emphasis-position: over under"))
+        #expect(!StyleSheet.supports("text-emphasis: '*' dot"))
+
+        let sheet = StyleSheet(
+            """
+            p { text-emphasis-position: under left; text-emphasis: open dot red; }
+            p.reset { text-emphasis: none; }
+            """,
+            viewportWidth: 320
+        )
+        let parent = Node(tag: "p")
+        let child = Node(tag: "span")
+        _ = parent.append(child)
+        let parentStyle = sheet.style(for: parent)
+        #expect(parentStyle["text-emphasis-style"] == "open dot")
+        #expect(parentStyle["text-emphasis-color"].flatMap(serializedCSSColor) == "rgb(255, 0, 0)")
+        #expect(parentStyle["text-emphasis-position"] == "under left")
+
+        let childStyle = sheet.style(for: child, inheriting: parentStyle)
+        #expect(childStyle["text-emphasis-style"] == "open dot")
+        #expect(childStyle["text-emphasis-color"].flatMap(serializedCSSColor) == "rgb(255, 0, 0)")
+        #expect(childStyle["text-emphasis-position"] == "under left")
+
+        let reset = sheet.style(for: Node(tag: "p", attributes: ["class": "reset"]))
+        #expect(reset["text-emphasis-style"] == "none")
+        #expect(reset["text-emphasis-color"] == nil)
+    }
 }

@@ -1059,6 +1059,8 @@ final class Box {
     var ellipsized: EllipsizedContent?
     /// Opaque underlines and strikethroughs, which `lines` holds among other fills.
     var textStrokes: [DrawCommand] = []
+    /// Emphasis marks kept separate from `lines` so `.text` commands stay 1-to-1 with `textSources`.
+    var emphasisMarks: [DrawCommand] = []
     var textSources: [TextSource] = []
     /// The visible shapes of a hidden `svg` element at a content size.
     var visibleShapes: (size: CGSize, shapes: [(node: Node, path: CGPath)])?
@@ -1951,6 +1953,7 @@ final class Engine {
         box.legendLayout = nil
         box.lines.removeAll(keepingCapacity: true)
         box.textStrokes.removeAll(keepingCapacity: true)
+        box.emphasisMarks.removeAll(keepingCapacity: true)
         box.textSources.removeAll(keepingCapacity: true)
         box.interactionFragments.removeAll(keepingCapacity: true)
         box.decoratedInlines.removeAll(keepingCapacity: true)
@@ -2587,6 +2590,7 @@ final class Engine {
             "font-family", "font-size", "font-weight", "font-width", "font-style", "color", "letter-spacing",
             "word-spacing", "line-height", "white-space-collapse", "text-wrap-mode", "text-wrap-style",
             "text-transform", "text-shadow",
+            "text-emphasis-style", "text-emphasis-color", "text-emphasis-position",
             "-webkit-text-fill-color", "overflow-wrap", "word-break", "line-break", "hyphens",
             "hyphenate-character", "hyphenate-limit-chars",
             "cursor", "pointer-events", "visibility", "tab-size",
@@ -3059,6 +3063,7 @@ final class Engine {
         box.firstLineBaseline = nil
         box.lines.removeAll(keepingCapacity: true)
         box.textStrokes.removeAll(keepingCapacity: true)
+        box.emphasisMarks.removeAll(keepingCapacity: true)
         box.textSources.removeAll(keepingCapacity: true)
         box.interactionFragments.removeAll(keepingCapacity: true)
         box.decoratedInlines.removeAll(keepingCapacity: true)

@@ -602,3 +602,98 @@ extension Box {
         return result.reversed()
     }
 }
+
+/// Emphasis marks drawn above or below each grapheme cluster of a text run
+/// (CSS Text Decoration 4 §3).
+struct TextEmphasis {
+    private static let marks: [String: String] = [
+        "filled dot": "\u{2022}",
+        "open dot": "\u{25E6}",
+        "filled circle": "\u{25CF}",
+        "open circle": "\u{25CB}",
+        "filled double-circle": "\u{25C9}",
+        "open double-circle": "\u{25CE}",
+        "filled triangle": "\u{25B2}",
+        "open triangle": "\u{25B3}",
+        "filled sesame": "\u{FE45}",
+        "open sesame": "\u{FE46}",
+    ]
+
+    let mark: String
+    let isUnder: Bool
+    let color: Color
+    let font: CTFont
+    let width: Double
+
+    init?(box: Box) {
+        let style = box["text-emphasis-style"]
+        guard !style.isEmpty, style != "none" else { return nil }
+        let resolvedMark: String
+        if let mapped = Self.marks[style] {
+            resolvedMark = mapped
+        } else if let first = cssStrings(in: style).first?.first {
+            resolvedMark = String(first)
+        } else {
+            return nil
+        }
+        mark = resolvedMark
+        isUnder = splitWhitespace(box["text-emphasis-position"]).contains("under")
+        let colorValue = box["text-emphasis-color"]
+        if colorValue.isEmpty || colorValue.lowercased() == "currentcolor" {
+            color = box.textInk
+        } else {
+            color = parseColor(colorValue, currentColor: box.textFill) ?? box.textFill
+        }
+        font = CTFontCreateCopyWithAttributes(box.font, max(1, box.fontSize * 0.5), nil, nil)
+        let line = CTLineCreateWithAttributedString(attributedText(mark, font: font, spacing: TextSpacing()))
+        width = CTLineGetTypographicBounds(line, nil, nil, nil)
+    }
+
+    func paint(
+        text: String,
+        font baseFont: CTFont,
+        spacing: TextSpacing,
+        origin: CGPoint,
+        into commands: inout [DrawCommand]
+    ) {
+        guard !text.isEmpty else { return }
+        let line = CTLineCreateWithAttributedString(
+            attributedText(text, font: baseFont, spacing: spacing)
+        )
+        let (baseAscent, baseDescent) = lineExtent(of: baseFont)
+        let (markAscent, markDescent) = lineExtent(of: font)
+        let markY =
+            isUnder
+            ? origin.y + baseDescent + markAscent
+            : origin.y - baseAscent - markDescent
+        var utf16Offset = 0
+        for character in text {
+            let nextOffset = utf16Offset + character.utf16.count
+            defer { utf16Offset = nextOffset }
+            guard !character.unicodeScalars.allSatisfy(Self.shouldSkip) else { continue }
+            let startX = CTLineGetOffsetForStringIndex(line, utf16Offset, nil)
+            let endX = CTLineGetOffsetForStringIndex(line, nextOffset, nil)
+            let centerX = origin.x + (startX + endX) / 2
+            commands.append(
+                .text(
+                    mark,
+                    font,
+                    color,
+                    origin: CGPoint(x: centerX - width / 2, y: markY),
+                    spacing: TextSpacing()
+                )
+            )
+        }
+    }
+
+    private static func shouldSkip(_ scalar: Unicode.Scalar) -> Bool {
+        if scalar.properties.isWhitespace { return true }
+        if CharacterSet.punctuationCharacters.contains(scalar) { return true }
+        switch scalar.properties.generalCategory {
+        case .control, .format, .nonspacingMark, .enclosingMark:
+            return true
+        default:
+            return false
+        }
+    }
+}

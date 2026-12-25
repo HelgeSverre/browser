@@ -2003,6 +2003,16 @@ private final class PaintPass {
                         appendLine(command.offset(shifted, snappingFillYTo: scale), in: viewport)
                     }
                 }
+                for command in box.emphasisMarks {
+                    if let bounds = command.verticalBounds,
+                        bounds.maxY < fragment.sourceRect.minY || bounds.minY > fragment.sourceRect.maxY
+                    {
+                        continue
+                    }
+                    if isNear(command, at: shifted, viewport: viewport) {
+                        appendLine(command.offset(shifted, snappingFillYTo: scale), in: viewport)
+                    }
+                }
                 result.displayList.commands.append(.restore)
             }
             if clipLabel { result.displayList.commands.append(.restore) }
@@ -2035,6 +2045,9 @@ private final class PaintPass {
                 // Align decoration fills with the final glyph baseline, retaining fractional advances.
                 appendLine(command.offset(origin, snappingFillYTo: scale), in: viewport)
             }
+        }
+        for command in box.emphasisMarks where isNear(command, at: origin, viewport: viewport) {
+            appendLine(command.offset(origin, snappingFillYTo: scale), in: viewport)
         }
         if clipLabel { result.displayList.commands.append(.restore) }
     }

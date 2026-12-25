@@ -269,7 +269,9 @@ enum CSSPropertyValue {
             else { return nil }
             return serializedCSSString(string.value)
         case "text-decoration", "text-decoration-line", "text-decoration-style",
-            "text-decoration-thickness", "text-decoration-skip-ink", "text-align", "text-align-last",
+            "text-decoration-thickness", "text-decoration-skip-ink",
+            "text-emphasis", "text-emphasis-style", "text-emphasis-position",
+            "text-align", "text-align-last",
             "text-justify", "text-indent", "text-transform",
             "-webkit-line-clamp", "-webkit-box-orient", "-webkit-box-pack", "-webkit-box-align",
             "-webkit-box-flex", "-webkit-box-ordinal-group":
@@ -433,7 +435,7 @@ enum CSSPropertyValue {
         case "color", "background-color", "border-top-color", "border-left-color", "border-right-color",
             "border-bottom-color", "border-inline-start-color", "border-inline-end-color",
             "border-block-start-color", "border-block-end-color",
-            "outline-color", "column-rule-color", "caret-color":
+            "outline-color", "column-rule-color", "caret-color", "text-emphasis-color":
             let lower = input.asciiLowercased
             if name == "caret-color", lower == "auto" { return lower }
             return serializedSpecifiedCSSColor(input)
@@ -517,7 +519,9 @@ enum CSSPropertyValue {
     static let lineProperties: Set<String> = [
         "overflow-wrap", "word-break", "line-break", "hyphens", "hyphenate-character",
         "hyphenate-limit-chars",
-        "text-decoration-line", "text-decoration-style", "text-decoration-thickness", "text-align",
+        "text-decoration-line", "text-decoration-style", "text-decoration-thickness",
+        "text-emphasis-style", "text-emphasis-position",
+        "text-align",
         "text-align-last", "text-justify", "text-indent", "text-transform",
         "-webkit-line-clamp", "-webkit-box-orient", "-webkit-box-pack", "-webkit-box-align",
         "-webkit-box-flex", "-webkit-box-ordinal-group",
