@@ -1512,6 +1512,119 @@ struct GridTests {
         #expect(measure("minmax(max-content, min-content)", constraint: .maxContent) == 80)
     }
 
+    @Test(
+        "Named grid lines handle multi-name brackets, repeat(), occurrences, spans, and implicit area edges"
+    )
+    func namedGridLinesAndSpans() {
+        let engine = makeEngine()
+        let grid = box(
+            "div",
+            style: [
+                "display": "grid",
+                "grid-template-columns": "[outer main-start] 20px repeat(2, [mid nav] 30px [end]) [main-end]",
+                "grid-template-rows": "[top] 15px [bottom]",
+            ],
+            engine: engine
+        )
+        let a = box(
+            "div",
+            style: ["grid-column": "main-start / main-end", "grid-row": "top / bottom"],
+            engine: engine,
+            parent: grid
+        )
+        let b = box(
+            "div",
+            style: ["grid-column": "nav 2 / end 2", "grid-row": "1"],
+            engine: engine,
+            parent: grid
+        )
+        let c = box(
+            "div",
+            style: ["grid-column": "1 / span 2 nav", "grid-row": "1"],
+            engine: engine,
+            parent: grid
+        )
+        let d = box("div", style: ["grid-column": "main", "grid-row": "1"], engine: engine, parent: grid)
+        let e = box(
+            "div",
+            style: ["grid-column": "-1 mid / main-end", "grid-row": "1"],
+            engine: engine,
+            parent: grid
+        )
+        let f = box(
+            "div",
+            style: ["grid-column": "span nav / -1", "grid-row": "1"],
+            engine: engine,
+            parent: grid
+        )
+        grid.children = [a, b, c, d, e, f]
+        _ = engine.grid(grid, width: 200, height: nil)
+
+        // Tracks: col 0 = 20px [outer main-start], col 1 = 30px [mid nav], col 2 = 30px [end mid nav], end line = [end main-end]
+        #expect(a.frame.minX == 0 && a.frame.width == 80 && a.frame.height == 15)
+        #expect(b.frame.minX == 50 && b.frame.width == 30)
+        #expect(c.frame.minX == 0 && c.frame.width == 50)
+        #expect(d.frame.minX == 0 && d.frame.width == 80)
+        #expect(e.frame.minX == 50 && e.frame.width == 30)
+        #expect(f.frame.minX == 50 && f.frame.width == 30)
+    }
+
+    @Test("Multi-track grid-auto-columns and grid-auto-rows cycle in both positive and negative indices")
+    func multiTrackImplicitGrids() {
+        let engine = makeEngine()
+        let grid = box(
+            "div",
+            style: [
+                "display": "grid",
+                "grid-template-columns": "50px",
+                "grid-auto-columns": "10px 20px 30px",
+                "grid-auto-rows": "12px 24px",
+            ],
+            engine: engine
+        )
+        // Explicit col 0 (line 1..2) = 50px; negative implicit cols cycle backward from 30px:
+        // line -1 = 1, -2 = 0 (50px), -3 = -1 (30px), -4 = -2 (20px), -5 = -3 (10px).
+        let neg1 = box(
+            "div",
+            style: ["grid-column": "-2 / -1", "grid-row": "1"],
+            engine: engine,
+            parent: grid
+        )
+        let neg2 = box(
+            "div",
+            style: ["grid-column": "-3 / -2", "grid-row": "1"],
+            engine: engine,
+            parent: grid
+        )
+        let neg3 = box(
+            "div",
+            style: ["grid-column": "-4 / -3", "grid-row": "1"],
+            engine: engine,
+            parent: grid
+        )
+        let neg4 = box(
+            "div",
+            style: ["grid-column": "-5 / -4", "grid-row": "1"],
+            engine: engine,
+            parent: grid
+        )
+        let exp = box("div", style: ["grid-column": "1 / 2", "grid-row": "1"], engine: engine, parent: grid)
+        let pos1 = box("div", style: ["grid-column": "2 / 3", "grid-row": "2"], engine: engine, parent: grid)
+        let pos2 = box("div", style: ["grid-column": "3 / 4", "grid-row": "3"], engine: engine, parent: grid)
+        let pos3 = box("div", style: ["grid-column": "4 / 5", "grid-row": "4"], engine: engine, parent: grid)
+        grid.children = [neg1, neg2, neg3, neg4, exp, pos1, pos2, pos3]
+        _ = engine.grid(grid, width: 400, height: nil)
+
+        #expect(neg1.frame.width == 50)
+        #expect(neg2.frame.width == 30)
+        #expect(neg3.frame.width == 20)
+        #expect(neg4.frame.width == 10)
+        #expect(exp.frame.width == 50)
+        #expect(pos1.frame.width == 10 && pos1.frame.height == 24)
+        #expect(pos2.frame.width == 20 && pos2.frame.height == 12)
+        #expect(pos3.frame.width == 30 && pos3.frame.height == 24)
+    }
+
     private func makeEngine() -> Engine {
         Engine(
             viewport: CGSize(width: 400, height: 300),
