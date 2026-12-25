@@ -906,10 +906,27 @@ private final class SiblingFilter: Sendable {
     }
 }
 
+private enum AttributeCase: Sendable {
+    case `default`
+    case insensitive
+    case sensitive
+}
+
+/// HTML §4.16.2: attributes on HTML elements in HTML documents whose values are
+/// matched ASCII case-insensitively unless an explicit `s` modifier is given.
+private let htmlCaseInsensitiveAttributes: Set<String> = [
+    "accept", "accept-charset", "align", "alink", "axis", "bgcolor", "charset", "checked",
+    "clear", "codetype", "color", "compact", "declare", "defer", "dir", "direction",
+    "disabled", "enctype", "face", "frame", "hreflang", "http-equiv", "lang", "language",
+    "link", "media", "method", "multiple", "nohref", "noresize", "noshade", "nowrap",
+    "readonly", "rel", "rev", "rules", "scope", "scrolling", "selected", "shape", "target",
+    "text", "type", "valign", "valuetype", "vlink",
+]
+
 private enum Condition: Sendable {
     indirect case host(Compound?)
     case action(UserActionState)
-    case attribute(String, String, String, insensitive: Bool)
+    case attribute(String, String, String, caseMode: AttributeCase)
     case alternatives([Selector], negated: Bool)
     case has([Selector])
     case nth(AnB, reversed: Bool, sameType: Bool)
@@ -941,18 +958,26 @@ private enum Condition: Sendable {
             return argument.matches(node, context: &context)
         case .action(let state):
             return node.userActionState.contains(state)
-        case .attribute(let name, let operation, let expected, let insensitive):
+        case .attribute(let name, let operation, let expected, let caseMode):
             guard let raw = node[name] else { return false }
-            let actual = insensitive ? raw.lowercased() : raw
+            let insensitive =
+                switch caseMode {
+                case .insensitive: true
+                case .sensitive: false
+                case .default:
+                    node.usesHTMLCasing && htmlCaseInsensitiveAttributes.contains(name.asciiLowercased)
+                }
+            let actual = insensitive ? raw.asciiLowercased : raw
+            let target = insensitive ? expected.asciiLowercased : expected
             switch operation {
             case "": return true
-            case "=": return actual == expected
+            case "=": return actual == target
             case "~=":
-                return containsSelectorToken(actual, expected)
-            case "|=": return actual == expected || actual.hasPrefix(expected + "-")
-            case "^=": return !expected.isEmpty && actual.hasPrefix(expected)
-            case "$=": return !expected.isEmpty && actual.hasSuffix(expected)
-            case "*=": return !expected.isEmpty && actual.contains(expected)
+                return containsSelectorToken(actual, target)
+            case "|=": return actual == target || actual.hasPrefix(target + "-")
+            case "^=": return !target.isEmpty && actual.hasPrefix(target)
+            case "$=": return !target.isEmpty && actual.hasSuffix(target)
+            case "*=": return !target.isEmpty && actual.contains(target)
             default: return false
             }
         case .alternatives(let selectors, let negated):
@@ -1392,7 +1417,8 @@ private struct SelectorParser {
             name = local
         } else {
             guard let first = identifier() else { return nil }
-            if take("|") {
+            if next == "|", index + 1 >= input.count || input[index + 1] != "=" {
+                index += 1
                 guard let uri = namespaces.prefixes[first], let local = identifier() else { return nil }
                 switch uri {
                 case "http://www.w3.org/XML/1998/namespace": name = "xml:\(local)"
@@ -1406,8 +1432,8 @@ private struct SelectorParser {
         }
         attributeNames.insert(name.asciiLowercased)
         skipWhitespace()
-        if take("]") { return .attribute(name, "", "", insensitive: false) }
-        if next == nil { return .attribute(name, "", "", insensitive: false) }
+        if take("]") { return .attribute(name, "", "", caseMode: .default) }
+        if next == nil { return .attribute(name, "", "", caseMode: .default) }
         var operation = ""
         if let op = next, "~|^$*".contains(op) {
             operation.append(op)
@@ -1441,14 +1467,25 @@ private struct SelectorParser {
             value = text
         }
         skipWhitespace()
-        let insensitive = take("i") || take("I")
-        if !insensitive { _ = take("s") || take("S") }
+        let caseMode: AttributeCase
+        if take("i") || take("I") {
+            caseMode = .insensitive
+        } else if take("s") || take("S") {
+            caseMode = .sensitive
+        } else {
+            caseMode = .default
+        }
         skipWhitespace()
         // CSS Syntax represents an unclosed simple block as a block ending at
         // EOF. The selector grammar only consumes its contents, so this is a
         // valid attribute selector when every inner token was valid.
         guard take("]") || next == nil else { return nil }
-        return .attribute(name, operation, insensitive ? value.lowercased() : value, insensitive: insensitive)
+        return .attribute(
+            name,
+            operation,
+            caseMode == .insensitive ? value.asciiLowercased : value,
+            caseMode: caseMode
+        )
     }
 
     private mutating func argument() -> String? {
