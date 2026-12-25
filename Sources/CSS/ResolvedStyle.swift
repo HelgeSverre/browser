@@ -165,7 +165,13 @@ package struct CSSResolvedStyle {
             return value
         case "box-shadow", "text-shadow": return shadows(value, box: property == "box-shadow")
         case "filter", "backdrop-filter": return filters(value)
-        case "background-position", "mask-position", "object-position":
+        case "background-position-x", "background-position-y",
+            "-webkit-mask-position-x", "-webkit-mask-position-y":
+            let axis: CSSPositionAxis.Axis = property.hasSuffix("-x") ? .horizontal : .vertical
+            return splitTopLevel(value, separator: ",").map { positionAxis($0, axis: axis) }.joined(
+                separator: ", "
+            )
+        case "object-position":
             return splitTopLevel(value, separator: ",").map(position).joined(separator: ", ")
         case "transform-origin", "perspective-origin": return position(value)
         case "transform": return transform(value)
@@ -236,6 +242,16 @@ package struct CSSResolvedStyle {
         case "medium": "3px"
         case "thick": "5px"
         default: absolute(value, zero: true, minimum: 0)
+        }
+    }
+
+    private func positionAxis(_ value: String, axis: CSSPositionAxis.Axis) -> String {
+        guard let parsed = CSSPositionAxis(value, axis: axis) else { return absolute(value, zero: true) }
+        let distance = parsed.offset.map { absolute($0, zero: true) }
+        switch parsed.edge {
+        case "center": return "50%"
+        case "right", "bottom": return distance.map { "calc(100% - \($0))" } ?? "100%"
+        default: return distance ?? "0%"
         }
     }
 
@@ -533,6 +549,10 @@ package struct CSSResolvedStyle {
             return gridLines(name)
         case "grid", "grid-template":
             return serializedGridShorthand(name, values(gridShorthandLonghands[name, default: []]))
+        case "background-position", "mask-position":
+            let xName = name == "background-position" ? "background-position-x" : "-webkit-mask-position-x"
+            let yName = name == "background-position" ? "background-position-y" : "-webkit-mask-position-y"
+            return CSSPositionAxis.combine(x: value(for: xName), y: value(for: yName))
         case "background", "mask": return layered(name)
         case "animation":
             return motion(
@@ -615,7 +635,14 @@ package struct CSSResolvedStyle {
             splitTopLevel(value(for: "\(name)-\(part)"), separator: ",")
         }
         let images = list("image")
-        let position = list("position")
+        let positionX = splitTopLevel(
+            value(for: name == "background" ? "background-position-x" : "-webkit-mask-position-x"),
+            separator: ","
+        )
+        let positionY = splitTopLevel(
+            value(for: name == "background" ? "background-position-y" : "-webkit-mask-position-y"),
+            separator: ","
+        )
         let size = list("size")
         let tiling = list("repeat")
         let origin = list("origin")
@@ -628,7 +655,7 @@ package struct CSSResolvedStyle {
         return images.indices.map { index in
             var parts: [String] = []
             if images[index] != "none" { parts.append(images[index]) }
-            let place = item(position, index, "0% 0%")
+            let place = item(positionX, index, "0%") + " " + item(positionY, index, "0%")
             let extent = item(size, index, "auto")
             if extent != "auto" {
                 parts.append(place + " / " + extent)
@@ -734,7 +761,11 @@ extension CSSResolvedStyle {
         add("0", "flex-grow order")
         add("2", "orphans widows")
         add("start", "text-align text-anchor")
-        add("0% 0%", "background-position mask-position")
+        add(
+            "0%",
+            "background-position-x background-position-y -webkit-mask-position-x -webkit-mask-position-y"
+        )
+        add("0% 0%", "object-position")
         add("50% 50%", "object-position perspective-origin transform-origin")
         add("repeat", "background-repeat mask-repeat")
         add("border-box", "background-clip mask-clip mask-origin")
@@ -751,7 +782,7 @@ extension CSSResolvedStyle {
             ("font-synthesis-small-caps", "auto"), ("font-synthesis-style", "auto"),
             ("font-synthesis-weight", "auto"), ("font-weight", "400"),
             ("font-width", "100%"), ("line-break", "auto"), ("hyphens", "manual"),
-            ("justify-items", "legacy"),
+            ("justify-items", "legacy"), ("image-orientation", "from-image"),
             ("list-style-position", "outside"), ("list-style-type", "disc"),
             ("mask-composite", "add"), ("mask-mode", "match-source"), ("mask-type", "luminance"),
             ("object-fit", "fill"), ("paint-order", "normal"), ("position", "static"),

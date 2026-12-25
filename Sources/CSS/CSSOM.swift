@@ -516,8 +516,11 @@ package struct CSSStyleDeclaration: Sendable, Equatable {
             "transition": MotionShorthand.transition.longhands,
             "animation": MotionShorthand.animation.longhands,
             "background": backgroundLonghands,
+            "background-position": ["background-position-x", "background-position-y"],
             "mask": maskLonghands,
             "-webkit-mask": maskLonghands,
+            "mask-position": ["-webkit-mask-position-x", "-webkit-mask-position-y"],
+            "-webkit-mask-position": ["-webkit-mask-position-x", "-webkit-mask-position-y"],
             "grid-area": gridPlacementLonghands["grid-area"]!,
             "grid-row": gridPlacementLonghands["grid-row"]!,
             "grid-column": gridPlacementLonghands["grid-column"]!,
@@ -537,7 +540,7 @@ package struct CSSStyleDeclaration: Sendable, Equatable {
             "place-content", "place-items", "place-self", "flex-flow",
             "list-style", "text-decoration", "white-space", "text-wrap", "container",
             "font", "font-variant", "font-synthesis",
-            "transition", "animation", "background", "mask",
+            "transition", "animation", "background", "background-position", "mask", "mask-position",
             "grid-area", "grid-row", "grid-column", "grid", "grid-template",
         ]
         var result: [String: [String]] = [:]
@@ -583,6 +586,7 @@ package struct CSSStyleDeclaration: Sendable, Equatable {
             case "grid-gap": canonicalShorthand = "gap"
             case "-webkit-flex-flow": canonicalShorthand = "flex-flow"
             case "-webkit-mask": canonicalShorthand = "mask"
+            case "-webkit-mask-position": canonicalShorthand = "mask-position"
             default: canonicalShorthand = name
             }
             return expected.map {
@@ -636,6 +640,7 @@ package struct CSSStyleDeclaration: Sendable, Equatable {
             case "grid-gap": canonical = "gap"
             case "-webkit-flex-flow": canonical = "flex-flow"
             case "-webkit-mask": canonical = "mask"
+            case "-webkit-mask-position": canonical = "mask-position"
             default: canonical = shorthand
             }
             guard pending == canonical,
@@ -811,6 +816,10 @@ package struct CSSStyleDeclaration: Sendable, Equatable {
             return parts.joined(separator: " ")
         case "transition", "animation":
             return MotionShorthand.serialize(shorthand: name, value: value)
+        case "background-position", "mask-position", "-webkit-mask-position":
+            let longhands = shorthandTable[name, default: []]
+            guard longhands.count == 2 else { return "" }
+            return CSSPositionAxis.combine(x: value(longhands[0]), y: value(longhands[1]))
         case "background", "mask", "-webkit-mask":
             let prefix = name == "background" ? "background" : "mask"
             return serializeLayered(prefix, value: value)
@@ -835,7 +844,16 @@ package struct CSSStyleDeclaration: Sendable, Equatable {
                 .map { $0.trimmingCSSWhitespace() }
         }
         let images = list("image")
-        let positions = list("position")
+        let positionX = CSSComponentScanner.splitTopLevel(
+            value(name == "background" ? "background-position-x" : "-webkit-mask-position-x"),
+            separator: ",",
+            keepEmptyLast: true
+        ).map { $0.trimmingCSSWhitespace() }
+        let positionY = CSSComponentScanner.splitTopLevel(
+            value(name == "background" ? "background-position-y" : "-webkit-mask-position-y"),
+            separator: ",",
+            keepEmptyLast: true
+        ).map { $0.trimmingCSSWhitespace() }
         let sizes = list("size")
         let repeats = list("repeat")
         let origins = list("origin")
@@ -844,14 +862,14 @@ package struct CSSStyleDeclaration: Sendable, Equatable {
             name == "background" ? list("attachment") : Array(repeating: "scroll", count: images.count)
         let count = images.count
         guard count > 0,
-            positions.count == count, sizes.count == count, repeats.count == count,
+            positionX.count == count, positionY.count == count, sizes.count == count, repeats.count == count,
             origins.count == count, clips.count == count, attachments.count == count
         else { return "" }
         let baseOrigin = name == "background" ? "padding-box" : "border-box"
         return (0..<count).map { index in
             var parts: [String] = []
             if images[index] != "none" { parts.append(images[index]) }
-            let position = positions[index]
+            let position = CSSPositionAxis.combine(x: positionX[index], y: positionY[index])
             let size = sizes[index]
             if size != "auto" {
                 parts.append(position + " / " + size)
