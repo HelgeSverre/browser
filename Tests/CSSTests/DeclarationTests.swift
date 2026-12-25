@@ -850,5 +850,13 @@ struct DeclarationTests {
             #expect(StyleSheet.propertyValue(invalid, for: "display") == nil, "\(invalid)")
             #expect(!StyleSheet.supports("display: \(invalid)"), "rejects \(invalid)")
         }
+
+        // Invalid display declarations in stylesheets must be dropped at parse time so earlier rules win.
+        let sheet = StyleSheet(
+            ".a { display: flex; display: flex grid; } .b { display: table inline; }",
+            viewportWidth: 320
+        )
+        #expect(sheet.style(for: Node(tag: "div", attributes: ["class": "a"]))["display"] == "flex")
+        #expect(sheet.style(for: Node(tag: "div", attributes: ["class": "b"]))["display"] == "inline-table")
     }
 }
