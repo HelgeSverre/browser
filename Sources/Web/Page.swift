@@ -2330,6 +2330,26 @@ public final class Page {
         return (nextTaskDeadline, fetching)
     }
 
+    package var pendingTaskSummary: String {
+        var items: [String] = []
+        if documentFonts?.isLoading == true { items.append("fonts") }
+        if loader.hasPending { items.append("loader") }
+        if let scripts {
+            if scripts.fetches.hasPending { items.append("fetches") }
+            if let workers = scripts.workers, workers.hasPending {
+                items.append("workers(events:\(workers.hasEvents),blocked:\(workers.hasBlockedWorker))")
+            }
+            if scripts.webAudio.hasPending { items.append("webAudio") }
+        }
+        let loadingFrames = inlineFrames.values.filter(\.isLoading).count
+        if loadingFrames > 0 { items.append("frames(\(loadingFrames))") }
+        for child in inlineFrames.values {
+            let summary = child.page.pendingTaskSummary
+            if summary != "none" { items.append("child[\(summary)]") }
+        }
+        return items.isEmpty ? "none" : items.joined(separator: ", ")
+    }
+
     private func observePendingWork(_ wake: AsyncStream<Void>.Continuation, waitForPaint: Bool) -> Bool {
         documentFonts?.observe(wake)
         loader.observe(wake)

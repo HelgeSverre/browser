@@ -452,14 +452,38 @@ func serve(
     stalledPath: String?,
     reply: @escaping LoopbackResponder<Data>
 ) {
+    let finished = Mutex(false)
+    let finish: @Sendable () -> Void = { [weak connection] in
+        finished.withLock { $0 = true }
+        connection?.cancel()
+    }
     connection.start(queue: queue)
-    queue.asyncAfter(deadline: .now() + 5) { [weak connection] in connection?.cancel() }
-    receive(on: connection, limit: limit, pause: pause, stalledPath: stalledPath, reply: reply)
+    queue.asyncAfter(deadline: .now() + 5) { [weak connection] in
+        let shouldCancel = finished.withLock { state -> Bool in
+            guard !state else { return false }
+            state = true
+            return true
+        }
+        guard shouldCancel, let connection else { return }
+        FileHandle.standardError.write(
+            Data("LoopbackServer: closing stalled connection after 5s\n".utf8)
+        )
+        connection.cancel()
+    }
+    receive(
+        on: connection,
+        finish: finish,
+        limit: limit,
+        pause: pause,
+        stalledPath: stalledPath,
+        reply: reply
+    )
 }
 
 private func receive(
     on connection: NWConnection,
     prefix: Data = Data(),
+    finish: @escaping @Sendable () -> Void,
     limit: Int,
     pause: DispatchTimeInterval?,
     stalledPath: String?,
@@ -467,14 +491,15 @@ private func receive(
 ) {
     let remaining = limit - prefix.count
     connection.receive(minimumIncompleteLength: 1, maximumLength: remaining) { part, _, done, error in
-        guard let part, error == nil else { return connection.cancel() }
+        guard let part, error == nil else { return finish() }
         let bytes = prefix + part
         func readMore() {
-            guard !done, bytes.count < limit else { return connection.cancel() }
+            guard !done, bytes.count < limit else { return finish() }
             let next = {
                 receive(
                     on: connection,
                     prefix: bytes,
+                    finish: finish,
                     limit: limit,
                     pause: pause,
                     stalledPath: stalledPath,
@@ -493,14 +518,14 @@ private func receive(
         if let stalledPath, lines[0].contains(" \(stalledPath) ") { return }
         var headers: [String: String] = [:]
         for line in lines.dropFirst() {
-            guard let colon = line.firstIndex(of: ":") else { return connection.cancel() }
+            guard let colon = line.firstIndex(of: ":") else { return finish() }
             let value = line[line.index(after: colon)...]
             headers[line[..<colon].lowercased()] = value.trimmingCharacters(in: .whitespaces)
         }
         guard let length = Int(headers["content-length"] ?? "0"),
             (0...(limit - separator.upperBound)).contains(length)
         else {
-            return connection.cancel()
+            return finish()
         }
         let body = bytes[separator.upperBound...]
         guard body.count >= length else { return readMore() }
@@ -509,6 +534,12 @@ private func receive(
         if let body = response.body { text += "Content-Length: \(body.count)\r\n" }
         var data = Data((text + "\r\n").utf8)
         if let body = response.body { data.append(body) }
-        connection.send(content: data, completion: .contentProcessed { _ in connection.cancel() })
+        // Send as a final message so TCP finishes flushing before closing the socket.
+        connection.send(
+            content: data,
+            contentContext: .finalMessage,
+            isComplete: true,
+            completion: .contentProcessed { _ in finish() }
+        )
     }
 }
