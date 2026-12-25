@@ -317,6 +317,12 @@ struct InlineTests {
             width: 50
         )
         #expect(atomic.runs.map(\.text).joined() == "a…")
+        let atStart = render(
+            "a<span style='display:inline-block;width:30px'>b</span>",
+            style: "\(style); overflow:hidden; direction:rtl",
+            width: 35
+        )
+        #expect(atStart.runs.map(\.text).joined() == "…b")
     }
 
     @Test func shapedTextAdvancesByItsMeasuredWidth() throws {
@@ -695,6 +701,20 @@ struct InlineTests {
         let offset = (-CTFontGetUnderlinePosition(run.font) * scale).rounded()
         #expect(ink.minY * scale == (run.origin.y * scale).rounded() + offset)
         #expect(ink.height * scale == max(1, (CTFontGetUnderlineThickness(run.font) * scale).rounded()))
+    }
+
+    // HTML §15.3.4.
+    @Test(arguments: [("u", true), ("ins", true), ("s", false), ("strike", false), ("del", false)])
+    func editElementsAreDecoratedUntilTheAuthorRemovesTheLine(tag: String, isUnder: Bool) throws {
+        func render(_ attributes: String) -> (runs: [Run], strokes: [CGRect]) {
+            let line = self.render("<\(tag) \(attributes)>word</\(tag)>")
+            return (line.runs, line.fills.filter { $0.height < 5 })
+        }
+        let line = render("")
+        let baseline = try #require(line.runs.first?.origin.y)
+        try #require(line.strokes.count == 1)
+        #expect((line.strokes[0].minY > baseline) == isUnder)
+        #expect(render("style='text-decoration:none'").strokes.isEmpty)
     }
 
     @Test(arguments: [36, 64])

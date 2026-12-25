@@ -7,22 +7,47 @@ import Platform
 package struct CSSNumericType: Sendable, Equatable {
     package enum Base: String, CaseIterable, Sendable {
         case length, angle, time, frequency, resolution, flex, percent
+
+        fileprivate var index: Int {
+            switch self {
+            case .length: 0
+            case .angle: 1
+            case .time: 2
+            case .frequency: 3
+            case .resolution: 4
+            case .flex: 5
+            case .percent: 6
+            }
+        }
     }
 
-    /// The powers other than zero.
-    package private(set) var powers: [Base: Int] = [:]
+    static let length = Self(.length)
+    static let angle = Self(.angle)
+    static let percent = Self(.percent)
+
+    /// The power of each base type, in the order of their declaration.
+    private var exponents = SIMD8<Int>.zero
     package private(set) var percentHint: Base?
+
+    /// The powers other than zero.
+    package var powers: [Base: Int] {
+        var powers: [Base: Int] = [:]
+        for base in Base.allCases where exponents[base.index] != 0 { powers[base] = exponents[base.index] }
+        return powers
+    }
 
     /// Web IDL gives scripts each power as a `long`, so a type with others does not exist.
     fileprivate static let validPowers = Int(Int32.min)...Int(Int32.max)
 
     init() {}
 
+    private init(_ base: Base) { exponents[base.index] = 1 }
+
     /// Returns nil for an unknown unit.
     package init?(unit: String) {
         if unit == "number" { return }
         guard let base = CSSUnit.base(of: unit) else { return nil }
-        powers[base] = 1
+        exponents[base.index] = 1
     }
 
     /// The type of a calculation. Nil if the operands cannot be combined, or one of them has no type.
@@ -41,20 +66,21 @@ package struct CSSNumericType: Sendable, Equatable {
 
     /// Whether the value is `base`, alone or with percentages if those are allowed.
     package func matches(_ base: Base?, percentages: Bool = false) -> Bool {
-        if percentages, powers == [.percent: 1] { return true }
+        if percentages, exponents == Self.percent.exponents { return true }
         guard percentHint == nil || percentages else { return false }
-        return powers == (base.map { [$0: 1] } ?? [:])
+        return exponents == (base.map { Self($0).exponents } ?? .zero)
     }
 
     mutating func apply(percentHint hint: Base) {
         percentHint = hint
-        guard hint != .percent, let power = powers.removeValue(forKey: .percent) else { return }
+        let power = exponents[Base.percent.index]
+        guard hint != .percent, power != 0 else { return }
+        exponents[Base.percent.index] = 0
         raise(hint, by: power)
     }
 
     fileprivate mutating func raise(_ base: Base, by power: Int) {
-        let sum = powers[base, default: 0] + power
-        powers[base] = sum == 0 ? nil : sum
+        exponents[base.index] += power
     }
 
     /// Two types share a hint, or one of them takes the hint of the other.
@@ -71,28 +97,30 @@ package struct CSSNumericType: Sendable, Equatable {
 
     package static func adding(_ first: Self, _ second: Self) -> Self? {
         guard let (first, second) = reconciled(first, second) else { return nil }
-        if first.powers == second.powers { return first }
-        let bases = Set(first.powers.keys).union(second.powers.keys)
-        guard bases.contains(.percent), bases.count > 1 else { return nil }
+        if first.exponents == second.exponents { return first }
+        let used = first.exponents .!= 0 .| second.exponents .!= 0
+        guard used[Base.percent.index], used != (Self.percent.exponents .!= 0) else { return nil }
         for hint in Base.allCases where hint != .percent {
             var (left, right) = (first, second)
             left.apply(percentHint: hint)
             right.apply(percentHint: hint)
-            if left.powers == right.powers { return left }
+            if left.exponents == right.exponents { return left }
         }
         return nil
     }
 
     static func multiplying(_ first: Self, _ second: Self) -> Self? {
         guard var (result, second) = reconciled(first, second) else { return nil }
-        for (base, power) in second.powers { result.raise(base, by: power) }
-        guard result.powers.values.allSatisfy(validPowers.contains) else { return nil }
+        result.exponents &+= second.exponents
+        for index in result.exponents.indices where !validPowers.contains(result.exponents[index]) {
+            return nil
+        }
         return result
     }
 
     var inverted: Self {
         var result = self
-        result.powers = powers.mapValues(-)
+        result.exponents = .zero &- exponents
         return result
     }
 }
@@ -119,6 +147,9 @@ package enum CSSUnit {
         default: return CSSPropertyValue.lengthUnits.contains(unit) ? .length : nil
         }
     }
+
+    /// Whether the unit has a fixed ratio to a canonical unit.
+    static func isAbsolute(_ unit: String) -> Bool { canonical[unit] != nil }
 
     /// The value in the unit that represents its group of compatible units.
     package static func canonicalized(_ value: Double, _ unit: String) -> (value: Double, unit: String) {

@@ -1,4 +1,5 @@
 import CSS
+import CoreGraphics
 import DOM
 import Foundation
 import Graphics
@@ -137,6 +138,10 @@ final class ClientGeometry {
 
     func svgBoundingBox(of node: Node) -> CGRect? {
         currentLayout()?.svgBoundingBox(of: node)
+    }
+
+    func svgPath(of node: Node) -> CGPath? {
+        currentLayout()?.svgPath(of: node)
     }
 
     func svgLengths(of node: Node) -> SVGLengthContext? {

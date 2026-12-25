@@ -9,16 +9,18 @@ extension Color {
 }
 
 extension DecodedImage {
-    /// CSS Images §4.3. Auto sizing uses contain when a vector supplies only an aspect ratio.
+    /// CSS Images §4.3. Auto sizing uses contain when a vector supplies only an aspect ratio,
+    /// and the whole area without one.
     func tileSize(in area: CGSize) -> CGSize {
-        hasIntrinsicDimensions ? naturalSize : naturalSize.fittedImageSize(in: area, fit: "contain")
+        if hasIntrinsicDimensions { return naturalSize }
+        return hasNaturalRatio ? naturalSize.fittedImageSize(in: area, fit: "contain") : area
     }
 }
 
 extension Box {
     var backgroundColor: Color? {
         let value = self["background-color"]
-        return value.lowercased() == "currentcolor" ? color : parseColor(value)
+        return parseColor(value, currentColor: color)
     }
 
     var hasBackground: Bool {
@@ -273,7 +275,7 @@ extension Gradient {
         for part in parts {
             let tokens = splitWhitespace(part)
             guard let name = tokens.first,
-                let straight = name.lowercased() == "currentcolor" ? box.color : parseColor(name)
+                let straight = parseColor(name, currentColor: box.color)
             else { return nil }
             let color = straight.premultiplied
             let positions = tokens.dropFirst().compactMap { box.lengths.resolve($0, basis: extent) }

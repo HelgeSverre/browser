@@ -175,14 +175,19 @@ enum CanvasStyle {
         }
     }
 
-    static func from(_ value: JSValue, in context: JSContext) throws -> CanvasStyle? {
+    /// `ink` is the color of the canvas element.
+    static func from(
+        _ value: JSValue,
+        in context: JSContext,
+        ink: @autoclosure () -> SIMD4<Float>
+    ) throws -> CanvasStyle? {
         if case .object(let object) = value {
             if let pattern = object.hostState as? CanvasPatternState { return .pattern(object, pattern) }
             if let gradient = object.hostState as? CanvasGradient {
                 return .gradient(object, gradient)
             }
         }
-        return parseColor(try context.string(value)).map(Self.color)
+        return canvasColor(try context.string(value), ink: ink()).map(Self.color)
     }
 }
 
@@ -341,7 +346,7 @@ private final class CanvasTextMetrics {
         let advance = CTLineGetTypographicBounds(line, nil, nil, nil)
         guard advance.isFinite else { return nil }
 
-        let glyphBounds = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+        let glyphBounds = outlineBounds(of: line)
         let baselines = CanvasBaselines(state)
         let baseline = baselines.offset
         let hasInk = !glyphBounds.isNull && !glyphBounds.isEmpty
@@ -796,7 +801,11 @@ final class CanvasRealm {
             set: { [weak realm] receiver, value in
                 guard let realm else { return }
                 let target = try Context.from(receiver)
-                if let style = try CanvasStyle.from(value, in: realm.context) {
+                if let style = try CanvasStyle.from(
+                    value,
+                    in: realm.context,
+                    ink: target.surface.fontStyleSource.color
+                ) {
                     target.state.fillStyle = style
                 }
             }
@@ -807,7 +816,11 @@ final class CanvasRealm {
             set: { [weak realm] receiver, value in
                 guard let realm else { return }
                 let target = try Context.from(receiver)
-                if let style = try CanvasStyle.from(value, in: realm.context) {
+                if let style = try CanvasStyle.from(
+                    value,
+                    in: realm.context,
+                    ink: target.surface.fontStyleSource.color
+                ) {
                     target.state.strokeStyle = style
                 }
             }

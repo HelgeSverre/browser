@@ -1,0 +1,198 @@
+import CSS
+import CoreText
+import DOM
+import Foundation
+import Graphics
+import HTML
+import Testing
+
+@testable import Layout
+
+@Suite("Text decoration")
+struct TextDecorationTests {
+    private typealias Run = (text: String, font: CTFont, origin: CGPoint)
+    private typealias Fill = (rect: CGRect, color: Color)
+
+    /// Decorated text, where an underlined character has a blue line just below its baseline.
+    @Test(arguments: [
+        ("<a>ab <b style='color:red'>cd</b> ef</a> gh", "ab cd ef"),
+        ("<a>ab<p style='color:red; font-size:10px'>cd</p></a>", "abcd"),
+        ("<a>ab<i style='display:inline-block'>cd</i>ef</a>", "abef"),
+        ("<a>ab<i style='float:right'>cd</i>ef</a>", "abef"),
+        ("<a>ab<i style='position:absolute; left:200px'>cd</i>ef</a>", "abef"),
+        ("<a>ab<i style='position:relative'>cd</i>ef</a>", "abcdef"),
+        ("<a style='display:flex'><i>ab</i></a>", "ab"),
+        // The items of a container are blocks, whatever their specified display.
+        ("<a style='display:flex'><i style='display:inline-block'>ab</i></a>", "ab"),
+        (
+            "<a style='display:grid'><b style='display:contents'><i style='display:inline-flex'>ab</i></b></a>",
+            "ab"
+        ),
+        ("<a style='display:-webkit-box'><i style='display:inline-block'>ab</i></a>", ""),
+        ("<a style='display:table'><i>ab</i></a>", "ab"),
+        ("<a style='display:contents'>ab <b>cd</b></a>", ""),
+        ("<a style='visibility:hidden'><b style='visibility:visible'>cd</b>ab</a>", "cd"),
+        ("<a style='text-decoration-line:none'>ab</a>", ""),
+    ])
+    func decorationsCrossTheInFlowDescendantsOfTheirBox(content: String, expected: String) {
+        let (runs, fills) = render(content, css: "a { color:blue; text-decoration:underline }")
+        let decorated = runs.filter { run in
+            fills.contains { fill in
+                fill.color == Color(0, 0, 1, 1) && fill.rect.minX < run.origin.x + 0.05
+                    && fill.rect.maxX > run.origin.x + 1 && fill.rect.minY > run.origin.y
+                    && fill.rect.minY < run.origin.y + 8
+            }
+        }
+        #expect(decorated.map(\.text).joined() == expected.replacing(" ", with: ""))
+        let gaps = fills.contains { fill in
+            fill.rect.minX > 0 && !fills.contains { abs($0.rect.maxX - fill.rect.minX) < 0.05 }
+        }
+        // Only an atomic inline interrupts the line.
+        #expect(gaps == content.contains("ab<i style='display:inline-block"))
+    }
+
+    /// A tenth of an em is four pixels here, and half of it separates the underline from the
+    /// baseline. A second line follows after the thickness and one more pixel.
+    @Test(arguments: [1.0, 2.0])
+    func linesUseTheMetricsOfTheDecoratingBox(scale: Double) throws {
+        let markup = "<a>x<sub style='font-size:10px; vertical-align:sub'>x</sub></a>"
+        for (line, style) in [
+            ("underline", "solid"), ("overline", "solid"), ("line-through", "solid"),
+            ("underline", "double"), ("overline", "double"), ("line-through", "double"),
+        ] {
+            let css = "a { font:40px/60px Menlo; text-decoration:\(line) \(style) }"
+            let (runs, fills) = render(markup, css: css, scale: scale)
+            let run = try #require(runs.first)
+            let ascent = (CTFontGetAscent(run.font) * scale).rounded() / scale
+            let thickness = 4.0
+            let top =
+                switch line {
+                case "underline": thickness / 2
+                case "overline": -ascent - thickness
+                default: ((-ascent / 3 - thickness / 2) * scale + 0.5).rounded(.down) / scale
+                }
+            var expected: Set = [top]
+            if style == "double" {
+                let second = line == "overline" ? -thickness - 1 / scale : thickness + 1 / scale
+                let position = line == "line-through" ? -ascent / 3 - thickness / 2 : top
+                expected.insert(((position + second) * scale + 0.5).rounded(.down) / scale)
+            }
+            let tops = Set<Double>(fills.map { (Double($0.rect.minY - run.origin.y) * 64).rounded() / 64 })
+            #expect(tops == Set(expected.map { ($0 * 64).rounded() / 64 }), "\(line) \(style)")
+            #expect(fills.allSatisfy { abs($0.rect.height - thickness) < 0.01 })
+        }
+    }
+
+    /// Separate parts would show where their antialiased edges meet. Nested boxes add their own line.
+    @Test(arguments: ["underline", "line-through", "underline double", "overline line-through"])
+    func solidLinesCrossTheTextsOfOneLineInOnePart(decoration: String) throws {
+        let css = "a { text-decoration:\(decoration) 6px red } u { text-decoration:underline blue }"
+        let (runs, fills) = render("<a>ab cd <b style='font-weight:400'>ef</b> <u>gh</u></a>", css: css)
+        let last = try #require(runs.last)
+        let end = last.origin.x + last.font.advance(of: last.text)
+        let red = fills.filter { $0.color == Color(1, 0, 0, 1) }
+        #expect(red.count == (decoration.contains(" ") ? 2 : 1))
+        // Glyphs start at whole pixels, and lines do not.
+        #expect(red.allSatisfy { $0.rect.minX == 0 && abs($0.rect.maxX - end) <= 0.5 })
+        let blue = fills.filter { $0.color == Color(0, 0, 1, 1) }
+        #expect(blue.count == 1 && abs((blue.first?.rect.minX ?? 0) - last.origin.x) <= 0.5)
+    }
+
+    @Test func dashesKeepTheirRhythmAcrossTheTextsOfOneLine() throws {
+        let css = "a { text-decoration:underline dashed 2px }"
+        let (runs, fills) = render("<a>abc<b style='font-weight:400'>def</b> ghi</a>", css: css)
+        let last = try #require(runs.last)
+        let end = last.origin.x + last.font.advance(of: last.text)
+        let starts = fills.map(\.rect.minX).sorted()
+        let step = (end - 6) / Double(starts.count - 1)
+        // Dashes of three times the thickness fill the line from end to end.
+        #expect(abs(step - 10) < 2)
+        #expect(fills.allSatisfy { abs($0.rect.width - 6) < 0.01 })
+        for (index, start) in starts.enumerated() {
+            #expect(abs(start - Double(index) * step) < 0.05)
+        }
+    }
+
+    @Test func linesBelowTheTextPrecedeItAndLinesThroughItFollow() throws {
+        let css = "a { color:blue; text-decoration:underline overline line-through 6px red }"
+        let commands = commands("<a>x</a>", css: css)
+        let text = try #require(commands.firstIndex { if case .text = $0 { true } else { false } })
+        #expect(commands[..<text].count { if case .fill = $0 { true } else { false } } == 2)
+        #expect(commands[text...].count { if case .fill = $0 { true } else { false } } == 1)
+    }
+
+    @Test func selectionHighlightsStayBelowUnderlines() throws {
+        let engine = LayoutEngine(
+            HTMLParser.parse("<a>ab cd</a>"),
+            css: "a { text-decoration:underline red }",
+            viewport: CGSize(width: 200, height: 100),
+            images: [:],
+            fonts: [:]
+        )
+        let selection = try #require(engine.selectAllText())
+        let palette = SelectionPalette(foreground: Color(0, 0, 0, 1), background: Color(0, 1, 0, 1))
+        let fills = engine.paint(scroll: 0, selection: selection, palette: palette).displayList.commands
+            .compactMap { command -> Color? in
+                if case .fill(_, let color, _) = command { color } else { nil }
+            }
+        let colors = fills.filter { $0 == palette.background || $0 == Color(1, 0, 0, 1) }
+        // Two words and a space, then the line below all of them.
+        #expect(colors == [palette.background, palette.background, palette.background, Color(1, 0, 0, 1)])
+    }
+
+    @Test(arguments: ["ltr", "rtl"])
+    func ellipsisEndsTheUnderline(direction: String) throws {
+        let css = """
+            p { width:60px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; direction:\(direction) }
+            """
+        let (runs, fills) = render(
+            "<p><a style='text-decoration:underline'>abc def ghi</a></p>",
+            css: css
+        )
+        let marker = try #require(runs.last)
+        #expect(marker.text == "…")
+        let line = fills.reduce(CGRect.null) { $0.union($1.rect) }
+        if direction == "ltr" {
+            #expect(line.minX == 0 && abs(line.maxX - marker.origin.x) < 0.01)
+        } else {
+            let end = marker.origin.x + marker.font.advance(of: "…")
+            #expect(abs(line.minX - end) < 0.01 && abs(line.maxX - 60) < 0.01)
+        }
+    }
+
+    private func commands(_ content: String, css: String, scale: Double = 1) -> [DrawCommand] {
+        LayoutEngine.render(
+            HTMLParser.parse("<!doctype html><body>\(content)</body>"),
+            css: "body, p { margin:0 } body { font:20px/40px Menlo } \(css)",
+            viewport: CGSize(width: 400, height: 240),
+            scale: scale
+        ).displayList.commands.filter {
+            // The canvas is white.
+            if case .fill(_, Color(1, 1, 1, 1), _) = $0 { false } else { true }
+        }
+    }
+
+    private func render(_ content: String, css: String, scale: Double = 1) -> (runs: [Run], fills: [Fill]) {
+        var runs: [Run] = []
+        var fills: [Fill] = []
+        for command in commands(content, css: css, scale: scale) {
+            switch command {
+            case .text(let text, let font, _, let origin, _): runs.append((text, font, origin))
+            case .fill(let rect, let color, _): fills.append((rect, color))
+            default: break
+            }
+        }
+        return (runs, fills)
+    }
+}
+
+extension CTFont {
+    fileprivate func advance(of text: String) -> Double {
+        CTLineGetTypographicBounds(
+            CTLineCreateWithAttributedString(attributedText(text, font: self, spacing: TextSpacing())),
+            nil,
+            nil,
+            nil
+        )
+    }
+}

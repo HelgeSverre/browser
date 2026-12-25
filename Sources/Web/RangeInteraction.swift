@@ -61,6 +61,7 @@ final class RangeInteraction {
         guard let drag, drag.edited, drag.field.isRangeInput, !drag.field.excludedFromInteraction,
             drag.field.rangeValue.value != drag.initial
         else { return }
+        drag.field.userActionState.insert(.interacted)
         try drag.field.dispatchEvent(DOMEvent(type: "change", bubbles: true))
     }
 
@@ -85,7 +86,7 @@ final class RangeInteraction {
         default: return false
         }
         if range.maximum > range.minimum, field.editRange(proposed) {
-            try field.dispatchInputAndChange()
+            try field.dispatchUserInputAndChange()
         }
         return true
     }

@@ -25,6 +25,13 @@ struct PropertyRegistration: Sendable, Equatable {
     func normalizedValue(_ raw: String, computationallyIndependent: Bool = false) -> String? {
         syntax.normalizedValue(raw, computationallyIndependent: computationallyIndependent)
     }
+
+    /// Whether the computed value also needs the declaring element. Descendants and other properties
+    /// then get the result. A value of the universal syntax keeps its tokens.
+    func needsElement(_ value: String?) -> Bool {
+        guard syntax != .universal, let value else { return false }
+        return value.containsFunction { $0 == "light-dark" }
+    }
 }
 
 enum PropertySyntax: Sendable, Equatable {
@@ -218,28 +225,34 @@ extension PropertySyntax.Component {
         case .number:
             return normalizeNumber(text)
         case .integer:
+            if let number = calculated(text, nil) { return String(CSSMathValue.integer(number)) }
             guard text.wholeMatch(of: /[+-]?[0-9]+/) != nil,
                 let number = cssNumber(text)
             else { return nil }
             return CSSPropertyValue.serialize(number)
         case .angle:
+            if let degrees = calculated(text, .angle) { return CSSPropertyValue.serialize(degrees) + "deg" }
             guard let parsed = CSSPropertyValue.primitive(text), parsed.number.isFinite else { return nil }
             if parsed.unit.isEmpty && parsed.number == 0 { return "0deg" }
             guard ["deg", "rad", "grad", "turn"].contains(parsed.unit) else { return nil }
             return CSSPropertyValue.serialize(parsed.number) + parsed.unit
         case .time:
+            if let seconds = calculated(text, .time) { return CSSPropertyValue.serialize(seconds) + "s" }
             guard let parsed = CSSPropertyValue.primitive(text), parsed.number.isFinite,
                 ["s", "ms"].contains(parsed.unit)
             else { return nil }
             return CSSPropertyValue.serialize(parsed.number) + parsed.unit
         case .resolution:
+            if let ratio = calculated(text, .resolution) {
+                return CSSPropertyValue.serialize(max(0, ratio)) + "dppx"
+            }
             guard let parsed = CSSPropertyValue.primitive(text), parsed.number.isFinite, parsed.number >= 0,
                 ["dpi", "dpcm", "dppx", "x"].contains(parsed.unit)
             else { return nil }
             return CSSPropertyValue.serialize(parsed.number) + parsed.unit
         case .color:
             if text.lowercased() == "currentcolor" { return "currentcolor" }
-            return parseColor(text) != nil ? text : nil
+            return isCSSColor(text) ? text : nil
         case .string:
             guard text.count >= 2, let quote = text.first, quote == "\"" || quote == "'", text.last == quote
             else { return nil }
@@ -264,6 +277,14 @@ extension PropertySyntax.Component {
         }
     }
 
+    /// The result of a math function with the given type that does not depend on an element.
+    private func calculated(_ text: String, _ base: CSSNumericType.Base?) -> Double? {
+        guard CSSPropertyValue.mathFunction(text) != nil, let value = CSSMathContext().evaluate(text),
+            !value.isRelative
+        else { return nil }
+        return value.value(as: base)
+    }
+
     private func normalizeLength(_ text: String, computationallyIndependent: Bool) -> String? {
         if let parsed = CSSPropertyValue.primitive(text), parsed.number.isFinite {
             if parsed.unit.isEmpty {
@@ -284,16 +305,14 @@ extension PropertySyntax.Component {
             guard case .length(let px) = CSSLength.absoluteValue(text) else { return nil }
             return CSSPropertyValue.serialize(px) + "px"
         }
-        let context = CSSLength(fontSize: 16, viewport: CGSize(width: 100, height: 100))
-        guard case .length = context.evaluate(text, basis: .nan) else { return nil }
-        return text
+        return CSSMathContext().evaluate(text)?.value(as: .length) == nil ? nil : text
     }
 
     private func normalizePercentage(_ text: String) -> String? {
         if let parsed = CSSPropertyValue.primitive(text), parsed.number.isFinite, parsed.unit == "%" {
             return CSSPropertyValue.serialize(parsed.number) + "%"
         }
-        return CSSLength.calculatedPercentage(text) != nil ? text : nil
+        return CSSLength.calculatedPercentage(text).map { CSSPropertyValue.serialize($0) + "%" }
     }
 
     private func normalizeLengthPercentageCalculation(_ text: String, computationallyIndependent: Bool)
@@ -301,13 +320,10 @@ extension PropertySyntax.Component {
     {
         guard CSSPropertyValue.mathFunction(text) != nil else { return nil }
         if computationallyIndependent {
-            let context = CSSLength(
-                fontSize: .nan,
-                viewport: CGSize(width: Double.nan, height: Double.nan),
-                rootFontSize: .nan
-            )
-            guard case .length = context.evaluate(text, basis: 100) else { return nil }
-            return text
+            guard let value = CSSMathContext(percentageBasis: 100).evaluate(text), !value.isRelative else {
+                return nil
+            }
+            return value.value(as: .length) == nil ? nil : text
         }
         return CSSLength.acceptsCalculation(text) ? text : nil
     }

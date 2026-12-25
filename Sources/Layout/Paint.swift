@@ -591,7 +591,7 @@ private final class PaintPass {
         defer { if enteredFixed { recording?.inFixedLayer = false } }
         let bounds = space.snapped(local)
         let port =
-            box.isScrollContainer && box.overflowExtent != .zero
+            box.isScrollContainer && box.scrollableExtent != .zero
             ? ScrollPort(box: box, bounds: rect.inset(by: box.border), parent: enclosingPort)
             : enclosingPort
         if !box.isGenerated {
@@ -667,14 +667,17 @@ private final class PaintPass {
         let hitClip =
             clipPath.map { ownHitBase.intersecting(space.map($0.rect), radii: $0.radii) } ?? ownHitBase
         let radii = box.cornerRadii(in: rect.size)
-        if !box.isGenerated && !ownPlaneHidden {
+        // CSSOM View §5. A hit resolves to the element associated with the box. For the box of
+        // a pseudo-element that is the element it originates from.
+        if let hitTarget = box.isGenerated ? box.node.parent : box.node, !ownPlaneHidden {
             interactions.recordHit(
-                box.node,
+                hitTarget,
                 bounds: rect,
                 clippingTo: hitClip,
                 radii: radii,
                 cursor: cursor,
-                pointerEvents: pointerEvents
+                pointerEvents: pointerEvents,
+                pseudoElement: box.pseudoElement
             )
         }
         let start = result.displayList.commands.count
@@ -1053,6 +1056,9 @@ private final class PaintPass {
         if let type = box.nativeCheckable {
             box.paintCheckable(type, in: bounds, commands: &result.displayList.commands)
         }
+        if case .shape(let shape) = box.markerContent {
+            box.paintMarker(shape, in: bounds, commands: &result.displayList.commands)
+        }
     }
 
     private func paintBoxContents(
@@ -1104,12 +1110,17 @@ private final class PaintPass {
             interactions.textOrigin = origin
         }
         guard target.bounds.intersects(target.viewport) else { return }
-        var hint = Color(0.33, 0.33, 0.33, 1)
+        var hint = box.color
         if field.showsPlaceholder {
             let rules = engine.sheet.match(box.node, pseudoElement: "placeholder")
-            let style = engine.sheet.style(for: rules, inheriting: [:])
-            if let color = style["color"] { hint = parseColor(color) ?? box.color }
-            if let opacity = Double(style["opacity"] ?? "") { hint.w *= Float(opacity) }
+            let style = engine.sheet.style(
+                for: rules,
+                inheriting: box.style,
+                containers: box.childContainers,
+                rootFontSize: box.rootFontSize
+            )
+            hint = style["color"].flatMap(parseColor) ?? Color(0, 0, 0, 1)
+            if let opacity = normalizedComponent(style["opacity"] ?? "") { hint.w *= Float(opacity) }
         }
         let highlight = engine.sheet.selectionStyle(for: box.node, originatingStyle: box.style)
             .colors(currentColor: box.color)
@@ -1191,14 +1202,7 @@ private final class PaintPass {
             // A scale change rebuilds the box. During reflow distinct
             // CSS viewport sizes can share the same bitmap dimensions.
             if box.image?.naturalSize != content.size {
-                box.image = SVGImage.rasterize(
-                    box.node,
-                    size: content.size,
-                    scale: scale,
-                    currentColor: box.color,
-                    sheet: engine.sheet,
-                    rootStyle: box.style
-                ).map { DecodedImage(bitmap: $0, naturalSize: content.size) }
+                engine.rasterizeSVG(box, size: content.size, scale: scale)
             }
             if let bitmap = box.image?.bitmap {
                 // Draw one bitmap pixel per backing pixel. Clip excess
@@ -1416,9 +1420,13 @@ extension Box {
         return splitTopLevel(value, separator: ",").reversed().compactMap { entry in
             let tokens = splitWhitespace(entry)
             let inset = tokens.contains("inset")
-            let sizes = tokens.compactMap { length($0, rect.width) }
+            var sizes: [Double] = []
+            for token in tokens {
+                guard let size = length(token, rect.width) else { continue }
+                sizes.append(sizes.count == 2 ? nonNegative(size, from: token) : size)
+            }
             guard (2...4).contains(sizes.count), sizes.count == 2 || sizes[2] >= 0 else { return nil }
-            let ink = tokens.compactMap(parseColor).first ?? color
+            let ink = tokens.compactMap { parseColor($0, currentColor: color) }.first ?? color
             let box = inset ? rect.inset(by: border) : rect
             return BoxShadow(
                 box,

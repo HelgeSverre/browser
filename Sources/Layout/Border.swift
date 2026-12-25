@@ -11,7 +11,7 @@ extension Box {
             guard let horizontal = pair.first, let vertical = pair.last,
                 let x = length(horizontal, size.width), let y = length(vertical, size.height)
             else { return .zero }
-            return CGSize(width: x, height: y)
+            return CGSize(width: max(0, x), height: max(0, y))
         }
         return CornerRadii(
             topLeft: slice.start ? corner("border-top-left-radius") : .zero,
@@ -67,7 +67,7 @@ extension Box {
             BorderSide(
                 width: width,
                 style: self[styleKey].lowercased(),
-                color: parseColor(self[colorKey]) ?? color
+                color: resolvedColor(colorKey) ?? color
             )
         }
         let top = side(styleKey: "border-top-style", colorKey: "border-top-color", width: border.top)

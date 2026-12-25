@@ -44,7 +44,7 @@ extension Engine {
             for child in box.children {
                 let topLayer = child.isTopLayer
                 let block = topLayer ? screen : child.positioning == .fixed ? fixed : absolute
-                if child.outOfFlow {
+                if child.outOfFlow, !child.isOutsideMarker {
                     child.isCapturedFixed = child.positioning == .fixed && !block.isViewport
                     child.bypassedScrollers = block.scrollers
                     // Painting and hit testing still walk the original parent chain,
@@ -163,12 +163,8 @@ extension Box {
     var fillsAvailableWidth: Bool {
         guard isReplaced, naturalDimensions?.ratio != nil else { return false }
         if node.tag == "svg" {
-            return ["width", "height"].allSatisfy { axis in
-                guard let raw = node[axis], let value = svgPresentationValue(raw, for: axis) else {
-                    return true
-                }
-                return value.contains("%") || lengths.resolve(value, basis: 0) == nil
-            }
+            let natural = SVGNaturalSize(node, lengths: lengths)
+            return natural.width == nil && natural.height == nil
         }
         guard canvasSize == nil, let image else { return false }
         return !image.hasIntrinsicDimensions && image.hasNaturalRatio
@@ -205,7 +201,7 @@ extension Engine {
             box.positioning != .static || box.establishesFixedContainingBlock
         else { return false }
         func search(_ box: Box) -> Bool {
-            box.children.contains { $0.outOfFlow || search($0) }
+            box.children.contains { $0.outOfFlow && !$0.isOutsideMarker || search($0) }
         }
         return search(box)
     }
@@ -244,7 +240,7 @@ extension Engine {
         var next: (line: Int, x: Double)?
         for index in run.indices.reversed() {
             switch run[index] {
-            case .float: break
+            case .float, .wordBreak: break
             case .outOfFlow: following[index] = next
             case .edge(let edge, let context):
                 next?.x -= edge.advance(in: context.box)
@@ -270,7 +266,7 @@ extension Engine {
             if let preceding { return preceding + advance }
             if let next = following[index], next.line == line { return next.x }
             let top = line < lines.edges.count ? lines.edges[line].top : end
-            let span = floats?.span(at: top, lineHeight: container.lineHeight, count: floatCount)
+            let span = floats?.span(at: top, lineHeight: container.lineHeight, before: floatCount)
             let left = span?.left ?? 0
             let free = span?.width ?? width
             switch container["text-align"].lowercased() {
@@ -285,6 +281,7 @@ extension Engine {
             let edges = line < lines.edges.count ? lines.edges[line] : (top: end, bottom: end)
             switch item {
             case .float: floatCount += 1
+            case .wordBreak: break
             case .outOfFlow(let box, _):
                 let point: CGPoint
                 if box.display.hasPrefix("inline") {

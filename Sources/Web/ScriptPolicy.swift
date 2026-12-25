@@ -7,7 +7,8 @@ import Networking
 /// CSP checks for scripts, inline handlers, fonts, images, media and script-initiated connections.
 ///
 /// All policies must allow each request. Each policy can independently
-/// authorize a script by its nonce, hash or an applicable URL source.
+/// authorize a script by its nonce, hash, an applicable URL source or, under
+/// 'strict-dynamic', by its insertion from another script.
 struct ScriptPolicy: Sendable {
     var network: DocumentNetwork?
     var blobURLs = BlobURLStore.Environment()
@@ -30,7 +31,7 @@ struct ScriptPolicy: Sendable {
     private var styleLists: [CSPSourceList] = []
     private var fontLists: [CSPSourceList] = []
     private var imageLists: [CSPSourceList] = []
-    private var workerLists: [CSPSourceList] = []
+    private var workerLists: [(list: CSPSourceList, isScriptDirective: Bool)] = []
     private(set) var objectSources: [CSPSourceList] = []
     private(set) var frameSources: [CSPSourceList] = []
     private(set) var formActions: [CSPSourceList] = []
@@ -87,7 +88,10 @@ struct ScriptPolicy: Sendable {
         if let workers = directives["worker-src"] ?? directives["child-src"]
             ?? directives["script-src"] ?? directives["default-src"]
         {
-            workerLists.append(CSPSourceList(tokens: workers))
+            let isScriptDirective =
+                directives["worker-src"] == nil && directives["child-src"] == nil
+                && directives["script-src"] != nil
+            workerLists.append((CSPSourceList(tokens: workers), isScriptDirective))
         }
         // CSP §4.4.1 checks script-src, even when script-src-elem is present.
         if let tokens = directives["script-src"] ?? directives["default-src"] {
@@ -250,25 +254,40 @@ struct ScriptPolicy: Sendable {
         )
     }
 
-    func allowsResolvedBlobScript(_ response: Response, workerEntry: WorkerOptions? = nil) -> Bool {
-        let lists = workerEntry == nil ? sourceLists : workerLists
-        guard
-            lists.allSatisfy({ list in
-                if workerEntry == nil && list.strictDynamic { return false }
-                return list.allowsExternal(response.url, documentURL: documentURL, resolvedBlob: true)
-            })
-        else { return false }
+    func allowsResolvedBlobScript(_ response: Response, options: ScriptFetchOptions) -> Bool {
+        sourceLists.allSatisfy {
+            $0.allowsScript(response.url, documentURL: documentURL, options: options, resolvedBlob: true)
+        } && Self.javaScriptTypes.contains(response.mimeType ?? "")
+    }
+
+    func allowsResolvedBlobWorker(_ response: Response, options: WorkerOptions) -> Bool {
+        guard allowsWorker(response.url, resolvedBlob: true) else { return false }
         // HTML's classic worker MIME check is specific to HTTP(S). Fetch
         // still blocks media and CSV. Modules always require JavaScript.
-        if workerEntry?.module == false { return Self.allowsScriptType(response, opaque: false) }
+        if !options.module { return Self.allowsScriptType(response, opaque: false) }
         return Self.javaScriptTypes.contains(response.mimeType ?? "")
+    }
+
+    /// CSP §6.1.10.1 applies the script checks when script-src governs a worker. The worker-src,
+    /// child-src and default-src checks compare the URL alone and give 'strict-dynamic' no effect.
+    private func allowsWorker(_ url: URL, resolvedBlob: Bool = false) -> Bool {
+        workerLists.allSatisfy { list, isScriptDirective in
+            isScriptDirective
+                ? list.allowsScript(
+                    url,
+                    documentURL: documentURL,
+                    options: .default,
+                    resolvedBlob: resolvedBlob
+                )
+                : list.allowsExternal(url, documentURL: documentURL, resolvedBlob: resolvedBlob)
+        }
     }
 
     var workerEntryPolicy: ResourceRequestPolicy {
         ResourceRequestPolicy(
             checkRequest: { url in
                 !opaqueOrigin && url.isWebAddress && matchesCSPOrigin(url, documentURL)
-                    && workerLists.allSatisfy { $0.allowsExternal(url, documentURL: documentURL) }
+                    && allowsWorker(url)
             },
             checkResponse: { response in
                 guard (200..<300).contains(response.status) else { return true }
@@ -334,8 +353,8 @@ struct ScriptPolicy: Sendable {
         }
     }
 
-    func allowsInlineScript(nonce: String?, source: String) -> Bool {
-        sourceLists.allSatisfy { $0.matchesNonce(nonce) || $0.matchesHash(source) || $0.allowsInline }
+    func allowsInlineScript(_ source: String, options: ScriptFetchOptions) -> Bool {
+        sourceLists.allSatisfy { $0.allowsInlineScript(source, options: options) }
     }
 
     var allowsInlineEventHandler: Bool {
@@ -344,12 +363,14 @@ struct ScriptPolicy: Sendable {
 
     /// CORS requests are checked at every hop by the session. Opaque classic
     /// scripts additionally depend on the embedding and MIME restrictions.
-    func externalScriptRequestPolicy(for kind: ScriptKind, nonce: String? = nil) -> ResourceRequestPolicy {
+    func externalScriptRequestPolicy(for kind: ScriptKind, options: ScriptFetchOptions)
+        -> ResourceRequestPolicy
+    {
         ResourceRequestPolicy(
             checkRequest: { url in
                 if case .classic = kind, url.scheme?.caseInsensitiveCompare("data") == .orderedSame {
                     return sourceLists.allSatisfy {
-                        $0.allowsScript(url, documentURL: documentURL, nonce: nonce)
+                        $0.allowsScript(url, documentURL: documentURL, options: options)
                     }
                 }
                 guard !opaqueOrigin else { return false }
@@ -365,7 +386,9 @@ struct ScriptPolicy: Sendable {
                             && documentURL.isWebAddress && url.isWebAddress
                             && url.user == nil && url.password == nil)
                 else { return false }
-                return sourceLists.allSatisfy { $0.allowsScript(url, documentURL: documentURL, nonce: nonce) }
+                return sourceLists.allSatisfy {
+                    $0.allowsScript(url, documentURL: documentURL, options: options)
+                }
             },
             checkResponse: { response in
                 if case .module = kind {
@@ -487,7 +510,7 @@ struct CSPSourceList: Sendable, Equatable {
         return (kind, value)
     }
 
-    fileprivate var strictDynamic: Bool {
+    private var strictDynamic: Bool {
         tokens.contains { $0.lowercased() == "'strict-dynamic'" }
     }
 
@@ -498,6 +521,15 @@ struct CSPSourceList: Sendable, Equatable {
                 return false
             }
             return expression.value.utf8.elementsEqual(nonce.utf8)
+        }
+    }
+
+    func contains(algorithm: String, value: String) -> Bool {
+        tokens.contains { source in
+            guard let expression = Self.authorization(source), expression.kind == algorithm else {
+                return false
+            }
+            return expression.value.utf8.elementsEqual(value.utf8)
         }
     }
 
@@ -542,11 +574,23 @@ struct CSPSourceList: Sendable, Equatable {
         }
     }
 
-    func allowsScript(_ url: URL, documentURL: URL, nonce: String?) -> Bool {
-        if matchesNonce(nonce) { return true }
-        // URL sources cannot authorize parser scripts under strict-dynamic.
-        // Propagation of trust to dynamically inserted scripts is unsupported.
-        return !strictDynamic && allowsExternal(url, documentURL: documentURL)
+    /// CSP §6.7.1.1 and §6.7.1.2. Under 'strict-dynamic' the parser metadata replaces
+    /// every URL source.
+    func allowsScript(
+        _ url: URL,
+        documentURL: URL,
+        options: ScriptFetchOptions,
+        resolvedBlob: Bool = false
+    ) -> Bool {
+        if matchesNonce(options.nonce) || matchesIntegrity(options.integrity) { return true }
+        if strictDynamic { return !options.parserInserted }
+        return allowsExternal(url, documentURL: documentURL, resolvedBlob: resolvedBlob)
+    }
+
+    /// CSP §6.7.3.3 for a script element. Event handlers check `allowsInline` alone.
+    func allowsInlineScript(_ source: String, options: ScriptFetchOptions) -> Bool {
+        allowsInline || matchesNonce(options.nonce) || (strictDynamic && !options.parserInserted)
+            || matchesHash(source)
     }
 
     var allowsInline: Bool {

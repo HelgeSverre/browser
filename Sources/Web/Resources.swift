@@ -47,17 +47,19 @@ struct Resources: Sendable {
         self.session = session
     }
 
+    static func resolve(_ reference: String, relativeTo base: URL) -> URL? {
+        reference.prefix(5).lowercased() == "data:"
+            ? dataURL(reference) : URLRecord.resolve(reference, relativeTo: base)
+    }
+
     /// Foundation escapes '%' again if an opaque URL also contains a space.
     /// Preserve existing escapes so data bytes are decoded exactly once.
-    static func resolve(_ reference: String, relativeTo base: URL) -> URL? {
-        if reference.prefix(5).lowercased() == "data:" {
-            let allowed = CharacterSet.urlQueryAllowed.union(CharacterSet(charactersIn: "%#"))
-            guard let encoded = reference.addingPercentEncoding(withAllowedCharacters: allowed) else {
-                return nil
-            }
-            return URL(string: encoded, encodingInvalidCharacters: false)
+    static func dataURL(_ reference: String) -> URL? {
+        let allowed = CharacterSet.urlQueryAllowed.union(CharacterSet(charactersIn: "%#"))
+        guard let encoded = reference.addingPercentEncoding(withAllowedCharacters: allowed) else {
+            return nil
         }
-        return URLRecord.resolve(reference, relativeTo: base)
+        return URL(string: encoded, encodingInvalidCharacters: false)
     }
 
     func fetch(_ references: Set<String>, using request: @escaping @Sendable (URL) async throws -> Response)
@@ -280,7 +282,7 @@ struct Resources: Sendable {
             let hop = inspector?.begin(url)
             guard let resolved = blob ?? policy.blobURLs.resolve(url.absoluteString),
                 let blobResponse = resolved.response(url: url, range: nil),
-                policy.allowsResolvedBlobScript(blobResponse)
+                policy.allowsResolvedBlobScript(blobResponse, options: script.options)
             else {
                 let error = BrowserSessionError.policyRejected
                 hop?.fail(error)
@@ -293,11 +295,11 @@ struct Resources: Sendable {
                 url,
                 kind: script.kind,
                 policy: policy,
-                nonce: script.nonce,
+                options: script.options,
                 referrer: (base, script.referrerPolicy ?? policy.referrerPolicy)
             )
         }
-        try response.verifyScriptIntegrity(script.integrity, from: base)
+        try response.verifyScriptIntegrity(script.options.integrity, from: base)
         return response
     }
 
@@ -311,7 +313,7 @@ struct Resources: Sendable {
             request.url,
             kind: .module(parent.credentials),
             policy: policy,
-            nonce: parent.nonce,
+            options: parent.options.descendant(integrity: integrity),
             initiator: parent.base,
             referrer: (parent.base, parent.policy)
         )
@@ -323,11 +325,11 @@ struct Resources: Sendable {
         _ url: URL,
         kind: ScriptKind,
         policy: ScriptPolicy,
-        nonce: String?,
+        options: ScriptFetchOptions,
         initiator: URL? = nil,
         referrer: (source: URL, policy: ReferrerPolicy)? = nil
     ) async throws -> Response {
-        let boundary = policy.externalScriptRequestPolicy(for: kind, nonce: nonce)
+        let boundary = policy.externalScriptRequestPolicy(for: kind, options: options)
         let inspector = network?.source(.script, from: initiator ?? base, policy: "Script policy")
         guard boundary.allows(url) else {
             inspector?.begin(url).fail(BrowserSessionError.policyRejected)

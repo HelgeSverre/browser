@@ -81,6 +81,26 @@ import Web
         #expect(page.title == "87.5%/expanded/125%/125%/75%")
     }
 
+    @Test func wordWrapNamesTheOverflowWrapProperty() async throws {
+        let page = Page(
+            html: """
+                <p style="word-wrap: anywhere"><span></span></p>
+                <script>
+                const { style } = document.querySelector('p');
+                const computed = getComputedStyle(document.querySelector('span'));
+                const values = [style.cssText, computed.wordWrap, computed.lineBreak, computed.hyphens,
+                  computed.hyphenateCharacter];
+                style.overflowWrap = 'break-word';
+                document.title = values.concat(style.wordWrap, computed.overflowWrap).join('/');
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "overflow-wrap: anywhere;/anywhere/auto/manual/auto/break-word/break-word")
+    }
+
     @Test func boxDecorationBreakNamesKeepTheirDeclarationsAndShareAComputedValue() async throws {
         let page = Page(
             html: """
@@ -244,12 +264,30 @@ import Web
         ("outline: 2px solid red", "outline", "rgb(255, 0, 0) solid 2px"),
         ("flex: 2", "flex", "2 1 0%"),
         ("font: italic bold 20px/1.5 serif", "font", "italic 700 20px / 30px serif"),
+        ("font: oblique 18deg small-caps 20px serif", "font", "oblique 18deg small-caps 20px serif"),
+        ("font: 20px serif; font-kerning: none", "font", ""),
+        ("font-variant: super ordinal small-caps", "font-variant", "small-caps ordinal super"),
+        ("font-synthesis: small-caps weight", "font-synthesis", "weight small-caps"),
+        (
+            "font-feature-settings: 'tnum', 'liga' 0, 'tnum' 2", "font-feature-settings",
+            #""liga" 0, "tnum" 2"#
+        ),
         ("overflow: hidden scroll", "overflow", "hidden scroll"),
         ("transition: opacity 0s 1s", "transition", "opacity 0s 1s"),
         ("animation: none", "animation", "none"),
         ("grid-area: a", "grid-area", "a"),
+        ("grid: auto-flow dense 10px / 1fr 2fr", "grid", "auto-flow dense 10px / 1fr 2fr"),
+        ("grid: 1fr / auto-flow", "grid", "1fr / auto-flow"),
+        (
+            "grid-template: [a] 'x x' 20px 'y .' / 1fr 2fr", "grid-template",
+            #"[a] "x x" 20px "y ." / 1fr 2fr"#
+        ),
+        ("place-items: center", "place-items", "center"),
         ("color: red; text-shadow: 1px 2px", "text-shadow", "rgb(255, 0, 0) 1px 2px 0px"),
         ("background: linear-gradient(red, blue) no-repeat", "background-repeat", "no-repeat"),
+        ("padding-left: calc(-5px)", "padding-left", "0px"),
+        ("max-width: calc(1px - 1em)", "max-width", "0px"),
+        ("text-shadow: calc(-1px) 2px calc(-3px) red", "text-shadow", "rgb(255, 0, 0) -1px 2px 0px"),
     ])
     func computedShorthandsCombineTheirLonghands(css: String, property: String, value: String) async throws {
         let page = Page(
@@ -268,6 +306,23 @@ import Web
         try await page.prepare(session: BrowserSession())
         #expect(page.diagnostics.isEmpty)
         #expect(page.title == "value:" + value)
+    }
+
+    @Test func dimensionAttributesMapToAnAspectRatio() async throws {
+        let page = Page(
+            html: """
+                <video width=60 height=30.5></video><img width=4 height=3 style="aspect-ratio: auto">
+                <img width=4 height=0><canvas width=2 height=1 style="aspect-ratio: 3 / 1"></canvas>
+                <script>
+                  document.title = [...document.querySelectorAll('video, img, canvas')]
+                    .map(element => getComputedStyle(element).aspectRatio).join('|');
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "auto 60 / 30.5|auto|auto|3 / 1")
     }
 
     @Test func computedTransformResolvesToAMatrix() async throws {
@@ -425,5 +480,44 @@ import Web
         try await page.prepare(session: BrowserSession())
         #expect(page.diagnostics.isEmpty)
         #expect(page.title == "true,true,true,true,true,true")
+    }
+
+    @Test func listAndCounterStylesResolve() async throws {
+        let page = Page(
+            html: """
+                <style>
+                  li::before { content: counter(a) counters(b, '.', upper-roman) counter(c, decimal) }
+                  li::marker { color: red }
+                </style>
+                <ul id=list style="list-style: square"><li id=item style="counter-increment: a b 2"></ul>
+                <details id=details><summary>s</summary></details>
+                <script>
+                  const read = (element, property, pseudo) => getComputedStyle(element, pseudo)[property];
+                  const results = [
+                    read(list, 'listStyle'), read(item, 'counterIncrement'), read(item, 'counterSet'),
+                    read(item, 'content', '::before'), read(item, 'content', '::marker'),
+                    read(item, 'color', '::marker'), read(item, 'whiteSpace', '::marker'),
+                    read(item, 'display'), read(details.firstChild, 'listStyle'),
+                  ];
+                  list.style.listStyle = 'none';
+                  results.push(list.style.cssText, read(item, 'listStyleType'));
+                  document.title = results.join(' | ');
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(
+            session: BrowserSession(),
+            viewport: .init(size: CGSize(width: 200, height: 100))
+        )
+        #expect(
+            page.title.components(separatedBy: " | ") == [
+                "square", "a 1 b 2", "none",
+                #"counter(a) counters(b, ".", upper-roman) counter(c)"#, "normal",
+                "rgb(255, 0, 0)", "pre", "list-item", "inside disclosure-closed",
+                "list-style: none;", "none",
+            ]
+        )
     }
 }
