@@ -158,6 +158,13 @@ struct Shell {
         console.defineHostFunction("error", body: printError)
         console.defineHostFunction("warn", body: printError)
         context.setGlobal("console", value: .object(console))
+        let clock = ContinuousClock()
+        let start = clock.now
+        let performance = JSObject()
+        performance.defineHostFunction("now") { _ in
+            .number((clock.now - start) / .milliseconds(1))
+        }
+        context.setGlobal("performance", value: .object(performance))
         context.setHostFunction("queueMicrotask") { [weak context] values in
             guard let context else { return .undefined }
             let callback = try context.callback(from: values.first ?? .undefined)

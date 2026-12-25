@@ -11,7 +11,7 @@ import Platform
 struct SVGBounds {
     /// The coordinate system that an `svg` element establishes.
     private struct NestedViewport {
-        let style: [String: String]
+        let style: ComputedStyle
         /// Resolves the element's own attributes, whose percentages refer to the viewport around it.
         let lengths: SVGLengthContext
         let size: CGSize
@@ -29,7 +29,7 @@ struct SVGBounds {
     let viewport: CGSize
     let rootFontSize: Double
     let root: Node
-    let rootStyle: [String: String]
+    let rootStyle: ComputedStyle
     let rootSize: CGSize
     /// Percentages on the outermost `svg` element refer to its containing block.
     private let containerSize: CGSize
@@ -56,7 +56,7 @@ struct SVGBounds {
     }
 
     /// Resolve the font size while descending so nested relative sizes compound once.
-    func style(of node: Node, inheriting parent: [String: String]) -> [String: String] {
+    func style(of node: Node, inheriting parent: ComputedStyle) -> ComputedStyle {
         var style = sheet.style(for: node, inheriting: parent)
         let inherited = pixels(parent["font-size"]) ?? 16
         let lengths = CSSLength(fontSize: inherited, viewport: viewport, rootFontSize: rootFontSize)
@@ -65,7 +65,7 @@ struct SVGBounds {
     }
 
     /// Returns nil when an ancestor is not rendered.
-    func style(of node: Node) -> [String: String]? {
+    func style(of node: Node) -> ComputedStyle? {
         var style = rootStyle
         for ancestor in node.elementAncestors.prefix(while: { $0 !== root }).reversed() {
             guard style["display"] != "none" else { return nil }
@@ -74,15 +74,15 @@ struct SVGBounds {
         return style
     }
 
-    func fontSize(_ style: [String: String]) -> Double { pixels(style["font-size"]) ?? 16 }
+    func fontSize(_ style: ComputedStyle) -> Double { pixels(style["font-size"]) ?? 16 }
 
     /// CSS lengths in the element's font.
-    func lengths(_ style: [String: String]) -> CSSLength {
+    func lengths(_ style: ComputedStyle) -> CSSLength {
         CSSLength(fontSize: fontSize(style), viewport: viewport, rootFontSize: rootFontSize)
     }
 
     /// SVG attribute lengths, whose percentages refer to the element's nearest viewport.
-    func lengths(of node: Node, style: [String: String]) -> SVGLengthContext {
+    func lengths(of node: Node, style: ComputedStyle) -> SVGLengthContext {
         let size = node === root ? containerSize : nearestViewport(from: node.parent)?.contentSize
         return SVGLengthContext(viewport: size ?? rootSize, lengths: lengths(style))
     }
@@ -159,7 +159,7 @@ struct SVGBounds {
     /// SVG 2 §8.10. An object bounding box covers the fill geometry of an element and its
     /// descendants in the element's own user space. Strokes and clipping do not affect it.
     /// Returns nil when nothing in the subtree is rendered.
-    func box(of node: Node, style: [String: String]) -> CGRect? {
+    func box(of node: Node, style: ComputedStyle) -> CGRect? {
         guard stack.hasSpace, style["display"] != "none" else { return nil }
         let lengths = lengths(of: node, style: style)
         func number(_ name: String, _ axis: SVGAxis) -> Double? {

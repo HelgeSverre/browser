@@ -115,7 +115,7 @@ struct KeyframesRule: Sendable {
 
     func propertyStops(
         resolver: inout CustomPropertyResolver,
-        parentStyle: [String: String]
+        parentStyle: ComputedStyle
     ) -> [String: [CSSKeyframeStop]] {
         var result: [String: [CSSKeyframeStop]] = [:]
         for (offset, frame) in frames {
@@ -177,7 +177,7 @@ struct KeyframesRule: Sendable {
     private static func resolveValue(
         _ value: String,
         for property: String,
-        parentStyle: [String: String]
+        parentStyle: ComputedStyle
     ) -> String? {
         let trimmed = value.trimmingCharacters(in: .cssWhitespace)
         let lower = trimmed.lowercased()
@@ -265,7 +265,7 @@ extension CSSParser {
 private struct MotionLists {
     let values: [String: [String]]
 
-    init(_ style: [String: String], shorthand: MotionShorthand) {
+    init(_ style: ComputedStyle, shorthand: MotionShorthand) {
         var lists: [String: [String]] = [:]
         for name in shorthand.longhands {
             if let value = style[name] {
@@ -367,13 +367,13 @@ private let transitionShorthandMap: [String: [String]] = [
 
 extension StyleSheet {
     static func cssAnimationEffects(
-        style: [String: String],
-        parentStyle: [String: String],
+        style: ComputedStyle,
+        parentStyle: ComputedStyle,
         rules: [String: KeyframesRule],
         registrations: [String: PropertyRegistration]
     ) -> [CSSAnimationEffect] {
         let lists = MotionLists(style, shorthand: .animation)
-        var resolver = CustomPropertyResolver(values: style, registrations: registrations)
+        var resolver = CustomPropertyResolver(values: style.customProperties, registrations: registrations)
         let names = lists.values["animation-name"] ?? []
         return names.enumerated().compactMap { index, token in
             guard let name = keyframesName(token), let rule = rules[name] else { return nil }
@@ -400,7 +400,7 @@ extension StyleSheet {
         transitionShorthandMap[canonicalCSSProperty(property)]
     }
 
-    package func cssTransition(for property: String, style: [String: String]) -> CSSTransition? {
+    package func cssTransition(for property: String, style: ComputedStyle) -> CSSTransition? {
         let isDisplayNone = style["display"]?.lowercased() == "none"
         let target = canonicalCSSProperty(property)
         if isDisplayNone && target != "display" { return nil }
@@ -422,7 +422,7 @@ extension StyleSheet {
 
     /// Evaluates `transition-property` once across a set of candidate longhand properties.
     package func cssTransitions(
-        style: [String: String],
+        style: ComputedStyle,
         properties candidates: Set<String>
     ) -> [String: CSSTransition] {
         guard !candidates.isEmpty else { return [:] }

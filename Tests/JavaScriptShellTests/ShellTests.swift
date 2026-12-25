@@ -16,6 +16,28 @@ struct ShellTests {
         #expect(shell.errors.isEmpty)
     }
 
+    @Test("The clock counts fractions of a millisecond and never goes back")
+    func clock() {
+        let shell = Session()
+        #expect(
+            shell.run(
+                "-p",
+                """
+                let last = performance.now(), ordered = last >= 0, fraction = false;
+                for (let i = 0; i < 1000; i++) {
+                    const now = performance.now();
+                    ordered = ordered && now >= last;
+                    fraction = fraction || now % 1 !== 0;
+                    last = now;
+                }
+                [ordered, fraction, last > 0]
+                """
+            ) == 0
+        )
+        #expect(shell.output == "[true, true, true]\n")
+        #expect(shell.errors.isEmpty)
+    }
+
     @Test("Inspecting values handles cycles without running getters or traps")
     func inspect() {
         let shell = Session()

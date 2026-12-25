@@ -421,7 +421,7 @@ struct DeclarationTests {
             viewportWidth: 800
         )
 
-        func style(for className: String, inheriting parent: [String: String] = [:]) -> [String: String] {
+        func style(for className: String, inheriting parent: ComputedStyle = [:]) -> ComputedStyle {
             let node = Node(tag: "div", attributes: ["class": className])
             return sheet.style(for: node, inheriting: parent)
         }

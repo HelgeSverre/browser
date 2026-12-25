@@ -161,11 +161,15 @@ extension ScriptBridge {
         ScriptMediaRequester(site: windowDocument.site, origin: windowDocument.origin.identity)
     }
 
+    /// Whether the policy of the page lets this document use the device.
+    func policyAllowsCapture(of kind: ScriptMediaCaptureKind) -> Bool {
+        policy.network?.clientHints.policy?.allowsFeature(kind == .audio ? "microphone" : "camera") ?? true
+    }
+
     /// The answer for a capture device. The site's answer reaches a frame only where the page's policy
     /// delegates the device to it.
     func captureState(for kind: ScriptMediaCaptureKind) -> String {
-        let feature = kind == .audio ? "microphone" : "camera"
-        guard policy.network?.clientHints.policy?.allowsFeature(feature) ?? true else { return "denied" }
+        guard policyAllowsCapture(of: kind) else { return "denied" }
         return mediaCapture?.permissionState(for: kind, requester: mediaRequester) ?? "denied"
     }
 }
@@ -1289,7 +1293,19 @@ enum ScriptMedia {
                                 bridge.captureState(for: $0) == "granted"
                             }
                         )
-                        let devices = try state.devices(from: provider, kinds: allowed, requester: requester)
+                        var devices: [ScriptMediaDevice] = []
+                        for kind in ScriptMediaTrack.Kind.allCases {
+                            let isPermitted = allowed.contains(kind)
+                            guard isPermitted || bridge.policyAllowsCapture(of: kind) else { continue }
+                            let known = try state.devices(from: provider, kinds: [kind], requester: requester)
+                            // Media Capture §9.2: without a grant, a page learns only that one exists.
+                            devices +=
+                                isPermitted
+                                ? known
+                                : known.prefix(1).map {
+                                    ScriptMediaDevice(kind: $0.kind, deviceID: "", groupID: "", label: "")
+                                }
+                        }
                         var values = devices.map { device -> JSValue in
                             let item = context.makeHostObject(prototype: devicePrototype)
                             item.hostState = ScriptMediaDeviceBox(device)

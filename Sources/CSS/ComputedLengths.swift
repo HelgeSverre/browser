@@ -3,7 +3,7 @@ import CoreGraphics
 /// CSS Cascade 5 §4.4. Relative lengths are absolute in computed values. An inherited one keeps the
 /// length it had on the element that declared it, whatever the font of the element that inherits it.
 package func absolutizeInheritedLengths(
-    in style: inout [String: String],
+    in style: inout ComputedStyle,
     parentFontSize: String?,
     rootFontSize: String?,
     viewport: CGSize

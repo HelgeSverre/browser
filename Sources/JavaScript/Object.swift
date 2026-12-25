@@ -336,6 +336,7 @@ public final class JSObject: CustomStringConvertible {
     enum BuiltinSlots {
         case numberFormat(JSNumberFormatState)
         case dateTimeFormat(JSDateTimeFormatState)
+        case intl(JSIntlRecord)
         case regExpIteration(JSRegExpIteration)
         case arrayBuffer(JSArrayBuffer)
         case dataView(JSDataView)
@@ -371,6 +372,13 @@ public final class JSObject: CustomStringConvertible {
             return nil
         }
         set { builtinSlots = newValue.map(BuiltinSlots.dateTimeFormat) }
+    }
+    var intl: JSIntlRecord? {
+        get {
+            if case .intl(let record) = builtinSlots { return record }
+            return nil
+        }
+        set { builtinSlots = newValue.map(BuiltinSlots.intl) }
     }
     var regExp: JSRegExpState?
     var regExpIteration: JSRegExpIteration? {

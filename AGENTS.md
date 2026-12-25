@@ -33,6 +33,7 @@ Every agent keeps the [Browser project board](https://github.com/users/HelgeSver
 4. **Hand off.** Push the branch and open a pull request linked to the issue once checks pass. Record the PR, tested commit, tests run, outcomes and remaining gaps in the issue, then move it to **In review**.
 5. **Close on evidence.** Close the issue and verify **Done** only after its acceptance checks pass on the default branch. A partial implementation stays open.
 6. **Verify each transition.** Read the board item back after every change. If GitHub access fails, tell the integrator which update is pending and include it in the handoff.
+7. **Complain when you finish.** File up to two issues labelled `agent:complaint` about what slowed you down most, such as flaky tests, broken scripts or stale docs. Say what happened, how to reproduce it and what it cost. Leave the fix for later. Follow [File a complaint](agent/board.md#file-a-complaint).
 
 | Status | Meaning |
 | --- | --- |

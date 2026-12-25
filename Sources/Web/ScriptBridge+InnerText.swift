@@ -1,3 +1,4 @@
+import CSS
 import DOM
 import Layout
 
@@ -5,7 +6,7 @@ extension ScriptBridge {
     func innerText(of element: Node) -> DOMString {
         guard !element.children.isEmpty else { return "" }
         guard element.root(composed: true) === document else { return element.domTextContent }
-        var style: [String: String] = [:]
+        var style: ComputedStyle = [:]
         for ancestor in element.flatTreeElementAncestors.reversed() {
             style = computedStyle(ancestor, nil)
             if style["display"] == "none" { return element.domTextContent }
@@ -14,7 +15,7 @@ extension ScriptBridge {
         // Required block boundaries collapse to their maximum count. Explicit
         // breaks, including leading and trailing br elements, always survive.
         enum Work {
-            case visit(Node, [String: String])
+            case visit(Node, ComputedStyle)
             case boundary(Int)
         }
         var text = InnerTextBuffer()
@@ -85,7 +86,7 @@ private struct InnerTextBuffer {
         space = false
     }
 
-    mutating func append(_ source: String, style: [String: String]) {
+    mutating func append(_ source: String, style: ComputedStyle) {
         let mode = style["white-space-collapse"] ?? "collapse"
         let preserve = mode == "preserve" || mode == "break-spaces"
         let text = textTransform(source, style: style["text-transform"] ?? "")

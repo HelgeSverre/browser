@@ -172,7 +172,7 @@ package final class DocumentTimeline {
         elapsed >= end || (elapsed > 0 && end.isFinite && elapsed.nextUp == end)
     }
 
-    private static func hasActiveTransitionDeclaration(_ style: [String: String]) -> Bool {
+    private static func hasActiveTransitionDeclaration(_ style: ComputedStyle) -> Bool {
         if let prop = style["transition-property"]?.trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased(),
             prop == "none"
@@ -1099,7 +1099,7 @@ package final class DocumentTimeline {
     private final class State {
         weak var node: Node?
         let pseudo: String?
-        var baseStyle: [String: String]
+        var baseStyle: ComputedStyle
         var importantProperties: Set<String>
         var cssAnimations: [AnimationInstance]
         var webAnimations: [AnimationInstance]
@@ -1111,7 +1111,7 @@ package final class DocumentTimeline {
         init(
             node: Node,
             pseudo: String?,
-            baseStyle: [String: String],
+            baseStyle: ComputedStyle,
             importantProperties: Set<String> = [],
             cssAnimations: [AnimationInstance] = [],
             webAnimations: [AnimationInstance] = [],
@@ -1844,7 +1844,7 @@ package final class DocumentTimeline {
             handleIndex.removeValue(forKey: anim.handle)
         }
         state.cssAnimations.removeAll()
-        state.baseStyle.removeAll()
+        state.baseStyle = [:]
         state.importantProperties.removeAll()
         state.hasResolvedBaseStyle = false
 
@@ -2323,9 +2323,9 @@ package final class DocumentTimeline {
     package func updateStyle(
         for node: Node,
         pseudo: String?,
-        style: [String: String],
+        style: ComputedStyle,
         sheet: StyleSheet,
-        parentStyle: [String: String]? = nil,
+        parentStyle: ComputedStyle? = nil,
         viewport: CGSize = .zero
     ) {
         let time = now()
@@ -2374,7 +2374,7 @@ package final class DocumentTimeline {
         recomputeLifecycleEventDeadline(at: time)
     }
 
-    package func computedStyle(for node: Node, pseudo: String?, base: [String: String]) -> [String: String] {
+    package func computedStyle(for node: Node, pseudo: String?, base: ComputedStyle) -> ComputedStyle {
         let key = Target(node, pseudo: pseudo)
         guard let state = states[key], state.node === node, state.hasAnyEffects else { return base }
         let time = now()
@@ -2445,8 +2445,8 @@ package final class DocumentTimeline {
     private func resolve(
         _ key: Target,
         node: Node,
-        style: [String: String],
-        parentStyle: [String: String],
+        style: ComputedStyle,
+        parentStyle: ComputedStyle,
         sheet: StyleSheet,
         context: CSSInterpolationContext,
         isInlineContainer: Bool,
@@ -2490,12 +2490,7 @@ package final class DocumentTimeline {
             var candidates = Set<String>()
             for prop in previous.transitions.keys { candidates.insert(prop) }
             if hasTransitionRule {
-                for (prop, value) in style where previous.baseStyle[prop] != value {
-                    candidates.insert(prop)
-                }
-                for (prop, value) in previous.baseStyle where style[prop] != value {
-                    candidates.insert(prop)
-                }
+                candidates.formUnion(style.changedNames(from: previous.baseStyle))
                 candidates.formUnion(previous.importantProperties.symmetricDifference(importantProperties))
                 candidates = candidates.filter {
                     CSSInterpolation.kind(for: $0) != .notAnimatable
