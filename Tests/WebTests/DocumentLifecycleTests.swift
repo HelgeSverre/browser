@@ -13,13 +13,15 @@ import Testing
     private func open(
         _ html: String,
         options: PageAutomationOptions = PageAutomationOptions(),
-        viewport: CGSize? = nil
+        viewport: CGSize? = nil,
+        now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
     ) async throws -> Page {
         let page = Page(html: html, url: URL(string: "https://example.org/")!)
         page.applyAutomationOptions(options)
         try await page.prepare(
             session: session,
-            viewport: viewport.map { LayoutViewport(size: $0, scale: 1) }
+            viewport: viewport.map { LayoutViewport(size: $0, scale: 1) },
+            now: now
         )
         #expect(page.diagnostics.isEmpty)
         return page
@@ -32,7 +34,7 @@ import Testing
             awaitPromise: true,
             returnByValue: true,
             session: session,
-            timeout: .seconds(5)
+            timeout: eventWaitLimit
         )
         guard case .string(let text) = outcome.result.value else { return nil }
         return text
@@ -233,6 +235,7 @@ import Testing
     }
 
     @Test func overridesOfTheNavigatorNotifyTheWindow() async throws {
+        let now = ContinuousClock.now
         let page = try await open(
             """
             <script>
@@ -240,22 +243,25 @@ import Testing
               for (const type of ["online", "offline"])
                 window["on" + type] = () => log.push(type + navigator.onLine);
               onlanguagechange = () => log.push(navigator.language);
-              const settled = () => new Promise(resolve => setTimeout(resolve, 20));
             </script>
-            """
+            """,
+            now: { now }
         )
         defer { page.close() }
         page.automationSetOffline(true)
         page.automationSetOffline(true)
-        #expect(try await value("settled().then(() => log.splice(0))", in: page) == "offlinefalse")
+        while try await page.runDueTask(session: session) != nil {}
+        #expect(try await value("log.splice(0)", in: page) == "offlinefalse")
         page.automationSetOffline(false)
         page.automationSetUserAgent(nil, acceptLanguage: "nb-NO,en;q=0.8")
         page.automationSetUserAgent(nil, acceptLanguage: "nb-NO,en;q=0.8")
+        while try await page.runDueTask(session: session) != nil {}
         let expected = NetworkStatus.shared.isOnline ? "onlinetrue,nb-NO" : "nb-NO"
-        #expect(try await value("settled().then(() => log)", in: page) == expected)
+        #expect(try await value("log", in: page) == expected)
     }
 
     @Test func scrollingEndsOnceItsPositionSettles() async throws {
+        let clock = Mutex(ContinuousClock.now)
         let page = try await open(
             """
             <style>body { height: 4000px } #box { height: 50px; overflow: auto } p { height: 500px }</style>
@@ -269,14 +275,20 @@ import Testing
                 scrollTo(0, 40);
                 scrollTo(0, 90);
                 box.scrollTop = 30;
-                return new Promise(resolve => setTimeout(resolve, 400)).then(() => log.sort());
+                return "moved";
               }
             </script>
             """,
-            viewport: CGSize(width: 300, height: 200)
+            viewport: CGSize(width: 300, height: 200),
+            now: { clock.withLock { $0 } }
         )
         defer { page.close() }
-        #expect(try await value("move()", in: page) == "boxfalse,documenttrue")
+        #expect(try await value("move()", in: page) == "moved")
+        while try await page.runDueTask(session: session) != nil {}
+        #expect(try await value("log.join(',')", in: page) == "")
+        clock.withLock { $0 += .milliseconds(100) }
+        while try await page.runDueTask(session: session) != nil {}
+        #expect(try await value("log.sort()", in: page) == "boxfalse,documenttrue")
     }
 
     @Test func aLineBreakSplitOverTwoWritesCountsOnce() async throws {
@@ -296,6 +308,7 @@ import Testing
 
     /// CSP §5.5 reports to the element, or to its document when the element has left it.
     @Test func blockedContentReportsItsPolicy() async throws {
+        let now = ContinuousClock.now
         let page = Page(
             html: """
                 <meta http-equiv="Content-Security-Policy"
@@ -306,7 +319,6 @@ import Testing
                     event.effectiveDirective, event.violatedDirective, event.blockedURI, event.sample,
                     event.disposition, event.bubbles && event.composed,
                     event instanceof SecurityPolicyViolationEvent].join());
-                  const settled = () => new Promise(resolve => setTimeout(resolve, 20)).then(() => log.join(" "));
                 </script>
                 <p onclick="first()"></p>
                 <script>second()</script>
@@ -315,8 +327,9 @@ import Testing
             url: URL(string: "https://example.org/")!
         )
         defer { page.close() }
-        try await page.prepare(session: session)
-        let reported = try await value("settled()", in: page)
+        try await page.prepare(session: session, now: { now })
+        while try await page.runDueTask(session: session) != nil {}
+        let reported = try await value("log.join(' ')", in: page)
         #expect(
             reported == "P,script-src-attr,script-src-attr,inline,first(),enforce,true,true "
                 + "SCRIPT,script-src-elem,script-src-elem,inline,second(),enforce,true,true "
