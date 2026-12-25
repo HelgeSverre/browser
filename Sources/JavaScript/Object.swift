@@ -6,9 +6,7 @@ struct JSAccessor {
     let setter: ((JSValue) -> Void)?
 }
 
-struct JSProperty: FastMapStoredValue {
-    static var fastMapEmpty: JSProperty { JSProperty(slot: .data(.undefined)) }
-
+struct JSProperty {
     enum Slot {
         case data(JSValue)
         case accessor(getter: JSObject?, setter: JSObject?)

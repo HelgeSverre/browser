@@ -2737,64 +2737,17 @@ struct JavaScriptTests {
         #expect(JSString("a\u{0}") != JSString("a"))
     }
 
-    @Test("FastStringMap preserves COW isolation and tracks structureVersion across mutations")
-    func fastStringMapCOWAndStructureVersion() {
-        var map = FastStringMap<JSString, JSProperty>()
-        let keyA = "alpha".packedASCII!
-        let keyB = "beta".packedASCII!
-        let keyC = "gamma".packedASCII!
-
-        let v0 = map.structureVersion
-        map.setPacked(keyA, JSProperty(slot: .data(.number(1))))
-        let v1 = map.structureVersion
-        #expect(v1 > v0)
-
-        map.setPacked(keyB, JSProperty(slot: .data(.number(2))))
-        let v2 = map.structureVersion
-        #expect(v2 > v1)
-
-        // In-place data update does not bump structureVersion.
-        let updatedA = map.setPackedDataValue(keyA, .number(10))
-        #expect(updatedA)
-        #expect(map.structureVersion == v2)
-        #expect(map.packedDataValue(keyA)?.description == "10")
-
-        // COW snapshot stays isolated across in-place and structural updates.
-        let snapshot = map
-        let updatedSharedA = map.setPackedDataValue(keyA, .number(99))
-        #expect(updatedSharedA)
-        #expect(map.packedDataValue(keyA)?.description == "99")
-        #expect(snapshot.packedDataValue(keyA)?.description == "10")
-
-        map.setPacked(keyC, JSProperty(slot: .data(.number(3))))
-        #expect(map.structureVersion > v2)
-        #expect(snapshot.lookupPacked(keyC) == nil)
-
-        // Slot-index reads/writes reject deleted, non-writable, and accessor entries.
-        let slotA = map.slotIndex(for: keyA)!
-        #expect(map.readDataValue(atSlot: slotA)?.description == "99")
-        let wroteSlotA = map.writeDataValue(atSlot: slotA, .number(42))
-        #expect(wroteSlotA)
-        #expect(map.readDataValue(atSlot: slotA)?.description == "42")
-
-        map.setPacked(keyB, JSProperty(slot: .data(.number(7)), writable: false))
-        let slotB = map.slotIndex(for: keyB)!
-        #expect(map.readDataValue(atSlot: slotB)?.description == "7")
-        let wroteReadOnlyB = map.writeDataValue(atSlot: slotB, .number(8))
-        #expect(!wroteReadOnlyB)
-        #expect(map.readDataValue(atSlot: slotB)?.description == "7")
-
-        map.setPacked(keyB, JSProperty(slot: .accessor(getter: nil, setter: nil)))
-        #expect(map.readDataValue(atSlot: slotB) == nil)
-        let wroteAccessorB = map.writeDataValue(atSlot: slotB, .number(8))
-        #expect(!wroteAccessorB)
-
-        let beforeDelete = map.structureVersion
-        map.setPacked(keyA, nil)
-        #expect(map.structureVersion > beforeDelete)
-        #expect(map.readDataValue(atSlot: slotA) == nil)
-        let wroteDeletedA = map.writeDataValue(atSlot: slotA, .number(1))
-        #expect(!wroteDeletedA)
+    @Test("copies of a string-keyed map change independently")
+    func fastStringMapCopies() {
+        let long = JSString("a name of more than sixteen bytes")
+        var map: FastStringMap<JSString, Int> = ["alpha": 1, "beta": 2, long: 3]
+        let copy = map
+        map["alpha"] = 10
+        map["beta"] = nil
+        map[long] = 30
+        map["gamma"] = 4
+        #expect([map["alpha"], map["beta"], map[long], map["gamma"]] == [10, nil, 30, 4])
+        #expect([copy["alpha"], copy["beta"], copy[long], copy["gamma"]] == [1, 2, 3, nil])
     }
 
     @Test("a cache can identify where an object has a property unless something else can supply it")
