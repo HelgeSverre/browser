@@ -94,23 +94,29 @@ struct BytecodeTests {
             plans: [try #require(JSObjectPlan([property]))],
             functions: [node],
             patterns: [pattern],
+            expressions: [.newTarget],
+            blocks: [JSBlockEnvironment(names: JSEnvironmentLayout(), layout: JSLayoutToken())],
+            variables: [JSEnvironmentSite(cache: JSEnvironmentCache(nil), identifier: JSIdentifier("a"))],
             readCacheCount: 1,
             writeCacheCount: 1
         )
-        // A target on both sides, for the instructions that jump.
-        let load = [Int32(JSOpcode.loadNull.rawValue), 0]
+        // A target on both sides, for the instructions that jump, and a record for those that need one.
+        let usesRecord = opcode == .popScope || opcode == .copyScope
+        let start = [Int32((usesRecord ? JSOpcode.pushScope : .loadNull).rawValue), 0]
         let length = Int32(opcode.format.length)
         let operands = opcode.format.operands.map { kind -> Int32 in
             switch kind {
             case .source, .destination, .update, .window: JSBytecode.operand(ofValue: 0)
-            case .constant, .number, .name, .property, .plan, .function, .pattern, .readCache, .writeCache: 0
+            case .constant, .number, .name, .property, .plan, .function, .pattern, .readCache, .writeCache,
+                .variable, .block, .expression:
+                0
             case .jump: length
             case .backJump: -2
             case .cost, .count: 1
             }
         }
         let code = code(
-            load + [Int32(opcode.rawValue)] + operands + [Int32(JSOpcode.return.rawValue), 0],
+            start + [Int32(opcode.rawValue)] + operands + [Int32(JSOpcode.return.rawValue), 0],
             [.number(1)],
             tables,
             registerCount: 1
@@ -131,6 +137,19 @@ struct BytecodeTests {
 
     private static func word(_ opcode: JSOpcode) -> Int32 { Int32(opcode.rawValue) }
     private static let register = JSBytecode.operand(ofValue: 1)
+
+    @Test("Code that one way reaches with another number of records is rejected")
+    func unbalancedRecords() {
+        var tables = JSCodeTables()
+        tables.blocks = [JSBlockEnvironment(names: JSEnvironmentLayout(), layout: JSLayoutToken())]
+        let code = code(
+            [Self.word(.jumpIfTrue), 0, 5, Self.word(.pushScope), 0, Self.word(.return), 0],
+            [],
+            tables,
+            registerCount: 1
+        )
+        #expect(code.defect == "word 5: runs in 0 or in 1 records")
+    }
 
     @Test(
         "Code that breaks a rule of the instruction set is rejected",
@@ -188,6 +207,14 @@ struct BytecodeTests {
             Defect(
                 words: [word(.newFunction), 0, 0, word(.return), 0],
                 message: "word 0: operand 1 of newFunction is not a function"
+            ),
+            Defect(
+                words: [word(.popScope), word(.return), 0],
+                message: "word 0: popScope has no record"
+            ),
+            Defect(
+                words: [word(.getVariable), 0, 1, word(.return), 0],
+                message: "word 0: operand 1 of getVariable is not a variable"
             ),
             Defect(
                 words: [word(.jump), 3, word(.return), 0],

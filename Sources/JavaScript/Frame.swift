@@ -54,8 +54,8 @@ class JSCode {
 /// plain memory, so entering and leaving a function counts no references for the frame itself.
 struct JSFrame {
     let registers: UnsafeMutablePointer<JSValue>
-    /// The innermost environment record, from `JSScope.reference`. A block that creates a record
-    /// holds it while this points to it.
+    /// The innermost environment record, from `JSScope.reference`. In a tree, a block that creates a
+    /// record holds it while this points to it.
     var scope: UnsafeMutableRawPointer
     /// The source site being evaluated, for traces of a `JSCompiledFunction`.
     var site: Unmanaged<JSSourceSite>?
@@ -64,6 +64,9 @@ struct JSFrame {
     var instruction: UnsafePointer<Int32>?
     /// The target of a labeled completion.
     var label: Int32 = -1
+    /// The records that the function and its blocks have entered as bytecode. While there are any, the
+    /// frame holds one reference to the innermost, which holds the others.
+    var scopeDepth: Int32 = 0
     /// Every argument, for a parameter list that needs them.
     let arguments: UnsafePointer<[JSValue]>?
     /// The register that receives the value of a `return` completion.

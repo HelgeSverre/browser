@@ -14,6 +14,11 @@ struct JSBytecodeAssembler {
         fileprivate let position: JSSourcePosition
     }
 
+    /// A `JSEnvironmentSite` that several instructions can name.
+    struct Variable {
+        fileprivate let index: Int
+    }
+
     enum Operand {
         case register(Int)
         case constant(JSValue)
@@ -25,6 +30,9 @@ struct JSBytecodeAssembler {
         case plan(JSObjectPlan)
         case function(JSFunctionNode)
         case pattern(JSRegExpState)
+        case expression(JSExpression)
+        case block(JSBlockEnvironment)
+        case variable(Variable)
         /// A cache that belongs to this instruction.
         case cache
     }
@@ -62,6 +70,11 @@ struct JSBytecodeAssembler {
         return Position(identity: positionCount, position: position)
     }
 
+    mutating func makeVariable(_ site: JSEnvironmentSite) -> Variable {
+        tables.variables.append(site)
+        return Variable(index: tables.variables.count - 1)
+    }
+
     mutating func emit(_ opcode: JSOpcode, _ operands: Operand...) {
         let kinds = opcode.format.operands
         precondition(operands.count == kinds.count, "\(opcode) has \(kinds.count) operands")
@@ -93,6 +106,10 @@ struct JSBytecodeAssembler {
             case (.plan, .plan(let plan)): append(plan, to: \.plans)
             case (.function, .function(let node)): append(node, to: \.functions)
             case (.pattern, .pattern(let pattern)): append(pattern, to: \.patterns)
+            case (.expression, .expression(let expression)): append(expression, to: \.expressions)
+            case (.block, .block(let block)): append(block, to: \.blocks)
+            case (.variable, .variable(let variable)):
+                words.append(Int32(variable.index * MemoryLayout<JSEnvironmentSite>.stride))
             case (.readCache, .cache):
                 words.append(Int32(tables.readCacheCount * MemoryLayout<JSReadCache>.stride))
                 tables.readCacheCount += 1
@@ -137,6 +154,7 @@ struct JSBytecodeAssembler {
         parameterCount: Int,
         leadingRegisterCount: Int = -JSBytecode.functionRegister,
         needsReceiver: Bool = false,
+        environment: JSFunctionEnvironment? = nil,
         entrySteps: Int = 1
     ) -> JSBytecode {
         for jump in jumps {
@@ -155,6 +173,7 @@ struct JSBytecodeAssembler {
             parameterCount: parameterCount,
             leadingRegisterCount: leadingRegisterCount,
             needsReceiver: needsReceiver,
+            environment: environment,
             entrySteps: entrySteps
         )
         assert(code.defect == nil, "\(code.defect ?? "")\n\(code.disassembly)")

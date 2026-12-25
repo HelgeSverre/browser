@@ -106,6 +106,37 @@ enum JSOpcode: UInt8, CaseIterable {
     /// for ever without charging.
     case loop
 
+    // MARK: Variables
+    // The names that live in environment records, those of enclosing functions and global ones.
+    case getVariable
+    /// `typeof name`, which accepts a name that is not defined.
+    case typeOfVariable
+    /// Assigns a name that nothing else can declare or delete after the assignment has begun.
+    case setVariable
+    /// Finds where a name is, for an assignment whose value can run any code.
+    case resolveVariable
+    /// The same, and reads the value into the first register.
+    case resolveAndGetVariable
+    /// Assigns a name where one of the instructions above has found it.
+    case setResolvedVariable
+    /// Gives a name of the innermost record its first value.
+    case initializeVariable
+    // As for a register. The first register receives the new or the old value.
+    case incrementVariable
+    case decrementVariable
+    case postIncrementVariable
+    case postDecrementVariable
+    /// Assigns the function of a block to the `var` of the function around it.
+    case hoistFunction
+    /// The `this` of the function around an arrow function.
+    case getOuterThis
+
+    // MARK: Environment records
+    case pushScope
+    case popScope
+    /// Goes on in a copy of the innermost record, so that closures keep the one of this iteration.
+    case copyScope
+
     // MARK: Members
     /// Reads a property under a name that is no canonical number.
     case getNamed
@@ -142,6 +173,9 @@ enum JSOpcode: UInt8, CaseIterable {
     case newRegExp
     /// Adds a substitution of a template and the text behind it to a string.
     case appendSubstitution
+
+    /// Leaves an expression to the evaluator of the syntax tree. All names in it are in records.
+    case evaluate
 
     // MARK: Completion
     case `return`
@@ -184,6 +218,12 @@ enum JSOperandKind {
     case readCache
     /// The same for a `JSWriteCache`.
     case writeCache
+    /// A `JSEnvironmentSite`, as its distance from the first one in bytes.
+    case variable
+    /// An index into `JSBytecode.blocks`.
+    case block
+    /// An index into `JSBytecode.expressions`.
+    case expression
 }
 
 extension JSOpcode {
@@ -250,6 +290,17 @@ extension JSOpcode {
         case .newRegExp: Format(.destination, .pattern)
         case .appendSubstitution: Format(.update, .source, .constant)
         case .loop: Format(.backJump, .cost, continues: false)
+        case .getVariable, .typeOfVariable, .resolveVariable, .incrementVariable, .decrementVariable,
+            .postIncrementVariable, .postDecrementVariable:
+            Format(.destination, .variable)
+        case .setVariable, .initializeVariable: Format(.variable, .source)
+        case .resolveAndGetVariable: Format(.destination, .destination, .variable)
+        case .setResolvedVariable: Format(.variable, .source, .source)
+        case .hoistFunction: Format(.name, .source)
+        case .getOuterThis: Format(.destination)
+        case .pushScope: Format(.block)
+        case .popScope, .copyScope: Format()
+        case .evaluate: Format(.destination, .expression)
         case .return, .throw: Format(.source, continues: false)
         }
     }
@@ -289,8 +340,20 @@ struct JSCodeTables {
     var plans: [JSObjectPlan] = []
     var functions: [JSFunctionNode] = []
     var patterns: [JSRegExpState] = []
+    var expressions: [JSExpression] = []
+    var blocks: [JSBlockEnvironment] = []
+    var variables: [JSEnvironmentSite] = []
     var readCacheCount = 0
     var writeCacheCount = 0
+}
+
+/// The record that a call of a function enters before its first instruction.
+struct JSFunctionEnvironment {
+    let block: JSBlockEnvironment
+    /// Whether closures or evaluated syntax read `this` there.
+    let holdsReceiver: Bool
+    /// Whether they read the function object or `new.target` there.
+    let holdsFunction: Bool
 }
 
 /// Values at an address that stays the same, so that reading one counts no references for the others.
@@ -300,17 +363,25 @@ struct JSCodeTable<Element> {
 
     fileprivate init(_ elements: [Element]) {
         count = elements.count
-        start = .allocate(capacity: max(count, 1))
+        start = Self.allocate(count)
         for index in elements.indices { (start + index).initialize(to: elements[index]) }
     }
 
     fileprivate init(repeating element: Element, count: Int) {
         self.count = count
-        start = .allocate(capacity: max(count, 1))
+        start = Self.allocate(count)
         start.initialize(repeating: element, count: count)
     }
 
+    /// Most tables of a function are empty. They need no memory, but an address.
+    private static func allocate(_ count: Int) -> UnsafeMutablePointer<Element> {
+        guard count == 0 else { return .allocate(capacity: count) }
+        return UnsafeMutableRawPointer(bitPattern: MemoryLayout<Element>.alignment).unsafelyUnwrapped
+            .assumingMemoryBound(to: Element.self)
+    }
+
     fileprivate func deallocate() {
+        guard count > 0 else { return }
         start.deinitialize(count: count)
         start.deallocate()
     }
@@ -344,8 +415,13 @@ final class JSBytecode: JSCode {
     let plans: JSCodeTable<JSObjectPlan>
     let functions: JSCodeTable<JSFunctionNode>
     let patterns: JSCodeTable<JSRegExpState>
+    let expressions: JSCodeTable<JSExpression>
+    let blocks: JSCodeTable<JSBlockEnvironment>
+    let variables: JSCodeTable<JSEnvironmentSite>
     let readCaches: JSCodeTable<JSReadCache>
     let writeCaches: JSCodeTable<JSWriteCache>
+    /// Nil if no name or `this` value has to outlive the frame.
+    let environment: UnsafeMutablePointer<JSFunctionEnvironment>?
 
     /// The registers in front of register 0. The first one is reserved for the function.
     static let thisRegister = -1
@@ -363,6 +439,7 @@ final class JSBytecode: JSCode {
         parameterCount: Int,
         leadingRegisterCount: Int = -JSBytecode.functionRegister,
         needsReceiver: Bool = false,
+        environment: JSFunctionEnvironment? = nil,
         entrySteps: Int = 1
     ) {
         wordCount = words.count
@@ -377,6 +454,14 @@ final class JSBytecode: JSCode {
         plans = JSCodeTable(tables.plans)
         functions = JSCodeTable(tables.functions)
         patterns = JSCodeTable(tables.patterns)
+        expressions = JSCodeTable(tables.expressions)
+        blocks = JSCodeTable(tables.blocks)
+        variables = JSCodeTable(tables.variables)
+        self.environment = environment.map {
+            let pointer = UnsafeMutablePointer<JSFunctionEnvironment>.allocate(capacity: 1)
+            pointer.initialize(to: $0)
+            return pointer
+        }
         readCaches = JSCodeTable(repeating: JSReadCache(), count: tables.readCacheCount)
         writeCaches = JSCodeTable(repeating: JSWriteCache(), count: tables.writeCacheCount)
         super.init(
@@ -403,6 +488,13 @@ final class JSBytecode: JSCode {
         plans.deallocate()
         functions.deallocate()
         patterns.deallocate()
+        expressions.deallocate()
+        blocks.deallocate()
+        variables.deallocate()
+        if let environment {
+            environment.deinitialize(count: 1)
+            environment.deallocate()
+        }
         for index in 0..<readCaches.count { readCaches.start[index].removeAll() }
         readCaches.deallocate()
         for index in 0..<writeCaches.count { writeCaches.start[index].removeAll() }

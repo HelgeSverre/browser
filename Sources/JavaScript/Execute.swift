@@ -12,16 +12,17 @@ extension JSInterpreter {
         let constants: UnsafeRawPointer
         let readCaches: UnsafeMutableRawPointer
         let writeCaches: UnsafeMutableRawPointer
+        let variables: UnsafeMutableRawPointer
         var pc: UnsafePointer<Int32>
         let entrySteps: Int
         // Whoever pushed the frame keeps the code.
-        (constants, readCaches, writeCaches, pc, entrySteps) =
+        (constants, readCaches, writeCaches, variables, pc, entrySteps) =
             frame.pointee.code._withUnsafeGuaranteedRef { code in
                 let code = unsafeDowncast(code, to: JSBytecode.self)
                 return (
                     UnsafeRawPointer(code.constants), UnsafeMutableRawPointer(code.readCaches.start),
-                    UnsafeMutableRawPointer(code.writeCaches.start), UnsafePointer(code.words),
-                    code.entrySteps
+                    UnsafeMutableRawPointer(code.writeCaches.start),
+                    UnsafeMutableRawPointer(code.variables.start), UnsafePointer(code.words), code.entrySteps
                 )
             }
         let remaining = state.pointee.stepsRemaining
@@ -282,6 +283,107 @@ extension JSInterpreter {
                 }
                 pc += Int(pc[1])
 
+            // MARK: Variables
+            case .getVariable:
+                let cache = pc.environmentCache(2, variables)
+                if let binding = cache.fixedBinding(from: frame), binding.isReadable {
+                    try pc.register(1, registers).copy(UnsafePointer(binding.valueStorage))
+                } else {
+                    try getVariable(frame, pc)
+                }
+                pc += 3
+            case .typeOfVariable:
+                try typeOfVariable(frame, pc)
+                pc += 3
+            case .setVariable:
+                let cache = pc.environmentCache(1, variables)
+                if let binding = cache.fixedBinding(from: frame), binding.isWritable {
+                    try binding.valueStorage.copy(UnsafePointer(pc.register(2, registers)))
+                } else {
+                    try setVariable(frame, pc)
+                }
+                pc += 3
+            case .resolveVariable:
+                let cache = pc.environmentCache(2, variables)
+                if let binding = cache.fixedBinding(from: frame), binding.isReadable {
+                    try pc.register(1, registers).storeNull()
+                } else {
+                    try resolveVariable(frame, pc)
+                }
+                pc += 3
+            case .resolveAndGetVariable:
+                let cache = pc.environmentCache(3, variables)
+                if let binding = cache.fixedBinding(from: frame), binding.isReadable {
+                    try pc.register(2, registers).storeNull()
+                    try pc.register(1, registers).copy(UnsafePointer(binding.valueStorage))
+                } else {
+                    try resolveAndGetVariable(frame, pc)
+                }
+                pc += 4
+            case .setResolvedVariable:
+                let cache = pc.environmentCache(1, variables)
+                if pc.register(2, registers).isNullish, let binding = cache.fixedBinding(from: frame),
+                    binding.isWritable
+                {
+                    try binding.valueStorage.copy(UnsafePointer(pc.register(3, registers)))
+                } else {
+                    try setResolvedVariable(frame, pc)
+                }
+                pc += 4
+            case .initializeVariable:
+                let cache = pc.environmentCache(1, variables)
+                if let binding = cache.fixedBinding(from: frame) {
+                    try binding.valueStorage.copy(UnsafePointer(pc.register(2, registers)))
+                    binding.initialize()
+                } else {
+                    try initializeVariable(frame, pc)
+                }
+                pc += 3
+            case .incrementVariable:
+                let cache = pc.environmentCache(2, variables)
+                if let binding = cache.fixedBinding(from: frame), binding.isWritable,
+                    binding.valueStorage.isNumber
+                {
+                    let number = binding.valueStorage.number + 1
+                    binding.valueStorage.words.pointee.payload = number
+                    try pc.register(1, registers).storeNumber(number)
+                } else {
+                    try updateVariable(frame, pc)
+                }
+                pc += 3
+            case .postIncrementVariable:
+                let cache = pc.environmentCache(2, variables)
+                if let binding = cache.fixedBinding(from: frame), binding.isWritable,
+                    binding.valueStorage.isNumber
+                {
+                    let number = binding.valueStorage.number
+                    binding.valueStorage.words.pointee.payload = number + 1
+                    try pc.register(1, registers).storeNumber(number)
+                } else {
+                    try updateVariable(frame, pc)
+                }
+                pc += 3
+            case .decrementVariable, .postDecrementVariable:
+                try updateVariable(frame, pc)
+                pc += 3
+            case .hoistFunction:
+                try hoistFunction(frame, pc)
+                pc += 3
+            case .getOuterThis:
+                try getOuterThis(frame, pc)
+                pc += 2
+
+            // MARK: Environment records
+            case .pushScope:
+                try pushScope(frame, pc)
+                pc += 2
+            case .popScope:
+                try popScope(frame)
+                pc += 1
+            case .copyScope:
+                try copyScope(frame)
+                pc += 1
+
             // MARK: Members
             case .getNamed:
                 let object = pc.register(2, registers)
@@ -382,6 +484,10 @@ extension JSInterpreter {
                 try appendSubstitution(frame, pc)
                 pc += 4
 
+            case .evaluate:
+                try evaluate(frame, pc)
+                pc += 3
+
             // MARK: Completion
             case .return: return try pc.register(1, registers).take()
             case .throw: try throwValue(frame, pc)
@@ -476,6 +582,47 @@ extension UnsafePointer<Int32> {
     @_transparent
     func writeCache(_ index: Int, _ caches: UnsafeMutableRawPointer) -> UnsafeMutablePointer<JSWriteCache> {
         (caches + Int(self[index])).assumingMemoryBound(to: JSWriteCache.self)
+    }
+
+    /// The cache of a variable, which is the first field of its site.
+    @_transparent
+    fileprivate func environmentCache(_ index: Int, _ variables: UnsafeMutableRawPointer)
+        -> UnsafeMutablePointer<JSEnvironmentCache>
+    {
+        (variables + Int(self[index])).assumingMemoryBound(to: JSEnvironmentCache.self)
+    }
+}
+
+extension UnsafeMutablePointer<JSEnvironmentCache> {
+    /// The binding in a record with fixed slots, which can still lack a value, or nil if the function for
+    /// the other cases has to find it.
+    @_transparent
+    fileprivate func fixedBinding(from frame: JSFramePointer) -> UnsafeMutablePointer<JSScope.Binding>? {
+        guard let start = pointee.fixedStart else { return nil }
+        return JSScope.fixedBinding(
+            from: frame.pointee.scope,
+            startLayout: start,
+            distance: Int(pointee.distance),
+            targetLayout: pointee.targetLayout.unsafelyUnwrapped,
+            slot: Int(pointee.slot)
+        )
+    }
+}
+
+extension UnsafeMutablePointer<JSScope.Binding> {
+    // A binding in a fixed slot is never an import.
+
+    @_transparent
+    fileprivate var isReadable: Bool {
+        pointee.flags.rawValue & JSScope.Binding.Flags.initialized.rawValue != 0
+    }
+
+    @_transparent
+    fileprivate var isWritable: Bool { pointee.flags.rawValue & 3 == 3 }
+
+    @_transparent
+    fileprivate func initialize() {
+        pointee.flags = JSScope.Binding.Flags(rawValue: pointee.flags.rawValue | 1)
     }
 }
 

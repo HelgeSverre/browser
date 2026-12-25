@@ -35,6 +35,11 @@ extension JSBytecode {
         case .plan: return text(ofIndex: word, "plan", in: plans)
         case .function: return text(ofIndex: word, "function", in: functions)
         case .pattern: return text(ofIndex: word, "pattern", in: patterns)
+        case .expression: return text(ofIndex: word, "expression", in: expressions)
+        case .block: return text(ofIndex: word, "block", in: blocks)
+        case .variable:
+            guard let index = variables.index(ofDistance: word) else { return "invalid \(word)" }
+            return variables.start[index].identifier.name
         case .readCache: return text(ofDistance: word, "read", in: readCaches)
         case .writeCache: return text(ofDistance: word, "write", in: writeCaches)
         }
@@ -99,6 +104,42 @@ extension JSBytecode {
         for jump in jumps where !starts.indices.contains(jump.target) || !starts[jump.target] {
             return "word \(jump.start): the target \(jump.target) is not an instruction"
         }
+        return scopeDefect
+    }
+
+    /// Every way to an instruction has to lead there with the same number of records entered. The rest of
+    /// the code is known to be correct.
+    private var scopeDefect: String? {
+        var depths = [Int?](repeating: nil, count: wordCount)
+        // The records behind the last instruction, or nil if the next one cannot run after it.
+        var current: Int? = 0
+        var word = 0
+        while word < wordCount, let instruction = instruction(at: word) {
+            if let current, let known = depths[word], known != current {
+                return "word \(word): runs in \(known) or in \(current) records"
+            }
+            guard var depth = current ?? depths[word] else {
+                word = instruction.end
+                continue
+            }
+            depths[word] = depth
+            for operand in instruction.operands where operand.kind == .jump || operand.kind == .backJump {
+                let target = word + Int(operand.word)
+                if let known = depths[target], known != depth {
+                    return "word \(target): runs in \(known) or in \(depth) records"
+                }
+                depths[target] = depth
+            }
+            switch instruction.opcode {
+            case .pushScope: depth += 1
+            case .popScope, .copyScope:
+                if depth == 0 { return "word \(word): \(instruction.opcode) has no record" }
+                if instruction.opcode == .popScope { depth -= 1 }
+            default: break
+            }
+            current = instruction.opcode.format.continues ? depth : nil
+            word = instruction.end
+        }
         return nil
     }
 
@@ -131,6 +172,9 @@ extension JSBytecode {
         case .plan: if !plans.holds(word) { return "is not a plan" }
         case .function: if !functions.holds(word) { return "is not a function" }
         case .pattern: if !patterns.holds(word) { return "is not a pattern" }
+        case .expression: if !expressions.holds(word) { return "is not an expression" }
+        case .block: if !blocks.holds(word) { return "is not a block" }
+        case .variable: if variables.index(ofDistance: word) == nil { return "is not a variable" }
         case .readCache: if readCaches.index(ofDistance: word) == nil { return "is not a cache" }
         case .writeCache: if writeCaches.index(ofDistance: word) == nil { return "is not a cache" }
         }

@@ -260,7 +260,10 @@ struct JSBindings: ~Copyable {
                 sizeClass = other.sizeClass
                 values = Self.allocate(sizeClass)
             }
-            values.unsafelyUnwrapped.initialize(from: other.values.unsafelyUnwrapped, count: count)
+            let target = values.unsafelyUnwrapped
+            let source = other.values.unsafelyUnwrapped
+            // Records are small, and copying a range costs a call for each value.
+            for slot in 0..<count { (target + slot).initialize(to: source[slot]) }
         }
         names = other.names
         slotCount = other.slotCount
@@ -286,7 +289,11 @@ struct JSBindings: ~Copyable {
         isFixed = false
         let count = Int(slotCount)
         slotCount = 0
-        if let values { for slot in 0..<count { (values + slot).deinitialize(count: 1) } }
+        if let values {
+            for slot in 0..<count where !(values + slot).valueStorage.holdsPlainData {
+                (values + slot).deinitialize(count: 1)
+            }
+        }
         if names != nil {
             if isKnownUniquelyReferenced(&names) {
                 names.unsafelyUnwrapped.removeAll()

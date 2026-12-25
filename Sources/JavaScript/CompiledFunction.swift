@@ -274,6 +274,7 @@ extension JSInterpreter {
         state.pointee.strict = code.strict
         state.pointee.frame = frame
         defer {
+            if frame.pointee.scopeDepth > 0 { leaveScopes(frame) }
             state.pointee.frame = frame.pointee.caller
             state.pointee.callDepth = savedDepth
             state.pointee.strict = savedStrict
@@ -283,6 +284,9 @@ extension JSInterpreter {
             if code.isBytecode {
                 if code.needsReceiver {
                     (registers + JSBytecode.thisRegister).store(try receiver(this, strict: code.strict))
+                }
+                if bytecode(of: frame).environment != nil {
+                    enterEnvironment(frame, function: function, newTarget: newTarget)
                 }
                 return try execute(frame)
             }

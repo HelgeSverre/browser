@@ -127,6 +127,63 @@ struct BytecodeExecutionTests {
                 "<2|3>objectg0"
             ),
             ("return `${{toString() { throw 2; }}}`;", "2"),
+            // Names that closures share with the function. A conversion calls the closure.
+            ("let x = a, f = {valueOf: () => x}; x += b; x++; return f + ':' + x-- + f;", "6:65"),
+            ("const f = {valueOf: () => a++ + b}; b = 1; return f + f + a;", "11"),
+            ("let x, y, f = {valueOf: () => x}; x = y = a = b; return f + y + a;", "9"),
+            ("let x = null, f = {valueOf: () => x}; x &&= a; x ??= b; x ||= a; return f * 1;", "3"),
+            ("let r = x => x; const f = {valueOf: () => c}; const c = a; c = 1;", "TypeError"),
+            ("const f = {valueOf: () => c}; +f; const c = a;", "ReferenceError"),
+            ("{ typeof c; let c = () => c; }", "ReferenceError"),
+            (
+                "let aNameThatIsLongerThanUsual = a; return +{valueOf: () => ++aNameThatIsLongerThanUsual};",
+                "3"
+            ),
+            // Each iteration has its own names, and so has the initializer.
+            (
+                "const o = {}; for (let i = 0; i < 3; i++) o[i] = {toString: () => i++ + ''}; return o[0] + o[1] + o[2] + o[0];",
+                "0121"
+            ),
+            (
+                "let o; for (let i = 0, f = {valueOf: () => i}; i < 3; i++) o = f; return o + 1;",
+                "1"
+            ),
+            (
+                "let r = ''; o: for (let i = 0; i < 4; i++) { for (const k = {}; ; ) { let j = i, f = {toString: () => i + '' + j}; if (i == 1) continue o; if (i == 3) break o; r += f; break; } } return r;",
+                "0022"
+            ),
+            (
+                "let o = {}, i = 0; while (i < 3) { const k = i++; if (k == 1) continue; o[k] = {valueOf: () => k}; } return o[0] + ':' + o[2];",
+                "0:2"
+            ),
+            (
+                "let x = a; l: { let x = b, f = {valueOf: () => x}; if (x) break l; x = f; } return +{valueOf: () => x};",
+                "2"
+            ),
+            // Function declarations, also in blocks.
+            ("return typeof f + f.length; function f(x) { return g; } var g;", "function1"),
+            (
+                "let r = typeof f; { r += typeof f; function f() {} } return r + typeof f;",
+                "undefinedfunctionfunction"
+            ),
+            (
+                "const o = {toString: () => typeof f}; let r = o + ''; { function f() {} } return r + o;",
+                "undefinedfunction"
+            ),
+            // Global names, and those of enclosing functions.
+            ("globalThis.u = a; u += b; u++; return u + typeof u + typeof missing;", "6numberundefined"),
+            ("return missing;", "ReferenceError"),
+            ("missing++;", "ReferenceError"),
+            ("implied = a; return delete implied && typeof implied;", "undefined"),
+            // An assignment finds its target before the value is computed.
+            (
+                "'use strict'; globalThis.u = 1; u = +{valueOf() { delete globalThis.u; return 2; }};",
+                "ReferenceError"
+            ),
+            ("'use strict'; missing = +{valueOf() { return globalThis.missing = 1; }};", "ReferenceError"),
+            // The function object, its receiver and syntax that uses them from inside.
+            ("this.u = b; return {valueOf: () => this.u} * a + typeof new.target;", "6undefined"),
+            ("class C { static s = a; t = b; } let x = class extends C {}; return x.s + x.name;", "2x"),
         ]
     )
     func results(body: String, expected: String) throws {
@@ -145,7 +202,7 @@ struct BytecodeExecutionTests {
         }
     }
 
-    @Test("Functions with other syntax still run", arguments: ["(() => a)()", "globalThis && a"])
+    @Test("Functions with other syntax still run", arguments: ["(() => a)()", "Number(a)"])
     func fallback(expression: String) throws {
         let context = JSContext()
         let function = try function("function (a) { let b = 1; return b && \(expression); }", in: context)
@@ -224,6 +281,34 @@ struct BytecodeExecutionTests {
             )
         }
         #expect(weakObject == nil)
+    }
+
+    @Test(
+        "Environment records release their values however the function leaves them",
+        arguments: ["", "continue;", "break;", "break o;", "return;", "throw 1;"]
+    )
+    func records(exit: String) throws {
+        let context = JSContext()
+        let function = try function(
+            """
+            function (a) {
+              o: for (let i = 0, first = a; i < 2; i++) {
+                const held = a;
+                if (i > 5) () => [held, first, i];
+                \(exit)
+              }
+            }
+            """,
+            in: context
+        )
+        weak var weakObject: JSObject?
+        do {
+            let object = JSObject()
+            weakObject = object
+            _ = try? context.interpreter.invoke(function, this: .undefined, [.object(object)])
+        }
+        #expect(weakObject == nil)
+        #expect(context.interpreter.executionState.pointee.frame == nil)
     }
 
     @Test("Numbers and Booleans have the parts in memory that the interpreter loop reads and writes")

@@ -3,8 +3,9 @@ import Platform
 
 /// Lowers a function body to `JSBytecode`.
 ///
-/// Every name of the function lives in a register. Above the names lie the temporaries of the
-/// expression being compiled, which are given out and taken back like a stack.
+/// A name that no closure can reach lives in a register. Above the names lie the temporaries of the
+/// expression being compiled, which are given out and taken back like a stack. Every other name lives in
+/// an environment record, as do the names of the code around the function.
 struct JSBytecodeCompiler {
     enum Failure: Error {
         /// The function uses syntax that has no instructions, whoever calls it.
@@ -14,11 +15,22 @@ struct JSBytecodeCompiler {
     }
 
     private struct Name {
-        let register: Int
+        /// Nil for a name in an environment record.
+        let register: Int?
+        /// The position of that record in `records`.
+        var record = 0
         var isConstant = false
-        /// A name is unusable in the source before its declaration. No closure can reach it, so the
-        /// order in the source is the order of execution.
+        /// A name in a register is unusable in the source before its declaration. No closure can reach
+        /// it, so the order in the source is the order of execution.
         var isInitialized = true
+    }
+
+    /// A name that an assignment gives a value.
+    private struct Variable {
+        let name: Name?
+        let identifier: String
+        /// The register that says where the name was when the assignment began, if it matters.
+        var reference: Int?
     }
 
     /// A statement that `break` or `continue` can name.
@@ -27,6 +39,8 @@ struct JSBytecodeCompiler {
         let end: JSBytecodeAssembler.Label
         /// The start of the next iteration, or nil if the statement is not a loop.
         let next: JSBytecodeAssembler.Label?
+        /// The number of `records` at both labels.
+        let recordCount: Int
     }
 
     /// Where an expression leaves its value.
@@ -49,6 +63,10 @@ struct JSBytecodeCompiler {
     private let stackLimit: NativeStackLimit
     private var assembler = JSBytecodeAssembler()
     private var scopes: [[JSString: Name]] = []
+    /// The environment records of the function that are entered here, the innermost one last.
+    private var records: [JSBlockEnvironment] = []
+    /// The names used from each of the records, after those used from outside of all.
+    private var variablesOfRecords: [[JSString: JSBytecodeAssembler.Variable]] = [[:]]
     private var targets: [Target] = []
     /// Where the optional chains around the current expression go on without a value, the innermost one
     /// last.
@@ -68,16 +86,12 @@ struct JSBytecodeCompiler {
     /// Throws a `Failure` when another engine has to run `node`.
     static func compile(_ node: JSFunctionNode, stackLimit: NativeStackLimit) throws -> JSBytecode {
         guard isEnabled, !node.isAsync, !node.isGenerator, !node.usesDirectEval,
-            node.kind != .derivedConstructor, node.formals == nil, !node.usesArguments,
-            !node.usesFunctionObject, !(node.isArrow && node.usesThis)
+            node.kind != .derivedConstructor, node.formals == nil, node.isArrow || !node.usesArguments
         else { throw Failure.unsupportedSyntax }
         guard let names = JSFunctionNames.names(of: node, stackLimit: stackLimit) else {
             throw Failure.stackExhausted
         }
-        // A name of the function that a closure reaches needs an environment record.
-        guard !names.isOpen, !names.capturesThis, names.captured.isEmpty else {
-            throw Failure.unsupportedSyntax
-        }
+        guard !names.isOpen else { throw Failure.unsupportedSyntax }
         var compiler = JSBytecodeCompiler(node, names, stackLimit)
         return try compiler.function()
     }
@@ -95,15 +109,40 @@ struct JSBytecodeCompiler {
     // MARK: Function
 
     private mutating func function() throws -> JSBytecode {
+        let captured = names.captured[ObjectIdentifier(node)] ?? []
         var declared: [JSString: Name] = [:]
         // The last of several parameters with one name provides its value.
-        for name in node.parameters { declared[JSString(name)] = Name(register: register()) }
-        for name in node.varNames where declared[JSString(name)] == nil {
-            declared[JSString(name)] = Name(register: register())
+        for name in node.parameters {
+            let register = register()
+            declared[JSString(name)] = Name(register: captured.contains(JSString(name)) ? nil : register)
         }
-        try declare(node.declarations, in: &declared)
+        for name in node.varNames where declared[JSString(name)] == nil {
+            declared[JSString(name)] = Name(register: captured.contains(JSString(name)) ? nil : register())
+        }
+        declare(node.declarations.lexicals, node.declarations.functions, captured, in: &declared)
         scopes.append(declared)
         nameLimit = nextRegister
+        let needsReceiver = !node.isArrow && (node.usesThis || node.usesFunctionObject)
+        let holdsFunction = !node.isArrow && node.usesFunctionObject
+        let holdsReceiver = needsReceiver && (holdsFunction || names.capturesThis)
+        var environment: JSFunctionEnvironment?
+        if !captured.isEmpty || holdsReceiver {
+            let block = enterRecord(
+                captured,
+                node.declarations.lexicals,
+                node.declarations.functions,
+                variables: node.parameters + node.varNames
+            )
+            environment = JSFunctionEnvironment(
+                block: block,
+                holdsReceiver: holdsReceiver,
+                holdsFunction: holdsFunction
+            )
+        }
+        for (register, name) in node.parameters.enumerated() where captured.contains(JSString(name)) {
+            initialize(name, register)
+        }
+        try functions(node.declarations.functions)
         for statement in node.body { try self.statement(statement) }
         let result = register()
         assembler.position = nil
@@ -117,8 +156,9 @@ struct JSBytecodeCompiler {
             parameterCount: node.parameters.count,
             // No instruction reads the function yet, and most functions do not read `this`. Every
             // register that a call provides has to be cleared after it.
-            leadingRegisterCount: node.usesThis ? -JSBytecode.thisRegister : 0,
-            needsReceiver: node.usesThis,
+            leadingRegisterCount: needsReceiver ? -JSBytecode.thisRegister : 0,
+            needsReceiver: needsReceiver,
+            environment: environment,
             entrySteps: steps
         )
     }
@@ -134,27 +174,127 @@ struct JSBytecodeCompiler {
 
     private mutating func temporary() -> Destination { Destination(register: register(), isScratch: true) }
 
-    private mutating func declare(_ declarations: JSDeclarations, in names: inout [JSString: Name]) throws {
-        guard declarations.functions.isEmpty else { throw Failure.unsupportedSyntax }
-        declare(declarations.lexicals, in: &names)
-    }
-
-    private mutating func declare(_ lexicals: [JSLexicalName], in names: inout [JSString: Name]) {
+    /// Gives the names of a scope their places. Those in `captured` live in the record that it is about to
+    /// enter.
+    private mutating func declare(
+        _ lexicals: [JSLexicalName],
+        _ functions: [JSFunctionNode],
+        _ captured: Set<JSString>,
+        in names: inout [JSString: Name]
+    ) {
         for lexical in lexicals {
-            names[JSString(lexical.name)] = Name(
-                register: register(),
-                isConstant: lexical.isConstant,
-                isInitialized: false
-            )
+            let name = JSString(lexical.name)
+            names[name] =
+                captured.contains(name)
+                ? Name(register: nil, record: records.count, isConstant: lexical.isConstant)
+                : Name(register: register(), isConstant: lexical.isConstant, isInitialized: false)
+        }
+        for function in functions where names[JSString(function.declarationName)] == nil {
+            let name = JSString(function.declarationName)
+            names[name] =
+                captured.contains(name)
+                ? Name(register: nil, record: records.count) : Name(register: register())
         }
     }
 
-    private func resolve(_ identifier: JSIdentifier) throws -> Name { try resolve(identifier.name) }
+    /// Makes the names in `captured` those of the innermost record from here on.
+    private mutating func enterRecord(
+        _ captured: Set<JSString>,
+        _ lexicals: [JSLexicalName],
+        _ functions: [JSFunctionNode],
+        variables: [String] = []
+    ) -> JSBlockEnvironment {
+        let layout = JSEnvironmentLayout(
+            variables: variables.filter { captured.contains(JSString($0)) }.map(JSIdentifier.init),
+            lexicals: lexicals.filter { captured.contains(JSString($0.name)) },
+            functions: functions.map(\.declarationName).filter { captured.contains(JSString($0)) }
+        )
+        let record = JSBlockEnvironment(names: layout, layout: JSLayoutToken())
+        records.append(record)
+        variablesOfRecords.append([:])
+        return record
+    }
 
-    private func resolve(_ name: String) throws -> Name {
+    /// Compiles `body` in a new scope, which gets a record if `identity` has captured names.
+    private mutating func scoped(
+        _ identity: JSLayoutToken,
+        _ lexicals: [JSLexicalName],
+        _ functions: [JSFunctionNode] = [],
+        _ body: (inout JSBytecodeCompiler, _ hasRecord: Bool) throws -> Void
+    ) throws {
+        let captured = names.captured[ObjectIdentifier(identity)] ?? []
+        var declared: [JSString: Name] = [:]
+        declare(lexicals, functions, captured, in: &declared)
+        scopes.append(declared)
+        nameLimit = nextRegister
+        if !captured.isEmpty {
+            assembler.emit(.pushScope, .block(enterRecord(captured, lexicals, functions)))
+        }
+        try body(&self, !captured.isEmpty)
+        if !captured.isEmpty {
+            assembler.emit(.popScope)
+            records.removeLast()
+            variablesOfRecords.removeLast()
+        }
+        scopes.removeLast()
+    }
+
+    /// Function declarations take effect when their scope is entered.
+    private mutating func functions(_ functions: [JSFunctionNode], hoisting: Bool = false) throws {
+        for function in functions {
+            let firstTemporary = nextRegister
+            defer { nextRegister = firstTemporary }
+            let name = function.declarationName
+            let register = resolve(name)?.register ?? register()
+            assembler.emit(.newFunction, .register(register), .function(function))
+            initialize(name, register)
+            guard hoisting, function.hoistsToVarScope else { continue }
+            guard let variable = scopes[0][JSString(name)] else { throw Failure.unsupportedSyntax }
+            if let target = variable.register {
+                move(register, into: target)
+            } else {
+                assembler.emit(.hoistFunction, .name(JSString(name), name.packedASCII), .register(register))
+            }
+        }
+    }
+
+    /// The name in the innermost scope that has it, or nil for one from outside of the function.
+    private func resolve(_ name: String) -> Name? {
         let name = JSString(name)
         for scope in scopes.reversed() { if let found = scope[name] { return found } }
-        throw Failure.unsupportedSyntax
+        return nil
+    }
+
+    /// The operand for a name that lives in a record.
+    private mutating func variable(_ name: String) -> JSBytecodeAssembler.Operand {
+        let key = JSString(name)
+        if let known = variablesOfRecords[records.count][key] { return .variable(known) }
+        let identifier = JSIdentifier(name)
+        var cache = JSEnvironmentCache(identifier.packed)
+        if let packed = identifier.packed, let record = resolve(name)?.record, let start = records.last,
+            record < records.count, let slot = records[record].names.bindings.slotIndex(for: packed)
+        {
+            cache = JSEnvironmentCache(
+                packed,
+                from: start.layout,
+                to: records[record].layout,
+                distance: records.count - 1 - record,
+                slot: slot
+            )
+        }
+        let variable = assembler.makeVariable(JSEnvironmentSite(cache: cache, identifier: identifier))
+        variablesOfRecords[records.count][key] = variable
+        return .variable(variable)
+    }
+
+    /// Gives a name of the innermost scope its first value.
+    private mutating func initialize(_ name: String, _ value: Int) {
+        if let register = resolve(name)?.register {
+            move(value, into: register)
+            markInitialized(name)
+        } else {
+            assembler.emit(.initializeVariable, variable(name), .register(value))
+        }
     }
 
     /// The source can use `name` from here on.
@@ -201,11 +341,11 @@ struct JSBytecodeCompiler {
         case .empty, .debugger, .function: break
         case .expression(let expression): try effect(expression)
         case .block(let block):
-            var declared: [JSString: Name] = [:]
-            try declare(block.declarations, in: &declared)
-            scopes.append(declared)
-            for statement in block.statements { try self.statement(statement) }
-            scopes.removeLast()
+            let declarations = block.declarations
+            try scoped(declarations.layout, declarations.lexicals, declarations.functions) { compiler, _ in
+                try compiler.functions(declarations.functions, hoisting: true)
+                for statement in block.statements { try compiler.statement(statement) }
+            }
         case .variable(let kind, let declarators): try variables(kind, declarators)
         case .return(let expression):
             guard let expression else {
@@ -228,45 +368,69 @@ struct JSBytecodeCompiler {
             }
         case .for(let initializer, let test, let update, let body, let perIteration, _):
             if initializer?.isResourceDeclaration == true { throw Failure.unsupportedSyntax }
-            var declared: [JSString: Name] = [:]
-            declare(perIteration, in: &declared)
-            scopes.append(declared)
-            nameLimit = nextRegister
-            if let initializer { try self.statement(initializer) }
-            try loop(labels) { compiler, target in
-                if let test { try compiler.jump(to: target.end, if: test, is: false) }
-                try compiler.iterations(target, while: test, update: update) { try $0.statement(body) }
+            func compile(_ compiler: inout JSBytecodeCompiler, copiesRecord: Bool) throws {
+                if let initializer { try compiler.statement(initializer) }
+                if copiesRecord { compiler.assembler.emit(.copyScope) }
+                try compiler.loop(labels) { compiler, target in
+                    if let test { try compiler.jump(to: target.end, if: test, is: false) }
+                    try compiler.iterations(
+                        target,
+                        while: test,
+                        update: update,
+                        copiesRecord: copiesRecord
+                    ) { try $0.statement(body) }
+                }
             }
-            scopes.removeLast()
+            if let layout = perIteration.first?.layout {
+                try scoped(layout, perIteration) { try compile(&$0, copiesRecord: $1) }
+            } else {
+                try compile(&self, copiesRecord: false)
+            }
         case .break(let label):
             guard
                 let target = targets.last(where: { target in
                     label.map(target.labels.contains) ?? (target.next != nil)
                 })
             else { throw Failure.unsupportedSyntax }
-            assembler.emit(.jump, .label(target.end))
+            leave(target, to: target.end)
         case .continue(let label):
             guard
-                let next = targets.last(where: { target in
+                let target = targets.last(where: { target in
                     target.next != nil && label.map(target.labels.contains) != false
-                })?.next
+                }), let next = target.next
             else { throw Failure.unsupportedSyntax }
-            assembler.emit(.jump, .label(next))
+            leave(target, to: next)
         case .labeled(let name, let body):
             let end = assembler.makeLabel()
-            targets.append(Target(labels: [name], end: end, next: nil))
+            targets.append(Target(labels: [name], end: end, next: nil, recordCount: records.count))
             try self.statement(body, labels: labels + [name])
             targets.removeLast()
             assembler.bind(end)
-        case .classDeclaration, .moduleDefault, .forIn, .try, .switch, .with: throw Failure.unsupportedSyntax
+        case .classDeclaration(let node):
+            guard let name = node.name else { return }
+            let register = register()
+            assembler.emit(.evaluate, .register(register), .expression(.class(node)))
+            initialize(name, register)
+        case .moduleDefault, .forIn, .try, .switch, .with: throw Failure.unsupportedSyntax
         }
+    }
+
+    /// Goes to a label of an enclosing statement, out of the records entered since.
+    private mutating func leave(_ target: Target, to label: JSBytecodeAssembler.Label) {
+        for _ in target.recordCount..<records.count { assembler.emit(.popScope) }
+        assembler.emit(.jump, .label(label))
     }
 
     private mutating func loop(
         _ labels: [JSString],
         _ compile: (inout JSBytecodeCompiler, Target) throws -> Void
     ) throws {
-        let target = Target(labels: labels, end: assembler.makeLabel(), next: assembler.makeLabel())
+        let target = Target(
+            labels: labels,
+            end: assembler.makeLabel(),
+            next: assembler.makeLabel(),
+            recordCount: records.count
+        )
         targets.append(target)
         try compile(&self, target)
         targets.removeLast()
@@ -279,12 +443,14 @@ struct JSBytecodeCompiler {
         _ target: Target,
         while condition: JSExpression?,
         update: JSExpression? = nil,
+        copiesRecord: Bool = false,
         _ body: (inout JSBytecodeCompiler) throws -> Void
     ) throws {
         let start = assembler.makeLabel()
         assembler.bind(start)
         let steps = try apart(body)
         if let next = target.next { assembler.bind(next) }
+        if copiesRecord { assembler.emit(.copyScope) }
         if let update { try effect(update) }
         if let condition { try jump(to: target.end, if: condition, is: false) }
         assembler.emit(.loop, .label(start), .cost(steps))
@@ -315,16 +481,21 @@ struct JSBytecodeCompiler {
         for declarator in declarators {
             guard declarator.pattern == nil else { throw Failure.unsupportedSyntax }
             if kind == .var {
+                let firstTemporary = nextRegister
                 if let value = declarator.initializer { _ = try assign(value, to: declarator.name) }
+                nextRegister = firstTemporary
                 continue
             }
-            let register = try resolve(declarator.name).register
-            if let value = declarator.initializer {
+            let firstTemporary = nextRegister
+            defer { nextRegister = firstTemporary }
+            var source = resolve(declarator.name)?.register
+            if let register = source {
+                let value = declarator.initializer ?? .literal(.undefined)
                 try self.value(value, into: Destination(register: register, isScratch: true))
             } else {
-                assembler.emit(.loadUndefined, .register(register))
+                source = try operand(declarator.initializer ?? .literal(.undefined))
             }
-            markInitialized(declarator.name)
+            if let source { initialize(declarator.name, source) }
         }
     }
 
@@ -334,14 +505,16 @@ struct JSBytecodeCompiler {
     /// assigns, or else the scratch register, or else a new temporary.
     private mutating func operand(_ expression: JSExpression, scratch: Destination? = nil) throws -> Int {
         switch expression {
-        case .this: return JSBytecode.thisRegister
+        case _ where expression.staysEvaluated: break
+        case .this: if !node.isArrow { return JSBytecode.thisRegister }
         case .identifier(let identifier):
-            let name = try resolve(identifier)
-            if name.isInitialized { return name.register }
+            if let name = resolve(identifier.name), name.isInitialized, let register = name.register {
+                return register
+            }
         case .assignment(.identifier(let identifier), let operation, let value):
-            return try assign(value, operation, to: identifier.name)
+            return try assign(value, operation, to: identifier.name, scratch: scratch)
         case .update(.identifier(let identifier), let delta, true):
-            return try update(identifier.name, by: delta)
+            return update(identifier.name, by: delta, scratch: scratch)
         case .assignment(let target, let operation, let value):
             return try assign(value, operation, to: target, scratch: scratch)
         case .update(let target, let delta, true):
@@ -381,9 +554,11 @@ struct JSBytecodeCompiler {
         var rest = [expression]
         while let expression = rest.popLast() {
             switch expression {
-            // No closure can reach the names, so the code of other functions does not matter.
+            // No other code can reach a name in a register, neither closures nor evaluated syntax.
+            case .spread(let operand): rest.append(operand)
+            case _ where expression.staysEvaluated: break
             case .literal, .identifier, .this, .function, .regExp: break
-            case .unary(_, let operand), .spread(let operand), .optionalChain(let operand),
+            case .unary(_, let operand), .optionalChain(let operand),
                 .privateMember(let operand, _), .optionalPrivateMember(let operand, _):
                 rest.append(operand)
             case .member(let object, let key, _), .optionalMember(let object, let key):
@@ -400,10 +575,10 @@ struct JSBytecodeCompiler {
                 rest += [condition, consequent, alternative]
             case .sequence(let items): rest += items
             case .assignment(.identifier(let identifier), _, let value):
-                if (try? resolve(identifier).register) == register { return true }
+                if resolve(identifier.name)?.register == register { return true }
                 rest.append(value)
             case .update(.identifier(let identifier), _, _):
-                if (try? resolve(identifier).register) == register { return true }
+                if resolve(identifier.name)?.register == register { return true }
             case .assignment(let target, _, let value): rest += [target, value]
             case .update(let target, _, _): rest.append(target)
             default: return true
@@ -417,18 +592,23 @@ struct JSBytecodeCompiler {
         let firstTemporary = nextRegister
         defer { nextRegister = firstTemporary }
         switch expression {
+        case _ where expression.staysEvaluated:
+            assembler.emit(.evaluate, .register(result.register), .expression(expression))
         case .literal(let value): load(value, into: result.register)
         case .identifier(let identifier):
-            let name = try resolve(identifier)
-            guard name.isInitialized else {
+            let name = resolve(identifier.name)
+            if name?.isInitialized == false {
                 assembler.emit(.throwUninitialized, .constant(.string(identifier.name)))
-                return
+            } else if let register = name?.register {
+                move(register, into: result.register)
+            } else {
+                assembler.emit(.getVariable, .register(result.register), variable(identifier.name))
             }
-            move(name.register, into: result.register)
+        case .this where node.isArrow: assembler.emit(.getOuterThis, .register(result.register))
         case .this, .assignment, .update(_, _, true):
             move(try operand(expression, scratch: result), into: result.register)
         case .update(.identifier(let identifier), let delta, _):
-            try postUpdate(identifier.name, by: delta, into: result.register)
+            postUpdate(identifier.name, by: delta, into: result.register)
         case .update(let target, let delta, _): try postUpdate(target, by: delta, into: result)
         case .conditional: try conditional(expression) { try $0.value($1, into: result) }
         case .unary: try unary(expression, into: result)
@@ -480,8 +660,9 @@ struct JSBytecodeCompiler {
         defer { nextRegister = firstTemporary }
         switch expression {
         case .literal: break
+        case _ where expression.staysEvaluated: _ = try operand(expression)
         case .update(.identifier(let identifier), let delta, _):
-            _ = try update(identifier.name, by: delta)
+            _ = update(identifier.name, by: delta)
         case .update(let target, let delta, _): _ = try update(target, by: delta)
         case .unary(.void, var operand), .unary(.logicalNot, var operand):
             while case .unary(let operation, let inner) = operand,
@@ -586,7 +767,11 @@ struct JSBytecodeCompiler {
         loop: while case .unary(let operation, let inner) = operand, operand.knownNumber == nil {
             switch operation {
             case .delete, .void: break loop
-            case .typeof: opcodes.append(.typeOf)
+            case .typeof:
+                if case .identifier(let identifier) = inner, resolve(identifier.name)?.register == nil {
+                    break loop
+                }
+                opcodes.append(.typeOf)
             case .plus: opcodes.append(.toNumber)
             case .minus: opcodes.append(.negate)
             case .bitwiseNot: opcodes.append(.bitwiseNot)
@@ -606,10 +791,14 @@ struct JSBytecodeCompiler {
         }
     }
 
-    /// A signed number, `void` or `delete`.
+    /// A signed number, `void`, `delete` or the `typeof` a name in a record.
     private mutating func innerUnary(_ expression: JSExpression, into result: Destination) throws {
         if let number = expression.knownNumber { return load(.number(number), into: result.register) }
         guard case .unary(let operation, let operand) = expression else { return }
+        if operation == .typeof, case .identifier(let identifier) = operand {
+            assembler.emit(.typeOfVariable, .register(result.register), variable(identifier.name))
+            return
+        }
         if operation == .delete {
             switch operand {
             case .member(let object, let key, _):
@@ -622,7 +811,6 @@ struct JSBytecodeCompiler {
                     .register(name)
                 )
                 return
-            case .identifier, .superMember: throw Failure.unsupportedSyntax
             default: break
             }
         }
@@ -1016,58 +1204,134 @@ struct JSBytecodeCompiler {
     private mutating func assign(
         _ value: JSExpression,
         _ operation: JSAssignmentOperator = .assign,
-        to identifier: String
+        to identifier: String,
+        scratch: Destination? = nil
     ) throws -> Int {
-        let name = try resolve(identifier)
-        if operation == .assign {
-            // The length of a chain such as `a = b = c` does not add to the nesting.
-            if case .assignment(.identifier, .assign, _) = value {
-                var identifiers = [identifier]
-                var last = value
-                while case .assignment(.identifier(let next), .assign, let value) = last {
-                    identifiers.append(next.name)
-                    last = value
-                }
-                var source = try assign(last, to: identifiers.removeLast())
-                for identifier in identifiers.reversed() {
-                    let name = try resolve(identifier)
-                    if name.isInitialized, !name.isConstant {
-                        move(source, into: name.register)
-                    } else {
-                        reject(name, identifier)
-                    }
-                    source = name.register
-                }
-                return source
+        guard operation == .assign else {
+            if let name = resolve(identifier), let register = name.register {
+                return try assign(
+                    value,
+                    operation,
+                    to: Variable(name: name, identifier: identifier),
+                    register
+                )
             }
-            if name.isInitialized, !name.isConstant {
-                try self.value(value, into: Destination(register: name.register, isScratch: false))
-            } else {
-                _ = try operand(value)
-                reject(name, identifier)
-            }
-            return name.register
+            return try assign(value, operation, toRecordOf: identifier, scratch: scratch)
         }
-        guard name.isInitialized else {
-            reject(name, identifier)
-            return name.register
+        // The length of a chain such as `a = b = c` does not add to the nesting.
+        var identifiers = [identifier]
+        var value = value
+        while case .assignment(.identifier(let next), .assign, let inner) = value {
+            identifiers.append(next.name)
+            value = inner
+        }
+        let isSettled = value.runsNoCode { resolve($0)?.register != nil }
+        var targets: [Variable] = []
+        for identifier in identifiers {
+            var target = Variable(name: resolve(identifier), identifier: identifier)
+            // The value can declare or delete a name of the code around the function.
+            if target.name == nil, !isSettled {
+                let reference = register()
+                assembler.emit(.resolveVariable, .register(reference), variable(identifier))
+                target.reference = reference
+            }
+            targets.append(target)
+        }
+        var source: Int
+        if let name = targets.last?.name, let register = name.register, name.isInitialized, !name.isConstant {
+            try self.value(value, into: Destination(register: register, isScratch: false))
+            source = register
+            targets.removeLast()
+        } else {
+            source = try operand(value, scratch: scratch)
+        }
+        for target in targets.reversed() {
+            write(source, to: target)
+            if let register = target.name?.register { source = register }
+        }
+        return source
+    }
+
+    private mutating func write(_ register: Int, to variable: Variable) {
+        if let name = variable.name, let target = name.register {
+            if name.isInitialized, !name.isConstant {
+                move(register, into: target)
+            } else {
+                reject(name, variable.identifier)
+            }
+        } else if let reference = variable.reference {
+            assembler.emit(
+                .setResolvedVariable,
+                self.variable(variable.identifier),
+                .register(reference),
+                .register(register)
+            )
+        } else {
+            assembler.emit(.setVariable, self.variable(variable.identifier), .register(register))
+        }
+    }
+
+    /// An assignment such as `a += b` to a name in a register.
+    private mutating func assign(
+        _ value: JSExpression,
+        _ operation: JSAssignmentOperator,
+        to variable: Variable,
+        _ register: Int
+    ) throws -> Int {
+        guard let name = variable.name, name.isInitialized else {
+            write(register, to: variable)
+            return register
         }
         guard let binary = operation.binary else {
             let end = assembler.makeLabel()
-            assembler.emit(operation.settlingJump, .register(name.register), .label(end))
+            assembler.emit(operation.settlingJump, .register(register), .label(end))
             if name.isConstant {
-                _ = try operand(value)
-                reject(name, identifier)
+                write(try operand(value), to: variable)
             } else {
-                try self.value(value, into: Destination(register: name.register, isScratch: false))
+                try self.value(value, into: Destination(register: register, isScratch: false))
             }
             assembler.bind(end)
-            return name.register
+            return register
         }
-        let old = try preserved(name.register, from: value)
-        try combine(old, binary, value, into: name.isConstant ? register() : name.register)
-        if name.isConstant { reject(name, identifier) }
-        return name.register
+        let old = try preserved(register, from: value)
+        let new = name.isConstant ? self.register() : register
+        try combine(old, binary, value, into: new)
+        write(new, to: variable)
+        return register
+    }
+
+    /// The same for a name in a record.
+    private mutating func assign(
+        _ value: JSExpression,
+        _ operation: JSAssignmentOperator,
+        toRecordOf identifier: String,
+        scratch: Destination?
+    ) throws -> Int {
+        let result = if let scratch, scratch.isScratch { scratch } else { temporary() }
+        var target = Variable(name: resolve(identifier), identifier: identifier)
+        if target.name == nil {
+            let reference = register()
+            assembler.emit(
+                .resolveAndGetVariable,
+                .register(result.register),
+                .register(reference),
+                variable(identifier)
+            )
+            target.reference = reference
+        } else {
+            assembler.emit(.getVariable, .register(result.register), variable(identifier))
+        }
+        if let binary = operation.binary {
+            try combine(result.register, binary, value, into: result.register)
+            write(result.register, to: target)
+        } else {
+            let end = assembler.makeLabel()
+            assembler.emit(operation.settlingJump, .register(result.register), .label(end))
+            try self.value(value, into: result)
+            write(result.register, to: target)
+            assembler.bind(end)
+        }
+        return result.register
     }
 
     /// Throws the error for the assignment of a name that has no value yet or cannot get another one.
@@ -1079,30 +1343,49 @@ struct JSBytecodeCompiler {
     }
 
     /// Adds `delta` to a name and returns the register that has the new value.
-    private mutating func update(_ identifier: String, by delta: Double) throws -> Int {
-        let name = try resolve(identifier)
-        guard name.isInitialized, !name.isConstant else {
+    private mutating func update(
+        _ identifier: String,
+        by delta: Double,
+        scratch: Destination? = nil
+    ) -> Int {
+        guard let name = resolve(identifier), let register = name.register else {
+            let result = if let scratch, scratch.isScratch { scratch } else { temporary() }
+            assembler.emit(
+                delta > 0 ? .incrementVariable : .decrementVariable,
+                .register(result.register),
+                variable(identifier)
+            )
+            return result.register
+        }
+        if name.isInitialized, !name.isConstant {
+            assembler.emit(delta > 0 ? .increment : .decrement, .register(register))
+        } else {
             if name.isInitialized {
-                assembler.emit(.toNumeric, .register(register()), .register(name.register))
+                assembler.emit(.toNumeric, .register(self.register()), .register(register))
             }
             reject(name, identifier)
-            return name.register
         }
-        assembler.emit(delta > 0 ? .increment : .decrement, .register(name.register))
-        return name.register
+        return register
     }
 
     /// The same, but keeps the converted old value.
-    private mutating func postUpdate(_ identifier: String, by delta: Double, into result: Int) throws {
-        let name = try resolve(identifier)
+    private mutating func postUpdate(_ identifier: String, by delta: Double, into result: Int) {
+        guard let name = resolve(identifier), let register = name.register else {
+            assembler.emit(
+                delta > 0 ? .postIncrementVariable : .postDecrementVariable,
+                .register(result),
+                variable(identifier)
+            )
+            return
+        }
         guard name.isInitialized, !name.isConstant else {
-            _ = try update(identifier, by: delta)
+            _ = update(identifier, by: delta)
             return
         }
         assembler.emit(
             delta > 0 ? .postIncrement : .postDecrement,
             .register(result),
-            .register(name.register)
+            .register(register)
         )
     }
 }
@@ -1119,6 +1402,16 @@ extension JSExpression {
 }
 
 extension JSExpression {
+    /// Whether nothing but the evaluation itself happens when the expression runs. `isRegister` tells
+    /// which names it can read.
+    fileprivate func runsNoCode(_ isRegister: (String) -> Bool) -> Bool {
+        switch self {
+        case .literal, .function, .regExp: true
+        case .identifier(let identifier): isRegister(identifier.name)
+        default: false
+        }
+    }
+
     fileprivate var isLiteral: Bool {
         if case .literal = self { return true }
         return false

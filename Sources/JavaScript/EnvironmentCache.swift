@@ -5,25 +5,43 @@
 /// name in one slot, which is read directly. In any other record the slot's name is
 /// checked on every use.
 ///
+/// The compiler knows where the names of the function's own records are, and fills the cache for them.
 /// The cache is plain memory and holds nothing alive. Layouts are only compared.
 struct JSEnvironmentCache {
     /// Empty for a name that is too long or not ASCII, which every use looks up in the general way.
     let name: PackedASCII
     /// The starting layout from which the name is in a record with fixed slots.
-    fileprivate var fixedStart: UnsafeMutableRawPointer?
+    fileprivate(set) var fixedStart: UnsafeMutableRawPointer?
     fileprivate var startLayout: UnsafeMutableRawPointer?
-    fileprivate var targetLayout: UnsafeMutableRawPointer?
+    fileprivate(set) var targetLayout: UnsafeMutableRawPointer?
     /// The starting layout from which the name is known to need the general lookup.
     fileprivate var generalLayout: UnsafeMutableRawPointer?
     fileprivate var epoch: UInt64 = 0
     fileprivate var generalEpoch: UInt64 = 0
-    fileprivate var distance: Int32 = 0
-    fileprivate var slot: Int32 = -1
+    fileprivate(set) var distance: Int32 = 0
+    fileprivate(set) var slot: Int32 = -1
     /// Where the global object has the property, if the general lookup reaches it.
     fileprivate var globalPlace = JSRememberedSlot()
     fileprivate var isGlobal = false
 
     init(_ name: PackedASCII?) { self.name = name ?? PackedASCII() }
+
+    /// The cache of a name in a slot of `target`, whose records are always `distance` links above those of
+    /// `start`.
+    init(_ name: PackedASCII, from start: JSLayoutToken, to target: JSLayoutToken, distance: Int, slot: Int) {
+        self.name = name
+        fixedStart = Unmanaged.passUnretained(start).toOpaque()
+        targetLayout = Unmanaged.passUnretained(target).toOpaque()
+        self.distance = Int32(distance)
+        self.slot = Int32(slot)
+    }
+}
+
+/// What the instructions of one function that use a name from one record share.
+struct JSEnvironmentSite {
+    /// The first field, so that a pointer to the site is one to the cache.
+    var cache: JSEnvironmentCache
+    let identifier: JSIdentifier
 }
 
 extension UnsafeMutablePointer<JSEnvironmentCache> {

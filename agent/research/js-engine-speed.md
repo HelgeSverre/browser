@@ -472,14 +472,14 @@ Memory on a page with many host wrappers has not been measured.
 
 ### 3.0 Finished code
 
-Steps 1 to 5 are done. Where the code differs from the sections below, this table is right.
+Steps 1 to 6 are done. Where the code differs from the sections below, this table is right.
 
 | Topic | Finished code | Reason |
 |---|---|---|
 | Shared parts | `ValueStorage.swift`, `Arithmetic.swift`, `ElementAccess.swift`, `EnvironmentCache.swift`. They take registers, objects, scopes and cache pointers, never a node or a frame | Both engines use them until step 9. |
-| `JSEnvironmentCache` | Holds the packed name itself, so a hit and a slot check read the cache only. The general lookup needs the `JSIdentifier` of the site, which step 6 adds as an operand or a pool | The name index of the plan would need a second table on every check. |
+| `JSEnvironmentCache` | Holds the packed name itself, so a hit and a slot check read the cache only. The general lookup needs the `JSIdentifier` of the site, which stands behind the cache in `JSEnvironmentSite` | The name index of the plan would need a second table on every check. |
 | Instruction table | `JSOpcode.format` in `Bytecode.swift`: the operand kinds of each opcode and whether the next instruction can run. `JSBytecodeAssembler.emit` checks its arguments against it, and `defect` and `disassembly` walk it | A new opcode is one enum case and one line. A new operand kind is one case that the disassembler and verifier must handle to compile. |
-| Opcodes so far | Those of steps 4 and 5 | Others come with the step that runs them. |
+| Opcodes so far | Those of steps 4 to 6 | Others come with the step that runs them. |
 | Fixed length | Every opcode has a fixed number of words. Anything of variable length is a register window (first register, count) or an index into a pool of the code | The loop and the code generator advance by a constant. |
 | Flags in word 0 | Unused, and the verifier requires zero. A negated branch is an opcode of its own | The loop reads no second field to decide a branch. |
 | Back edges | Only `loop` jumps back, and it charges at least one step. All other jumps go forward | No code can run for ever without charging. |
@@ -494,7 +494,7 @@ Step 4:
 | Topic | Finished code | Reason |
 |---|---|---|
 | Which engine runs a function | `node.compiled` is a `JSCode`. `compile` tries `JSBytecodeCompiler` first, and the tree compiler takes the function if that throws `unsupportedSyntax`. If the native stack is too short to compile, the call throws a RangeError and a later call tries again. `JS_BYTECODE=0` in the environment turns the bytecode compiler off | |
-| Supported so far | Functions with plain parameters whose names all live in registers: no captured, global or function names, no `arguments`. Statements of step 4, and expressions of steps 4 and 5 | Steps 6 to 8 remove the rest. |
+| Supported so far | Functions with plain parameters and without `arguments`, except async functions, generators and derived constructors. Statements of step 4, and expressions of steps 4 to 6 | Steps 7 and 8 remove the rest. |
 | Constant operands | A distance in bytes, as for registers | The loop adds it without a multiplication. |
 | `JSFrame.instruction` | The loop stores it only in the functions of `ExecuteSlowPaths.swift`, before anything that can throw, call or take a trace. `JSBytecode.positions` maps it to a source position | Number instructions store nothing in the frame. |
 | `JSValueWords` in `ValueStorage.swift` | The payload and tag of a `JSValue`, which the loop reads and writes directly. A tag that is not exactly the one of a number goes to the slow path, which looks at the value itself. A test checks the layout | Reading the enum costs one instruction more for each operand, and storing it became a call. |
@@ -526,9 +526,27 @@ Step 5:
 | Object literals | With a `JSLiteralPlan`, all values move from a window into the slots at once. Otherwise each property is one instruction | |
 | Operands of members | Used in place, as for operators. The object and key are copied if a later part can assign their name | |
 | Key conversion | `toPropertyKey` runs once for `o[k] += 1` and for a computed key of a literal. It leaves numbers and strings alone | |
-| Function literals | `newFunction` closes over the environment of the frame. Functions whose own names are captured stay in the tree until step 6 | |
+| Function literals | `newFunction` closes over the environment of the frame. | |
 
-Operand kinds that the remaining groups need, all one word each: environment cache, and entries of further tables (blocks, switches, jump tables, evaluated syntax), and a small immediate (completion kind, resume point). The verifier checks each index against the count of its array.
+Step 6:
+
+| Topic | Finished code | Reason |
+|---|---|---|
+| Instructions | `getVariable`, `setVariable`, `initializeVariable`, `typeOfVariable`, four updates, `resolveVariable`, `resolveAndGetVariable` and `setResolvedVariable` for names. `pushScope`, `popScope` and `copyScope` for records. `hoistFunction`, `getOuterThis` and `evaluate`. The slow paths are in `ExecuteEnvironment.swift` | |
+| Sites | All uses of a name from the same innermost record share one `JSEnvironmentSite`, whose operand is a distance in bytes | They find the same binding, so one lookup serves all of them. |
+| Names of the function itself | The compiler fills the cache with the distance and slot, because it lays out these records | The first use needs no lookup, and an `initializeVariable` can find a binding without a value. |
+| Hits in the loop | A binding in a fixed slot, whatever the distance. Global names and all others are a call | |
+| Resolved references | A register holds null (the cache finds the name), the number of links to the record, or undefined (no such name) | It needs no reference count and stays right if the frame is suspended. |
+| When a reference is resolved first | Only for a name from outside of the function, and only if the value can run code | No code can add or remove a name of the function's own records. |
+| `scopeDepth` | Counts the record of the function too. `enter` leaves all remaining records, after a return and after an error | One place releases them. |
+| Record of a function | `JSBytecode.environment`. It holds `this` only if a closure or evaluated syntax reads it, and the function object only if the function uses `super` or `new.target` | A record without them needs no second object. |
+| Leaving blocks | `break` and `continue` pop the records entered since their target. The verifier checks that all ways to an instruction have entered equally many | |
+| `copyScope` | Does nothing if no closure holds the record | Nothing can tell the copy from the original. |
+| Evaluated syntax | `evaluate` runs the expressions that `staysEvaluated` lists, and class declarations, in the current record | Their names are all in records. |
+
+The release build of `execute` still has a native frame of 128 bytes and calls no reference counting. The debug build needs 12.5 KB. Reads and writes of captured names in loops take 0.35 to 0.6 of the instructions of the tree, and a loop whose names a closure can capture takes a quarter if none is created. Calls of small functions still take about 10% more instructions than in the tree, until step 7.
+
+Operand kinds that the remaining groups need, all one word each: entries of further tables (switches, jump tables), and a small immediate (completion kind, resume point). The verifier checks each index against the count of its array.
 
 ### 3.1 Data structures
 
