@@ -1644,7 +1644,7 @@ final class Engine {
             if !label.isEmpty {
                 box.children = [build(Node(tag: "#text", data: label), parent: box)]
             }
-        } else if box.display != "none", !box.isReplaced, !box.usesTextControl {
+        } else if box.display != "none", !box.isReplaced, !box.usesTextControl, !box.hidesElementChildren {
             if let generated = buildGenerated("before", for: node, parent: box) {
                 box.children.append(generated)
                 box.hasViewportTypography = box.hasViewportTypography || generated.hasViewportTypography
@@ -2077,7 +2077,7 @@ final class Engine {
         }
 
         if shouldRecascade, !box.node.tag.hasPrefix("#"), !box.isReplaced, box.select == nil,
-            !box.usesTextControl, !generatedContentMatches(box)
+            !box.usesTextControl, !box.hidesElementChildren, !generatedContentMatches(box)
         {
             return false
         }
@@ -2341,7 +2341,7 @@ final class Engine {
             minimumWidths[key] = result
             return result
         }
-        if box.isReplaced || box.isTable || box.usesNativeRange || box.usesTextControl {
+        if box.isReplaced || box.isTable || box.nativeControlSize != nil || box.usesTextControl {
             let natural = intrinsicContentWidth(
                 of: box,
                 width: width,
@@ -2476,9 +2476,11 @@ final class Engine {
         } else if fitContentWidth {
             outer = fittedWidth
         } else if box.isTable || box.display.hasPrefix("inline-") || box.isReplaced
-            || box.select != nil || box.node.tag == "img" || box.usesNativeRange || box.usesTextControl
+            || box.select != nil || box.node.tag == "img" || box.nativeControlSize != nil
+            || box.usesTextControl
         {
-            let useIntrinsicWidth = box.canvasSize != nil || box.usesNativeRange || box.usesTextControl
+            let useIntrinsicWidth =
+                box.canvasSize != nil || box.nativeControlSize != nil || box.usesTextControl
             outer = intrinsic(box, width: available, maxContent: useIntrinsicWidth)
         } else {
             outer = available

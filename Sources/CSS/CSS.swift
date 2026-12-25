@@ -666,13 +666,24 @@ public struct StyleSheet: Sendable {
         let local = scope.flatMap { shadowSheets[$0] }
         let ownRules: [SelectorRule]
         if inShadow {
-            ownRules =
-                local?.matchedRules(
+            if let local {
+                ownRules = local.matchedRules(
                     for: node,
                     pseudoElement: pseudoElement,
                     host: root.documentFragmentHost,
                     visited: visited
-                ) ?? []
+                )
+            } else {
+                // CSS Scoping §3: user-agent and user rules still apply inside
+                // shadow trees even when no shadow-scoped author sheet exists.
+                ownRules = matchedRules(
+                    for: node,
+                    pseudoElement: pseudoElement,
+                    host: root.documentFragmentHost,
+                    visited: visited,
+                    userAgentOnly: true
+                )
+            }
         } else {
             ownRules = matchedRules(for: node, pseudoElement: pseudoElement, host: nil, visited: visited)
         }
@@ -756,9 +767,13 @@ public struct StyleSheet: Sendable {
         return result
     }
 
-    private func matchedRules(for node: Node, pseudoElement: String?, host: Node?, visited: Bool = false)
-        -> [SelectorRule]
-    {
+    private func matchedRules(
+        for node: Node,
+        pseudoElement: String?,
+        host: Node?,
+        visited: Bool = false,
+        userAgentOnly: Bool = false
+    ) -> [SelectorRule] {
         let buckets: RuleBuckets
         if let pseudoElement {
             guard node.isElement, let pseudoBuckets = pseudoElementRules[pseudoElement] else { return [] }
@@ -769,6 +784,7 @@ public struct StyleSheet: Sendable {
         guard !buckets.isEmpty else { return [] }
         var matches: [SelectorRule] = []
         buckets.forEachCandidate(for: node) { rule in
+            if userAgentOnly, rule.origin != .userAgent, rule.origin != .user { return }
             if rule.selector.matchesOriginating(node, shadowHost: host, visited: visited) {
                 matches.append(rule)
             }

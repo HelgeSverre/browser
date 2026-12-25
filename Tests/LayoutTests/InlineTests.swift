@@ -267,6 +267,127 @@ struct InlineTests {
         )
     }
 
+    @Test func progressAndMeterReserveDefaultSizesInLightAndShadowTrees() throws {
+        let document = HTMLParser.parse(
+            """
+            <progress value=50 max=100>fallback</progress>
+            <meter value=0.6>fallback</meter>
+            <progress style='font-size:20px'></progress>
+            <meter style='width:120px; height:24px'></meter>
+            <div id=host></div>
+            """
+        )
+        let host = try #require(document.descendants.first { $0["id"] == "host" })
+        let shadow = try #require(host.attachShadow(.init(mode: .open)))
+        let shadowProgress = Node(tag: "progress", attributes: ["value": "25", "max": "100"])
+        shadowProgress.append(Node(tag: "#text", data: "hidden"))
+        let shadowMeter = Node(tag: "meter", attributes: ["value": "0.5"])
+        shadow.append(shadowProgress)
+        shadow.append(shadowMeter)
+
+        // Outer author rules must not cross the shadow boundary, while UA
+        // defaults must still size controls inside the shadow tree.
+        let result = LayoutEngine.render(
+            document,
+            css: "body { margin: 0 } #host { font-size: 16px } progress[value='25'] { width: 300px }",
+            viewport: CGSize(width: 600, height: 200)
+        )
+        let lightProgress = document.descendants.filter { $0.tag == "progress" }
+        let lightMeter = document.descendants.filter { $0.tag == "meter" }
+        #expect(result.frames[ObjectIdentifier(lightProgress[0])]?.size == CGSize(width: 160, height: 16))
+        #expect(result.frames[ObjectIdentifier(lightProgress[1])]?.size == CGSize(width: 200, height: 20))
+        #expect(result.frames[ObjectIdentifier(lightMeter[0])]?.size == CGSize(width: 80, height: 16))
+        #expect(result.frames[ObjectIdentifier(lightMeter[1])]?.size == CGSize(width: 120, height: 24))
+        #expect(result.frames[ObjectIdentifier(shadowProgress)]?.size == CGSize(width: 160, height: 16))
+        #expect(result.frames[ObjectIdentifier(shadowMeter)]?.size == CGSize(width: 80, height: 16))
+        // Fallback text inside <progress> and <meter> must not be painted.
+        #expect(result.displayList.commands.allSatisfy { if case .text = $0 { false } else { true } })
+    }
+
+    @Test func dateColorFileAndNumericInputsUseDefaultSizesAndYieldToAuthorOverrides() throws {
+        let document = HTMLParser.parse(
+            """
+            <input id=date type=date>
+            <input id=color type=color>
+            <input id=file type=file>
+            <input id=time type=time>
+            <input id=month type=month>
+            <input id=week type=week>
+            <input id=dt type=datetime-local>
+            <input id=num type=number>
+            <input id=big-date type=date style='font-size:24px'>
+            <input id=sized-color type=color style='width:80px; height:40px'>
+            <input id=inline-file type=file style='display:inline; width:140px'>
+            """
+        )
+        let result = LayoutEngine.render(
+            document,
+            css: "body { margin: 0 }",
+            viewport: CGSize(width: 800, height: 300)
+        )
+        func frame(_ id: String) throws -> CGRect {
+            let node = try #require(document.descendants.first { $0["id"] == id })
+            return try #require(result.frames[ObjectIdentifier(node)])
+        }
+
+        let date = try frame("date")
+        let color = try frame("color")
+        let file = try frame("file")
+        let time = try frame("time")
+        let month = try frame("month")
+        let week = try frame("week")
+        let dt = try frame("dt")
+        let num = try frame("num")
+        let bigDate = try frame("big-date")
+        let sizedColor = try frame("sized-color")
+        let inlineFile = try frame("inline-file")
+
+        #expect(color.size == CGSize(width: 44, height: 23))
+        #expect(sizedColor.size == CGSize(width: 80, height: 40))
+
+        #expect(date.width > 100 && date.height >= 20)
+        #expect(file.width > 200 && file.height >= 20)
+        #expect(time.width > 80 && time.height >= 20)
+        #expect(month.width > 120 && month.height >= 20)
+        #expect(week.width > 110 && week.height >= 20)
+        #expect(dt.width > 160 && dt.height >= 20)
+        #expect(num.width > 100 && num.height >= 20)
+
+        #expect(bigDate.width > date.width && bigDate.height > date.height)
+        #expect(inlineFile.width == 140 && inlineFile.height == file.height)
+    }
+
+    @Test func horizontalRuleHasDefaultBorderHeightAndYieldsToAuthorStyles() throws {
+        let document = HTMLParser.parse(
+            """
+            <hr id=default>
+            <hr id=narrow style='width:100px'>
+            <hr id=custom style='border:0; height:5px; margin:0'>
+            """
+        )
+        let result = LayoutEngine.render(
+            document,
+            css: "body { margin: 0 }",
+            viewport: CGSize(width: 400, height: 120)
+        )
+        func frame(_ id: String) throws -> CGRect {
+            let node = try #require(document.descendants.first { $0["id"] == id })
+            return try #require(result.frames[ObjectIdentifier(node)])
+        }
+
+        let defaultRule = try frame("default")
+        let narrowRule = try frame("narrow")
+        let customRule = try frame("custom")
+
+        #expect(defaultRule.width == 400)
+        #expect(defaultRule.height == 2)
+        #expect(narrowRule.width == 102)
+        #expect(narrowRule.height == 2)
+        #expect(narrowRule.minX == 149)
+        #expect(customRule.width == 400)
+        #expect(customRule.height == 5)
+    }
+
     @Test(arguments: [100, 131])
     func centerAlignmentYieldsToAuthorStyles(width: Int) throws {
         let line = render("<center>AA</center><center style='text-align:right'>AA</center>", width: width)

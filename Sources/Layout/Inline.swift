@@ -490,8 +490,8 @@ extension Box {
     }
 
     var isInlineContainer: Bool {
-        display == "inline" && !isReplaced && !isTable && !usesNativeRange && node.tag != "#text"
-            && node.tag != "br" && !usesTextControl
+        display == "inline" && !isReplaced && !isTable && nativeControlSize == nil
+            && !hidesElementChildren && node.tag != "#text" && node.tag != "br" && !usesTextControl
     }
 
     var isWhitespaceOnlyText: Bool {

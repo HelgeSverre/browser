@@ -83,7 +83,33 @@ extension Box {
 
     var nativeControlSize: CGSize? {
         if usesNativeRange { return RangeControl.defaultSize }
-        return nativeCheckable == nil ? nil : CGSize(width: 13, height: 13)
+        if nativeCheckable != nil { return CGSize(width: 13, height: 13) }
+        guard node.namespace == .html, node.tag == "input" else { return nil }
+        switch node.inputType {
+        case "color":
+            return CGSize(width: 38, height: 19)
+        case "file":
+            return CGSize(width: (zeroAdvance * 34).rounded(), height: textControlLineHeight + 6)
+        case "number":
+            return CGSize(width: textControlWidth, height: textControlHeight)
+        case "date":
+            return CGSize(width: (zeroAdvance * 17).rounded(), height: textControlLineHeight)
+        case "time":
+            return CGSize(width: (zeroAdvance * 13).rounded(), height: textControlLineHeight)
+        case "month":
+            return CGSize(width: (zeroAdvance * 20).rounded(), height: textControlLineHeight)
+        case "week":
+            return CGSize(width: (zeroAdvance * 18).rounded(), height: textControlLineHeight)
+        case "datetime-local":
+            return CGSize(width: (zeroAdvance * 26).rounded(), height: textControlLineHeight)
+        default:
+            return nil
+        }
+    }
+
+    /// HTML `<progress>` and `<meter>` widgets do not lay out fallback DOM children.
+    var hidesElementChildren: Bool {
+        node.namespace == .html && (node.tag == "progress" || node.tag == "meter")
     }
 
     var controlAccent: Color {

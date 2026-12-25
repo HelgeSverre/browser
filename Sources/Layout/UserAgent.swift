@@ -23,6 +23,7 @@ let userAgentCSS = """
     [dir=rtl i] { direction:rtl }
     center { text-align:center }
     p,ol,ul,dl,pre,blockquote { margin-top:1em; margin-bottom:1em }
+    hr { color:gray; border:1px inset; margin-top:.5em; margin-bottom:.5em; margin-left:auto; margin-right:auto; overflow:hidden }
     ul,ol { padding-left:40px }
     dd { margin-left:40px }
     h1 { font-size:2em; margin-top:.67em; margin-bottom:.67em }
@@ -47,8 +48,13 @@ let userAgentCSS = """
     caption { display:table-caption }
     iframe { border:2px inset }
     button,input[type=submit i],input[type=reset i],input[type=button i],meter,progress,select { user-select:none }
+    progress { display:inline-block; box-sizing:border-box; width:10em; height:1em; vertical-align:-0.2em }
+    meter { display:inline-block; box-sizing:border-box; width:5em; height:1em; vertical-align:-0.2em }
     button,input,select,textarea { display:inline-block; box-sizing:border-box; font:13.3333px Arial; color:black; background-color:#efefef; border:2px solid #767676; padding:1px 6px; text-align:center }
-    input:not(:is([type=hidden i],[type=date i],[type=month i],[type=week i],[type=time i],[type=datetime-local i],[type=number i],[type=range i],[type=color i],[type=checkbox i],[type=radio i],[type=file i],[type=submit i],[type=image i],[type=reset i],[type=button i])),textarea { box-sizing:content-box; background-color:white; padding:1px 2px; text-align:start; cursor:text }
+    input:not(:is([type=hidden i],[type=date i],[type=month i],[type=week i],[type=time i],[type=datetime-local i],[type=range i],[type=color i],[type=checkbox i],[type=radio i],[type=file i],[type=submit i],[type=image i],[type=reset i],[type=button i])),textarea { box-sizing:content-box; background-color:white; padding:1px 2px; text-align:start; cursor:text }
+    input[type=date i],input[type=month i],input[type=week i],input[type=time i],input[type=datetime-local i] { box-sizing:content-box; background-color:white; padding:1px 2px; text-align:start }
+    input[type=color i] { width:44px; height:23px; border-width:1px; padding:1px 2px }
+    input[type=file i] { padding:0; border:0; background-color:transparent; text-align:start }
     textarea { font-family:monospace; border-width:1px; padding:2px; white-space:pre-wrap }
     input[type=checkbox i] { margin:3px 3px 3px 4px; padding:0; border:0; background-color:transparent }
     input[type=radio i] { margin:3px 3px 0 5px; padding:0; border:0; background-color:transparent }
