@@ -841,7 +841,7 @@ private final class PaintPass {
         let observe = observesGeometry && retained == nil && !box.isGenerated
         if observe { result.ancestorClips.record(box, parent: observationParent, path: pageClip?.bounds) }
         let isHidden = Box.isVisibilityHidden(visibility)
-        if isHidden, box.isCollapsedTrack { return nil }
+        if isHidden && box.isCollapsedTrack || box.isInCollapsedTrack { return nil }
         if isHidden, !Box.isVisibilityHidden(inheritedVisibility), !engine.hasVisibleDescendant(box) {
             return nil
         }
@@ -929,7 +929,8 @@ private final class PaintPass {
         let scrolled = box.scrolledContent(in: local)
         let origin = space.map(scrolled).origin
         let clip =
-            (box.clipsContents && !box.propagatesOverflowToViewport) || box.isReplaced && radii != .zero
+            (box.clipsContents && !box.propagatesOverflowToViewport) || box.clipsCollapsedSpan
+            || box.isReplaced && radii != .zero
         let positioned = order?.contexts[ObjectIdentifier(box)]
         let background = positioned?.behind.isEmpty == false ? paintMark : nil
         let flow = positioned == nil ? inheritedFlow : nil
@@ -1300,6 +1301,7 @@ private final class PaintPass {
         viewport: CGRect
     ) {
         guard !space.map(local).isEmpty,
+            !box.hidesEmptyTableCell,
             box.collapsedBorder == nil || !cellsBelowBorders.contains(ObjectIdentifier(box))
         else { return }
         let grid = box.tableGridFrame(in: local)
@@ -1380,9 +1382,16 @@ private final class PaintPass {
         let tableGrid = box.tableGridFrame(in: local)
         let grid = tableGrid ?? local
         let radii = tableGrid.map { box.cornerRadii(in: $0.size) } ?? radii
-        let area = box.isReplaced ? content : box.overflowClip(in: local)
+        let area =
+            if box.isReplaced {
+                content
+            } else if box.clipsCollapsedSpan {
+                box.overflowClip(in: local).intersection(local.inset(by: box.border))
+            } else {
+                box.overflowClip(in: local)
+            }
         let innerRadii =
-            box.overflow.clipsX == box.overflow.clipsY
+            box.clipsCollapsedSpan || box.overflow.clipsX == box.overflow.clipsY
             ? radii.inset(from: grid, to: area) : .zero
         let snapped = space.snapped(area)
         let command = DrawCommand.clip(snapped, radii: innerRadii)
@@ -1480,8 +1489,12 @@ private final class PaintPass {
             let id = ObjectIdentifier(child)
             if !inTransform, !bandChecked, retained?.bands[id]?.misses(visible) == true { return }
             let visibility = child["visibility"].isEmpty ? inherited : child["visibility"]
-            // A hidden row can have visible cells.
-            if Box.isVisibilityHidden(visibility), child.isTableCell || child.isCollapsedTrack { return }
+            // A hidden row can have visible cells; collapsed tracks always hide their cells.
+            if child.isInCollapsedTrack
+                || Box.isVisibilityHidden(visibility) && (child.isTableCell || child.isCollapsedTrack)
+            {
+                return
+            }
             let local = child.frame.offsetBy(dx: point.x, dy: point.y)
             guard child.isTableCell else {
                 paintCellBackgrounds(
