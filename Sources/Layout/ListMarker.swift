@@ -205,13 +205,20 @@ extension Engine {
         case .counter(let name):
             if let shape = MarkerShape(rawValue: name) { return .shape(shape) }
             let counter = GeneratedContent.Item.counter(name: "list-item", separator: nil, style: name)
-            let suffix = CounterStyle.named(name)?.suffix ?? ". "
-            // The suffix follows the counter in the direction of the marker, which is isolated. Inside the
-            // item, the line places boxes from left to right.
-            return .text(
-                item.hasOutsideMarker && style["direction"] == "rtl"
-                    ? [.text(String(suffix.reversed())), counter] : [counter, .text(suffix)]
-            )
+            let (prefix, suffix) = CounterStyle.affixes(for: name, custom: sheet.counterStyles)
+            // The affixes surround the counter in the direction of the marker, which is isolated.
+            // Inside the item, the line places boxes from left to right.
+            var items: [GeneratedContent.Item] = []
+            if item.hasOutsideMarker && style["direction"] == "rtl" {
+                if !suffix.isEmpty { items.append(.text(String(suffix.reversed()))) }
+                items.append(counter)
+                if !prefix.isEmpty { items.append(.text(String(prefix.reversed()))) }
+            } else {
+                if !prefix.isEmpty { items.append(.text(prefix)) }
+                items.append(counter)
+                if !suffix.isEmpty { items.append(.text(suffix)) }
+            }
+            return .text(items)
         }
     }
 
