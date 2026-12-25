@@ -417,6 +417,7 @@ extension JSDataView: JSReferenceHolder {
 extension JSScope: JSReferenceHolder {
     func visitReferences(_ graph: inout JSReferenceGraph) {
         bindings.claimStorage()
+        imports.claimStorage()
         resources.claimStorage()
         for resource in resources {
             graph.visit(resource.value)
@@ -428,10 +429,8 @@ extension JSScope: JSReferenceHolder {
         graph.visit(importMeta)
         graph.visit(function)
         graph.visit(newTarget)
-        bindings.forEachValue { binding in
-            graph.visit(binding.value)
-            graph.visit(binding.imported?.scope)
-        }
+        bindings.forEachValue { graph.visit($0.value) }
+        for target in imports.values { graph.visit(target.scope) }
     }
 }
 

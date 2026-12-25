@@ -1715,7 +1715,9 @@ extension JSInterpreter {
         case .identifier(let identifier):
             guard let holder = try lookup(identifier, in: scope) else { return true }
             guard let object = holder.object else {
-                guard holder.bindings[identifier.name]?.deletable == true else { return false }
+                guard holder.bindings[identifier.name]?.flags.contains(.deletable) == true else {
+                    return false
+                }
                 holder.bindings[identifier.name] = nil
                 return true
             }

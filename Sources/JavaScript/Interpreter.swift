@@ -3033,7 +3033,7 @@ final class JSInterpreter {
                     throw JSError.reference("cannot access '\(identifier.name)' before initialization")
                 }
                 guard binding.mutable else {
-                    if binding.throwsOnAssignment || strict {
+                    if binding.flags.contains(.throwsOnAssignment) || strict {
                         throw JSError.type("assignment to constant variable '\(identifier.name)'")
                     }
                     return
@@ -3170,7 +3170,8 @@ final class JSInterpreter {
                 }
                 current = candidate.parent
             }
-            if let name = declared.first(where: { variables.bindings[$0]?.lexical == true }) {
+            if let name = declared.first(where: { variables.bindings[$0]?.flags.contains(.lexical) == true })
+            {
                 throw JSThrow(value: .object(makeError("SyntaxError", "'\(name)' has already been declared")))
             }
         }

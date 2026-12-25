@@ -1335,17 +1335,58 @@ final class JSScope {
     struct Binding: FastMapStoredValue {
         static var fastMapEmpty: Binding { Binding(value: .undefined) }
 
+        struct Flags: OptionSet {
+            let rawValue: UInt8
+            static let initialized = Flags(rawValue: 1)
+            static let mutable = Flags(rawValue: 2)
+            /// Assigning to an immutable binding without this flag throws only in strict code.
+            static let throwsOnAssignment = Flags(rawValue: 4)
+            /// A `let` or `const` binding, which a `var` declared by `eval` must not redeclare.
+            static let lexical = Flags(rawValue: 8)
+            /// A binding created by non-strict `eval`, which `delete` removes.
+            static let deletable = Flags(rawValue: 16)
+            /// `imports` has the binding of another module that this name stands for.
+            static let imported = Flags(rawValue: 32)
+        }
+
         var value: JSValue
-        var initialized = true
-        var mutable = true
-        /// Assigning to an immutable binding throws only in strict code when this is false.
-        var throwsOnAssignment = true
-        /// Set for `let` and `const` bindings, which a `var` declared by `eval` must not redeclare.
-        var lexical = false
-        /// Set for bindings created by non-strict `eval`, which `delete` removes.
-        var deletable = false
-        /// An import resolves through the exporting module's environment on every read.
-        var imported: (scope: JSScope, name: String)?
+        /// Shares the padding of the value.
+        var flags: Flags
+
+        @inline(__always)
+        init(
+            value: JSValue,
+            initialized: Bool = true,
+            mutable: Bool = true,
+            throwsOnAssignment: Bool = true,
+            lexical: Bool = false,
+            deletable: Bool = false
+        ) {
+            self.value = value
+            flags = []
+            if initialized { flags.insert(.initialized) }
+            if mutable { flags.insert(.mutable) }
+            if throwsOnAssignment { flags.insert(.throwsOnAssignment) }
+            if lexical { flags.insert(.lexical) }
+            if deletable { flags.insert(.deletable) }
+        }
+
+        @inline(__always) var initialized: Bool { flags.contains(.initialized) }
+        @inline(__always) var mutable: Bool { flags.contains(.mutable) }
+        /// Whether `value` is the value of the name.
+        @inline(__always) var isReadable: Bool {
+            flags.intersection([.initialized, .imported]) == .initialized
+        }
+        /// Whether an assignment may just replace `value`.
+        @inline(__always) var isWritable: Bool {
+            flags.intersection([.initialized, .imported, .mutable]) == [.initialized, .mutable]
+        }
+    }
+
+    /// The binding of another module's environment that an import reads each time.
+    struct ImportTarget {
+        let scope: JSScope
+        let name: String
     }
 
     /// The state every name lookup reads, stored outside class exclusivity tracking like
@@ -1451,6 +1492,8 @@ final class JSScope {
             objectRaw = newValue.map { Unmanaged.passUnretained($0).toOpaque() }
         }
     }
+    /// The targets of the bindings with the flag `imported`.
+    var imports: [JSString: ImportTarget] = [:]
     var isWith = false
     /// `var` declarations are hoisted to the nearest scope that has this set.
     var isVarScope = false
@@ -1540,13 +1583,17 @@ final class JSScope {
     }
 
     @inline(__always) func binding(named name: String) -> Binding? { bindings[name] }
-    /// Resolves an imported binding target, if `name` is one. Rare module path.
-    func importedBinding(named name: String) -> (scope: JSScope, name: String)? {
-        guard let binding = bindings[name], let imported = binding.imported else { return nil }
-        return (imported.scope, imported.name)
+    /// Makes `name` stand for a binding of another module.
+    func declareImport(_ name: String, of target: ImportTarget) {
+        var binding = Binding(value: .undefined, mutable: false)
+        binding.flags.insert(.imported)
+        bindings[name] = binding
+        imports[JSString(name)] = target
     }
-    func importedBinding(named identifier: JSIdentifier) -> (scope: JSScope, name: String)? {
-        importedBinding(named: identifier.name)
+    /// The target of a binding with the flag `imported`.
+    func importedBinding(named name: String) -> ImportTarget? { imports[JSString(name)] }
+    func importedBinding(named identifier: JSIdentifier) -> ImportTarget? {
+        imports[identifier.longKey ?? JSString(identifier.name)]
     }
     @inline(__always) func bindingLookup(named name: String) -> JSBindingLookup {
         bindings.lookupBinding(named: name)
@@ -1691,6 +1738,7 @@ final class JSScope {
 
     func releaseReferences() {
         bindings = FastStringMap()
+        imports = [:]
         resources = []
         parent = nil
         object = nil
@@ -2422,6 +2470,7 @@ extension JSScope {
     struct Remains {
         var parent: JSScope?
         var bindings = FastStringMap<JSString, Binding>()
+        var imports: [JSString: ImportTarget] = [:]
         var resources: [JSDisposableResource] = []
         var object: JSObject?
         var thisValue: JSValue?
@@ -2440,6 +2489,7 @@ extension JSScope {
             scope.header.pointee.parentRaw = nil
             scope.header.pointee.parentHeader = nil
             swap(&bindings, &scope.bindings)
+            swap(&imports, &scope.imports)
             swap(&resources, &scope.resources)
             swap(&object, &scope.objectStorage)
             scope.objectRaw = nil
