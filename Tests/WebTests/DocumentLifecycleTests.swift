@@ -45,7 +45,8 @@ import Testing
             <body onpageshow="log.push('attribute')"><script>
               var log = [];
               const note = event => log.push([event.type, event.target === document, event.persisted,
-                event.bubbles, event.cancelable, document.visibilityState].join());
+                event instanceof PageTransitionEvent, event.bubbles, event.cancelable,
+                document.visibilityState].join());
               addEventListener("load", note);
               addEventListener("pageshow", note);
               onpagehide = note;
@@ -58,14 +59,14 @@ import Testing
         defer { page.close() }
         #expect(
             try await value("log.splice(0).join(' ')", in: page)
-                == "load,true,,false,false,visible attribute pageshow,true,false,true,true,visible"
+                == "load,true,,false,false,false,visible attribute pageshow,true,false,true,true,true,visible"
         )
         page.unload(session: session)
         let last = try await value("log.join(' ')", in: page)
         #expect(
             last
-                == "inner pagehide,true,false,true,true,visible "
-                + "visibilitychange,true,,true,false,hidden unload,true,,false,false,hidden"
+                == "inner pagehide,true,false,true,true,true,visible "
+                + "visibilitychange,true,,false,true,false,hidden unload,true,,false,false,false,hidden"
         )
     }
 
@@ -171,8 +172,18 @@ import Testing
               try { new BeforeUnloadEvent("beforeunload"); check("constructor"); } catch (error) {
                 check("constructor", error instanceof TypeError);
               }
-              check("transition", new PageTransitionEvent("x", { persisted: 1 }).persisted === true &&
-                new PageTransitionEvent("x").persisted === false);
+              const transition = new PageTransitionEvent("x", { persisted: 1 });
+              check("transition", transition.persisted === true &&
+                new PageTransitionEvent("x").persisted === false &&
+                Object.getPrototypeOf(PageTransitionEvent.prototype) === Event.prototype &&
+                Object.hasOwn(PageTransitionEvent.prototype, "persisted") &&
+                !Object.hasOwn(transition, "persisted"));
+              check("beforeUnloadProto",
+                Object.getPrototypeOf(BeforeUnloadEvent.prototype) === Event.prototype &&
+                Object.hasOwn(BeforeUnloadEvent.prototype, "returnValue") &&
+                !Object.hasOwn(before, "returnValue"));
+              check("onLineProto",
+                Object.hasOwn(Navigator.prototype, "onLine") && !Object.hasOwn(navigator, "onLine"));
               const violation = new SecurityPolicyViolationEvent("x",
                 { blockedURI: "inline", statusCode: 65537, lineNumber: 4, disposition: "report" });
               check("violation", violation.blockedURI === "inline" && violation.statusCode === 1 &&
@@ -204,13 +215,21 @@ import Testing
               body.onpagehide = handler;
               const set = window.onpagehide === handler;
               body.onpagehide = null;
-              document.title += [parsed, set, window.onpagehide, "onoffline" in document.querySelector("p"),
+              const handlers = ["onbeforeunload", "onpageshow", "onpagehide", "ononline", "onoffline"];
+              const placed = handlers.every(name =>
+                Object.hasOwn(window, name) &&
+                Object.hasOwn(HTMLBodyElement.prototype, name) &&
+                Object.hasOwn(HTMLFrameSetElement.prototype, name) &&
+                !(name in HTMLElement.prototype) &&
+                !(name in Document.prototype));
+              document.title += [parsed, set, window.onpagehide, placed,
+                "onoffline" in document.querySelector("p"),
                 "onreadystatechange" in document, "onscrollend" in body, "ontouchstart" in window].join();
             </script>
             """
         )
         defer { page.close() }
-        #expect(page.title == "offlinetrue,true,,false,true,true,false")
+        #expect(page.title == "offlinetrue,true,,true,false,true,true,false")
     }
 
     @Test func overridesOfTheNavigatorNotifyTheWindow() async throws {
