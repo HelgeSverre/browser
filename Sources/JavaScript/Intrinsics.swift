@@ -708,6 +708,7 @@ extension JSInterpreter {
                 body: body,
                 isAsync: isAsync,
                 isGenerator: isGenerator,
+                referrer: activeReferrer,
                 limits: limits
             )
             let function = makeFunction(node, scope: globalScope)

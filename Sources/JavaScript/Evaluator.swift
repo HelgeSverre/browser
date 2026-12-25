@@ -1250,8 +1250,7 @@ extension JSInterpreter {
 
     func dynamicImport(
         _ specifier: JSValue,
-        options: JSValue?,
-        in scope: JSScope
+        options: JSValue?
     ) throws -> JSValue {
         let capability = newPromiseCapability()
         do {
@@ -1265,7 +1264,7 @@ extension JSInterpreter {
             try resolvePromise(
                 capability.promise,
                 with: handler(
-                    JSDynamicImportRequest(specifier: requested, referrer: dynamicImportReferrer(in: scope))
+                    JSDynamicImportRequest(specifier: requested, referrer: activeReferrer ?? .script(nil))
                 )
             )
         } catch {
@@ -1481,8 +1480,7 @@ extension JSInterpreter {
         case .dynamicImport(let specifier, let options):
             return try dynamicImport(
                 try evaluate(specifier, in: scope),
-                options: try options.map { try evaluate($0, in: scope) },
-                in: scope
+                options: try options.map { try evaluate($0, in: scope) }
             )
         default: preconditionFailure("expression classification changed")
         }
