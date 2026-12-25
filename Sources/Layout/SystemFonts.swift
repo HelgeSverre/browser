@@ -92,10 +92,23 @@ final class SystemFontCache: @unchecked Sendable {
         return faces
     }
 
+    /// Attaches a language-specific CoreText fallback cascade list when a CJK
+    /// language bucket is requested. Always returns a distinct `CTFont` so
+    /// shared system fonts are never mutated.
+    static func applyingCascadeList(to font: CTFont, language: String?) -> CTFont {
+        guard let language else { return font }
+        let list = CTFontCopyDefaultCascadeListForLanguages(font, [language] as CFArray)
+        let descriptor = CTFontDescriptorCreateWithAttributes(
+            [kCTFontCascadeListAttribute: list] as CFDictionary
+        )
+        return CTFontCreateCopyWithAttributes(font, 0, nil, descriptor)
+    }
+
     private static func styled(_ face: SystemFace, for request: FontRequest) -> StyledFont {
         let size = CGFloat(request.size)
         let base = CTFontCreateWithFontDescriptor(face.descriptor, size, nil)
-        let (font, weight) = varied(base, face.descriptor, weight: face.weight, for: request)
+        let (variedFont, weight) = varied(base, face.descriptor, weight: face.weight, for: request)
+        let font = applyingCascadeList(to: variedFont, language: request.language)
         return StyledFont(
             font,
             details: request.details,
@@ -115,12 +128,13 @@ final class SystemFontCache: @unchecked Sendable {
         if isItalic { base = NSFontManager.shared.convert(base, toHaveTrait: .italicFontMask) }
         // Only these two weights of the system font are the same in CSS.
         let hasExactWeight = [CSSFontWeight.normal, 700].contains(request.weight)
-        let (font, weight) = varied(
+        let (variedFont, weight) = varied(
             base as CTFont,
             CTFontCopyFontDescriptor(base as CTFont),
             weight: hasExactWeight ? request.weight : nil,
             for: request
         )
+        let font = applyingCascadeList(to: variedFont, language: request.language)
         return StyledFont(
             font,
             details: request.details,
@@ -130,7 +144,7 @@ final class SystemFontCache: @unchecked Sendable {
                 faceWeight: weight ?? request.weight,
                 isSlanted: isItalic
             ),
-            isShared: true
+            isShared: request.language == nil
         )
     }
 
