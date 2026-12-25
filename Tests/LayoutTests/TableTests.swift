@@ -819,6 +819,45 @@ struct TableTests {
         #expect(page.frames("p") == [CGRect(x: 0, y: y * 4 / 7, width: 20, height: 40)])
     }
 
+    @Test("Captions stack outside the grid box and take the width of the table")
+    func placesCaptions() {
+        let page = Rendering(
+            """
+            <table><caption><b></b></caption><caption id="low"><b></b><b></b></caption>
+            <tr><td><b></b></table><p></p>
+            """,
+            css: """
+                table { height:40px; border:2px solid; padding:3px; background:red }
+                #low { caption-side:bottom }
+                p { margin:0; height:1px }
+                """
+        )
+        // The caption with two 20px boxes wraps to the 20 + 2 × (2 + 3) = 30px of the table.
+        #expect(page.frames("table") == [CGRect(x: 0, y: 0, width: 30, height: 70)])
+        #expect(
+            page.frames("caption") == [
+                CGRect(x: 0, y: 0, width: 30, height: 10), CGRect(x: 0, y: 50, width: 30, height: 20),
+            ]
+        )
+        #expect(page.frames("td") == [CGRect(x: 5, y: 15, width: 20, height: 30)])
+        #expect(page.frames("p").map(\.minY) == [70])
+        let red = SIMD4<Float>(1, 0, 0, 1)
+        #expect(page.color(x: 15, y: 9) != red)
+        #expect(page.color(x: 15, y: 12) == red)
+        #expect(page.color(x: 15, y: 47) == red)
+        #expect(page.color(x: 15, y: 51) != red)
+    }
+
+    @Test("A caption widens the table to its longest word and inherits its side")
+    func captionWidensTable() {
+        let page = Rendering(
+            #"<table style="caption-side:bottom"><caption><u></u></caption><tr><td><b></b></table>"#
+        )
+        #expect(page.frames("table") == [CGRect(x: 0, y: 0, width: 100, height: 20)])
+        #expect(page.frames("td") == [CGRect(x: 0, y: 0, width: 100, height: 10)])
+        #expect(page.frames("caption").map(\.minY) == [10])
+    }
+
     private func makeEngine(scale: Double = 1) -> Engine {
         Engine(
             viewport: CGSize(width: 400, height: 300),

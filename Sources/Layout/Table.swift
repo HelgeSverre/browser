@@ -16,6 +16,8 @@ final class TableState {
     let generation: UInt64
     let grid: TableGrid
     var measure: TableMeasure?
+    /// The space that captions take above and below the grid box, if there are any.
+    var captions: Edges?
 
     init(generation: UInt64, grid: TableGrid) {
         self.generation = generation
@@ -26,7 +28,8 @@ final class TableState {
 extension Box {
     var isTable: Bool { display == "table" || display == "inline-table" }
     var isTableCell: Bool { display == "table-cell" }
-    fileprivate var isTableCaption: Bool { display == "table-caption" }
+    var isTableCaption: Bool { display == "table-caption" }
+    fileprivate var isAtTableBottom: Bool { self["caption-side"].lowercased() == "bottom" }
     var hasCollapsedBorders: Bool { isTable && self["border-collapse"] == "collapse" }
 
     var isTableTrack: Bool {
@@ -119,6 +122,22 @@ extension Engine {
     }
 }
 
+extension Box {
+    var hasCaptions: Bool { tableState?.captions != nil }
+
+    /// The captions belong to the table's box, but its background, borders and
+    /// shadows belong to the grid box between them (CSS 2.2 §17.4).
+    func tableGridFrame(in rect: CGRect) -> CGRect? {
+        tableState?.captions.map { rect.inset(by: $0) }
+    }
+
+    /// Captions reach the table's border edge, past the content box that holds the other children.
+    func captionOverhang(of child: Box) -> CGSize {
+        guard hasCaptions, child.isTableCaption else { return .zero }
+        return CGSize(width: padding.right + border.right, height: padding.bottom + border.bottom)
+    }
+}
+
 extension Engine {
     func tableState(of box: Box) -> TableState {
         if let state = box.tableState, state.generation == prepareGeneration { return state }
@@ -128,26 +147,66 @@ extension Engine {
         return state
     }
 
-    /// Lays out a table whose used width is known and returns the height of its content. The
-    /// caller owns the table's padding and borders, which is consistent with the other layout paths.
+    /// Lays out a table whose used width is known. The result is the height of
+    /// its content, which includes the captions. The caller owns the table's
+    /// padding and borders, which is consistent with the other layout paths.
     ///
-    /// A table's height is a minimum for its rows (CSS 2.2 §17.5.3).
+    /// A table's height is a minimum for its rows (CSS 2.2 §17.5.3). It applies to the grid box,
+    /// unless a parent stretched the whole table, captions included.
     func table(
         _ box: Box,
         width: Double,
         height: Double? = nil,
-        heightLimits: ClosedRange<Double> = 0 ... .infinity
+        heightLimits: ClosedRange<Double> = 0 ... .infinity,
+        heightCoversCaptions: Bool = false
     ) -> Double {
         // The contents of a query container can change with its size.
         if box.isQueryContainer { box.tableState = nil }
-        return tableGrid(
+        let state = tableState(of: box)
+        let captions = layoutCaptions(of: box, width: width)
+        state.captions = captions
+        let covered = heightCoversCaptions ? captions?.vertical ?? 0 : 0
+        let gridHeight = tableGrid(
             box,
-            state: tableState(of: box),
+            state: state,
             width: width,
-            y: 0,
-            minimumHeight: max(heightLimits.lowerBound, min(height ?? 0, heightLimits.upperBound)),
-            percentageBasis: height
+            y: captions?.top ?? 0,
+            minimumHeight: max(heightLimits.lowerBound, min(height ?? 0, heightLimits.upperBound)) - covered,
+            percentageBasis: height.map { max(0, $0 - covered) }
         )
+        guard let captions else { return gridHeight }
+        let bottom = captions.top + gridHeight + box.border.vertical + box.padding.vertical
+        for caption in box.children
+        where caption.isTableCaption && !caption.outOfFlow && caption.isAtTableBottom {
+            caption.frame.origin.y += bottom
+        }
+        return captions.vertical + gridHeight
+    }
+
+    /// Stacks the captions of each side from the table's border edge. Bottom captions
+    /// still have to move below the grid.
+    private func layoutCaptions(of box: Box, width: Double) -> Edges? {
+        var result: Edges?
+        let outer = width + box.extras.width
+        for caption in box.children where caption.isTableCaption && !caption.outOfFlow {
+            layout(caption, width: outer)
+            let margin = caption.margin
+            var x = margin.left
+            if caption["margin-left"] == "auto" {
+                let free = max(0, outer - caption.frame.width - margin.horizontal)
+                x = caption["margin-right"] == "auto" ? (free / 2).layoutUnit() : free
+            }
+            var used = result ?? Edges()
+            let y = caption.isAtTableBottom ? used.bottom : used.top
+            caption.frame.origin = CGPoint(
+                x: x - box.border.left - box.padding.left,
+                y: y + margin.top - box.border.top - box.padding.top
+            )
+            let height = caption.frame.height + margin.vertical
+            if caption.isAtTableBottom { used.bottom += height } else { used.top += height }
+            result = used
+        }
+        return result
     }
 
     private func tableGrid(

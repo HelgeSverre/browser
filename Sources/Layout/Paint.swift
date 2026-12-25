@@ -746,11 +746,12 @@ private final class PaintPass {
             )
         }
         if !rect.isEmpty {
+            let grid = box.tableGridFrame(in: local)
             paintDecorations(
                 box,
-                local: local,
-                bounds: bounds,
-                radii: radii,
+                local: grid ?? local,
+                bounds: grid.map(space.snapped) ?? bounds,
+                radii: grid.map { box.cornerRadii(in: $0.size) } ?? radii,
                 in: space,
                 viewport: paintViewport
             )

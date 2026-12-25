@@ -14,7 +14,7 @@ struct TableMeasure {
     let columns: [TableColumn]
     /// The spacing around and between the columns.
     let gutters: Double
-    /// The narrowest content box that holds every column.
+    /// The narrowest content box that holds every column and caption.
     let minimum: Double
     fileprivate let contentMaximum: Double
     /// The width at which the percentages of the columns also hold their content.
@@ -163,7 +163,11 @@ extension Engine {
         }
 
         let gutters = columns.isEmpty ? 0 : Double(columns.count + 1) * spacing.horizontal
-        let minimum = columns.reduce(0) { $0 + $1.minimum } + gutters
+        var minimum = columns.reduce(0) { $0 + $1.minimum } + gutters
+        for caption in box.children where caption.isTableCaption && !caption.outOfFlow {
+            let width = minimumIntrinsicWidth(of: caption, width: basis) + caption.margin.horizontal
+            minimum = max(minimum, width.layoutUnit(.up, scale: scale) - box.extras.width)
+        }
         let content = columns.reduce(0) { $0 + $1.maximum }
         var required = content
         var unsized = 0.0

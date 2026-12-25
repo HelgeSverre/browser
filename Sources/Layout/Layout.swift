@@ -2550,7 +2550,8 @@ final class Engine {
                 box,
                 width: w,
                 height: h,
-                heightLimits: minimum...maximum
+                heightLimits: minimum...maximum,
+                heightCoversCaptions: forcedHeight != nil || ownHeight == nil && stretchHeight != nil
             )
         } else {
             // CSS 2 §10.1 & §10.5: the root element's containing block is the

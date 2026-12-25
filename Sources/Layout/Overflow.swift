@@ -76,7 +76,8 @@ struct Overflow {
 }
 
 extension Box {
-    var clipsContents: Bool { overflow.clipsX || overflow.clipsY }
+    /// Overflow clips the grid box of a table, which must not hide the captions outside it.
+    var clipsContents: Bool { (overflow.clipsX || overflow.clipsY) && !hasCaptions }
     var isScrollContainer: Bool {
         overflow.scrollable && !propagatesOverflowToViewport && !isReplaced && !isGenerated
             && !isInlineContainer
@@ -112,8 +113,15 @@ extension Box {
                     || ((node.tag == "#document" || child.propagatesOverflowToViewport)
                         && child.overflow.allowsWheelY)
                 ? child.overflowExtent.height : 0
-            overflowExtent.width = max(overflowExtent.width, child.frame.maxX + right - used.width)
-            overflowExtent.height = max(overflowExtent.height, child.frame.maxY + below - used.height)
+            let overhang = captionOverhang(of: child)
+            overflowExtent.width = max(
+                overflowExtent.width,
+                child.frame.maxX + right - used.width - overhang.width
+            )
+            overflowExtent.height = max(
+                overflowExtent.height,
+                child.frame.maxY + below - used.height - overhang.height
+            )
         }
         guard isScrollContainer else { return }
         if usesTextControl {

@@ -1679,7 +1679,8 @@ package func svgPresentationValue(_ raw: String, for name: String) -> String? {
 
 let inheritedProperties = svgPaintProperties.union([
     "-webkit-text-fill-color",
-    "accent-color", "color", "cursor", "pointer-events", "direction", "font-family", "font-size",
+    "accent-color", "caption-side", "color", "cursor", "pointer-events", "direction", "font-family",
+    "font-size",
     "font-style",
     "font-variant",
     "font-weight", "font-width", "letter-spacing", "line-height", "text-align", "text-indent", "text-shadow",
