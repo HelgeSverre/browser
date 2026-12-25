@@ -428,9 +428,9 @@ public final class JSObject: CustomStringConvertible {
     }
     private var nextSequence = 0
     /// The dense prefix of an array. Indexes past it live in `storage`.
-    var elements: [JSValue] = []
-    var arrayLength = 0
+    var elements = JSDenseElements()
     var lengthWritable = true
+    var arrayLength = 0
     /// The `[[BooleanData]]`, `[[NumberData]]` or `[[StringData]]` of a wrapper object.
     var primitive: JSValue?
     var callable: JSCallable?
@@ -1541,7 +1541,7 @@ public final class JSObject: CustomStringConvertible {
         baseShapeID = previous &+ 1
         symbolStorage = [:]
         privateElements = [:]
-        elements = []
+        elements = JSDenseElements()
         prototype = nil
         callable = nil
         userNodeRaw = nil
@@ -1960,7 +1960,7 @@ extension JSObject {
         var storage = FastStringMap<JSString, JSProperty>()
         var symbolStorage = [JSSymbol: JSProperty]()
         var privateElements = [JSPrivateName: JSProperty]()
-        var elements: [JSValue] = []
+        var elements = JSDenseElements()
         private var hostProperties: HostProperties?
         var prototype: JSObject?
         var homeObject: JSObject?
