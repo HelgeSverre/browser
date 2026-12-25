@@ -2,6 +2,31 @@ import DOM
 import Foundation
 import Platform
 
+/// Active `@namespace` declarations in a single stylesheet (CSS Namespaces 3 §3).
+package struct NamespaceMap: Sendable, Equatable {
+    package var defaultNamespace: String?
+    package var prefixes: [String: String] = [:]
+
+    package init(defaultNamespace: String? = nil, prefixes: [String: String] = [:]) {
+        self.defaultNamespace = defaultNamespace
+        self.prefixes = prefixes
+    }
+
+    package mutating func register(_ rule: CSSNamespaceRuleValue) {
+        if rule.prefix.isEmpty {
+            defaultNamespace = rule.namespaceURI
+        } else {
+            prefixes[rule.prefix] = rule.namespaceURI
+        }
+    }
+}
+
+private enum NamespaceFilter: Sendable, Equatable {
+    case any
+    case none
+    case exact(String)
+}
+
 /// A selector list shared by stylesheet matching and the DOM query API.
 public struct ElementSelector: Sendable {
     private let selectors: [Selector]
@@ -39,21 +64,35 @@ public struct ElementSelector: Sendable {
     /// This is deliberately independent of matching, because callers can keep
     /// a valid selector whose current document has no matching elements.
     public static func serialized(_ source: String) -> String? {
-        serializedList(source, parents: nil)
+        serializedList(source, parents: nil, namespaces: NamespaceMap())
+    }
+
+    static func serialized(
+        _ source: String,
+        namespaces: NamespaceMap,
+        relative: Bool = false
+    ) -> String? {
+        serializedList(source, parents: nil, namespaces: namespaces, relative: relative)
     }
 
     /// Validates and serializes a selector list in a nested style rule.
     /// Selectors without an explicit nesting selector gain an implicit parent
     /// descendant, represented as `&` in the resulting CSSOM text.
     package static func serializedNested(_ source: String) -> String? {
-        serializedList(source, parents: [Selector("*")])
+        serializedList(source, parents: [Selector("*")], namespaces: NamespaceMap())
+    }
+
+    static func serializedNested(_ source: String, namespaces: NamespaceMap) -> String? {
+        serializedList(source, parents: [Selector("*")], namespaces: namespaces)
     }
 
     fileprivate static func serializedList(
         _ source: String,
         parents: [Selector]?,
         depth: Int = 0,
-        allowsHas: Bool = true
+        allowsHas: Bool = true,
+        namespaces: NamespaceMap = NamespaceMap(),
+        relative: Bool = false
     ) -> String? {
         var selectors: [String] = []
         for component in Selector.components(of: source) {
@@ -63,9 +102,10 @@ public struct ElementSelector: Sendable {
                 depth: depth,
                 allowsHas: allowsHas,
                 parents: parents,
+                namespaces: namespaces,
                 serialized: ""
             )
-            guard !parser.parse(relative: false).isEmpty, let text = parser.serialized else { return nil }
+            guard !parser.parse(relative: relative).isEmpty, let text = parser.serialized else { return nil }
             selectors.append(text)
         }
         return selectors.joined(separator: ", ")
@@ -396,10 +436,39 @@ struct Selector: Sendable {
         depth: Int = 0,
         relative: Bool = false,
         allowsHas: Bool = true,
-        parents: [Selector]? = nil
+        parents: [Selector]? = nil,
+        namespaces: NamespaceMap = NamespaceMap()
     ) -> [Selector] {
         var selectors = components(of: source).map {
-            Selector($0, depth: depth, relative: relative, allowsHas: allowsHas, parents: parents)
+            Selector(
+                $0,
+                depth: depth,
+                relative: relative,
+                allowsHas: allowsHas,
+                parents: parents,
+                namespaces: namespaces
+            )
+        }
+        if forgiving {
+            selectors.removeAll { !$0.isValid }
+        } else if !selectors.allSatisfy(\.isValid) {
+            return []
+        }
+        return selectors
+    }
+
+    /// Parses a selector list inside `@scope` or `<scope-end>`, prepending `:where(:scope) `
+    /// to relative selectors that begin with a combinator (CSS Scoping 1 §2.4).
+    static func scopedList(
+        _ source: String,
+        forgiving: Bool = false,
+        namespaces: NamespaceMap = NamespaceMap()
+    ) -> [Selector] {
+        var selectors = components(of: source).map { component -> Selector in
+            let trimmed = component.trimmingCSSWhitespace()
+            let normalized =
+                trimmed.first.map({ ">+~".contains($0) }) == true ? ":where(:scope) \(trimmed)" : trimmed
+            return Selector(normalized, depth: 0, namespaces: namespaces)
         }
         if forgiving {
             selectors.removeAll { !$0.isValid }
@@ -413,14 +482,19 @@ struct Selector: Sendable {
     /// parent selector list. Each nesting selector keeps the parent list as
     /// an alternative predicate, with the same maximum-specificity rule as
     /// `:is()`.
-    static func nestedList(_ source: String, parents: [Selector]) -> [Selector] {
+    static func nestedList(
+        _ source: String,
+        parents: [Selector],
+        namespaces: NamespaceMap = NamespaceMap()
+    ) -> [Selector] {
         guard !parents.isEmpty, parents.allSatisfy(\.isValid) else { return [] }
         let selectors = components(of: source).map {
             Selector(
                 normalizedNestedSource($0),
                 depth: 0,
                 allowsHas: true,
-                parents: parents
+                parents: parents,
+                namespaces: namespaces
             )
         }
         return selectors.allSatisfy(\.isValid) ? selectors : []
@@ -440,13 +514,15 @@ struct Selector: Sendable {
         depth: Int,
         relative: Bool = false,
         allowsHas: Bool = true,
-        parents: [Selector]? = nil
+        parents: [Selector]? = nil,
+        namespaces: NamespaceMap = NamespaceMap()
     ) {
         var parser = SelectorParser(
             input: Array(source),
             depth: depth,
             allowsHas: allowsHas,
-            parents: parents
+            parents: parents,
+            namespaces: namespaces
         )
         let parts = parser.parse(relative: relative)
         components = parts
@@ -731,8 +807,7 @@ private struct Compound: Sendable {
     var canMatchHost = false
     var type: String?
     var rawType: String?
-    /// `|name` is syntactically valid, but the DOM model has no null namespace.
-    var requiresNullNamespace = false
+    var namespace: NamespaceFilter = .any
     var id: String?
     var classes = [String]()
     var conditions = [Condition]()
@@ -784,7 +859,13 @@ private struct Compound: Sendable {
     func matches(_ node: Node, context: inout MatchContext) -> Bool {
         guard node.isElement else { return false }
         if node === context.shadowHost && !canMatchHost { return false }
-        guard !requiresNullNamespace else { return false }
+        switch namespace {
+        case .any: break
+        case .none:
+            if node.namespace.uri != nil { return false }
+        case .exact(let uri):
+            if node.namespace.uri != uri { return false }
+        }
         if let type {
             let expected = node.usesHTMLCasing ? type : (rawType ?? type)
             if expected != node.tag { return false }
@@ -960,6 +1041,7 @@ private struct SelectorParser {
     let depth: Int
     let allowsHas: Bool
     let parents: [Selector]?
+    let namespaces: NamespaceMap
     var index = 0
     var pseudoElement: String?
     var slottedCompound: Compound?
@@ -976,12 +1058,14 @@ private struct SelectorParser {
         depth: Int,
         allowsHas: Bool,
         parents: [Selector]? = nil,
+        namespaces: NamespaceMap = NamespaceMap(),
         serialized: String? = nil
     ) {
         self.input = input
         self.depth = depth
         self.allowsHas = allowsHas
         self.parents = parents
+        self.namespaces = namespaces
         self.serialized = serialized
     }
 
@@ -1018,6 +1102,7 @@ private struct SelectorParser {
             relation = leading
             index += 1
             skipWhitespace()
+            serialized?.append("\(leading) ")
         }
         while next != nil {
             let start = index
@@ -1090,7 +1175,8 @@ private struct SelectorParser {
                                 forgiving: name != "not",
                                 depth: depth + 1,
                                 allowsHas: allowsHas,
-                                parents: parents
+                                parents: parents,
+                                namespaces: namespaces
                             )
                             guard name != "not" || !list.isEmpty else { return [] }
                             includeDependencies(of: list)
@@ -1109,7 +1195,8 @@ private struct SelectorParser {
                                 depth: depth + 1,
                                 relative: true,
                                 allowsHas: false,
-                                parents: parents
+                                parents: parents,
+                                namespaces: namespaces
                             )
                             guard !list.isEmpty else { return [] }
                             includeDependencies(of: list)
@@ -1211,21 +1298,27 @@ private struct SelectorParser {
         while next.map(isCSSSelectorWhitespace) == true { index += 1 }
     }
 
-    /// Parses the optional type selector, including the namespace forms which
-    /// do not need a namespace binding (`*|name` and `|name`). A named prefix
-    /// needs a stylesheet namespace mapping, which this selector model does
-    /// not currently represent, so it invalidates the containing selector.
+    /// Parses the optional type or universal selector with its namespace prefix (Selectors 4 §3.3).
     private mutating func parseTypeSelector(into part: inout Compound) -> Bool {
         if take("|") {
-            part.requiresNullNamespace = true
+            part.namespace = .none
             return parseTypeName(into: &part)
         }
         if take("*") {
-            if take("|") { return parseTypeName(into: &part) }
+            if take("|") {
+                part.namespace = .any
+                return parseTypeName(into: &part)
+            }
+            part.namespace = namespaces.defaultNamespace.map(NamespaceFilter.exact) ?? .any
             return true
         }
         guard let name = identifier() else { return true }
-        if take("|") { return false }
+        if take("|") {
+            guard let uri = namespaces.prefixes[name] else { return false }
+            part.namespace = .exact(uri)
+            return parseTypeName(into: &part)
+        }
+        part.namespace = namespaces.defaultNamespace.map(NamespaceFilter.exact) ?? .any
         part.type = name.lowercased()
         part.rawType = name
         part.addSpecificity(1)
@@ -1288,7 +1381,28 @@ private struct SelectorParser {
 
     private mutating func attribute() -> Condition? {
         skipWhitespace()
-        guard let name = identifier() else { return nil }
+        // Selectors 4 §3.3: unqualified attribute selectors never inherit the default @namespace.
+        let name: String
+        if take("|") {
+            guard let local = identifier() else { return nil }
+            name = local
+        } else if take("*") {
+            guard take("|"), let local = identifier() else { return nil }
+            name = local
+        } else {
+            guard let first = identifier() else { return nil }
+            if take("|") {
+                guard let uri = namespaces.prefixes[first], let local = identifier() else { return nil }
+                switch uri {
+                case "http://www.w3.org/XML/1998/namespace": name = "xml:\(local)"
+                case "http://www.w3.org/1999/xlink": name = "xlink:\(local)"
+                case "http://www.w3.org/2000/xmlns/": name = "xmlns:\(local)"
+                default: name = "\(first):\(local)"
+                }
+            } else {
+                name = first
+            }
+        }
         attributeNames.insert(name.asciiLowercased)
         skipWhitespace()
         if take("]") { return .attribute(name, "", "", insensitive: false) }

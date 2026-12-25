@@ -20,7 +20,7 @@ package func canonicalCSSProperty(_ property: String) -> String {
 package struct CSSRule: Sendable {
     package enum Kind: Sendable {
         case style, `import`, media, container, fontFace, page, keyframes, keyframe, supports,
-            nestedDeclarations, layerBlock, layerStatement, property
+            nestedDeclarations, layerBlock, layerStatement, property, scope, namespace
 
         /// Modern at-rules and nested declarations have no legacy CSSRule.type.
         package var type: Int {
@@ -32,15 +32,16 @@ package struct CSSRule: Sendable {
             case .page: 6
             case .keyframes: 7
             case .keyframe: 8
+            case .namespace: 10
             case .supports: 12
-            case .container, .nestedDeclarations, .layerBlock, .layerStatement, .property: 0
+            case .container, .nestedDeclarations, .layerBlock, .layerStatement, .property, .scope: 0
             }
         }
 
         /// Whether the rule holds other rules without a selector of its own.
         package var isGroup: Bool {
             switch self {
-            case .media, .container, .supports, .layerBlock: true
+            case .media, .container, .supports, .layerBlock, .scope: true
             default: false
             }
         }
@@ -59,6 +60,9 @@ package struct CSSRule: Sendable {
     /// The names of an `@layer` statement.
     package var layerNames: [String] = []
     package var propertyRule: CSSPropertyRuleValue? = nil
+    package var scopeStart: String? = nil
+    package var scopeEnd: String? = nil
+    package var namespaceRule: CSSNamespaceRuleValue? = nil
     package private(set) var importRule: StyleSheetImport? = nil
 
     package var mediaText: String { mediaQueries.joined(separator: ", ") }
@@ -107,12 +111,18 @@ package struct CSSRule: Sendable {
         }
         if kind == .layerStatement { return "@layer " + layerNames.joined(separator: ", ") + ";" }
         if let propertyRule { return propertyRule.cssText }
+        if let namespaceRule { return namespaceRule.cssText }
         let prelude: String
         switch kind {
         case .media: prelude = "@media " + mediaText
         case .container: prelude = "@container " + selectorText
         case .supports: prelude = "@supports " + selectorText
         case .layerBlock: prelude = selectorText.isEmpty ? "@layer" : "@layer " + selectorText
+        case .scope:
+            var parts = ["@scope"]
+            if let scopeStart { parts.append("(\(scopeStart))") }
+            if let scopeEnd { parts.append("to (\(scopeEnd))") }
+            prelude = parts.joined(separator: " ")
         case .page: prelude = selectorText.isEmpty ? "@page" : "@page " + selectorText
         case .fontFace: prelude = "@font-face"
         default: prelude = selectorText
@@ -138,6 +148,28 @@ package struct CSSRule: Sendable {
         return rules[..<first].allSatisfy { $0.kind == .layerStatement }
             && rules[first...last].allSatisfy { $0.kind == .import }
     }
+
+    /// CSS Cascade 5 §2 & CSS Namespaces 3 §3: `@layer` statements (optional) -> `@import` ->
+    /// `@namespace` -> all other rules. No `@import` or `@namespace` may appear after other rules.
+    package static func hasValidRuleOrder(_ rules: [CSSRule]) -> Bool {
+        guard canContainImports(rules) else { return false }
+        var seenNamespace = false
+        var seenBody = false
+        for rule in rules {
+            switch rule.kind {
+            case .layerStatement:
+                if seenNamespace { seenBody = true }
+            case .import:
+                if seenNamespace || seenBody { return false }
+            case .namespace:
+                if seenBody { return false }
+                seenNamespace = true
+            default:
+                seenBody = true
+            }
+        }
+        return true
+    }
 }
 
 extension CSSRule {
@@ -145,6 +177,82 @@ extension CSSRule {
         self.init(kind: .import, selectorText: "", style: nil)
         mediaQueries = Self.parseMediaQueries(rule.media)
         importRule = rule
+    }
+
+    init(_ rule: CSSNamespaceRuleValue) {
+        self.init(kind: .namespace, selectorText: "", style: nil)
+        namespaceRule = rule
+    }
+}
+
+/// CSS Namespaces 3 §3 & CSSOM §6.4.8.
+package struct CSSNamespaceRuleValue: Sendable, Equatable {
+    package let prefix: String
+    package let namespaceURI: String
+
+    package init(prefix: String, namespaceURI: String) {
+        self.prefix = prefix
+        self.namespaceURI = namespaceURI
+    }
+
+    var cssText: String {
+        let uri = "url(\(serializedCSSString(namespaceURI)))"
+        return prefix.isEmpty ? "@namespace \(uri);" : "@namespace \(prefix) \(uri);"
+    }
+
+    /// Parses a `@namespace` statement prelude (without trailing `;`).
+    static func parse(_ prelude: String) -> CSSNamespaceRuleValue? {
+        let trimmed = CSSComponentScanner.strippingComments(prelude).trimmingCSSWhitespace()
+        guard trimmed.count > 10, String(trimmed.prefix(10)).asciiLowercased == "@namespace" else {
+            return nil
+        }
+        let afterKeyword = trimmed.index(trimmed.startIndex, offsetBy: 10)
+        guard isCSSWhitespace(trimmed[afterKeyword]) else { return nil }
+        let rest = String(trimmed[afterKeyword...]).trimmingCSSWhitespace()
+        guard !rest.isEmpty else { return nil }
+
+        func parseURI(in source: String, from start: String.Index) -> (value: String, end: String.Index)? {
+            guard start < source.endIndex else { return nil }
+            if source[start] == "\"" || source[start] == "'" {
+                return quotedString(in: source, from: start)
+            }
+            return parseURLFunction(source, from: start)
+        }
+
+        if let uri = parseURI(in: rest, from: rest.startIndex),
+            rest[uri.end...].trimmingCSSWhitespace().isEmpty
+        {
+            return CSSNamespaceRuleValue(prefix: "", namespaceURI: uri.value)
+        }
+
+        // Parse an optional case-sensitive CSS identifier prefix followed by whitespace and a URI.
+        var cursor = rest.startIndex
+        var prefix = ""
+        while cursor < rest.endIndex, !isCSSWhitespace(rest[cursor]) {
+            let ch = rest[cursor]
+            if ch == "\\" {
+                guard let escaped = cssEscape(in: rest, at: cursor) else { return nil }
+                prefix.append(escaped.character)
+                cursor = escaped.end
+            } else {
+                guard ch != "\"", ch != "'", ch != "(", ch != ")", ch != ";", ch != "{" else { return nil }
+                prefix.append(ch)
+                cursor = rest.index(after: cursor)
+            }
+        }
+        guard !prefix.isEmpty, cursor < rest.endIndex, isCSSWhitespace(rest[cursor]) else { return nil }
+        let first = prefix.first!
+        let validStart =
+            first == "_" || first.isLetter || !first.isASCII
+            || (first == "-"
+                && prefix.dropFirst().first.map { $0 == "-" || $0 == "_" || $0.isLetter || !$0.isASCII }
+                    == true)
+        guard validStart else { return nil }
+        let afterPrefix = String(rest[cursor...]).trimmingCSSWhitespace()
+        guard let uri = parseURI(in: afterPrefix, from: afterPrefix.startIndex),
+            afterPrefix[uri.end...].trimmingCSSWhitespace().isEmpty
+        else { return nil }
+        return CSSNamespaceRuleValue(prefix: prefix, namespaceURI: uri.value)
     }
 }
 

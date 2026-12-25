@@ -272,6 +272,7 @@ public struct StyleSheet: Sendable {
         imports: (sequence: ImportSequence, sheets: [ParsedAuthorStyleSheet])? = nil,
         viewportWidth: Double,
         preferences: MediaPreferences = .init(),
+        implicitScopeRoot: ObjectIdentifier? = nil,
         unsupported: ((String, Int, Int) -> Void)? = nil
     ) -> ParsedAuthorStyleSheet {
         let parser = CSSParser(css, viewportWidth: viewportWidth)
@@ -297,7 +298,13 @@ public struct StyleSheet: Sendable {
             }
         }
         var layers = LayerRegistry()
-        let parsed = parser.parse(origin: .author, layers: &layers, media: media, imports: imports)
+        let parsed = parser.parse(
+            origin: .author,
+            layers: &layers,
+            media: media,
+            imports: imports,
+            implicitScopeRoot: implicitScopeRoot
+        )
         return ParsedAuthorStyleSheet(
             parsed: parsed,
             layers: layers.entries,
@@ -394,7 +401,13 @@ public struct StyleSheet: Sendable {
     }
 
     /// Unlike parsing a sheet, insertRule requires exactly one complete rule.
-    package static func cssRule(_ text: String, viewportWidth: Double, nestingDepth: Int = 0) -> CSSRule? {
+    package static func cssRule(
+        _ text: String,
+        viewportWidth: Double,
+        nestingDepth: Int = 0,
+        namespaces: NamespaceMap = NamespaceMap(),
+        inScope: Bool = false
+    ) -> CSSRule? {
         let source = CSSComponentScanner.strippingComments(text).trimmingASCIIWhitespace()
         let boundary = CSSComponentScanner.ruleBoundary(in: source, from: source.startIndex)
         let statement = source[..<(boundary ?? source.endIndex)]
@@ -403,14 +416,37 @@ public struct StyleSheet: Sendable {
             if let boundary, source[boundary...] != ";" { return nil }
             return StyleSheetImport(String(statement.dropFirst(7))).map(CSSRule.init)
         }
+        if statement.prefix(10).lowercased() == "@namespace" {
+            if let boundary, source[boundary...] != ";" { return nil }
+            return CSSNamespaceRuleValue.parse(String(statement)).map(CSSRule.init)
+        }
         guard let open = boundary else { return nil }
         let end = source[open] == "{" ? matchingBrace(in: source, from: open) : open
         if let end, source.index(after: end) != source.endIndex { return nil }
-        if nestingDepth > 0 {
-            guard source[open] == "{" else { return nil }
-            let prelude = source[..<open].trimmingCSSWhitespace()
-            let body = String(source[source.index(after: open)..<(end ?? source.endIndex)])
-            return CSSParser.declarationRule(prelude: prelude, body: body, depth: nestingDepth)
+        if nestingDepth > 0 || inScope || !namespaces.prefixes.isEmpty || namespaces.defaultNamespace != nil {
+            if source[open] == "{" {
+                let prelude = source[..<open].trimmingCSSWhitespace()
+                let body = String(source[source.index(after: open)..<(end ?? source.endIndex)])
+                if var rule = CSSParser.declarationRule(
+                    prelude: prelude,
+                    body: body,
+                    depth: nestingDepth,
+                    namespaces: namespaces,
+                    inScope: inScope
+                ) {
+                    if nestingDepth == 0, rule.kind.isGroup {
+                        var layers = LayerRegistry()
+                        let parsed = CSSParser(body, viewportWidth: viewportWidth, purpose: .cssOM).parse(
+                            layers: &layers,
+                            namespaces: namespaces
+                        )
+                        rule.children = parsed.styleRules
+                    }
+                    return rule
+                }
+                return nil
+            }
+            guard nestingDepth == 0 else { return nil }
         }
         let rules = cssRules(in: text, viewportWidth: viewportWidth)
         return rules.count == 1 ? rules.first : nil
@@ -641,7 +677,9 @@ public struct StyleSheet: Sendable {
                 && inline.isEmpty && other.inline.isEmpty
                 && presentation.isEmpty && other.presentation.isEmpty
                 && rules.count == other.rules.count
-                && rules.elementsEqual(other.rules) { $0.sourceOrder == $1.sourceOrder }
+                && rules.elementsEqual(other.rules) {
+                    $0.sourceOrder == $1.sourceOrder && $0.scopeProximity == $1.scopeProximity
+                }
         }
     }
 
@@ -790,10 +828,21 @@ public struct StyleSheet: Sendable {
         var matches: [SelectorRule] = []
         var ancestors = AncestorCheck(node, shadowHost: host)
         buckets.forEachCandidate(for: node) { rule in
-            if ancestors.mayMatch(rule.selector),
-                rule.selector.matchesOriginating(node, shadowHost: host, visited: visited)
-            {
-                matches.append(rule)
+            guard ancestors.mayMatch(rule.selector) else { return }
+            if rule.scopes.isEmpty {
+                if rule.selector.matchesOriginating(node, shadowHost: host, visited: visited) {
+                    matches.append(rule)
+                }
+            } else if let proximity = Self.matchScopes(
+                rule.scopes,
+                for: node,
+                selector: rule.selector,
+                shadowHost: host,
+                visited: visited
+            ) {
+                var matchedRule = rule
+                matchedRule.scopeProximity = proximity
+                matches.append(matchedRule)
             }
         }
         // Each index bucket is ordered, but matches can come from several buckets.
@@ -801,6 +850,84 @@ public struct StyleSheet: Sendable {
             matches.sort { $0.sourceOrder < $1.sourceOrder }
         }
         return matches
+    }
+
+    /// CSS Scoping 1 §2.5: evaluates `@scope` boundaries and returns the hop distance from `node`
+    /// to its nearest matching innermost scope root, or `nil` if `node` is outside scope.
+    private static func matchScopes(
+        _ scopes: [ScopeCondition],
+        for node: Node,
+        selector: Selector,
+        shadowHost: Node?,
+        visited: Bool
+    ) -> Int? {
+        var chain: [Node] = []
+        var current: Node? = node
+        while let element = current {
+            if element.isElement { chain.append(element) }
+            if let shadowHost {
+                if element === shadowHost { break }
+                current = element.parent === shadowHost.shadowRoot ? shadowHost : element.parent
+            } else {
+                current = element.parent
+            }
+        }
+        guard !chain.isEmpty else { return nil }
+
+        func isScopeRoot(_ condition: ScopeCondition, at rootIndex: Int) -> Bool {
+            let root = chain[rootIndex]
+            if let start = condition.start {
+                guard
+                    start.contains(where: {
+                        $0.matchesOriginating(root, shadowHost: shadowHost, visited: visited)
+                    })
+                else { return false }
+            } else if let implicitRoot = condition.implicitRoot {
+                guard ObjectIdentifier(root) == implicitRoot else { return false }
+            } else {
+                guard rootIndex == chain.count - 1 else { return false }
+            }
+            if let end = condition.end {
+                for index in 0...rootIndex {
+                    if end.contains(where: {
+                        $0.matchesOriginating(
+                            chain[index],
+                            scope: root,
+                            shadowHost: shadowHost,
+                            visited: visited
+                        )
+                    }) {
+                        return false
+                    }
+                }
+            }
+            return true
+        }
+
+        func outerScopesHold(from scopeIndex: Int, minRootIndex: Int) -> Bool {
+            guard scopeIndex >= 0 else { return true }
+            let condition = scopes[scopeIndex]
+            for index in minRootIndex..<chain.count where isScopeRoot(condition, at: index) {
+                if outerScopesHold(from: scopeIndex - 1, minRootIndex: index) { return true }
+            }
+            return false
+        }
+
+        let innermost = scopes[scopes.count - 1]
+        for rootIndex in chain.indices where isScopeRoot(innermost, at: rootIndex) {
+            guard
+                selector.matchesOriginating(
+                    node,
+                    scope: chain[rootIndex],
+                    shadowHost: shadowHost,
+                    visited: visited
+                )
+            else { continue }
+            if scopes.count == 1 || outerScopesHold(from: scopes.count - 2, minRootIndex: rootIndex) {
+                return rootIndex
+            }
+        }
+        return nil
     }
 
     private func matchedSlottedRules(
@@ -954,6 +1081,7 @@ public struct StyleSheet: Sendable {
                             inline: false,
                             origin: rule.origin,
                             specificity: specificity,
+                            scopeProximity: rule.scopeProximity,
                             order: sourceOrder,
                             rule: rule.styleRule,
                             contextOrder: contextOrder,
@@ -1077,6 +1205,7 @@ public struct StyleSheet: Sendable {
                             inline: false,
                             origin: rule.origin,
                             specificity: specificity,
+                            scopeProximity: rule.scopeProximity,
                             order: sourceOrder,
                             rule: rule.styleRule,
                             contextOrder: contextOrder,
@@ -1552,6 +1681,7 @@ public struct StyleSheet: Sendable {
                     layer: rule.layer,
                     media: rule.media,
                     containers: rule.containers,
+                    scopes: rule.scopes,
                     origin: rule.origin,
                     sourceOrder: sourceOrder,
                     styleRule: styleRule
@@ -1910,12 +2040,20 @@ struct LayerRegistry {
     }
 }
 
+struct ScopeCondition: Sendable {
+    /// `nil` represents a prelude-less `@scope` whose root is `<style>`'s parent element (or document root).
+    let start: [Selector]?
+    let end: [Selector]?
+    let implicitRoot: ObjectIdentifier?
+}
+
 struct Rule: Sendable {
     let selectors: [Selector]
     let declarations: [Declaration]
     var layer: Layer
     var media: MediaQuery?
     let containers: [ContainerQuery]
+    var scopes: [ScopeCondition] = []
     let origin: Origin
     func mediaMatches(_ width: Double, height: Double? = nil) -> Bool {
         media?.matches(width, height: height) ?? true
@@ -2018,10 +2156,13 @@ struct SelectorRule: Sendable {
     let layer: Layer
     let media: MediaQuery?
     let containers: [ContainerQuery]
+    var scopes: [ScopeCondition] = []
     let origin: Origin
     let sourceOrder: Int
     /// The rule in the indexed sheet that this selector belongs to.
     let styleRule: Int
+    /// Hop distance from matched element to innermost `@scope` root; `Int.max` when unscoped.
+    var scopeProximity: Int = .max
     func mediaMatches(_ width: Double, height: Double? = nil) -> Bool {
         media?.matches(width, height: height) ?? true
     }
@@ -2040,6 +2181,7 @@ private struct Candidate {
     let inline: Bool
     let origin: Origin
     let specificity: Int
+    var scopeProximity: Int = .max
     /// Unique among the candidates of one property.
     let order: Int
     /// Unique within a context. Inline and presentation declarations have no rule.
@@ -2104,6 +2246,8 @@ private struct Candidate {
         // Important declarations reverse layer precedence. Unlayered normal declarations come last.
         if layer != other.layer { return important ? layer > other.layer : layer < other.layer }
         if specificity != other.specificity { return specificity < other.specificity }
+        // CSS Cascade 6 §6.1: smaller scope proximity wins; unscoped rules have infinite proximity.
+        if scopeProximity != other.scopeProximity { return scopeProximity > other.scopeProximity }
         return order < other.order
     }
 }

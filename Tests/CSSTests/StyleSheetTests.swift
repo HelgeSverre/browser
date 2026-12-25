@@ -1740,6 +1740,59 @@ struct StyleSheetTests {
         }
         #expect(cost(count: 5000) < cost(count: 5) * 10)
     }
+
+    @Test func namespaceSelectorsRespectDefaultPrefixesAndAttributes() {
+        let htmlLink = Node(tag: "a", namespace: .html, attributes: ["data-k": "1"])
+        let svgLink = Node(tag: "a", namespace: .svg, attributes: ["data-k": "1"])
+        let nullLink = Node(tag: "a", namespace: .other(nil), attributes: ["data-k": "1"])
+        let sheet = StyleSheet(
+            """
+            @namespace "http://www.w3.org/2000/svg";
+            @namespace html "http://www.w3.org/1999/xhtml";
+            a { color: green }
+            html|a { color: blue }
+            |a { color: purple }
+            *|a[data-k="1"] { margin-top: 7px }
+            unknown|a { color: red }
+            """,
+            viewportWidth: 320
+        )
+        #expect(sheet.style(for: svgLink)["color"] == "green")
+        #expect(sheet.style(for: htmlLink)["color"] == "blue")
+        #expect(sheet.style(for: nullLink)["color"] == "purple")
+        #expect(sheet.style(for: svgLink)["margin-top"] == "7px")
+        #expect(sheet.style(for: htmlLink)["margin-top"] == "7px")
+        #expect(sheet.style(for: nullLink)["margin-top"] == "7px")
+    }
+
+    @Test func scopeProximityAndDonutLimitsControlCascade() {
+        let outer = Node(tag: "div", attributes: ["class": "outer"])
+        let inner = Node(tag: "div", attributes: ["class": "inner"])
+        let hole = Node(tag: "div", attributes: ["class": "hole"])
+        let deep = Node(tag: "p")
+        let excluded = Node(tag: "p")
+        outer.append(inner)
+        inner.append(deep)
+        inner.append(hole)
+        hole.append(excluded)
+
+        // `.inner` is declared before `.outer` and before unscoped `p`, yet closer proximity wins.
+        let sheet = StyleSheet(
+            """
+            @scope (.inner) to (.hole) {
+              :scope { padding-top: 2px }
+              p { color: green }
+            }
+            @scope (.outer) { p { color: red } }
+            p { color: gray }
+            """,
+            viewportWidth: 320
+        )
+        #expect(sheet.style(for: inner)["padding-top"] == "2px")
+        #expect(sheet.style(for: deep)["color"] == "green")
+        // Inside `.hole`, the `.inner` donut excludes `excluded`, so `.outer` wins over unscoped `p`.
+        #expect(sheet.style(for: excluded)["color"] == "red")
+    }
 }
 
 @Test func zeroWeightAndScopeOfWhere() {

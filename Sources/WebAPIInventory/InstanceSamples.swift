@@ -307,5 +307,7 @@ enum InstanceSamples {
         let keyframes = firstRule("@keyframes k { from { opacity: 0 } }")
         samples["CSSKeyframesRule"] = keyframes
         samples["CSSKeyframeRule"] = "\(keyframes)?.cssRules?.[0]"
+        samples["CSSScopeRule"] = firstRule("@scope (.a) to (.b) { p { color: red } }")
+        samples["CSSNamespaceRule"] = firstRule("@namespace svg url(\"http://www.w3.org/2000/svg\");")
     }
 }
