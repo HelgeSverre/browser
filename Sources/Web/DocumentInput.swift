@@ -105,6 +105,8 @@ package struct DocumentHitRegion: Sendable {
 
     package var cursor: String { boundary?.region.cursor ?? "auto" }
     package var hasWheelTarget: Bool { boundary?.region.hasWheelTarget == true }
+    /// The element whose scroll containers a wheel event moves before its viewport.
+    package var wheelTarget: ObjectIdentifier? { hasWheelTarget ? nodeID : nil }
     /// Whether this painted region belongs directly to an HTML video. A later
     /// author overlay can cover it without changing that identity.
     package var isVideo: Bool { boundary?.region.isVideo == true }

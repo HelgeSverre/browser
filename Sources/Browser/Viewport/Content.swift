@@ -487,7 +487,7 @@ actor Content {
     func scroll(at hit: DocumentHitRegion, by delta: CGVector) -> CGVector {
         page?.scroll(
             in: hit.documentID,
-            at: hit.nodeID,
+            at: hit.wheelTarget,
             by: delta,
             layout: paintedLayout
         ) ?? delta
