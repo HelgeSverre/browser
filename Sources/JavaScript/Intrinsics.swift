@@ -212,6 +212,7 @@ extension JSInterpreter {
         installMath()
         installSymbol()
         installIteration()
+        installDisposableStacks()
         installIterator()
         installReflect()
         installJSON()
@@ -831,6 +832,10 @@ extension JSInterpreter {
         let property = name.dropFirst(isAccessor ? 4 : 0)
         if property.hasPrefix("[") { return property.hasSuffix("]") }
         guard let first = property.unicodeScalars.first else { return true }
+        // A PropertyName can also be a number, as in the functions that a WebAssembly module exports.
+        if property == "0" || (first != "0" && property.utf8.allSatisfy { (48...57).contains($0) }) {
+            return true
+        }
         return JSLexer.isIdentifierStart(first)
             && property.unicodeScalars.allSatisfy(JSLexer.isIdentifierPart)
     }

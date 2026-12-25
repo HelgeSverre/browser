@@ -395,6 +395,7 @@ extension JSObject: JSReferenceHolder {
         switch builtinSlots {
         case .numberFormat(let state): graph.visit(state.boundFormat)
         case .intl(let record): graph.visit(record.bound)
+        case .disposableStack(let stack): graph.visit(record: stack)
         case .classElements(let state): graph.visit(record: state)
         case .iteration(let state): graph.visit(record: state)
         case .generator(let state): graph.visit(record: state)
