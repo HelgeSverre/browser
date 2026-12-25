@@ -858,7 +858,7 @@ final class Box {
     var unanimatedFontSize: Double {
         guard animatedBaseStyle["font-size"] != nil || inheritedAnimatedBaseStyle["font-size"] != nil
         else { return fontSize }
-        return resolvedFontSize(cascadedStyle["font-size"] ?? "", parentSize: 16) ?? 16
+        return resolvedFontSize(cascadedStyle["font-size"] ?? "", parent: nil) ?? 16
     }
     let usedUserSelect: UsedUserSelect
     var children: [Box] = []
@@ -886,7 +886,11 @@ final class Box {
     let scale: Double
     var fontMetrics: FontMetrics { fontCascade.metrics(scale: scale) }
     let rootFontSize: Double
+    fileprivate weak var rootBox: Box?
     var zeroAdvance: Double { fontCascade.zeroAdvance }
+    var capHeight: Double { fontCascade.capHeight }
+    var xHeight: Double { fontCascade.xHeight }
+    var icAdvance: Double { fontCascade.icAdvance }
     private(set) var fontSize: Double
     private var specifiedLineHeight: Double?
     var lineHeight: Double { specifiedLineHeight ?? fontMetrics.normalHeight }
@@ -985,6 +989,10 @@ final class Box {
     var unshiftedBaselines: (first: Double, last: Double)?
     var tableBackgrounds: [TableBackground] = []
     var tableState: TableState?
+    /// Set when every row or every column covered by a table cell has `visibility: collapse`.
+    var isInCollapsedTrack = false
+    /// Set when a visible spanning cell intersects a collapsed row or column and must clip.
+    var clipsCollapsedSpan = false
     /// This table's or cell's share of the borders of a collapsed table.
     var collapsedBorder: Edges?
     /// Set while a table measures the row around a scroll container that fits its cell.
@@ -1048,11 +1056,22 @@ final class Box {
         return splitWhitespace(raw)
     }
     var childContainers: [ContainerSnapshot] {
-        guard isQueryContainer, let size = resolvedContainerSize else { return ancestorContainers }
+        if isQueryContainer, let size = resolvedContainerSize {
+            let snapshot = ContainerSnapshot(
+                names: containerNames,
+                width: size.width,
+                height: size.height,
+                fontSize: fontSize
+            )
+            return [snapshot] + ancestorContainers
+        }
+        guard !isGenerated, display != "none", display != "contents", !containerNames.isEmpty else {
+            return ancestorContainers
+        }
         let snapshot = ContainerSnapshot(
             names: containerNames,
-            width: size.width,
-            height: size.height,
+            width: nil,
+            height: nil,
             fontSize: fontSize
         )
         return [snapshot] + ancestorContainers
@@ -1083,11 +1102,21 @@ final class Box {
         return parseColor(raw, currentColor: color) ?? fallback
     }
     var lengths: CSSLength {
-        CSSLength(
+        let root = node.tag == "html" ? self : rootBox
+        return CSSLength(
             fontSize: fontSize,
             viewport: viewport,
             rootFontSize: rootFontSize,
             zeroAdvance: zeroAdvance,
+            capHeight: capHeight,
+            xHeight: xHeight,
+            icAdvance: icAdvance,
+            lineHeight: lineHeight,
+            rootZeroAdvance: root?.zeroAdvance,
+            rootCapHeight: root?.capHeight,
+            rootXHeight: root?.xHeight,
+            rootIcAdvance: root?.icAdvance,
+            rootLineHeight: root?.lineHeight,
             containerWidth: ancestorContainerWidth,
             containerHeight: ancestorContainerHeight
         )
@@ -1233,29 +1262,54 @@ final class Box {
         )
         if node.tag == "#text", style["text-transform"] == "capitalize" { engine.capitalizesText = true }
         let parentSize = parent?.fontSize ?? 16
+        let inheritedRoot = parent?.node.tag == "html" ? parent : parent?.rootBox
         let size =
             CSSLength(
                 fontSize: parentSize,
                 viewport: engine.viewport,
                 rootFontSize: parent?.rootFontSize ?? 16,
+                zeroAdvance: parent?.zeroAdvance,
+                capHeight: parent?.capHeight,
+                xHeight: parent?.xHeight,
+                icAdvance: parent?.icAdvance,
+                lineHeight: parent?.lineHeight,
+                rootZeroAdvance: inheritedRoot?.zeroAdvance,
+                rootCapHeight: inheritedRoot?.capHeight,
+                rootXHeight: inheritedRoot?.xHeight,
+                rootIcAdvance: inheritedRoot?.icAdvance,
+                rootLineHeight: inheritedRoot?.lineHeight,
                 containerWidth: ancestorContainerWidth,
                 containerHeight: ancestorContainerHeight
             )
             .resolve(style["font-size"] ?? "", basis: parentSize) ?? parentSize
         fontSize = max(size, 0)
         rootFontSize = node.tag == "html" ? fontSize : parent?.rootFontSize ?? 16
-        let lengths = CSSLength(
+        rootBox = node.tag == "html" ? nil : inheritedRoot
+        scale = engine.scale
+        fontCascade = Self.cascade(style: style, size: fontSize, fonts: engine.fonts)
+        // CSS Values 4 §6.1.1: `lh` in `line-height` resolves against the parent's line-height,
+        // and `rlh` on the root element uses the initial fallback rather than itself.
+        let root = node.tag == "html" ? nil : rootBox
+        let lineLengths = CSSLength(
             fontSize: fontSize,
             viewport: engine.viewport,
             rootFontSize: rootFontSize,
+            zeroAdvance: fontCascade.zeroAdvance,
+            capHeight: fontCascade.capHeight,
+            xHeight: fontCascade.xHeight,
+            icAdvance: fontCascade.icAdvance,
+            lineHeight: parent?.lineHeight,
+            rootZeroAdvance: node.tag == "html" ? fontCascade.zeroAdvance : root?.zeroAdvance,
+            rootCapHeight: node.tag == "html" ? fontCascade.capHeight : root?.capHeight,
+            rootXHeight: node.tag == "html" ? fontCascade.xHeight : root?.xHeight,
+            rootIcAdvance: node.tag == "html" ? fontCascade.icAdvance : root?.icAdvance,
+            rootLineHeight: root?.lineHeight,
             containerWidth: ancestorContainerWidth,
             containerHeight: ancestorContainerHeight
         )
-        scale = engine.scale
-        fontCascade = Self.cascade(style: style, size: fontSize, fonts: engine.fonts)
         let line = style["line-height"] ?? ""
         var computed = style
-        switch lengths.evaluate(line, basis: fontSize) {
+        switch lineLengths.evaluate(line, basis: fontSize) {
         case .number(let factor) where factor >= 0 && (factor * fontSize).isFinite:
             // A unitless multiplier is inherited and applied to each element's own font.
             // The line box consumes the font size as a layout distance, independent of
@@ -1269,6 +1323,24 @@ final class Box {
         default:
             specifiedLineHeight = nil
         }
+        let ownLineHeight = specifiedLineHeight ?? fontCascade.metrics(scale: scale).normalHeight
+        let lengths = CSSLength(
+            fontSize: fontSize,
+            viewport: engine.viewport,
+            rootFontSize: rootFontSize,
+            zeroAdvance: fontCascade.zeroAdvance,
+            capHeight: fontCascade.capHeight,
+            xHeight: fontCascade.xHeight,
+            icAdvance: fontCascade.icAdvance,
+            lineHeight: ownLineHeight,
+            rootZeroAdvance: node.tag == "html" ? fontCascade.zeroAdvance : root?.zeroAdvance,
+            rootCapHeight: node.tag == "html" ? fontCascade.capHeight : root?.capHeight,
+            rootXHeight: node.tag == "html" ? fontCascade.xHeight : root?.xHeight,
+            rootIcAdvance: node.tag == "html" ? fontCascade.icAdvance : root?.icAdvance,
+            rootLineHeight: node.tag == "html" ? ownLineHeight : root?.lineHeight,
+            containerWidth: ancestorContainerWidth,
+            containerHeight: ancestorContainerHeight
+        )
         // A descendant with a different font inherits the computed length.
         func resolvedSpacing(_ property: String) -> Double {
             guard let value = style[property], let pixels = lengths.resolve(value, basis: size) else {
@@ -1313,7 +1385,9 @@ final class Box {
         overflow = Overflow(style: computed, node: node)
         containment = SizeContainment(style: computed, display: display, isGenerated: isGenerated)
         color = parseColor(style["color"] ?? "") ?? parent?.color ?? Color(0, 0, 0, 1)
-        if node.tag == "a", let href = node["href"], engine.visitedLink?(href) == true,
+        let linkHref =
+            node.namespace == .svg ? node.svgReference : (node.namespace == .html ? node["href"] : nil)
+        if node.tag == "a", let href = linkHref, engine.visitedLink?(href) == true,
             let value = engine.sheet.visitedTextColor(
                 for: node,
                 inheriting: parent?.style ?? [:],
@@ -1328,7 +1402,8 @@ final class Box {
             visitedInk = ink
         }
         autoSizes = node.allowsAutoSizes
-        image = source?.image ?? node.imageSource.flatMap { engine.images[$0] }
+        image = (source?.image ?? node.imageSource.flatMap { engine.images[$0] })?
+            .oriented(ignoringEXIF: self["image-orientation"] == "none")
         if node.tag == "canvas", node.namespace == .html, let canvas = engine.canvasProvider?(node) {
             canvasSize = canvas.size
             image = canvas.bitmap.map(DecodedImage.init)
@@ -1381,7 +1456,7 @@ final class Box {
         case "color": return cascadedStyle.color(inheriting: parent.style[key])
         case "font-size":
             guard let size = cascadedStyle.declaredFontSize else { return parent.style[key] }
-            return resolvedFontSize(size, parentSize: parent.fontSize).map { "\(max(0, $0))px" }
+            return resolvedFontSize(size, parent: parent).map { "\(max(0, $0))px" }
                 ?? cascadedStyle[key]
         default: return parent.style[key]
         }
@@ -1557,11 +1632,23 @@ final class Box {
         return (anyChanged, anyNeedsLayout)
     }
 
-    private func resolvedFontSize(_ value: String, parentSize: Double) -> Double? {
-        CSSLength(
+    private func resolvedFontSize(_ value: String, parent: Box?) -> Double? {
+        let parentSize = parent?.fontSize ?? 16
+        let root = parent?.node.tag == "html" ? parent : parent?.rootBox
+        return CSSLength(
             fontSize: parentSize,
             viewport: viewport,
             rootFontSize: rootFontSize,
+            zeroAdvance: parent?.zeroAdvance,
+            capHeight: parent?.capHeight,
+            xHeight: parent?.xHeight,
+            icAdvance: parent?.icAdvance,
+            lineHeight: parent?.lineHeight,
+            rootZeroAdvance: root?.zeroAdvance,
+            rootCapHeight: root?.capHeight,
+            rootXHeight: root?.xHeight,
+            rootIcAdvance: root?.icAdvance,
+            rootLineHeight: root?.lineHeight,
             containerWidth: ancestorContainerWidth,
             containerHeight: ancestorContainerHeight
         )
@@ -1570,18 +1657,29 @@ final class Box {
 
     private func refreshTypography(parent: Box?, fonts: FontBook?) {
         let parentSize = parent?.fontSize ?? 16
-        fontSize = max(resolvedFontSize(style["font-size"] ?? "", parentSize: parentSize) ?? parentSize, 0)
+        fontSize = max(resolvedFontSize(style["font-size"] ?? "", parent: parent) ?? parentSize, 0)
         if let fonts {
             fontCascade = Self.cascade(style: style, size: fontSize, fonts: fonts)
         }
-        let lengths = CSSLength(
+        let root = node.tag == "html" ? nil : rootBox
+        let lineLengths = CSSLength(
             fontSize: fontSize,
             viewport: viewport,
             rootFontSize: rootFontSize,
+            zeroAdvance: fontCascade.zeroAdvance,
+            capHeight: fontCascade.capHeight,
+            xHeight: fontCascade.xHeight,
+            icAdvance: fontCascade.icAdvance,
+            lineHeight: parent?.lineHeight,
+            rootZeroAdvance: node.tag == "html" ? fontCascade.zeroAdvance : root?.zeroAdvance,
+            rootCapHeight: node.tag == "html" ? fontCascade.capHeight : root?.capHeight,
+            rootXHeight: node.tag == "html" ? fontCascade.xHeight : root?.xHeight,
+            rootIcAdvance: node.tag == "html" ? fontCascade.icAdvance : root?.icAdvance,
+            rootLineHeight: root?.lineHeight,
             containerWidth: ancestorContainerWidth,
             containerHeight: ancestorContainerHeight
         )
-        switch lengths.evaluate(style["line-height"] ?? "", basis: fontSize) {
+        switch lineLengths.evaluate(style["line-height"] ?? "", basis: fontSize) {
         case .number(let factor) where factor >= 0 && (factor * fontSize).isFinite:
             let layoutFontSize = fontSize.layoutUnit(.toNearestOrAwayFromZero)
             specifiedLineHeight = (factor * layoutFontSize).layoutUnit(scale: scale)
@@ -1590,6 +1688,7 @@ final class Box {
         default:
             specifiedLineHeight = nil
         }
+        let lengths = self.lengths
         let letter = style["letter-spacing"].flatMap { lengths.resolve($0, basis: fontSize) } ?? 0
         let word = style["word-spacing"].flatMap { lengths.resolve($0, basis: fontSize) } ?? 0
         spacing = TextSpacing(letter: letter, word: word)
@@ -1822,8 +1921,11 @@ final class Engine {
             topLayerBoxes[ObjectIdentifier(node)] = box
             box.backdrop = buildBackdrop(for: node, parent: box)
         }
-        if box.display == "inline", box["outline-style"].lowercased() == "solid" {
-            inlineOutlines.insert(ObjectIdentifier(node))
+        if box.display == "inline" {
+            let outlineStyle = box["outline-style"].lowercased()
+            if !outlineStyle.isEmpty, outlineStyle != "none", outlineStyle != "hidden" {
+                inlineOutlines.insert(ObjectIdentifier(node))
+            }
         }
         box.hasViewportTypography = responsiveFont
         box.counterChanges = CounterChanges(style: style, isListItem: box.isListItem)
@@ -2131,11 +2233,22 @@ final class Engine {
         var style = original
         let containers = parent?.childContainers ?? []
         let parentSize = parent?.unanimatedFontSize ?? 16
+        let root = parent?.node.tag == "html" ? parent : parent?.rootBox
         if let size = style["font-size"],
             let pixels = CSSLength(
                 fontSize: parentSize,
                 viewport: viewport,
                 rootFontSize: parent?.rootFontSize ?? 16,
+                zeroAdvance: parent?.zeroAdvance,
+                capHeight: parent?.capHeight,
+                xHeight: parent?.xHeight,
+                icAdvance: parent?.icAdvance,
+                lineHeight: parent?.lineHeight,
+                rootZeroAdvance: root?.zeroAdvance,
+                rootCapHeight: root?.capHeight,
+                rootXHeight: root?.xHeight,
+                rootIcAdvance: root?.icAdvance,
+                rootLineHeight: root?.lineHeight,
                 containerWidth: containers.first(where: { $0.width != nil })?.width,
                 containerHeight: containers.first(where: { $0.height != nil })?.height
             )
@@ -2393,8 +2506,8 @@ final class Engine {
             "word-spacing", "line-height", "white-space-collapse", "text-wrap-mode", "text-wrap-style",
             "text-transform", "text-shadow",
             "-webkit-text-fill-color", "overflow-wrap", "word-break", "line-break", "hyphens",
-            "hyphenate-character",
-            "cursor", "pointer-events", "visibility",
+            "hyphenate-character", "hyphenate-limit-chars",
+            "cursor", "pointer-events", "visibility", "tab-size",
         ] + CSSFontProperties.details
 
     private static let blockInheritedProperties = [
@@ -2405,6 +2518,8 @@ final class Engine {
         "accent-color", "backdrop-filter", "background-attachment", "background-blend-mode",
         "background-clip",
         "background-color", "background-image", "background-origin", "background-position",
+        "background-position-x", "background-position-y",
+        "-webkit-mask-position-x", "-webkit-mask-position-y",
         "background-repeat", "background-size", "border-bottom-color", "border-left-color",
         "border-right-color", "border-top-color", "box-shadow", "caret-color", "cursor", "filter",
         "mix-blend-mode", "opacity", "pointer-events", "visibility",
@@ -2839,6 +2954,7 @@ final class Engine {
         forcedWidth: Double? = nil,
         forcedHeight: Double? = nil,
         forcedHeightIsDefinite: Bool = true,
+        ignoreSpecifiedHeight: Bool = false,
         availableWidth: Double? = nil,
         parent: BlockParent? = nil
     ) {
@@ -2849,6 +2965,7 @@ final class Engine {
         prepare(box, width: width)
         box.overflowExtent = .zero
         box.startOverflow = 0
+        box.flowOffsetY = 0
         box.ellipsized = nil
         box.firstLineBaseline = nil
         box.lines.removeAll(keepingCapacity: true)
@@ -2869,7 +2986,7 @@ final class Engine {
         let isCell = box.isTableCell
         let heightKeyword = IntrinsicSizeKeyword(box["height"])
         let ownHeight: Double? =
-            if isCell {
+            if isCell || ignoreSpecifiedHeight {
                 nil
             } else if box.ignoresContentHeight {
                 extra.height
@@ -3019,16 +3136,43 @@ final class Engine {
         }
         used =
             box.isTable ? natural : max(effectiveMinimum, min(used, max(effectiveMinimum, effectiveMaximum)))
-        box.frame.size = CGSize(width: w + extra.width, height: used + extra.height)
-        // HTML buttons center their anonymous flow box when it fits. Flex and
-        // grid buttons distribute the available space in their own layout.
-        if flowButton { box.flowOffsetY = max(0, (used - natural) / 2) }
-        // A cell reports its free space here until the table aligns its content.
-        if isCell { box.flowOffsetY = max(0, used - natural) }
+        let tableWidth = box.isTable ? (box.tableState?.layout?.width ?? w) : w
+        box.frame.size = CGSize(width: tableWidth + extra.width, height: used + extra.height)
+        if isCell {
+            // A cell reports its free space here until the table aligns its content.
+            box.flowOffsetY = max(0, used - natural)
+        } else if let aligned = Self.blockAlignContentOffset(for: box, free: used - natural) {
+            box.flowOffsetY += aligned
+        } else if flowButton {
+            // HTML buttons center their anonymous flow box when it fits. Flex and
+            // grid buttons distribute the available space in their own layout.
+            box.flowOffsetY = max(0, (used - natural) / 2)
+        }
         // A block that clamps its lines has reported where the rest of them end.
         let bottom = max(natural, box.overflowExtent.height)
         box.overflowExtent.height = box.select != nil && box.node.isListBox ? 0 : max(0, bottom - used)
         if box.overflow.scrollable { hasScrollContainers = true }
+    }
+
+    /// CSS Box Alignment 3 §5.1: block-container `align-content` shifts in-flow content
+    /// vertically when there is free block space; overflow defaults to `safe`.
+    private static func blockAlignContentOffset(for box: Box, free: Double) -> Double? {
+        guard !box.isGrid, !box.isFlex, !box.isTable, !box.isReplaced,
+            box.select == nil, !box.usesTextControl, box.nativeControlSize == nil,
+            box.containment != .both, box.node.tag != "#text",
+            ["block", "flow-root", "inline-block", "list-item"].contains(box.display)
+        else { return nil }
+        let raw = box["align-content"].trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return nil }
+        let alignment = BoxAlignment(raw)
+        if alignment.position == "normal" { return nil }
+        if free < 0, !alignment.isUnsafe { return 0 }
+        switch alignment.position {
+        case "center": return free / 2
+        case "end", "flex-end", "last baseline": return free
+        case "start", "flex-start", "baseline", "first baseline", "stretch": return 0
+        default: return nil
+        }
     }
 
     func position(_ child: Box, in area: CGRect, parent: Box, content: CGRect) {
@@ -3053,8 +3197,18 @@ final class Engine {
             }
             if isStatic.y { top = origin.y + place.point.y - area.minY }
         }
-        layoutOutOfFlow(child, in: area.size, insets: (left, right, top, bottom))
+        let justifySelf = absposSelfAlignment(child, property: "justify-self")
+        let alignSelf = absposSelfAlignment(child, property: "align-self")
+        let stretchX = justifySelf == "normal" || justifySelf == "stretch"
+        let stretchY = alignSelf == "normal" || alignSelf == "stretch"
+        layoutOutOfFlow(
+            child,
+            in: area.size,
+            insets: (left, right, top, bottom),
+            stretch: (stretchX, stretchY)
+        )
         var resolvedMargin = margin
+        var alignOffsetX = 0.0
         if let left, let right {
             let remaining = w - left - right - child.frame.width
             let autoLeft = child["margin-left"] == "auto"
@@ -3074,8 +3228,18 @@ final class Engine {
                 resolvedMargin.left = remaining - resolvedMargin.right
             } else if autoRight {
                 resolvedMargin.right = remaining - resolvedMargin.left
+            } else if !isStatic.x {
+                alignOffsetX = absposAlignOffset(
+                    justifySelf,
+                    available: w - left - right - resolvedMargin.horizontal,
+                    used: Double(child.frame.width),
+                    containerRTL: parent["direction"] == "rtl",
+                    selfRTL: child["direction"] == "rtl",
+                    isInline: true
+                )
             }
         }
+        var alignOffsetY = 0.0
         if let top, let bottom {
             let remaining = h - top - bottom - child.frame.height
             let autoTop = child["margin-top"] == "auto"
@@ -3088,6 +3252,15 @@ final class Engine {
                 resolvedMargin.top = remaining - resolvedMargin.bottom
             } else if autoBottom {
                 resolvedMargin.bottom = remaining - resolvedMargin.top
+            } else if !isStatic.y {
+                alignOffsetY = absposAlignOffset(
+                    alignSelf,
+                    available: h - top - bottom - resolvedMargin.vertical,
+                    used: Double(child.frame.height),
+                    containerRTL: false,
+                    selfRTL: false,
+                    isInline: false
+                )
             }
         }
         child.margin = resolvedMargin
@@ -3101,11 +3274,11 @@ final class Engine {
             }
         }
         let x =
-            left.map { area.minX + $0 + resolvedMargin.left }
+            left.map { area.minX + $0 + resolvedMargin.left + alignOffsetX }
             ?? right.map { area.maxX - $0 - child.frame.width - resolvedMargin.right }
             ?? (staticOrigin.x + resolvedMargin.left)
         let y =
-            top.map { area.minY + $0 + resolvedMargin.top }
+            top.map { area.minY + $0 + resolvedMargin.top + alignOffsetY }
             ?? bottom.map { area.maxY - $0 - child.frame.height - resolvedMargin.bottom }
             ?? (staticOrigin.y + resolvedMargin.top)
         child.frame.origin = CGPoint(x: x, y: y)
@@ -3113,6 +3286,44 @@ final class Engine {
             let shift = staticGridOffset(of: child, in: parent, size: content.size)
             if isStatic.x { child.frame.origin.x += shift.x }
             if isStatic.y { child.frame.origin.y += shift.y }
+        }
+    }
+
+    private func absposSelfAlignment(_ child: Box, property: String) -> String {
+        let own = child[property].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return own.isEmpty || own == "auto" ? "normal" : own
+    }
+
+    private func absposAlignOffset(
+        _ value: String,
+        available: Double,
+        used: Double,
+        containerRTL: Bool,
+        selfRTL: Bool,
+        isInline: Bool
+    ) -> Double {
+        let alignment = BoxAlignment(value)
+        let free = available - used
+        if alignment.isSafe, free < 0 {
+            return (isInline && containerRTL) ? free : 0
+        }
+        switch alignment.position {
+        case "center":
+            return free / 2
+        case "start", "flex-start":
+            return (isInline && containerRTL) ? free : 0
+        case "end", "flex-end":
+            return (isInline && containerRTL) ? 0 : free
+        case "self-start":
+            return (isInline && selfRTL) ? free : 0
+        case "self-end":
+            return (isInline && selfRTL) ? 0 : free
+        case "left", "top":
+            return 0
+        case "right", "bottom":
+            return free
+        default:
+            return 0
         }
     }
 }

@@ -160,6 +160,110 @@ struct LineBreakTests {
         #expect(highlighted.map(\.runIndex) == [0, 2, 3])
     }
 
+    @Test func automaticHyphenationFollowsLangAndLimits() throws {
+        // English `lang=en` with `hyphens: auto` breaks with a trailing hyphen.
+        let autoLines = lines(
+            "<span lang=en>internationalization</span>",
+            style: "hyphens:auto",
+            columns: 8
+        )
+        #expect(autoLines.count > 1)
+        #expect(autoLines.dropLast().allSatisfy { $0.hasSuffix("\u{2010}") })
+        #expect(
+            autoLines.map { $0.replacingOccurrences(of: "\u{2010}", with: "") }.joined()
+                == "internationalization"
+        )
+
+        // Custom `hyphenate-character` applies to automatic breaks too.
+        let customLines = lines(
+            "<span lang=en>internationalization</span>",
+            style: "hyphens:auto; hyphenate-character:'-'",
+            columns: 8
+        )
+        #expect(customLines.count > 1)
+        #expect(customLines.dropLast().allSatisfy { $0.hasSuffix("-") })
+
+        // Missing or unknown `lang`, `hyphens: manual`, `hyphens: none`, and `line-break: anywhere`
+        // do not insert automatic hyphens.
+        #expect(lines("internationalization", style: "hyphens:auto", columns: 8) == ["internationalization"])
+        #expect(
+            lines("<span lang=xx-ZZ>internationalization</span>", style: "hyphens:auto", columns: 8)
+                == ["internationalization"]
+        )
+        #expect(
+            lines("<span lang=en>internationalization</span>", style: "hyphens:manual", columns: 8)
+                == ["internationalization"]
+        )
+        #expect(
+            lines("<span lang=en>internationalization</span>", style: "hyphens:none", columns: 8)
+                == ["internationalization"]
+        )
+        #expect(
+            lines(
+                "<span lang=en>ab&shy;cd</span>",
+                style: "hyphens:none",
+                columns: 3
+            ) == ["ab\u{AD}cd"]
+        )
+        let anywhereLines = lines(
+            "<span lang=en>internationalization</span>",
+            style: "hyphens:auto; line-break:anywhere",
+            columns: 8
+        )
+        #expect(anywhereLines.allSatisfy { !$0.contains("\u{2010}") })
+
+        // `hyphenate-limit-chars`: 1/2/3-value minimums (word, before, after).
+        #expect(
+            lines(
+                "<span lang=en>internationalization</span>",
+                style: "hyphens:auto; hyphenate-limit-chars:25",
+                columns: 8
+            ) == ["internationalization"]
+        )
+        let beforeLimited = lines(
+            "<span lang=en>internationalization</span>",
+            style: "hyphens:auto; hyphenate-limit-chars:5 8",
+            columns: 8
+        )
+        #expect(beforeLimited.first == "internationalization" || beforeLimited.first!.dropLast().count >= 8)
+        let afterLimited = lines(
+            "<span lang=en>internationalization</span>",
+            style: "hyphens:auto; hyphenate-limit-chars:5 2 10",
+            columns: 12
+        )
+        if afterLimited.count > 1 {
+            #expect(afterLimited.last!.count >= 10)
+        }
+        // Soft hyphens take precedence inside a word.
+        #expect(
+            lines(
+                "<span lang=en>super&shy;internationalization</span>",
+                style: "hyphens:auto",
+                columns: 8
+            ) == ["super\u{AD}\u{2010}", "internationalization"]
+        )
+
+        // Surrounding punctuation preserves automatic hyphenation on the word run.
+        let punctuated = lines(
+            "<span lang=en>(internationalization)</span>",
+            style: "hyphens:auto",
+            columns: 9
+        )
+        #expect(punctuated.count > 1)
+        #expect(punctuated.dropLast().allSatisfy { $0.hasSuffix("\u{2010}") })
+
+        // Automatic hyphens stay out of document text / selection.
+        let doc = layout("<section lang=en>internationalization</section>", style: "hyphens:auto", columns: 8)
+        let selection = try #require(doc.selectAllText())
+        #expect(doc.selectedText(in: selection) == "internationalization")
+        #expect(doc.matches(for: "\u{2010}").isEmpty)
+
+        // `min-content` sizing stays unaffected by automatic hyphenation.
+        let plainMin = try minContentWidth("<span lang=en>internationalization</span>", style: "")
+        let autoMin = try minContentWidth("<span lang=en>internationalization</span>", style: "hyphens:auto")
+        #expect(abs(autoMin - plainMin) < 0.1)
+    }
+
     private func layout(_ html: String, style: String, columns: Int) -> LayoutEngine {
         LayoutEngine(
             HTMLParser.parse("<!doctype html>\(html)"),
