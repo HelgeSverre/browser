@@ -42,6 +42,18 @@ done
 [[ -n $bundle || ${#names[@]} -gt 0 ]] || usage
 [[ -z $bundle || -d Tests/$bundle ]] || { echo "agent/test: no bundle Tests/$bundle" >&2; exit 64; }
 
+# Prints whether a declaration name appears inside a single bundle directory.
+bundle_declares() {
+    local target=$1 name=$2
+    if [[ $name == "$target" || $name == "$target".* ]]; then
+        return 0
+    fi
+    name=${name%%/*}
+    name=${name%%(*}
+    [[ $name =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || return 1
+    grep -rqE --include='*.swift' "(struct|class|enum|actor|extension|func) +$name([^A-Za-z0-9_]|\$)" "Tests/$target"
+}
+
 # Prints the bundles that declare a name given as Bundle, Bundle.Suite, Suite, Suite/test or test.
 bundles_declaring() {
     local name=$1
@@ -56,19 +68,183 @@ bundles_declaring() {
         | cut -d/ -f2 | sort -u
 }
 
+# Prints anchored --filter patterns for every Swift Testing @Test (and XCTest test* method) in a file.
+file_test_filters() {
+    awk '
+    function current_owner(    i, s) {
+        s = ""
+        for (i = 1; i <= sp; i++) s = (s == "" ? owner_name[i] : s "." owner_name[i])
+        return s
+    }
+    function strip_strings_and_comments(line,    out, i, len, c, c2, c3, hashes, k, close_tok, close_len) {
+        out = ""
+        i = 1
+        len = length(line)
+        while (i <= len) {
+            c = substr(line, i, 1)
+            c2 = (i + 1 <= len) ? substr(line, i, 2) : ""
+            c3 = (i + 2 <= len) ? substr(line, i, 3) : ""
+            if (in_block_comment) {
+                if (c2 == "*/") { in_block_comment = 0; i += 2 } else { i++ }
+                continue
+            }
+            if (in_multiline_str) {
+                close_len = length(multiline_close)
+                if (substr(line, i, close_len) == multiline_close) {
+                    in_multiline_str = 0
+                    i += close_len
+                } else if (multiline_hashes == 0 && c == "\\" && i + 1 <= len) {
+                    i += 2
+                } else {
+                    i++
+                }
+                continue
+            }
+            if (c2 == "//") break
+            if (c2 == "/*") { in_block_comment = 1; i += 2; continue }
+            hashes = 0
+            if (c == "#") {
+                k = i
+                while (k <= len && substr(line, k, 1) == "#") { hashes++; k++ }
+                if (k <= len && substr(line, k, 1) == "\"") {
+                    i = k
+                    c = "\""
+                    c3 = (i + 2 <= len) ? substr(line, i, 3) : ""
+                } else {
+                    hashes = 0
+                }
+            }
+            if (c3 == "\"\"\"") {
+                multiline_hashes = hashes
+                multiline_close = "\"\"\""
+                for (k = 0; k < hashes; k++) multiline_close = multiline_close "#"
+                in_multiline_str = 1
+                i += 3
+                continue
+            }
+            if (c == "\"") {
+                close_tok = "\""
+                for (k = 0; k < hashes; k++) close_tok = close_tok "#"
+                close_len = length(close_tok)
+                i++
+                while (i <= len) {
+                    if (hashes == 0 && substr(line, i, 1) == "\\" && i + 1 <= len) {
+                        i += 2
+                        continue
+                    }
+                    if (substr(line, i, close_len) == close_tok) {
+                        i += close_len
+                        break
+                    }
+                    i++
+                }
+                continue
+            }
+            out = out c
+            i++
+        }
+        return out
+    }
+    {
+        code = strip_strings_and_comments($0)
+        if (code ~ /(^|[[:space:]])import[[:space:]]+XCTest([^A-Za-z0-9_]|$)/ || code ~ /:[[:space:]]*XCTestCase([^A-Za-z0-9_]|$)/) {
+            is_xctest = 1
+        }
+        if (code ~ /^[[:space:]]*(@[A-Za-z_][A-Za-z0-9_]*(\([^)]*\))?[[:space:]]+)*((public|internal|private|fileprivate|open|final|indirect|nonisolated)[[:space:]]+)*(struct|class|enum|actor|extension)[[:space:]]+[A-Za-z_][A-Za-z0-9_.]*/) {
+            if (match(code, /(struct|class|enum|actor|extension)[[:space:]]+[A-Za-z_][A-Za-z0-9_.]*/)) {
+                decl = substr(code, RSTART, RLENGTH)
+                sub(/^(struct|class|enum|actor|extension)[[:space:]]+/, "", decl)
+                if (decl != "func" && decl != "var" && decl != "let" && decl != "subscript") {
+                    pending_owner = decl
+                }
+            }
+        }
+        if (code ~ /(^|[[:space:]])@Test([^A-Za-z0-9_]|$)/) {
+            pending_test = 1
+        }
+        if (match(code, /(^|[[:space:]])func[[:space:]]+[A-Za-z_][A-Za-z0-9_]*/)) {
+            fname = substr(code, RSTART, RLENGTH)
+            sub(/^[[:space:]]*func[[:space:]]+/, "", fname)
+            owner = current_owner()
+            escaped_owner = owner
+            gsub(/\./, "\\.", escaped_owner)
+            if (pending_test) {
+                if (escaped_owner != "") print "(^|\\.)" escaped_owner "/" fname "\\("
+                else print "(^|\\.|/)" fname "\\("
+                pending_test = 0
+            } else if (is_xctest && escaped_owner != "" && fname ~ /^test[A-Za-z0-9_]*$/ && code ~ /func[[:space:]]+test[A-Za-z0-9_]*[[:space:]]*\([[:space:]]*\)/) {
+                print "(^|\\.)" escaped_owner "/" fname "$"
+            }
+        }
+        for (i = 1; i <= length(code); i++) {
+            ch = substr(code, i, 1)
+            if (ch == "{") {
+                depth++
+                if (pending_owner != "") {
+                    sp++
+                    owner_name[sp] = pending_owner
+                    owner_depth[sp] = depth
+                    pending_owner = ""
+                }
+            } else if (ch == "}") {
+                while (sp > 0 && owner_depth[sp] == depth) sp--
+                if (depth > 0) depth--
+            }
+        }
+    }
+    ' "$1"
+}
+
+# Resolves a filename stem (with optional .swift suffix) to "bundle<TAB>filter" lines for its tests.
+plan_from_filename() {
+    local name=$1 search_root=${2:-}
+    local stem=${name%.swift}
+    [[ $stem =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || return 0
+    local files
+    if [[ -n $search_root ]]; then
+        files=$(find "$search_root" -type f -name "$stem.swift" | sort)
+    else
+        files=$(find Tests/*Tests -type f -name "$stem.swift" | sort)
+    fi
+    [[ -n $files ]] || return 0
+    local file owner filter
+    while IFS= read -r file; do
+        [[ -n $file ]] || continue
+        owner=$(cut -d/ -f2 <<<"$file")
+        while IFS= read -r filter; do
+            [[ -n $filter ]] || continue
+            printf '%s\t%s\n' "$owner" "$filter"
+        done < <(file_test_filters "$file")
+    done <<<"$files"
+}
+
 # One "bundle<TAB>filter" line for each pair to run.
 plan=
 if [[ -n $bundle ]]; then
     ((${#names[@]})) || plan="$bundle"$'\t'
-    for name in ${names[@]+"${names[@]}"}; do plan+="$bundle"$'\t'"$name"$'\n'; done
+    for name in ${names[@]+"${names[@]}"}; do
+        if ! bundle_declares "$bundle" "$name"; then
+            from_file=$(plan_from_filename "$name" "Tests/$bundle")
+            if [[ -n $from_file ]]; then
+                plan+="$from_file"$'\n'
+                continue
+            fi
+        fi
+        plan+="$bundle"$'\t'"$name"$'\n'
+    done
 else
     for name in "${names[@]}"; do
         found=$(bundles_declaring "$name")
-        if [[ -z $found ]]; then
+        if [[ -n $found ]]; then
+            while read -r owner; do plan+="$owner"$'\t'"$name"$'\n'; done <<<"$found"
+            continue
+        fi
+        from_file=$(plan_from_filename "$name")
+        if [[ -z $from_file ]]; then
             echo "agent/test: nothing under Tests/ declares '$name'; for a pattern, name the bundle with -p" >&2
             exit 64
         fi
-        while read -r owner; do plan+="$owner"$'\t'"$name"$'\n'; done <<<"$found"
+        plan+="$from_file"$'\n'
     done
 fi
 
