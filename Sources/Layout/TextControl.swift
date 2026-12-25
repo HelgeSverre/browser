@@ -745,7 +745,7 @@ final class TextControlGeometry {
                         to: lineRight,
                         baseline: baselineY,
                         span: (lineLeft, lineRight)
-                    )
+                    ).commands
                 )
             }
             commands.append(
@@ -759,7 +759,7 @@ final class TextControlGeometry {
                         to: lineRight,
                         baseline: baselineY,
                         span: (lineLeft, lineRight)
-                    )
+                    ).commands
                 )
             }
         }
