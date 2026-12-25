@@ -25,11 +25,16 @@ package func absolutizeInheritedLengths(
     let fontSize = pixels(style["font-size"]) ?? parentSize
     let context = CSSLength(fontSize: fontSize, viewport: viewport, rootFontSize: rootSize ?? fontSize)
     for property in ["line-height", "letter-spacing", "word-spacing", "text-indent"] {
-        guard let value = style[property], let parsed = CSSPropertyValue.primitive(value),
+        guard let specified = style[property] else { continue }
+        // The keywords of text-indent follow its length.
+        let keywords = property == "text-indent" ? specified.firstIndex(of: " ") : nil
+        let value = String(specified[..<(keywords ?? specified.endIndex)])
+        guard let parsed = CSSPropertyValue.primitive(value),
             !parsed.unit.isEmpty, parsed.unit != "%", parsed.unit != "px", !isContainerRelative(value),
             let length = context.resolve(value, basis: fontSize)
         else { continue }
-        style[property] = CSSPropertyValue.serialize(length) + "px"
+        let rest = keywords.map { specified[$0...] } ?? ""
+        style[property] = CSSPropertyValue.serialize(length) + "px" + rest
     }
 }
 

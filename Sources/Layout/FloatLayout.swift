@@ -146,6 +146,7 @@ extension Engine {
         var inlineRun: [InlineContent] = []
         var hasInlineFloat = false
         var hasInFlowBox = false
+        var isFirstLine = true
         let collapseStart = inherited != nil && box.border.top == 0 && box.padding.top == 0
         let collapseEnd =
             inherited != nil && box.border.bottom == 0 && box.padding.bottom == 0
@@ -160,9 +161,11 @@ extension Engine {
                 in: box,
                 y: top,
                 width: width,
-                floats: hasInlineFloat || context.bottom > top ? context : nil
+                floats: hasInlineFloat || context.bottom > top ? context : nil,
+                startsBlock: isFirstLine
             )
             if lineHeight > 0 {
+                isFirstLine = false
                 hasInFlowBox = true
                 endsWithClearance = false
                 y = top + lineHeight
@@ -202,6 +205,7 @@ extension Engine {
                 return
             }
             flushInlineRun()
+            isFirstLine = false
 
             let margin = preparedMargin(of: child, available: width)
             adjoining.include(margin.top)

@@ -204,8 +204,15 @@ struct StyleSheetTests {
         ("hyphens", "none", "none"), ("hyphens", "normal", ""), ("hyphenate-character", "AUTO", "auto"),
         ("hyphenate-character", "'='", "\"=\""), ("hyphenate-character", "=", ""),
         ("hyphenate-character", "'a' 'b'", ""),
+        ("text-align", "Justify", "justify"), ("text-align", "middle", ""),
+        ("text-align", "match-parent", "left"), ("text-align", "-webkit-center", "-webkit-center"),
+        ("text-align-last", "AUTO", "auto"), ("text-align-last", "match-parent", ""),
+        ("text-justify", "inter-word", "inter-word"), ("text-justify", "justify", ""),
+        ("text-indent", "0", "0px"), ("text-indent", "-3EM", "-3em"), ("text-indent", "hanging", ""),
+        ("text-indent", "Each-Line 5% hanging", "5% hanging each-line"),
+        ("text-indent", "hanging 1px hanging", ""), ("text-indent", "calc(1px + 5%)", "calc(1px + 5%)"),
     ])
-    func lineBreakingPropertiesInheritValidValues(property: String, value: String, expected: String) {
+    func linePropertiesInheritValidValues(property: String, value: String, expected: String) {
         let sheet = StyleSheet("p { \(property): \(value) }", viewportWidth: 100)
         let parent = Node(tag: "p")
         let child = Node(tag: "span")

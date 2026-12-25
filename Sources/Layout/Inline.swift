@@ -4,7 +4,7 @@ import DOM
 import Foundation
 import Graphics
 
-private typealias InlineText = (text: String, box: Box, baselineRoot: Box?)
+typealias InlineText = (text: String, box: Box, baselineRoot: Box?)
 
 /// A boundary inside a word with unchanged shaping and ink must not
 /// accumulate a layout unit of rounding per DOM text node. Explicit
@@ -53,6 +53,12 @@ extension Engine {
         // Decoration of the open inline boxes that repeat it on every line.
         var cloned = (start: 0.0, end: 0.0)
         var reopensClones = false
+        let indent = TextIndent(box, basis: 0)
+        var lineStart = TextIndent.LineStart.first
+        // An indent alone does not make a line.
+        func indentation() -> Double {
+            previous == nil && line == 0 ? 0 : indent?.advance(at: lineStart) ?? 0
+        }
 
         // Start the next fragment at a layout-unit boundary. Keep the last
         // fragment fractional until the sizing algorithm rounds the line.
@@ -68,7 +74,12 @@ extension Engine {
                 append(cloned.end)
                 reopensClones = true
             }
-            maximum = max(maximum, floatLine + line)
+            maximum = max(maximum, floatLine + line + indentation())
+            if isForced {
+                lineStart = .forced
+            } else if line != 0 {
+                lineStart = .soft
+            }
             line = 0
             floatLine = 0
             hasLeftFloat = false
@@ -155,7 +166,7 @@ extension Engine {
                         // current preferred line without participating in inline whitespace
                         // collapsing until an explicit clear or line break ends the band.
                         if clearsActiveFloat(item) { finishLine() }
-                        if advance < 0 { maximum = max(maximum, floatLine + line) }
+                        if advance < 0 { maximum = max(maximum, floatLine + line + indentation()) }
                         floatLine = max(0, floatLine + advance)
                         if float == .left {
                             hasLeftFloat = true
@@ -167,6 +178,7 @@ extension Engine {
                     append(advance)
                 } else {
                     finishLine()
+                    lineStart = .soft
                     maximum = max(maximum, advance)
                 }
             }
@@ -176,30 +188,40 @@ extension Engine {
         } else {
             for child in box.children where !child.outOfFlow { visit(child) }
         }
-        return max(maximum, floatLine + line)
+        return max(maximum, floatLine + line + indentation())
     }
 
     /// Use the same text transformation and break opportunities as line layout.
-    func minimumTextWidth(_ box: Box) -> Double {
+    func minimumTextWidth(_ box: Box, indent: TextIndent?, start: inout TextIndent.LineStart) -> Double {
         let mode = whitespaceMode(of: box)
-        guard mode.wraps else { return preferredInlineWidth(of: box, width: 0, percentagesAreAuto: true) }
+        guard mode.wraps else {
+            let width = preferredInlineWidth(of: box, width: 0, percentagesAreAuto: true)
+            guard width > 0, let indent else { return width }
+            defer { start = .soft }
+            return width + indent.advance(at: start)
+        }
         let breakWithinWords = box.canBreakLongWords(minContent: true)
         let hyphens = box.hyphenatesAtSoftHyphens
         var width = 0.0
         var advance = 0.0
+        var lineStart = start
+        defer { start = lineStart }
 
         // A break opportunity is a position within a run. Round both endpoints
         // to layout units, keeping fractional advances for the next segment.
         func measure(_ segment: String, advanceWidth: Double? = nil, hyphen: Double = 0) {
             let start = advance
             advance += advanceWidth ?? textWidth(segment, box: box)
-            width = max(width, (advance + hyphen).layoutUnit(.up, scale: scale, from: start))
+            let indentation = indent?.advance(at: lineStart) ?? 0
+            lineStart = .soft
+            width = max(width, (advance + hyphen).layoutUnit(.up, scale: scale, from: start) + indentation)
         }
 
         for piece in inlinePieces(box, mode: mode) {
             switch piece {
             case .break:
                 advance = 0
+                lineStart = .forced
             case .space(let left, let right):
                 if advance > 0 {
                     advance += textWidth(
@@ -333,14 +355,16 @@ extension Engine {
         in container: Box,
         y: Double,
         width: Double,
-        floats: FloatContext? = nil
+        floats: FloatContext? = nil,
+        startsBlock: Bool = true
     ) -> Double {
         var output = InlineLineAccumulator(
             engine: self,
             container: container,
             y: y,
             width: max(0, width),
-            floats: floats
+            floats: floats,
+            start: startsBlock ? .first : .soft
         )
         var collapsingSpace = true
 
@@ -353,6 +377,31 @@ extension Engine {
             return false
         }
 
+        /// Whether the line that a collapsed space ends is the last one before a forced break.
+        func endsParagraph(_ pieces: ArraySlice<InlinePiece>, before following: ArraySlice<InlineContent>)
+            -> Bool
+        {
+            if let piece = pieces.first { if case .break = piece { return true } else { return false } }
+            for (index, content) in zip(following.indices, following) {
+                switch content {
+                case .float, .edge, .wordBreak: continue
+                case .box(let box, _):
+                    if box.isCollapsibleWhitespace { continue }
+                    if box.node.tag == "#text" {
+                        let mode = whitespaceMode(of: box)
+                        let pieces = inlinePieces(box, mode: mode)
+                        guard mode.collapses, case .space? = pieces.first else {
+                            if case .break? = pieces.first { return true }
+                            return false
+                        }
+                        return endsParagraph(pieces.dropFirst(), before: following[(index + 1)...])
+                    }
+                    return box.node.tag == "br"
+                }
+            }
+            return true
+        }
+
         func addText(_ box: Box, context: InlineContext?, before following: ArraySlice<InlineContent>) {
             let mode = whitespaceMode(of: box)
             func add(
@@ -362,7 +411,8 @@ extension Engine {
                 spacing: TextSpacing,
                 advanceWidth: Double?,
                 breaks: [Int] = [],
-                precedesPreservedSpace: Bool = false
+                precedesPreservedSpace: Bool = false,
+                endsParagraph: Bool = false
             ) {
                 let run = InlineTextRun(
                     text: text,
@@ -374,7 +424,11 @@ extension Engine {
                     advanceWidth: advanceWidth,
                     breaks: breaks
                 )
-                output.add(.text(run), precedesPreservedSpace: precedesPreservedSpace)
+                output.add(
+                    .text(run),
+                    precedesPreservedSpace: precedesPreservedSpace,
+                    endsParagraph: endsParagraph
+                )
             }
             let pieces = inlinePieces(box, mode: mode)
             for (index, piece) in pieces.enumerated() {
@@ -399,7 +453,9 @@ extension Engine {
                         spacing: spacing,
                         advanceWidth: advanceWidth,
                         precedesPreservedSpace: mode.wraps && index == pieces.count - 1
-                            && startsWithPreservedSpace(following)
+                            && startsWithPreservedSpace(following),
+                        endsParagraph: output.alignment.distinguishesLastLine
+                            && endsParagraph(pieces[(index + 1)...], before: following)
                     )
                     collapsingSpace = mode.collapses
                 case .preservedSpace(let value, let advanceWidth):
@@ -775,7 +831,7 @@ private struct InlinePosition {
 }
 
 /// A class, because line building copies its items often.
-private final class InlineTextRun {
+final class InlineTextRun {
     enum Kind {
         case word
         /// Collapsible, and removed at the end of a line.
@@ -846,7 +902,7 @@ private final class InlineTextRun {
     }
 }
 
-private enum InlineItem {
+enum InlineItem {
     case text(InlineTextRun)
     case atomic(Box, breakBefore: Bool, context: InlineContext?)
     /// A line break adds cloned edges, beyond the two in the content.
@@ -966,6 +1022,8 @@ private struct InlineLine {
     var closedAfterSpace: [InlineItem] = []
     /// The part of the width that hangs past the end of the line.
     var hanging = 0.0
+    var indentation = 0.0
+    var endsParagraph = false
 }
 
 private struct InlineLineAccumulator {
@@ -992,7 +1050,12 @@ private struct InlineLineAccumulator {
     /// The width was rounded down to a layout unit, so text that fills it exactly
     /// can look up to one unit too wide.
     let tolerance: Double
-    private var limit: Double { width + tolerance }
+    private let indent: TextIndent?
+    private var start: TextIndent.LineStart { didSet { updateIndentation() } }
+    /// The indent of the line being built or painted. A negative one adds room.
+    private var indentation = 0.0
+    private var available: Double { width - indentation }
+    private var limit: Double { available + tolerance }
     private let wrapStyle: WrapStyle
     private var skipBalance = false
     var items: [InlineItem] = []
@@ -1004,6 +1067,9 @@ private struct InlineLineAccumulator {
     var used = 0.0
     /// The advance of the spaces that hang from the line being painted.
     private var hanging = 0.0
+    let alignment: LineAlignment
+    /// Whether the line being painted is the last one before a forced break or the end.
+    private var endsParagraph = false
     /// The last item that lets the line end before it or inside it.
     private var lastOpportunity: Int?
     /// The number of items without an emergency break between or inside them.
@@ -1019,7 +1085,14 @@ private struct InlineLineAccumulator {
     /// The extent of the patterned decorations that continue from the last text.
     private var decorationSpans: [ObjectIdentifier: (start: Double, end: Double)] = [:]
 
-    init(engine: Engine, container: Box, y: Double, width: Double, floats: Engine.FloatContext?) {
+    init(
+        engine: Engine,
+        container: Box,
+        y: Double,
+        width: Double,
+        floats: Engine.FloatContext?,
+        start: TextIndent.LineStart
+    ) {
         self.engine = engine
         self.container = container
         self.containerOwner = Self.interactionOwner(for: container.node)
@@ -1027,12 +1100,20 @@ private struct InlineLineAccumulator {
         self.width = width
         self.tolerance = 1 / (64 * engine.scale)
         self.floats = floats
+        alignment = LineAlignment(container)
+        indent = TextIndent(container, basis: width)
+        self.start = start
         if floats == nil, engine.whitespaceMode(of: container).wraps {
             wrapStyle = WrapStyle(rawValue: container["text-wrap-style"].lowercased()) ?? .auto
         } else {
             wrapStyle = .auto
         }
+        updateIndentation()
         updateSpan()
+    }
+
+    private mutating func updateIndentation() {
+        if let indent { indentation = indent.advance(at: start) }
     }
 
     private mutating func updateSpan() {
@@ -1050,7 +1131,7 @@ private struct InlineLineAccumulator {
         let reserve = items.last?.contextAfter?.clonedEdges?.end ?? 0
         let occupied = used - (trailingCollapsedSpace?.advance ?? 0) - trailingPreservedSpace + reserve
         if !deferredFloats.isEmpty
-            || (!items.isEmpty && occupied + box.frame.width + box.margin.horizontal > width)
+            || (!items.isEmpty && occupied + box.frame.width + box.margin.horizontal > available)
         {
             deferredFloats.append(box)
         } else {
@@ -1067,6 +1148,7 @@ private struct InlineLineAccumulator {
         if separator == .space, items.allSatisfy(\.joinsText) {
             let edges = items
             items.removeAll(keepingCapacity: true)
+            start = .forced
             if pending.isEmpty {
                 separator = .block
                 skipBalance = false
@@ -1139,7 +1221,11 @@ private struct InlineLineAccumulator {
         return rules.allowsBreak(between: run.text, and: text)
     }
 
-    mutating func add(_ item: InlineItem, precedesPreservedSpace: Bool = false) {
+    mutating func add(
+        _ item: InlineItem,
+        precedesPreservedSpace: Bool = false,
+        endsParagraph: Bool = false
+    ) {
         guard resume(at: item) else { return }
         if case .atomic(let box, _, _) = item, box.frame.size == .zero {
             // Atomic inline boxes establish their own formatting context. Text
@@ -1155,7 +1241,7 @@ private struct InlineLineAccumulator {
         } else if item.isSpace {
             if used - trailingPreservedSpace > limit, let opportunity = lastBreak(allowedAtEnd: false) {
                 wrap(at: opportunity)
-                add(item, precedesPreservedSpace: precedesPreservedSpace)
+                add(item, precedesPreservedSpace: precedesPreservedSpace, endsParagraph: endsParagraph)
                 return
             }
             // The preserved spaces that follow hang on this line, so it cannot end yet.
@@ -1163,7 +1249,7 @@ private struct InlineLineAccumulator {
             // A collapsed space at the beginning of a wrapped line is
             // discarded by CSS whitespace processing.
             if item.canBreakBefore, wraps(item.box), !items.allSatisfy(\.isClonedEdge) {
-                flush(.soft, space: item)
+                flush(.soft, space: item, endsParagraph: endsParagraph)
             } else {
                 append(item, width: itemWidth + kern)
                 if item.canBreakBefore, let index = breakIndex(before: items.count - 1) {
@@ -1430,12 +1516,14 @@ private struct InlineLineAccumulator {
     mutating func flush(
         _ reason: LineBreak,
         then next: TextSource.Separator = .space,
-        space: InlineItem? = nil
+        space: InlineItem? = nil,
+        endsParagraph: Bool = false
     ) {
         var next = next
         defer {
             separator = reason == .soft ? next : .block
             if reason == .forced { skipBalance = false }
+            start = reason == .forced ? .forced : .soft
             lastOpportunity = nil
             undividedItems = 0
         }
@@ -1448,8 +1536,9 @@ private struct InlineLineAccumulator {
         // CSS Text §4.1.3: preserved spaces hang after a soft break. Before any
         // other break they only hang when they do not fit.
         hanging = trailingPreservedSpace
-        if hanging > 0, reason != .soft { hanging = min(hanging, max(0, used - width)) }
+        if hanging > 0, reason != .soft { hanging = min(hanging, max(0, used - available)) }
         closeClones()
+        self.endsParagraph = endsParagraph || reason != .soft
         if reason == .soft && wrapStyle != .auto && !skipBalance {
             pending.append(
                 InlineLine(
@@ -1457,7 +1546,8 @@ private struct InlineLineAccumulator {
                     width: used,
                     separator: separator,
                     spaceAfter: space,
-                    hanging: hanging
+                    hanging: hanging,
+                    indentation: indentation
                 )
             )
             items = []
@@ -1474,7 +1564,13 @@ private struct InlineLineAccumulator {
         } else if !pending.isEmpty {
             if !items.isEmpty {
                 pending.append(
-                    InlineLine(items: items, width: used, separator: separator, hanging: hanging)
+                    InlineLine(
+                        items: items,
+                        width: used,
+                        separator: separator,
+                        hanging: hanging,
+                        indentation: indentation
+                    )
                 )
             }
             if wrapStyle == .balance {
@@ -1482,6 +1578,7 @@ private struct InlineLineAccumulator {
             } else {
                 improveEnding()
             }
+            pending[pending.count - 1].endsParagraph = true
             paintPending()
         } else if reason == .forced || !items.isEmpty {
             paintCurrentLine()
@@ -1563,7 +1660,7 @@ private struct InlineLineAccumulator {
             let advance = measure(word)
             let before = source.width - (measure(oldSpace) + advance)
             let after = destination.width + (measure(space) + advance)
-            guard before >= minimum, after <= limit else { break }
+            guard before >= minimum, after + destination.indentation <= width + tolerance else { break }
             if index != final, abs(before - after) >= abs(source.width - destination.width) { break }
 
             pending[index - 1].items.removeLast(2)
@@ -1672,7 +1769,8 @@ private struct InlineLineAccumulator {
         // Balance minimizes deviation from the natural mean, including
         // the last line. Pretty fills earlier lines and repairs the orphan.
         let balance = wrapStyle == .balance
-        let target = balance ? pending.reduce(0.0) { $0 + $1.width } / Double(lineCount) : width
+        func extent(_ line: InlineLine) -> Double { line.width + line.indentation }
+        let target = balance ? pending.reduce(0.0) { $0 + extent($1) } / Double(lineCount) : width
         func penalty(_ used: Double) -> Double { (target - used) * (target - used) }
 
         typealias Break = (cost: Double, start: Int)
@@ -1690,8 +1788,8 @@ private struct InlineLineAccumulator {
             for end in earliestEnd...latestEnd {
                 let latestStart = end - (repairOrphan ? 2 : 1)
                 for start in ((line - 1)...latestStart).reversed() {
-                    let used = usedWidth(from: start, to: end)
-                    guard used <= limit else { continue }
+                    let used = usedWidth(from: start, to: end) + pending[line - 1].indentation
+                    guard used <= width + tolerance else { continue }
                     let cost = breaks[line - 1][start].cost + (repairOrphan ? 0 : penalty(used))
                     if cost < breaks[line][end].cost { breaks[line][end] = (cost, start) }
                 }
@@ -1699,7 +1797,7 @@ private struct InlineLineAccumulator {
         }
         let cost = breaks[lineCount][wordCount].cost
         guard cost.isFinite else { return nil }
-        if balance, cost >= pending.reduce(0.0, { $0 + penalty($1.width) }) { return nil }
+        if balance, cost >= pending.reduce(0.0, { $0 + penalty(extent($1)) }) { return nil }
 
         var result: [InlineLine] = []
         var end = wordCount
@@ -1711,7 +1809,8 @@ private struct InlineLineAccumulator {
                         of: text[words[start].items.lowerBound..<words[end - 1].items.upperBound]
                     ),
                     width: usedWidth(from: start, to: end),
-                    separator: pending[line - 1].separator
+                    separator: pending[line - 1].separator,
+                    indentation: pending[line - 1].indentation
                 )
             )
             end = start
@@ -1724,17 +1823,22 @@ private struct InlineLineAccumulator {
         separator = line.separator
         used = line.width
         hanging = line.hanging
+        indentation = line.indentation
+        endsParagraph = line.endsParagraph
         paintCurrentLine()
     }
 
     private mutating func paintCurrentLine() {
+        justifyLine()
         let (positions, height, rootBaseline) = alignLine()
         decorationSpans.removeAll(keepingCapacity: true)
         let elide =
             used - hanging > limit && container.overflow.clipsX && container["text-overflow"] == "ellipsis"
         if elide { transition(to: []) }
         let lineStart = container.lines.count
-        var x = left + alignedX(for: used - hanging)
+        // Text that starts at the right edge has its indent there.
+        let indented = alignment.isRightToLeft ? left : left + indentation
+        var x = indented + alignment.offset(of: available - (used - hanging), isLast: endsParagraph)
         let lineEnd = x + used
         // Find the closing edges before emitting backgrounds. A continued
         // inline has no opening edge on this line, so reopen its ancestors
@@ -2025,13 +2129,14 @@ private struct InlineLineAccumulator {
         var markerFont = container.font
         let markerWidth = engine.textWidth("…", box: container) { _, font, _, _ in markerFont = font }
         let rtl = container["direction"] == "rtl" && !items.contains(where: \.isAtomic)
-        let edge = rtl ? left + width : left
-        let limit = width - markerWidth
+        let line = alignment.isRightToLeft ? left : left + indentation
+        let edge = rtl ? line + available : line
+        let limit = available - markerWidth
         var retained = 0.0
         var firstText = items.first?.isAtomic != true
         for (index, item) in items.enumerated() where item.isAtomic {
             let box = item.box
-            let end = box.frame.maxX + box.margin.right - left
+            let end = box.frame.maxX + box.margin.right - line
             if index == 0 || end <= limit {
                 retained = max(retained, end)
             } else {
@@ -2040,11 +2145,11 @@ private struct InlineLineAccumulator {
         }
 
         func reversed(_ rect: CGRect) -> CGRect {
-            let start = max(rect.minX + width - used, edge - limit)
+            let start = max(rect.minX + available - used, edge - limit)
             return CGRect(
                 x: start,
                 y: rect.minY,
-                width: rect.maxX + width - used - start,
+                width: rect.maxX + available - used - start,
                 height: rect.height
             )
         }
@@ -2054,9 +2159,9 @@ private struct InlineLineAccumulator {
             for command in ordered {
                 switch command {
                 case .text(let string, let font, let color, var origin, let spacing):
-                    if !rtl, !firstText, origin.x - left >= limit { continue }
+                    if !rtl, !firstText, origin.x - line >= limit { continue }
                     let advance = engine.runWidth(string, font: font, spacing: spacing)
-                    let offset = rtl ? used - (origin.x - left) - advance : origin.x - left
+                    let offset = rtl ? used - (origin.x - line) - advance : origin.x - line
                     let remaining = limit - offset
                     let keepFirst = firstText
                     firstText = false
@@ -2102,7 +2207,7 @@ private struct InlineLineAccumulator {
         // Decorations end with the last visible text.
         if !rtl { visible = visible.compactMap { $0.clippingFills(to: edge + retained) } }
         container.ellipsized?.lines.append(contentsOf: visible)
-        guard retained < width else { return }
+        guard retained < available else { return }
         let x = rtl ? edge - retained - markerWidth : edge + retained
         container.ellipsized?.lines.append(
             .text(
@@ -2173,12 +2278,14 @@ private struct InlineLineAccumulator {
         }
     }
 
-    private func alignedX(for used: Double) -> Double {
-        switch container["text-align"].lowercased() {
-        case "right", "end": return max(0, width - used)
-        case "center": return max(0, (width - used) / 2)
-        default: return 0
-        }
+    private mutating func justifyLine() {
+        guard (endsParagraph ? alignment.last : alignment.line) == .justify else { return }
+        let room = available - (used - hanging)
+        guard
+            let spread = alignment.justification.distribute(room, over: items, measure: { measure($0) })
+        else { return }
+        items = spread
+        used += room
     }
 
     /// Resolve every box once in its nearest aligned subtree. A top or bottom

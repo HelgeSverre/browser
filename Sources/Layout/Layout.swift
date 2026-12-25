@@ -1148,6 +1148,9 @@ final class Box {
             computed[property] = "\(pixels)px"
             return pixels
         }
+        if let indent = style["text-indent"] {
+            computed["text-indent"] = TextIndent.computed(indent, lengths: lengths)
+        }
         spacing = TextSpacing(
             letter: resolvedSpacing("letter-spacing"),
             word: resolvedSpacing("word-spacing")
@@ -1858,6 +1861,10 @@ final class Engine {
             for property in Self.textInheritedProperties {
                 style[property] = inherited[property]
             }
+            // Text in a flex or grid container lays out its own lines.
+            if let parent, parent.isFlex || parent.isGrid || parent.display == "contents" {
+                for property in Self.blockInheritedProperties { style[property] = inherited[property] }
+            }
             return style
         }
 
@@ -2156,6 +2163,10 @@ final class Engine {
         "cursor", "pointer-events", "visibility",
     ]
 
+    private static let blockInheritedProperties = [
+        "text-align", "text-align-last", "text-justify", "text-indent", "direction",
+    ]
+
     private static let paintOnlyProperties: Set<String> = [
         "accent-color", "background-attachment", "background-blend-mode", "background-clip",
         "background-color", "background-image", "background-origin", "background-position",
@@ -2344,7 +2355,8 @@ final class Engine {
         if let cached = minimumWidths[key] { return cached }
         let result: Double
         if isText {
-            result = minimumTextWidth(box)
+            var start = TextIndent.LineStart.first
+            result = minimumTextWidth(box, indent: TextIndent(box, basis: 0), start: &start)
             minimumWidths[key] = result
             return result
         }
@@ -2388,6 +2400,9 @@ final class Engine {
                 percentagesAreAuto: true,
                 constraint: .minContent
             )
+        } else if let indent = TextIndent(box, basis: 0) {
+            var start = TextIndent.LineStart.first
+            content = minimumIndentedWidth(of: box, width: available, indent: indent, start: &start)
         } else {
             for child in box.children where !child.outOfFlow {
                 let childWidth = minimumIntrinsicWidth(of: child, width: available)

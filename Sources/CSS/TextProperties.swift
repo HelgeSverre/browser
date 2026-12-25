@@ -18,10 +18,33 @@ extension CSSPropertyValue {
             return keyword(input, in: decorationStyles)
         case "text-decoration-thickness":
             return keyword(input, in: ["auto", "from-font"]) ?? (isLengthOrPercentage(input) ? input : nil)
+        case "text-align":
+            return keyword(input, in: alignments.union(["match-parent"]))
+                ?? keyword(input, in: ["-webkit-left", "-webkit-right", "-webkit-center"])
+        case "text-align-last":
+            return keyword(input, in: alignments.union(["auto"]))
+        case "text-justify":
+            // CSS Text 3 §6.4: `distribute` is a legacy name for `inter-character`.
+            return keyword(input, in: ["auto", "none", "inter-word", "inter-character", "distribute"])
+        case "text-indent":
+            let keywords = ["hanging", "each-line"].filter(tokens.contains)
+            let lengths = splitWhitespace(input).filter { !keywords.contains($0.asciiLowercased) }
+            guard lengths.count == 1, tokens.count == keywords.count + 1,
+                let length = lengthOrPercentage(lengths[0])
+            else { return nil }
+            return ([length] + keywords).joined(separator: " ")
         default:
             return input
         }
     }
+
+    private static func lengthOrPercentage(_ input: String) -> String? {
+        guard isLengthOrPercentage(input) else { return nil }
+        guard let value = primitive(input) else { return input }
+        return serialize(value.number) + (value.number == 0 && value.unit.isEmpty ? "px" : value.unit)
+    }
+
+    private static let alignments: Set<String> = ["start", "end", "left", "right", "center", "justify"]
 
     private static let decorationLines = ["underline", "overline", "line-through", "blink"]
     private static let decorationStyles: Set<String> = ["solid", "double", "dotted", "dashed", "wavy"]
