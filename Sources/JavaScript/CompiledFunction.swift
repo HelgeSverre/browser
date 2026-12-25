@@ -82,78 +82,56 @@ enum JSCompiledEnvironment {
 
 /// The bindings that a compiled environment record starts with.
 ///
-/// Every record of one layout declares the same names in the same order in a table of the same
-/// size, which gives each name one bucket. A reference that has found the bucket in one record
-/// reads it in every other without comparing the name again.
+/// Every record of one layout starts with the same names in the same slots, which it shares with the
+/// layout. A reference that has found the slot in one record reads it in every other without comparing
+/// the name again.
 final class JSEnvironmentLayout {
-    struct Name {
-        let identifier: JSIdentifier
-        let packed: PackedASCII
-        /// The binding before any code of the scope has run.
-        let initial: JSScope.Binding
-    }
-
-    let names: [Name]
-    /// Functions that the scope declares after other code of it can have run. The table only
-    /// reserves room for them, so that a use before the declaration finds an outer binding.
-    let reserved: Int
-    let capacity: Int
-    /// Whether every record has its names in the same buckets.
-    let isFixed: Bool
+    /// The bindings before any code of the scope has run.
+    private(set) var bindings = JSBindings()
+    /// The layout has a name of its own, even if a record gets it only later.
+    let isEmpty: Bool
 
     /// `variables` and `functions` start as `undefined`, `lexicals` without a value.
+    ///
+    /// Functions that the scope declares after other code of it can have run get no binding here, so
+    /// that a use before the declaration finds an outer binding.
     init(
         variables: [JSIdentifier] = [],
         lexicals: [JSLexicalName] = [],
         functions: [String] = [],
         declaresFunctionsLater: Bool = false
     ) {
-        var seen = Set<String>()
-        var names: [Name] = []
-        var isFixed = true
-        func add(_ identifier: JSIdentifier, _ initial: JSScope.Binding) {
-            guard seen.insert(identifier.name).inserted else { return }
-            if identifier.packed == nil { isFixed = false }
-            names.append(
-                Name(identifier: identifier, packed: identifier.packed ?? PackedASCII(), initial: initial)
+        for identifier in variables where !bindings.contains(identifier) {
+            bindings[identifier] = JSScope.Binding(value: .undefined)
+        }
+        for lexical in lexicals where bindings[lexical.name] == nil {
+            bindings[lexical.name] = JSScope.Binding(
+                value: .undefined,
+                initialized: false,
+                mutable: !lexical.isConstant,
+                lexical: true
             )
         }
-        for identifier in variables { add(identifier, JSScope.Binding(value: .undefined)) }
-        for lexical in lexicals {
-            add(
-                JSIdentifier(lexical.name),
-                JSScope.Binding(
-                    value: .undefined,
-                    initialized: false,
-                    mutable: !lexical.isConstant,
-                    lexical: true
-                )
-            )
-        }
-        var reserved = 0
-        for name in functions where !seen.contains(name) {
+        var addsNames = false
+        for name in functions where bindings[name] == nil {
             if declaresFunctionsLater {
-                seen.insert(name)
-                reserved += 1
+                addsNames = true
             } else {
-                add(JSIdentifier(name), JSScope.Binding(value: .undefined))
+                bindings[name] = JSScope.Binding(value: .undefined)
             }
         }
-        self.names = names
-        self.reserved = reserved
-        self.isFixed = isFixed && reserved == 0
-        capacity = FastStringMap<JSString, JSScope.Binding>.capacity(forNames: names.count)
+        isEmpty = bindings.isEmpty && !addsNames
+        // A record that gains a name can hide one that a nested record has found further out.
+        if !addsNames { bindings.fix() }
     }
-
-    var isEmpty: Bool { names.isEmpty && reserved == 0 }
 }
 
 /// The state of one running compiled function. Every field is plain memory, so entering and
 /// leaving a function counts no references for the frame itself.
 struct JSFrame {
     let registers: UnsafeMutablePointer<JSValue>
-    /// The header of the innermost environment record, from `JSScope.reference`. A block that
-    /// creates a record holds it while this points to it.
+    /// The innermost environment record, from `JSScope.reference`. A block that creates a record
+    /// holds it while this points to it.
     var scope: UnsafeMutableRawPointer
     /// The source site being evaluated, for traces.
     var site: Unmanaged<JSSourceSite>?
@@ -514,7 +492,7 @@ extension JSInterpreter {
             }
             if code.needsReceiver { scope.thisValue = this }
         }
-        if !layout.isEmpty { scope.install(layout, token: token) }
+        if !layout.isEmpty { scope.install(layout) }
         frame.pointee.scope = scope.reference
         defer { recycleScopeIfUnregistered(scope) }
         return try withExtendedLifetime(scope) { try runBody(code, frame) }

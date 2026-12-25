@@ -10,7 +10,28 @@ enum JSVariableKind {
 }
 
 /// A stable identity for the lexical layout created at one source position.
-final class JSLayoutToken {}
+final class JSLayoutToken {
+    private var names = JSRepeatedNames()
+
+    /// Runs `body`, which declares the names of this layout in an empty scope.
+    func declareNames(in scope: JSScope, _ body: () -> Void) {
+        names.begin(scope)
+        body()
+        names.finish(scope)
+    }
+}
+
+/// The names that every scope of one origin declares. The first scope collects them, and the others
+/// start with the same list.
+struct JSRepeatedNames {
+    private var names: JSBindingNames?
+
+    /// Declares the names in an empty scope as variables without a value.
+    func begin(_ scope: JSScope) { if let names { scope.bindings.declare(names) } }
+
+    /// Remembers the names that a scope has got since `begin`.
+    mutating func finish(_ scope: JSScope) { if names == nil { names = scope.bindings.names } }
+}
 
 struct JSLexicalName {
     let name: String
@@ -114,6 +135,8 @@ final class JSFunctionNode {
     /// One scope whose bindings layout matches this function and whose call has
     /// completed without escaping. Reusing it avoids rebuilding the table.
     var reusableScope: JSScope?
+    /// The names of the scope of a call that the syntax-tree evaluator runs.
+    var scopeNames = JSRepeatedNames()
     /// How the names of this function relate to the code around and inside it, once analyzed.
     var names: JSFunctionNames?
     var compiled: JSCompiledFunction? {

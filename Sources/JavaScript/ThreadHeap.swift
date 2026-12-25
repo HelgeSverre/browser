@@ -287,9 +287,17 @@ extension JSObject {
 extension JSScope {
     /// Releases every reference the record holds. Only its `deinit` calls this.
     func destroyContents() {
+        let isDeep = holdsValue { !$0.isShallow }
+        var parent = takeParent()
+        if let reference = parent, !reference.isOnlyReference {
+            reference.release()
+            parent = nil
+        }
+        // Otherwise the fields release what is left in place.
+        guard isDeep || parent != nil else { return }
         let heap = JSThreadHeap.current
-        bindings.forEachOwnedValue { heap.takeObject(from: &$0.value) }
-        takeReferences(heap)
+        if isDeep { takeReferences(heap) }
+        if let parent { heap.discard(parent) }
         heap.drain()
     }
 }

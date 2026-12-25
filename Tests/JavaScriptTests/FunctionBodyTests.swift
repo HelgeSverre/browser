@@ -67,13 +67,16 @@ struct FunctionBodyTests {
               function counter() { var n = 0; function up() { return ++n; } return up; }
               const x = counter(), y = counter(); x(); x(); y();
               out.push(x() + ':' + y());
+              function long(aNameOfMoreThanSixteenBytes) { let é = 1, n = 2; return () => (aNameOfMoreThanSixteenBytes += é) + n; }
+              const add = long(1), other = long(5); add();
+              out.push(add() + ':' + other());
               return out.join();
             })()
             """
         )
         #expect(
             result.description
-                == "stringfunction,stringfunction,291,cbf,cbf,2s10:01:21,2d0:01:22,ReferenceError1,ReferenceError1,3:2"
+                == "stringfunction,stringfunction,291,cbf,cbf,2s10:01:21,2d0:01:22,ReferenceError1,ReferenceError1,3:2,5:8"
         )
     }
 

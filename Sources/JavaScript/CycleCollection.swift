@@ -564,28 +564,6 @@ extension JSDataView: JSReferenceHolder {
     func visitReferences(_ graph: inout JSReferenceGraph) { graph.visit(bufferObject) }
 }
 
-extension JSScope: JSReferenceHolder {
-    package var referenceKind: JSReferenceKind { .scope }
-
-    func visitReferences(_ graph: inout JSReferenceGraph) {
-        bindings.claimStorage()
-        imports.claimStorage()
-        resources.claimStorage()
-        for resource in resources {
-            graph.visit(resource.value)
-            graph.visit(resource.method)
-        }
-        graph.visit(parent)
-        graph.visit(object)
-        graph.visit(thisValue)
-        graph.visit(importMeta)
-        graph.visit(function)
-        graph.visit(newTarget)
-        bindings.forEachValue { graph.visit($0.value) }
-        for target in imports.values { graph.visit(target.scope) }
-    }
-}
-
 extension JSClassElements: JSReferenceHolder {
     func visitReferences(_ graph: inout JSReferenceGraph) {
         privateMethods.claimStorage()

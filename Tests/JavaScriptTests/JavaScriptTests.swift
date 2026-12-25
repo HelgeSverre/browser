@@ -3093,6 +3093,38 @@ struct JavaScriptTests {
         #expect([copy["alpha"], copy["beta"], copy[long], copy["gamma"]] == [1, 2, 3, nil])
     }
 
+    @Test("scopes that start with the same names change independently", arguments: [2, 40])
+    func scopesShareNames(count: Int) {
+        let names = (0..<count).map { "n\($0)" } + ["aNameOfMoreThanSixteenBytes"]
+        let first = JSScope(parent: nil)
+        for (index, name) in names.enumerated() { first.declare(name, .number(Double(index))) }
+        let second = JSScope(parent: nil)
+        second.copyBindings(of: first)
+        func numbers(_ scope: JSScope) -> [Double?] {
+            (names + ["added"]).map { name in
+                guard case .number(let number)? = scope.binding(named: name)?.value else { return nil }
+                return number
+            }
+        }
+        let initial = names.indices.map { Double($0) as Double? } + [nil]
+        #expect(numbers(second) == initial)
+
+        // Names that come and go take the place of each other.
+        for _ in 0..<200 {
+            second.setBinding(named: "n1", nil)
+            second.declare("added", .number(-1))
+            #expect(second.binding(named: "n1") == nil)
+            second.setBinding(named: "added", nil)
+            second.declare("n1", .number(-2))
+        }
+        second.setBinding(named: names[count], nil)
+        second.declare("added", .number(-3))
+        first.declare("n0", .number(-4))
+        #expect(numbers(second) == [0, -2] + initial[2..<count] + [nil, -3])
+        #expect(numbers(first) == [-4] + initial[1...])
+        #expect(Set(second.bindings.keys.map(\.text)) == Set(names.dropLast() + ["added"]))
+    }
+
     @Test("a cache can identify where an object has a property unless something else can supply it")
     func objectShapeIdentity() throws {
         let context = JSContext()
