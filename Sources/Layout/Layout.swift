@@ -887,6 +887,8 @@ final class Box {
     var flowOffsetY = 0.0
     let overflow: Overflow
     var overflowExtent = CGSize.zero
+    /// How far lines that start at the right edge continue past the left one.
+    var startOverflow = 0.0
     var scrollOffset = CGPoint.zero
     var propagatesOverflowToViewport = false
     /// Retain subpixel wheel input between events without shifting painted content.
@@ -2483,6 +2485,7 @@ final class Engine {
         guard NativeStackLimit().hasSpace else { return }
         prepare(box, width: width)
         box.overflowExtent = .zero
+        box.startOverflow = 0
         box.ellipsized = nil
         box.lines.removeAll(keepingCapacity: true)
         box.textStrokes.removeAll(keepingCapacity: true)

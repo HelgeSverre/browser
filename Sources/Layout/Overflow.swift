@@ -112,6 +112,10 @@ extension Box {
                     || ((node.tag == "#document" || child.propagatesOverflowToViewport)
                         && child.overflow.allowsWheelY)
                 ? child.overflowExtent.height : 0
+            if child.startOverflow > 0, !child.overflow.clipsX {
+                let edge = child.frame.minX + child.border.left + child.padding.left
+                startOverflow = max(startOverflow, child.startOverflow - edge)
+            }
             overflowExtent.width = max(overflowExtent.width, child.frame.maxX + right - used.width)
             overflowExtent.height = max(overflowExtent.height, child.frame.maxY + below - used.height)
         }
@@ -138,6 +142,18 @@ extension Box {
         if scrollOffset != previous { offsets[node] = scrollOffset }
     }
 
+    /// Content past the left edge scrolls into view only where lines start at the right one.
+    /// The viewport takes its direction from the root element.
+    private var reachableStartOverflow: Double {
+        guard startOverflow > 0 else { return 0 }
+        let source = node.tag == "#document" ? children.first { $0.node.tag == "html" } : self
+        return source?["direction"].lowercased() == "rtl" ? startOverflow : 0
+    }
+
+    var scrollableExtent: CGSize {
+        CGSize(width: overflowExtent.width + reachableStartOverflow, height: overflowExtent.height)
+    }
+
     // CSSOM offsets start at zero even when an axis starts at the far edge.
     // Keep them signed in the document store and translate only when positioning content.
     private var scrollOrigin: CGPoint {
@@ -153,8 +169,9 @@ extension Box {
     /// The far edge of each signed scroll range. Fractional overflow may
     /// leave no movement at all after snapping to the backing pixel grid.
     fileprivate var scrollLimit: CGPoint {
-        guard overflowExtent != .zero else { return .zero }
-        let origin = scrollOrigin
+        guard scrollableExtent != .zero else { return .zero }
+        var origin = scrollOrigin
+        origin.x += reachableStartOverflow
         let port = frame.inset(by: border).size
         // Scrollable area and padding box snap independently to backing
         // pixels. On a reversed axis, keep the fractional layout origin

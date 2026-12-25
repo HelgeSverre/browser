@@ -44,7 +44,7 @@ struct LineAlignment {
             switch box["text-justify"] {
             case "none": .none
             case "inter-word": .interWord
-            case "inter-character", "distribute": .interCharacter
+            case "inter-character": .interCharacter
             default: .auto
             }
     }
@@ -52,12 +52,14 @@ struct LineAlignment {
     /// Whether the last line needs to know that nothing follows it.
     var distinguishesLastLine: Bool { line != last }
 
-    /// The room for text that does not fill the line. A line without room starts at its left edge.
+    /// The room to the left of the text. Text that is too long keeps its start edge
+    /// and continues past the other one (CSS Text 3 §6.1).
     func offset(of room: Double, isLast: Bool) -> Double {
-        switch isLast ? last : line {
+        guard room > 0 else { return isRightToLeft ? room : 0 }
+        return switch isLast ? last : line {
         case .left, .justify: 0
-        case .center: max(0, room / 2)
-        case .right: max(0, room)
+        case .center: room / 2
+        case .right: room
         }
     }
 }

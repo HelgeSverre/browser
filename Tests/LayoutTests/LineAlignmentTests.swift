@@ -20,6 +20,10 @@ struct LineAlignmentTests {
             ("aa bb", "text-align-last:end", [[5]]),
             ("aa bb", "direction:rtl", [[5, 8]]),
             ("aa bb", "direction:rtl; text-align:end", [[0, 3]]),
+            // A word without room keeps its start edge.
+            ("aaaaaaaaaaaa", "direction:rtl", [[-2]]),
+            ("aaaaaaaaaaaa", "direction:rtl; text-align:center", [[-2]]),
+            ("aaaaaaaaaaaa", "text-align:right", [[0]]),
             ("<p style='direction:ltr; text-align:match-parent'>aa</p>", "direction:rtl", [[8]]),
             ("aa b cc ddd", "text-align:justify", [[0, 4.5, 8], [0]]),
             ("aa b cc ddd", "text-align:justify; text-justify:none", [[0, 3, 5], [0]]),
@@ -129,15 +133,44 @@ struct LineAlignmentTests {
         }
     }
 
-    @Test func textMovedOutOfItsBoxAddsNoScrollOverflow() {
+    @Test(arguments: ["ltr", "rtl"])
+    func textMovedOutOfItsBoxAddsNoScrollOverflow(direction: String) {
         let document = HTMLParser.parse("<!doctype html><section>aa bb</section>")
-        let layout = layout(document, style: "text-indent:-9999px; overflow:auto", columns: 4)
+        let style = "text-indent:-9999px; overflow:auto; direction:\(direction)"
         var bounds: [CGRect] = []
-        layout.root.visitStyleTree { box in
-            #expect(box.overflowExtent == .zero)
+        layout(document, style: style, columns: 4).root.visitStyleTree { box in
+            #expect(box.scrollableExtent == .zero)
             bounds += box.textSources.map(\.bounds)
         }
-        #expect(!bounds.isEmpty && bounds.allSatisfy { $0.maxX < 0 })
+        #expect(!bounds.isEmpty)
+        #expect(bounds.allSatisfy { direction == "rtl" ? $0.minX > 4 * column : $0.maxX < 0 })
+    }
+
+    /// The first line is two columns too long, and the second one ends at the right edge.
+    @Test func linesPastTheLeftEdgeScrollIntoView() throws {
+        let document = HTMLParser.parse(
+            "<!doctype html><section><p style='padding-left:1px'>aaaaaaaaaaaa<br>bb</p></section>"
+        )
+        let style = "direction:rtl; overflow:auto; white-space:nowrap"
+        let layout = layout(document, style: style, columns: 10)
+        var port = layout.root
+        layout.root.visitStyleTree { if $0.node.tag == "section" { port = $0 } }
+        let size = try #require(layout.clientBoxes(scroll: 0)[ObjectIdentifier(port.node)]?.scrollSize)
+        #expect(abs(size.width / column - 12) < 0.05)
+
+        func starts(_ commands: [DrawCommand]) -> [Double] {
+            commands.flatMap { command -> [Double] in
+                switch command {
+                case .text(_, _, _, let origin, _): [(origin.x / column).rounded()]
+                case .group(_, _, let children): starts(children)
+                default: []
+                }
+            }
+        }
+        #expect(starts(layout.paint(scroll: 0).displayList.commands) == [-2, 8])
+        port.setScrollOffset(CGPoint(x: -100, y: 0))
+        #expect(abs(port.scrollOffset.x / column + 2) < 0.1)
+        #expect(starts(layout.paint(scroll: 0).displayList.commands) == [0, 10])
     }
 
     private let column = 16 * 1233.0 / 2048

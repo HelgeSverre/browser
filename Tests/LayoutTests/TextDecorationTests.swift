@@ -134,7 +134,13 @@ struct TextDecorationTests {
         )
         let marker = try #require(runs.last)
         #expect(marker.text == "…")
-        #expect(abs((fills.map(\.rect.maxX).max() ?? 0) - marker.origin.x) < 0.01)
+        let line = fills.reduce(CGRect.null) { $0.union($1.rect) }
+        if direction == "ltr" {
+            #expect(line.minX == 0 && abs(line.maxX - marker.origin.x) < 0.01)
+        } else {
+            let end = marker.origin.x + marker.font.advance(of: "…")
+            #expect(abs(line.minX - end) < 0.01 && abs(line.maxX - 60) < 0.01)
+        }
     }
 
     private func commands(_ content: String, css: String, scale: Double = 1) -> [DrawCommand] {

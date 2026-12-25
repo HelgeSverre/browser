@@ -495,9 +495,13 @@ extension Engine {
         }
         output.flush(.end)
         // Scroll overflow follows logical line advances, independent of glyph snapping.
-        let overflow = output.maxLineEnd - width
-        if overflow > output.tolerance {
-            container.overflowExtent.width = max(container.overflowExtent.width, overflow)
+        // Lines that start at the right edge overflow the left one.
+        if output.alignment.isRightToLeft {
+            if -output.minLineStart > output.tolerance {
+                container.startOverflow = max(container.startOverflow, -output.minLineStart)
+            }
+        } else if output.maxLineEnd - width > output.tolerance {
+            container.overflowExtent.width = max(container.overflowExtent.width, output.maxLineEnd - width)
         }
         return output.cursor - y
     }
@@ -1035,6 +1039,7 @@ private struct InlineLineAccumulator {
     private var ownerCache: [ObjectIdentifier: DOM.Node?] = [:]
     var cursor: Double
     private(set) var maxLineEnd = 0.0
+    private(set) var minLineStart = 0.0
     private let floats: Engine.FloatContext?
     private var deferredFloats: [Box] = []
     private var left = 0.0
@@ -2070,6 +2075,7 @@ private struct InlineLineAccumulator {
             container.ellipsized?.lines.append(contentsOf: container.lines[lineStart...])
         }
         maxLineEnd = max(maxLineEnd, x - hanging)
+        minLineStart = min(minLineStart, lineLeft)
         cursor += height
         clamp?.endLine(at: cursor, restore: restore)
         items.removeAll(keepingCapacity: true)
@@ -2134,41 +2140,34 @@ private struct InlineLineAccumulator {
     private func appendEllipsizedLine(from start: Int, at line: Double, baseline: Double, clamps: Bool) {
         var markerFont = container.font
         let markerWidth = engine.textWidth("…", box: container) { _, font, _, _ in markerFont = font }
-        let rtl = container["direction"] == "rtl" && !items.contains(where: \.isAtomic)
-        // A line that overflows does so at its left edge.
-        let edge = rtl ? line + min(used, available) : line
-        let shift = rtl ? edge - line - used : 0
+        let rtl = alignment.isRightToLeft
+        let content = used - hanging
+        // The start edge of the text. The marker replaces what follows at the other end.
+        let edge = rtl ? line + content : line
         let limit = available - markerWidth
+        let first = rtl ? items.count - 1 : 0
         var retained = 0.0
-        var firstText = items.first?.isAtomic != true
+        var firstText = (rtl ? items.last : items.first)?.isAtomic != true
         for (index, item) in items.enumerated() where item.isAtomic {
             let box = item.box
-            let end = box.frame.maxX + box.margin.right - line
-            if index == 0 || end <= limit {
+            let end =
+                rtl ? edge - box.frame.minX + box.margin.left : box.frame.maxX + box.margin.right - edge
+            if index == first || end <= limit {
                 retained = max(retained, end)
             } else {
                 container.ellipsized?.hidden.insert(ObjectIdentifier(box))
             }
         }
 
-        func reversed(_ rect: CGRect) -> CGRect {
-            let start = max(rect.minX + shift, edge - limit)
-            return CGRect(
-                x: start,
-                y: rect.minY,
-                width: rect.maxX + shift - start,
-                height: rect.height
-            )
-        }
         func truncate(_ commands: ArraySlice<DrawCommand>) -> [DrawCommand] {
             var visible: [DrawCommand] = []
             let ordered = rtl ? ArraySlice(commands.reversed()) : commands
             for command in ordered {
                 switch command {
                 case .text(let string, let font, let color, var origin, let spacing):
-                    if !rtl, !firstText, origin.x - line >= limit { continue }
+                    if !rtl, !firstText, origin.x - edge >= limit { continue }
                     let advance = engine.runWidth(string, font: font, spacing: spacing)
-                    let offset = rtl ? used - (origin.x - line) - advance : origin.x - line
+                    let offset = rtl ? edge - origin.x - advance : origin.x - edge
                     let remaining = limit - offset
                     let keepFirst = firstText
                     firstText = false
@@ -2190,12 +2189,6 @@ private struct InlineLineAccumulator {
                     retained = max(retained, offset + length)
                     if rtl { origin.x = edge - offset - length }
                     visible.append(.text(painted, font, color, origin: origin, spacing: spacing))
-                case .fill(var rect, let color, let radii):
-                    if rtl { rect = reversed(rect) }
-                    if rect.size.width > 0 { visible.append(.fill(rect, color, radii: radii)) }
-                case .tile(let image, let rect, let pattern) where rtl:
-                    let rect = reversed(rect)
-                    if rect.size.width > 0 { visible.append(.tile(image, rect, pattern: pattern)) }
                 case .group(_, let effects, let children):
                     let group = visible.count
                     // A shadow repeats the run that follows it and must not
@@ -2211,11 +2204,14 @@ private struct InlineLineAccumulator {
             return visible
         }
         // A line that leaves room for the marker keeps all of its text.
-        let fits = clamps && used - hanging <= limit
-        if fits { retained = used - hanging }
+        let fits = clamps && content <= limit
+        if fits { retained = content }
         var visible = fits ? Array(container.lines[start...]) : truncate(container.lines[start...])
         // Decorations end with the last visible text.
-        if !rtl, !fits { visible = visible.compactMap { $0.clippingFills(to: edge + retained) } }
+        if !fits {
+            let extent = rtl ? edge - retained ... .infinity : -.infinity...edge + retained
+            visible = visible.compactMap { $0.clippingFills(to: extent) }
+        }
         container.ellipsized?.lines.append(contentsOf: visible)
         guard clamps || retained < available else { return }
         let x = rtl ? edge - retained - markerWidth : edge + retained
@@ -2569,21 +2565,24 @@ extension DrawCommand {
         )
     }
 
-    /// The command without the part of its fills beyond the edge, or nil when nothing remains.
-    fileprivate func clippingFills(to edge: Double) -> DrawCommand? {
-        func clipped(_ rect: CGRect) -> CGRect {
-            CGRect(x: rect.minX, y: rect.minY, width: min(rect.width, edge - rect.minX), height: rect.height)
+    /// The command without the part of its fills outside the extent, or nil when nothing remains.
+    fileprivate func clippingFills(to extent: ClosedRange<Double>) -> DrawCommand? {
+        func clipped(_ rect: CGRect) -> CGRect? {
+            let start = max(rect.minX, extent.lowerBound)
+            let end = min(rect.maxX, extent.upperBound)
+            guard start < end else { return nil }
+            return CGRect(x: start, y: rect.minY, width: end - start, height: rect.height)
         }
         switch self {
-        case .fill(let rect, _, _) where rect.minX >= edge: return nil
-        case .tile(_, let rect, _) where rect.minX >= edge: return nil
-        case .fill(let rect, let color, let radii): return .fill(clipped(rect), color, radii: radii)
-        case .tile(let image, let rect, let pattern): return .tile(image, clipped(rect), pattern: pattern)
+        case .fill(let rect, let color, let radii):
+            return clipped(rect).map { .fill($0, color, radii: radii) }
+        case .tile(let image, let rect, let pattern):
+            return clipped(rect).map { .tile(image, $0, pattern: pattern) }
         case .group(let bounds, let effects, let commands):
             return .group(
                 bounds: bounds,
                 effects: effects,
-                commands: commands.compactMap { $0.clippingFills(to: edge) }
+                commands: commands.compactMap { $0.clippingFills(to: extent) }
             )
         default: return self
         }
