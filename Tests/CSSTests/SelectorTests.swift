@@ -1017,4 +1017,63 @@ import Testing
         p.append(Node(tag: "span"))
         #expect(!empty.matches(p))
     }
+
+    @Test(
+        "Quirks mode matches class and ID selectors ASCII case-insensitively across indexes and Bloom filter"
+    )
+    func quirksModeClassAndIDMatching() {
+        func makeTree(quirks: Bool) -> (
+            document: Node, parent: Node, child: Node, nonASCII: Node, mixedASCII: Node
+        ) {
+            let document = Node(tag: "#document")
+            document.quirksMode = quirks
+            let parent = Node(tag: "div", attributes: ["class": "outer", "id": "rootid"])
+            let child = Node(tag: "span", attributes: ["class": "alpha beta", "id": "target"])
+            let nonASCII = Node(tag: "p", attributes: ["class": "café"])
+            let mixedASCII = Node(tag: "p", attributes: ["class": "Café"])
+            document.append(parent)
+            parent.append(child)
+            parent.append(nonASCII)
+            parent.append(mixedASCII)
+            return (document, parent, child, nonASCII, mixedASCII)
+        }
+
+        let sheet = StyleSheet(
+            """
+            .ALPHA { color: rgb(1, 0, 0); }
+            #TARGET { background-color: rgb(2, 0, 0); }
+            .OUTER .BETA { border-top-color: rgb(3, 0, 0); }
+            #RootID .Alpha#Target { border-bottom-color: rgb(4, 0, 0); }
+            .cafÉ { outline-color: rgb(5, 0, 0); }
+            .CAFé { border-left-color: rgb(6, 0, 0); }
+            """,
+            viewportWidth: 800
+        )
+
+        let quirks = makeTree(quirks: true)
+        #expect(ElementSelector(".ALPHA").matches(quirks.child))
+        #expect(ElementSelector("#TARGET").matches(quirks.child))
+        #expect(ElementSelector(".OUTER .BETA").matches(quirks.child))
+        #expect(ElementSelector("#RootID .Alpha#Target").matches(quirks.child))
+        #expect(!ElementSelector(".cafÉ").matches(quirks.nonASCII))
+        #expect(ElementSelector(".CAFé").matches(quirks.mixedASCII))
+        let quirksStyle = sheet.style(for: quirks.child)
+        #expect(quirksStyle["color"] == "rgb(1, 0, 0)")
+        #expect(quirksStyle["background-color"] == "rgb(2, 0, 0)")
+        #expect(quirksStyle["border-top-color"] == "rgb(3, 0, 0)")
+        #expect(quirksStyle["border-bottom-color"] == "rgb(4, 0, 0)")
+        #expect(sheet.style(for: quirks.nonASCII)["outline-color"] == nil)
+        #expect(sheet.style(for: quirks.mixedASCII)["border-left-color"] == "rgb(6, 0, 0)")
+
+        let standards = makeTree(quirks: false)
+        #expect(!ElementSelector(".ALPHA").matches(standards.child))
+        #expect(!ElementSelector("#TARGET").matches(standards.child))
+        #expect(!ElementSelector(".OUTER .BETA").matches(standards.child))
+        let standardsStyle = sheet.style(for: standards.child)
+        #expect(standardsStyle["color"] == nil)
+        #expect(standardsStyle["background-color"] == nil)
+        #expect(standardsStyle["border-top-color"] == nil)
+        #expect(standardsStyle["border-bottom-color"] == nil)
+        #expect(sheet.style(for: standards.mixedASCII)["border-left-color"] == nil)
+    }
 }

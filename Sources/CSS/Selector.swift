@@ -139,8 +139,33 @@ func forEachSelectorToken(_ text: String, _ visit: (Substring) -> Void) {
     }
 }
 
+private func matchesASCII(_ lhs: some StringProtocol, _ rhs: some StringProtocol, caseInsensitive: Bool)
+    -> Bool
+{
+    guard caseInsensitive else { return lhs == rhs }
+    let a = lhs.utf8
+    let b = rhs.utf8
+    guard a.count == b.count else { return false }
+    var ia = a.startIndex
+    var ib = b.startIndex
+    while ia < a.endIndex {
+        var ba = a[ia]
+        var bb = b[ib]
+        if ba >= 0x41 && ba <= 0x5A { ba |= 0x20 }
+        if bb >= 0x41 && bb <= 0x5A { bb |= 0x20 }
+        if ba != bb { return false }
+        a.formIndex(after: &ia)
+        b.formIndex(after: &ib)
+    }
+    return true
+}
+
 /// Fast ASCII byte-equality membership check with canonical fallback for non-ASCII targets.
-private func containsSelectorToken(_ list: String, _ target: String) -> Bool {
+private func containsSelectorToken(
+    _ list: String,
+    _ target: String,
+    asciiCaseInsensitive: Bool = false
+) -> Bool {
     let targetBytes = target.utf8
     let targetCount = targetBytes.count
     guard targetCount > 0 else { return false }
@@ -157,7 +182,9 @@ private func containsSelectorToken(_ list: String, _ target: String) -> Bool {
         repeat {
             bytes.formIndex(after: &cursor)
         } while cursor < end && !isCSSWhitespaceByte(bytes[cursor])
-        if isASCII {
+        if asciiCaseInsensitive {
+            if matchesASCII(list[start..<cursor], target, caseInsensitive: true) { return true }
+        } else if isASCII {
             if bytes.distance(from: start, to: cursor) == targetCount,
                 bytes[start..<cursor].elementsEqual(targetBytes)
             {
@@ -295,6 +322,7 @@ private struct MatchContext {
     let scope: Node?
     var shadowHost: Node?
     var visitedLink: Node?
+    var isQuirksMode = false
     let stack = NativeStackLimit()
 
     // The host replaces the shadow root for child and descendant selectors,
@@ -322,9 +350,9 @@ struct AncestorFilter {
         init(_ kind: Kind, _ name: some StringProtocol) {
             var hash = (2_166_136_261 ^ kind.rawValue) &* 16_777_619
             for byte in name.utf8 {
-                // SVG and XML names keep their case, so compare tags without it.
-                let isUppercaseTag = kind == .tag && (UInt8(ascii: "A")...UInt8(ascii: "Z")).contains(byte)
-                hash = (hash ^ UInt32(isUppercaseTag ? byte | 0x20 : byte)) &* 16_777_619
+                // Fold ASCII case for tags (SVG/XML keep case) and for quirks-mode IDs/classes.
+                let isUppercaseASCII = (UInt8(ascii: "A")...UInt8(ascii: "Z")).contains(byte)
+                hash = (hash ^ UInt32(isUppercaseASCII ? byte | 0x20 : byte)) &* 16_777_619
             }
             self.hash = hash ^ (hash >> 15)
         }
@@ -559,7 +587,12 @@ struct Selector: Sendable {
         -> Bool
     {
         guard !components.isEmpty else { return false }
-        var context = MatchContext(scope: scope, shadowHost: shadowHost, visitedLink: visited ? node : nil)
+        var context = MatchContext(
+            scope: scope,
+            shadowHost: shadowHost,
+            visitedLink: visited ? node : nil,
+            isQuirksMode: node.nodeDocument?.quirksMode == true
+        )
         return matches(node, context: &context)
     }
 
@@ -568,7 +601,11 @@ struct Selector: Sendable {
     /// shadow tree, where the slotted element matches the compound argument.
     func matchesSlotted(_ node: Node, slot: Node, shadowHost: Node?) -> Bool {
         guard let slottedCompound, slot.namespace == .html, slot.tag == "slot" else { return false }
-        var lightContext = MatchContext(scope: nil, shadowHost: nil)
+        var lightContext = MatchContext(
+            scope: nil,
+            shadowHost: nil,
+            isQuirksMode: node.nodeDocument?.quirksMode == true
+        )
         guard slottedCompound.matches(node, context: &lightContext) else { return false }
         return matchesOriginating(slot, shadowHost: shadowHost)
     }
@@ -588,7 +625,11 @@ struct Selector: Sendable {
         }
         guard matchesOriginating(host, shadowHost: outerShadowHost) else { return false }
         if !partSelector.conditions.isEmpty {
-            var partContext = MatchContext(scope: nil, shadowHost: nil)
+            var partContext = MatchContext(
+                scope: nil,
+                shadowHost: nil,
+                isQuirksMode: partElement.nodeDocument?.quirksMode == true
+            )
             for condition in partSelector.conditions {
                 if !condition.matches(partElement, context: &partContext) { return false }
             }
@@ -819,8 +860,8 @@ private struct Compound: Sendable {
     }
 
     var bucketKey: RuleBucketKey {
-        if let id { return .id(id) }
-        if let name = classes.first { return .class(name) }
+        if let id { return .id(id.asciiLowercased) }
+        if let name = classes.first { return .class(name.asciiLowercased) }
         if let type { return .tag(type) }
         // A positive :is(), :where() or nesting selector requires its subject
         // to match one branch. Only a key shared by every branch is necessary.
@@ -871,10 +912,17 @@ private struct Compound: Sendable {
             let expected = node.usesHTMLCasing ? type : (rawType ?? type)
             if expected != node.tag { return false }
         }
-        if let id, id != node.attributeList["id"] { return false }
+        if let id {
+            guard let actual = node.attributeList["id"],
+                matchesASCII(id, actual, caseInsensitive: context.isQuirksMode)
+            else { return false }
+        }
         if !classes.isEmpty {
             guard let list = node.attributeList["class"] else { return false }
-            for name in classes where !containsSelectorToken(list, name) { return false }
+            for name in classes
+            where !containsSelectorToken(list, name, asciiCaseInsensitive: context.isQuirksMode) {
+                return false
+            }
         }
         for condition in conditions {
             if !condition.matches(node, context: &context) { return false }
