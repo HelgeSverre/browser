@@ -685,8 +685,11 @@ final class ScriptBridge {
         nextTaskDeadline.map { $0 <= timers.now() } ?? false
     }
 
-    func runNextTask(session: BrowserSession, execute: (Node, Result<Response, Error>) throws -> Void) throws
-    {
+    func runNextTask(
+        session: BrowserSession,
+        execute: (Node, Result<Response, Error>) throws -> Void,
+        styleSheet: ((Node, Result<DocumentLoader.LoadedStyleSheet, Error>) throws -> Void)? = nil
+    ) throws {
         let giveOthersTurn = lastTaskWasMedia
         lastTaskWasMedia = false
         // The checkpoint after this task runs them.
@@ -834,7 +837,12 @@ final class ScriptBridge {
                 return
             }
         }
-        if try loader.deliver(before: timers.nextDeadline, now: timers.now(), execute: execute) {
+        if try loader.deliver(
+            before: timers.nextDeadline,
+            now: timers.now(),
+            execute: execute,
+            styleSheet: styleSheet
+        ) {
             return
         }
         if let event = audio.nextDeadline, event <= timers.now(),
