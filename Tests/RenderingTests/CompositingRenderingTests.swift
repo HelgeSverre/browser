@@ -366,4 +366,44 @@ struct CompositingRenderingTests {
         #expect(result == [white, red, white, red, white])
     }
 
+    @Test("A collapsed table row shows none of its content", arguments: renderers)
+    func collapsedRow(metal: Bool) throws {
+        let result = try colors(
+            "<table><tr><td><p></p></td></tr></table>",
+            css:
+                "tr { visibility:collapse } p { width:40px; height:40px; background:red; visibility:visible }",
+            at: [(20, 20)],
+            metal: metal
+        )
+        #expect(result == [[255, 255, 255]])
+    }
+
+    @Test("Shapes in a hidden svg element follow the styles of a user action")
+    func hiddenShapesFollowActions() throws {
+        for style in [
+            "section:hover rect { visibility:visible }", "section:hover svg { visibility:visible }",
+        ] {
+            let document = HTMLParser.parse(
+                "<section><svg width=20 height=20><rect width=20 height=20 fill=red /></svg></section>"
+            )
+            let engine = LayoutEngine(
+                document,
+                css: "body { margin:0 } svg { display:block; visibility:hidden } \(style)",
+                viewport: CGSize(width: 20, height: 20),
+                images: [:],
+                fonts: [:]
+            )
+            let section = try #require(document.descendants.first { $0.tag == "section" })
+            func center() throws -> [UInt8] {
+                Array(rgbaBytes(try SoftwareRenderer.render(engine.paint(scroll: 0).displayList))[840..<843])
+            }
+            #expect(try center() == [255, 255, 255])
+            section.userActionState.insert(.hover)
+            #expect(engine.updateUserActions(.hover))
+            #expect(try center() == [255, 0, 0])
+            section.userActionState.remove(.hover)
+            #expect(engine.updateUserActions(.hover))
+            #expect(try center() == [255, 255, 255])
+        }
+    }
 }

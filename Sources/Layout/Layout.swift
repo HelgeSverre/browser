@@ -2007,7 +2007,7 @@ final class Engine {
         if parent == nil { discardOtherContainerContents() }
         let nodeID = ObjectIdentifier(box.node)
         let isSVGInvalidated = update.invalidatedSVG.contains(nodeID)
-        if isSVGInvalidated { box.image = nil }
+        if isSVGInvalidated { box.discardSVGImage() }
 
         let shouldRecascade: Bool
         let isAncestor: Bool
@@ -2082,6 +2082,7 @@ final class Engine {
                     )
                 }
                 box.cascadedStyle = updated
+                if box.node.tag == "svg", changed.contains("visibility") { box.discardSVGImage() }
                 if !changed.isDisjoint(with: ComputedStyle.stackingProperties) { hasPositionedBoxes = true }
                 for property in changed {
                     if box.animatedBaseStyle[property] != nil {

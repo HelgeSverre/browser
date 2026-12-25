@@ -573,6 +573,7 @@ private final class PaintPass {
         let observe = observesGeometry && retained == nil && !box.isGenerated
         if observe { result.ancestorClips.record(box, parent: observationParent, path: pageClip?.bounds) }
         let isHidden = Box.isVisibilityHidden(visibility)
+        if isHidden, box.isCollapsedTrack { return }
         if isHidden, !Box.isVisibilityHidden(inheritedVisibility), !engine.hasVisibleDescendant(box) {
             return
         }

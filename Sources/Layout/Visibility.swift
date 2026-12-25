@@ -3,14 +3,28 @@ import CoreGraphics
 import DOM
 import Graphics
 
+extension Box {
+    /// CSS 2 §17.5.5. A collapsed row or column shows none of its content.
+    var isCollapsedTrack: Bool {
+        style["visibility"]?.lowercased() == "collapse" && isTableTrack
+    }
+
+    /// The bitmap and the shapes of an `svg` element depend on the styles of its descendants.
+    func discardSVGImage() {
+        image = nil
+        visibleShapes = nil
+    }
+}
+
 /// CSS Display 4 §4. A hidden box paints nothing and receives no clicks, but it keeps its place
 /// in the layout and its descendants can be visible.
 extension Engine {
     func hasVisibleDescendant(_ box: Box) -> Bool {
         if box.node.tag == "svg" { return !visibleShapes(in: box).isEmpty }
         return box.children.contains { child in
-            child.style["visibility"].map { !Box.isVisibilityHidden($0) } == true
-                || hasVisibleDescendant(child)
+            !child.isCollapsedTrack
+                && (child.style["visibility"].map { !Box.isVisibilityHidden($0) } == true
+                    || hasVisibleDescendant(child))
         }
     }
 
