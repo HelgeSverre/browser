@@ -2722,7 +2722,7 @@ import Web
         #expect(page.images["./icon).png"]?.bitmap === original.bitmap)
         #expect(
             result.displayList.commands.contains { command in
-                if case .tile(let tile, _, _) = command { return tile.width == 1 }
+                if case .tile(let tile, _, _, _) = command { return tile.width == 1 }
                 return false
             }
         )
@@ -3245,7 +3245,7 @@ import Web
         #expect(layout.frames[ObjectIdentifier(image)]?.size == natural)
         #expect(
             layout.displayList.commands.contains {
-                if case .tile(_, _, let pattern) = $0 { return pattern.size == natural }
+                if case .tile(_, _, let pattern, _) = $0 { return pattern.size == natural }
                 return false
             }
         )
@@ -3354,7 +3354,7 @@ import Web
             #expect(
                 result.displayList.commands.contains { command in
                     switch command {
-                    case .image(_, let rect, _), .tile(_, let rect, _): return rect.origin == frame.origin
+                    case .image(_, let rect, _), .tile(_, let rect, _, _): return rect.origin == frame.origin
                     default: return false
                     }
                 }

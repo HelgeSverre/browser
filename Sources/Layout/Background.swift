@@ -245,10 +245,11 @@ extension Engine {
             let command: DrawCommand
             if let source {
                 let bitmap = source.bitmap(for: geometry.pattern.size, scale: scale)
+                let sampling = box.imageSampling
                 command =
                     repeats[index] == "no-repeat"
-                    ? .image(bitmap, geometry.bounds)
-                    : .tile(bitmap, geometry.bounds, pattern: geometry.pattern)
+                    ? .image(bitmap, geometry.bounds, sampling: sampling)
+                    : .tile(bitmap, geometry.bounds, pattern: geometry.pattern, sampling: sampling)
             } else if let gradient = Gradient(gradientLayer, box: box, geometry: geometry) {
                 // Painting a hidden fill applies fractional edge coverage twice.
                 // An opaque gradient must cover the same clip without gaps, and

@@ -3040,8 +3040,8 @@ extension DrawCommand {
         switch self {
         case .fill(let rect, let color, let radii):
             return clipped(rect).map { .fill($0, color, radii: radii) }
-        case .tile(let image, let rect, let pattern):
-            return clipped(rect).map { .tile(image, $0, pattern: pattern) }
+        case .tile(let image, let rect, let pattern, let sampling):
+            return clipped(rect).map { .tile(image, $0, pattern: pattern, sampling: sampling) }
         case .group(let bounds, let effects, let commands):
             return .group(
                 bounds: bounds,

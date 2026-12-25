@@ -1924,12 +1924,7 @@ private final class PaintPass {
             if let videoFrame = image.videoFrame {
                 sampling = .video(videoFrame)
             } else {
-                sampling =
-                    switch box["image-rendering"] {
-                    case "pixelated": .pixelated
-                    case "crisp-edges", "optimizespeed": .crispEdges
-                    default: .auto
-                    }
+                sampling = box.imageSampling
             }
             // Resolve the crop from the fitted image's CSS pixel edges.
             // Keep the visible area on the same backing grid as its box.
@@ -2314,4 +2309,14 @@ extension CGRect {
 
 extension GroupEffects {
     fileprivate var currentTransform: Transform3D { transformEffect?(.now).transform ?? transform }
+}
+
+extension Box {
+    var imageSampling: BitmapSampling {
+        switch self["image-rendering"] {
+        case "pixelated": .pixelated
+        case "crisp-edges", "optimizespeed": .crispEdges
+        default: .auto
+        }
+    }
 }

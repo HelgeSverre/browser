@@ -590,7 +590,7 @@ extension DrawCommand {
     var verticalBounds: (minY: Double, maxY: Double)? {
         switch self {
         case .fill(let rect, _, _), .image(_, let rect, _), .gradient(_, let rect),
-            .tile(_, let rect, _):
+            .tile(_, let rect, _, _):
             (rect.minY, rect.maxY)
         case .stroke(let rect, _, let width, _):
             (rect.minY - width / 2, rect.maxY + width / 2)
