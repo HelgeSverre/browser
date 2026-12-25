@@ -166,8 +166,10 @@ enum CSSMathReduction {
                 padding-block-end padding-inline padding-inline-start padding-inline-end flex-basis gap
                 row-gap column-gap grid-gap grid-row-gap grid-column-gap border-radius
                 border-top-left-radius border-top-right-radius border-bottom-right-radius
-                border-bottom-left-radius background-position background-size object-position mask-position
-                mask-size -webkit-mask-position -webkit-mask-size transform-origin perspective-origin
+                border-bottom-left-radius background-position background-position-x background-position-y
+                background-size object-position mask-position mask-size -webkit-mask-position
+                -webkit-mask-position-x -webkit-mask-position-y -webkit-mask-size transform-origin
+                perspective-origin
                 translate text-indent vertical-align letter-spacing word-spacing font-size
                 text-decoration-thickness text-underline-offset scroll-padding scroll-padding-top
                 scroll-padding-right scroll-padding-bottom scroll-padding-left clip-path
