@@ -2425,6 +2425,7 @@ struct StyleSheetTests {
             @counter-style casetest { system: cyclic; symbols: "L"; }
             @counter-style over { system: cyclic; symbols: "1"; }
             @counter-style over { system: cyclic; symbols: "2"; }
+            @counter-style extreme-fix { system: fixed -9223372036854775808; symbols: "Z"; }
             @media (min-width: 500px) { @counter-style wide-only { system: cyclic; symbols: "W"; } }
             """
         let sheet = StyleSheet(css, viewportWidth: 400)
@@ -2459,9 +2460,10 @@ struct StyleSheetTests {
         #expect(CounterStyle.text(for: 2, in: "multi-range", custom: custom) == "2")
         #expect(CounterStyle.text(for: 3, in: "multi-range", custom: custom) == "C")
 
-        // Fallback and extends cycles terminate safely in decimal.
+        // Fallback and extends cycles terminate safely in decimal; extreme fixed offset does not trap.
         #expect(CounterStyle.text(for: 5, in: "loop-a", custom: custom) == "5")
         #expect(CounterStyle.text(for: 1, in: "ext-a", custom: custom) == "1")
+        #expect(CounterStyle.text(for: 1, in: "extreme-fix", custom: custom) == "1")
 
         // Invalid rules rejected; case sensitivity, override order, media gating, and @supports.
         #expect(custom["none"] == nil)

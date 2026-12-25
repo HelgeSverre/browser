@@ -98,7 +98,7 @@ package struct CounterStyle: Sendable {
             text = symbols[index < 0 ? index + symbols.count : index]
         case .fixed(let symbols, let first):
             let index = value &- first
-            guard value >= first, index < symbols.count else { return nil }
+            guard value >= first, index >= 0, index < symbols.count else { return nil }
             text = symbols[index]
         case .symbolic(let symbols):
             guard !symbols.isEmpty, magnitude >= 1 else { return nil }

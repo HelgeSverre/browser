@@ -203,7 +203,9 @@ extension Engine {
         case .none: return nil
         case .string(let string): return string.isEmpty ? nil : .text([.text(string)])
         case .counter(let name):
-            if let shape = MarkerShape(rawValue: name) { return .shape(shape) }
+            if sheet.counterStyles[name] == nil, let shape = MarkerShape(rawValue: name) {
+                return .shape(shape)
+            }
             let counter = GeneratedContent.Item.counter(name: "list-item", separator: nil, style: name)
             let (prefix, suffix) = CounterStyle.affixes(for: name, custom: sheet.counterStyles)
             // The affixes surround the counter in the direction of the marker, which is isolated.

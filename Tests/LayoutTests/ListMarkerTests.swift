@@ -415,6 +415,7 @@ struct ListMarkerTests {
             @counter-style stars { system: symbolic; symbols: "*"; suffix: " "; }
             @counter-style binary { system: numeric; symbols: "0" "1"; pad: 3 "0"; }
             @counter-style ext-stars { system: extends stars; prefix: "<"; }
+            @counter-style disc { system: cyclic; symbols: "#"; suffix: " "; }
             ol.capped { list-style-type: capped; }
             ol.stars { list-style-type: stars; }
             ol.ext-stars { list-style-type: ext-stars; }
@@ -425,11 +426,12 @@ struct ListMarkerTests {
             "<ol class='capped'><li>x<li>y<li>z</ol>"
             + "<ol class='stars'><li>u<li>v</ol>"
             + "<ol class='ext-stars'><li>w</ol>"
+            + "<ul><li>m</ul>"
             + "<p>a</p><p>b</p>"
         // Initial rule's prefix/suffix apply even on item 3 falling back to decimal.
         #expect(
             written(commands(html, css: css))
-                == "[A]x[B]y[3]z*u**v<*w001:a010:b"
+                == "[A]x[B]y[3]z*u**v<*w#m001:a010:b"
         )
         let nested = commands(
             "<ol><li>a<ol><li>b<li>c</ol></ol>",
