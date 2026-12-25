@@ -65,16 +65,25 @@ package struct ServerReply: Sendable {
     let parts: [Data]
     let staysOpen: Bool
     let breaksOff: Bool
+    let breakAfter: AsyncStream<Void>?
 
-    /// - Parameter breaksOff: Drops the connection after the last part, without the end of TLS.
-    package init(_ parts: Data..., staysOpen: Bool = false, breaksOff: Bool = false) {
+    /// - Parameters:
+    ///   - breaksOff: Drops the connection after the last part, without the end of TLS.
+    ///   - breakAfter: Holds the connection open until this stream finishes before breaking off.
+    package init(
+        _ parts: Data...,
+        staysOpen: Bool = false,
+        breaksOff: Bool = false,
+        breakAfter: AsyncStream<Void>? = nil
+    ) {
         self.parts = parts
         self.staysOpen = staysOpen
         self.breaksOff = breaksOff
+        self.breakAfter = breakAfter
     }
 
-    package init(_ text: String, breaksOff: Bool = false) {
-        self.init(Data(text.utf8), breaksOff: breaksOff)
+    package init(_ text: String, breaksOff: Bool = false, breakAfter: AsyncStream<Void>? = nil) {
+        self.init(Data(text.utf8), breaksOff: breaksOff, breakAfter: breakAfter)
     }
 }
 
@@ -120,10 +129,17 @@ package func withGeminiServer(
             DispatchQueue(label: "loopback-clients")
         )
     }
+    let abruptClose = AbruptCloseFramer.Controller()
+    let parameters = NWParameters(tls: tls)
+    // The last protocol is the lowest, so this one sits below TLS and can omit `close_notify`.
+    parameters.defaultProtocolStack.applicationProtocols.append(
+        AbruptCloseFramer.options(controller: abruptClose)
+    )
     try await withLineServer(
         "gemini",
-        parameters: NWParameters(tls: tls),
+        parameters: parameters,
         port: port ?? .any,
+        abruptClose: abruptClose,
         reply: reply,
         run: run
     )
@@ -134,6 +150,7 @@ private func withLineServer(
     parameters: NWParameters,
     port: NWEndpoint.Port = .any,
     closed: @escaping @Sendable () -> Void = {},
+    abruptClose: AbruptCloseFramer.Controller? = nil,
     reply: @escaping @Sendable (Data) -> ServerReply,
     isolation: isolated (any Actor)? = #isolation,
     run: (URL) async throws -> Void
@@ -146,7 +163,7 @@ private func withLineServer(
         connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { data, _, _, _ in
             guard let data else { return connection.cancel() }
             let reply = reply(data)
-            send(reply.parts[...], of: reply, on: connection, queue: queue)
+            send(reply.parts[...], of: reply, on: connection, queue: queue, abruptClose: abruptClose)
             guard reply.staysOpen else { return }
             connection.receive(minimumIncompleteLength: 1, maximumLength: 1) { _, _, _, _ in closed() }
         }
@@ -158,11 +175,27 @@ private func send(
     _ parts: ArraySlice<Data>,
     of reply: ServerReply,
     on connection: NWConnection,
-    queue: DispatchQueue
+    queue: DispatchQueue,
+    abruptClose: AbruptCloseFramer.Controller?
 ) {
     guard let part = parts.first else {
         if reply.breaksOff {
-            connection.forceCancel()
+            let close: @Sendable () -> Void = {
+                if let port = remotePort(of: connection.endpoint) {
+                    abruptClose?.suppressOutput(for: port)
+                }
+                // Closing gracefully after suppressing TLS shutdown records delivers all queued data
+                // followed by a TCP FIN, without a `close_notify` alert or a racing TCP RST.
+                connection.cancel()
+            }
+            if let breakAfter = reply.breakAfter {
+                Task {
+                    for await _ in breakAfter {}
+                    queue.async(execute: close)
+                }
+            } else {
+                close()
+            }
         } else if !reply.staysOpen {
             // The final message closes TLS properly, which tells the client that nothing is missing.
             connection.send(
@@ -174,14 +207,97 @@ private func send(
         }
         return
     }
+    let rest = parts.dropFirst()
     connection.send(
         content: part,
         completion: .contentProcessed { _ in
-            queue.asyncAfter(deadline: .now() + .milliseconds(20)) {
-                send(parts.dropFirst(), of: reply, on: connection, queue: queue)
+            if rest.isEmpty {
+                send(rest, of: reply, on: connection, queue: queue, abruptClose: abruptClose)
+            } else {
+                queue.asyncAfter(deadline: .now() + .milliseconds(20)) {
+                    send(rest, of: reply, on: connection, queue: queue, abruptClose: abruptClose)
+                }
             }
         }
     )
+}
+
+private func remotePort(of endpoint: NWEndpoint?) -> UInt16? {
+    guard case .hostPort(_, let port) = endpoint else { return nil }
+    return port.rawValue
+}
+
+/// Sits below TLS on the test server so `breaksOff` can omit the TLS `close_notify` alert while
+/// still ending TCP cleanly with FIN instead of racing unread data with `forceCancel()` (RST).
+private final class AbruptCloseFramer: NWProtocolFramerImplementation {
+    static let label = "Abrupt TLS close"
+    private static let definition = NWProtocolFramer.Definition(implementation: AbruptCloseFramer.self)
+    private static let key = "controller"
+
+    final class Controller: Sendable {
+        private let suppressed = Mutex<Set<UInt16>>([])
+
+        func suppressOutput(for port: UInt16) {
+            suppressed.withLock { _ = $0.insert(port) }
+        }
+
+        func isSuppressed(_ port: UInt16) -> Bool {
+            suppressed.withLock { $0.contains(port) }
+        }
+
+        func remove(_ port: UInt16) {
+            suppressed.withLock { _ = $0.remove(port) }
+        }
+    }
+
+    static func options(controller: Controller) -> NWProtocolFramer.Options {
+        let options = NWProtocolFramer.Options(definition: definition)
+        options[key] = controller
+        return options
+    }
+
+    private let controller: Controller?
+
+    init(framer: NWProtocolFramer.Instance) {
+        controller = framer.options[Self.key] as? Controller
+    }
+
+    func start(framer: NWProtocolFramer.Instance) -> NWProtocolFramer.StartResult {
+        framer.passThroughInput()
+        return .ready
+    }
+
+    func handleInput(framer: NWProtocolFramer.Instance) -> Int { 0 }
+
+    func handleOutput(
+        framer: NWProtocolFramer.Instance,
+        message: NWProtocolFramer.Message,
+        messageLength: Int,
+        isComplete: Bool
+    ) {
+        if let port = remotePort(of: framer.remote), controller?.isSuppressed(port) == true {
+            _ = framer.parseOutput(minimumIncompleteLength: 0, maximumLength: messageLength) { buffer, _ in
+                buffer?.count ?? 0
+            }
+            return
+        }
+        do {
+            try framer.writeOutputNoCopy(length: messageLength)
+        } catch {
+            framer.markFailed(error: error as? NWError)
+        }
+    }
+
+    func wakeup(framer: NWProtocolFramer.Instance) {}
+
+    func stop(framer: NWProtocolFramer.Instance) -> Bool {
+        if let port = remotePort(of: framer.remote) { controller?.remove(port) }
+        return true
+    }
+
+    func cleanup(framer: NWProtocolFramer.Instance) {
+        if let port = remotePort(of: framer.remote) { controller?.remove(port) }
+    }
 }
 
 private func echo(on connection: NWConnection) {
@@ -212,40 +328,120 @@ func withListener(
     accept: @escaping @Sendable (NWConnection, DispatchQueue) -> Void
 ) async throws {
     let queue = DispatchQueue(label: "loopback")
-    let connections = Mutex<[NWConnection]?>([])
-    defer {
+    struct ListenerState {
+        var ready: CheckedContinuation<URL, Error>?
+        var readyResult: Result<URL, Error>?
+        var isCancelled = false
+        var cancelled: CheckedContinuation<Void, Never>?
+        var connections: [NWConnection]? = []
+    }
+    let state = Mutex(ListenerState())
+
+    @Sendable func finishReady(_ result: Result<URL, Error>) {
+        let continuation = state.withLock { state -> CheckedContinuation<URL, Error>? in
+            guard state.readyResult == nil else { return nil }
+            state.readyResult = result
+            let ready = state.ready
+            state.ready = nil
+            return ready
+        }
+        continuation?.resume(with: result)
+    }
+
+    func stop() async {
+        let active = state.withLock { state -> [NWConnection] in
+            let current = state.connections ?? []
+            state.connections = nil
+            return current
+        }
+        for connection in active { connection.cancel() }
         listener.cancel()
-        connections.withLock {
-            for connection in $0 ?? [] { connection.cancel() }
-            $0 = nil
-        }
-    }
-    listener.newConnectionHandler = { connection in
-        connections.withLock {
-            guard $0 != nil else { return connection.cancel() }
-            $0?.append(connection)
-            accept(connection, queue)
-        }
-    }
-    let ready = AsyncThrowingStream<URL, Error> { continuation in
-        listener.stateUpdateHandler = { [weak listener] state in
-            switch state {
-            case .ready:
-                if let port = listener?.port, let url = URL(string: "\(scheme)://127.0.0.1:\(port.rawValue)/")
-                {
-                    continuation.yield(url)
-                }
-                continuation.finish()
-            case .failed(let error): continuation.finish(throwing: error)
-            default: break
+        // Wait for Network.framework to finish tearing down the listener socket so a subsequent
+        // listener reusing the same port does not race the closing socket and fail with EADDRINUSE.
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let alreadyCancelled = state.withLock { state -> Bool in
+                if state.isCancelled { return true }
+                state.cancelled = continuation
+                return false
             }
+            if alreadyCancelled { continuation.resume() }
         }
-        queue.asyncAfter(deadline: .now() + 5) { continuation.finish(throwing: URLError(.timedOut)) }
-        listener.start(queue: queue)
+        listener.stateUpdateHandler = nil
+        listener.newConnectionHandler = nil
     }
-    var iterator = ready.makeAsyncIterator()
-    guard let url = try await iterator.next() else { throw URLError(.cannotConnectToHost) }
-    try await run(url)
+
+    listener.newConnectionHandler = { connection in
+        let accepted = state.withLock { state -> Bool in
+            guard state.connections != nil else { return false }
+            state.connections?.append(connection)
+            return true
+        }
+        if accepted {
+            accept(connection, queue)
+        } else {
+            connection.cancel()
+        }
+    }
+
+    listener.stateUpdateHandler = { [weak listener] listenerState in
+        switch listenerState {
+        case .ready:
+            if let port = listener?.port,
+                let url = URL(string: "\(scheme)://127.0.0.1:\(port.rawValue)/")
+            {
+                finishReady(.success(url))
+            } else {
+                finishReady(.failure(URLError(.cannotConnectToHost)))
+            }
+        case .failed(let error):
+            finishReady(.failure(error))
+        case .cancelled:
+            let (ready, cancelled) = state.withLock {
+                state -> (CheckedContinuation<URL, Error>?, CheckedContinuation<Void, Never>?) in
+                state.isCancelled = true
+                let ready: CheckedContinuation<URL, Error>?
+                if state.readyResult == nil {
+                    state.readyResult = .failure(CancellationError())
+                    ready = state.ready
+                    state.ready = nil
+                } else {
+                    ready = nil
+                }
+                let cancelled = state.cancelled
+                state.cancelled = nil
+                return (ready, cancelled)
+            }
+            ready?.resume(throwing: CancellationError())
+            cancelled?.resume()
+        default:
+            break
+        }
+    }
+
+    queue.asyncAfter(deadline: .now() + 5) { finishReady(.failure(URLError(.timedOut))) }
+    listener.start(queue: queue)
+
+    let outcome: Result<Void, Error>
+    do {
+        let url = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let result = state.withLock { state -> Result<URL, Error>? in
+                    if let result = state.readyResult { return result }
+                    state.ready = continuation
+                    return nil
+                }
+                if let result { continuation.resume(with: result) }
+            }
+        } onCancel: {
+            listener.cancel()
+        }
+        try await run(url)
+        outcome = .success(())
+    } catch {
+        outcome = .failure(error)
+    }
+    await stop()
+    try outcome.get()
 }
 
 func serve(
