@@ -75,8 +75,13 @@ struct LineBreakRules: Equatable {
             let ideographs = boundaries(
                 of: scalars.map { $0.isWordUnit && !$0.isEastAsian ? "一" : resolvingPunctuation($0) }
             )
-            for index in scalars.indices where ideographs[index] && !allowed[index] {
-                allowed[index] = permits(index, in: scalars, followsASCIIRules: false)
+            // The break is between letters, so a cluster of several scalars stays whole.
+            var index = 0
+            for character in text {
+                if ideographs[index], !allowed[index] {
+                    allowed[index] = permits(index, in: scalars, followsASCIIRules: false)
+                }
+                index += character.unicodeScalars.count
             }
         }
         var result: [Int] = []
@@ -104,7 +109,7 @@ struct LineBreakRules: Equatable {
             case 0x21...0x7E:
                 let byte = UInt8(truncatingIfNeeded: scalar.value)
                 switch previous {
-                case UInt8(ascii: "-"), UInt8(ascii: "?"), UInt8(ascii: "|"): return false
+                case UInt8(ascii: "-"), UInt8(ascii: "?"): return false
                 case 0, UInt8(ascii: "/"): break
                 default:
                     if scalar.isASCIIOpener, !(Unicode.Scalar(previous).isASCIIAlphanumeric) { return false }
@@ -184,7 +189,7 @@ struct LineBreakRules: Equatable {
         // URLs, paths and abbreviations stay whole, as in other browsers. CSS leaves
         // these rules to the browser, and Unicode allows a break after each slash.
         if followsASCIIRules, left.isASCII, right.isASCII {
-            return left == "?" || left == "|"
+            return left == "?"
                 || right.isASCIIOpener && left != "/" && !left.isASCIIAlphanumeric
         }
         if wordBreak == .keepAll, left.isWordUnit || left.isMark, right.isWordUnit {
@@ -225,6 +230,11 @@ extension Box {
 extension String {
     /// Whether a line that ends here shows a hyphen.
     var endsWithSoftHyphen: Bool { utf8.count >= 2 && utf8.suffix(2).elementsEqual([0xC2, 0xAD]) }
+
+    /// Whether a soft hyphen starts at this UTF-8 offset.
+    func hasSoftHyphen(at offset: Int) -> Bool {
+        offset >= 0 && utf8.dropFirst(offset).starts(with: [0xC2, 0xAD])
+    }
 
     /// WJ, ZWJ and GL characters other than the nonbreaking space also hold on to
     /// an adjacent image or inline block (CSS Text §5.1).

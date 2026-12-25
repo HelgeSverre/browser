@@ -18,17 +18,40 @@ struct LineBreakTests {
         ("ab cdefghij", "word-break:break-word", 4, ["ab", "cdef", "ghij"]),
         ("ab<b>cdefg</b>", "overflow-wrap:break-word", 4, ["abcd", "efg"]),
         ("ab cdefghij", "", 4, ["ab", "cdefghij"]),
+        // A closing edge moves to the next line with the character before it.
+        ("<b style='padding:0 1ch'>abcde</b>", "overflow-wrap:break-word", 6, ["abcd", "e"]),
+        ("<b style='padding:0 1ch'>abcd<i>e</i></b>", "overflow-wrap:break-word", 6, ["abcd", "e"]),
+        // The innermost box around both characters controls an emergency break too.
+        ("ab<nobr>cdefgh</nobr>", "overflow-wrap:break-word", 6, ["ab", "cdefgh"]),
+        ("<nobr>ab cd</nobr><nobr>ef gh</nobr>", "overflow-wrap:break-word", 6, ["ab cd", "ef gh"]),
+        ("abcd<b style='overflow-wrap:normal'>efgh</b>", "overflow-wrap:break-word", 4, ["abcd", "efgh"]),
+        (
+            "<nobr>abc<b style='white-space:normal'>def</b></nobr>", "overflow-wrap:anywhere", 3,
+            ["abcd", "ef"]
+        ),
+        ("ab<nobr>&#x301;cd</nobr>", "overflow-wrap:break-word", 2, ["a", "b\u{301}cd"]),
         // These add ordinary opportunities, so they fill the line instead.
         ("ab cdefgh", "word-break:break-all", 4, ["ab c", "defg", "h"]),
         ("ab cdefgh", "line-break:anywhere", 4, ["ab c", "defg", "h"]),
         ("abc, def", "word-break:break-all", 3, ["ab", "c,", "def"]),
         ("abc, def", "line-break:anywhere", 3, ["abc", ", d", "ef"]),
+        // They keep a conjunct and a decomposed syllable whole.
+        ("क्षक्ष", "word-break:break-all", 1, ["क्ष", "क्ष"]),
+        (
+            "&#x1112;&#x1161;&#x11AB;&#x1100;&#x116E;&#x11A8;", "word-break:break-all", 2,
+            ["\u{1112}\u{1161}\u{11AB}", "\u{1100}\u{116E}\u{11A8}"]
+        ),
+        // Text can fill its box exactly.
+        ("ab cd", "width:5ch", 5, ["ab cd"]),
         // Preserved spaces hang, except for break-spaces, where each takes room.
         ("ab  cd  ef", "white-space:pre-wrap", 4, ["ab  ", "cd  ", "ef"]),
         ("abcd    ef", "white-space:pre-wrap", 4, ["abcd    ", "ef"]),
         ("abcd   e", "white-space:break-spaces", 5, ["abcd ", "  e"]),
         ("ab cd", "white-space:break-spaces", 2, ["ab ", "cd"]),
         ("ab  cd", "white-space:pre", 4, ["ab  cd"]),
+        ("abc <b style='white-space:pre-wrap'> def</b>", "", 3, ["abc ", "def"]),
+        ("abc <b style='white-space:nowrap'> def</b>", "white-space:pre-wrap", 5, ["abc ", "def"]),
+        ("abc <b style='white-space:nowrap'> def</b>", "white-space:break-spaces", 4, ["abc ", "def"]),
         // The box that holds a space or both sides of a boundary controls the break.
         ("ab <span style='white-space:nowrap'>cd ef</span>", "", 5, ["ab", "cd ef"]),
         ("abc<span style='white-space:nowrap'> de</span>", "", 4, ["abc de"]),
@@ -45,6 +68,8 @@ struct LineBreakTests {
         ("ab—cd", "", 3, ["ab—", "cd"]),
         ("ab/cd", "", 3, ["ab/cd"]),
         ("ab(cd)", "", 3, ["ab(cd)"]),
+        ("ab|cd", "", 3, ["ab|cd"]),
+        ("日|本", "", 3, ["日|", "本"]),
         ("日本日本", "", 4, ["日本", "日本"]),
         ("日本。日", "", 4, ["日", "本。", "日"]),
         ("日本<b>。</b>日", "", 4, ["日", "本。", "日"]),
@@ -52,6 +77,12 @@ struct LineBreakTests {
         ("日本日 本", "word-break:keep-all", 4, ["日本日", "本"]),
         ("日本ー日", "line-break:strict", 4, ["日", "本ー", "日"]),
         ("日本ー日", "", 4, ["日本", "ー日"]),
+        // Chinese and Japanese text relaxes more punctuation.
+        ("<b lang=ja>日本・日</b>", "line-break:loose", 4, ["日本", "・日"]),
+        ("<b lang=ja>日本・日</b>", "line-break:normal", 4, ["日", "本・", "日"]),
+        ("日本・日", "line-break:loose", 4, ["日", "本・", "日"]),
+        ("<b lang=ja>日本〜日</b>", "line-break:normal", 4, ["日本", "〜日"]),
+        ("<b lang=ja>日本〜日</b>", "line-break:strict", 4, ["日", "本〜", "日"]),
         // Soft hyphens.
         ("ab&shy;cd", "", 3, ["ab\u{AD}\u{2010}", "cd"]),
         ("ab&shy;cd", "", 4, ["ab\u{AD}cd"]),
@@ -61,6 +92,10 @@ struct LineBreakTests {
         ("ab&shy; cd", "", 3, ["ab\u{AD}", "cd"]),
         // The hyphen needs room too.
         ("ab&shy;cd&shy;ef", "", 4, ["ab\u{AD}\u{2010}", "cd\u{AD}ef"]),
+        ("a&shy;b&shy;<b>cd</b>", "", 2, ["a\u{AD}\u{2010}", "b\u{AD}\u{2010}", "cd"]),
+        ("ab&shy;<b>cd</b>", "", 2, ["ab\u{AD}\u{2010}", "cd"]),
+        ("ab&shy;<b>cd</b>", "overflow-wrap:break-word", 2, ["a", "b\u{AD}\u{2010}", "cd"]),
+        ("ab&shy;cd", "overflow-wrap:break-word", 2, ["a", "b\u{AD}\u{2010}", "cd"]),
     ])
     func linesEndAtAllowedPositions(content: String, style: String, columns: Int, expected: [String]) {
         #expect(lines(content, style: style, columns: columns) == expected)

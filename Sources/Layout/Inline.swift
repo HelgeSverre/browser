@@ -344,7 +344,16 @@ extension Engine {
         )
         var collapsingSpace = true
 
-        func addText(_ box: Box, context: InlineContext?) {
+        func startsWithPreservedSpace(_ content: ArraySlice<InlineContent>) -> Bool {
+            let next = content.first {
+                if case .edge = $0 { false } else { true }
+            }
+            guard case .box(let box, _)? = next, box.node.tag == "#text" else { return false }
+            if case .preservedSpace? = inlinePieces(box, mode: whitespaceMode(of: box)).first { return true }
+            return false
+        }
+
+        func addText(_ box: Box, context: InlineContext?, before following: ArraySlice<InlineContent>) {
             let mode = whitespaceMode(of: box)
             func add(
                 _ text: String,
@@ -352,7 +361,8 @@ extension Engine {
                 breakBefore: Bool,
                 spacing: TextSpacing,
                 advanceWidth: Double?,
-                breaks: [Int] = []
+                breaks: [Int] = [],
+                precedesPreservedSpace: Bool = false
             ) {
                 let run = InlineTextRun(
                     text: text,
@@ -364,9 +374,10 @@ extension Engine {
                     advanceWidth: advanceWidth,
                     breaks: breaks
                 )
-                output.add(.text(run))
+                output.add(.text(run), precedesPreservedSpace: precedesPreservedSpace)
             }
-            for piece in inlinePieces(box, mode: mode) {
+            let pieces = inlinePieces(box, mode: mode)
+            for (index, piece) in pieces.enumerated() {
                 switch piece {
                 case .break:
                     output.forceBreak(in: context)
@@ -376,13 +387,19 @@ extension Engine {
                     let spacing = spaceSpacing(in: box, left: left, right: right)
                     let advanceWidth = singleRunWidth(" ", box: box, spacing: spacing)
                     // The box that holds a space controls the break there (CSS Text §5.1).
+                    // The text before it can still end with an opportunity of its own.
                     let followsWordBreak = output.takeWordBreak()
+                    let breakBefore =
+                        mode.wraps || followsWordBreak
+                        || index == 0 && output.allowsBreak(before: " ", in: context)
                     add(
                         " ",
                         .space,
-                        breakBefore: mode.wraps || followsWordBreak,
+                        breakBefore: breakBefore,
                         spacing: spacing,
-                        advanceWidth: advanceWidth
+                        advanceWidth: advanceWidth,
+                        precedesPreservedSpace: mode.wraps && index == pieces.count - 1
+                            && startsWithPreservedSpace(following)
                     )
                     collapsingSpace = mode.collapses
                 case .preservedSpace(let value, let advanceWidth):
@@ -410,7 +427,7 @@ extension Engine {
             }
         }
 
-        for child in children {
+        for (index, child) in children.enumerated() {
             switch child {
             case .float(let box):
                 output.addFloat(box)
@@ -420,7 +437,7 @@ extension Engine {
                 output.followsWordBreak = true
             case .box(let item, let context):
                 if item.node.tag == "#text" {
-                    addText(item, context: context)
+                    addText(item, context: context, before: children[(index + 1)...])
                 } else if item.node.tag == "br" {
                     output.forceBreak(in: context)
                     collapsingSpace = true
@@ -433,7 +450,10 @@ extension Engine {
         }
         output.flush(.end)
         // Scroll overflow follows logical line advances, independent of glyph snapping.
-        container.overflowExtent.width = max(container.overflowExtent.width, output.maxLineEnd - width)
+        let overflow = output.maxLineEnd - width
+        if overflow > output.tolerance {
+            container.overflowExtent.width = max(container.overflowExtent.width, overflow)
+        }
         return output.cursor - y
     }
 
@@ -810,6 +830,15 @@ private final class InlineTextRun {
         )
     }
 
+    /// The last place where `overflow-wrap` divides the text. It only separates a
+    /// soft hyphen from the text before it when there is no other place.
+    var lastEmergencyBreak: Int? {
+        let breaks = text.characterBoundaries(in: 0..<text.utf8.count)
+        guard box.hyphenatesAtSoftHyphens else { return breaks.last }
+        let candidates = breaks.filter { !text.hasSoftHyphen(at: $0 - 2) }
+        return candidates.last { !text.hasSoftHyphen(at: $0) } ?? candidates.first
+    }
+
     /// The rest of the word with its remaining break opportunities.
     func suffix(from start: Int) -> InlineTextRun {
         if start == 0 { return self }
@@ -960,6 +989,10 @@ private struct InlineLineAccumulator {
     private var deferredFloats: [Box] = []
     private var left = 0.0
     private var width: Double
+    /// The width was rounded down to a layout unit, so text that fills it exactly
+    /// can look up to one unit too wide.
+    let tolerance: Double
+    private var limit: Double { width + tolerance }
     private let wrapStyle: WrapStyle
     private var skipBalance = false
     var items: [InlineItem] = []
@@ -973,6 +1006,8 @@ private struct InlineLineAccumulator {
     private var hanging = 0.0
     /// The last item that lets the line end before it or inside it.
     private var lastOpportunity: Int?
+    /// The number of items without an emergency break between or inside them.
+    private var undividedItems = 0
     /// Whether a `wbr` element precedes the next item.
     var followsWordBreak = false
     /// The text each fragment clips its background to, and the current fragment of each inline.
@@ -986,6 +1021,7 @@ private struct InlineLineAccumulator {
         self.containerOwner = Self.interactionOwner(for: container.node)
         self.cursor = y
         self.width = width
+        self.tolerance = 1 / (64 * engine.scale)
         self.floats = floats
         if floats == nil, engine.whitespaceMode(of: container).wraps {
             wrapStyle = WrapStyle(rawValue: container["text-wrap-style"].lowercased()) ?? .auto
@@ -1096,12 +1132,10 @@ private struct InlineLineAccumulator {
         guard case .text(let run) = last else { return text?.startsWithGlue != true }
         guard let text else { return !run.text.endsWithGlue }
         let rules = LineBreakRules(box, wraps: true, breaksSpaces: mode.breaksSpaces)
-        guard rules.allowsBreak(between: run.text, and: text) else { return false }
-        let hyphen = hyphenWidth(after: run)
-        return hyphen == 0 || used + hyphen <= width || lastBreak(allowedAtEnd: false) == nil
+        return rules.allowsBreak(between: run.text, and: text)
     }
 
-    mutating func add(_ item: InlineItem) {
+    mutating func add(_ item: InlineItem, precedesPreservedSpace: Bool = false) {
         guard resume(at: item) else { return }
         if case .atomic(let box, _, _) = item, box.frame.size == .zero {
             // Atomic inline boxes establish their own formatting context. Text
@@ -1110,31 +1144,40 @@ private struct InlineLineAccumulator {
         }
         let itemWidth = measure(item)
         let kern = item.text == nil ? 0 : engine.kerning(from: precedingText, to: item.text)
-        let hanging = item.isClosingEdge ? trailingPreservedSpace : 0
-        if used + kern + itemWidth + item.reserve - hanging <= width || item.isPreservedSpace
-            || item.isOpeningEdge
-        {
+        if fits(item, advance: itemWidth + kern) || item.isPreservedSpace || item.isOpeningEdge {
             // An opening edge belongs to the content after it, which decides
             // where the line ends.
             append(item, width: itemWidth + kern)
         } else if item.isSpace {
-            if used - trailingPreservedSpace > width, let opportunity = lastBreak(allowedAtEnd: false) {
+            if used - trailingPreservedSpace > limit, let opportunity = lastBreak(allowedAtEnd: false) {
                 wrap(at: opportunity)
-                add(item)
+                add(item, precedesPreservedSpace: precedesPreservedSpace)
                 return
             }
+            // The preserved spaces that follow hang on this line, so it cannot end yet.
+            if precedesPreservedSpace { return }
             // A collapsed space at the beginning of a wrapped line is
             // discarded by CSS whitespace processing.
-            if item.canBreakBefore, !items.allSatisfy(\.isClonedEdge) {
+            if item.canBreakBefore, wraps(item.box), !items.allSatisfy(\.isClonedEdge) {
                 flush(.soft, space: item)
             } else {
                 append(item, width: itemWidth + kern)
+                if item.canBreakBefore, let index = breakIndex(before: items.count - 1) {
+                    wrap(at: (index, 0))
+                }
             }
-        } else if case .text(let run) = item, engine.whitespaceMode(of: run.box).wraps {
+        } else if case .text(let run) = item, wraps(run.box) {
             place(run)
         } else {
             place(item, width: itemWidth)
         }
+    }
+
+    private func wraps(_ box: Box) -> Bool { engine.whitespaceMode(of: box).wraps }
+
+    private func fits(_ item: InlineItem, advance: Double) -> Bool {
+        let hanging = item.isClosingEdge ? trailingPreservedSpace : 0
+        return used + advance + item.reserve - hanging <= limit
     }
 
     /// Add an item that cannot be divided. It moves to a new line if the line
@@ -1143,9 +1186,11 @@ private struct InlineLineAccumulator {
         while true {
             guard resume(at: item) else { return }
             let kern = item.text == nil ? 0 : engine.kerning(from: precedingText, to: item.text)
-            if used + kern + itemWidth + item.reserve > width {
-                if let opportunity = lastBreak(allowedAtEnd: item.canBreakBefore) {
-                    wrap(at: opportunity)
+            if !fits(item, advance: itemWidth + kern) {
+                if let position = lastBreak(allowedAtEnd: item.canBreakBefore)
+                    ?? lastResort(before: item, allowedAtEnd: item.canBreakBefore)
+                {
+                    wrap(at: position)
                     continue
                 }
                 if moveBelowFloat() { continue }
@@ -1169,24 +1214,26 @@ private struct InlineLineAccumulator {
             resume(at: .text(word))
             let first = word.part(start..<ends[next])
             let kern = engine.kerning(from: precedingText, to: InlineItem.text(first).text)
-            let available = width - used - kern - reserve
+            let available = limit - used - kern - reserve
             var last = lastFitting(ends[next...], of: word, from: start, available: available)
             if last == nil {
-                let isEmpty = items.allSatisfy(\.isOpeningEdge)
-                if let opportunity = lastBreak(allowedAtEnd: start == 0 && word.breakBefore) {
+                let allowedAtEnd = start == 0 && word.breakBefore
+                if let opportunity = lastBreak(allowedAtEnd: allowedAtEnd) {
                     wrap(at: opportunity)
                     continue
                 }
-                if width > 0 || floats == nil, word.box.canBreakLongWords() {
-                    if divided < ends[next] {
-                        divided = ends[next]
-                        ends.insert(contentsOf: word.text.characterBoundaries(in: start..<divided), at: next)
-                        continue
-                    }
-                    if !isEmpty {
-                        flush(.soft, then: .none)
-                        continue
-                    }
+                if width > 0 || floats == nil, divided < ends[next], word.box.canBreakLongWords() {
+                    divided = ends[next]
+                    ends.insert(contentsOf: word.text.characterBoundaries(in: start..<divided), at: next)
+                    continue
+                }
+                if let position = lastResort(before: .text(word), allowedAtEnd: allowedAtEnd) {
+                    wrap(at: position)
+                    // The word may fit whole after the rest of the divided text.
+                    ends = word.breaks + [length]
+                    next = 0
+                    divided = 0
+                    continue
                 }
                 if moveBelowFloat() { continue }
                 last = next
@@ -1225,6 +1272,13 @@ private struct InlineLineAccumulator {
         }
         // A break at a soft hyphen also needs room for the visible hyphen.
         while ends[last] < word.text.utf8.count {
+            // An emergency break leaves the soft hyphen with the text before it.
+            if last > ends.startIndex, word.text.hasSoftHyphen(at: ends[last]),
+                word.box.hyphenatesAtSoftHyphens
+            {
+                last -= 1
+                continue
+            }
             let part = word.part(start..<ends[last])
             let hyphen = hyphenWidth(after: part)
             if hyphen == 0 || measure(.text(part)) + hyphen <= available { break }
@@ -1272,8 +1326,8 @@ private struct InlineLineAccumulator {
         if position.offset > 0, case .text(let run)? = trailing.popFirst() {
             items.append(.text(run.part(0..<position.offset)))
             trailing = [.text(run.suffix(from: position.offset))] + trailing[...]
-        } else if trailing.first?.isSpace == true {
-            space = trailing.popFirst()
+        } else if let first = trailing.firstIndex(where: { !$0.isOpeningEdge }), trailing[first].isSpace {
+            space = trailing.remove(at: first)
         }
         used = lineWidth()
         flush(.soft, then: space == nil ? .none : .space, space: space)
@@ -1282,23 +1336,78 @@ private struct InlineLineAccumulator {
     }
 
     /// The last break opportunity on the line, including one at its current end.
-    private func lastBreak(allowedAtEnd: Bool) -> BreakPosition? {
-        if allowedAtEnd, let index = breakIndex(before: items.count) { return (index, 0) }
+    /// It leaves room for the hyphen after a soft hyphen, unless `hyphenOverflows`.
+    private func lastBreak(allowedAtEnd: Bool, hyphenOverflows: Bool = false) -> BreakPosition? {
+        func position(before end: Int) -> BreakPosition? {
+            guard let index = breakIndex(before: end), hyphenOverflows || hasRoomForHyphen(before: index)
+            else { return nil }
+            return (index, 0)
+        }
+        if allowedAtEnd, let position = position(before: items.count) { return position }
         var candidate = lastOpportunity
         while let index = candidate {
             if case .text(let run) = items[index], !run.breaks.isEmpty {
                 for offset in run.breaks.reversed() {
                     let part = run.part(0..<offset)
                     let hyphen = hyphenWidth(after: part)
-                    if hyphen == 0 { return (index, offset) }
+                    if hyphen == 0 || hyphenOverflows { return (index, offset) }
                     let start = used - lineWidth(from: index)
-                    if start + measure(.text(part)) + hyphen <= width { return (index, offset) }
+                    if start + measure(.text(part)) + hyphen <= limit { return (index, offset) }
                 }
             }
-            if items[index].canBreakBefore, let index = breakIndex(before: index) { return (index, 0) }
+            if items[index].canBreakBefore, let position = position(before: index) { return position }
             candidate = items[..<index].lastIndex(where: \.hasOpportunity)
         }
         return nil
+    }
+
+    private func hasRoomForHyphen(before index: Int) -> Bool {
+        if index < items.count, items[index].isSpace { return true }
+        guard case .text(let run)? = items[..<index].last(where: { !$0.isClosingEdge }) else { return true }
+        let hyphen = hyphenWidth(after: run)
+        return hyphen == 0 || used - lineWidth(from: index) + hyphen <= limit
+    }
+
+    /// Where to end the line before an item when no opportunity fits.
+    private mutating func lastResort(before item: InlineItem, allowedAtEnd: Bool) -> BreakPosition? {
+        emergencyBreak(before: item) ?? lastBreak(allowedAtEnd: allowedAtEnd, hyphenOverflows: true)
+    }
+
+    /// CSS Text §5.5: `overflow-wrap` lets the line end between any two characters.
+    /// A closing edge stays with the character before it.
+    private mutating func emergencyBreak(before item: InlineItem) -> BreakPosition? {
+        var next = item.isEdge ? nil : item
+        var end = items.count
+        // Long unbreakable lines only search the items added since the last time.
+        let searched = max(0, undividedItems - 1)
+        for index in items[searched...].indices.reversed() where !items[index].isEdge {
+            let current = items[index]
+            if let next, divides(between: current, and: next), let index = breakIndex(before: end) {
+                return (index, 0)
+            }
+            if case .text(let run) = current, run.kind == .word, wraps(run.box), run.box.canBreakLongWords(),
+                let offset = run.lastEmergencyBreak
+            {
+                return (index, offset)
+            }
+            next = current
+            end = index
+        }
+        undividedItems = (items.lastIndex { !$0.isEdge } ?? -1) + 1
+        return nil
+    }
+
+    /// The innermost box around both items controls an emergency break between them.
+    private func divides(between left: InlineItem, and right: InlineItem) -> Bool {
+        let box = InlineContext.common(left.context, right.context)?.box ?? container
+        guard box.canBreakLongWords(), wraps(box) else { return false }
+        guard case .text(let run) = left else { return true }
+        // The break at a soft hyphen needs room for the hyphen.
+        if run.text.endsWithSoftHyphen, run.box.hyphenatesAtSoftHyphens { return false }
+        guard case .text(let following) = right, let last = run.text.last, let first = following.text.first
+        else { return true }
+        // Combining marks in another box stay with their character.
+        return "\(last)\(first)".count == 2
     }
 
     /// A break before an atomic inline carries its enclosing opening
@@ -1307,7 +1416,7 @@ private struct InlineLineAccumulator {
         var index = end
         while index > 0, items[index - 1].isOpeningEdge { index -= 1 }
         // The line ends at a space inside the box, so its opening edge stays.
-        if index > 0, end < items.count, items[end].isSpace { return end }
+        if index > 0, end < items.count, items[end].isSpace, wraps(items[end].box) { return end }
         if index > 0, items[index - 1].isSpace { index -= 1 }
         return index > 0 ? index : nil
     }
@@ -1324,6 +1433,7 @@ private struct InlineLineAccumulator {
             separator = reason == .soft ? next : .block
             if reason == .forced { skipBalance = false }
             lastOpportunity = nil
+            undividedItems = 0
         }
         // CSS Text §4.1.2 removes collapsible line-end spaces before alignment.
         if discardTrailingCollapsedSpace() {
@@ -1449,7 +1559,7 @@ private struct InlineLineAccumulator {
             let advance = measure(word)
             let before = source.width - (measure(oldSpace) + advance)
             let after = destination.width + (measure(space) + advance)
-            guard before >= minimum, after <= width else { break }
+            guard before >= minimum, after <= limit else { break }
             if index != final, abs(before - after) >= abs(source.width - destination.width) { break }
 
             pending[index - 1].items.removeLast(2)
@@ -1577,7 +1687,7 @@ private struct InlineLineAccumulator {
                 let latestStart = end - (repairOrphan ? 2 : 1)
                 for start in ((line - 1)...latestStart).reversed() {
                     let used = usedWidth(from: start, to: end)
-                    guard used <= width else { continue }
+                    guard used <= limit else { continue }
                     let cost = breaks[line - 1][start].cost + (repairOrphan ? 0 : penalty(used))
                     if cost < breaks[line][end].cost { breaks[line][end] = (cost, start) }
                 }
@@ -1616,7 +1726,7 @@ private struct InlineLineAccumulator {
     private mutating func paintCurrentLine() {
         let (positions, height, baseline) = alignLine()
         let elide =
-            used - hanging > width && container.overflow.clipsX && container["text-overflow"] == "ellipsis"
+            used - hanging > limit && container.overflow.clipsX && container["text-overflow"] == "ellipsis"
         if elide { transition(to: []) }
         let lineStart = container.lines.count
         var x = left + alignedX(for: used - hanging)
