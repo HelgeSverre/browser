@@ -1008,8 +1008,11 @@ final class Box {
     /// Retain subpixel wheel input between events without shifting painted content.
     var wheelOffset = CGPoint.zero
     var textGeometry: TextControlGeometry?
-    /// First baseline exported by a flex formatting context for inline layout.
+    /// First and last baselines exported by flex and grid formatting contexts.
     var firstFlexBaseline: Double?
+    var lastFlexBaseline: Double?
+    var firstGridBaseline: Double?
+    var lastGridBaseline: Double?
     var margin = Edges(), padding = Edges(), border = Edges()
     var preparedState: (width: Double, scale: Double, generation: UInt64)?
     var lines: [DrawCommand] = []
@@ -1028,11 +1031,24 @@ final class Box {
     /// Offset from the top border edge to the first baseline of this formatting context.
     var firstBaseline: Double? {
         if let firstFlexBaseline { return firstFlexBaseline }
+        if let firstGridBaseline { return firstGridBaseline }
         if let textControlBaseline { return textControlBaseline }
         let top = border.top + padding.top + flowOffsetY
         if let baseline = textBaseline() { return top + baseline }
         for child in children where !child.outOfFlow {
             if let baseline = child.firstBaseline { return top + child.frame.minY + baseline }
+        }
+        return nil
+    }
+    /// Offset from the top border edge to the last baseline of this formatting context.
+    var lastBaseline: Double? {
+        if let lastFlexBaseline { return lastFlexBaseline }
+        if let lastGridBaseline { return lastGridBaseline }
+        if let textControlBaseline { return textControlBaseline }
+        let top = border.top + padding.top + flowOffsetY
+        if let baseline = textBaseline(last: true) { return top + baseline }
+        for child in children.reversed() where !child.outOfFlow {
+            if let baseline = child.lastBaseline { return top + child.frame.minY + baseline }
         }
         return nil
     }
