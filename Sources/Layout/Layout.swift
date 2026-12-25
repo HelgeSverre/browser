@@ -738,6 +738,16 @@ public final class LayoutEngine {
     }
 }
 
+struct FieldsetLegendLayout {
+    /// Distance the fieldset's painted border and background top edge shifts down
+    /// so the rendered legend straddles the top border midline.
+    let borderTopInset: Double
+    /// Horizontal span of the rendered legend border box relative to the fieldset border box.
+    let notchMinX: Double
+    let notchMaxX: Double
+    let borderTopWidth: Double
+}
+
 extension Box {
     var used: CSSUsedBox {
         var used = CSSUsedBox()
@@ -1014,6 +1024,7 @@ final class Box {
     var preparedState: (width: Double, scale: Double, generation: UInt64)?
     var lines: [DrawCommand] = []
     var columnRules: [ColumnRuleSegment] = []
+    var legendLayout: FieldsetLegendLayout?
     var columnFragments: [ColumnFragmentSlice]?
     var ellipsized: EllipsizedContent?
     /// Opaque underlines and strikethroughs, which `lines` holds among other fills.
@@ -1868,6 +1879,7 @@ final class Engine {
         box.ellipsized = nil
         box.columnRules.removeAll(keepingCapacity: true)
         box.columnFragments = nil
+        box.legendLayout = nil
         box.lines.removeAll(keepingCapacity: true)
         box.textStrokes.removeAll(keepingCapacity: true)
         box.textSources.removeAll(keepingCapacity: true)
@@ -2974,6 +2986,7 @@ final class Engine {
         box.ellipsized = nil
         box.columnRules.removeAll(keepingCapacity: true)
         box.columnFragments = nil
+        box.legendLayout = nil
         box.firstLineBaseline = nil
         box.lines.removeAll(keepingCapacity: true)
         box.textStrokes.removeAll(keepingCapacity: true)

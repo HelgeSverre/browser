@@ -470,4 +470,63 @@ struct DefaultStyleTests {
         }.first
         #expect(textColor == expected)
     }
+
+    @Test func fieldsetAndLegendDefaultStylesAndNotchedBorderGeometry() throws {
+        let document = HTMLParser.parse(
+            """
+            <!doctype html>
+            <body style="margin:0">
+              <fieldset id="with"><legend id="leg">Title</legend><div id="body" style="height:20px"></div></fieldset>
+              <fieldset id="plain"><div style="height:20px"></div></fieldset>
+            </body>
+            """
+        )
+        let layout = LayoutEngine(
+            document,
+            css: "",
+            viewport: CGSize(width: 200, height: 160),
+            images: [:],
+            fonts: [:]
+        )
+        var found: [String: Box] = [:]
+        func visit(_ box: Box) {
+            if let id = box.node["id"] { found[id] = box }
+            box.children.forEach(visit)
+        }
+        visit(layout.root)
+        let fieldset = try #require(found["with"])
+        let legend = try #require(found["leg"])
+        let body = try #require(found["body"])
+        let plain = try #require(found["plain"])
+
+        // HTML §15.5.8 UA defaults: 2px groove border, 2px inline margin, 2px legend inline padding.
+        #expect(fieldset["border-top-style"] == "groove")
+        #expect(fieldset.border.top == 2)
+        #expect(fieldset.border.left == 2)
+        #expect(fieldset.margin.left == 2)
+        #expect(fieldset.margin.right == 2)
+        #expect(legend.display == "block")
+        #expect(legend.padding.left == 2)
+        #expect(legend.padding.right == 2)
+
+        // Legend straddles the top border midline, and content sits below legend + padding-top.
+        let legendLayout = try #require(fieldset.legendLayout)
+        #expect(legendLayout.borderTopWidth == 2)
+        #expect(legendLayout.borderTopInset > 0)
+        #expect(abs(legendLayout.borderTopInset - (legend.frame.height - 2) / 2) < 0.01)
+        #expect(legendLayout.notchMaxX > legendLayout.notchMinX)
+        #expect(body.frame.minY >= legend.frame.height - fieldset.border.top - 0.01)
+
+        // A fieldset without a rendered legend keeps an un-notched border.
+        #expect(plain.legendLayout == nil)
+
+        // Display list emits a clipOut notch for the fieldset with a rendered legend.
+        let commands = layout.paint(scroll: 0).displayList.commands
+        #expect(
+            commands.contains {
+                if case .clipOut(_, _) = $0 { return true }
+                return false
+            }
+        )
+    }
 }
