@@ -1,161 +1,26 @@
 /// A name in an environment record, resolved from the frame's current record.
-///
-/// The distance and slot are cached against the layout of the starting record, as
-/// `JSIdentifier` does for evaluated code. A record that compiled code created keeps each
-/// name in one slot, which is read directly. In any other record the slot's key is
-/// checked on every use.
 final class JSEnvironmentName {
-    private struct Cache {
-        /// The starting layout from which the name is in a record with fixed slots.
-        var fixedStart: UnsafeMutableRawPointer?
-        var startLayout: UnsafeMutableRawPointer?
-        var targetLayout: UnsafeMutableRawPointer?
-        var distance = 0
-        var slot = -1
-        var epoch: UInt64 = 0
-        /// The starting layout from which the name is known to need the general lookup.
-        var generalLayout: UnsafeMutableRawPointer?
-        var generalEpoch: UInt64 = 0
-        /// Whether the general lookup reaches the global object, and where that has the property.
-        var isGlobal = false
-        var globalPlace = JSRememberedSlot()
-    }
-
     let identifier: JSIdentifier
-    private let packed: PackedASCII
-    private let cache: UnsafeMutablePointer<Cache>
+    private let cache: UnsafeMutablePointer<JSEnvironmentCache>
 
     init(_ name: String) {
         identifier = JSIdentifier(name)
-        packed = identifier.packed ?? PackedASCII()
         cache = .allocate(capacity: 1)
-        cache.initialize(to: Cache())
+        cache.initialize(to: JSEnvironmentCache(identifier.packed))
     }
 
     deinit { cache.deallocate() }
 
-    /// The initialized binding, or nil when the general lookup has to decide.
     @inline(__always)
     func binding(_ interpreter: JSInterpreter, _ frame: JSFramePointer) -> UnsafeMutablePointer<
         JSScope.Binding
     >? {
-        if let fixedStart = cache.pointee.fixedStart,
-            let binding = JSScope.fixedBinding(
-                from: frame.pointee.scope,
-                startLayout: fixedStart,
-                distance: cache.pointee.distance,
-                targetLayout: cache.pointee.targetLayout.unsafelyUnwrapped,
-                slot: cache.pointee.slot
-            ), binding.pointee.initialized
-        {
-            assert(isInFixedSlot(binding, frame))
-            return binding
-        }
-        return checkedBinding(interpreter, frame)
+        cache.binding(from: frame.pointee.scope, interpreter)
     }
 
-    /// Whether the cached slot of the cached record holds this name at `binding`.
-    private func isInFixedSlot(_ binding: UnsafeMutablePointer<JSScope.Binding>, _ frame: JSFramePointer)
-        -> Bool
-    {
-        var record = frame.pointee.environment
-        for _ in 0..<cache.pointee.distance {
-            guard let parent = record.parent else { return false }
-            record = parent
-        }
-        return record.bindings.readableBinding(at: cache.pointee.slot, expecting: packed) == binding
-    }
-
-    /// The binding of a record whose slots are not fixed, or that has to be resolved.
-    private func checkedBinding(_ interpreter: JSInterpreter, _ frame: JSFramePointer)
-        -> UnsafeMutablePointer<JSScope.Binding>?
-    {
-        var current = Unmanaged.passUnretained(frame.pointee.environment)
-        guard let startLayout = cache.pointee.startLayout, cache.pointee.epoch == interpreter.bindingEpoch,
-            current._withUnsafeGuaranteedRef({ $0.layoutID }) == startLayout
-        else {
-            if let generalLayout = cache.pointee.generalLayout,
-                cache.pointee.generalEpoch == interpreter.bindingEpoch,
-                current._withUnsafeGuaranteedRef({ $0.layoutID }) == generalLayout
-            {
-                return nil
-            }
-            return resolve(interpreter, frame)
-        }
-        for _ in 0..<cache.pointee.distance {
-            guard let parent = current._withUnsafeGuaranteedRef({ $0.parentRaw }) else {
-                return resolve(interpreter, frame)
-            }
-            current = Unmanaged<JSScope>.fromOpaque(parent)
-        }
-        return current._withUnsafeGuaranteedRef { scope in
-            guard scope.layoutID == cache.pointee.targetLayout,
-                let binding = scope.bindings.readableBinding(at: cache.pointee.slot, expecting: packed)
-            else { return resolve(interpreter, frame) }
-            return binding
-        }
-    }
-
-    /// The own data property of the global object that the name refers to, after `binding`
-    /// has returned nil. Nil when the general lookup has to decide.
     @inline(__always)
     func globalValue(_ interpreter: JSInterpreter, _ frame: JSFramePointer) -> JSValue? {
-        guard cache.pointee.isGlobal, let generalLayout = cache.pointee.generalLayout,
-            cache.pointee.generalEpoch == interpreter.bindingEpoch,
-            JSScope.layoutID(of: frame.pointee.scope) == generalLayout
-        else { return nil }
-        return interpreter.data(
-            of: interpreter.globalObject,
-            .string(.unpackPackedASCII(packed)),
-            &cache.pointee.globalPlace
-        )
-    }
-
-    @inline(never)
-    private func resolve(_ interpreter: JSInterpreter, _ frame: JSFramePointer) -> UnsafeMutablePointer<
-        JSScope.Binding
-    >? {
-        cache.pointee.startLayout = nil
-        cache.pointee.fixedStart = nil
-        guard let packed = identifier.packed else { return nil }
-        let start = frame.pointee.environment
-        guard let layout = start.layoutID, !start.hasDynamicLayout, !start.hasWith else { return nil }
-        var current = start
-        var steps = 0
-        while true {
-            if current.hasDynamicLayout { return nil }
-            if current.objectRaw != nil {
-                cache.pointee.generalLayout = layout
-                cache.pointee.generalEpoch = interpreter.bindingEpoch
-                cache.pointee.isGlobal = current === interpreter.globalObjectScope
-                return nil
-            }
-            if let index = current.bindings.slotIndex(for: packed) {
-                guard let target = current.layoutID,
-                    let binding = current.bindings.readableBinding(at: index, expecting: packed)
-                else { return nil }
-                cache.pointee.startLayout = layout
-                cache.pointee.targetLayout = target
-                cache.pointee.distance = steps
-                cache.pointee.slot = index
-                cache.pointee.epoch = interpreter.bindingEpoch
-                // No record below one with fixed slots can gain or lose a name.
-                if current.hasFixedLayout { cache.pointee.fixedStart = layout }
-                return binding
-            }
-            guard let parent = current.parent else { return nil }
-            current = parent
-            steps += 1
-        }
-    }
-}
-
-extension UnsafeMutablePointer<JSScope.Binding> {
-    /// The storage of the value, which is the first field of a binding.
-    @inline(__always)
-    var valueStorage: UnsafeMutablePointer<JSValue> {
-        assert(MemoryLayout<JSScope.Binding>.offset(of: \.value) == 0)
-        return UnsafeMutableRawPointer(self).assumingMemoryBound(to: JSValue.self)
+        cache.globalValue(from: frame.pointee.scope, interpreter)
     }
 }
 
@@ -526,34 +391,39 @@ final class JSRegisterCompoundAssignment: JSCompiledExpression {
     let numeric: JSNumericOperation?
     let operation: JSBinaryOperator
     let operand: JSCompiledExpression
+    private let operandPlace: JSOperand
 
     init(_ index: Int, _ operation: JSBinaryOperator, _ operand: JSCompiledExpression) {
         self.index = index
         numeric = JSNumericOperation(operation)
         self.operation = operation
         self.operand = operand
+        operandPlace = JSOperand(operand)
     }
 
     override func value(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
-        let value = try result(interpreter, frame)
-        // The operand can have assigned the register.
-        (frame.pointee.registers + index).store(value)
-        return value
+        try discard(interpreter, frame)
+        return frame.pointee.registers[index]
     }
 
     override func discard(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws {
-        (frame.pointee.registers + index).store(try result(interpreter, frame))
-    }
-
-    @inline(__always)
-    private func result(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
-        if let numeric, case .number(let x) = frame.pointee.registers[index] {
-            if let y = try operand.number(interpreter, frame) { return .number(numeric.apply(x, y)) }
-            return try interpreter.applyBinary(operation, .number(x), interpreter.takeOperand())
+        let register = frame.pointee.registers + index
+        if let numeric, case .number(let x) = register.pointee {
+            guard let y = try operandPlace.number(interpreter, frame) else {
+                let operand = interpreter.takeOperand()
+                register.store(try interpreter.applyBinary(operation, .number(x), operand))
+                return
+            }
+            // The operand can have assigned the register.
+            register.store(.number(numeric.apply(x, y)))
+            return
         }
-        let existing = frame.pointee.registers[index]
+        if let operand = operandPlace.storage(interpreter, frame) {
+            return try interpreter.applyBinary(operation, register, operand, into: register)
+        }
+        let existing = register.pointee
         let operand = try operand.value(interpreter, frame)
-        return try interpreter.applyBinary(operation, existing, operand)
+        register.store(try interpreter.applyBinary(operation, existing, operand))
     }
 }
 
@@ -648,24 +518,6 @@ extension JSAssignmentOperator {
     }
 }
 
-extension JSInterpreter {
-    /// The old and new values of `++` or `--`, after `ToNumeric`.
-    @inline(__always)
-    func updated(_ value: JSValue, by delta: Double) throws -> (old: JSValue, new: JSValue) {
-        if case .number(let number) = value { return (value, .number(number + delta)) }
-        return try updatedSlowly(value, by: delta)
-    }
-
-    @inline(never)
-    private func updatedSlowly(_ value: JSValue, by delta: Double) throws -> (old: JSValue, new: JSValue) {
-        let old = try toNumeric(value)
-        if case .bigInt(let integer) = old {
-            return (old, .bigInt(try integer.adding(delta > 0 ? .one : -.one)))
-        }
-        return (old, .number(try toNumber(old) + delta))
-    }
-}
-
 final class JSRegisterUpdate: JSCompiledExpression {
     let index: Int
     let delta: Double
@@ -682,9 +534,8 @@ final class JSRegisterUpdate: JSCompiledExpression {
             (frame.pointee.registers + index).store(.number(number + delta))
             return .number(prefix ? number + delta : number)
         }
-        let (old, new) = try interpreter.updated(frame.pointee.registers[index], by: delta)
-        (frame.pointee.registers + index).store(new)
-        return prefix ? new : old
+        let old = try interpreter.update(frame.pointee.registers + index, by: delta)
+        return prefix ? frame.pointee.registers[index] : old
     }
 
     override func plainNumber(_ interpreter: JSInterpreter, _ frame: JSFramePointer) -> Double? {

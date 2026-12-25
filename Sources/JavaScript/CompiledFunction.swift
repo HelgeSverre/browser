@@ -250,30 +250,6 @@ extension JSNodeList<JSCompiledExpression> {
     }
 }
 
-extension UnsafeMutablePointer<JSValue> {
-    /// The object that the value is, without a reference of its own. It lives for as long
-    /// as the value stays in this storage.
-    @inline(__always)
-    var unretainedObject: Unmanaged<JSObject>? {
-        if case .object(let object) = pointee { return Unmanaged.passUnretained(object) }
-        return nil
-    }
-
-    /// Whether the value holds no reference, so that it can be overwritten without releasing it.
-    @inline(__always)
-    var holdsPlainData: Bool {
-        switch pointee {
-        case .number, .undefined, .null, .boolean: return true
-        default: return false
-        }
-    }
-
-    @inline(__always)
-    func store(_ value: JSValue) {
-        if holdsPlainData { initialize(to: value) } else { pointee = value }
-    }
-}
-
 /// Registers for compiled frames. A frame that does not fit gets its own allocation,
 /// so the size of a function or the depth of its calls has no separate limit.
 struct JSRegisterStack {
@@ -309,9 +285,7 @@ struct JSRegisterStack {
     /// Frames end in the reverse order of their creation.
     @inline(__always)
     mutating func release(_ registers: UnsafeMutablePointer<JSValue>, count: Int) {
-        for index in 0..<count where !(registers + index).holdsPlainData {
-            (registers + index).deinitialize(count: 1)
-        }
+        registers.deinitializeRegisters(count: count)
         if let base, let end, registers >= base, registers < end {
             top = registers
         } else {

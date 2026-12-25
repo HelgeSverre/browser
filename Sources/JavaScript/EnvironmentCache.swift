@@ -1,0 +1,160 @@
+/// Where the uses of one name in one place of the source found its binding.
+///
+/// The distance and slot belong to the layout of the record that the search starts from, as
+/// `JSIdentifier` has them for evaluated code. A record that compiled code created keeps each
+/// name in one slot, which is read directly. In any other record the slot's name is
+/// checked on every use.
+///
+/// The cache is plain memory and holds nothing alive. Layouts are only compared.
+struct JSEnvironmentCache {
+    /// Empty for a name that is too long or not ASCII, which every use looks up in the general way.
+    let name: PackedASCII
+    /// The starting layout from which the name is in a record with fixed slots.
+    fileprivate var fixedStart: UnsafeMutableRawPointer?
+    fileprivate var startLayout: UnsafeMutableRawPointer?
+    fileprivate var targetLayout: UnsafeMutableRawPointer?
+    /// The starting layout from which the name is known to need the general lookup.
+    fileprivate var generalLayout: UnsafeMutableRawPointer?
+    fileprivate var epoch: UInt64 = 0
+    fileprivate var generalEpoch: UInt64 = 0
+    fileprivate var distance: Int32 = 0
+    fileprivate var slot: Int32 = -1
+    /// Where the global object has the property, if the general lookup reaches it.
+    fileprivate var globalPlace = JSRememberedSlot()
+    fileprivate var isGlobal = false
+
+    init(_ name: PackedASCII?) { self.name = name ?? PackedASCII() }
+}
+
+extension UnsafeMutablePointer<JSEnvironmentCache> {
+    /// The initialized binding of the name, or nil when the general lookup has to decide. `scope` is
+    /// the current record, from `JSScope.reference`.
+    @inline(__always)
+    func binding(from scope: UnsafeMutableRawPointer, _ interpreter: JSInterpreter)
+        -> UnsafeMutablePointer<JSScope.Binding>?
+    {
+        if let fixedStart = pointee.fixedStart,
+            let binding = JSScope.fixedBinding(
+                from: scope,
+                startLayout: fixedStart,
+                distance: Int(pointee.distance),
+                targetLayout: pointee.targetLayout.unsafelyUnwrapped,
+                slot: Int(pointee.slot)
+            ), binding.pointee.initialized
+        {
+            assert(isInFixedSlot(binding, from: scope))
+            return binding
+        }
+        return checkedBinding(from: scope, interpreter)
+    }
+
+    /// Whether the cached slot of the cached record holds this name at `binding`.
+    private func isInFixedSlot(
+        _ binding: UnsafeMutablePointer<JSScope.Binding>,
+        from scope: UnsafeMutableRawPointer
+    ) -> Bool {
+        var record = JSScope.record(of: scope)
+        for _ in 0..<pointee.distance {
+            guard let parent = record.parent else { return false }
+            record = parent
+        }
+        return record.bindings.readableBinding(at: Int(pointee.slot), expecting: pointee.name) == binding
+    }
+
+    /// The binding of a record whose slots are not fixed, or that has to be resolved.
+    private func checkedBinding(from scope: UnsafeMutableRawPointer, _ interpreter: JSInterpreter)
+        -> UnsafeMutablePointer<JSScope.Binding>?
+    {
+        var current = Unmanaged<JSScope>.fromOpaque(scope)
+        guard let startLayout = pointee.startLayout, pointee.epoch == interpreter.bindingEpoch,
+            current._withUnsafeGuaranteedRef({ $0.layoutID }) == startLayout
+        else {
+            if let generalLayout = pointee.generalLayout,
+                pointee.generalEpoch == interpreter.bindingEpoch,
+                current._withUnsafeGuaranteedRef({ $0.layoutID }) == generalLayout
+            {
+                return nil
+            }
+            return resolve(from: scope, interpreter)
+        }
+        var remaining = pointee.distance
+        while remaining > 0 {
+            guard let parent = current._withUnsafeGuaranteedRef({ $0.parentRaw }) else {
+                return resolve(from: scope, interpreter)
+            }
+            current = Unmanaged<JSScope>.fromOpaque(parent)
+            remaining -= 1
+        }
+        return current._withUnsafeGuaranteedRef { record in
+            guard record.layoutID == pointee.targetLayout,
+                let binding = record.bindings.readableBinding(
+                    at: Int(pointee.slot),
+                    expecting: pointee.name
+                )
+            else { return resolve(from: scope, interpreter) }
+            return binding
+        }
+    }
+
+    /// The own data property of the global object that the name refers to, after `binding`
+    /// has returned nil. Nil when the general lookup has to decide.
+    @inline(__always)
+    func globalValue(from scope: UnsafeMutableRawPointer, _ interpreter: JSInterpreter) -> JSValue? {
+        guard pointee.isGlobal, let generalLayout = pointee.generalLayout,
+            pointee.generalEpoch == interpreter.bindingEpoch,
+            JSScope.layoutID(of: scope) == generalLayout
+        else { return nil }
+        return interpreter.data(
+            of: interpreter.globalObject,
+            .string(.unpackPackedASCII(pointee.name)),
+            &pointee.globalPlace
+        )
+    }
+
+    @inline(never)
+    private func resolve(from scope: UnsafeMutableRawPointer, _ interpreter: JSInterpreter)
+        -> UnsafeMutablePointer<JSScope.Binding>?
+    {
+        pointee.startLayout = nil
+        pointee.fixedStart = nil
+        guard pointee.name.length > 0 else { return nil }
+        let start = JSScope.record(of: scope)
+        guard let layout = start.layoutID, !start.hasDynamicLayout, !start.hasWith else { return nil }
+        var current = start
+        var steps: Int32 = 0
+        while true {
+            if current.hasDynamicLayout { return nil }
+            if current.objectRaw != nil {
+                pointee.generalLayout = layout
+                pointee.generalEpoch = interpreter.bindingEpoch
+                pointee.isGlobal = current === interpreter.globalObjectScope
+                return nil
+            }
+            if let index = current.bindings.slotIndex(for: pointee.name) {
+                guard let target = current.layoutID, let slot = Int32(exactly: index),
+                    let binding = current.bindings.readableBinding(at: index, expecting: pointee.name)
+                else { return nil }
+                pointee.startLayout = layout
+                pointee.targetLayout = target
+                pointee.distance = steps
+                pointee.slot = slot
+                pointee.epoch = interpreter.bindingEpoch
+                // No record below one with fixed slots can gain or lose a name.
+                if current.hasFixedLayout { pointee.fixedStart = layout }
+                return binding
+            }
+            guard let parent = current.parent else { return nil }
+            current = parent
+            steps += 1
+        }
+    }
+}
+
+extension UnsafeMutablePointer<JSScope.Binding> {
+    /// The storage of the value, which is the first field of a binding.
+    @inline(__always)
+    var valueStorage: UnsafeMutablePointer<JSValue> {
+        assert(MemoryLayout<JSScope.Binding>.offset(of: \.value) == 0)
+        return UnsafeMutableRawPointer(self).assumingMemoryBound(to: JSValue.self)
+    }
+}
