@@ -93,4 +93,52 @@ struct DOMRectTests {
         #expect(await worker.run("result") == .value("true,true,true,false,true,1,7,-2,true,2"))
         #expect(try sender.evaluate("rect.y").description == "9")
     }
+
+    @Test(arguments: [
+        ("link.href = '/next'", true),
+        ("link.style.width = '9px'", true),
+        ("link.classList.add('wide')", true),
+        ("link.className = 'wide'", true),
+        ("link.dataset.wide = ''", true),
+        ("link.firstChild.data = 'longer text'", true),
+        ("link.textContent = 'longer text'", true),
+        ("link.append(document.createElement('b'), 'more')", true),
+        ("link.innerHTML = '<b>more</b>'", true),
+        ("link.firstChild.remove()", true),
+        ("parsed.body.className = 'wide'", true),
+        ("shadow.firstChild.className = 'wide'", false),
+        ("box.className = 'wide'", false),
+        ("box.textContent = 'longer text'", false),
+        ("link.append(box)", false),
+        ("box.append(link)", false),
+    ])
+    func onlyChangesInTheDocumentDiscardItsMeasurements(change: String, keepsLayout: Bool) async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: "<style>.wide, [data-wide] { width: 23px }</style><div id=box>text</div><p id=host></p>",
+            url: URL(string: "https://example.org/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: session, viewport: .init(size: CGSize(width: 100, height: 100)))
+        let context = try #require(try page.scriptRealm(using: session)).context
+        _ = try context.evaluate(
+            """
+            const box = document.querySelector('#box'), link = document.createElement('a');
+            link.textContent = 'text';
+            const shadow = document.querySelector('#host').attachShadow({mode: 'open'});
+            shadow.innerHTML = '<div></div>';
+            const parsed = new DOMParser().parseFromString('<body>', 'text/html');
+            box.offsetWidth;
+            """
+        )
+        let geometry = try #require(page.clientGeometry)
+        #expect(geometry.hasCurrentLayout)
+        _ = try context.evaluate(change)
+        #expect(geometry.hasCurrentLayout == keepsLayout)
+        #expect(
+            try context.evaluate(
+                "link.className = 'wide'; link.style = 'display: block'; document.body.append(link); link.offsetWidth"
+            ).description == "23"
+        )
+    }
 }

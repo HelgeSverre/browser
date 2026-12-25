@@ -117,6 +117,12 @@ final class ScriptBridge {
         }
     }
 
+    /// Media and resources of the changed nodes still have to be updated at the end of the task.
+    /// The current layout stays valid.
+    func changedOutsideDocument() {
+        layoutRequired = true
+    }
+
     func invalidateLayout(changingChildrenOf parent: Node? = nil, previous: [Node]? = nil) {
         layoutRequired = true
         clientGeometry?.invalidate(changingChildrenOf: parent, previous: previous)
@@ -981,7 +987,9 @@ final class ScriptBridge {
         }
         if name == "src", node["src"] != nil { prepareInsertedScript(node) }
         if node.hasOnlyStyleEffects(for: name) {
-            guard clientGeometry?.usesStyleAttribute(name) != false else { return }
+            guard isInRenderedDocument(node), clientGeometry?.usesStyleAttribute(name) != false else {
+                return
+            }
             styleAttributesChanged = true
         } else {
             invalidateLayout(rendering: node)

@@ -35,7 +35,17 @@ extension ScriptBridge {
         }
     }
 
+    /// Whether the node is in this document or in the document of a frame. Only those are laid out.
+    func isInRenderedDocument(_ node: Node) -> Bool {
+        let root = node.root(composed: true)
+        return root === document || root === framePage(rendering: node)?.document
+    }
+
     func invalidateLayout(rendering node: Node) {
+        guard isInRenderedDocument(node) else {
+            changedOutsideDocument()
+            return
+        }
         guard let page = framePage(rendering: node) else {
             needsLayout = true
             return
