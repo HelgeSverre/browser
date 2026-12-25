@@ -78,82 +78,288 @@ extension Box {
             width: border.bottom
         )
         let left = side(styleKey: "border-left-style", colorKey: "border-left-color", width: border.left)
-        if top.pattern == nil, top == right, top == bottom, top == left {
+        paintBorderFrame(
+            in: rect,
+            top: top,
+            right: right,
+            bottom: bottom,
+            left: left,
+            radii: radii,
+            viewport: viewport,
+            scale: scale,
+            commands: &commands
+        )
+    }
+}
+
+struct BorderSide: Equatable {
+    let width: Double
+    let style: String
+    let color: Color
+
+    var pattern: BorderPattern? { BorderPattern(rawValue: style) }
+    var isDouble: Bool { style == "double" }
+    var isBeveled: Bool { style == "groove" || style == "ridge" }
+    var isSolidLike: Bool {
+        style != "dotted" && style != "dashed" && style != "double" && style != "groove"
+            && style != "ridge"
+    }
+
+    func shadedColor(isStartEdge: Bool) -> Color {
+        guard style == "inset" || style == "outset" else { return color }
+        let shades = borderShades(for: color)
+        let dark = style == "inset" ? isStartEdge : !isStartEdge
+        return dark ? shades.dark : shades.light
+    }
+
+    func splitColors(isStartEdge: Bool) -> (outer: Color, inner: Color) {
+        let shades = borderShades(for: color)
+        let outerDark = style == "groove" ? isStartEdge : !isStartEdge
+        return outerDark ? (shades.dark, shades.light) : (shades.light, shades.dark)
+    }
+}
+
+/// Derives distinct light and dark shades for `groove`, `ridge`, `inset`, and `outset`,
+/// keeping black, white, and alpha channels visually distinguishable.
+private func borderShades(for color: Color) -> (light: Color, dark: Color) {
+    let maxChannel = max(color.x, max(color.y, color.z))
+    if maxChannel <= 0.1 {
+        return (Color(0.5, 0.5, 0.5, color.w), color)
+    }
+    let rgb = SIMD3(color.x, color.y, color.z)
+    let dark = rgb * 0.5
+    let light = rgb + (SIMD3<Float>(repeating: 1) - rgb) * 0.5
+    return (Color(light.x, light.y, light.z, color.w), Color(dark.x, dark.y, dark.z, color.w))
+}
+
+func paintBorderFrame(
+    in rect: CGRect,
+    top: BorderSide,
+    right: BorderSide,
+    bottom: BorderSide,
+    left: BorderSide,
+    radii: CornerRadii,
+    viewport: CGRect,
+    scale: Double,
+    commands: inout [DrawCommand]
+) {
+    if top == right, top == bottom, top == left {
+        switch top.style {
+        case "double":
+            let pixels = top.width * scale
+            guard pixels >= 3 else {
+                commands.append(.stroke(rect, top.color, width: top.width, radii: radii))
+                return
+            }
+            let band = max(1, floor(pixels / 3)) / scale
+            commands.append(.stroke(rect, top.color, width: band, radii: radii))
+            let innerOffset = top.width - band
+            let innerRect = rect.insetBy(dx: innerOffset, dy: innerOffset)
+            if !innerRect.isEmpty {
+                let innerRadii = radii.inset(from: rect, to: innerRect)
+                commands.append(.stroke(innerRect, top.color, width: band, radii: innerRadii))
+            }
+            return
+        case "groove", "ridge":
+            let outerWidth = (top.width * scale / 2).rounded() / scale
+            let innerWidth = top.width - outerWidth
+            guard outerWidth > 0, innerWidth > 0 else {
+                let single = BorderSide(
+                    width: top.width,
+                    style: top.style == "groove" ? "inset" : "outset",
+                    color: top.color
+                )
+                paintBorderFrame(
+                    in: rect,
+                    top: single,
+                    right: single,
+                    bottom: single,
+                    left: single,
+                    radii: radii,
+                    viewport: viewport,
+                    scale: scale,
+                    commands: &commands
+                )
+                return
+            }
+            let outerStyle = top.style == "groove" ? "inset" : "outset"
+            let innerStyle = top.style == "groove" ? "outset" : "inset"
+            let outerSide = BorderSide(width: outerWidth, style: outerStyle, color: top.color)
+            paintBorderFrame(
+                in: rect,
+                top: outerSide,
+                right: outerSide,
+                bottom: outerSide,
+                left: outerSide,
+                radii: radii,
+                viewport: viewport,
+                scale: scale,
+                commands: &commands
+            )
+            let innerRect = rect.insetBy(dx: outerWidth, dy: outerWidth)
+            if !innerRect.isEmpty {
+                let innerRadii = radii.inset(from: rect, to: innerRect)
+                let innerSide = BorderSide(width: innerWidth, style: innerStyle, color: top.color)
+                paintBorderFrame(
+                    in: innerRect,
+                    top: innerSide,
+                    right: innerSide,
+                    bottom: innerSide,
+                    left: innerSide,
+                    radii: innerRadii,
+                    viewport: viewport,
+                    scale: scale,
+                    commands: &commands
+                )
+            }
+            return
+        case "inset", "outset":
+            let (light, dark) = borderShades(for: top.color)
+            let startColor = top.style == "inset" ? dark : light
+            let endColor = top.style == "inset" ? light : dark
+            paintBorderFrame(
+                in: rect,
+                top: BorderSide(width: top.width, style: "solid", color: startColor),
+                right: BorderSide(width: top.width, style: "solid", color: endColor),
+                bottom: BorderSide(width: top.width, style: "solid", color: endColor),
+                left: BorderSide(width: top.width, style: "solid", color: startColor),
+                radii: radii,
+                viewport: viewport,
+                scale: scale,
+                commands: &commands
+            )
+            return
+        case "dotted", "dashed":
+            break
+        default:
             commands.append(.stroke(rect, top.color, width: top.width, radii: radii))
             return
         }
+    }
 
-        if radii != .zero { commands.append(.clip(rect, radii: radii)) }
-        let solid = [top, right, bottom, left].allSatisfy { $0.pattern == nil }
-        let inner = solid ? rect.inset(by: border) : rect
-        if solid {
-            let innerRadii = radii.inset(from: rect, to: inner)
-            // Continue the diagonal join through the curved area between
-            // the two straight strips, without painting over the padding.
-            for (index, sides) in [(top, left), (top, right), (bottom, right), (bottom, left)].enumerated() {
-                let (horizontal, vertical) = sides
-                guard horizontal.width > 0 || vertical.width > 0 else { continue }
-                let isLeft = index == 0 || index == 3
-                let isTop = index < 2
-                func join(_ corner: CGRect) {
-                    guard !corner.isEmpty, corner.intersects(viewport) else { return }
-                    if horizontal.color == vertical.color || horizontal.width == 0 || vertical.width == 0 {
-                        let color = horizontal.width == 0 ? vertical.color : horizontal.color
-                        if color.w > 0 { commands.append(.fill(corner, color, radius: 0)) }
-                        return
-                    }
-                    // An upward normal gives the upper side a pixel-center
-                    // tie, matching half-pixel snapping toward increasing y.
-                    let above = isTop ? horizontal.color : vertical.color
-                    let below = isTop ? vertical.color : horizontal.color
-                    if let gradient = Gradient(
-                        origin: SIMD2(
-                            (isLeft ? inner.minX : inner.maxX) - corner.minX,
-                            (isTop ? inner.minY : inner.maxY) - corner.minY
-                        ),
-                        direction: SIMD2(
-                            isLeft == isTop ? horizontal.width : -horizontal.width,
-                            -vertical.width
-                        ),
-                        repeating: false,
-                        stops: [(0, below.premultiplied), (0, above.premultiplied)]
-                    ) {
-                        commands.append(.gradient(gradient, corner))
-                    }
+    let resolvedTop = BorderSide(
+        width: top.width,
+        style: top.style,
+        color: top.shadedColor(isStartEdge: true)
+    )
+    let resolvedRight = BorderSide(
+        width: right.width,
+        style: right.style,
+        color: right.shadedColor(isStartEdge: false)
+    )
+    let resolvedBottom = BorderSide(
+        width: bottom.width,
+        style: bottom.style,
+        color: bottom.shadedColor(isStartEdge: false)
+    )
+    let resolvedLeft = BorderSide(
+        width: left.width,
+        style: left.style,
+        color: left.shadedColor(isStartEdge: true)
+    )
+
+    if radii != .zero { commands.append(.clip(rect, radii: radii)) }
+    let solid = [resolvedTop, resolvedRight, resolvedBottom, resolvedLeft].allSatisfy(\.isSolidLike)
+    let border = Edges(
+        top: resolvedTop.width,
+        right: resolvedRight.width,
+        bottom: resolvedBottom.width,
+        left: resolvedLeft.width
+    )
+    let inner = solid ? rect.inset(by: border) : rect
+    if solid {
+        let innerRadii = radii.inset(from: rect, to: inner)
+        // Continue the diagonal join through the curved area between
+        // the two straight strips, without painting over the padding.
+        for (index, sides) in [
+            (resolvedTop, resolvedLeft), (resolvedTop, resolvedRight),
+            (resolvedBottom, resolvedRight), (resolvedBottom, resolvedLeft),
+        ].enumerated() {
+            let (horizontal, vertical) = sides
+            guard horizontal.width > 0 || vertical.width > 0 else { continue }
+            let isLeft = index == 0 || index == 3
+            let isTop = index < 2
+            func join(_ corner: CGRect) {
+                guard !corner.isEmpty, corner.intersects(viewport) else { return }
+                if horizontal.color == vertical.color || horizontal.width == 0 || vertical.width == 0 {
+                    let color = horizontal.width == 0 ? vertical.color : horizontal.color
+                    if color.w > 0 { commands.append(.fill(corner, color, radius: 0)) }
+                    return
                 }
-                join(
-                    CGRect(
-                        x: isLeft ? rect.minX : inner.maxX,
-                        y: isTop ? rect.minY : inner.maxY,
-                        width: vertical.width,
-                        height: horizontal.width
-                    )
-                )
-                let rx = CGFloat(innerRadii.x[index])
-                let ry = CGFloat(innerRadii.y[index])
-                guard rx > 0, ry > 0 else { continue }
-                let area = CGRect(
-                    x: isLeft ? inner.minX : inner.maxX - rx,
-                    y: isTop ? inner.minY : inner.maxY - ry,
-                    width: rx,
-                    height: ry
-                )
-                guard area.intersects(viewport) else { continue }
-                commands.append(.clipOut(inner, radii: innerRadii.only(index)))
-                join(area)
-                commands.append(.restore)
+                // An upward normal gives the upper side a pixel-center
+                // tie, matching half-pixel snapping toward increasing y.
+                let above = isTop ? horizontal.color : vertical.color
+                let below = isTop ? vertical.color : horizontal.color
+                if let gradient = Gradient(
+                    origin: SIMD2(
+                        (isLeft ? inner.minX : inner.maxX) - corner.minX,
+                        (isTop ? inner.minY : inner.maxY) - corner.minY
+                    ),
+                    direction: SIMD2(
+                        isLeft == isTop ? horizontal.width : -horizontal.width,
+                        -vertical.width
+                    ),
+                    repeating: false,
+                    stops: [(0, below.premultiplied), (0, above.premultiplied)]
+                ) {
+                    commands.append(.gradient(gradient, corner))
+                }
             }
+            join(
+                CGRect(
+                    x: isLeft ? rect.minX : inner.maxX,
+                    y: isTop ? rect.minY : inner.maxY,
+                    width: vertical.width,
+                    height: horizontal.width
+                )
+            )
+            let rx = CGFloat(innerRadii.x[index])
+            let ry = CGFloat(innerRadii.y[index])
+            guard rx > 0, ry > 0 else { continue }
+            let area = CGRect(
+                x: isLeft ? inner.minX : inner.maxX - rx,
+                y: isTop ? inner.minY : inner.maxY - ry,
+                width: rx,
+                height: ry
+            )
+            guard area.intersects(viewport) else { continue }
+            commands.append(.clipOut(inner, radii: innerRadii.only(index)))
+            join(area)
+            commands.append(.restore)
         }
-        for (edge, side) in [
-            (CGRectEdge.minYEdge, top), (.maxXEdge, right), (.maxYEdge, bottom), (.minXEdge, left),
-        ] {
-            guard side.width > 0, side.color.w > 0 else { continue }
-            let horizontal = edge == .minYEdge || edge == .maxYEdge
-            let edgeBox =
-                horizontal
-                ? CGRect(x: inner.minX, y: rect.minY, width: inner.width, height: rect.height)
-                : CGRect(x: rect.minX, y: inner.minY, width: rect.width, height: inner.height)
-            let strip = edgeBox.divided(atDistance: side.width, from: edge).slice
+    }
+    for (edge, side) in [
+        (CGRectEdge.minYEdge, resolvedTop), (.maxXEdge, resolvedRight),
+        (.maxYEdge, resolvedBottom), (.minXEdge, resolvedLeft),
+    ] {
+        guard side.width > 0, side.color.w > 0 else { continue }
+        let horizontal = edge == .minYEdge || edge == .maxYEdge
+        let edgeBox =
+            horizontal
+            ? CGRect(x: inner.minX, y: rect.minY, width: inner.width, height: rect.height)
+            : CGRect(x: rect.minX, y: inner.minY, width: rect.width, height: inner.height)
+        let strip = edgeBox.divided(atDistance: side.width, from: edge).slice
+        if side.isDouble, side.width * scale >= 3 {
+            let band = max(1, floor(side.width * scale / 3)) / scale
+            let outerStrip = strip.divided(atDistance: band, from: edge).slice
+            let opposite: CGRectEdge =
+                switch edge {
+                case .minYEdge: .maxYEdge
+                case .maxYEdge: .minYEdge
+                case .minXEdge: .maxXEdge
+                case .maxXEdge: .minXEdge
+                }
+            let innerStrip = strip.divided(atDistance: band, from: opposite).slice
+            commands.append(.fill(outerStrip, side.color, radius: 0))
+            commands.append(.fill(innerStrip, side.color, radius: 0))
+        } else if side.isBeveled {
+            let outerWidth = (side.width * scale / 2).rounded() / scale
+            let isStart = edge == .minYEdge || edge == .minXEdge
+            let (outerColor, innerColor) = side.splitColors(isStartEdge: isStart)
+            let split = strip.divided(atDistance: outerWidth, from: edge)
+            if !split.slice.isEmpty { commands.append(.fill(split.slice, outerColor, radius: 0)) }
+            if !split.remainder.isEmpty { commands.append(.fill(split.remainder, innerColor, radius: 0)) }
+        } else {
             commands.appendBorder(
                 strip,
                 color: side.color,
@@ -163,8 +369,8 @@ extension Box {
                 scale: scale
             )
         }
-        if radii != .zero { commands.append(.restore) }
     }
+    if radii != .zero { commands.append(.restore) }
 }
 
 extension [DrawCommand] {
@@ -199,14 +405,6 @@ extension [DrawCommand] {
             append(.fill(segment, color, radius: radius))
         }
     }
-}
-
-private struct BorderSide: Equatable {
-    let width: Double
-    let style: String
-    let color: Color
-
-    var pattern: BorderPattern? { BorderPattern(rawValue: style) }
 }
 
 /// CSS Backgrounds §3.2 leaves spacing to the renderer. Keep both ends

@@ -1,3 +1,4 @@
+import Foundation
 import Web
 
 /// The engine asks here for the capabilities that have no provider of their own: location,
@@ -19,6 +20,14 @@ extension TabPermissions: ScriptPermissionProvider {
         self.request([capability], origin: request.site, hasActivation: request.hasTransientActivation) {
             completion(Self.scriptState($0))
         }
+    }
+
+    func addPermissionObserver(_ handler: @escaping @Sendable () -> Void) -> UUID {
+        addObserver(handler)
+    }
+
+    func removePermissionObserver(_ token: UUID) {
+        removeObserver(token)
     }
 
     private static func capability(named name: String) -> SiteCapability? {

@@ -122,6 +122,7 @@ package enum CSSInterpolation {
             "letter-spacing", "word-spacing", "text-indent", "vertical-align",
             "text-underline-offset", "outline-offset",
             "background-position-x", "background-position-y",
+            "-webkit-mask-position-x", "-webkit-mask-position-y",
             "scroll-margin-top", "scroll-margin-right",
             "scroll-margin-bottom", "scroll-margin-left":
             return .length(nonNegative: false, allowsPercent: true)
@@ -222,6 +223,9 @@ package enum CSSInterpolation {
             return "0px"
         case "stroke-width":
             return "1px"
+        case "background-position-x", "background-position-y",
+            "-webkit-mask-position-x", "-webkit-mask-position-y":
+            return "0%"
         case "background-position", "mask-position":
             return "0% 0%"
         case "transform-origin", "perspective-origin", "object-position":

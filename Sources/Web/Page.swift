@@ -130,14 +130,21 @@ public final class Page {
     private var pendingSelectPicker: SelectPicker?
     private(set) var displayPreferences: ClientHintPreferences?
     private var mediaPreferences: MediaPreferences {
-        (displayPreferences?.mediaPreferences ?? .init())
-            .updated(fullscreen: fullscreenDisplayMode, scale: mediaScale, scripting: permitsScripting)
+        let deviceSize = screenMetrics.size == .zero ? nil : screenMetrics.size
+        return (displayPreferences?.mediaPreferences ?? .init())
+            .updated(
+                fullscreen: fullscreenDisplayMode,
+                scale: mediaScale,
+                scripting: permitsScripting,
+                deviceSize: deviceSize
+            )
     }
     package var isFullscreenDisplayMode: Bool { fullscreenDisplayMode }
     /// What the content blocker hides here. Known before the first paint, so that nothing moves later.
     private var userStyles: UserStyles?
     private var proceduralHiding: ProceduralHiding?
-    private var composedSheet: (inputs: [SheetCacheKey], sheet: StyleSheet)?
+    private var composedSheet:
+        (inputs: [SheetCacheKey], registered: [String: PropertyRegistration], sheet: StyleSheet)?
     private var shadowSheets: [[StyleSheetContent]: StyleSheet] = [:]
     package private(set) var authorSheetParseCount = 0
     private(set) var screenMetrics = ScreenMetrics(size: .zero)
@@ -218,7 +225,9 @@ public final class Page {
             scopes[id] = sheet
         }
         shadowSheets = active
+        let registered = scripts?.registeredProperties ?? [:]
         return (scopes.isEmpty ? main : main.withShadowSheets(scopes))
+            .registering(registered)
             .preferring(dark: mediaPreferences.dark)
     }
 
@@ -292,7 +301,8 @@ public final class Page {
         linkedSheetPreparation = nil
         parsedAuthorSheets = parsedAuthorSheets.filter { active.contains($0.key) }
 
-        if let composedSheet, composedSheet.inputs == inputs {
+        let registered = scripts?.registeredProperties ?? [:]
+        if let composedSheet, composedSheet.inputs == inputs, composedSheet.registered == registered {
             return resizedToViewport(composedSheet.sheet)
         }
         documentFonts?.referrers.removeAll(keepingCapacity: true)
@@ -315,8 +325,8 @@ public final class Page {
             scriptingEnabled: scriptingEnabled,
             viewportWidth: viewportWidth,
             viewportHeight: viewportHeight
-        )
-        composedSheet = (inputs, sheet)
+        ).registering(registered)
+        composedSheet = (inputs, registered, sheet)
         return sheet
     }
 
@@ -1927,6 +1937,9 @@ public final class Page {
         bridge.animations.syncAnimations = { [weak self] scope in
             self?.syncAnimations(for: scope)
         }
+        bridge.registeredPropertiesDidChange = { [weak self] in
+            self?.invalidateRegisteredProperties()
+        }
         requestedHidden = visibility.hidden
         bridge.documentHidden = requestedHidden
         bridge.performance.recordVisibility(hidden: requestedHidden, at: 0)
@@ -2104,8 +2117,10 @@ public final class Page {
     /// A move to another display can leave every document's viewport unchanged.
     public func updateScreen(_ screen: ScreenMetrics) {
         guard screenMetrics != screen else { return }
+        let sizeChanged = screenMetrics.size != screen.size
         screenMetrics = screen
         scripts?.screen.update(to: screen)
+        if sizeChanged { invalidateMediaPreferences() }
         for child in inlineFrames.values { child.page.updateScreen(screen) }
     }
 
@@ -2209,6 +2224,15 @@ public final class Page {
         while let parent = root.embeddingFrame?.parent { root = parent }
         guard root.fullscreenDisplayMode != root.isFullscreen else { return }
         root.updateFullscreenDisplayMode(root.isFullscreen)
+    }
+
+    private func invalidateRegisteredProperties() {
+        composedSheet = nil
+        shadowSheets.removeAll()
+        computedStyles.removeAll()
+        hiddenStyleRoots.removeAll()
+        preparedLayout = nil
+        clientGeometry?.invalidate(reason: "registerProperty")
     }
 
     private func invalidateMediaPreferences(
@@ -3836,28 +3860,67 @@ public final class Page {
         else { return nil }
         // Keep native samples for the renderer's destination-specific filter.
         // Only sources that cannot fit a texture need a mip at decode time.
+        let orientation = (metadata[kCGImagePropertyOrientation] as? Int) ?? 1
+        let swapsAxes = (5...8).contains(orientation)
+        let orientedSize =
+            swapsAxes ? CGSize(width: height, height: width) : CGSize(width: width, height: height)
         let maximumSide = DecodedImage.maximumTextureDimension
-        let bitmap: CGImage?
+        if orientation == 1 {
+            let bitmap: CGImage?
+            if max(width, height) > maximumSide {
+                let options: [CFString: Any] = [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceThumbnailMaxPixelSize: maximumSide,
+                ]
+                if let decoded = sourceAlignedMip(
+                    source,
+                    width: width,
+                    height: height,
+                    depth: metadata[kCGImagePropertyDepth] as? Int,
+                    maximumSide: maximumSide,
+                    keepCropSource: keepCropSource
+                ) {
+                    return decoded
+                }
+                bitmap = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+            } else {
+                bitmap = CGImageSourceCreateImageAtIndex(source, 0, nil)
+            }
+            return bitmap.map { DecodedImage(bitmap: $0, naturalSize: orientedSize) }
+        }
+        let orientedOptions: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: min(max(width, height), maximumSide),
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        guard
+            let orientedBitmap = CGImageSourceCreateThumbnailAtIndex(
+                source,
+                0,
+                orientedOptions as CFDictionary
+            )
+        else { return nil }
+        var decoded = DecodedImage(bitmap: orientedBitmap, naturalSize: orientedSize)
+        let rawBitmap: CGImage?
         if max(width, height) > maximumSide {
-            let options: [CFString: Any] = [
+            let rawOptions: [CFString: Any] = [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceThumbnailMaxPixelSize: maximumSide,
+                kCGImageSourceCreateThumbnailWithTransform: false,
             ]
-            if let decoded = sourceAlignedMip(
-                source,
-                width: width,
-                height: height,
-                depth: metadata[kCGImagePropertyDepth] as? Int,
-                maximumSide: maximumSide,
-                keepCropSource: keepCropSource
-            ) {
-                return decoded
-            }
-            bitmap = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+            rawBitmap = CGImageSourceCreateThumbnailAtIndex(source, 0, rawOptions as CFDictionary)
         } else {
-            bitmap = CGImageSourceCreateImageAtIndex(source, 0, nil)
+            rawBitmap = CGImageSourceCreateImageAtIndex(source, 0, nil)
         }
-        return bitmap.map { DecodedImage(bitmap: $0, naturalSize: CGSize(width: width, height: height)) }
+        if let rawBitmap {
+            decoded.unoriented = (
+                bitmap: rawBitmap,
+                naturalSize: CGSize(width: width, height: height),
+                cropSource: nil
+            )
+        }
+        return decoded
     }
 
     private static func sourceAlignedMip(

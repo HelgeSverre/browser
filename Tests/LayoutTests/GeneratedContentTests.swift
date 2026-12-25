@@ -191,4 +191,100 @@ struct GeneratedContentTests {
             ).joined() == "(mid)"
         )
     }
+
+    @Test func alternativeTextIsPreservedInSerializationAndIgnoredVisually() throws {
+        #expect(StyleSheet.supports(#"content: "x" / "alt""#))
+        #expect(
+            GeneratedContent.serialized(#""x" / "alt""#) { _ in nil } == #""x" / "alt""#
+        )
+        #expect(
+            GeneratedContent.serialized(#""a" counter(c) / "item" attr(data-alt)"#) {
+                $0 == "data-alt" ? "two" : nil
+            } == #""a" counter(c) / "item" "two""#
+        )
+        #expect(GeneratedContent.serialized(#""x" / """#) { _ in nil } == #""x" / """#)
+        #expect(GeneratedContent.serialized(#"/ "alt""#) { _ in nil } == nil)
+        #expect(GeneratedContent.serialized(#""x" /"#) { _ in nil } == nil)
+        #expect(GeneratedContent.serialized(#""x" / "a" / "b""#) { _ in nil } == nil)
+        #expect(GeneratedContent.serialized(#""x" / bogus"#) { _ in nil } == nil)
+
+        let document = HTMLParser.parse("<p>body</p>")
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body { margin:0; font:16px Times; counter-reset:step 2 }
+                p::before { content:"(" counter(step) ") " / "step description" }
+                p::after { content:"!" / "exclamation" }
+                """,
+            viewport: CGSize(width: 240, height: 80)
+        )
+        let texts = result.displayList.commands.compactMap { command -> String? in
+            if case .text(let value, _, _, _, _) = command { return value }
+            return nil
+        }
+        #expect(texts == ["(2)", "body", "!"])
+    }
+
+    @Test func attrSupportsWhitespaceFallbacksAndTypes() throws {
+        let attributes = ["data-label": "ok", "data-empty": "", "data-size": "12", "data-bad": "abc"]
+        let lookup: (String) -> String? = { attributes[$0] }
+
+        #expect(GeneratedContent.serialized(#"attr( data-label )"#, attribute: lookup) == #""ok""#)
+        #expect(
+            GeneratedContent.serialized(#"attr(data-label, "fallback")"#, attribute: lookup) == #""ok""#
+        )
+        #expect(
+            GeneratedContent.serialized(#"attr(data-empty, "fallback")"#, attribute: lookup) == #""""#
+        )
+        #expect(
+            GeneratedContent.serialized(#"attr(data-missing, "a, b (c)")"#, attribute: lookup)
+                == #""a, b (c)""#
+        )
+        #expect(
+            GeneratedContent.serialized(#"attr(data-missing, attr(data-label, "inner"))"#, attribute: lookup)
+                == #""ok""#
+        )
+        #expect(
+            GeneratedContent.serialized(#"attr(data-size px, "0px")"#, attribute: lookup) == #""12px""#
+        )
+        #expect(
+            GeneratedContent.serialized(#"attr(data-size %, "0%")"#, attribute: lookup) == #""12%""#
+        )
+        #expect(
+            GeneratedContent.serialized(#"attr(data-bad px, "fallback")"#, attribute: lookup)
+                == #""fallback""#
+        )
+        #expect(
+            GeneratedContent.serialized(#"attr(data-size type(<integer>), "0")"#, attribute: lookup)
+                == #""12""#
+        )
+        #expect(
+            GeneratedContent.serialized(#"attr(data-bad type(<number>), "0")"#, attribute: lookup)
+                == #""0""#
+        )
+        #expect(
+            GeneratedContent.serialized(#"attr(data-label raw-string, "fallback")"#, attribute: lookup)
+                == #""ok""#
+        )
+        #expect(GeneratedContent.serialized(#"attr(data-missing, )"#, attribute: lookup) == nil)
+        #expect(GeneratedContent.serialized(#"attr(data-missing, bogus)"#, attribute: lookup) == nil)
+        #expect(GeneratedContent.serialized(#"attr(data-size bogusunit)"#, attribute: lookup) == nil)
+        #expect(GeneratedContent.serialized(#"attr(data-size type(<bogus>))"#, attribute: lookup) == nil)
+
+        let document = HTMLParser.parse(#"<p data-empty=""></p>"#)
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body { margin:0; font:16px Times }
+                p::before { content:attr(data-missing, "fb") }
+                p::after { content:attr(data-empty, "unused") }
+                """,
+            viewport: CGSize(width: 180, height: 80)
+        )
+        let texts = result.displayList.commands.compactMap { command -> String? in
+            if case .text(let value, _, _, _, _) = command { return value }
+            return nil
+        }
+        #expect(texts == ["fb"])
+    }
 }
