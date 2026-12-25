@@ -730,7 +730,8 @@ package struct CSSFontShorthand {
             viewport: viewport,
             rootFontSize: rootFontSize
         )
-        guard let size = lengths.resolve(sizeValue, basis: inheritedSize), size.isFinite, size >= 0 else {
+        let length = CSSFontSize.length(sizeValue, family: family)
+        guard let size = lengths.resolve(length, basis: inheritedSize), size.isFinite, size >= 0 else {
             return nil
         }
         let computedWeight = CSSFontWeight.computed(

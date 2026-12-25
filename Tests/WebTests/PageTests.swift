@@ -620,6 +620,50 @@ import Web
         )
     }
 
+    @Test func scriptReadsFontSizeKeywordsAndRuleAttributesAsLengths() async throws {
+        let page = Page(
+            html: #"""
+                <!doctype html>
+                <style>
+                  p { font-size: 24px }
+                  p::before { content: "A"; font-size: smaller }
+                  i { animation: grow 2s linear -1s paused }
+                  @keyframes grow { from { font-size: x-large } to { font-size: xx-large } }
+                  b { font-size: 10px; animation: relative 2s linear -1s paused }
+                  @keyframes relative { from { font-size: smaller } to { font-size: 150% } }
+                  tt { animation: family 2s linear -1s paused }
+                  @keyframes family { from { font-size: large } to { font-size: initial } }
+                </style>
+                <p><b>x</b><tt>x</tt><s>x</s></p><i>x</i><hr>
+                <script>
+                  const [p, i, hr] = document.querySelectorAll("p, i, hr");
+                  const log = [getComputedStyle(p, "::before").fontSize, getComputedStyle(i).fontSize];
+                  const style = getComputedStyle(hr);
+                  log.push(hr.offsetHeight);
+                  hr.size = "6";
+                  hr.color = "#00f";
+                  log.push(hr.offsetHeight, style.color, style.borderTopStyle);
+                  const [b, tt, s] = p.children;
+                  const effect = s.animate({ fontSize: ["larger", "medium"] }, 1000);
+                  effect.pause();
+                  effect.currentTime = 500;
+                  for (const element of [b, tt, s]) log.push(parseFloat(getComputedStyle(element).fontSize));
+                  document.title = log.join("|");
+                </script>
+                """#,
+            url: origin
+        )
+        try await page.prepare(
+            session: BrowserSession(),
+            viewport: .init(size: CGSize(width: 240, height: 160))
+        )
+        #expect(page.diagnostics.isEmpty)
+        // 24px / 1.2, and halfway from 24px to 32px.
+        // Relative sizes refer to the 24px of the parent: 20px to 36px, and 28.8px to 16px. The keywords are
+        // 16px and 13px for a monospace family.
+        #expect(page.title == "20px|28px|2|6|rgb(0, 0, 255)|solid|28|14.5|22.4")
+    }
+
     @Test func computedPseudoStylesInheritFromTheirOriginAndStayLive() async throws {
         let page = Page(
             html: #"""

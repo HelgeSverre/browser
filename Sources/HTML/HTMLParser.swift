@@ -72,7 +72,8 @@ struct Tokenizer {
         case stop
     }
 
-    private var bytes: [UInt8]
+    private var bytes: [UInt8] = []
+    private var endsWithCarriageReturn = false
     private let scriptingEnabled: Bool
     private var position = 0
     private var rawTextTag: String?
@@ -93,14 +94,35 @@ struct Tokenizer {
 
     init(_ source: String, scriptingEnabled: Bool, trackLocations: Bool = false) {
         self.trackLocations = trackLocations
-        self.bytes = Array(source.utf8)
         self.scriptingEnabled = scriptingEnabled
+        append(source)
+    }
+
+    /// HTML §13.2.3.5. Each CR LF pair, also one split over two inputs, and each other CR becomes a line feed.
+    private mutating func append(_ source: String) {
+        var input = Array(source.utf8)
+        guard let last = input.last else { return }
+        if endsWithCarriageReturn, input.first == 0x0A { input.removeFirst() }
+        endsWithCarriageReturn = last == 0x0D
+        if input.contains(0x0D) {
+            var end = 0
+            var previous: UInt8 = 0
+            for byte in input {
+                if byte != 0x0A || previous != 0x0D {
+                    input[end] = byte == 0x0D ? 0x0A : byte
+                    end += 1
+                }
+                previous = byte
+            }
+            input.removeSubrange(end...)
+        }
+        if bytes.isEmpty { bytes = input } else { bytes.append(contentsOf: input) }
     }
 
     /// Stop before tokenizing past a script. Its writes may supply part of
     /// the very next token, including the beginning of a tag or reference.
     mutating func feed(_ source: String, final: Bool, emit: ([Token]) -> Tokenizer) {
-        bytes.append(contentsOf: source.utf8)
+        append(source)
         while true {
             let batch = tokens(final: final, pauseAtScript: true)
             let nested = emit(batch)
@@ -517,9 +539,6 @@ struct Tokenizer {
             if byte == 0x0A {
                 location = (location.line + 1, 1)
                 i += 1
-            } else if byte == 0x0D {
-                location = (location.line + 1, 1)
-                i += (i + 1 < end && bytes[i + 1] == 0x0A) ? 2 : 1
             } else if byte < 0x80 {
                 location.column += 1
                 i += 1
@@ -1021,17 +1040,10 @@ final class Builder {
             if inertTemplateDepth == 0, closed.tag == name, name == "script" || name == "style" {
                 insertion?.completed(closed)
             }
-        case .text(let value): text(skipsLineBreak ? withoutLeadingLineBreak(value) : value)
+        case .text(let value):
+            text(skipsLineBreak && value.utf8.first == 0x0A ? String(value.dropFirst()) : value)
         case .comment(let value): append(makeNode(tag: "#comment", data: value), to: current)
         }
-    }
-
-    /// The input keeps CR LF pairs, which HTML §13.2.3.5 turns into a line feed.
-    private func withoutLeadingLineBreak(_ value: String) -> String {
-        var content = value.utf8[...]
-        if content.first == UInt8(ascii: "\r") { content.removeFirst() }
-        if content.first == UInt8(ascii: "\n") { content.removeFirst() }
-        return String(Substring(content))
     }
 
     private func makeNode(

@@ -111,9 +111,11 @@ let textDecorationLonghands = [
 extension ComputedStyle {
     /// The style of an anonymous box, which has only inherited values.
     package var inherited: ComputedStyle {
-        ComputedStyle(
+        var style = ComputedStyle(
             properties: properties.filter { inheritedProperties.contains($0.key) },
             customProperties: customProperties
         )
+        style.fontSizeBasis = fontSizeBasis
+        return style
     }
 }

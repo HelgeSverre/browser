@@ -172,6 +172,11 @@ enum CSSPropertyValue {
         return (items + [last.asciiLowercased]).joined(separator: ", ")
     }
 
+    /// Properties whose grammar gives calculations their specified form.
+    private static let serializesOwnMath: Set = [
+        "font-width", "font-feature-settings", "font-variation-settings",
+    ]
+
     /// Returns a canonical spelling for a recognized primitive value.
     ///
     /// `nil` means that a property with a known primitive grammar rejected the
@@ -189,7 +194,7 @@ enum CSSPropertyValue {
         }
         guard !input.utf8.contains(where: { $0 < 9 || $0 == 11 || (14...31).contains($0) || $0 == 127 })
         else { return nil }
-        if name != "font-width", CSSMathReduction.containsMathFunction(input) {
+        if !serializesOwnMath.contains(name), CSSMathReduction.containsMathFunction(input) {
             // The plain value has to match the grammar, but script reads the specified calculation.
             let lengths = CSSMathContext().lengths
             guard let plain = CSSMathReduction.reduce(input, for: name, lengths: lengths)?.text else {

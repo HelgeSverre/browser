@@ -1235,7 +1235,7 @@ public struct StyleSheet: Sendable {
                 applyAll(resets, to: &candidates, inheriting: parent)
             }
             result = cascadedValues(candidates, inheriting: parent, needingElement: &needingElement)
-            for name in ["padding-left", "padding-right"] {
+            for name in ["font-family", "font-size", "padding-left", "padding-right", "text-align"] {
                 winners[name] = Candidate.winner(candidates[name] ?? [])
             }
         } else {
@@ -1248,6 +1248,12 @@ public struct StyleSheet: Sendable {
                     $0.name == name
                 }[name] ?? []
             }
+        }
+        let fontSize = winners["font-size"]?.declaration
+        if fontSize != nil || winners["font-family"] != nil {
+            CSSFontSize.compute(in: &result, inheriting: parent, declaration: fontSize)
+        } else {
+            result.fontSizeBasis = parent.fontSizeBasis
         }
         if !needingElement.isEmpty {
             let element = elementContext(
@@ -1269,6 +1275,10 @@ public struct StyleSheet: Sendable {
             let rtl = parent["direction"] == "rtl"
             result["text-align"] =
                 switch inherited {
+                // HTML §15.3.10. Only the default style of header cells declares this value. They are
+                // centered unless the parent sets another alignment.
+                case _ where winners["text-align"]?.origin == .userAgent:
+                    inherited == "start" ? "center" : inherited
                 case "start": rtl ? "right" : "left"
                 case "end": rtl ? "left" : "right"
                 default: inherited
@@ -1383,7 +1393,9 @@ public struct StyleSheet: Sendable {
                 }
                 switch value.flatMap(CSSWideKeyword.init(substituted:)) {
                 case .inherit: result[name] = parent[name]
-                case .initial: result[name] = nil
+                case .initial:
+                    result[name] = nil
+                    if name == "font-size" { result.declaredFontSize = CSSFontSize.initial }
                 case .unset: result[name] = inherited
                 case let keyword?:
                     if let next = rollback.next(name, keyword) {
@@ -1393,6 +1405,7 @@ public struct StyleSheet: Sendable {
                     result[name] = inherited
                 case nil:
                     result[name] = value ?? inherited
+                    if name == "font-size" { result.declaredFontSize = value }
                     if needsElement { needingElement.append(name) }
                 }
                 break
@@ -1758,7 +1771,7 @@ private let imageProperties = ["background-image", "mask-image", "list-style-ima
 
 private func presentationDeclarations(_ node: Node) -> [Declaration] {
     switch node.namespace {
-    case .html: listPresentation(node)
+    case .html: htmlPresentation(node)
     case .svg: svgPresentation(node)
     default: []
     }
@@ -1766,7 +1779,8 @@ private func presentationDeclarations(_ node: Node) -> [Declaration] {
 
 let inheritedProperties = svgPaintProperties.union([
     "-webkit-text-fill-color",
-    "accent-color", "caption-side", "color", "color-scheme", "cursor", "pointer-events", "direction",
+    "accent-color", "border-spacing", "caption-side", "color", "color-scheme", "cursor", "pointer-events",
+    "direction",
     "font-family",
     "font-size", "font-style",
     "font-weight", "font-width", "letter-spacing", "line-height", "text-align", "text-indent", "text-shadow",

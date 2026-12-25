@@ -109,7 +109,7 @@ struct TableTests {
 
     @Test("colspan reserves adjacent columns and rowspan reserves later rows")
     func formsCellGrid() {
-        let table = Node(tag: "table", attributes: ["width": "300"])
+        let table = Node(tag: "table", attributes: ["width": "300", "cellspacing": "0"])
         let first = Node(tag: "tr")
         let spanRows = Node(tag: "td", attributes: ["rowspan": "2", "style": "height:80px"])
         spanRows.append(Node(tag: "#text", data: "a"))
@@ -190,7 +190,7 @@ struct TableTests {
     }
 
     @Test func rowSpanReservesCellsPastAThousandRows() {
-        let table = Node(tag: "table")
+        let table = Node(tag: "table", attributes: ["cellspacing": "0"])
         let first = Node(tag: "tr")
         first.append(Node(tag: "td", attributes: ["rowspan": "1001", "style": "width:20px"]))
         table.append(first)
@@ -296,7 +296,7 @@ struct TableTests {
 
     @Test("percentage cell widths consume available space without expanding auto tracks")
     func constrainsPercentageCells() {
-        let table = Node(tag: "table", attributes: ["width": "300"])
+        let table = Node(tag: "table", attributes: ["width": "300", "cellspacing": "0"])
         let row = Node(tag: "tr")
         let label = Node(tag: "td")
         label.append(Node(tag: "#text", data: "Menu"))
@@ -323,7 +323,7 @@ struct TableTests {
     )
     func preservesUnwrappedMinimumWidth(width: Double, nonbreakingSpace: Bool) {
         let label = nonbreakingSpace ? "unbroken\u{a0}label" : "unbroken label"
-        let table = Node(tag: "table", attributes: ["width": "\(width)"])
+        let table = Node(tag: "table", attributes: ["width": "\(width)", "cellspacing": "0"])
         let row = Node(tag: "tr")
         let fixedPhrase = Node(
             tag: "td",
@@ -353,7 +353,10 @@ struct TableTests {
     func distributesAutomaticColumnsBetweenIntrinsicMeasures(size: Int, scale: Double) {
         let prefix = "alpha beta gamma delta "
         let prose = prefix + "epsilon zeta"
-        let table = Node(tag: "table", attributes: ["style": "font:\(size)px/22px Menlo"])
+        let table = Node(
+            tag: "table",
+            attributes: ["cellspacing": "0", "style": "font:\(size)px/22px Menlo"]
+        )
         let row = Node(tag: "tr")
         for text in [prose, "side"] {
             let cell = Node(tag: "td", attributes: ["style": "padding:0"])
@@ -386,6 +389,48 @@ struct TableTests {
         engine.layout(tableBox, width: 520)
         #expect(cells[0].frame.width == fullWidth)
         #expect(cells[1].frame.maxX == fullWidth + sideWidth)
+    }
+
+    @Test(
+        "Cells keep 2px between them and center their content until attributes or styles say otherwise",
+        arguments: [
+            // The second cell is 50px high. The first one has 1px of padding around a 10px box.
+            ("", "", "", 2, 20.0), ("cellspacing=0", "", "", 0, 20), ("cellspacing=5x", "", "", 5, 20),
+            ("cellspacing=-1", "", "", 2, 20), ("cellspacing=6", "table { border-spacing:4px }", "", 4, 20),
+            ("", "table { border-collapse:collapse }", "", 0, 20), ("", "", "valign=TOP", 2, 1),
+            ("", "tr { vertical-align:bottom }", "", 2, 39), ("", "td { vertical-align:initial }", "", 2, 1),
+            ("", "td { vertical-align:bottom }", "valign=top", 2, 39),
+        ]
+    )
+    func defaultCells(table: String, css: String, row: String, spacing: Double, offset: Double) throws {
+        let document = HTMLParser.parse(
+            "<!doctype html><table \(table)><tr \(row)><td><b></b><td class=tall></table>"
+        )
+        let result = LayoutEngine.render(
+            document,
+            css: "body { margin:0 } b { display:block; height:10px } .tall { height:48px } " + css,
+            viewport: CGSize(width: 200, height: 200)
+        )
+        let content = try #require(document.descendants.first { $0.tag == "b" })
+        let frame = try #require(result.frames[ObjectIdentifier(content)])
+        #expect(Double(frame.minY) == spacing + offset)
+        #expect(Double(frame.minX) == spacing + 1)
+    }
+
+    @Test("Tables inherit the spacing in pixels, whatever their own font size")
+    func inheritedSpacing() throws {
+        let document = HTMLParser.parse("<!doctype html><div><p><b></b></p></div>")
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body { margin:0; font-size:10px } div { border-spacing:2em calc(1em + 1px) }
+                p { display:table; font-size:30px; margin:0 } b { display:table-cell; width:5px; height:5px }
+                """,
+            viewport: CGSize(width: 200, height: 200)
+        )
+        let cell = try #require(document.descendants.first { $0.tag == "b" })
+        let frame = try #require(result.frames[ObjectIdentifier(cell)])
+        #expect(frame.origin == CGPoint(x: 20, y: 11))
     }
 
     @Test("vertical-align and legacy valign position cell content within a row")
@@ -423,7 +468,7 @@ struct TableTests {
     )
     func alignsCellBaselines(width: Double) {
         let table = Node(tag: "table", attributes: ["width": "\(width)"])
-        let row = Node(tag: "tr")
+        let row = Node(tag: "tr", attributes: ["valign": "baseline"])
         let large = Node(tag: "td", attributes: ["style": "font-size:32px; padding-top:24px"])
         let small = Node(tag: "td", attributes: ["style": "font-size:12px; padding-bottom:80px"])
         large.append(Node(tag: "#text", data: "Large"))
