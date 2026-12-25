@@ -7,6 +7,7 @@ import Metal
 import Networking
 import Rendering
 import Synchronization
+import UniformTypeIdentifiers
 import Web
 
 /// Keep the last rendered bitmap at its natural point size until reflow finishes.
@@ -253,6 +254,7 @@ final class Viewport: NSView, NSMenuItemValidation {
         scroller.target = self
         scroller.action = #selector(scrollFromControl)
         addSubview(scroller)
+        registerForDraggedTypes([.fileURL])
         addTrackingArea(
             NSTrackingArea(
                 rect: .zero,
@@ -814,6 +816,8 @@ final class Viewport: NSView, NSMenuItemValidation {
         var input = DocumentInput(documentID: documentID ?? frame.documentID, action: action)
         if case .pointer = action, input.documentID == frame.documentID {
             input.presentedScroll = frame.request.scroll
+        } else if case .externalDrag = action, input.documentID == frame.documentID {
+            input.presentedScroll = frame.request.scroll
         }
         enqueue(ViewportInput(action: .document(input, selection), disposition: disposition))
     }
@@ -837,6 +841,70 @@ final class Viewport: NSView, NSMenuItemValidation {
     override func mouseEntered(with event: NSEvent) { track(event, phase: .boundary) }
     override func mouseMoved(with event: NSEvent) { track(event, phase: .move) }
     override func mouseDragged(with event: NSEvent) { track(event, phase: .move) }
+
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        let urls = dragFileURLs(from: sender)
+        guard !urls.isEmpty else { return [] }
+        let items = urls.map { url in
+            let type =
+                UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+            return DataTransfer.FileItem(name: url.lastPathComponent, type: type, data: Data())
+        }
+        return enqueueExternalDrag(.enter, info: sender, files: items) ? .copy : []
+    }
+
+    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        guard !dragFileURLs(from: sender).isEmpty else { return [] }
+        return enqueueExternalDrag(.over, info: sender, files: []) ? .copy : []
+    }
+
+    override func draggingExited(_ sender: (any NSDraggingInfo)?) {
+        guard frameData != nil else { return }
+        enqueue(.externalDrag(.leave, target: nil, mouse: MouseEventDetails(), files: []))
+    }
+
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        let urls = dragFileURLs(from: sender)
+        guard !urls.isEmpty else { return false }
+        let files: [DataTransfer.FileItem] = urls.compactMap { url in
+            guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey]),
+                values.isRegularFile == true,
+                let data = try? Data(contentsOf: url)
+            else { return nil }
+            let type =
+                UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+            return DataTransfer.FileItem(name: url.lastPathComponent, type: type, data: data)
+        }
+        guard !files.isEmpty else { return false }
+        return enqueueExternalDrag(.drop, info: sender, files: files)
+    }
+
+    private func dragFileURLs(from info: any NSDraggingInfo) -> [URL] {
+        (info.draggingPasteboard.readObjects(
+            forClasses: [NSURL.self],
+            options: [.urlReadingFileURLsOnly: true]
+        ) as? [URL]) ?? []
+    }
+
+    private func enqueueExternalDrag(
+        _ phase: DocumentInput.DragPhase,
+        info: any NSDraggingInfo,
+        files: [DataTransfer.FileItem]
+    ) -> Bool {
+        guard let frame = frameData else { return false }
+        let point = convert(info.draggingLocation, from: nil)
+        let hit = pointerHit(at: point, in: frame)
+        let cssPoint = frame.request.zoom.cssPoint(for: point)
+        var mouse = MouseEventDetails()
+        mouse.clientX = cssPoint.x
+        mouse.clientY = cssPoint.y
+        let routedMouse = hit.map { $0.mouse(mouse) } ?? mouse
+        enqueue(
+            .externalDrag(phase, target: hit?.nodeID, mouse: routedMouse, files: files),
+            documentID: hit?.documentID ?? frame.documentID
+        )
+        return true
+    }
 
     func windowDidResignKey() {
         content.visibility.focused = false
@@ -1618,9 +1686,14 @@ final class Viewport: NSView, NSMenuItemValidation {
         updateAnimationLink()
         if wasMarked && !hasMarkedText() { inputContext?.discardMarkedText() }
         if let change = frame.focus, frame.request.revision == revision { applyFocus(change) }
-        if pending == nil { scroll = frame.request.scroll }
+        let reveals = active?.revealTarget != nil
+        // A later request without a scroll of its own follows the element that this one revealed.
+        if reveals, pending?.scroll == active?.scroll { pending?.scroll = frame.request.scroll }
+        let isScrolled = reveals && scroll != frame.request.scroll
+        if pending == nil || pending?.scroll == frame.request.scroll { scroll = frame.request.scroll }
         presentSurface(frame.image, for: frame.request, on: drawable, focus: frame)
         scroller.synchronize(in: bounds, range: scrollRange, offset: scroll)
+        if isScrolled { scroller.reveal() }
         updatePointer(in: frame, previous: previous)
         if focusedTextControl != nil { inputContext?.invalidateCharacterCoordinates() }
         if frame.request.search == search { onSearchResults?(frame.searchResults) }
@@ -1648,6 +1721,8 @@ final class Viewport: NSView, NSMenuItemValidation {
     }
 
     private func scroll(to offset: Double) {
+        // A later scroll wins over an element that has yet to scroll into view.
+        pending?.revealTarget = nil
         let offset = scrollRange.clamped(offset)
         guard offset != scroll else { return }
         scroll = offset
@@ -1704,15 +1779,13 @@ final class Viewport: NSView, NSMenuItemValidation {
         }
         if revealFocus && isCurrent(frame) {
             revealFocus = false
+            // The document knows whether scrolling moves the target, its scroll margins and the scroll
+            // padding of the viewport.
+            requestFrame(revealing: id)
             if let clip = target.scrollClip, clip.isNull || target.bounds.revealOffset(in: clip) != .zero {
                 focusOverlay.isHidden = true
-                requestFrame(revealing: id)
                 return
             }
-            let visible = CGRect(origin: .zero, size: frame.request.cssSize)
-            let delta = KeyboardNavigation.revealOffset(for: target, in: visible)
-            // Use the scroll position that produced the target's rectangles.
-            scroll(to: frame.request.scroll + delta)
         }
         guard focusVisible, !focusSuspended, window?.isKeyWindow == true,
             !frame.overridesNativeFocus.contains(id)

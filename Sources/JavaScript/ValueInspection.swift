@@ -41,16 +41,16 @@ extension JSContext {
         }
 
         var matches = Set<JSString>()
-        func collect(_ names: some Sequence<JSString>) {
-            for name in names where name.text.utf8.starts(with: last.utf8) {
-                matches.insert(name)
-            }
+        func collect(_ name: JSString) {
+            if name.text.utf8.starts(with: last.utf8) { matches.insert(name) }
         }
-        if path.isEmpty { collect(interpreter.globalScope.bindings.keys) }
+        if path.isEmpty { interpreter.globalScope.bindings.keys.forEach(collect) }
         var cursor: JSObject? = target
         var seen = Set<ObjectIdentifier>()
         while let object = cursor, object.proxy == nil, seen.insert(ObjectIdentifier(object)).inserted {
-            collect(object.storage.keys)
+            object.forEachStored { key, _ in
+                if case .string(let name) = key { collect(name) }
+            }
             if object.kind == .array, "length".hasPrefix(last) { matches.insert(JSString("length")) }
             cursor = object.prototype
         }
@@ -119,7 +119,7 @@ extension JSObject {
         var cursor: JSObject? = self
         var seen = Set<ObjectIdentifier>()
         while let object = cursor, object.proxy == nil, seen.insert(ObjectIdentifier(object)).inserted {
-            if let slot = object.storage[name]?.slot { return slot }
+            if let slot = object.storedProperty(.string(name))?.slot { return slot }
             cursor = object.prototype
         }
         return nil
@@ -149,7 +149,7 @@ extension JSObject {
             if weakCollection != nil { return .object(weakCollectionIsSet ? "WeakSet" : "WeakMap") }
             if weakRef != nil { return .object("WeakRef") }
             if finalizationRegistry != nil { return .object("FinalizationRegistry") }
-            if case .data(.object(let constructor)) = prototype?.storage["constructor"]?.slot,
+            if case .data(.object(let constructor)) = prototype?.storedProperty("constructor")?.slot,
                 constructor.proxy == nil, let name = constructor.dataString("name"), !name.isEmpty
             {
                 return .object(name)
@@ -201,7 +201,15 @@ extension JSObject {
                 result.append((name, nil))
             }
         }
-        let fields = storage.entries.sorted {
+        var fields: [(key: JSString, value: JSProperty)] = []
+        var symbols: [(key: JSSymbol, value: JSProperty)] = []
+        forEachStored { key, property in
+            switch key {
+            case .string(let name): fields.append((name, property))
+            case .symbol(let symbol): symbols.append((symbol, property))
+            }
+        }
+        fields.sort {
             let lhs = Self.arrayIndex($0.key.text) ?? Int.max
             let rhs = Self.arrayIndex($1.key.text) ?? Int.max
             return (lhs, $0.value.sequence) < (rhs, $1.value.sequence)
@@ -224,7 +232,7 @@ extension JSObject {
             if result.count == count { return result }
         }
         if needsLength { result.append(("length", .number(Double(arrayLength)))) }
-        let symbols = symbolStorage.sorted { $0.value.sequence < $1.value.sequence }
+        symbols.sort { $0.value.sequence < $1.value.sequence }
         for (symbol, property) in symbols.prefix(count - result.count) {
             append("Symbol(\(symbol.label ?? ""))", property)
         }

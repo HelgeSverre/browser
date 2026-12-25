@@ -9,10 +9,18 @@
 # Prints errors, failures and the summary. The full output stays in .build/agent-test/ for a day, so
 # read the log instead of piping this command, which would hide its exit status.
 #
+# Defaults to -j 4 (override with BROWSER_BUILD_JOBS or an explicit -j/--jobs after --) and holds
+# the shared lock <worktree-pool>/build.lock (override or disable with BROWSER_BUILD_LOCK=).
+#
 # `swift test --filter` builds every test bundle and executable before it filters. `--test-product`
 # builds one bundle; `swift test --help` does not list it in Swift 6.4.
 set -euo pipefail
-cd "$(dirname "$0")/.."
+script_dir=$(cd "$(dirname "$0")" && pwd -P)
+script_path="$script_dir/$(basename "$0")"
+original_args=(${@+"$@"})
+cd "$script_dir/.."
+# shellcheck source=agent/build-env.sh
+source "$script_dir/build-env.sh"
 
 usage() {
     sed -n '4,7s/^# *//p' "$0" >&2
@@ -64,6 +72,19 @@ else
     done
 fi
 
+jobs=$(browser_build_jobs)
+has_jobs=
+skip_build=
+for arg in ${@+"$@"}; do
+    case $arg in
+        --) break ;;
+        -j|-j?*|--jobs|--jobs=*) has_jobs=1 ;;
+        --skip-build) skip_build=1 ;;
+    esac
+done
+
+browser_reexec_with_build_lock "$script_path" ${original_args[@]+"${original_args[@]}"}
+
 Tools/BuildWebRTCOpenSSL.sh >/dev/null
 logs=.build/agent-test
 mkdir -p "$logs"
@@ -77,11 +98,13 @@ report() {
 
 result=0
 for product in $(cut -f1 <<<"$plan" | sort -u); do
-    command=(swift test --test-product "$product")
+    command=(swift test)
+    [[ -n $has_jobs || -n $skip_build ]] || command+=(-j "$jobs")
+    command+=(--test-product "$product")
     while IFS=$'\t' read -r owner filter; do
         if [[ $owner == "$product" && -n $filter ]]; then command+=(--filter "$filter"); fi
     done <<<"$plan"
-    command+=("$@")
+    command+=(${@+"$@"})
     log=$logs/$product-$$.log
     echo "agent/test: ${command[*]}" >&2
     echo "agent/test: full output in $PWD/$log" >&2

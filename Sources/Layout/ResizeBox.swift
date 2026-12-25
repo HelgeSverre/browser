@@ -46,11 +46,11 @@ extension Box {
             if targets.contains(id), box.display != "contents" {
                 result[id] = ResizeBox(box, frame: frame, scale: scale)
             }
-            let content = box.flowContent(in: frame)
+            let content = box.formattingContent(in: frame)
             for child in box.children {
                 visit(
                     child,
-                    origin: child.positioning == .fixed ? .zero : content.origin,
+                    origin: child.isViewportFixed ? .zero : content.origin,
                     parentSize: frame.size
                 )
             }

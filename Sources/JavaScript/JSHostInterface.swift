@@ -57,7 +57,7 @@ package final class JSHostInterface {
     }
 
     /// Registers a static table of accessor properties whose getter and setter
-    /// functions materialize into `prototype.storage` on first access.
+    /// functions are created and stored in the prototype on first access.
     package func lazyAccessors(
         schema: JSLazyPropertySchema,
         get: @escaping (Int, JSValue) throws -> JSValue,
@@ -306,7 +306,7 @@ extension JSContext {
     package func frozenRecord(_ entries: [(String, JSValue)]) -> JSObject {
         let record = interpreter.makeObject(prototype: nil)
         for (name, value) in entries { record.defineConstant(name, value: value) }
-        record.extensible = false
+        record.restrictStored(.preventExtensions)
         return record
     }
 

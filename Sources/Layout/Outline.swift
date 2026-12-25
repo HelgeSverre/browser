@@ -13,7 +13,7 @@ extension Box {
     ) {
         let width = borderWidth("outline", scale: scale)
         guard width > 0 else { return }
-        let ink = parseColor(self["outline-color"]) ?? color
+        let ink = resolvedColor("outline-color") ?? color
         guard ink.w > 0 else { return }
         let offset = lengths.resolve(self["outline-offset"], basis: frame.width) ?? 0
         for shape in shapes where !shape.isEmpty {

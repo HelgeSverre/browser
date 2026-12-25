@@ -87,7 +87,7 @@ import simd
     @Test func malformedAndUnsupportedListsAreRejected() {
         let invalid = [
             "", "none brightness(1)", "brightness(-1)", "brightness(infinity)",
-            "hue-rotate(nan)", "hue-rotate(1px)", "brightness(1, 2)", "brightness(calc(1))",
+            "hue-rotate(nan)", "hue-rotate(1px)", "brightness(1, 2)", "brightness(calc(1px))",
             "brightness(3.5e38)",
             "brightness(0x1)", "brightness(1.)", "hue-rotate(1.deg)",
             "brightness(1", "url(example.svg#filter)",

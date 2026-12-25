@@ -79,6 +79,85 @@ struct DeclarationTests {
         }
     }
 
+    @Test(
+        "color components take calculations, none and plain percentages",
+        arguments: [
+            ("hsl(120 60 40)", 0x29A329), ("hsl(calc(100 + 20) 60% 40%)", 0x29A329),
+            ("hsl(calc(.25turn + 30deg), 60%, 40%)", 0x29A329), ("rgb(100 none 200)", 0x6400C8),
+            ("rgb(calc(10 * 2) 20% 30)", 0x14331E), ("rgb(20%, calc(10% + 10%), 0%)", 0x333300),
+            ("rgb(calc(infinity) calc(NaN) 0)", 0xFF0000), ("hwb(120 20 30)", 0x33B333),
+            ("rgb(1,2,3,1)", 0x010203), ("rgb(from red calc(r / 5) g b)", 0x330000),
+            ("light-dark(red, blue)", 0xFF0000),
+        ]
+    )
+    func colorComponents(_ source: String, _ hex: Int) throws {
+        #expect(StyleSheet.supports("color: \(source)"))
+        let color = try #require(GradientColor(source)).rgba
+        for (channel, shift) in [(color.x, 16), (color.y, 8), (color.z, 0)] {
+            #expect(Int((channel * 255).rounded()) == (hex >> shift) & 0xFF)
+        }
+        #expect(color.w == 1)
+    }
+
+    @Test(
+        "malformed color functions do not replace an earlier color",
+        arguments: [
+            "rgb(1 2 3 4)", "rgb(1, none, 3)", "rgb(10%, 20, 30)", "rgb(1 2)", "rgb(1 2 3 /)", "rgb(1,2 3)",
+            "hsl(120, 60, 40)", "hwb(120, 20%, 30%)", "rgb(calc(50% + 10) 0 0)", "rgb(calc(1px) 0 0)",
+            "hsl(from red calc(h + 10deg) s l)", "light-dark(red)",
+        ]
+    )
+    func malformedColors(_ source: String) {
+        #expect(!StyleSheet.supports("color: \(source)"))
+        let css =
+            "p { background: red; background: \(source); border: 1px solid red; border: 1px solid \(source) }"
+        let style = StyleSheet(css, viewportWidth: 320).style(for: Node(tag: "p"))
+        #expect(style["background-color"] == "red")
+        #expect(style["border-top-color"] == "red")
+    }
+
+    /// The color property refers to the parent's color and hands the result to its descendants.
+    @Test("currentcolor inside a color function")
+    func dependentColors() throws {
+        let sheet = StyleSheet(
+            """
+            p { color: color-mix(in srgb, currentcolor 50%, transparent);
+                background: rgb(from currentcolor r g b / .5) }
+            """,
+            viewportWidth: 320
+        )
+        let style = sheet.style(for: Node(tag: "p"), inheriting: ["color": "blue"])
+        #expect(style["color"].flatMap(parseColor) == SIMD4(0, 0, 1, 0.5))
+        let background = try #require(style["background-color"])
+        #expect(parseColor(background) == nil)
+        #expect(parseColor(background, currentColor: SIMD4(1, 0, 0, 1)) == SIMD4(1, 0, 0, 0.5))
+    }
+
+    @Test(
+        "light-dark follows the color scheme of the element",
+        arguments: [
+            ("normal", false), ("light", false), ("dark", true), ("light dark", nil), ("only dark", true),
+        ] as [(String, Bool?)]
+    )
+    func lightDark(_ scheme: String, _ isDark: Bool?) {
+        let sheet = StyleSheet(
+            """
+            p { color-scheme: \(scheme) }
+            i { color: light-dark(red, blue); box-shadow: 0 0 light-dark(red, light-dark(lime, blue));
+                content: "light-dark(a, b)" }
+            """,
+            viewportWidth: 320
+        )
+        for prefersDark in [false, true] {
+            let sheet = sheet.preferring(dark: prefersDark)
+            let style = sheet.style(for: Node(tag: "i"), inheriting: sheet.style(for: Node(tag: "p")))
+            let color = isDark ?? prefersDark ? "blue" : "red"
+            #expect(style["color"] == color)
+            #expect(style["box-shadow"] == "0 0 " + color)
+            #expect(style["content"] == "\"light-dark(a, b)\"")
+        }
+    }
+
     @Test("canvas gradient colors preserve CSS syntax provenance")
     func gradientColors() throws {
         let hex = try #require(GradientColor("#f00"))
@@ -390,6 +469,38 @@ struct DeclarationTests {
         #expect(!StyleSheet.supports("container-type: invalid"))
     }
 
+    @Test("Sticky, backdrop and scroll offset declarations accept only valid values")
+    func scrollPropertyValues() {
+        for declaration in [
+            "position: sticky", "position: STICKY", "backdrop-filter: blur(2px) saturate(150%)",
+            "backdrop-filter: none", "overscroll-behavior: contain none", "overscroll-behavior-inline: auto",
+            "scroll-margin: -1px 0 2em calc(1px + 1em)", "scroll-margin-inline: 1px 2px",
+            "scroll-padding: auto 10% 0 4px", "scroll-padding-block-start: 5px",
+        ] {
+            #expect(StyleSheet.supports(declaration), "\(declaration)")
+        }
+        for declaration in [
+            "position: bogus", "position: -webkit-sticky", "backdrop-filter: 2px",
+            "backdrop-filter: blur(-1px)",
+            "overscroll-behavior: contain none auto", "overscroll-behavior-x: contain none",
+            "overscroll-behavior: scroll", "scroll-margin: auto", "scroll-margin: 10%", "scroll-margin: 4",
+            "scroll-padding: -1px", "scroll-padding-top: 1px 2px",
+        ] {
+            #expect(!StyleSheet.supports(declaration), "\(declaration)")
+        }
+        let style = StyleSheet(
+            "a { scroll-margin: 1px 2px 3px; scroll-margin-block: 4px; overscroll-behavior: contain none }",
+            viewportWidth: 800
+        ).style(for: Node(tag: "a"))
+        #expect(
+            ["top", "right", "bottom", "left"].map { style["scroll-margin-\($0)"] } == [
+                "4px", "2px", "4px", "2px",
+            ]
+        )
+        #expect(style["overscroll-behavior-x"] == "contain")
+        #expect(style["overscroll-behavior-y"] == "none")
+    }
+
     @Test("flex-flow and -webkit-flex-flow expand, reset defaults, reject invalid values, and defer var()")
     func flexFlowShorthandExpansion() {
         let sheet = StyleSheet(
@@ -530,5 +641,158 @@ struct DeclarationTests {
         let shadowSheet = StyleSheet("div { text-shadow: 1px 2px black; }", viewportWidth: 800)
         let parentStyle = shadowSheet.style(for: parent)
         #expect(shadowSheet.style(for: child, inheriting: parentStyle)["text-shadow"] == "1px 2px black")
+    }
+
+    @Test(
+        arguments: [
+            ("none", "outside", "none", "none"),
+            ("inside", "inside", "none", "disc"),
+            ("none url(a.png)", "outside", #"url("a.png")"#, "none"),
+            ("none none", "outside", "none", "none"),
+            ("'- ' inside", "inside", "none", #""- ""#),
+            ("LOWER-Roman", "outside", "none", "lower-roman"),
+            ("Custom", "outside", "none", "Custom"),
+            ("none square none", "", "", ""),
+            ("inside outside", "", "", ""),
+            ("4px", "", "", ""),
+        ]
+    )
+    func listStyle(value: String, position: String, image: String, type: String) {
+        let style = StyleSheet("p { list-style: \(value) }", viewportWidth: 800).style(for: Node(tag: "p"))
+        #expect(style["list-style-position"] ?? "" == position)
+        #expect(style["list-style-image"] ?? "" == image)
+        #expect(style["list-style-type"] ?? "" == type)
+    }
+
+    @Test(
+        arguments: [
+            ("counter-reset", "a b 2", "a 0 b 2"),
+            ("counter-increment", "a b -2", "a 1 b -2"),
+            ("counter-set", "NONE", "none"),
+            ("counter-reset", "reversed( a ) b", "reversed(a) b 0"),
+            ("counter-increment", "reversed(a)", nil),
+            ("counter-reset", "3", nil),
+            ("counter-reset", "none a", nil),
+            ("counter-reset", "a 1.5", nil),
+        ] as [(String, String, String?)]
+    )
+    func counterChanges(property: String, value: String, expected: String?) {
+        #expect(CSSParser.normalizedValue(value, for: property) == expected)
+    }
+
+    @Test(
+        arguments: [
+            ("decimal", -5, "-5"), ("decimal-leading-zero", 7, "07"), ("decimal-leading-zero", -7, "-7"),
+            ("lower-alpha", 26, "z"), ("lower-alpha", 27, "aa"), ("lower-alpha", 703, "aaa"),
+            ("lower-alpha", 0, "0"), ("upper-roman", 1994, "MCMXCIV"), ("upper-roman", 4000, "4000"),
+            ("lower-greek", 24, "\u{3C9}"), ("arabic-indic", 10, "\u{661}\u{660}"),
+            ("georgian", 11, "\u{10D8}\u{10D0}"), ("hebrew", 15, "\u{5D8}\u{5D5}"),
+            ("unknown", 3, "3"),
+        ]
+    )
+    func predefinedCounterStyles(name: String, value: Int, expected: String) {
+        #expect(CounterStyle.text(for: value, in: name) == expected)
+    }
+
+    @Test("CSSOM §6.7.2 shorthand expansion, shortest quads, and mixed priorities")
+    func shorthandExpansionAndShortestSerialization() {
+        let quad = StyleSheet.inlineStyle("margin: 1px 2px 1px 2px; inset: 0;")
+        #expect(quad.value(for: "margin") == "1px 2px")
+        #expect(quad.value(for: "margin-top") == "1px")
+        #expect(quad.value(for: "margin-right") == "2px")
+        #expect(quad.value(for: "inset") == "0px")
+        #expect(quad.value(for: "top") == "0px")
+        #expect(quad.cssText == "margin: 1px 2px; inset: 0px;")
+
+        let updated = StyleSheet.inlineStyle("")
+            .setting(property: "margin", value: "1px", important: false)
+            .setting(property: "margin-top", value: "2px", important: false)
+        #expect(updated.value(for: "margin-top") == "2px")
+        #expect(updated.value(for: "margin-right") == "1px")
+        #expect(updated.value(for: "margin") == "2px 1px 1px")
+        #expect(updated.cssText == "margin: 2px 1px 1px;")
+
+        let mixed = StyleSheet.inlineStyle("margin: 1px; margin-top: 2px !important;")
+        #expect(mixed.value(for: "margin") == "")
+        #expect(mixed.priority(for: "margin") == "")
+        #expect(mixed.priority(for: "margin-top") == "important")
+        #expect(
+            mixed.cssText
+                == "margin-top: 2px !important; margin-right: 1px; margin-bottom: 1px; margin-left: 1px;"
+        )
+
+        let pending = StyleSheet.inlineStyle("margin: var(--space);")
+        #expect(pending.value(for: "margin") == "var(--space)")
+        #expect(pending.value(for: "margin-top") == "")
+        #expect(pending.cssText == "margin: var(--space);")
+
+        let partialPending = pending.setting(property: "margin-top", value: "4px", important: false)
+        #expect(partialPending.value(for: "margin") == "")
+        #expect(partialPending.value(for: "margin-top") == "4px")
+        #expect(partialPending.value(for: "margin-right") == "")
+        #expect(partialPending.cssText == "margin-top: 4px;")
+
+        let removed = quad.removing(property: "margin")
+        #expect(removed.value(for: "margin") == "")
+        #expect(removed.value(for: "margin-top") == "")
+        #expect(removed.cssText == "inset: 0px;")
+    }
+
+    @Test("CSSOM §6.7.2 specified calc, URL/font quoting, colors, and motion shorthands")
+    func specifiedValueNormalization() {
+        #expect(StyleSheet.propertyValue("calc(1px + 2px)", for: "width") == "calc(3px)")
+        #expect(StyleSheet.propertyValue("calc(100% - 20px + 10px)", for: "width") == "calc(100% - 10px)")
+        #expect(StyleSheet.propertyValue("calc(1em + 2em)", for: "width") == "calc(3em)")
+        #expect(StyleSheet.propertyValue("calc(1em + 2px)", for: "width") == "calc(1em + 2px)")
+
+        #expect(StyleSheet.propertyValue("url(a.png)", for: "background-image") == #"url("a.png")"#)
+        #expect(StyleSheet.propertyValue("url(a.png), pointer", for: "cursor") == #"url("a.png"), pointer"#)
+        #expect(StyleSheet.propertyValue("url(a.png)", for: "list-style-image") == #"url("a.png")"#)
+
+        #expect(
+            StyleSheet.propertyValue("'Times New Roman', Arial, SERIF", for: "font-family")
+                == #""Times New Roman", Arial, serif"#
+        )
+        #expect(
+            StyleSheet.propertyValue("Times New Roman, sans-serif", for: "font-family")
+                == #""Times New Roman", sans-serif"#
+        )
+
+        let font = StyleSheet.inlineStyle("font: 12px/1.5 'Open Sans', sans-serif;")
+        #expect(font.value(for: "font") == #"12px / 1.5 "Open Sans", sans-serif"#)
+        #expect(font.value(for: "font-size") == "12px")
+        #expect(font.value(for: "line-height") == "1.5")
+        #expect(font.cssText == #"font: 12px / 1.5 "Open Sans", sans-serif;"#)
+
+        #expect(
+            StyleSheet.propertyValue("color-mix(in srgb, red 50%, blue)", for: "color")
+                == "color-mix(in srgb, red, blue)"
+        )
+        #expect(
+            StyleSheet.propertyValue("color-mix(in oklab, #ff0000 30%, blue 70%)", for: "color")
+                == "color-mix(in oklab, rgb(255, 0, 0) 30%, blue)"
+        )
+        #expect(
+            StyleSheet.propertyValue("color(display-p3 1 0.5 0)", for: "color")
+                == "color(display-p3 1 0.5 0)"
+        )
+        #expect(
+            StyleSheet.propertyValue("color(display-p3 100% 50% 0% / 50%)", for: "color")
+                == "color(display-p3 1 0.5 0 / 0.5)"
+        )
+        #expect(
+            StyleSheet.propertyValue("color(xyz 0.5 0.5 0.5)", for: "color")
+                == "color(xyz-d65 0.5 0.5 0.5)"
+        )
+        #expect(parseColor("color(display-p3 1 0 0)") != nil)
+        #expect(parseColor("color(rec2020 0.5 0.5 0.5)") != nil)
+        #expect(parseColor("color(unknown-space 1 0 0)") == nil)
+
+        let motion = StyleSheet.inlineStyle("transition: 1s; animation: 1s k infinite;")
+        #expect(motion.value(for: "transition") == "1s")
+        #expect(motion.value(for: "transition-duration") == "1s")
+        #expect(motion.value(for: "animation") == "1s infinite k")
+        #expect(motion.value(for: "animation-name") == "k")
+        #expect(motion.cssText == "transition: 1s; animation: 1s infinite k;")
     }
 }

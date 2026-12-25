@@ -219,6 +219,68 @@ enum ScriptBenchmarks {
                 """,
             expected: 250 * (36 + 16 + 28 + 72)
         ),
+        // One site reads and writes a thousand objects that have the same properties.
+        ScriptWorkload(
+            name: "js.many-objects",
+            source: """
+                (function () {
+                    var items = [];
+                    for (var i = 0; i < 1000; i++) items.push({ id: i, size: 2, total: 0 });
+                    return function () {
+                        var sum = 0;
+                        for (var n = 1; n <= 4; n++) {
+                            for (var i = 0; i < items.length; i++) {
+                                var item = items[i];
+                                item.total = item.id * n + item.size;
+                                sum += item.total;
+                            }
+                        }
+                        return sum;
+                    };
+                })()
+                """,
+            expected: 10 * (999 * 1000 / 2) + 4 * 2 * 1000
+        ),
+        // Every record has the same keys.
+        ScriptWorkload(
+            name: "js.parse-records",
+            source: """
+                (function () {
+                    var records = [];
+                    for (var i = 0; i < 2000; i++) {
+                        records.push({ id: i, name: "item " + i, size: { width: i, height: 2 }, tags: ["a"] });
+                    }
+                    var text = JSON.stringify(records);
+                    return function () {
+                        var records = JSON.parse(text), sum = 0;
+                        for (var i = 0; i < records.length; i++) sum += records[i].id + records[i].size.height;
+                        return sum;
+                    };
+                })()
+                """,
+            expected: 1999 * 2000 / 2 + 2 * 2000
+        ),
+        // Forty objects are used as maps. No two of them have a key in common.
+        ScriptWorkload(
+            name: "js.parse-maps",
+            source: """
+                (function () {
+                    var maps = [];
+                    for (var i = 0; i < 40; i++) {
+                        var map = {};
+                        for (var j = 0; j < 200; j++) map["key-" + i + "-" + j] = j;
+                        maps.push(map);
+                    }
+                    var text = JSON.stringify(maps);
+                    return function () {
+                        var maps = JSON.parse(text), sum = 0;
+                        for (var i = 0; i < maps.length; i++) sum += maps[i]["key-" + i + "-199"];
+                        return sum;
+                    };
+                })()
+                """,
+            expected: 40 * 199
+        ),
         // One function called through `Reflect.apply`, `call`, `apply` and a bound function.
         ScriptWorkload(
             name: "js.indirect-calls",
@@ -340,7 +402,7 @@ enum ScriptBenchmarks {
         let scripts = shared.map { benchmark($0) }
         // Pages record source positions for every call.
         let traced = benchmark(bytecodeMachine("js.bytecode-traced", dispatch: "switch"), traced: true)
-        return parsing() + scripts + [traced, collectCycles()] + wasm()
+        return parsing() + scripts + [traced, hostGetter(), collectCycles()] + wasm()
     }
 
     private static func benchmark(_ workload: ScriptWorkload, traced: Bool = false) -> Benchmark {
@@ -382,6 +444,45 @@ enum ScriptBenchmarks {
                 try realm.context.parseModule(source, sourceName: "math.js", importMeta: meta)
             } check: {
                 $0.requestedSpecifiers == ["start", "end"]
+            }
+        }
+    }
+
+    /// Reads a getter of the embedding application that eight objects inherit through two prototypes.
+    private static func hostGetter() -> Benchmark {
+        final class Size {
+            let width: Double
+            init(width: Double) { self.width = width }
+        }
+        return Benchmark("js.host-getter", units: 4_000, unit: "reads") {
+            let realm = Realm()
+            let base = realm.context.installHostInterface("Box") { interface in
+                interface.getter("width") { receiver in
+                    guard case .object(let object) = receiver, let size = object.hostState as? Size else {
+                        return .undefined
+                    }
+                    return .number(size.width)
+                }
+            }
+            let prototype = realm.context.installHostInterface("SmallBox", inheriting: base)
+            let boxes = (0..<8).map { width in
+                let box = realm.context.makeHostObject(prototype: prototype)
+                box.hostState = Size(width: Double(width))
+                return JSValue.object(box)
+            }
+            let source = """
+                (function (...boxes) {
+                    var sum = 0;
+                    for (var i = 0; i < 4000; i++) sum += boxes[i & 7].width;
+                    return sum;
+                })
+                """
+            let callback = try realm.context.callback(from: realm.context.evaluate(source))
+            return Trial {
+                try realm.context.invoke(callback, arguments: boxes)
+            } check: { result in
+                guard case .number(let sum) = result else { return false }
+                return sum == 500 * 28
             }
         }
     }

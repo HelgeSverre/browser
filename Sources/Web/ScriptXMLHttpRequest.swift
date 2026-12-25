@@ -3,9 +3,23 @@ import Foundation
 import JavaScript
 import Networking
 
+/// XMLHttpRequestUpload, and the part that it shares with XMLHttpRequest.
+class ScriptXMLHttpRequestEventTarget: ScriptEventTarget {
+    let target = DOMEventTarget()
+    let listeners: ScriptEventListeners
+
+    init(events: EventInterfaces) {
+        listeners = events.listeners.forSingleTarget()
+    }
+
+    func visitReferences(_ graph: inout JSReferenceGraph) {
+        listeners.visitReferences(&graph)
+    }
+}
+
 /// The realm's Fetch queue supplies filtered headers and body chunks and
 /// cancels outstanding transfers when the document or worker closes.
-final class ScriptXMLHttpRequest: ScriptEventTarget {
+final class ScriptXMLHttpRequest: ScriptXMLHttpRequestEventTarget {
     private enum State: Int { case unsent, opened, headersReceived, loading, done }
     private enum ResponseType: String {
         case empty = ""
@@ -17,12 +31,19 @@ final class ScriptXMLHttpRequest: ScriptEventTarget {
         var supportsDocument: Bool { self == .empty || self == .document }
     }
 
-    let target = DOMEventTarget()
-    let listeners: ScriptEventListeners
+    /// A request body that the upload object observes until its last byte is sent or the request fails.
+    private struct Upload {
+        let length: Int
+        var progress = RequestBodyProgress()
+        var lastEvent: ContinuousClock.Instant?
+    }
+
     private let settings: () -> ScriptRequest.Settings
     private weak var context: JSContext?
     private weak var fetches: ScriptFetches?
     private weak var object: JSObject?
+    /// Created when script first reads `upload`. Until then nothing can listen to it.
+    private var uploadObject: JSObject?
     private var state = State.unsent
     private var method = FetchMethod.get
     private var headers = AuthorRequestHeaders()
@@ -30,6 +51,7 @@ final class ScriptXMLHttpRequest: ScriptEventTarget {
     private var withCredentials = false
     private var responseType = ResponseType.empty
     private var sending = false
+    private var upload: Upload?
     private var transfer: (id: Int, start: ContinuousClock.Instant)?
     private var timeout: UInt32 = 0 {
         didSet { updateDeadline() }
@@ -58,11 +80,12 @@ final class ScriptXMLHttpRequest: ScriptEventTarget {
         self.object = object
         self.fetches = fetches
         self.settings = settings
-        listeners = events.listeners.forSingleTarget()
+        super.init(events: events)
     }
 
-    func visitReferences(_ graph: inout JSReferenceGraph) {
-        listeners.visitReferences(&graph)
+    override func visitReferences(_ graph: inout JSReferenceGraph) {
+        super.visitReferences(&graph)
+        if let uploadObject { graph.visit(.object(uploadObject)) }
         if let cachedResponse { graph.visit(cachedResponse) }
         if let cachedDocument { graph.visit(cachedDocument) }
     }
@@ -79,27 +102,20 @@ final class ScriptXMLHttpRequest: ScriptEventTarget {
             else { throw JSError.type("Expected an XMLHttpRequest") }
             return request
         }
-        func handler(_ type: String, on owner: JSHostInterface) {
-            owner.accessor(
-                "on" + type,
-                get: { receiver in
-                    let xhr = try request(receiver)
-                    return xhr.listeners.handler(type, on: xhr.target)
-                },
-                set: { receiver, value in
-                    let xhr = try request(receiver)
-                    xhr.listeners.setHandler(type, on: xhr.target, to: value)
-                }
-            )
-        }
         let prototype = context.installHostInterface(
             "XMLHttpRequestEventTarget",
             inheriting: events.targetPrototype
         ) { target in
-            for type in ["loadstart", "progress", "abort", "error", "timeout", "load", "loadend"] {
-                handler(type, on: target)
+            target.eventHandlers(
+                ["loadstart", "progress", "abort", "error", "timeout", "load", "loadend"]
+            ) { receiver in
+                guard case .object(let object) = receiver,
+                    let target = object.hostState as? ScriptXMLHttpRequestEventTarget
+                else { throw JSError.type("Expected an XMLHttpRequestEventTarget") }
+                return target
             }
         }
+        let uploadPrototype = context.installHostInterface("XMLHttpRequestUpload", inheriting: prototype)
         let interface = context.installHostInterface("XMLHttpRequest", length: 0, inheriting: prototype) {
             [weak context, weak events, weak fetches] object, _ in
             guard let context, let events, let fetches else { throw JSError.host("Context closed") }
@@ -111,13 +127,22 @@ final class ScriptXMLHttpRequest: ScriptEventTarget {
                 settings: settings
             )
         }
-        handler("readystatechange", on: interface)
+        interface.eventHandlers(["readystatechange"], request)
         interface.defineConstants(
             ["UNSENT", "OPENED", "HEADERS_RECEIVED", "LOADING", "DONE"].enumerated().map {
                 ($1, .number(Double($0)))
             }
         )
         interface.getter("readyState") { .number(Double(try request($0).state.rawValue)) }
+        interface.getter("upload") { [weak context, weak events] receiver in
+            let xhr = try request(receiver)
+            if let upload = xhr.uploadObject { return .object(upload) }
+            guard let context, let events else { throw JSError.host("Context closed") }
+            let upload = context.makeHostObject(prototype: uploadPrototype)
+            upload.hostState = ScriptXMLHttpRequestEventTarget(events: events)
+            xhr.uploadObject = upload
+            return .object(upload)
+        }
         interface.getter("status") { .number(Double(try request($0).head?.status ?? 0)) }
         // URLSession does not expose a reason phrase.
         interface.getter("statusText") {
@@ -326,6 +351,7 @@ final class ScriptXMLHttpRequest: ScriptEventTarget {
 
         cancelTransfer()
         clearResponse()
+        upload = nil
         self.url = url
         self.method = method
         headers = AuthorRequestHeaders()
@@ -349,17 +375,27 @@ final class ScriptXMLHttpRequest: ScriptEventTarget {
         }
         var outgoing = method
         var fields = headers
+        var upload: Upload?
         if method.allowsBody, let body {
             let (data, type) = try body.extract(in: context)
             let isText = if case .part(.text) = body { true } else { false }
             fields.prepareBody(contentType: type, isText: isText)
             outgoing = FetchMethod(method.name, body: data)!
+            // XHR §3.5.6 decides here whether the upload is observed. Later listeners do not change that.
+            if (uploadObject?.hostState as? ScriptXMLHttpRequestEventTarget)?.listeners.hasAny == true {
+                upload = Upload(length: data.count)
+            }
         }
         let current = generation
+        self.upload = upload
         sending = true
         try fire("loadstart")
         // A loadstart handler can abort, reopen and send again before returning.
         guard generation == current, sending else { return }
+        if let upload {
+            try fireUpload("loadstart", loaded: 0, total: upload.length)
+            guard generation == current, sending else { return }
+        }
         let environment = settings()
         let id = fetches.enqueue(
             .stream { [object] update in
@@ -373,6 +409,7 @@ final class ScriptXMLHttpRequest: ScriptEventTarget {
             credentials: withCredentials ? .include : .sameOrigin,
             policy: environment.policy,
             initiatorType: "xmlhttprequest",
+            observesUpload: upload != nil,
             context: context
         )
         transfer = (id, fetches.now())
@@ -425,6 +462,29 @@ final class ScriptXMLHttpRequest: ScriptEventTarget {
         try fetches?.events?.dispatchProgress(type, on: object, loaded: loaded, total: total)
     }
 
+    private func fireUpload(_ types: String..., loaded: Int, total: Int) throws {
+        guard let uploadObject else { return }
+        for type in types {
+            try fetches?.events?.dispatchProgress(type, on: uploadObject, loaded: loaded, total: total)
+        }
+    }
+
+    private func bodySent(_ progress: RequestBodyProgress) throws {
+        guard var upload, let fetches else { return }
+        let previous = upload.progress.sent
+        upload.progress.merge(progress)
+        let sent = upload.progress.sent
+        if upload.progress.finished {
+            self.upload = nil
+            return try fireUpload("progress", "load", "loadend", loaded: sent, total: upload.length)
+        }
+        let now = fetches.now()
+        let isDue = sent > previous && upload.lastEvent.map { now - $0 >= .milliseconds(50) } ?? true
+        if isDue { upload.lastEvent = now }
+        self.upload = upload
+        if isDue { try fireUpload("progress", loaded: sent, total: upload.length) }
+    }
+
     private func finish(_ event: String) throws {
         if event != "load" { clearResponse() }
         sending = false
@@ -432,7 +492,13 @@ final class ScriptXMLHttpRequest: ScriptEventTarget {
         // The terminal events describe this transfer even if a handler calls open().
         let sent = loaded
         let length = total
+        let current = generation
         try change(to: .done)
+        // The request error steps also end the upload, unless a handler called open().
+        if event != "load", generation == current, upload != nil {
+            upload = nil
+            try fireUpload(event, "loadend", loaded: 0, total: 0)
+        }
         guard let object else { return }
         for type in [event, "loadend"] {
             try fetches?.events?.dispatchProgress(type, on: object, loaded: sent, total: length)
@@ -466,6 +532,8 @@ final class ScriptXMLHttpRequest: ScriptEventTarget {
     private func receive(_ update: ScriptFetches.Update, generation current: Int) throws {
         guard generation == current, sending, let fetches else { return }
         switch update {
+        case .sent(let progress):
+            try bodySent(progress)
         case .headers(let response):
             head = response
             if let field = response.headers["content-length"]?.first,
