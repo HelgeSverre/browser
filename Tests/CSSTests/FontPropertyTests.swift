@@ -62,6 +62,16 @@ struct FontPropertyTests {
         #expect(abs(size.number - expected) < 1e-9)
     }
 
+    /// 75% of 20px / 1.2 is 12.5px. A metric of that size is 12px in other engines.
+    @Test(arguments: [(20.0, 12.0), (28, 17), (36, 22), (44, 27)])
+    func smallerDoesNotRoundMetricsUp(parent: Double, expected: Double) throws {
+        let style = StyleSheet("i { font-size:smaller }", viewportWidth: 320).style(for: Node(tag: "i"))
+        let lengths = CSSLength(fontSize: parent, viewport: .zero)
+        let size = try #require(lengths.resolve(style["font-size"] ?? "", basis: 0))
+        #expect((size * 0.75).rounded() == expected)
+        #expect(abs(size - parent / 1.2) < 1e-9)
+    }
+
     @Test(arguments: [
         ("red", "red"), (" RED ", "red"), ("#f80", "rgb(255, 136, 0)"), ("#123456", "rgb(18, 52, 86)"),
         // Missing digits and other characters are zeros.

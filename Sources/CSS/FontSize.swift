@@ -15,6 +15,9 @@ enum CSSFontSize {
     ]
     /// The factor of `larger`. CSS suggests 1.2 to 1.5, and other engines use this one.
     private static let step = 1.2
+    /// The factor of `smaller`, cut off just below the inverse of the step. Font metrics round to whole
+    /// pixels, and other engines get a size a hair below the quotient too, so that halves round down.
+    private static let inverseStep = 0.833333333333333
     /// CSS leaves the sizes to the browser. Other engines use these for a `medium` of 16px, and for one of
     /// 13px if `monospace` is the only family.
     private static let sizes = [9, 10, 13, 16, 18, 24, 32, 48]
@@ -40,7 +43,7 @@ enum CSSFontSize {
     static func length(_ value: String, family: String?) -> String {
         if let index = index(of: value) { return pixels(index, isMonospace: isMonospace(family)) }
         switch value.asciiLowercased {
-        case "smaller": return "\(1 / step)em"
+        case "smaller": return "\(inverseStep)em"
         case "larger": return "\(step)em"
         default: return value
         }
