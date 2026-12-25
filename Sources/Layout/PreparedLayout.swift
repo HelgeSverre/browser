@@ -51,7 +51,7 @@ package final class PreparedLayout {
             guard box.fontCascade.hasPendingFaces else { return }
             let text: String
             if box.node.tag == "#text", !box.isCollapsibleWhitespace {
-                text = textTransform(box.node.data, style: box["text-transform"])
+                text = box.textTransform.apply(to: box.node.data)
             } else if box.usesTextControl {
                 text = box.textControlContent.text
             } else {
@@ -99,6 +99,9 @@ extension Engine {
         var update = ImageUpdate.paint
         root.visitStyleTree { box in
             if box.dependsOnSVGImages { box.image = nil }
+            if box.isListItem, box["list-style-image"].contains("("), !markerMatches(box) {
+                update = .rebuild
+            }
             let resolved =
                 box.node.tag == "img" || box.node.tag == "video"
                 ? provider(box.node, viewport).image : nil

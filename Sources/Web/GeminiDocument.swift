@@ -58,10 +58,7 @@ enum GeminiDocument {
         body { max-width: 42em; margin: 2em auto; padding: 0 1em; line-height: 1.5; \
         overflow-wrap: break-word }
         p { margin: 0; min-height: 1.5em; white-space: pre-wrap }
-        ul, blockquote, pre { margin: 0.5em 0 }
-        ul { list-style: none; padding-left: 1.5em }
-        li::before { content: "\u{2022}"; position: absolute; margin-left: -1em }
-        blockquote { padding-left: 1.5em; font-style: italic }
+        ul, blockquote, pre { margin-block: 0.5em }
         pre { overflow-x: auto; line-height: 1.2 }
         """
 

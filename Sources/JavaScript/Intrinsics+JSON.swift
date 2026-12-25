@@ -316,7 +316,7 @@ extension JSInterpreter {
         case .null: return "null"
         case .boolean(let flag): return flag ? "true" : "false"
         case .string(let text): return JSInterpreter.quoteJSON(text)
-        case .number(let number): return number.isFinite ? JSString(JSNumber.string(from: number)) : "null"
+        case .number(let number): return number.isFinite ? JSNumber.text(from: number) : "null"
         case .bigInt: throw JSError.type("cannot serialize a BigInt as JSON")
         case .undefined, .symbol: return nil
         case .object(let object):

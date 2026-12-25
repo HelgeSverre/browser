@@ -101,7 +101,6 @@ extension JSParser {
         node.usesDirectEval = inner.usesDirectEval
         node.usesThis = inner.usesThis
         node.usesFunctionObject = inner.usesFunctionObject
-        node.usesDynamicImport = inner.usesDynamicImport
         node.isDirectCallable =
             node.kind == .normal && node.formals == nil && !node.usesArguments
             && !node.isGenerator && !node.isAsync
@@ -441,7 +440,6 @@ extension JSParser {
                 if inner.usesDirectEval { outer.usesDirectEval = true }
                 if inner.usesThis { outer.usesThis = true }
                 if inner.usesFunctionObject { outer.usesFunctionObject = true }
-                if inner.usesDynamicImport { outer.usesDynamicImport = true }
             }
             guard isPunctuator("=>"), !current.newlineBefore else {
                 throw JSSyntaxFailure("expected '=>' after arrow parameters")
