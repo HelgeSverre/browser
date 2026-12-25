@@ -1048,11 +1048,22 @@ final class Box {
         return splitWhitespace(raw)
     }
     var childContainers: [ContainerSnapshot] {
-        guard isQueryContainer, let size = resolvedContainerSize else { return ancestorContainers }
+        if isQueryContainer, let size = resolvedContainerSize {
+            let snapshot = ContainerSnapshot(
+                names: containerNames,
+                width: size.width,
+                height: size.height,
+                fontSize: fontSize
+            )
+            return [snapshot] + ancestorContainers
+        }
+        guard !isGenerated, display != "none", display != "contents", !containerNames.isEmpty else {
+            return ancestorContainers
+        }
         let snapshot = ContainerSnapshot(
             names: containerNames,
-            width: size.width,
-            height: size.height,
+            width: nil,
+            height: nil,
             fontSize: fontSize
         )
         return [snapshot] + ancestorContainers

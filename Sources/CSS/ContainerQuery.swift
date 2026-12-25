@@ -23,7 +23,7 @@ package struct ContainerQuery: Sendable {
     package let name: String?
     package let queryText: String
     package var preludeText: String {
-        if let name { return "\(name) \(queryText)" }
+        if let name { return queryText.isEmpty ? name : "\(name) \(queryText)" }
         return queryText
     }
     private let expression: ContainerConditionExpression
@@ -36,7 +36,7 @@ package struct ContainerQuery: Sendable {
         guard !trimmed.isEmpty else { return nil }
         var parsedName: String?
         let conditionSource: String
-        if trimmed.first == "(" || isGeneralEnclosedFunction(trimmed.asciiLowercased) {
+        if trimmed.first == "(" || startsWithGeneralEnclosedFunction(trimmed.asciiLowercased) {
             conditionSource = trimmed
         } else if let (ident, remainder) = leadingIdentifier(in: trimmed) {
             let lower = ident.asciiLowercased
@@ -44,9 +44,16 @@ package struct ContainerQuery: Sendable {
                 conditionSource = trimmed
             } else {
                 guard !["and", "or", "none"].contains(lower),
-                    !CSSPropertyValue.cssWideKeywords.contains(lower),
-                    !remainder.isEmpty
+                    !CSSPropertyValue.cssWideKeywords.contains(lower)
                 else { return nil }
+                if remainder.isEmpty {
+                    name = ident
+                    queryText = ""
+                    expression = .constant(.true)
+                    requiresInline = false
+                    requiresBlock = false
+                    return
+                }
                 parsedName = ident
                 conditionSource = remainder
             }
@@ -63,10 +70,18 @@ package struct ContainerQuery: Sendable {
     }
 
     package func matches(in containers: [ContainerSnapshot], rootFontSize: Double = 16) -> Bool {
+        let queriesSize = requiresInline || requiresBlock
         for container in containers {
             if let name, !container.names.contains(name) { continue }
-            if requiresInline && container.width == nil { continue }
-            if requiresBlock && container.height == nil { continue }
+            if queriesSize {
+                // CSS Containment 3 §3.1: orientation/aspect-ratio require both
+                // axes on the same container; boolean combinations qualify when
+                // at least one leaf can be evaluated so missing axes yield
+                // `unknown` inside Kleene `and`/`or`/`not`.
+                guard expression.hasAvailableAxis(width: container.width, height: container.height) else {
+                    continue
+                }
+            }
             return expression.evaluate(
                 width: container.width,
                 height: container.height,
@@ -101,6 +116,24 @@ private indirect enum ContainerConditionExpression: Sendable {
     case negated(ContainerConditionExpression)
     case conjunction(ContainerConditionExpression, ContainerConditionExpression)
     case disjunction(ContainerConditionExpression, ContainerConditionExpression)
+
+    func hasAvailableAxis(width: Double?, height: Double?) -> Bool {
+        switch self {
+        case .constant:
+            return false
+        case .width:
+            return width != nil
+        case .height:
+            return height != nil
+        case .orientation, .aspectRatio, .hasAspectRatio:
+            return width != nil && height != nil
+        case .negated(let inner):
+            return inner.hasAvailableAxis(width: width, height: height)
+        case .conjunction(let lhs, let rhs), .disjunction(let lhs, let rhs):
+            return lhs.hasAvailableAxis(width: width, height: height)
+                || rhs.hasAvailableAxis(width: width, height: height)
+        }
+    }
 
     func evaluate(width: Double?, height: Double?, fontSize: Double, rootFontSize: Double) -> MediaTruth {
         switch self {

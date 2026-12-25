@@ -78,6 +78,17 @@ struct MediaQueryTests {
         #expect(!MediaQuery("(width >= 1qu)").matches(viewportWidth: 800))
         #expect(MediaQuery("(width 500px) or (min-width: 0)").matches(viewportWidth: 800))
         #expect(!MediaQuery("not (height >= 1px)").matches(viewportWidth: 800))
+        #expect(!MediaQuery("not (unknown-feature)").matches(viewportWidth: 800))
+        #expect(!MediaQuery("(unknown-feature) and (min-width: 0)").matches(viewportWidth: 800))
+        #expect(MediaQuery("not ((unknown-feature) and (max-width: 0))").matches(viewportWidth: 800))
+        #expect(!MediaQuery("not ((unknown-feature) and (min-width: 0))").matches(viewportWidth: 800))
+        #expect(MediaQuery("probe(value) or (min-width: 0)").matches(viewportWidth: 800))
+        #expect(!MediaQuery("not probe(value)").matches(viewportWidth: 800))
+        #expect(CSSRule.parseMediaQueries("not (unknown-feature)") == ["not (unknown-feature)"])
+        #expect(
+            CSSRule.parseMediaQueries("(unknown-feature) or (min-width: 0)")
+                == ["(unknown-feature) or (min-width: 0)"]
+        )
     }
 
     @Test("conditions only mix and and or through nested parentheses")

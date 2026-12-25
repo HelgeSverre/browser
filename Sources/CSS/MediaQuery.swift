@@ -246,12 +246,12 @@ private final class MediaQueryParser {
             return parseTypeQuery(remainder, negated: false)
         }
         if let remainder = consumingKeyword("not", from: source) {
-            if remainder.first == "(" || isGeneralEnclosedFunction(remainder) {
+            if remainder.first == "(" || startsWithGeneralEnclosedFunction(remainder) {
                 return parseCondition(source, allowsOr: true)
             }
             return parseTypeQuery(remainder, negated: true)
         }
-        if source.first == "(" || isGeneralEnclosedFunction(source) {
+        if source.first == "(" || startsWithGeneralEnclosedFunction(source) {
             return parseCondition(source, allowsOr: true)
         }
         return parseTypeQuery(source, negated: false)
@@ -729,9 +729,18 @@ func isMediaIdentifier(_ source: String) -> Bool {
     return identifier == source && remainder.isEmpty
 }
 
+func startsWithGeneralEnclosedFunction(_ source: String) -> Bool {
+    generalEnclosedFunctionEnd(in: source) != nil
+}
+
 func isGeneralEnclosedFunction(_ source: String) -> Bool {
     let text = source.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard let first = text.first, first.isLetter || first == "_" || first == "-" else { return false }
+    return generalEnclosedFunctionEnd(in: text) == text.endIndex
+}
+
+private func generalEnclosedFunctionEnd(in source: String) -> String.Index? {
+    let text = source.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let first = text.first, first.isLetter || first == "_" || first == "-" else { return nil }
     var end = text.startIndex
     while end < text.endIndex {
         let character = text[end]
@@ -740,8 +749,8 @@ func isGeneralEnclosedFunction(_ source: String) -> Bool {
     }
     guard end < text.endIndex, text[end] == "(",
         let close = matchingParen(in: text, from: end)
-    else { return false }
-    return text.index(after: close) == text.endIndex
+    else { return nil }
+    return text.index(after: close)
 }
 
 func splitMediaCondition(_ source: String) -> (terms: [String], connectors: [String])? {
