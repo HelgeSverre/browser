@@ -106,6 +106,32 @@ public final class LayoutEngine {
         root.resizeBoxes(for: targets, scale: engine.scale)
     }
 
+    /// Returns the query container snapshots that apply to `node` (or to its
+    /// generated pseudo-element when `pseudoElement` is non-nil).
+    package func containerSnapshots(for node: Node, pseudoElement: String? = nil) -> [ContainerSnapshot] {
+        let chain = node.flatTreeElementAncestors
+        let depth: [ObjectIdentifier: Int] = Dictionary(
+            uniqueKeysWithValues: chain.enumerated().map { (ObjectIdentifier($0.element), $0.offset) }
+        )
+        var bestDepth = Int.max
+        var best: Box?
+        var pending = [root]
+        while let box = pending.popLast() {
+            guard !box.isGenerated else { continue }
+            if let d = depth[ObjectIdentifier(box.node)], d < bestDepth {
+                bestDepth = d
+                best = box
+                if d == 0 { break }
+            }
+            pending.append(contentsOf: box.children)
+        }
+        guard let best else { return [] }
+        if bestDepth == 0 {
+            return pseudoElement != nil ? best.childContainers : best.ancestorContainers
+        }
+        return best.childContainers
+    }
+
     /// CSSOM resolves a generated box's physical dimensions before transforms.
     /// Its parent in the box tree can differ from its originating element.
     package func generatedBox(for node: Node, pseudoElement: String) -> CSSUsedBox? {

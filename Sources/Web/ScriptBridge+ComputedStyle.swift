@@ -127,12 +127,21 @@ extension ScriptBridge {
         style: ComputedStyle,
         usesLayout: Bool
     ) -> String {
+        let needsContainer =
+            style[property].map(isContainerRelative)
+            ?? style.properties.values.contains(where: isContainerRelative)
+        let containers =
+            needsContainer
+            ? (clientGeometry?.containerSnapshots(for: node, pseudoElement: pseudo) ?? [])
+            : []
         let box = { [weak self] in self?.clientGeometry?.usedBox(for: node, pseudoElement: pseudo) }
         let resolved = CSSResolvedStyle(
             style: style,
             viewport: clientGeometry?.viewport?.size ?? .zero,
             rootFontSize: { [self] in document.firstElementChild.map(fontSize) ?? 16 },
-            box: usesLayout ? box : nil
+            box: usesLayout ? box : nil,
+            containerWidth: containers.first(where: { $0.width != nil })?.width,
+            containerHeight: containers.first(where: { $0.height != nil })?.height
         )
         let value = resolved.value(for: property)
         switch property {

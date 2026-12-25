@@ -236,6 +236,13 @@ final class ClientGeometry {
         currentLayout(reader: "resizeBoxes")?.resizeBoxes(for: targets) ?? [:]
     }
 
+    func containerSnapshots(for node: Node, pseudoElement: String? = nil) -> [ContainerSnapshot] {
+        currentLayout(reader: "containerSnapshots")?.containerSnapshots(
+            for: node,
+            pseudoElement: pseudoElement
+        ) ?? []
+    }
+
     /// The used values of an element's box, or of its generated box.
     func usedBox(for node: Node, pseudoElement: String?) -> CSSUsedBox? {
         if let pseudoElement {
