@@ -99,11 +99,13 @@ final class CSSParser {
     }
 
     static func topLevelPrelude(_ source: Substring) -> String {
-        var prelude = CSSComponentScanner.rulePrelude(source)
-        while prelude.hasPrefix("<!--") || prelude.hasPrefix("-->") {
-            prelude = prelude.dropFirst(prelude.hasPrefix("<!--") ? 4 : 3).trimmingCSSWhitespace()
+        CSSComponentScanner.rulePrelude(source) { text in
+            var prelude = text
+            while prelude.hasPrefix("<!--") || prelude.hasPrefix("-->") {
+                prelude = prelude.dropFirst(prelude.hasPrefix("<!--") ? 4 : 3).trimmingCSSWhitespace()
+            }
+            return prelude
         }
-        return prelude
     }
 
     /// The names of an `@layer` statement, or nil if any of them is invalid.

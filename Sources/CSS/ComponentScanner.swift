@@ -304,11 +304,11 @@ enum CSSComponentScanner {
         return !words.dropLast().contains { $0.lowercased() == "of" }
     }
 
-    /// The text before the block of a rule.
-    static func rulePrelude(_ text: Substring) -> String {
-        let prelude = strippingComments(text).trimmingCSSWhitespace()
+    /// The text before the block of a rule. `clean` removes what may precede the rule.
+    static func rulePrelude(_ text: Substring, clean: (String) -> String = { $0 }) -> String {
+        let prelude = clean(strippingComments(text).trimmingCSSWhitespace())
         guard prelude.utf8.first != 0x40, containsCommentStart(text.utf8) else { return prelude }
-        return strippingSelectorComments(text).trimmingCSSWhitespace()
+        return clean(strippingSelectorComments(text).trimmingCSSWhitespace())
     }
 
     private static func strippingCommentsSlow(
