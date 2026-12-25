@@ -98,11 +98,12 @@ final class SelectionPaint {
                     if background.w > 0 {
                         // Place the highlight above the backgrounds of inline boxes,
                         // and below the glyphs and their underlines.
-                        let position = starts[max(0, starts.count - 1 - source.underlay)]
+                        let first = max(0, starts.count - 1 - source.underlay)
                         painted.insert(
                             contentsOf: rects.map { .fill($0, background, radius: 0) },
-                            at: position
+                            at: starts[first]
                         )
+                        for index in first..<starts.count { starts[index] += rects.count }
                         bounds = rects.reduce(bounds) { $0.union($1) }
                     }
                     guard drawText else { continue }

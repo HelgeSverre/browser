@@ -215,6 +215,94 @@ struct TextDecoration {
     }
 }
 
+/// The solid lines of the last text. The next text makes them longer, because separate fills would
+/// leave a lighter column where their antialiased edges meet.
+struct SolidDecorations {
+    typealias Strokes = (decoration: TextDecoration, commands: [DrawCommand])
+
+    /// The positions of the lines below the last text among the commands.
+    private var below: [(origin: Box, positions: Range<Int>)] = []
+    /// The number of commands through the last text for each box. They end the list.
+    private var above: [(origin: Box, count: Int)] = []
+    /// The lines that continue after the text being painted.
+    private var continued: [Strokes] = []
+    private var end = 0.0
+    private var commandCount = 0
+    private var groupCount = 0
+
+    /// Paint the lines below the text from `x` to `end`. Returns the position of
+    /// the first one, and all of them at their present length.
+    mutating func paintBelow(
+        _ strokes: [Strokes],
+        from x: Double,
+        to end: Double,
+        groups: Int,
+        in commands: inout [DrawCommand]
+    ) -> (first: Int, painted: [DrawCommand]) {
+        // Anything painted after the last text, or room before this one, ends the lines.
+        if x != self.end || commands.count != commandCount || groups != groupCount {
+            self = SolidDecorations()
+        }
+        // Lines through the text stay above all of it. Keep the order of nested boxes.
+        continued = []
+        if above.allSatisfy({ last in strokes.contains { $0.decoration.origin === last.origin } }) {
+            var start = commands.count - above.reduce(0) { $0 + $1.count }
+            for stroke in strokes {
+                guard let last = above.first(where: { $0.origin === stroke.decoration.origin }) else {
+                    continue
+                }
+                continued.append((stroke.decoration, Array(commands[start..<start + last.count])))
+                start += last.count
+            }
+            commands.removeLast(above.reduce(0) { $0 + $1.count })
+        }
+        above = []
+
+        var first = commands.count
+        var painted: [DrawCommand] = []
+        var positions: [(origin: Box, positions: Range<Int>)] = []
+        for (decoration, added) in strokes where !added.isEmpty {
+            if let last = below.first(where: { $0.origin === decoration.origin }) {
+                for index in last.positions { commands[index] = commands[index].lengthened(to: end) }
+                first = min(first, last.positions.lowerBound)
+                positions.append(last)
+            } else {
+                commands += added
+                positions.append((decoration.origin, commands.count - added.count..<commands.count))
+            }
+            painted += commands[positions[positions.count - 1].positions]
+            if decoration.isPatterned { positions.removeLast() }
+        }
+        below = positions
+        self.end = end
+        groupCount = groups
+        return (first, painted)
+    }
+
+    /// Paint the lines through the text, and return them at their present length.
+    mutating func paintAbove(_ strokes: [Strokes], in commands: inout [DrawCommand]) -> [DrawCommand] {
+        var painted: [DrawCommand] = []
+        for (decoration, added) in strokes where !added.isEmpty {
+            let last = continued.first { $0.decoration.origin === decoration.origin }?.commands
+            let lines = last?.map { $0.lengthened(to: end) } ?? added
+            painted += lines
+            above.append((decoration.origin, lines.count))
+        }
+        commands += painted
+        if strokes.contains(where: { $0.decoration.isPatterned && !$0.commands.isEmpty }) { above = [] }
+        commandCount = commands.count
+        return painted
+    }
+}
+
+extension DrawCommand {
+    fileprivate func lengthened(to end: Double) -> DrawCommand {
+        guard case .fill(var rect, let color, let radii) = self else { return self }
+        rect.size.width = end - rect.minX
+        return .fill(rect, color, radii: radii)
+    }
+}
+
 extension Double {
     fileprivate var roundedHalfUp: Double { floor(self + 0.5) }
 }

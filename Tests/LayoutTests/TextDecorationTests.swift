@@ -38,8 +38,9 @@ struct TextDecorationTests {
         let (runs, fills) = render(content, css: "a { color:blue; text-decoration:underline }")
         let decorated = runs.filter { run in
             fills.contains { fill in
-                fill.color == Color(0, 0, 1, 1) && abs(fill.rect.minX - run.origin.x) < 0.05
-                    && fill.rect.minY > run.origin.y && fill.rect.minY < run.origin.y + 8
+                fill.color == Color(0, 0, 1, 1) && fill.rect.minX < run.origin.x + 0.05
+                    && fill.rect.maxX > run.origin.x + 1 && fill.rect.minY > run.origin.y
+                    && fill.rect.minY < run.origin.y + 8
             }
         }
         #expect(decorated.map(\.text).joined() == expected.replacing(" ", with: ""))
@@ -82,6 +83,21 @@ struct TextDecorationTests {
         }
     }
 
+    /// Separate parts would show where their antialiased edges meet. Nested boxes add their own line.
+    @Test(arguments: ["underline", "line-through", "underline double", "overline line-through"])
+    func solidLinesCrossTheTextsOfOneLineInOnePart(decoration: String) throws {
+        let css = "a { text-decoration:\(decoration) 6px red } u { text-decoration:underline blue }"
+        let (runs, fills) = render("<a>ab cd <b style='font-weight:400'>ef</b> <u>gh</u></a>", css: css)
+        let last = try #require(runs.last)
+        let end = last.origin.x + last.font.advance(of: last.text)
+        let red = fills.filter { $0.color == Color(1, 0, 0, 1) }
+        #expect(red.count == (decoration.contains(" ") ? 2 : 1))
+        // Glyphs start at whole pixels, and lines do not.
+        #expect(red.allSatisfy { $0.rect.minX == 0 && abs($0.rect.maxX - end) <= 0.5 })
+        let blue = fills.filter { $0.color == Color(0, 0, 1, 1) }
+        #expect(blue.count == 1 && abs((blue.first?.rect.minX ?? 0) - last.origin.x) <= 0.5)
+    }
+
     @Test func dashesKeepTheirRhythmAcrossTheTextsOfOneLine() throws {
         let css = "a { text-decoration:underline dashed 2px }"
         let (runs, fills) = render("<a>abc<b style='font-weight:400'>def</b> ghi</a>", css: css)
@@ -120,14 +136,15 @@ struct TextDecorationTests {
                 if case .fill(_, let color, _) = command { color } else { nil }
             }
         let colors = fills.filter { $0 == palette.background || $0 == Color(1, 0, 0, 1) }
-        #expect(colors.count >= 4 && colors.count.isMultiple(of: 2))
-        for pair in stride(from: 0, to: colors.count, by: 2) {
-            #expect(colors[pair] == palette.background && colors[pair + 1] == Color(1, 0, 0, 1))
-        }
+        // Two words and a space, then the line below all of them.
+        #expect(colors == [palette.background, palette.background, palette.background, Color(1, 0, 0, 1)])
     }
 
-    @Test func ellipsisEndsTheUnderline() throws {
-        let css = "p { width:60px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }"
+    @Test(arguments: ["ltr", "rtl"])
+    func ellipsisEndsTheUnderline(direction: String) throws {
+        let css = """
+            p { width:60px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; direction:\(direction) }
+            """
         let (runs, fills) = render(
             "<p><a style='text-decoration:underline'>abc def ghi</a></p>",
             css: css

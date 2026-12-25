@@ -1080,8 +1080,11 @@ private struct InlineLineAccumulator {
     private var clipsBackgroundsToText: Bool { !fragmentText.isEmpty }
     /// The decorations of the last text. The words of one text follow each other.
     private var decorated: (box: Box, decorations: [TextDecoration])?
+    /// The decorations of each box that has any, which hold on to it.
+    private var decorationsByOrigin: [ObjectIdentifier: TextDecoration] = [:]
     /// The extent of the patterned decorations that continue from the last text.
     private var decorationSpans: [ObjectIdentifier: (start: Double, end: Double)] = [:]
+    private var solidDecorations = SolidDecorations()
 
     init(
         engine: Engine,
@@ -1832,6 +1835,7 @@ private struct InlineLineAccumulator {
         justifyLine()
         let (positions, height, rootBaseline) = alignLine()
         decorationSpans.removeAll(keepingCapacity: true)
+        solidDecorations = SolidDecorations()
         let overflows =
             used - hanging > limit && container.overflow.clipsX && container["text-overflow"] == "ellipsis"
         let clamps = clamp?.isAtLastLine == true
@@ -1931,32 +1935,49 @@ private struct InlineLineAccumulator {
                     openGroups.isEmpty || !openGroups.contains { $0.group.effects.isAlwaysTransparent }
                 let boxOwner = cachedInteractionOwner(for: box.node)
                 let owner = boxOwner ?? containerOwner
-                let visible = visibleGroup && !box.isHidden
+                let isHidden = box.isHidden
+                let visible = visibleGroup && !isHidden
                 let generated = box.node.parent?.tag == "#generated"
                 var remaining = string.utf8.count
                 let shadowStart = container.lines.count
                 let itemWidth = measure(item) + leading + trailing
-                let decorations = box.isHidden ? [] : self.decorations(of: run)
-                func decorate(aboveText: Bool) {
-                    for decoration in decorations {
+                let shadows = box.textShadows
+                let decorations = isHidden ? [] : self.decorations(of: run)
+                func strokes(aboveText: Bool) -> [SolidDecorations.Strokes] {
+                    decorations.map { decoration in
                         let id = ObjectIdentifier(decoration.origin)
                         let line = decoration.reference === decoration.origin ? positions[id] : nil
-                        container.lines += decoration.commands(
+                        let commands = decoration.commands(
                             aboveText: aboveText,
                             from: x,
                             to: x + itemWidth,
                             baseline: line.map { $0.group.offset + $0.baseline } ?? rootBaseline,
                             span: decorationSpans[id] ?? (x, x + itemWidth)
                         )
+                        return (decoration, commands)
                     }
                 }
-                for decoration in decorations where decoration.isPatterned {
-                    let id = ObjectIdentifier(decoration.origin)
-                    if let span = decorationSpans[id], x + itemWidth / 2 < span.end { continue }
-                    let end = decorationEnd(of: decoration.origin, from: index, at: x, leading: leading)
-                    decorationSpans[id] = (x, end)
+                var decorationStart = shadowStart
+                var ink: [DrawCommand] = []
+                if !decorations.isEmpty {
+                    for decoration in decorations where decoration.isPatterned {
+                        let id = ObjectIdentifier(decoration.origin)
+                        if let span = decorationSpans[id], x + itemWidth / 2 < span.end { continue }
+                        let end = decorationEnd(of: decoration.origin, from: index, at: x, leading: leading)
+                        decorationSpans[id] = (x, end)
+                    }
+                    // Each text casts its own shadow, so its lines stay separate.
+                    if shadows != nil { solidDecorations = SolidDecorations() }
+                    let below = strokes(aboveText: false)
+                    (decorationStart, ink) = solidDecorations.paintBelow(
+                        below,
+                        from: x,
+                        to: x + itemWidth,
+                        groups: openGroups.count,
+                        in: &container.lines
+                    )
                 }
-                decorate(aboveText: false)
+                let textStart = container.lines.count
                 _ = engine.textWidth(string, box: box, spacing: spacing, measured: run.advanceWidth) {
                     run,
                     font,
@@ -1993,27 +2014,29 @@ private struct InlineLineAccumulator {
                             selectable: visible && !generated && !isHyphen && box.usedUserSelect != .none,
                             isVisible: visible,
                             isHyphen: isHyphen,
-                            underlay: container.lines.count - shadowStart,
+                            underlay: container.lines.count - decorationStart,
                             styleSource: box
                         )
                     )
                     if visible && !generated && !isHyphen { separator = .none }
                     container.lines.append(command)
                 }
-                decorate(aboveText: true)
+                let texts = clipsBackgroundsToText ? Array(container.lines[textStart...]) : []
+                if !decorations.isEmpty {
+                    let above = strokes(aboveText: true)
+                    ink += solidDecorations.paintAbove(above, in: &container.lines)
+                    ink = ink.map(\.opaqueSilhouette)
+                }
                 if visibleGroup {
-                    let ink = container.lines[shadowStart...].map(\.opaqueSilhouette)
-                    for stroke in ink {
-                        if case .text = stroke { continue }
-                        container.textStrokes.append(stroke)
-                    }
+                    container.textStrokes += ink
+                    if clipsBackgroundsToText { ink += texts.map(\.opaqueSilhouette) }
                     var ancestor = clipsBackgroundsToText ? context : nil
                     while let inline = ancestor {
                         if let id = textFragments[ObjectIdentifier(inline.box)] { fragmentText[id] += ink }
                         ancestor = inline.parent
                     }
                 }
-                if let shadows = box.textShadows {
+                if let shadows {
                     // CSS Text Decoration §4: shadows lie beneath the text and
                     // its decorations. Glyph shapes cast them at full strength,
                     // whatever the text's own alpha.
@@ -2433,15 +2456,18 @@ private struct InlineLineAccumulator {
     /// The boxes that decorate this text. The line places the decorations of the inline boxes on it.
     private mutating func decorations(of run: InlineTextRun) -> [TextDecoration] {
         if let decorated, decorated.box === run.box { return decorated.decorations }
-        let decorations = run.box.decoratingBoxes.compactMap { origin in
+        let decorations = run.box.decoratingBoxes.compactMap { (origin) -> TextDecoration? in
+            if let known = decorationsByOrigin[ObjectIdentifier(origin)] { return known }
             var context = run.context
             while let inline = context, inline.box !== origin { context = inline.parent }
-            return TextDecoration(
+            let decoration = TextDecoration(
                 origin: origin,
                 isInline: context != nil,
                 root: container,
                 scale: engine.scale
             )
+            decorationsByOrigin[ObjectIdentifier(origin)] = decoration
+            return decoration
         }
         decorated = (run.box, decorations)
         return decorations
@@ -2506,7 +2532,8 @@ extension Box {
     /// Text Decoration §4 takes the blur radius from the Backgrounds rule:
     /// a Gaussian with a standard deviation of half the radius.
     var textShadows: [CastShadow]? {
-        let value = self["text-shadow"].trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let specified = style["text-shadow"], specified != "none" else { return nil }
+        let value = specified.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty, value.lowercased() != "none", value.last != "," else { return nil }
         var shadows: [CastShadow] = []
         for entry in splitTopLevel(value, separator: ",") {
