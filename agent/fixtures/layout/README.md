@@ -28,6 +28,7 @@ Exit **0** means no unapproved differences, **3** means differences to inspect, 
 | G07–G12 | Placement, names, item alignment, track alignment, stacking, axes and subgrid |
 | T01–T08 | Baselines, breaks, whitespace, spacing, justification, indents, ellipsis, line clamps, scripts, writing modes, decorations, backgrounds clipped to text and list markers |
 | T09 | Font features, small capitals, face matching, synthetic slant and weight |
+| T10 | Default styles of text elements, rules and tables, and font size keywords |
 | M01–M09 | Toolbars, cards, panes, forms, images, clipped rails, fixed boxes, table groups, sticky boxes and backdrop filters at 390, 1024 and 1280px |
 | PF, PG | Deterministic pairwise flex and grid inputs in `agent/atlas/Permutations.swift` |
 | PW, PM, PR | Three-way wrap thresholds, automatic minima and empty track collapse |
