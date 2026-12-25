@@ -1740,7 +1740,7 @@ struct StyleSheetTests {
         "a CSS-wide keyword produced by substitution acts as if it were declared",
         arguments: [
             ("inherit", "teal", "8px", "outer"),
-            ("initial", nil, nil, nil),
+            ("initial", "black", nil, nil),
             ("unset", "teal", nil, "outer"),
             ("revert", "navy", "1px", "outer"),
             ("revert-layer", "olive", "2px", "low"),
