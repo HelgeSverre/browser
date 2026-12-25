@@ -886,7 +886,8 @@ final class Box {
     var preferredRatio: PreferredRatio? {
         switch aspectRatio {
         case .auto(let fallback):
-            return (naturalDimensions?.ratio ?? fallback).map { PreferredRatio(value: $0, insets: extras) }
+            let natural = containment == .both ? nil : naturalDimensions?.ratio
+            return (natural ?? fallback).map { PreferredRatio(value: $0, insets: extras) }
         case .ratio(let value):
             return PreferredRatio(value: value, insets: self["box-sizing"] == "border-box" ? .zero : extras)
         }
@@ -907,6 +908,7 @@ final class Box {
     var tableBackgrounds: [TableBackground] = []
     var flowOffsetY = 0.0
     let overflow: Overflow
+    let containment: SizeContainment
     var overflowExtent = CGSize.zero
     var scrollOffset = CGPoint.zero
     var propagatesOverflowToViewport = false
@@ -1022,9 +1024,13 @@ final class Box {
 
     /// Border-box width limits. `defaultMax` applies when `max-width` is unset
     /// or does not resolve to a definite length.
-    func widthLimits(in width: Double, defaultMax: Double = .infinity) -> ClosedRange<Double> {
+    func widthLimits(
+        in width: Double,
+        defaultMax: Double = .infinity,
+        percentagesAreAuto: Bool = false
+    ) -> ClosedRange<Double> {
         let minimum = dimension("min-width", width) ?? 0
-        let maximum = dimension("max-width", width) ?? defaultMax
+        let maximum = dimension("max-width", width, percentagesAreAuto: percentagesAreAuto) ?? defaultMax
         return minimum...max(minimum, maximum)
     }
 
@@ -1190,6 +1196,7 @@ final class Box {
         hasImageSize = node.tag == "img" && (aspectRatio.value != nil || node.setsSize(in: computed))
         self.style = computed
         overflow = Overflow(style: computed, node: node)
+        containment = SizeContainment(style: computed, display: display, isGenerated: isGenerated)
         color = parseColor(style["color"] ?? "") ?? parent?.color ?? Color(0, 0, 0, 1)
         if node.tag == "a", let href = node["href"], engine.visitedLink?(href) == true,
             let value = engine.sheet.visitedTextColor(
@@ -1658,7 +1665,7 @@ final class Engine {
             let est = estimateContainerSize(for: box, parent: parent)
             box.resolvedContainerSize = (
                 width: est.width,
-                height: box.isSizeContainer ? (est.height ?? viewport.height) : nil
+                height: box.isSizeContainer ? (est.height ?? 0) : nil
             )
         }
         buildChildren(of: box)
@@ -2309,18 +2316,13 @@ final class Engine {
         var preferred = 0.0
         let ratio = box.preferredRatio
         if ratio != nil, box.usesPercentageHeight { definiteHeight.isUsed = true }
-        if box.isQueryContainer {
-            // CSS Containment 3 §2.1: inline-size / size query containers apply
-            // inline-axis size containment, so descendants do not contribute to
-            // their intrinsic inline size.
-            preferred = 0
-        } else if let ratio,
-            let height = box.dimension("height", height ?? 0, percentagesAreAuto: height == nil)
-        {
-            preferred = max(0, ratio.width(forHeight: height) - box.extras.width)
+        if let ratio, let own = box.dimension("height", height ?? 0, percentagesAreAuto: height == nil) {
+            preferred = max(0, ratio.width(forHeight: own) - box.extras.width)
             if box.hasAutomaticContentWidth {
-                preferred = max(preferred, minimumContent(of: box, width: avail))
+                preferred = max(preferred, minimumContent(of: box, width: width, height: height))
             }
+        } else if box.containment != .none {
+            preferred = emptyWidth(of: box)
         } else if let control = box.select {
             preferred = control.widestLabel
         } else if box.usesTextControl {
@@ -2334,9 +2336,9 @@ final class Engine {
         } else if let embeddedViewportSize = box.embeddedViewportSize {
             preferred = embeddedViewportSize.width
         } else if box.isTable {
-            preferred = tableWidth(box, width: avail)
+            preferred = tableWidth(box, width: avail, constraint: maxContent ? .maxContent : .available)
         } else if box.isGrid {
-            preferred = preferredGridWidth(of: box, width: avail, constraint: .maxContent)
+            preferred = preferredGridWidth(of: box, width: width, height: height, constraint: .maxContent)
         } else if box.isFlex {
             preferred = preferredFlexWidth(
                 of: box,
@@ -2357,7 +2359,8 @@ final class Engine {
             through: ratio,
             in: width,
             height: height,
-            defaultMax: maxContent ? .infinity : width
+            defaultMax: maxContent ? .infinity : width,
+            percentagesAreAuto: percentagesAreAuto
         )
     }
 
@@ -2404,7 +2407,8 @@ final class Engine {
             minimumWidths[key] = result
             return result
         }
-        if box.isReplaced || box.isTable || box.usesNativeRange || box.usesTextControl {
+        let isField = box.usesTextControl || box.usesNativeRange || box.select != nil
+        if box.isReplaced || isField || box.nativeControlSize != nil {
             let natural = intrinsicContentWidth(
                 of: box,
                 width: width,
@@ -2413,7 +2417,12 @@ final class Engine {
             )
             // CSS Sizing 3 §5.2.2: a compressible replaced element resolves a
             // percentage width or max-width against zero for its min-content
-            // contribution, so `max-width: 100%` lets its container shrink.
+            // contribution, so `max-width: 100%` lets its container shrink. The
+            // width of a field compresses too. Its `max-width` does not in other
+            // engines (CSSWG issue 6348), and buttons never compress.
+            if isField, box["width"].contains("%") {
+                return box.clampWidth(box.dimension("width", 0) ?? natural, in: 0, defaultMax: .infinity)
+            }
             if box.isReplaced, box["width"].contains("%") || box["max-width"].contains("%") {
                 let compressed = box["width"].contains("%") ? box.dimension("width", 0) ?? natural : natural
                 return box.clampWidth(compressed, in: 0)
@@ -2429,31 +2438,36 @@ final class Engine {
     }
 
     private func measureMinimumContentWidth(of box: Box, width: Double, height: Double?) -> Double {
-        let available = max(0, width - box.extras.width)
         let ratio = box.preferredRatio
         if ratio != nil, box.usesPercentageHeight { definiteHeight.isUsed = true }
         var content = 0.0
-        if box.isQueryContainer {
-            // Inline-axis size containment breaks the cycle between container size and descendants.
-            content = 0
-        } else if let ratio,
-            let height = box.dimension("height", height ?? 0, percentagesAreAuto: height == nil)
-        {
-            content = max(0, ratio.width(forHeight: height) - box.extras.width)
+        if let ratio, let own = box.dimension("height", height ?? 0, percentagesAreAuto: height == nil) {
+            content = max(0, ratio.width(forHeight: own) - box.extras.width)
             if box.hasAutomaticContentWidth {
-                content = max(content, minimumContent(of: box, width: available))
+                content = max(content, minimumContent(of: box, width: width, height: height))
             }
         } else {
-            content = minimumContent(of: box, width: available)
+            content = minimumContent(of: box, width: width, height: height)
         }
-        return box.clampWidth(content + box.extras.width, through: ratio, in: width, height: height)
+        return box.clampWidth(
+            content + box.extras.width,
+            through: ratio,
+            in: width,
+            height: height,
+            percentagesAreAuto: true
+        )
     }
 
     /// The narrowest content box that fits the contents of a box that is not replaced.
-    private func minimumContent(of box: Box, width available: Double) -> Double {
+    /// `width` and `height` are those of the containing block.
+    private func minimumContent(of box: Box, width: Double, height: Double?) -> Double {
+        guard box.containment == .none else { return emptyWidth(of: box) }
+        let available = max(0, width - box.extras.width)
         var content = 0.0
-        if box.isGrid {
-            content = preferredGridWidth(of: box, width: available, constraint: .minContent)
+        if box.isTable {
+            content = tableWidth(box, width: available, constraint: .minContent)
+        } else if box.isGrid {
+            content = preferredGridWidth(of: box, width: width, height: height, constraint: .minContent)
         } else if box.isFlex {
             content = preferredFlexWidth(
                 of: box,
@@ -2578,7 +2592,8 @@ final class Engine {
         } else if box.isTable || box.display.hasPrefix("inline-") || box.isReplaced
             || box.select != nil || box.node.tag == "img" || box.usesNativeRange || box.usesTextControl
         {
-            let useIntrinsicWidth = box.canvasSize != nil || box.usesNativeRange || box.usesTextControl
+            // CSS 2 §10.3.2. A replaced element keeps its natural width in a narrower container.
+            let useIntrinsicWidth = box.isReplaced || box.usesNativeRange || box.usesTextControl
             outer = intrinsic(box, width: available, maxContent: useIntrinsicWidth)
         } else {
             outer = available
@@ -2614,9 +2629,9 @@ final class Engine {
         let maximum = limits.upperBound - extra.height
         let fixed = specifiedHeight ?? ratio?.height(forWidth: outer)
         let h = forcedHeightIsDefinite ? fixed.map { max(minimum, min($0 - extra.height, maximum)) } : nil
+        let empty = box.containment == .both ? emptyHeight(of: box) : nil
         if box.isQueryContainer {
-            let actualHeight: Double? =
-                box.isSizeContainer ? (h ?? max(minimum, viewport.height)) : nil
+            let actualHeight = empty.map { h ?? max(minimum, min($0, maximum)) }
             resizeContainer(box, to: (width: w, height: actualHeight))
         }
         let flowButton = box.isFlowButton
@@ -2647,12 +2662,13 @@ final class Engine {
                 natural = box.lineHeight
             }
         }
-        var used = h ?? natural
+        let contentHeight = empty ?? natural
+        var used = h ?? contentHeight
         if specifiedHeight == nil, ratio != nil, !box.isReplaced,
             box["min-height"].isEmpty || box["min-height"] == "auto",
             !box.overflow.scrollable
         {
-            used = max(used, natural)
+            used = max(used, contentHeight)
         }
         used = max(minimum, min(used, maximum))
         box.frame.size = CGSize(width: w + extra.width, height: used + extra.height)

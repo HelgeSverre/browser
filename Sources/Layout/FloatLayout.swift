@@ -86,7 +86,7 @@ extension Box {
     }
 
     private var canReuseAtCurrentHeight: Bool {
-        guard !isReplaced, preferredRatio == nil,
+        guard !isReplaced, preferredRatio == nil, containment != .both,
             select == nil, !usesTextControl, nativeControlSize == nil
         else { return false }
         if display == "block" {
@@ -117,7 +117,7 @@ extension Box {
     // `targetHeight` cannot affect descendant sizes or positions, reuse the
     // existing layout (updating block frame height directly when growing).
     func reuseLayoutIfPossible(atHeight targetHeight: Double) -> Bool {
-        guard !isReplaced, preferredRatio == nil,
+        guard !isReplaced, preferredRatio == nil, containment != .both,
             select == nil, !usesTextControl, nativeControlSize == nil
         else { return false }
 

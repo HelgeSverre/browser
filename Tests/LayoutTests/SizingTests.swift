@@ -374,6 +374,31 @@ import Testing
         #expect(sizes == [CGSize(width: 400, height: 100), CGSize(width: 60, height: 15)])
     }
 
+    @Test("A replaced element keeps its natural width in a narrower container")
+    func replacedElementOverflowsNarrowerContainer() {
+        let document = HTMLParser.parse(
+            """
+            <main><img width=30 height=60><video></video><img width=30 height=60 class=fit></main>
+            """
+        )
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body { margin:0 } main { width:20px; line-height:0 } main * { display:block }
+                .fit { max-width:100%; height:auto }
+                """,
+            viewport: CGSize(width: 500, height: 500)
+        )
+        let sizes = document.descendants.filter { $0.tag == "img" || $0.tag == "video" }.compactMap {
+            result.frames[ObjectIdentifier($0)]?.size
+        }
+        #expect(
+            sizes == [
+                CGSize(width: 30, height: 60), CGSize(width: 300, height: 150), CGSize(width: 20, height: 40),
+            ]
+        )
+    }
+
     @Test func replacedElementPrefersItsNaturalRatioOnlyWithAuto() throws {
         let document = HTMLParser.parse(
             """

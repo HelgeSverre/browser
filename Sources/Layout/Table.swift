@@ -118,6 +118,7 @@ extension Engine {
             for: grid,
             table: box,
             available: width,
+            basis: width,
             spacing: spacing.horizontal,
             definiteWidth: parseWidthHint(box, basis: width) != nil
         )
@@ -197,14 +198,15 @@ extension Engine {
 
     /// The caller already checked for a definite width. Resolving a cyclic
     /// percentage here would make the table contribute its container's width.
-    func tableWidth(_ box: Box, width: Double) -> Double {
+    func tableWidth(_ box: Box, width: Double, constraint: WidthConstraint) -> Double {
         let grid = TableGrid(box: box)
         guard !grid.rows.isEmpty else { return 0 }
         let spacing = tableSpacing(box, basis: width)
         let columns = tableColumns(
             for: grid,
             table: box,
-            available: width,
+            available: constraint == .available ? width : constraint == .minContent ? 0 : .infinity,
+            basis: width,
             spacing: spacing.horizontal,
             definiteWidth: false
         )
@@ -375,6 +377,7 @@ extension Engine {
         for grid: TableGrid,
         table: Box,
         available: Double,
+        basis: Double,
         spacing: Double,
         definiteWidth: Bool
     ) -> [Double] {
@@ -397,7 +400,7 @@ extension Engine {
         // mark those columns as specified so remaining space goes to auto columns first.
         var fixedSpecified = grid.columnHints.map { $0 != nil }
         for slot in candidates {
-            let widthHint = parseWidthHint(slot.cell, basis: available)
+            let widthHint = parseWidthHint(slot.cell, basis: basis)
             if fixed, widthHint != nil {
                 let end = min(minimum.count, slot.column + slot.columnSpan)
                 for index in slot.column..<end {
@@ -419,10 +422,15 @@ extension Engine {
             case .percentage where !fixed, nil where !fixed:
                 // Round each cell's intrinsic measures up to a layout unit before
                 // sharing them across columns. Glyph advances can lie between units.
-                lower = minimumIntrinsicWidth(of: slot.cell, width: available)
+                lower = minimumIntrinsicWidth(of: slot.cell, width: basis)
                     .layoutUnit(.up, scale: scale)
-                upper = intrinsic(slot.cell, width: available, percentagesAreAuto: true)
-                    .layoutUnit(.up, scale: scale)
+                upper = intrinsic(
+                    slot.cell,
+                    width: basis,
+                    percentagesAreAuto: true,
+                    maxContent: available == .infinity
+                )
+                .layoutUnit(.up, scale: scale)
             case .percentage, nil:
                 continue
             }

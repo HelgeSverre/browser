@@ -9,7 +9,15 @@ import Foundation
 // such as `repeat()`, `minmax()`, `fit-content()`, percentages and `fr` units.
 
 extension Engine {
-    private func placeGrid(_ box: Box, width: Double?, height: Double?) -> (
+    /// `widthLimits` and `heightLimits` bound a size that is not definite.
+    private func placeGrid(
+        _ box: Box,
+        width: Double?,
+        height: Double?,
+        widthLimits: ClosedRange<Double> = 0 ... .infinity,
+        heightLimits: ClosedRange<Double> = 0 ... .infinity,
+        isEmpty: Bool = false
+    ) -> (
         items: [Box], placements: [GridPlacement], columns: GridTrackList, rows: GridTrackList,
         columnGap: Double, rowGap: Double
     ) {
@@ -17,7 +25,7 @@ extension Engine {
         let rowGap = box.gap(vertical: true, basis: height ?? width ?? 0)
         // Whitespace-only text nodes do not generate anonymous grid items,
         // including when their inherited white-space mode preserves them.
-        let items = box.flow.lazy
+        let items = (isEmpty ? [] : box.flow).lazy
             .filter { !$0.isWhitespaceOnlyText }
             .sorted { $0.order < $1.order }
         let areas = gridAreas(box["grid-template-areas"])
@@ -28,6 +36,7 @@ extension Engine {
             areas: areas,
             basis: width ?? 0,
             available: width,
+            limits: widthLimits,
             gap: columnGap,
             minimum: areas.values.map { $0.columns.upperBound }.max() ?? 0
         )
@@ -38,6 +47,7 @@ extension Engine {
             areas: areas,
             basis: height ?? width ?? 0,
             available: height,
+            limits: heightLimits,
             gap: rowGap,
             minimum: areas.values.map { $0.rows.upperBound }.max() ?? 0
         )
@@ -54,8 +64,32 @@ extension Engine {
 
     /// CSS Grid §12.6–7. With indefinite space, flexible columns share the
     /// largest fraction required by any item, including items spanning tracks.
-    func preferredGridWidth(of box: Box, width: Double, constraint: WidthConstraint) -> Double {
-        let grid = placeGrid(box, width: nil, height: nil)
+    /// `width` and `height` are those of the containing block.
+    func preferredGridWidth(
+        of box: Box,
+        width: Double,
+        height: Double?,
+        constraint: WidthConstraint
+    ) -> Double {
+        if box.usesPercentageHeight { definiteHeight.isUsed = true }
+        func content(_ limits: ClosedRange<Double>, extra: Double) -> ClosedRange<Double> {
+            max(0, limits.lowerBound - extra)...max(0, limits.upperBound - extra)
+        }
+        let heightLimits = box.heightLimits(in: height)
+        let ownHeight = box.dimension("height", height ?? 0, percentagesAreAuto: height == nil)
+            .map {
+                max(0, max(heightLimits.lowerBound, min($0, heightLimits.upperBound)) - box.extras.height)
+            }
+        let grid = placeGrid(
+            box,
+            width: nil,
+            height: ownHeight,
+            widthLimits: content(
+                box.widthLimits(in: width, percentagesAreAuto: true),
+                extra: box.extras.width
+            ),
+            heightLimits: content(heightLimits, extra: box.extras.height)
+        )
         let tracks = grid.columns.tracks
         let gap = grid.columnGap
         let minimum = constraint == .minContent
@@ -78,7 +112,7 @@ extension Engine {
         var spanning: [(columns: Range<Int>, width: Double)] = []
         var flexibleSpans: [(item: Int, range: Range<Int>)] = []
         func outerWidth(of item: Box) -> Double {
-            let measure = intrinsic(item, width: width, percentagesAreAuto: true, maxContent: true)
+            let measure = intrinsic(item, width: 0, percentagesAreAuto: true, maxContent: true)
             return max(0, measure + item.margin.horizontal).layoutUnit(.up, scale: scale)
         }
         for (position, (item, placement)) in zip(grid.items, grid.placements).enumerated() {
@@ -91,7 +125,7 @@ extension Engine {
             }
             if columns.count == 1, minimum ? track.hasFixedMinimum : track.isFixed { continue }
             if let factor = track.flexFactor, minimum || factor < 1, track.minimumTrack == .auto {
-                let floor = gridColumnContribution(of: item, for: .auto, width: width)
+                let floor = gridColumnContribution(of: item, for: .auto)
                 sizes[index] = max(sizes[index], floor.layoutUnit(.up, scale: scale))
                 if minimum { continue }
             }
@@ -100,7 +134,7 @@ extension Engine {
                 || (columns.count == 1 && track.usesMinimumContribution)
             let outer =
                 useMinimum
-                ? max(0, minimumIntrinsicWidth(of: item, width: width) + item.margin.horizontal)
+                ? max(0, minimumIntrinsicWidth(of: item, width: 0) + item.margin.horizontal)
                     .layoutUnit(.up, scale: scale)
                 : outerWidth(of: item)
             if columns.count > 1 {
@@ -111,13 +145,13 @@ extension Engine {
                 var limit = outer
                 switch track {
                 case .fit(let cap) where !minimum:
-                    let lower = minimumIntrinsicWidth(of: item, width: width) + item.margin.horizontal
+                    let lower = minimumIntrinsicWidth(of: item, width: 0) + item.margin.horizontal
                     limit = max(lower, min(cap, outer))
                 case .minmax(.auto, .fixed(let cap)):
                     // CSS Grid §6.6 limits an automatic content-based minimum
                     // by the fixed maximum, preserving explicit size floors.
-                    if item.dimension("width", width, percentagesAreAuto: true) == nil {
-                        let lower = item.dimension("min-width", width, percentagesAreAuto: true) ?? 0
+                    if item.dimension("width", 0, percentagesAreAuto: true) == nil {
+                        let lower = item.dimension("min-width", 0) ?? 0
                         limit = max(lower + item.margin.horizontal, min(cap, outer))
                     }
                 default: break
@@ -133,12 +167,7 @@ extension Engine {
             for index in recipients { sizes[index] += extra / Double(recipients.count) }
         }
         gridGrowFlexibleTracks(&sizes, tracks: tracks, spans: flexibleSpans, gap: gap) { item, sizing in
-            gridColumnContribution(
-                of: grid.items[item],
-                for: sizing,
-                width: width,
-                hasContentMinimum: false
-            )
+            gridColumnContribution(of: grid.items[item], for: sizing, hasContentMinimum: false)
         }
         guard constraint != .minContent else { return sizes.reduce(gutters, +) }
         for (item, columns) in flexibleSpans {
@@ -153,6 +182,21 @@ extension Engine {
         return sizes.reduce(gutters, +)
     }
 
+    /// The size of the explicit tracks of a grid without items, for a grid that ignores its contents.
+    func emptyGridSize(of box: Box, axis: GridAxis) -> Double {
+        let grid = placeGrid(box, width: nil, height: nil, isEmpty: true)
+        let (list, gap) = axis == .column ? (grid.columns, grid.columnGap) : (grid.rows, grid.rowGap)
+        let explicit = [
+            axis == .column ? "grid-template-columns" : "grid-template-rows", "grid-template-areas",
+        ]
+        guard explicit.contains(where: { !box[$0].isEmpty && box[$0] != "none" }) else { return 0 }
+        let gutters = gap * Double(max(0, list.visibleTrackCount - 1))
+        return list.tracks.reduce(gutters) { total, track in
+            if case .fit = track { return total }
+            return total + max(gridMinimum(track, basis: 0), gridMaximum(track, basis: 0) ?? 0)
+        }
+    }
+
     /// Lays out a grid container and returns the height of its tracks. `heightLimits` bound an
     /// indefinite height. All sizes are those of the content box.
     func grid(
@@ -164,7 +208,8 @@ extension Engine {
         let (items, placements, columnAxis, rowAxis, columnGap, rowGap) = placeGrid(
             box,
             width: width,
-            height: height
+            height: height,
+            heightLimits: heightLimits
         )
         let columns = columnAxis.tracks
         let rows = rowAxis.tracks
@@ -193,14 +238,13 @@ extension Engine {
                     let contribution = gridColumnContribution(
                         of: item,
                         for: track.minimumTrack,
-                        width: width,
                         fixedMax: fixedMax
                     )
                     columnSizes[trackIndex] = max(columnSizes[trackIndex], contribution)
                 }
                 if track.hasIntrinsicMaximum {
                     let sizing: GridTrack = track.maximumTrack == .minContent ? .minContent : .maxContent
-                    let contribution = gridColumnContribution(of: item, for: sizing, width: width)
+                    let contribution = gridColumnContribution(of: item, for: sizing)
                     columnLimits[trackIndex] = max(columnLimits[trackIndex] ?? 0, contribution)
                 }
             } else if range.contains(where: { columns[$0].flexFactor != nil }) {
@@ -212,7 +256,7 @@ extension Engine {
         for (item, range) in spanningColumns.sorted(by: { $0.range.count < $1.range.count }) {
             let intrinsicMin = range.filter { columns[$0].hasIntrinsicMinimum }
             if !intrinsicMin.isEmpty {
-                let minimumContribution = gridColumnContribution(of: item, for: .auto, width: width)
+                let minimumContribution = gridColumnContribution(of: item, for: .auto)
                 let extra = max(0, minimumContribution - trackSpan(columnSizes, range: range, gap: columnGap))
                 gridDistributeToBases(
                     &columnSizes,
@@ -226,7 +270,7 @@ extension Engine {
                 columns[$0].minimumTrack == .minContent || columns[$0].minimumTrack == .maxContent
             }
             if !contentMin.isEmpty {
-                let minContent = gridColumnContribution(of: item, for: .minContent, width: width)
+                let minContent = gridColumnContribution(of: item, for: .minContent)
                 let extra = max(0, minContent - trackSpan(columnSizes, range: range, gap: columnGap))
                 gridDistributeToBases(
                     &columnSizes,
@@ -238,7 +282,7 @@ extension Engine {
             }
             let maxContentMin = range.filter { columns[$0].minimumTrack == .maxContent }
             if !maxContentMin.isEmpty {
-                let maxContent = gridColumnContribution(of: item, for: .maxContent, width: width)
+                let maxContent = gridColumnContribution(of: item, for: .maxContent)
                 let extra = max(0, maxContent - trackSpan(columnSizes, range: range, gap: columnGap))
                 gridDistributeToBases(
                     &columnSizes,
@@ -255,7 +299,7 @@ extension Engine {
             }
             let intrinsicMax = range.filter { columns[$0].hasIntrinsicMaximum }
             if !intrinsicMax.isEmpty {
-                let minContent = gridColumnContribution(of: item, for: .minContent, width: width)
+                let minContent = gridColumnContribution(of: item, for: .minContent)
                 gridDistributeToLimits(
                     &columnLimits,
                     bases: columnSizes,
@@ -269,7 +313,7 @@ extension Engine {
                 columns[$0].maximumTrack == .maxContent || columns[$0].maximumTrack == .auto
             }
             if !maxContentMax.isEmpty {
-                let maxContent = gridColumnContribution(of: item, for: .maxContent, width: width)
+                let maxContent = gridColumnContribution(of: item, for: .maxContent)
                 gridDistributeToLimits(
                     &columnLimits,
                     bases: columnSizes,
@@ -286,7 +330,7 @@ extension Engine {
             spans: flexibleColumnSpans,
             gap: columnGap
         ) { item, sizing in
-            gridColumnContribution(of: items[item], for: sizing, width: width, hasContentMinimum: false)
+            gridColumnContribution(of: items[item], for: sizing, hasContentMinimum: false)
         }
         let resolvedColumnLimits = gridResolveLimits(columnLimits, bases: columnSizes)
         // Tracks with finite or intrinsic growth limits (such as `minmax(15rem, 20rem)`
@@ -520,7 +564,7 @@ extension Engine {
     private static let gridExpansionRange = 10_000
     fileprivate static let gridGrowthTolerance = 0.0001
 
-    fileprivate enum GridAxis { case row, column }
+    enum GridAxis { case row, column }
 
     fileprivate struct GridCell {
         let row: Int
@@ -671,6 +715,7 @@ extension Engine {
         _ template: String,
         basis: Double,
         available: Double?,
+        limits: ClosedRange<Double>,
         gap: Double,
         lengths: CSSLength
     ) -> (tracks: [GridTrack], autoFit: Range<Int>?) {
@@ -709,6 +754,7 @@ extension Engine {
             group,
             surrounding: surrounding,
             available: available,
+            limits: limits,
             gap: gap,
             limit: maxExtra + 1
         )
@@ -719,14 +765,19 @@ extension Engine {
         return (tracks, fit)
     }
 
+    /// CSS Grid 2 §7.2.3.2. The tracks fit into the size of the container or its largest size, or else
+    /// fill the smallest one.
     private func gridAutoRepeatCount(
         _ group: [GridTrack],
         surrounding: [GridTrack],
         available: Double?,
+        limits: ClosedRange<Double>,
         gap: Double,
         limit: Int
     ) -> Int {
-        guard let available, available.isFinite, gap.isFinite, limit > 1 else { return 1 }
+        let largest = available ?? (limits.upperBound.isFinite ? limits.upperBound : nil)
+        let available = largest ?? limits.lowerBound
+        guard available.isFinite, gap.isFinite, limit > 1 else { return 1 }
         var stride = gap * Double(group.count)
         for track in group {
             guard let size = gridRepeatSize(track, basis: available), size.isFinite else { return 1 }
@@ -740,7 +791,8 @@ extension Engine {
         // Each stride includes a trailing gutter; the whole track list has one fewer gutter.
         let count = (available - occupied + gap) / stride
         guard count >= 1 else { return 1 }
-        return Int(min(Double(limit), count.rounded(.down)))
+        let whole = largest == nil ? (count - Self.gridGrowthTolerance).rounded(.up) : count.rounded(.down)
+        return Int(min(Double(limit), whole))
     }
 
     private func gridRepeatSize(_ track: GridTrack, basis: Double) -> Double? {
@@ -976,45 +1028,32 @@ extension Engine {
         }
     }
 
+    /// The outer width that an item asks of its columns. Percentages of the item refer to those columns,
+    /// which have no size yet. CSS Sizing 3 §5.2.1 resolves such a minimum, padding or margin against
+    /// zero and ignores such a width or maximum.
     private func gridColumnContribution(
         of item: Box,
         for sizing: GridTrack,
-        width: Double,
         fixedMax: Double? = nil,
         hasContentMinimum: Bool = true
     ) -> Double {
-        prepare(item, width: width)
+        prepare(item, width: 0)
+        let floor = item.dimension("min-width", 0)
+        func outer(_ base: Double) -> Double { max(0, max(base, floor ?? 0) + item.margin.horizontal) }
         switch sizing {
         case .minContent:
-            let base = minimumIntrinsicWidth(of: item, width: width)
-            let floor = item.dimension("min-width", width, percentagesAreAuto: true) ?? 0
-            return max(0, max(base, floor) + item.margin.horizontal)
+            return outer(minimumIntrinsicWidth(of: item, width: 0))
         case .maxContent:
-            let base = intrinsic(item, width: width, percentagesAreAuto: true, maxContent: true)
-            let floor = item.dimension("min-width", width, percentagesAreAuto: true) ?? 0
-            return max(0, max(base, floor) + item.margin.horizontal)
+            return outer(intrinsic(item, width: 0, percentagesAreAuto: true, maxContent: true))
         case .auto:
-            if item.dimension("width", width, percentagesAreAuto: true) != nil {
-                let base = minimumIntrinsicWidth(of: item, width: width)
-                let floor = item.dimension("min-width", width, percentagesAreAuto: true) ?? 0
-                return max(0, max(base, floor) + item.margin.horizontal)
+            if item.dimension("width", 0, percentagesAreAuto: true) != nil {
+                return outer(minimumIntrinsicWidth(of: item, width: 0))
             }
-            let minWidth = item["min-width"].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if !minWidth.isEmpty && minWidth != "auto",
-                let explicitMin = item.dimension("min-width", width, percentagesAreAuto: true)
-            {
-                return max(0, explicitMin + item.margin.horizontal)
-            }
+            if let floor { return outer(floor) }
             // CSS Grid §6.6. The automatic minimum is zero in a scroll container and across a
             // flexible track.
-            if item.overflow.scrollable || !hasContentMinimum {
-                return max(0, item.extras.width + item.margin.horizontal)
-            }
-            let outer = max(0, minimumIntrinsicWidth(of: item, width: width) + item.margin.horizontal)
-            if let fixedMax {
-                return min(fixedMax, outer)
-            }
-            return outer
+            if item.isMinimumScrollContainer || !hasContentMinimum { return outer(item.extras.width) }
+            return min(fixedMax ?? .infinity, outer(minimumIntrinsicWidth(of: item, width: 0)))
         default:
             return 0
         }
@@ -1036,7 +1075,7 @@ extension Engine {
         {
             return max(0, explicitMin + item.margin.vertical)
         }
-        if item.overflow.scrollable || !hasContentMinimum {
+        if item.isMinimumScrollContainer || !hasContentMinimum {
             return max(0, item.extras.height + item.margin.vertical)
         }
         if let fixedMax {
@@ -1152,6 +1191,7 @@ extension Engine {
         areas: [String: GridPlacement],
         basis: Double,
         available: Double?,
+        limits: ClosedRange<Double>,
         gap: Double,
         minimum: Int
     ) -> GridTrackList {
@@ -1163,6 +1203,7 @@ extension Engine {
             container["grid-template-\(name)s"],
             basis: basis,
             available: available,
+            limits: limits,
             gap: gap,
             lengths: lengths
         )

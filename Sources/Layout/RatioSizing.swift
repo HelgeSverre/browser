@@ -53,9 +53,10 @@ extension Box {
         through ratio: PreferredRatio?,
         in width: Double,
         height: Double?,
-        defaultMax: Double = .infinity
+        defaultMax: Double = .infinity,
+        percentagesAreAuto: Bool = false
     ) -> Double {
-        let limits = widthLimits(in: width, defaultMax: defaultMax)
+        let limits = widthLimits(in: width, defaultMax: defaultMax, percentagesAreAuto: percentagesAreAuto)
         guard let ratio else { return max(limits.lowerBound, min(value, limits.upperBound)) }
         let transferred = transferredLimits(ratio, height: height)
         let lower = max(limits.lowerBound, min(transferred.lower, limits.upperBound))

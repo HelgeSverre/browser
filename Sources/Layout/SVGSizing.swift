@@ -47,8 +47,14 @@ extension Box {
     /// Flexbox §4.5. Whether an automatic minimum size in a flex container is zero. The user agent
     /// style sheet of SVG 2 hides the overflow of an `svg` element.
     var hasNoAutomaticMinimum: Bool {
-        overflow.scrollable
+        isMinimumScrollContainer
             || (node.tag == "svg" && node.namespace == .svg && style["overflow-x"] == nil
                 && node["overflow"] != "visible")
+    }
+
+    /// Whether scrolling lets the box shrink below its contents. The editor inside an `input` element
+    /// scrolls, but the element itself does not.
+    var isMinimumScrollContainer: Bool {
+        overflow.scrollable && !(usesTextControl && node.tag == "input")
     }
 }

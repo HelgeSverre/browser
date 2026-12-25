@@ -38,7 +38,16 @@ extension Engine {
             if let stretched {
                 // CSS Sizing 3 §5.2.2: a percentage maximum compresses the minimum contribution.
                 let compresses = constraint == .minContent && item["max-width"].contains("%")
-                itemWidth = item.clampWidth(stretched, in: compresses ? 0 : width)
+                itemWidth =
+                    compresses
+                    ? item.clampWidth(stretched, in: 0)
+                    : item.clampWidth(
+                        stretched,
+                        through: nil,
+                        in: width,
+                        height: nil,
+                        percentagesAreAuto: cyclic
+                    )
             } else if constraint == .minContent {
                 itemWidth = minimumIntrinsicWidth(of: item, width: width)
             } else {
@@ -67,7 +76,7 @@ extension Engine {
                     )
                     if flex.grow == 0 { itemWidth = min(itemWidth, basis) }
                     if flex.shrink == 0 { itemWidth = max(itemWidth, basis) }
-                    let limits = item.widthLimits(in: width)
+                    let limits = item.widthLimits(in: width, percentagesAreAuto: cyclic)
                     itemWidth = max(minimum, min(itemWidth, limits.upperBound))
                 }
             }
@@ -165,7 +174,10 @@ extension Engine {
                 }
             } else {
                 let limits = item.widthLimits(in: width)
-                items[index].minimum = flexRowMinimum(of: item, width: width, measured: stretched)
+                items[index].minimum = min(
+                    flexRowMinimum(of: item, width: width, measured: stretched),
+                    limits.upperBound
+                )
                 items[index].maximum = limits.upperBound
             }
             items[index].hypothetical = min(
@@ -344,7 +356,6 @@ extension Engine {
             alignment != "stretch" || crossStartAutoMargin || crossEndAutoMargin || isInMultilineContainer
         }
 
-        var outerBase: Double { base + mainStartMargin + mainEndMargin }
         var outerHypothetical: Double { hypothetical + mainStartMargin + mainEndMargin }
         var outerTarget: Double { target + mainStartMargin + mainEndMargin }
     }
@@ -572,11 +583,15 @@ extension Engine {
 
     fileprivate func resolveFlexibleLengths(_ line: inout FlexLine, availableMain: Double, gap: Double) {
         guard !line.items.isEmpty else { return }
-        let initialOuter = line.occupiedMain(gap: gap, using: \.outerBase)
-        let useGrow = initialOuter < availableMain
+        // Flexbox §9.7. Clamped sizes decide whether the line grows or shrinks, and an item that was
+        // clamped the other way keeps its size.
+        let useGrow = line.occupiedMain(gap: gap, using: \.outerHypothetical) < availableMain
         for index in line.items.indices {
             let item = line.items[index]
-            let frozen = useGrow ? item.grow == 0 : item.scaledShrink == 0
+            let frozen =
+                useGrow
+                ? item.grow == 0 || item.base > item.hypothetical
+                : item.scaledShrink == 0 || item.base < item.hypothetical
             line.items[index].frozen = frozen
             line.items[index].target = frozen ? item.hypothetical : item.base
         }

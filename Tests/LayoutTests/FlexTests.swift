@@ -536,6 +536,25 @@ struct FlexTests {
         #expect(second.minY - first.minY == 80)
     }
 
+    @Test(
+        "The clamped sizes of the items decide whether a line grows or shrinks",
+        arguments: [
+            // 20 + 10 leave room, so the second item does not grow even though 90 + 10 fill the line.
+            ("flex:0 1 90px; max-width:20px", "flex:0 1 10px", [20, 10]),
+            // 90 + 50 overflow, so the second item does not grow and cannot shrink.
+            ("flex:0 1 0px; min-width:90px", "flex:1 0 50px", [90, 50]),
+        ]
+    )
+    func clampedSizesSelectFlexFactor(first: String, second: String, widths: [Double]) {
+        let fixture = flexFixture(container: "display:flex; width:100px", items: [first, second])
+        let result = LayoutEngine.render(
+            fixture.document,
+            css: fixture.css,
+            viewport: CGSize(width: 500, height: 200)
+        )
+        #expect(fixture.items.map { Double(frame(of: $0, in: result).width) } == widths)
+    }
+
     /// The container is 60 wide and high and the items are 10 wide.
     @Test(
         "A reversed or overflowing axis keeps the side that its alignment names",

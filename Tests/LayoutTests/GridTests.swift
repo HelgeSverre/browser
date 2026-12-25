@@ -974,6 +974,14 @@ struct GridTests {
             ("1fr 1fr", "width:90px", 90, 30),
             ("1fr 1fr", "margin:0 5px", 90, 30),
             ("1fr 1fr", "max-width:70px", 70, 50),
+            // Percentages of the item refer to the column, so they do not take part in its size.
+            ("1fr 1fr", "max-width:50%", 80, 40),
+            ("1fr 1fr", "padding:0 10%", 80, 40),
+            ("1fr 1fr", "margin:0 10%", 80, 40),
+            ("1fr 1fr", "min-width:90%", 60, 60),
+            ("1fr 1fr", "contain:inline-size", 60, 60),
+            ("1fr 1fr", "container-type:inline-size", 60, 60),
+            ("1fr 1fr", "contain:size; contain-intrinsic-width:70px", 70, 50),
             ("1fr 1fr", "overflow:hidden", 60, 60),
             ("1fr 1fr", "min-width:0", 60, 60),
             ("minmax(0, 1fr) minmax(0, 1fr)", "", 60, 60),
@@ -996,6 +1004,117 @@ struct GridTests {
         )
         let frame = try #require(result.frames[ObjectIdentifier(second)])
         #expect([frame.minX, frame.width] == [CGFloat(x), CGFloat(width)])
+    }
+
+    /// The grid is 120 wide, so columns that ignore the content are 60 wide.
+    @Test(
+        "Content that can be compressed does not widen a flexible column",
+        arguments: [
+            ("<input style='width:100%'>", 60),
+            ("<main style='display:flex; width:auto'><input style='width:100%; min-width:0'></main>", 60),
+            ("<textarea style='width:100%'></textarea>", 60),
+            ("<select style='width:100%'><option>incomprehensibilities</select>", 60),
+            ("<u style='min-width:100%'></u>", 60),
+            ("<u style='margin:0 40%'></u>", 60),
+            ("<u style='contain:strict'><i></i></u>", 60),
+            // These have no width that depends on the column.
+            ("<input style='width:80px; box-sizing:border-box'>", 80),
+            ("<button style='width:100%; padding:0; border:0'><i></i></button>", 80),
+            ("<table cellspacing=0 cellpadding=0><td><i></i> <i></i></table>", 80),
+        ]
+    )
+    func compressibleContentInFlexibleColumn(content: String, expected: Double) throws {
+        let document = HTMLParser.parse("<main><p></p><b></b></main>")
+        let item = try #require(document.descendants.first { $0.tag == "p" })
+        for node in HTMLParser.parse("<section>\(content)</section>").descendants where node.tag == "section"
+        {
+            item.append(node)
+        }
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body, p { margin:0 } u { display:block } i { display:inline-block; width:80px }
+                main { display:grid; width:120px; grid-template-columns:1fr 1fr }
+                """,
+            viewport: CGSize(width: 400, height: 200)
+        )
+        #expect(result.frames[ObjectIdentifier(item)]?.width == CGFloat(expected))
+    }
+
+    /// The grid is 100 high, its first row takes 20 and the item in the second one has 300 of content.
+    @Test(
+        "A flexible row ignores the contents of an item with size containment",
+        arguments: [
+            ("", 300, 300), ("contain:layout", 300, 300), ("contain:inline-size", 300, 300),
+            ("contain:size", 80, 300), ("contain:strict", 80, 300), ("container-type:size", 80, 40),
+            ("contain:size; contain-intrinsic-size:auto 5px 90px", 90, 300),
+        ]
+    )
+    func containedItemInFlexibleRow(style: String, item: Double, content: Double) throws {
+        let document = HTMLParser.parse("<main><i></i><p style='\(style)'><b></b></p></main>")
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body, p { margin:0 } main { display:grid; height:100px; grid-template-rows:20px 1fr }
+                b { display:block; height:300px } [style^=container] b { height:50cqh }
+                """,
+            viewport: CGSize(width: 200, height: 600)
+        )
+        func height(_ tag: String) -> CGFloat? {
+            document.descendants.first { $0.tag == tag }
+                .flatMap { result.frames[ObjectIdentifier($0)]?.height }
+        }
+        #expect(height("p") == CGFloat(item))
+        #expect(height("b") == CGFloat(content))
+    }
+
+    @Test(
+        "A box with size containment takes its height from the style",
+        arguments: [
+            ("contain:size", 0), ("contain:size; min-height:12px", 12), ("contain:size; height:14px", 14),
+            ("contain:size; contain-intrinsic-height:auto 25px", 25),
+            ("contain:size; contain-intrinsic-size:30px", 30),
+            ("contain-intrinsic-size:30px", 40),
+            ("contain:size; width:40px; aspect-ratio:2", 20),
+            ("contain:size; display:grid; grid-template-rows:10px 1fr minmax(5px, 9px); gap:2px", 23),
+            ("contain:size; display:grid; grid-auto-rows:30px", 0),
+        ]
+    )
+    func containedHeight(style: String, expected: Double) throws {
+        let document = HTMLParser.parse("<main style='\(style)'><i></i></main>")
+        let main = try #require(document.descendants.first { $0.tag == "main" })
+        let result = LayoutEngine.render(
+            document,
+            css: "body { margin:0 } i { display:block; height:40px }",
+            viewport: CGSize(width: 200, height: 200)
+        )
+        #expect(result.frames[ObjectIdentifier(main)]?.height == CGFloat(expected))
+    }
+
+    /// Five items fill rows of 20, so `rows` tells how many rows the template repeats.
+    @Test(
+        "Limits of the height count the repeated rows of a grid with an automatic height",
+        arguments: [
+            ("", 1), ("height:70px", 3), ("max-height:70px", 3), ("min-height:70px", 4),
+            ("min-height:60px", 3), ("min-height:90px; max-height:70px", 4), ("max-height:10px", 1),
+            ("max-height:70px; box-sizing:border-box; padding:10px 0", 2),
+            ("max-height:70px; row-gap:10px", 2), ("min-height:70px; row-gap:10px", 3),
+        ]
+    )
+    func heightLimitsCountRepeatedRows(style: String, rows: Int) {
+        let document = HTMLParser.parse("<main style='\(style)'><i></i><i></i><i></i><i></i><i></i></main>")
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body { margin:0 }
+                main { display:grid; grid-auto-flow:column; grid-template-rows:repeat(auto-fill, 20px) }
+                """,
+            viewport: CGSize(width: 200, height: 200)
+        )
+        let origins = document.descendants.filter { $0.tag == "i" }.compactMap {
+            result.frames[ObjectIdentifier($0)]?.minY
+        }
+        #expect(Set(origins).count == rows)
     }
 
     @Test(
@@ -1378,7 +1497,7 @@ struct GridTests {
                 ),
             ]
             grid.children = [item]
-            return engine.preferredGridWidth(of: grid, width: 200, constraint: constraint)
+            return engine.preferredGridWidth(of: grid, width: 200, height: nil, constraint: constraint)
         }
 
         #expect(measure("minmax(0, auto)", constraint: .minContent) == 0)
