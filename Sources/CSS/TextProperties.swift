@@ -18,6 +18,8 @@ extension CSSPropertyValue {
             return keyword(input, in: decorationStyles)
         case "text-decoration-thickness":
             return keyword(input, in: ["auto", "from-font"]) ?? (isLengthOrPercentage(input) ? input : nil)
+        case "text-decoration-skip-ink":
+            return keyword(input, in: ["auto", "none", "all"])
         case "text-align":
             return keyword(input, in: alignments.union(["match-parent"]))
                 ?? keyword(input, in: ["-webkit-left", "-webkit-right", "-webkit-center"])

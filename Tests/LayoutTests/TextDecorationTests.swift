@@ -86,7 +86,8 @@ struct TextDecorationTests {
     /// Separate parts would show where their antialiased edges meet. Nested boxes add their own line.
     @Test(arguments: ["underline", "line-through", "underline double", "overline line-through"])
     func solidLinesCrossTheTextsOfOneLineInOnePart(decoration: String) throws {
-        let css = "a { text-decoration:\(decoration) 6px red } u { text-decoration:underline blue }"
+        let css =
+            "a { text-decoration:\(decoration) 6px red; text-decoration-skip-ink:none } u { text-decoration:underline blue }"
         let (runs, fills) = render("<a>ab cd <b style='font-weight:400'>ef</b> <u>gh</u></a>", css: css)
         let last = try #require(runs.last)
         let end = last.origin.x + last.font.advance(of: last.text)
@@ -99,7 +100,7 @@ struct TextDecorationTests {
     }
 
     @Test func dashesKeepTheirRhythmAcrossTheTextsOfOneLine() throws {
-        let css = "a { text-decoration:underline dashed 2px }"
+        let css = "a { text-decoration:underline dashed 2px; text-decoration-skip-ink:none }"
         let (runs, fills) = render("<a>abc<b style='font-weight:400'>def</b> ghi</a>", css: css)
         let last = try #require(runs.last)
         let end = last.origin.x + last.font.advance(of: last.text)
@@ -158,6 +159,56 @@ struct TextDecorationTests {
             let end = marker.origin.x + marker.font.advance(of: "…")
             #expect(abs(line.minX - end) < 0.01 && abs(line.maxX - 60) < 0.01)
         }
+    }
+
+    @Test(
+        "text-decoration-skip-ink validates, inherits, skips descenders for auto, and preserves line-through"
+    )
+    func skipInkBehavior() throws {
+        for valid in ["auto", "none", "all", "AUTO"] {
+            #expect(StyleSheet.supports("text-decoration-skip-ink: \(valid)"))
+        }
+        for invalid in ["always", "auto none", "0"] {
+            #expect(!StyleSheet.supports("text-decoration-skip-ink: \(invalid)"))
+        }
+        let sheet = StyleSheet("p { text-decoration-skip-ink: none; }", viewportWidth: 400)
+        let p = Node(tag: "p")
+        let span = Node(tag: "span")
+        p.append(span)
+        let parentStyle = sheet.style(for: p)
+        #expect(parentStyle["text-decoration-skip-ink"] == "none")
+        #expect(sheet.style(for: span, inheriting: parentStyle)["text-decoration-skip-ink"] == "none")
+
+        let (_, autoFills) = render(
+            "<a>pgy</a>",
+            css: "a { text-decoration:underline red; text-decoration-skip-ink:auto }"
+        )
+        let (_, defaultFills) = render(
+            "<a>pgy</a>",
+            css: "a { text-decoration:underline red }"
+        )
+        let (_, noneFills) = render(
+            "<a>pgy</a>",
+            css: "a { text-decoration:underline red; text-decoration-skip-ink:none }"
+        )
+        let (_, allFills) = render(
+            "<a>pgy</a>",
+            css: "a { text-decoration:underline red; text-decoration-skip-ink:all }"
+        )
+        let (_, strikeAuto) = render(
+            "<a>pgy</a>",
+            css: "a { text-decoration:line-through red; text-decoration-skip-ink:auto }"
+        )
+        let (_, strikeAll) = render(
+            "<a>pgy</a>",
+            css: "a { text-decoration:line-through red; text-decoration-skip-ink:all }"
+        )
+        #expect(autoFills.count > 1)
+        #expect(defaultFills.count == autoFills.count)
+        #expect(noneFills.count == 1)
+        #expect(allFills.isEmpty)
+        #expect(strikeAuto.count == 1)
+        #expect(strikeAll.count == 1)
     }
 
     private func commands(_ content: String, css: String, scale: Double = 1) -> [DrawCommand] {
