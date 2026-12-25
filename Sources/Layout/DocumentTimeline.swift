@@ -124,6 +124,15 @@ package final class DocumentTimeline {
         package let duration: Double
         package let delay: Double
         package let iterations: Double
+        package let direction: String
+        package let fill: String
+        package let easing: String
+    }
+
+    package struct AnimationKeyframeSnapshot: Sendable {
+        package let offset: Double
+        package let easing: String
+        package let properties: [(name: String, value: String)]
     }
 
     // MARK: - Internal Constants
@@ -907,7 +916,10 @@ package final class DocumentTimeline {
                 playbackRate: playbackRate,
                 duration: rule.duration * 1000.0,
                 delay: rule.delay * 1000.0,
-                iterations: rule.iterations
+                iterations: rule.iterations,
+                direction: rule.direction.rawValue,
+                fill: rule.fill.rawValue,
+                easing: rule.timing.cssText
             )
         }
     }
@@ -1091,7 +1103,10 @@ package final class DocumentTimeline {
                 playbackRate: playbackRate,
                 duration: rule.duration * 1000.0,
                 delay: rule.delay * 1000.0,
-                iterations: 1
+                iterations: 1,
+                direction: "normal",
+                fill: "backwards",
+                easing: rule.transition.timing.cssText
             )
         }
     }
@@ -3006,6 +3021,107 @@ package final class DocumentTimeline {
         recomputeStyleTick(at: time)
         recomputeLifecycleEventDeadline(at: time)
         return instance.snapshot(target: node, pseudo: "", origin: origin, at: time)
+    }
+
+    package func keyframes(for handle: AnimationHandle) -> [AnimationKeyframeSnapshot] {
+        guard let found = locate(handle) else { return [] }
+        switch found {
+        case .animation(let anim, _):
+            var buckets: [(offset: Double, easing: String, properties: [(name: String, value: String)])] = []
+            for prop in anim.rule.properties.keys.sorted() {
+                guard let stops = anim.rule.properties[prop] else { continue }
+                for stop in stops {
+                    let easing = stop.timing?.cssText ?? "linear"
+                    if let index = buckets.firstIndex(where: { abs($0.offset - stop.offset) < 1e-12 }) {
+                        buckets[index].properties.append((prop, stop.value))
+                    } else {
+                        buckets.append((stop.offset, easing, [(prop, stop.value)]))
+                    }
+                }
+            }
+            buckets.sort { $0.offset < $1.offset }
+            return buckets.map {
+                AnimationKeyframeSnapshot(
+                    offset: $0.offset,
+                    easing: $0.easing,
+                    properties: $0.properties
+                )
+            }
+        case .transition(let tr, _):
+            return [
+                AnimationKeyframeSnapshot(
+                    offset: 0,
+                    easing: tr.rule.transition.timing.cssText,
+                    properties: [(tr.rule.property, tr.rule.from)]
+                ),
+                AnimationKeyframeSnapshot(
+                    offset: 1,
+                    easing: "linear",
+                    properties: [(tr.rule.property, tr.rule.to)]
+                ),
+            ]
+        }
+    }
+
+    package func updateWebAnimationEffect(_ handle: AnimationHandle, effect: CSSAnimationEffect) -> Bool {
+        guard let target = handleIndex[handle], let state = states[target] else { return false }
+        guard let anim = state.webAnimations.first(where: { $0.handle == handle }) else { return false }
+        let time = now()
+        anim.rule = effect
+        needsBoxSync = true
+        recomputeStyleTick(at: time)
+        recomputeLifecycleEventDeadline(at: time)
+        return true
+    }
+
+    package func retargetWebAnimation(_ handle: AnimationHandle, to node: Node) -> Bool {
+        guard let oldTarget = handleIndex[handle], let oldState = states[oldTarget] else { return false }
+        guard let index = oldState.webAnimations.firstIndex(where: { $0.handle == handle }) else {
+            return false
+        }
+        let anim = oldState.webAnimations.remove(at: index)
+        updateAnimatedIndex(for: oldTarget, state: oldState)
+        if !oldState.hasAnyEffects && (!oldState.hasResolvedBaseStyle || oldState.node == nil) {
+            states.removeValue(forKey: oldTarget)
+        }
+        let newTarget = Target(node, pseudo: nil)
+        let newState: State
+        if let existing = states[newTarget], existing.node === node {
+            newState = existing
+        } else {
+            if let stale = states[newTarget] {
+                unregisterHandles(of: stale)
+                animatedTargets.remove(newTarget)
+            }
+            newState = State(node: node, pseudo: nil, baseStyle: [:], hasResolvedBaseStyle: false)
+            states[newTarget] = newState
+        }
+        newState.webAnimations.append(anim)
+        handleIndex[handle] = newTarget
+        animatedTargets.insert(newTarget)
+        let time = now()
+        needsBoxSync = true
+        recomputeStyleTick(at: time)
+        recomputeLifecycleEventDeadline(at: time)
+        return true
+    }
+
+    package func removeWebAnimation(_ handle: AnimationHandle) -> Bool {
+        guard let target = handleIndex[handle], let state = states[target] else { return false }
+        guard let index = state.webAnimations.firstIndex(where: { $0.handle == handle }) else {
+            return false
+        }
+        state.webAnimations.remove(at: index)
+        handleIndex.removeValue(forKey: handle)
+        updateAnimatedIndex(for: target, state: state)
+        if !state.hasAnyEffects && (!state.hasResolvedBaseStyle || state.node == nil) {
+            states.removeValue(forKey: target)
+        }
+        let time = now()
+        needsBoxSync = true
+        recomputeStyleTick(at: time)
+        recomputeLifecycleEventDeadline(at: time)
+        return true
     }
 
     package func removeWebAnimationIfInactive(_ handle: AnimationHandle) {
