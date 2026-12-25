@@ -999,6 +999,34 @@ struct GridTests {
     }
 
     @Test(
+        "Alignment keywords for overflow and legacy keep the position they come with",
+        arguments: [
+            ("place-items:safe center", 20, 20, 20), ("place-items:unsafe end", 20, 40, 40),
+            ("justify-items:legacy center", 20, 20, 0), ("place-content:unsafe center", 20, 20, 20),
+            ("place-content:safe end", 20, 40, 40),
+            ("place-items:safe center", 100, 0, 0), ("place-items:unsafe center", 100, -20, -20),
+            ("place-items:center", 100, -20, -20), ("place-content:safe center", 100, 0, 0),
+            ("place-content:unsafe end", 100, -40, -40), ("place-content:space-around", 100, 0, 0),
+        ]
+    )
+    func overflowAlignment(style: String, size: Int, x: Double, y: Double) throws {
+        let tracks = style.contains("content") ? "auto" : "60px"
+        let document = HTMLParser.parse(
+            "<main style='\(style); grid-template:\(tracks) / \(tracks)'><i></i></main>"
+        )
+        let item = try #require(document.descendants.first { $0.tag == "i" })
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body { margin:0 } main { display:grid; width:60px; height:60px }
+                i { width:\(size)px; height:\(size)px }
+                """,
+            viewport: CGSize(width: 200, height: 200)
+        )
+        #expect(result.frames[ObjectIdentifier(item)]?.origin == CGPoint(x: x, y: y))
+    }
+
+    @Test(
         "Shorthands lay out like their longhands",
         arguments: [
             (

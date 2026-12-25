@@ -305,7 +305,7 @@ extension Engine {
         let contentWidth = columnSizes.reduce(columnGutters, +)
         let columnOrigin = Self.distributeContent(
             box["justify-content"],
-            free: gridContentSpace(width - contentWidth, alignment: box["justify-content"]),
+            free: width - contentWidth,
             count: columnCount,
             baseGap: columnGap
         )
@@ -457,7 +457,7 @@ extension Engine {
         let usedHeight = height ?? max(heightLimits.lowerBound, min(contentHeight, heightLimits.upperBound))
         let rowOrigin = Self.distributeContent(
             box["align-content"],
-            free: gridContentSpace(usedHeight - contentHeight, alignment: box["align-content"]),
+            free: usedHeight - contentHeight,
             count: rowCount,
             baseGap: rowGap
         )
@@ -937,12 +937,6 @@ extension Engine {
             factors -= track.factor
         }
         return max(0, space / max(1, factors))
-    }
-
-    /// Box Alignment §4.4. Tracks that overflow the container keep an edge or a center position. The
-    /// other values start at the start edge.
-    private func gridContentSpace(_ free: Double, alignment: String) -> Double {
-        ["center", "end", "flex-end", "right"].contains(alignment.lowercased()) ? free : max(0, free)
     }
 
     fileprivate func gridUsesStretchContent(_ value: String) -> Bool {
@@ -1431,7 +1425,11 @@ extension Engine {
     private func rawGridSelf(_ item: Box, axis: GridAxis, container: Box) -> String {
         let own = item[axis == .column ? "justify-self" : "align-self"]
         if !own.isEmpty, own != "auto" { return own }
-        return container[axis == .column ? "justify-items" : "align-items"]
+        guard axis == .column else { return container["align-items"] }
+        let value = container["justify-items"]
+        guard value.contains("legacy") else { return value }
+        // Box Alignment §6.1. `legacy` only changes what descendants inherit.
+        return splitWhitespace(value).first { $0 != "legacy" } ?? "normal"
     }
 
     /// CSS Grid §6.2. `normal` fills the area with a box that has a ratio, but does not stretch it. The
@@ -1477,9 +1475,12 @@ extension Engine {
     }
 
     fileprivate func gridAlignOffset(_ value: String, available: Double, used: Double) -> Double {
-        switch value {
-        case "center": return (available - used) / 2
-        case "end", "self-end", "flex-end", "right", "bottom": return available - used
+        let alignment = BoxAlignment(value)
+        let free = available - used
+        if alignment.isSafe, free < 0 { return 0 }
+        switch alignment.position {
+        case "center": return free / 2
+        case "end", "self-end", "flex-end", "right", "bottom": return free
         default: return 0
         }
     }
