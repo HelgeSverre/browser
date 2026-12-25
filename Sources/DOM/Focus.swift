@@ -17,6 +17,8 @@ package struct UserActionState: OptionSet, Sendable {
     package static let controlValue = Self(rawValue: 1 << 8)
     /// Only a dependency: the document holds its target element.
     package static let target = Self(rawValue: 1 << 9)
+    /// The user edited a field and has not committed the edit. No selector depends on it.
+    package static let edited = Self(rawValue: 1 << 10)
 }
 
 extension Node {

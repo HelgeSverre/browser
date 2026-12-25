@@ -103,6 +103,7 @@ final class TextEditing {
         granularity = .character
         revealCaret(in: field)
         if uncommittedValue == nil { uncommittedValue = value }
+        field.userActionState.insert(.edited)
         try field.dispatchInput(details)
         if selected == nil || text.isEmpty || !focused() {
             finishComposition(in: field)
@@ -118,7 +119,8 @@ final class TextEditing {
         dragAnchor = nil
         guard let original = uncommittedValue else { return }
         uncommittedValue = nil
-        field.userActionState.insert(.interacted)
+        // A reset since the last edit leaves nothing for the user to commit.
+        if field.userActionState.remove(.edited) != nil { field.userActionState.insert(.interacted) }
         guard original != field.domControlValue else { return }
         _ = try? field.dispatchEvent(DOMEvent(type: "change", bubbles: true))
     }
@@ -355,6 +357,7 @@ final class TextEditing {
         revealCaret(in: field)
         guard value != field.domControlValue else { return }
         if uncommittedValue == nil { uncommittedValue = value }
+        field.userActionState.insert(.edited)
         let applied =
             details.data == nil ? details : InputEventDetails(data: replacement, inputType: details.inputType)
         try field.dispatchInput(applied)

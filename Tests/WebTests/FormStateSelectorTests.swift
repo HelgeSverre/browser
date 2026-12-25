@@ -107,6 +107,15 @@ import Testing
         #expect(matches(":user-valid", in: page) == ["mail", "box", "other"])
         try await click("reset")
         #expect(matches(":user-valid, :user-invalid", in: page) == [])
+
+        for (keepsTyping, expected) in [(false, []), (true, ["name"])] {
+            _ = try await send(.focus(ObjectIdentifier(try element("name"))), to: page)
+            _ = try await type("a", into: page)
+            try element("form").resetForm()
+            if keepsTyping { _ = try await type("b", into: page) }
+            _ = try await send(.focus(nil), to: page)
+            #expect(matches(":user-valid, :user-invalid", in: page) == expected)
+        }
     }
 
     @Test func typingKeepsTheCascadeAndRestylesOnlyDependentElements() async throws {
