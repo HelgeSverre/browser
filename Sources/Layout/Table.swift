@@ -15,13 +15,15 @@ struct TableBackground {
 final class TableState {
     let generation: UInt64
     let grid: TableGrid
+    let borders: CollapsedBorders?
     var measure: TableMeasure?
     /// The space that captions take above and below the grid box, if there are any.
     var captions: Edges?
 
-    init(generation: UInt64, grid: TableGrid) {
+    init(generation: UInt64, grid: TableGrid, borders: CollapsedBorders?) {
         self.generation = generation
         self.grid = grid
+        self.borders = borders
     }
 }
 
@@ -139,11 +141,19 @@ extension Box {
 }
 
 extension Engine {
+    /// Borders that collapse depend on the whole grid, so resolve them before any cell is measured.
+    @discardableResult
     func tableState(of box: Box) -> TableState {
         if let state = box.tableState, state.generation == prepareGeneration { return state }
         let grid = TableGrid(box: box)
-        let state = TableState(generation: prepareGeneration, grid: grid)
+        let borders = box.hasCollapsedBorders ? CollapsedBorders(grid: grid, table: box, scale: scale) : nil
+        let state = TableState(generation: prepareGeneration, grid: grid, borders: borders)
         box.tableState = state
+        box.collapsedBorder = borders?.outer
+        for slot in grid.slots where borders != nil || slot.cell.collapsedBorder != nil {
+            slot.cell.collapsedBorder = borders?.edges(of: slot)
+            slot.cell.preparedState = nil
+        }
         return state
     }
 
@@ -290,6 +300,8 @@ extension Engine {
         let (columnOrigins, _) = trackOrigins(columns, gap: spacing.horizontal)
         let (rowOrigins, totalHeight) = trackOrigins(rowHeights, gap: spacing.vertical)
         let gridTop = top + spacing.vertical
+        state.borders?.columnLines = columnOrigins + [gridWidth]
+        state.borders?.rowLines = (rowOrigins + [totalHeight]).map { $0 + gridTop }
         TableGrid.place(grid.rows) { index in
             CGRect(
                 x: spacing.horizontal,

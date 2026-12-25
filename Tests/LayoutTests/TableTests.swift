@@ -858,6 +858,131 @@ struct TableTests {
         #expect(page.frames("caption").map(\.minY) == [10])
     }
 
+    private static let red = SIMD4<Float>(1, 0, 0, 1)
+    private static let blue = SIMD4<Float>(0, 0, 1, 1)
+    private static let collapse = "table { border-collapse:collapse } b { display:block }"
+
+    @Test("Collapsed borders share each grid line, and cells keep half of it")
+    func collapsedBordersShareLines() {
+        let page = Rendering(
+            "<table><tr><td><b></b><td><b></b><tr><td><b></b><td><b></b></table>",
+            css: Self.collapse + "table { padding:9px } td { border:4px solid blue }"
+        )
+        // Two 20 + 4px cells and the outer halves of the table's edges.
+        #expect(page.frames("table") == [CGRect(x: 0, y: 0, width: 52, height: 32)])
+        #expect(
+            page.frames("td") == [
+                CGRect(x: 2, y: 2, width: 24, height: 14), CGRect(x: 26, y: 2, width: 24, height: 14),
+                CGRect(x: 2, y: 16, width: 24, height: 14), CGRect(x: 26, y: 16, width: 24, height: 14),
+            ]
+        )
+        // Every point of the lines belongs to exactly one fill.
+        let fills = page.result.displayList.commands.compactMap { command -> CGRect? in
+            guard case .fill(let rect, Self.blue, _) = command else { return nil }
+            return rect
+        }
+        let area: CGFloat = fills.reduce(0) { $0 + $1.width * $1.height }
+        let interior: CGFloat = 4 * 20 * 10
+        #expect(area == 52 * 32 - interior)
+        #expect(fills.reduce(CGRect.null) { $0.union($1) } == CGRect(x: 0, y: 0, width: 52, height: 32))
+    }
+
+    @Test("Only the visible part of a collapsed grid paints after scrolling")
+    func scrollsCollapsedBorders() {
+        let rows = String(repeating: "<tr><td><b></b>", count: 50)
+        let page = Rendering(
+            "<table>\(rows)</table>",
+            css: Self.collapse + "td { border:4px solid blue }",
+            viewport: CGSize(width: 100, height: 100)
+        )
+        let fills = page.layout.paint(scroll: 280).displayList.commands.compactMap { command -> CGRect? in
+            guard case .fill(let rect, Self.blue, _) = command else { return nil }
+            return rect
+        }
+        // The rows are 14px apart. The first line starts at the top edge of the viewport.
+        #expect(fills.contains { $0.contains(CGPoint(x: 12, y: 0.5)) })
+        #expect(!fills.contains { $0.contains(CGPoint(x: 12, y: 9)) })
+        #expect(fills.contains { $0.contains(CGPoint(x: 1, y: 99)) })
+        #expect(fills.count < 20)
+    }
+
+    @Test(
+        "The strongest border wins a shared line",
+        arguments: [
+            // Wider borders win, then the style, then the inner element, then the left one.
+            ("2px dotted red", "4px solid blue", blue), ("4px dotted red", "2px solid blue", red),
+            ("4px solid red", "4px double blue", blue), ("4px dashed red", "4px solid blue", blue),
+            ("4px dotted red", "4px dashed blue", blue), ("4px ridge red", "4px dotted blue", blue),
+            ("4px outset red", "4px ridge blue", blue), ("4px groove red", "4px outset blue", blue),
+            ("4px inset red", "4px groove blue", blue), ("4px solid red", "4px solid blue", red),
+            ("none", "2px solid blue", blue), ("hidden", "4px solid blue", nil),
+            ("4px solid red", "2px hidden blue", nil),
+        ] as [(String, String, SIMD4<Float>?)]
+    )
+    func resolvesBorderConflicts(left: String, right: String, expected: SIMD4<Float>?) throws {
+        let page = Rendering(
+            #"<table><tr><td style="border-right:\#(left)"><b></b><td style="border-left:\#(right)"><b></b></table>"#,
+            css: Self.collapse
+        )
+        let line = try #require(page.frames("td").first).maxX
+        let color = page.color(x: line - 0.5, y: 0.5)
+        #expect((color == Self.red || color == Self.blue ? color : nil) == expected)
+        if expected == nil { #expect(page.frames("td").map(\.width) == [20, 20]) }
+    }
+
+    @Test("Rows, sections, columns and the table add their borders to the grid")
+    func collapsesTrackBorders() {
+        let page = Rendering(
+            """
+            <table><col><col style="border-left:4px solid blue"><tr><td><b></b><td><b></b>
+            <tr><td style="border-bottom:hidden"><b></b><td><b></b></table>
+            """,
+            css: Self.collapse + "table { border-bottom:2px solid } tr { border-bottom:6px solid red }"
+        )
+        #expect(
+            page.frames("td") == [
+                CGRect(x: 0, y: 0, width: 22, height: 13), CGRect(x: 22, y: 0, width: 22, height: 13),
+                CGRect(x: 0, y: 13, width: 22, height: 16), CGRect(x: 22, y: 13, width: 22, height: 16),
+            ]
+        )
+        #expect(page.color(x: 10, y: 13) == Self.red)
+        #expect(page.color(x: 22, y: 5) == Self.blue)
+        // A hidden border removes the line under its own cell only.
+        #expect(page.color(x: 10, y: 28) != Self.red)
+        #expect(page.color(x: 40, y: 28) == Self.red)
+        #expect(page.frames("table") == [CGRect(x: 0, y: 0, width: 44, height: 32)])
+    }
+
+    @Test("The table's borders take part without any columns, and hidden removes its outer lines")
+    func collapsesTableBorders() {
+        for (border, size) in [
+            ("8px solid red", CGRect(x: 0, y: 0, width: 36, height: 26)),
+            ("hidden", CGRect(x: 0, y: 0, width: 20, height: 10)),
+        ] {
+            let page = Rendering(
+                "<table><tr><td><b></b></table>",
+                css: Self.collapse + "table { border:\(border) } td { border:4px solid blue }"
+            )
+            #expect(page.frames("table") == [size])
+            #expect(page.color(x: 0.5, y: 0.5) == (border == "hidden" ? SIMD4(repeating: 1) : Self.red))
+        }
+    }
+
+    @Test("A spanning cell has no lines inside it and keeps half of its widest edge")
+    func collapsesAroundSpans() {
+        let page = Rendering(
+            """
+            <table><tr><td colspan="2"><b></b><tr><td style="border-top:8px solid red"><b></b><td><b></b></table>
+            """,
+            css: Self.collapse + "td { border:2px solid blue }"
+        )
+        #expect(page.frames("td").map(\.height) == [15, 15, 15])
+        #expect(page.color(x: 23, y: 8) != Self.blue)
+        #expect(page.color(x: 10, y: 14) == Self.red)
+        #expect(page.color(x: 35, y: 16) == Self.blue)
+        #expect(page.color(x: 35, y: 14) != Self.blue)
+    }
+
     private func makeEngine(scale: Double = 1) -> Engine {
         Engine(
             viewport: CGSize(width: 400, height: 300),

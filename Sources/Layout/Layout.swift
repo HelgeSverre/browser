@@ -880,6 +880,8 @@ final class Box {
     var frame = CGRect.zero
     var tableBackgrounds: [TableBackground] = []
     var tableState: TableState?
+    /// This table's or cell's share of the borders of a collapsed table.
+    var collapsedBorder: Edges?
     var flowOffsetY = 0.0
     let overflow: Overflow
     var overflowExtent = CGSize.zero
@@ -2191,6 +2193,8 @@ final class Engine {
             ),
             left: box.borderWidth(styleKey: "border-left-style", widthKey: "border-left-width", scale: scale)
         )
+        if box.isTable { tableState(of: box) }
+        if let shared = box.collapsedBorder { box.border = shared }
         if box.hasCollapsedBorders {
             box.padding = Edges()
         } else {

@@ -929,6 +929,14 @@ private final class PaintPass {
             result.displayList.commands.isolateScrollingText(from: contentStart, in: scrollLayer)
         }
         if clip { result.displayList.commands.append(.restore) }
+        box.tableState?.borders?.paint(
+            at: content.origin,
+            in: space,
+            viewport: paintViewport,
+            scale: scale,
+            table: box,
+            commands: &result.displayList.commands
+        )
         if collecting, port == nil, layers == nil, effects == nil {
             bands[ObjectIdentifier(box)] = ScrollGeometry.Band(box: box, rect: rect, origin: origin)
         }
@@ -980,7 +988,7 @@ private final class PaintPass {
                 rect: layer.area.offsetBy(dx: local.minX, dy: local.minY),
                 in: space,
                 radii: .zero,
-                tableCell: local,
+                tableCell: box.paintsAfterCollapsedBorders ? local.inset(by: box.border) : local,
                 recording: recording,
                 unclipped: unclipped,
                 commands: &result.displayList.commands
@@ -1008,13 +1016,15 @@ private final class PaintPass {
         for shadow in shadows where shadow.inset {
             result.displayList.commands.append(.shadow(shadow))
         }
-        box.paintBorder(
-            in: bounds,
-            radii: radii,
-            viewport: viewport,
-            scale: scale,
-            commands: &result.displayList.commands
-        )
+        if box.collapsedBorder == nil {
+            box.paintBorder(
+                in: bounds,
+                radii: radii,
+                viewport: viewport,
+                scale: scale,
+                commands: &result.displayList.commands
+            )
+        }
         if let type = box.nativeCheckable {
             box.paintCheckable(type, in: bounds, commands: &result.displayList.commands)
         }
