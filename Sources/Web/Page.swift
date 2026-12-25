@@ -146,6 +146,10 @@ public final class Page {
     var viewportWidth: Double = 0
     var viewportHeight: Double?
     package var automationOptions = PageAutomationOptions()
+    /// Optional forced-layout trace shared with `clientGeometry` and child frames.
+    package var forcedLayoutTrace: ForcedLayoutTrace? {
+        didSet { clientGeometry?.trace = forcedLayoutTrace }
+    }
     var untrackedDownloads: [FrameDownload] = []
     /// A remote control command that has not started to wait for a promise yet ends too.
     var endsAutomationWaits = false
@@ -550,7 +554,7 @@ public final class Page {
         document.sameDocumentFragment = { [weak self] in self?.sameDocumentFragment($0) }
         document.selectorStateDidChange = { [weak self] requiresLayout in
             self?.synchronizeFullscreenDisplayMode()
-            self?.clientGeometry?.invalidate()
+            self?.clientGeometry?.invalidate(reason: "selector-state")
             if requiresLayout { self?.formControlsChanged = true }
         }
         interaction.focus.isRendered = { [weak self] in self?.isRendered($0) == true }
@@ -763,6 +767,7 @@ public final class Page {
                 scrollbarStyle: viewport.scrollbarStyle
             )
         }
+        geometry.trace = forcedLayoutTrace
         clientGeometry = geometry
         interaction.focus.textEditing.geometry = geometry
         interaction.rangeInteraction.geometry = geometry
@@ -967,6 +972,7 @@ public final class Page {
         package var preview: LoadingPreview?
         package var completion: LoadCompletion
         package var automation: PageAutomationOptions?
+        package var forcedLayoutTrace: ForcedLayoutTrace?
 
         package init(
             scripting: Bool = true,
@@ -980,7 +986,8 @@ public final class Page {
             observeIcons: Bool = false,
             preview: LoadingPreview? = nil,
             completion: LoadCompletion = .interactive,
-            automation: PageAutomationOptions? = nil
+            automation: PageAutomationOptions? = nil,
+            forcedLayoutTrace: ForcedLayoutTrace? = nil
         ) {
             self.scripting = scripting
             self.networkLog = networkLog
@@ -994,6 +1001,7 @@ public final class Page {
             self.preview = preview
             self.completion = completion
             self.automation = automation
+            self.forcedLayoutTrace = forcedLayoutTrace
         }
     }
 
@@ -1220,6 +1228,7 @@ public final class Page {
         page.location.history = provisional
         page.location.restoreScroll()
         if let automation = options.automation { page.applyAutomationOptions(automation) }
+        page.forcedLayoutTrace = options.forcedLayoutTrace
         await progress(.parsed)
         try await page.prepare(
             response: response,
@@ -1822,7 +1831,7 @@ public final class Page {
 
     private func activateStyleSheet(_ node: Node, externalSheet: DocumentStyleSheets.Sheet? = nil) {
         authorSheets.activate(node, externalSheet: externalSheet)
-        clientGeometry?.invalidate()
+        clientGeometry?.invalidate(reason: "stylesheet")
     }
 
     /// Initial documents share the embedder's policy and clock. A scriptless
@@ -2180,7 +2189,7 @@ public final class Page {
         computedStyles.removeAll()
         hiddenStyleRoots.removeAll()
         preparedLayout = nil
-        clientGeometry?.invalidate()
+        clientGeometry?.invalidate(reason: "preferences")
         updateMediaLinks()
         mediaEnvironmentDidChange(resizedFrom: previous, preferencesChanged: true)
     }
@@ -2407,7 +2416,7 @@ public final class Page {
                 guard let documentFonts else { return nil }
                 if !documentFonts.finish() { record(.resourceLoadFailure) }
                 preparedLayout = nil
-                clientGeometry?.invalidate()
+                clientGeometry?.invalidate(reason: "fonts")
                 return TaskUpdate(
                     needsLayout: true,
                     styleAttributesChanged: false,
@@ -2463,7 +2472,7 @@ public final class Page {
                 case .layout:
                     animatedStylesChanged = true
                     needsPaint = true
-                    clientGeometry?.invalidate()
+                    clientGeometry?.invalidate(reason: "animation")
                 }
             }
         }
@@ -2636,7 +2645,7 @@ public final class Page {
                 outcome = try handleInput(input)
             } else if let arrival {
                 preparedLayout = nil
-                clientGeometry?.invalidate()
+                clientGeometry?.invalidate(reason: "frame-navigation")
                 download = try arrival.finishNavigation(parent: self, session: session).map {
                     FrameDownload(transfer: $0, frame: ObjectIdentifier(arrival.element))
                 }
@@ -2862,7 +2871,7 @@ public final class Page {
             preferences: mediaPreferences
         )
         attemptedCSSImages.formUnion(cssImages)
-        if !files.isEmpty { clientGeometry?.invalidate() }
+        if !files.isEmpty { clientGeometry?.invalidate(reason: "images") }
         if files.count != sources.count { record(.resourceLoadFailure) }
         // Preserve crop detail for replaced elements even when a background
         // references the same resolved image first.
@@ -2907,7 +2916,7 @@ public final class Page {
             guard documentFonts === fonts else { throw CancellationError() }
             if !loaded { record(.resourceLoadFailure) }
             tree.updateFonts(fontSources(for: sheet))
-            clientGeometry?.invalidate()
+            clientGeometry?.invalidate(reason: "fonts")
             paths = tree.requestedFonts()
         }
     }
@@ -2982,7 +2991,7 @@ public final class Page {
         if changed {
             refreshResponsiveImages(loader.images)
             preparedLayout = nil
-            clientGeometry?.invalidate()
+            clientGeometry?.invalidate(reason: "images")
             scripts?.needsLayout = true
         }
         return changed
@@ -3084,7 +3093,7 @@ public final class Page {
         }
         guard element.hidingReasons != reasons else { return false }
         preparedLayout = nil
-        clientGeometry?.invalidate()
+        clientGeometry?.invalidate(reason: "content-blocker")
         return true
     }
 
@@ -3092,7 +3101,7 @@ public final class Page {
     private func runProceduralHiding() {
         guard proceduralHiding?.run(in: self) == true else { return }
         preparedLayout = nil
-        clientGeometry?.invalidate()
+        clientGeometry?.invalidate(reason: "content-blocker")
     }
 
     /// Removes an element for a rule, with the same effects as a removal by a script.
