@@ -9,20 +9,27 @@ extension Color {
 }
 
 extension DecodedImage {
-    /// CSS Images §4.3. Auto sizing uses contain when a vector supplies only an aspect ratio.
+    /// CSS Images §4.3. Auto sizing uses contain when a vector supplies only an aspect ratio,
+    /// and the whole area without one.
     func tileSize(in area: CGSize) -> CGSize {
-        hasIntrinsicDimensions ? naturalSize : naturalSize.fittedImageSize(in: area, fit: "contain")
+        if hasIntrinsicDimensions { return naturalSize }
+        return hasNaturalRatio ? naturalSize.fittedImageSize(in: area, fit: "contain") : area
     }
 }
 
 extension Box {
     var backgroundColor: Color? {
         let value = self["background-color"]
-        return value.lowercased() == "currentcolor" ? color : parseColor(value)
+        return parseColor(value, currentColor: color)
     }
 
     var hasBackground: Bool {
-        (backgroundColor?.w ?? 0) > 0 || !["", "none"].contains(self["background-image"])
+        (backgroundColor?.w ?? 0) > 0 || hasBackgroundImage
+    }
+
+    var hasBackgroundImage: Bool {
+        let value = self["background-image"]
+        return !value.isEmpty && value.lowercased() != "none"
     }
 
     func backgroundBox(_ value: String, in rect: CGRect, slice: InlineSlice = .whole) -> CGRect {
@@ -40,19 +47,22 @@ extension Box {
     /// content, and `scale` snaps decorations as they paint.
     func textSilhouettes(at origin: CGPoint, scale: Double? = nil) -> [DrawCommand] {
         var result: [DrawCommand] = []
+        // Each run has a source, except in boxes that lay out their own rows.
+        var run = 0
         func collect(_ commands: [DrawCommand]) {
             for command in commands {
                 switch command {
-                case .text: result.append(command.opaqueSilhouette.offset(origin))
+                case .text:
+                    let isVisible = textSources.indices.contains(run) ? textSources[run].isVisible : !isHidden
+                    run += 1
+                    if isVisible { result.append(command.opaqueSilhouette.offset(origin)) }
                 case .group(_, let effects, let children) where !effects.paintsOnlyShadows: collect(children)
                 default: break
                 }
             }
         }
-        if !isHidden {
-            collect(lines)
-            result += textStrokes.map { $0.offset(origin, snappingFillYTo: scale) }
-        }
+        collect(lines)
+        result += textStrokes.map { $0.offset(origin, snappingFillYTo: scale) }
         for child in children where !child.outOfFlow && !child.isTopLayer {
             let local = child.positionedFrame(at: origin, parentSize: frame.size)
             result += child.textSilhouettes(at: child.scrolledContent(in: local).origin, scale: scale)
@@ -69,7 +79,9 @@ extension Engine {
         radii: CornerRadii,
         root: Box? = nil,
         tableCell: CGRect? = nil,
+        insideBorders: Bool = false,
         slice: InlineSlice = .whole,
+        positioningRect: CGRect? = nil,
         recording: ScrollSnapshot.Recording? = nil,
         unclipped: Bool = false,
         textMask: ((CGRect) -> GroupMask)? = nil,
@@ -86,7 +98,8 @@ extension Engine {
         func clip(_ index: Int) -> (CGRect, CornerRadii) {
             if root != nil { return (canvas, .zero) }
             if let tableCell { return (space.snapped(tableCell), .zero) }
-            let clip = clips[index] == "text" ? "border-box" : clips[index]
+            var clip = clips[index] == "text" ? "border-box" : clips[index]
+            if insideBorders, clip == "border-box" { clip = "padding-box" }
             let bounds = box.backgroundBox(clip, in: rect, slice: slice)
             return (space.snapped(bounds), radii.inset(from: rect, to: bounds))
         }
@@ -128,7 +141,12 @@ extension Engine {
             let layer = layers[index]
             guard layer != "none" else { continue }
             let (bounds, corner) = clip(index)
-            let positioningBox = (root ?? box).backgroundBox(origins[index], in: rect, slice: slice)
+            let positioningBox =
+                if let positioningRect {
+                    (root ?? box).backgroundBox(origins[index], in: positioningRect, slice: .whole)
+                } else {
+                    (root ?? box).backgroundBox(origins[index], in: rect, slice: slice)
+                }
             let area = attachments[index] == "fixed" ? canvas : space.snapped(positioningBox)
             let source = cssResourceURLs(in: layer).first.flatMap { images[$0.value] }
             if let recording, source?.rasterize != nil,
@@ -178,7 +196,7 @@ extension Engine {
 }
 
 /// Shorter background property lists repeat to match the image list.
-private struct BackgroundValues {
+struct BackgroundValues {
     let values: [String]
 
     init(_ text: String, initial: String) {
@@ -190,7 +208,7 @@ private struct BackgroundValues {
 }
 
 extension Gradient {
-    fileprivate init?(_ layer: String, box: Box, geometry: BackgroundGeometry) {
+    init?(_ layer: String, box: Box, geometry: BackgroundGeometry) {
         let size = geometry.pattern.size
         guard let open = layer.firstIndex(of: "("), layer.last == ")", size.width > 0, size.height > 0 else {
             return nil
@@ -273,7 +291,7 @@ extension Gradient {
         for part in parts {
             let tokens = splitWhitespace(part)
             guard let name = tokens.first,
-                let straight = name.lowercased() == "currentcolor" ? box.color : parseColor(name)
+                let straight = parseColor(name, currentColor: box.color)
             else { return nil }
             let color = straight.premultiplied
             let positions = tokens.dropFirst().compactMap { box.lengths.resolve($0, basis: extent) }

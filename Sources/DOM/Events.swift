@@ -289,6 +289,7 @@ public final class DOMEvent {
     package var input: InputEventDetails?
     package var compositionData: String?
     package var clipboardData: DataTransfer?
+    package var dragData: DataTransfer?
     package var keyboard: KeyboardEventDetails?
     package var animation: AnimationEventDetails?
     package var transition: TransitionEventDetails?
@@ -563,7 +564,7 @@ public class DOMEventTarget {
         let measured = node.flatMap { ($0.nodeDocument ?? $0).measureDispatch?(event, $0) }
         dispatchListeners(event, path: path)
         measured?()
-        try activation?.finish(canceled: event.defaultPrevented)
+        try activation?.finish(canceled: event.defaultPrevented, byUser: event.isTrusted)
         if !event.defaultPrevented, let control {
             if control.tag == "label" {
                 if let associated = control.labeledControl,

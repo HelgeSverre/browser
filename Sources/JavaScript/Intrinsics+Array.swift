@@ -511,6 +511,9 @@ extension JSInterpreter {
             let length = try interpreter.lengthOfArrayLike(object)
             var index = try interpreter.relativeIndex(arguments.at(1), length: length, fallback: 0)
             let end = try interpreter.relativeIndex(arguments.at(2), length: length, fallback: length)
+            if try interpreter.fillElements(of: object, from: index, to: end, with: arguments.at(0)) {
+                return .object(object)
+            }
             while index < end {
                 try interpreter.step()
                 try interpreter.setOrThrow(object, interpreter.arrayKey(index), arguments.at(0))
@@ -525,6 +528,9 @@ extension JSInterpreter {
             let start = try interpreter.relativeIndex(arguments.at(1), length: length, fallback: 0)
             let end = try interpreter.relativeIndex(arguments.at(2), length: length, fallback: length)
             var count = min(end - start, length - target)
+            if try interpreter.copyElements(within: object, from: start, to: target, count: count) {
+                return .object(object)
+            }
             // Overlapping ranges copy from the end, so no element is overwritten before it is read.
             let backward = start < target && target < start + count
             var (from, to) = backward ? (start + count - 1, target + count - 1) : (start, target)
@@ -739,7 +745,8 @@ extension JSInterpreter {
                     try interpreter.createDataProperty(
                         result,
                         key,
-                        .object(interpreter.makeArray(group.values))
+                        .object(interpreter.makeArray(group.values)),
+                        origin: .data
                     )
                 }
                 return .object(result)

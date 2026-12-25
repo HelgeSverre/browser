@@ -82,6 +82,7 @@ enum ScriptAudioOutput {
                         in: context
                     )
                     let requests = bridge.audioOutputRequests
+                    let now = bridge.timers.now
                     let request = requests.register { [weak bridge, weak context] result in
                         guard let bridge, let context, !bridge.isClosed else { return }
                         do {
@@ -102,7 +103,7 @@ enum ScriptAudioOutput {
                         for: bridge.mediaRequester,
                         requestedDeviceID: requestedDeviceID
                     ) { result in
-                        requests.reply(result, for: request, at: .now)
+                        requests.reply(result, for: request, at: now())
                     }
                 } catch {
                     if let thrown = take() {

@@ -231,6 +231,7 @@ extension ScriptBridge {
         }
         installParentNodeMethods(on: prototype, for: .document)
         installTreeTraversal(on: prototype)
+        installDocumentPictureInPicture(on: prototype)
         prototype.method("getAnimations", length: 0) { [weak self] receiver, _ in
             guard let self else { return .undefined }
             let owner = try wrappedParent(receiver, as: .document)
@@ -463,6 +464,62 @@ extension ScriptBridge {
                 retargetTo: scope
             )
             return try context.makeArray(nodes.map { wrap($0) })
+        }
+
+        if !shadow {
+            final class ScriptCaretPosition {
+                let node: Node
+                let offset: Int
+                let rect: CGRect?
+
+                init(node: Node, offset: Int, rect: CGRect?) {
+                    self.node = node
+                    self.offset = offset
+                    self.rect = rect
+                }
+            }
+
+            func requireCaret(_ receiver: JSValue) throws -> ScriptCaretPosition {
+                guard case .object(let object) = receiver,
+                    let state = object.hostState as? ScriptCaretPosition
+                else {
+                    throw JSError.type("Expected a CaretPosition")
+                }
+                return state
+            }
+
+            let caretPrototype = context.installHostInterface("CaretPosition") { interface in
+                interface.getter("offsetNode") { [weak self] receiver in
+                    guard let self else { return .null }
+                    return wrap(try requireCaret(receiver).node)
+                }
+                interface.getter("offset") { receiver in
+                    .number(Double(try requireCaret(receiver).offset))
+                }
+                interface.method("getClientRect", length: 0) { [weak self] receiver, _ in
+                    guard let self else { return .null }
+                    guard let rect = try requireCaret(receiver).rect else { return .null }
+                    return rectangles.rectangle(rect)
+                }
+            }
+
+            prototype.method("caretPositionFromPoint", length: 2) { [weak self] receiver, arguments in
+                guard let self else { return .null }
+                let scope = try scopeRoot(from: receiver)
+                guard arguments.count >= 2 else {
+                    throw JSError.type("caretPositionFromPoint requires x and y coordinates")
+                }
+                let x = try context.number(arguments[0])
+                let y = try context.number(arguments[1])
+                guard scope.root(composed: true) === document, let geometry = clientGeometry,
+                    let hit = geometry.caretPosition(at: CGPoint(x: x, y: y), in: document)
+                else {
+                    return .null
+                }
+                let object = context.makeHostObject(prototype: caretPrototype)
+                object.hostState = ScriptCaretPosition(node: hit.node, offset: hit.offset, rect: hit.rect)
+                return .object(object)
+            }
         }
     }
 

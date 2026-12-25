@@ -160,7 +160,7 @@ import Testing
         let deep = String(repeating: "color-mix(in srgb, red,", count: 24)
         #expect(parseColor(deep + "red" + String(repeating: ")", count: 24)) == Color(1, 0, 0, 1))
         for value in [
-            "1e999px", "1e308in", "2empx", "min(2px,", "max(3px,)", "calc(1px / 0)",
+            "1e999px", "1e308in", "2empx", "min(2px,", "max(3px,)", "calc(1px / 1px)",
             "calc(1px)é", "calc(２px)", "calc(2e+px)", "calc(3px 2px)",
             String(repeating: "-", count: 4000) + "1px",
         ] {

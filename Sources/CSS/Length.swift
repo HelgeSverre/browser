@@ -1,6 +1,5 @@
 import CoreGraphics
 import Foundation
-import Platform
 
 /// Resolves the CSS `<length-percentage>` values used during layout.
 ///
@@ -74,6 +73,16 @@ package struct CSSLength {
             case .number(let value), .length(let value): return value
             }
         }
+
+        fileprivate init?(_ value: CSSMathValue) {
+            if let pixels = value.value(as: .length) {
+                self = .length(pixels)
+            } else if let number = value.value(as: nil) {
+                self = .number(number)
+            } else {
+                return nil
+            }
+        }
     }
 
     /// Check the type of a length-percentage expression before the cascade.
@@ -82,9 +91,9 @@ package struct CSSLength {
     }
 
     static func acceptsCalculation(_ value: String) -> Bool {
-        guard CSSPropertyValue.mathFunction(value) != nil else { return false }
-        let context = CSSLength(fontSize: 16, viewport: CGSize(width: 1, height: 1))
-        guard case .length = context.evaluate(value, basis: 1) else { return false }
+        guard CSSPropertyValue.mathFunction(value) != nil,
+            case .length = CSSMathContext().lengths.evaluate(value, basis: 1)
+        else { return false }
         return true
     }
 
@@ -96,34 +105,30 @@ package struct CSSLength {
         }
     }
 
-    /// For a percentage-only property the expression must stay independent
-    /// of font and viewport units. A basis of 100 preserves percentage units.
+    /// The value of a calculation that consists of numbers and percentages only.
     static func calculatedPercentage(_ value: String) -> Double? {
-        let context = CSSLength(fontSize: 0, viewport: .zero, rootFontSize: 0)
-        var parser = LengthExpressionParser(
-            value,
-            context: context,
-            percentageBasis: 100,
-            units: .percentage
-        )
-        guard case .length(let result) = parser.parse(), result.isFinite else { return nil }
-        return result
+        CSSMathContext().evaluate(value)?.value(as: .percent)
+    }
+
+    /// Whether a value has a length in a unit of the viewport or of a query container, which can
+    /// stand for the viewport.
+    package static func dependsOnViewport(_ value: String) -> Bool {
+        // Skip substring searches for absolute and font-relative lengths.
+        guard
+            value.utf8.contains(where: {
+                let letter = $0 | 0x20
+                return letter == UInt8(ascii: "v") || letter == UInt8(ascii: "q")
+            })
+        else { return false }
+        let text = value.asciiLowercased
+        return ["vw", "vh", "vi", "vb", "vmin", "vmax", "cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax"]
+            .contains { text.contains($0) }
     }
 
     /// Reject context-dependent units even inside a branch of min(), max() or clamp().
     package static func absoluteValue(_ text: String) -> Value? {
-        guard
-            CSSPropertyValue.primitive(text)?.unit.allSatisfy(\.isLetter) == true
-                || CSSPropertyValue.mathFunction(text) != nil
-        else { return nil }
-        var parser = LengthExpressionParser(
-            text,
-            context: CSSLength(fontSize: 0, viewport: .zero),
-            percentageBasis: 0,
-            units: .absolute
-        )
-        guard let result = parser.parse(), result.rawValue.isFinite else { return nil }
-        return result
+        guard let value = CSSMathContext().evaluate(text), !value.isRelative else { return nil }
+        return Value(value)
     }
 
     /// Preserve a number-valued calculation for properties such as line-height.
@@ -144,12 +149,11 @@ package struct CSSLength {
         } else {
             expression = value
         }
-        var parser = LengthExpressionParser(expression, context: self, percentageBasis: basis)
-        guard let result = parser.parse(), result.rawValue.isFinite else { return nil }
-        return result
+        return CSSMathContext(lengths: self, percentageBasis: basis).evaluate(expression)
+            .flatMap(Value.init)
     }
 
-    fileprivate func dimension(_ value: Double, unit: String, percentageBasis: Double) -> Value? {
+    func dimension(_ value: Double, unit: String, percentageBasis: Double) -> Value? {
         switch unit.lowercased() {
         case "": return .number(value)
         case "px": return .length(value)
@@ -186,198 +190,6 @@ package struct CSSLength {
         case "in": return .length(value * 96)
         case "pt": return .length(value * 96 / 72)
         case "pc": return .length(value * 16)
-        default: return nil
-        }
-    }
-
-}
-
-private struct LengthExpressionParser {
-    private let stack = NativeStackLimit()
-    typealias Value = CSSLength.Value
-    private var input: Substring.UnicodeScalarView
-    enum Units { case layout, percentage, absolute }
-    private let units: Units
-    private let context: CSSLength
-    private let percentageBasis: Double
-
-    init(_ input: String, context: CSSLength, percentageBasis: Double, units: Units = .layout) {
-        self.input = input.unicodeScalars[...]
-        self.units = units
-        self.context = context
-        self.percentageBasis = percentageBasis
-    }
-
-    // Consume scalars as the grammar needs them, leaving the next operator
-    // or argument separator in place for the calling production.
-    mutating func parse() -> Value? {
-        skipWhitespace()
-        let result = expression()
-        return input.isEmpty ? result : nil
-    }
-
-    private mutating func skipWhitespace() {
-        guard input.first?.properties.isWhitespace == true else { return }
-        // Skip complete whitespace characters, including any combining marks.
-        input = Substring(input).drop(while: \.isWhitespace).unicodeScalars
-    }
-
-    private mutating func accept(_ symbol: Unicode.Scalar) -> Bool {
-        guard input.first == symbol else { return false }
-        input.removeFirst()
-        skipWhitespace()
-        return true
-    }
-
-    private mutating func expression() -> Value? {
-        guard var value = term() else { return nil }
-        while true {
-            if accept("+") {
-                guard let right = term() else { return nil }
-                guard let result = add(value, right) else { return nil }
-                value = result
-            } else if accept("-") {
-                guard let right = term() else { return nil }
-                guard let result = subtract(value, right) else { return nil }
-                value = result
-            } else {
-                return value
-            }
-        }
-    }
-    private mutating func term() -> Value? {
-        guard var value = primary() else { return nil }
-        while true {
-            if accept("*") {
-                guard let right = primary() else { return nil }
-                guard let result = multiply(value, right) else { return nil }
-                value = result
-            } else if accept("/") {
-                guard let right = primary(), case .number(let divisor) = right, divisor != 0 else {
-                    return nil
-                }
-                value = map(value) { $0 / divisor }
-            } else {
-                return value
-            }
-        }
-    }
-    private mutating func primary() -> Value? {
-        guard stack.hasSpace else { return nil }
-        if accept("+") { return primary() }
-        if accept("-") { return primary().map { map($0) { -$0 } } }
-        if accept("(") {
-            let value = expression()
-            return accept(")") ? value : nil
-        }
-        guard let first = input.first else { return nil }
-        if "0"..."9" ~= first || first == "." { return number() }
-        let name = input.prefix(while: Self.isLetter)
-        guard !name.isEmpty else { return nil }
-        input = input[name.endIndex...]
-        skipWhitespace()
-        guard accept("(") else { return nil }
-        return function(String(name).lowercased())
-    }
-
-    private static func isLetter(_ scalar: Unicode.Scalar) -> Bool {
-        "a"..."z" ~= scalar || "A"..."Z" ~= scalar
-    }
-
-    private mutating func number() -> Value? {
-        let start = input
-        var sawExponent = false
-        while let next = input.first {
-            if "0"..."9" ~= next || next == "." {
-                input.removeFirst()
-            } else if !sawExponent && (next == "e" || next == "E") {
-                // Leave the e of units like em intact unless an exponent follows.
-                var exponent = input.dropFirst()
-                if exponent.first == "+" || exponent.first == "-" { exponent.removeFirst() }
-                guard let digit = exponent.first, "0"..."9" ~= digit else { break }
-                input = exponent
-                sawExponent = true
-            } else {
-                break
-            }
-        }
-        guard let number = Double(Substring(start[..<input.startIndex])) else { return nil }
-        let unit = input.prefix { Self.isLetter($0) || $0 == "%" }
-        input = input[unit.endIndex...]
-        skipWhitespace()
-        let suffix = String(unit)
-        if !suffix.isEmpty {
-            switch units {
-            case .layout: break
-            case .percentage: guard suffix == "%" else { return nil }
-            case .absolute:
-                guard ["px", "in", "cm", "mm", "q", "pt", "pc"].contains(suffix.lowercased()) else {
-                    return nil
-                }
-            }
-        }
-        return context.dimension(number, unit: suffix, percentageBasis: percentageBasis)
-    }
-
-    private mutating func function(_ name: String) -> Value? {
-        switch name {
-        case "calc":
-            let value = expression()
-            return accept(")") ? value : nil
-        case "min", "max":
-            var values: [Value] = []
-            repeat {
-                guard let value = expression() else { return nil }
-                values.append(value)
-                if accept(")") { break }
-                guard accept(",") else { return nil }
-            } while true
-            guard let first = values.first, values.allSatisfy({ sameType($0, first) }) else { return nil }
-            return name == "min"
-                ? values.min { $0.rawValue < $1.rawValue }
-                : values.max { $0.rawValue < $1.rawValue }
-        case "clamp":
-            guard let low = expression(), accept(","), let value = expression(), accept(","),
-                let high = expression(), accept(")")
-            else { return nil }
-            guard sameType(low, value), sameType(value, high) else { return nil }
-            return map(value) { max(low.rawValue, min($0, high.rawValue)) }
-        default: return nil
-        }
-    }
-
-    /// CSS Environment Variables accepts a dashed identifier followed by an
-    /// optional fallback token stream. The length evaluator then validates the
-    /// fallback in the grammar of the property that requested it.
-    private func map(_ value: Value, _ transform: (Double) -> Double) -> Value {
-        switch value {
-        case .number(let raw): return .number(transform(raw))
-        case .length(let raw): return .length(transform(raw))
-        }
-    }
-
-    private func sameType(_ left: Value, _ right: Value) -> Bool {
-        switch (left, right) {
-        case (.number, .number), (.length, .length): return true
-        default: return false
-        }
-    }
-
-    private func add(_ left: Value, _ right: Value) -> Value? {
-        guard sameType(left, right) else { return nil }
-        return map(left) { $0 + right.rawValue }
-    }
-
-    private func subtract(_ left: Value, _ right: Value) -> Value? {
-        guard sameType(left, right) else { return nil }
-        return map(left) { $0 - right.rawValue }
-    }
-
-    private func multiply(_ left: Value, _ right: Value) -> Value? {
-        switch (left, right) {
-        case (.number(let left), .number(let right)): return .number(left * right)
-        case (.number(let factor), .length(let length)), (.length(let length), .number(let factor)):
-            return .length(length * factor)
         default: return nil
         }
     }

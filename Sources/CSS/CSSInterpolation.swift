@@ -11,6 +11,10 @@ package struct CSSInterpolationContext: Sendable, Equatable {
     package var referenceBox: CGSize
     package var currentColor: SIMD4<Float>?
     package var zeroAdvance: Double?
+    /// The size that relative values of `font-size` refer to.
+    package var parentFontSize: Double
+    /// The family decides the sizes of the `font-size` keywords.
+    package var fontFamily: String?
 
     package init(
         fontSize: Double = 16,
@@ -18,7 +22,9 @@ package struct CSSInterpolationContext: Sendable, Equatable {
         viewport: CGSize = CGSize(width: 800, height: 600),
         referenceBox: CGSize = .zero,
         currentColor: SIMD4<Float>? = nil,
-        zeroAdvance: Double? = nil
+        zeroAdvance: Double? = nil,
+        parentFontSize: Double = 16,
+        fontFamily: String? = nil
     ) {
         self.fontSize = fontSize
         self.rootFontSize = rootFontSize
@@ -26,6 +32,8 @@ package struct CSSInterpolationContext: Sendable, Equatable {
         self.referenceBox = referenceBox
         self.currentColor = currentColor
         self.zeroAdvance = zeroAdvance
+        self.parentFontSize = parentFontSize
+        self.fontFamily = fontFamily
     }
 
     package var cssLength: CSSLength {
@@ -55,6 +63,7 @@ package enum CSSInterpolation {
         case nonNegativeNumber  // flex-grow, flex-shrink, tab-size, stroke-miterlimit
         case fontWeight  // 1...1000
         case fontWidth  // percentage >= 0
+        case fontVariations  // numbers for the same axes
         case lineHeight  // unitless number OR length/percentage >= 0
         case length(nonNegative: Bool, allowsPercent: Bool)
         case borderWidth  // length >= 0 + thin/medium/thick
@@ -96,6 +105,8 @@ package enum CSSInterpolation {
             return .fontWeight
         case "font-width":
             return .fontWidth
+        case "font-variation-settings":
+            return .fontVariations
         case "line-height":
             return .lineHeight
         case "width", "height", "min-width", "max-width", "min-height", "max-height",
@@ -184,7 +195,8 @@ package enum CSSInterpolation {
             return "100%"
         case "font-size":
             return "16px"
-        case "line-height", "letter-spacing", "word-spacing", "row-gap", "column-gap":
+        case "line-height", "letter-spacing", "word-spacing", "row-gap", "column-gap",
+            "font-variation-settings":
             return "normal"
         case "visibility":
             return "visible"
@@ -220,11 +232,16 @@ package enum CSSInterpolation {
             return "auto"
         case "transform", "translate", "rotate", "scale", "filter", "backdrop-filter",
             "box-shadow", "text-shadow", "clip-path", "max-width", "max-height", "perspective",
-            "background-image", "stroke", "border-top-style", "border-right-style",
+            "background-image", "list-style-image", "counter-reset", "counter-increment", "counter-set",
+            "stroke", "border-top-style", "border-right-style",
             "border-bottom-style", "border-left-style", "outline-style", "text-decoration-line":
             return "none"
         case "vertical-align":
             return "baseline"
+        case "list-style-type":
+            return "disc"
+        case "list-style-position":
+            return "outside"
         default:
             return "initial"
         }
@@ -291,6 +308,8 @@ package enum CSSInterpolation {
         case .fontWidth:
             guard let va = CSSFontWidth.number(a), let vb = CSSFontWidth.number(b) else { return false }
             return abs(va - vb) < 1e-9
+        case .fontVariations:
+            return CSSFontSetting.computed(a, as: .variation) == CSSFontSetting.computed(b, as: .variation)
         case .length(_, let allowsPercent):
             if let la = parseLinearLengthPercent(a, context: context, allowsPercent: allowsPercent),
                 let lb = parseLinearLengthPercent(b, context: context, allowsPercent: allowsPercent)
@@ -432,6 +451,9 @@ package enum CSSInterpolation {
             else { return nil }
             return formatNumber(max(0, a + (b - a) * p)) + "%"
 
+        case .fontVariations:
+            return CSSFontSetting.interpolateVariations(from: from, to: to, progress: p)
+
         case .lineHeight:
             let fa = from.trimmingCharacters(in: .cssWhitespace)
             let tb = to.trimmingCharacters(in: .cssWhitespace)
@@ -559,7 +581,7 @@ package enum CSSInterpolation {
     private static let nonLinearMathFunctions: [String] = [
         "min(", "max(", "clamp(", "round(", "mod(", "rem(", "abs(", "sign(",
         "sin(", "cos(", "tan(", "asin(", "acos(", "atan(", "atan2(",
-        "sqrt(", "pow(", "hypot(", "log(", "exp(",
+        "sqrt(", "pow(", "hypot(", "log(", "exp(", "progress(",
     ]
 
     private static func containsNonLinearMathFunction(_ lower: String) -> Bool {
@@ -690,10 +712,7 @@ package enum CSSInterpolation {
 
     private static func resolveColor(_ raw: String, context: CSSInterpolationContext) -> SIMD4<Float>? {
         let trimmed = raw.trimmingCharacters(in: .cssWhitespace)
-        if trimmed.lowercased() == "currentcolor" {
-            return context.currentColor ?? SIMD4<Float>(0, 0, 0, 1)
-        }
-        return parseColor(trimmed)
+        return parseColor(trimmed, currentColor: context.currentColor ?? SIMD4<Float>(0, 0, 0, 1))
     }
 
     // MARK: - Filters (CSS Filter Effects 1 §9)
@@ -1007,87 +1026,8 @@ package enum CSSInterpolation {
         progress p: Double,
         context: CSSInterpolationContext
     ) -> String? {
-        guard let a = CSSInsetClipPath(from), let b = CSSInsetClipPath(to),
-            a.referenceBoxToken == b.referenceBoxToken
-        else { return nil }
-        guard
-            let top = interpolateLengthPercent(
-                from: a.top,
-                to: b.top,
-                progress: p,
-                nonNegative: false,
-                context: context
-            ),
-            let right = interpolateLengthPercent(
-                from: a.right,
-                to: b.right,
-                progress: p,
-                nonNegative: false,
-                context: context
-            ),
-            let bottom = interpolateLengthPercent(
-                from: a.bottom,
-                to: b.bottom,
-                progress: p,
-                nonNegative: false,
-                context: context
-            ),
-            let left = interpolateLengthPercent(
-                from: a.left,
-                to: b.left,
-                progress: p,
-                nonNegative: false,
-                context: context
-            )
-        else { return nil }
-
-        var inner = collapseQuad([top, right, bottom, left]).joined(separator: " ")
-        if a.roundX != nil || b.roundX != nil {
-            let zeros = ["0px", "0px", "0px", "0px"]
-            func interpolateQuad(_ lhs: [String], _ rhs: [String]) -> [String]? {
-                var out: [String] = []
-                out.reserveCapacity(4)
-                for (l, r) in zip(lhs, rhs) {
-                    guard
-                        let v = interpolateLengthPercent(
-                            from: l,
-                            to: r,
-                            progress: p,
-                            nonNegative: true,
-                            context: context
-                        )
-                    else { return nil }
-                    out.append(v)
-                }
-                return out
-            }
-            guard let rx = interpolateQuad(a.roundX ?? zeros, b.roundX ?? zeros),
-                let ry = interpolateQuad(a.roundY ?? zeros, b.roundY ?? zeros)
-            else { return nil }
-            let isZero: (String) -> Bool = { $0 == "0px" || $0 == "0%" }
-            if !(rx.allSatisfy(isZero) && ry.allSatisfy(isZero)) {
-                let xText = collapseQuad(rx).joined(separator: " ")
-                if rx == ry {
-                    inner += " round " + xText
-                } else {
-                    let yText = collapseQuad(ry).joined(separator: " ")
-                    inner += " round " + xText + " / " + yText
-                }
-            }
-        }
-        if let box = a.referenceBoxToken {
-            return "inset(\(inner)) \(box)"
-        }
-        return "inset(\(inner))"
-    }
-
-    private static func collapseQuad(_ values: [String]) -> [String] {
-        guard values.count == 4 else { return values }
-        let (t, r, b, l) = (values[0], values[1], values[2], values[3])
-        if l != r { return [t, r, b, l] }
-        if b != t { return [t, r, b] }
-        if r != t { return [t, r] }
-        return [t]
+        guard let start = CSSClipPath(from), let end = CSSClipPath(to) else { return nil }
+        return start.interpolated(to: end, progress: p, context: context)
     }
 
     // MARK: - Positions (background-position, transform-origin, object-position)

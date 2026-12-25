@@ -11,6 +11,8 @@ final class AudioElement {
     var outputRoutingID: String?
     var ended = false
     var paused = true
+    var errorCode: Int?
+    var errorMessage = ""
 
     init(_ node: Node) {
         self.node = node
@@ -233,6 +235,8 @@ final class DocumentAudio {
         }
         element.paused = false
         element.ended = false
+        element.errorCode = nil
+        element.errorMessage = ""
         track.promises.append(promise)
         inbox.post((track.id, .play), at: bridge.timers.now())
         return promise.value
@@ -334,9 +338,13 @@ final class DocumentAudio {
         element.ended = success
         updatePlaying()
         if success {
+            element.errorCode = nil
+            element.errorMessage = ""
             try element.node.dispatchEvent(DOMEvent(type: "pause"))
             try element.node.dispatchEvent(DOMEvent(type: "ended"))
         } else {
+            element.errorCode = 4
+            element.errorMessage = "Audio unavailable"
             try element.node.dispatchEvent(DOMEvent(type: "error"))
             for promise in track.promises {
                 try context.reject(

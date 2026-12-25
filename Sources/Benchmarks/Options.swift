@@ -12,6 +12,7 @@ struct Options {
     let chrome: Bool
     let profile: Int?
     let page: URL?
+    let traceLayouts: Bool
 
     private static let page = Option<URL>(
         "page",
@@ -68,11 +69,17 @@ struct Options {
         "chrome",
         help: "Also measure shared script functions or page load events in a temporary Chrome profile."
     )
+    private static let traceLayouts = Flag(
+        "trace-layouts",
+        help: "Count and summarize forced layouts triggered during --page runs."
+    )
 
     static let command = Command(
         "Benchmarks",
         summary: "Measure checked browser workloads. Use an optimized build for comparisons.",
-        parameters: [filter, page, samples, warmups, output, baseline, chrome, profile, compare, list]
+        parameters: [
+            filter, page, traceLayouts, samples, warmups, output, baseline, chrome, profile, compare, list,
+        ]
     )
 
     static func parse(_ arguments: [String], workloads: [Benchmark]) throws(CommandError) -> Options? {
@@ -84,6 +91,9 @@ struct Options {
         let page = parsed[page]
         if page != nil, comparison != nil || parsed[list] || !filters.isEmpty {
             throw parsed.error("Use --page without --filter, --compare or --list.")
+        }
+        if parsed[traceLayouts], page == nil {
+            throw parsed.error("Use --trace-layouts with --page.")
         }
         let reportOptions = parsed[output] != nil || parsed[baseline] != nil || parsed[chrome]
         if comparison != nil || parsed[list] {
@@ -119,7 +129,8 @@ struct Options {
             list: parsed[list],
             chrome: parsed[chrome],
             profile: profile,
-            page: page
+            page: page,
+            traceLayouts: parsed[traceLayouts]
         )
     }
 }

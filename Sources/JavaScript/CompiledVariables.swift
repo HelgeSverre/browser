@@ -16,8 +16,9 @@ final class JSEnvironmentName {
         /// The starting layout from which the name is known to need the general lookup.
         var generalLayout: UnsafeMutableRawPointer?
         var generalEpoch: UInt64 = 0
-        /// The slot of the global object's property when no environment record has the name.
-        var globalSlot = -1
+        /// Whether the general lookup reaches the global object, and where that has the property.
+        var isGlobal = false
+        var globalPlace = JSRememberedSlot()
     }
 
     let identifier: JSIdentifier
@@ -100,19 +101,15 @@ final class JSEnvironmentName {
     /// has returned nil. Nil when the general lookup has to decide.
     @inline(__always)
     func globalValue(_ interpreter: JSInterpreter, _ frame: JSFramePointer) -> JSValue? {
-        guard cache.pointee.globalSlot >= 0, let generalLayout = cache.pointee.generalLayout,
+        guard cache.pointee.isGlobal, let generalLayout = cache.pointee.generalLayout,
             cache.pointee.generalEpoch == interpreter.bindingEpoch,
             JSScope.layoutID(of: frame.pointee.scope) == generalLayout
         else { return nil }
-        if let value = interpreter.globalObject.storage.dataValue(
-            slot: cache.pointee.globalSlot,
-            expecting: packed
-        ) {
-            return value
-        }
-        // The property table has changed, or the property is not plain data.
-        cache.pointee.generalLayout = nil
-        return nil
+        return interpreter.data(
+            of: interpreter.globalObject,
+            .string(.unpackPackedASCII(packed)),
+            &cache.pointee.globalPlace
+        )
     }
 
     @inline(never)
@@ -131,9 +128,7 @@ final class JSEnvironmentName {
             if current.objectRaw != nil {
                 cache.pointee.generalLayout = layout
                 cache.pointee.generalEpoch = interpreter.bindingEpoch
-                let isGlobal = current === interpreter.globalObjectScope
-                cache.pointee.globalSlot =
-                    isGlobal ? interpreter.globalObject.storage.slotIndex(for: packed) ?? -1 : -1
+                cache.pointee.isGlobal = current === interpreter.globalObjectScope
                 return nil
             }
             if let index = current.bindings.slotIndex(for: packed) {

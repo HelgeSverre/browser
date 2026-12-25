@@ -438,6 +438,7 @@ final class DocumentVideo {
         track.stop()
         element.networkState = 3
         element.errorCode = element.readyState == 0 ? 4 : 3
+        element.errorMessage = element.errorCode == 4 ? "Video source not supported" : "Video decode error"
         element.paused = true
         element.seeking = false
         element.pendingSeek = nil
@@ -477,6 +478,22 @@ final class DocumentVideo {
             // lower-frequency timeupdate event and controls need a script turn.
             track.timeUpdate = now + .milliseconds(250)
             if track.element.node["controls"] != nil { bridge.needsPaint = true }
+            try bridge.textTracks.updateActiveCues(
+                for: track.element.node,
+                currentTime: track.element.currentTime,
+                in: bridge
+            )
+            if !track.element.paused && track.element.readyState >= 2 {
+                track.element.totalVideoFrames &+= 1
+                bridge.videoFrames.notifyFrame(
+                    for: track.element.node,
+                    mediaTime: track.element.currentTime,
+                    width: Int(track.element.naturalSize.width.rounded(.towardZero)),
+                    height: Int(track.element.naturalSize.height.rounded(.towardZero)),
+                    presentedFrames: track.element.totalVideoFrames,
+                    in: bridge
+                )
+            }
             try track.element.node.dispatchEvent(DOMEvent(type: "timeupdate"))
             return
         }
@@ -544,6 +561,11 @@ final class DocumentVideo {
             element.seeking = false
             element.pendingSeek = nil
             bridge.needsPaint = true
+            try bridge.textTracks.updateActiveCues(
+                for: element.node,
+                currentTime: element.currentTime,
+                in: bridge
+            )
             post(.dispatch("timeupdate"), for: track, in: bridge)
             post(.dispatch("seeked"), for: track, in: bridge)
         case .ended:

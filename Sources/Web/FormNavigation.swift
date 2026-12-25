@@ -124,6 +124,7 @@ extension Page {
         let id = ObjectIdentifier(form)
         guard firingSubmissionEvents.insert(id).inserted else { return false }
         defer { firingSubmissionEvents.remove(id) }
+        form.markControlsInteracted()
         if form["novalidate"] == nil, submitter?["formnovalidate"] == nil {
             let valid = try form.checkValidity { self.interaction.focus.focus($0, visible: true) }
             guard valid else { return false }
