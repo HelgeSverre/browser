@@ -57,6 +57,15 @@ public final class Page {
 
     var linkBaseURL: URL { baseURL(href: baseHref) }
 
+    /// The fragment of a reference that resolves to the URL of the document.
+    private func sameDocumentFragment(_ reference: String) -> String? {
+        guard reference.contains("#"), let target = URLRecord.resolve(reference, relativeTo: linkBaseURL),
+            let fragment = target.fragment(percentEncoded: true)
+        else { return nil }
+        func address(_ url: URL) -> Substring { url.absoluteString.prefix { $0 != "#" } }
+        return address(target) == address(location.documentURL) ? fragment : nil
+    }
+
     private func baseURL(href: String?) -> URL {
         let fallback = inheritedBaseURL ?? url
         guard let href, let base = URLRecord.resolve(href, relativeTo: fallback),
@@ -204,7 +213,8 @@ public final class Page {
             scopes[id] = sheet
         }
         shadowSheets = active
-        return scopes.isEmpty ? main : main.withShadowSheets(scopes)
+        return (scopes.isEmpty ? main : main.withShadowSheets(scopes))
+            .preferring(dark: mediaPreferences.dark)
     }
 
     private func resizedToViewport(_ sheet: StyleSheet) -> StyleSheet {
@@ -339,7 +349,17 @@ public final class Page {
                     hiddenStyleRoots.contains(ObjectIdentifier($0))
                 }
             }
-            inherited = sheet.style(for: sheet.match(node, pseudoElement: pseudoElement), inheriting: origin)
+            inherited = sheet.style(
+                for: sheet.match(node, pseudoElement: pseudoElement),
+                inheriting: pseudoElement == "marker" ? styleInheritedByMarker(from: origin) : origin
+            )
+            let root = node.flatTreeElementAncestors.last.map { computedStyle(for: $0) }
+            absolutizeInheritedLengths(
+                in: &inherited,
+                parentFontSize: origin["font-size"],
+                rootFontSize: root?["font-size"],
+                viewport: clientGeometry?.viewport?.size ?? .zero
+            )
             if pseudoElement == "before" || pseudoElement == "after" {
                 let parent = origin["display"] ?? "inline"
                 let position = inherited["position"] ?? "static"
@@ -515,6 +535,7 @@ public final class Page {
             )
         )
         location.windowDocument = windowDocument
+        location.document = document
         interaction.notifyActivation = { [weak self] input in
             guard let self else { return }
             windowDocument.notifyActivation(input, at: frameClock())
@@ -522,10 +543,15 @@ public final class Page {
         interaction.requestCloseDialog = { [weak self] dialog in
             try self?.requestCloseDialog(dialog)
         }
+        interaction.dialogContains = { [weak self] dialog, point in
+            guard let rects = self?.clientGeometry?.box(for: dialog)?.rects else { return true }
+            return rects.contains { $0.contains(point) }
+        }
         document.performDialogCommand = { [weak self] dialog, command, button in
             self?.performDialogCommand(command, on: dialog, button: button)
         }
         document.installControlValidators()
+        document.sameDocumentFragment = { [weak self] in self?.sameDocumentFragment($0) }
         document.selectorStateDidChange = { [weak self] requiresLayout in
             self?.synchronizeFullscreenDisplayMode()
             self?.clientGeometry?.invalidate()
@@ -659,6 +685,23 @@ public final class Page {
     func detach() {
         stop()
         windowRealm?.detach()
+    }
+
+    /// HTML §7.2.2 `window.stop()`: cancel pending document loads and navigations without closing
+    /// the script realm or aborting independent `fetch()`/`XHR` transfers.
+    func stopDocumentLoading() {
+        linkedSheetPreparation = nil
+        documentIcons?.close()
+        documentIcons = nil
+        documentFonts?.close()
+        loader.cancelAll()
+        location.pending = nil
+        navigation = nil
+        plannedSubmissions.removeAll()
+        windowDocument.window.context?.cancelPendingNavigation()
+        for frame in inlineFrames.values {
+            frame.stopLoading()
+        }
     }
 
     private func stop() {
@@ -1616,6 +1659,7 @@ public final class Page {
             guard let self else { return }
             network.timing?.mark(.domInteractive, at: frameClock())
             bridge?.readyState = .interactive
+            location.indicateTarget()
             try document.dispatchEvent(DOMEvent(type: "readystatechange"))
         }
         if pendingFrameScripts.isEmpty { try await runTask(using: bridge, session: session, interactive) }
@@ -1876,6 +1920,7 @@ public final class Page {
         try console.install(in: bridge.context)
         bridge.reportHandlerDiagnostic = { [weak self] in self?.record($0) }
         bridge.reportFailure = { [weak self] in self?.recordRuntimeFailure($0, details: $1, origin: $2) }
+        bridge.onStop = { [weak self] in self?.stopDocumentLoading() }
         windowRealm = bridge
         for timing in pendingResourceTimings { bridge.performance.recordResource(timing) }
         pendingResourceTimings.removeAll()
@@ -1926,6 +1971,8 @@ public final class Page {
         var refreshedLayout: ObjectIdentifier?
         package let styleAttributesChanged: Bool
         package let userActions: UserActionState
+        /// Fields whose text, selection or marked range changed.
+        var editedTextControls: Set<ObjectIdentifier> = []
         package let focus: FocusChange?
         package let canceled: Bool
         package let handledKeyboardActivation: Bool
@@ -1951,6 +1998,7 @@ public final class Page {
             let repaint = needsPaint || history.map { $0.current?.url != sourceEntry?.url } == true
             guard let current = layout else {
                 return styleAttributesChanged || animatedStylesChanged || repaint
+                    || !editedTextControls.isEmpty
             }
             var dirty = repaint
             if styleAttributesChanged {
@@ -1967,6 +2015,10 @@ public final class Page {
                 case .unchanged: break
                 case .paint, .rebuild: dirty = true
                 }
+            }
+            if !editedTextControls.isEmpty {
+                current.reflowTextControls(editedTextControls)
+                dirty = true
             }
             return current.updateUserActions(userActions) || dirty
         }
@@ -2316,9 +2368,11 @@ public final class Page {
             scripts.canvases.observe { wake.yield() }
             let hasAudio = audio.observeTasks(wake)
             let hasVideo = scripts.video.observeTasks(wake)
+            let hasTracks = scripts.textTracks.observeTasks(wake)
             fetching =
                 fetching || scripts.fetches.hasPending
                 || scripts.workers?.hasPending == true || scripts.webAudio.hasPending || hasAudio || hasVideo
+                || hasTracks
             if waitForPaint {
                 scripts.scrollWake = wake
                 scripts.intersectionObservers.wake = wake
@@ -2545,6 +2599,7 @@ public final class Page {
             animationTickImpact: tickImpact,
             styleAttributesChanged: styleAttributesChanged,
             userActions: changes,
+            editedTextControls: document.takeEditedTextControls(),
             focus: focus,
             canceled: false,
             handledKeyboardActivation: false,
@@ -2649,7 +2704,11 @@ public final class Page {
                 } else if input != nil || arrival != nil || preload != nil {
                     try runDirectTask()
                 } else {
-                    try bridge.runNextTask(session: session) { node, result in
+                    try bridge.runNextTask(session: session) { node, delivery in
+                        guard case .resource(let result) = delivery else {
+                            try executeInsertedScript(node, delivery: delivery, using: bridge)
+                            return
+                        }
                         if node.tag == "link" {
                             try finishStyleSheet(node, result: result, using: bridge)
                         } else if node.tag == "img" {
@@ -2659,7 +2718,7 @@ public final class Page {
                                 needsLayout: &imagesNeedLayout
                             )
                         } else {
-                            try executeInsertedScript(node, result: result, using: bridge)
+                            try executeInsertedScript(node, delivery: delivery, using: bridge)
                         }
                     }
                 }
@@ -2680,7 +2739,8 @@ public final class Page {
                 imageUpdate = nil
                 imagesNeedLayout = updateImages(resources: resources, policy: framePolicy)
             } else {
-                _ = try loader.deliver(before: nil, now: frameClock()) { node, result in
+                _ = try loader.deliver(before: nil, now: frameClock()) { node, delivery in
+                    guard case .resource(let result) = delivery else { return }
                     refreshedLayout = finishImage(node, result: result, needsLayout: &imagesNeedLayout)
                 }
             }
@@ -2713,6 +2773,7 @@ public final class Page {
             refreshedLayout: refreshedLayout,
             styleAttributesChanged: styleAttributesChanged,
             userActions: outcome.changes,
+            editedTextControls: document.takeEditedTextControls(),
             focus: focus,
             canceled: outcome.canceled,
             handledKeyboardActivation: outcome.handledKeyboardActivation,
@@ -2780,8 +2841,14 @@ public final class Page {
         let old = url
         location.history.commit(target.url, replacing: target, restoring: true)
         location.restoreScroll()
+        location.indicateTarget()
         scripts?.history.didTraverse(from: old)
         return true
+    }
+
+    /// The host can navigate within the document between tasks. Restyle a layout that it retains.
+    package func restyleTarget(in layout: LayoutEngine?) {
+        _ = layout?.updateUserActions(interaction.takePendingChanges())
     }
 
     private func loadAssets(using resources: Resources, viewport: LayoutViewport?, policy: ScriptPolicy)
@@ -2925,7 +2992,7 @@ public final class Page {
         if file.mimeType == "image/svg+xml"
             || (file.mimeType == nil && file.url.pathExtension.lowercased() == "svg")
         {
-            guard let root = SVGImage.parse(file.data), let decoded = SVGImage.standalone(root) else {
+            guard let root = SVGImage.parse(file.data), let decoded = Self.vectorImage(root) else {
                 return nil
             }
             image = decoded
@@ -3132,21 +3199,40 @@ public final class Page {
 
     private func executeInsertedScript(
         _ node: Node,
-        result: Result<Response, Error>,
+        delivery: DocumentLoader.Delivery,
         using bridge: ScriptBridge
     ) throws {
-        guard node.nodeDocument === document, scripts === bridge else { return }
-        switch result {
-        case .failure(let error):
+        guard let inserted = bridge.loader.takeInsertedScript(for: node),
+            node.nodeDocument === document, scripts === bridge
+        else { return }
+        let options = inserted.script.options
+        switch delivery {
+        case .module(let result):
+            try runModule(
+                result,
+                event: moduleEvent(after: result, isExternal: inserted.script.isExternal),
+                at: node,
+                using: bridge
+            )
+        case .resource(.failure(let error)):
             recordScriptLoadFailure(error)
+            if let rejection = error as? ScriptRequestRejection {
+                bridge.reportScriptViolation(
+                    of: inserted.url ?? rejection.url,
+                    at: rejection.url,
+                    options: options,
+                    under: inserted.policy
+                )
+            }
             try node.dispatchEvent(DOMEvent(type: "error"))
-        case .success(let response):
+        case .resource(.success(let response)):
             bridge.runWithCheckpoint(at: node) {
                 performScriptOperation {
                     try bridge.evaluate(
                         String(decoding: response.data, as: UTF8.self),
                         sourceName: response.url.absoluteString,
-                        sourceStart: bridge.scriptStart(response)
+                        sourceStart: bridge.scriptStart(response),
+                        options: options
                     )
                 }
             }
@@ -3156,7 +3242,7 @@ public final class Page {
 
     private func recordScriptLoadFailure(_ error: Error) {
         switch error {
-        case BrowserSessionError.policyRejected, BrowserSessionError.corsRejected:
+        case BrowserSessionError.policyRejected, BrowserSessionError.corsRejected, is ScriptRequestRejection:
             record(.scriptPolicyRejected)
         default: record(.resourceLoadFailure)
         }
@@ -3208,19 +3294,23 @@ public final class Page {
                 bridge.processImportMap(script)
                 return true
             }
-            guard bridge.policy.allowsInlineScript(nonce: script.nonce, source: source) else {
+            guard bridge.policy.allowsInlineScript(source, options: script.options) else {
                 record(.scriptPolicyRejected)
                 bridge.reportInlineViolation(
                     of: "script-src-elem",
                     source: source,
-                    nonce: script.nonce,
+                    options: script.options,
                     element: node
                 )
                 return true
             }
             bridge.runWithCheckpoint(at: node) {
                 performScriptOperation {
-                    try bridge.evaluate(source, sourceName: bridge.documentBaseURL?.href)
+                    try bridge.evaluate(
+                        source,
+                        sourceName: bridge.documentBaseURL?.href,
+                        options: script.options
+                    )
                 }
             }
         default:
@@ -3355,18 +3445,26 @@ public final class Page {
                 recordScriptLoadFailure(error)
                 try await runTask(using: bridge, session: resources.session) {
                     try withInsertionPoint(insertion, of: bridge) {
+                        if let rejection = error as? ScriptRequestRejection {
+                            bridge.reportScriptViolation(
+                                of: URL(string: path) ?? rejection.url,
+                                at: rejection.url,
+                                options: script.options,
+                                under: policy
+                            )
+                        }
                         try node.dispatchEvent(DOMEvent(type: "error"))
                     }
                 }
                 return
             }
         case .inline(let text):
-            guard policy.allowsInlineScript(nonce: script.nonce, source: text) else {
+            guard policy.allowsInlineScript(text, options: script.options) else {
                 record(.scriptPolicyRejected)
                 bridge.reportInlineViolation(
                     of: "script-src-elem",
                     source: text,
-                    nonce: script.nonce,
+                    options: script.options,
                     element: node
                 )
                 return
@@ -3381,7 +3479,12 @@ public final class Page {
             try withInsertionPoint(insertion, of: bridge) {
                 bridge.runWithCheckpoint(at: node) {
                     performScriptOperation {
-                        try bridge.evaluate(source, sourceName: sourceName, sourceStart: start)
+                        try bridge.evaluate(
+                            source,
+                            sourceName: sourceName,
+                            sourceStart: start,
+                            options: script.options
+                        )
                     }
                 }
                 if script.isExternal { try node.dispatchEvent(DOMEvent(type: "load")) }
@@ -3412,38 +3515,60 @@ public final class Page {
         policy: ScriptPolicy,
         resources: inout Resources
     ) async throws {
-        let moduleLoader = bridge.modules
-        var event = script.isExternal ? "load" : nil
-        var entry: String?
+        // Policy stops an inline module during preparation, which fires nothing.
+        if case .inline(let text) = script.source, !policy.allowsInlineScript(text, options: script.options) {
+            record(.scriptPolicyRejected)
+            bridge.reportInlineViolation(
+                of: "script-src-elem",
+                source: text,
+                options: script.options,
+                element: node
+            )
+            return
+        }
+        var result = prepared
         do {
             let identity = try prepared.get()
-            try await moduleLoader.prepareDependencies(
+            try await bridge.modules.prepareDependencies(
                 of: identity,
-                integrity: script.integrity,
-                nonce: script.nonce,
+                for: script,
                 credentials: credentials,
                 policy: policy,
                 resources: &resources
             )
-            entry = identity
         } catch {
             if error is CancellationError { throw error }
             try Task.checkCancellation()
-            if !recordScriptSyntaxOrBudgetFailure(error) { recordScriptLoadFailure(error) }
-            // A module that cannot be parsed or resolved still counts as loaded. Policy
-            // stops an inline module during preparation, which fires nothing.
-            let isLoaded = error is JSSyntaxDiagnostic || error is JSError
-            if !isLoaded, script.isExternal || (try? prepared.get()) != nil { event = "error" }
+            result = .failure(error)
         }
-        guard entry != nil || event != nil else { return }
+        let event = moduleEvent(after: result, isExternal: script.isExternal)
+        if case .failure = result, event == nil { return }
         try await runTask(using: bridge, session: resources.session) {
-            if let entry {
-                bridge.runWithCheckpoint(at: nil) {
-                    performScriptOperation { try moduleLoader.evaluate(entry) }
-                }
-            }
-            if let event { try node.dispatchEvent(DOMEvent(type: event)) }
+            try runModule(result, event: event, at: node, using: bridge)
         }
+    }
+
+    /// The event that a module script fires. A module that cannot be parsed or resolved still counts as loaded.
+    private func moduleEvent(after result: Result<String, Error>, isExternal: Bool) -> String? {
+        if case .failure(let error) = result {
+            if !recordScriptSyntaxOrBudgetFailure(error) { recordScriptLoadFailure(error) }
+            if !(error is JSSyntaxDiagnostic || error is JSError) { return "error" }
+        }
+        return isExternal ? "load" : nil
+    }
+
+    private func runModule(
+        _ result: Result<String, Error>,
+        event: String?,
+        at node: Node,
+        using bridge: ScriptBridge
+    ) throws {
+        if case .success(let entry) = result {
+            bridge.runWithCheckpoint(at: nil) {
+                performScriptOperation { try bridge.modules.evaluate(entry) }
+            }
+        }
+        if let event { try node.dispatchEvent(DOMEvent(type: event)) }
     }
 
     func runTask(
@@ -3604,6 +3729,17 @@ public final class Page {
 
     private func updateIcons(in elements: [Node]) {
         documentIcons?.update(in: elements, url: url, base: linkBaseURL, width: viewportWidth)
+    }
+
+    /// An SVG image can contain other images only as `data:` URLs.
+    static func vectorImage(_ root: Node) -> DecodedImage? {
+        SVGImage.standalone(root) { source in
+            guard let url = Resources.dataURL(source), let file = try? dataURLResponse(url) else {
+                return nil
+            }
+            guard file.mimeType == "image/svg+xml" else { return decode(file.data, keepCropSource: false) }
+            return SVGImage.parse(file.data).flatMap(vectorImage)
+        }
     }
 
     private static func decode(_ data: Data, keepCropSource: Bool) -> DecodedImage? {

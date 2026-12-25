@@ -424,17 +424,43 @@ struct AutomationLaunchTests {
 
             try await open("about:settings/privacy")
             #expect(tab.page == .settings(.privacy))
-            // Each attempt to leave asked the document once.
+            // Each attempt to leave asked the document once, and pagehide fired only on leaving.
             try await open("https://example.test/next")
-            let asked = try await adapter.evaluate(
+            let summary = try await adapter.evaluate(
                 targetId: targetId,
                 frameId: nil,
-                expression: "localStorage.asked",
+                expression: "[localStorage.asked, localStorage.hidden].join('|')",
                 awaitPromise: false,
                 returnByValue: true,
                 objectGroup: nil
             )
-            #expect(asked.result.value == .string("4"))
+            #expect(summary.result.value == .string("4|hide"))
+
+            // Closing a tab also fires pagehide without prompting.
+            let closingTab = browser.openTab()
+            let closingId = closingTab.id.raw.uuidString
+            _ = try await adapter.navigate(
+                targetId: closingId,
+                url: "https://example.test/draft",
+                frameId: nil,
+                waitUntil: .complete
+            )
+            closingTab.close()
+            var hiddenAfterClose = summary.result.value
+            for _ in 0..<50 {
+                let result = try await adapter.evaluate(
+                    targetId: targetId,
+                    frameId: nil,
+                    expression: "localStorage.hidden",
+                    awaitPromise: false,
+                    returnByValue: true,
+                    objectGroup: nil
+                )
+                hiddenAfterClose = result.result.value
+                if hiddenAfterClose == .string("hide,hide") { break }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            #expect(hiddenAfterClose == .string("hide,hide"))
         }
 
         @Test func aDocumentCannotOpenTheSettingsPage() async throws {

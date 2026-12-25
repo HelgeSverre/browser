@@ -133,10 +133,12 @@ enum NavigatedDocument {
     }
 
     /// A document made by the browser, whose own text is added as nodes.
-    static func generatedDocument(_ body: String, style: String = "", titled title: String) -> Node {
+    ///
+    /// - Parameter style: A file from `Styles`.
+    static func generatedDocument(_ body: String, style: [UInt8] = [], titled title: String) -> Node {
         let document = HTMLParser.parse(
             "<html><head><meta name=\"color-scheme\" content=\"light dark\"><title></title>"
-                + "<style>\(style)</style></head><body>\(body)</body></html>",
+                + "<style>\(String(decoding: style, as: UTF8.self))</style></head><body>\(body)</body></html>",
             scriptingEnabled: false
         )
         document.quirksMode = false

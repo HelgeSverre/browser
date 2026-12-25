@@ -3,7 +3,7 @@ import Foundation
 import JavaScript
 
 /// A document timeline as Web Animations §4.4 defines it. A document without a window has no time.
-private final class TimelineState {
+final class TimelineState {
     weak var bridge: ScriptBridge?
     let origin: Double
 
@@ -106,6 +106,13 @@ extension ScriptBridge {
             slot[owner] = .object(timeline)
             return .object(timeline)
         }
+    }
+
+    func defaultDocumentTimeline() -> JSObject? {
+        guard case .object(let doc) = window["document"],
+            case .object(let timeline) = try? context.property("timeline", of: .object(doc))
+        else { return nil }
+        return timeline
     }
 
     /// HTML §2.6.2.1. The collection behaves like `undefined` in conditions, so that scripts

@@ -128,27 +128,7 @@ extension ScriptBridge {
     }
 }
 
-/// The keywords of `contenteditable`.
-private enum EditingState: String {
-    case enabled = "true"
-    case plainText = "plaintext-only"
-    case disabled = "false"
-}
-
 extension Node {
-    fileprivate var editingState: EditingState? {
-        guard let value = self["contenteditable"]?.asciiLowercased else { return nil }
-        return value.isEmpty ? .enabled : EditingState(rawValue: value)
-    }
-
-    /// An element without its own state follows the nearest ancestor that has one.
-    fileprivate var isEditable: Bool {
-        for ancestor in elementAncestors where ancestor.namespace == .html {
-            if let state = ancestor.editingState { return state != .disabled }
-        }
-        return false
-    }
-
     /// The `datalist` that supplies suggestions for this field.
     fileprivate var suggestions: Node? {
         guard !Self.typesWithoutSuggestions.contains(inputType),

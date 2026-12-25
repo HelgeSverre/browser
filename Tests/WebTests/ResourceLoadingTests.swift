@@ -81,7 +81,7 @@ struct ResourceLoadingTests {
                 document.head.append(container.cloneNode(true));
                 document.head.appendChild(container.firstChild);
                 document.head.lastChild.outerHTML = '<script src=/replacement.js><'+'/script>';
-                for (const type of ['module', 'text/plain', ' ']) {
+                for (const type of ['text/plain', ' ']) {
                   const block = document.createElement('script');
                   block.type = type;
                   block.src = '/ignored.js';
@@ -238,6 +238,170 @@ struct ResourceLoadingTests {
         )
         try await page.prepare(session: session)
         #expect(page.title == "/missing:error/nested:error/specifier:load/ready/complete")
+    }
+
+    /// HTML §4.12.1.1 "prepare the script element". The scripts marked in order run in order.
+    @Test func insertedModulesRunWithTheirDependencies() async throws {
+        let session = moduleSession()
+        let page = Page(
+            html: Self.scriptEventLog + """
+                <script>
+                const insert = (id, properties, inOrder) => {
+                  const script = document.createElement('script');
+                  Object.assign(script, { id, type: 'module', onload: seen, onerror: seen }, properties);
+                  if (inOrder) script.async = false;
+                  document.head.append(script);
+                };
+                insert('entry', { src: '/entry.js' }, true);
+                insert('classic', { type: '', src: '/logs.js' }, true);
+                insert('inline', { text: "import { shared } from '/shared.js'; log('inline ' + shared)" }, true);
+                insert('nested', { src: '/fails.js' }, true);
+                insert('missing', { text: "import '/missing.js'; log('unreachable')" }, true);
+                insert('invalid', { src: '/invalid.js' }, true);
+                insert('empty', { src: '' }, true);
+                insert('any', { src: '/logs.js' });
+                log('inserted');
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        try await page.prepare(session: session)
+        try await drainImports(on: page, session: session)
+        let title = page.title
+        #expect(title.hasPrefix("/inserted"))
+        #expect(title.hasSuffix("/complete"))
+        #expect(!title.contains("unreachable"))
+        let inOrder = [
+            "child/shared", "/entry:load", "/classic:load", "/inline shared", "/nested:error",
+            "/missing:error",
+            "/invalid:load", "/empty:error",
+        ]
+        let positions = inOrder.map { title.range(of: $0)?.lowerBound }
+        #expect(!positions.contains(nil), "\(title)")
+        #expect(positions.compactMap { $0 } == positions.compactMap { $0 }.sorted(), "\(title)")
+        #expect(title.contains("/any:load"))
+        #expect(ModuleLoadingProtocol.paths.count { $0 == "/shared.js" } == 1)
+    }
+
+    @Test func aSlowModuleHoldsUpOnlyItsOwnGraph() async throws {
+        ResourceWindowProtocol.reset()
+        let session = BrowserSession(configuration: .mocked(by: ResourceWindowProtocol.self))
+        let page = Page(
+            html: """
+                <title></title><script>
+                import('/slow.js').then(() => document.title += 'slow');
+                for (const id of ['a', 'b']) {
+                  const script = document.createElement('script');
+                  script.type = 'module';
+                  script.src = '/' + id + '.js';
+                  document.head.append(script);
+                }
+                window.onload = () => document.title += '/loaded/';
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        func finish(_ name: String, source: String, then done: () -> Bool) async throws {
+            let requests = ResourceWindowProtocol.pending.withLock { $0 }
+            try #require(requests.first { $0.path == name }).finish(source: source)
+            let limit = ContinuousClock.now + eventWaitLimit
+            while !done(), .now < limit {
+                if page.nextTaskDeadline != nil { _ = try await page.runDueTask(session: session) }
+                try await Task.sleep(for: .milliseconds(1))
+            }
+            #expect(done(), "\(page.title)")
+        }
+        func isPending(_ paths: [String]) -> Bool {
+            Set(ResourceWindowProtocol.pending.withLock { $0.map(\.path) }) == Set(paths)
+        }
+        try await ResourceWindowProtocol.waitForRequests(3)
+        // Both graphs need one module, which is requested once.
+        try await finish("/b.js", source: "import '/both.js'; document.title += 'b'") {
+            isPending(["/slow.js", "/a.js", "/both.js"])
+        }
+        try await finish("/a.js", source: "import '/both.js'; document.title += 'a'") {
+            isPending(["/slow.js", "/both.js"])
+        }
+        try await finish("/both.js", source: "document.title += '1'") { page.title.hasSuffix("/loaded/") }
+        #expect(["1ab/loaded/", "1ba/loaded/"].contains(page.title))
+        #expect(isPending(["/slow.js"]))
+        try await finish("/slow.js", source: "") { page.title.hasSuffix("slow") }
+    }
+
+    /// CSP §4.1.2. The violation of a request has no element.
+    @Test(arguments: [
+        "<script src=/active.js></script>", "<script defer src=/active.js></script>",
+        "<script type=module src=/active.js></script>",
+        "<script nonce=n>const s = document.createElement('script'); s.src = '/active.js'; document.head.append(s)</script>",
+        """
+        <script nonce=n>
+        const s = document.createElement('script'); s.type = 'module'; s.src = '/active.js'; document.head.append(s)
+        </script>
+        """,
+    ])
+    func blockedExternalScriptsReportTheirPolicy(markup: String) async throws {
+        let session = moduleSession()
+        let page = Page(
+            html: """
+                <title></title><script nonce=n>
+                document.addEventListener('securitypolicyviolation', event => document.title +=
+                  [event.target.nodeName, event.effectiveDirective, event.blockedURI, event.originalPolicy].join('|'));
+                </script>
+                """ + markup,
+            url: URL(string: "https://example.test/")!
+        )
+        let policy = "script-src 'nonce-n'"
+        try await page.prepare(session: session, policyHeaders: [policy, "script-src * 'unsafe-inline'"])
+        try await drainImports(on: page, session: session)
+        #expect(page.title == "#document|script-src-elem|https://example.test/active.js|\(policy)")
+        #expect(ModuleLoadingProtocol.paths.isEmpty)
+    }
+
+    /// CSP §5.5. The report hides where a redirect led.
+    @Test(arguments: ["", "type=module"])
+    func violationsNameTheRequestedAddressAndOnlyBlockingPolicies(attributes: String) async throws {
+        let session = moduleSession()
+        let page = Page(
+            html: """
+                <title></title><script nonce=n>
+                document.addEventListener('securitypolicyviolation', event => document.title +=
+                  [event.blockedURI, event.originalPolicy].join('|') + ' ');
+                </script>
+                <script \(attributes) src=/move-away></script>
+                <script type=module src=https://other.test/not-script.js integrity="sha256-AAAA"></script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        let policies = ["script-src 'self' 'nonce-n' 'sha256-AAAA'", "script-src 'self' 'nonce-n' https:"]
+        try await page.prepare(session: session, policyHeaders: policies)
+        try await drainImports(on: page, session: session)
+        #expect(
+            page.title.trimmingCharacters(in: .whitespaces) == "https://example.test/move-away|\(policies[0])"
+        )
+    }
+
+    @Test func modulesFollowTheirReferrerPolicyAttribute() async throws {
+        let session = moduleSession()
+        let page = Page(
+            html: """
+                <script type=module referrerpolicy=no-referrer src=/active.js></script>
+                <script type=module src=/logs.js></script>
+                <script>
+                const script = document.createElement('script');
+                Object.assign(script, { type: 'module', referrerPolicy: 'no-referrer', text: "import '/shared.js'" });
+                document.head.append(script);
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        try await page.prepare(session: session)
+        try await drainImports(on: page, session: session)
+        #expect(Set(ModuleLoadingProtocol.paths) == ["/active.js", "/logs.js", "/shared.js"])
+        #expect(ModuleLoadingProtocol.referrer(of: "/active.js") == nil)
+        #expect(ModuleLoadingProtocol.referrer(of: "/shared.js") == nil)
+        #expect(ModuleLoadingProtocol.referrer(of: "/logs.js") == "https://example.test/")
     }
 
     @Test func rejectedInlineScriptsFireNoEvents() async throws {
@@ -795,6 +959,109 @@ struct ResourceLoadingTests {
         }
     }
 
+    @Test(arguments: [false, true])
+    func uploadEventsFollowTheBytesOnTheWire(inWorker: Bool) async throws {
+        let script = #"""
+            const report = value => typeof document === "undefined" ? postMessage(value) : document.title = value;
+            const types = ["loadstart", "progress", "abort", "error", "timeout", "load", "loadend"];
+            function send(body, {method = "POST", url = "/small", late = false, stop} = {}) {
+              return new Promise(resolve => {
+                const x = new XMLHttpRequest(), seen = [];
+                x.open(method, url);
+                x.onreadystatechange = () => { if (x.readyState === 4) seen.push("done"); };
+                for (const type of types) if (type !== "progress") x.addEventListener(type, () => seen.push(type));
+                x.addEventListener("loadend", () => resolve(seen.join()));
+                const listen = () => {
+                  for (const type of types) x.upload.addEventListener(type, e => {
+                    if (e.target !== x.upload || !(e instanceof ProgressEvent) || !e.isTrusted ||
+                        e.lengthComputable !== e.total > 0) seen.push("event");
+                    if (type === "progress" && typeof body === "object") {
+                      if (!(0 < e.loaded && e.loaded < e.total && e.total === body.length)) seen.push("count");
+                      if (stop) stop(x);
+                      stop = null;
+                    } else seen.push(`^${type} ${e.loaded}/${e.total}`);
+                  });
+                };
+                if (!late) listen();
+                x.send(body);
+                if (late) listen();
+              });
+            }
+            (async () => {
+              const large = new Uint8Array(16 << 20);
+              report([
+                await send("café"),
+                await send("moved", {url: "/moved"}),
+                await send(""),
+                await send(null),
+                await send("ignored", {method: "GET"}),
+                await send("late", {late: true}),
+                await send(large, {url: "/stall", stop: x => x.abort()}),
+                await send(large, {url: "/stall", stop: x => x.timeout = 1}),
+                await send(large, {url: "/drop"}),
+              ].join("|"));
+            })().catch(e => report(String(e)));
+            """#
+        let entry = inWorker ? "new Worker('/worker.js').onmessage = e => document.title = e.data" : script
+        try await withLoopbackServer(stalledPath: "/stall") { line, _, _ in
+            if line.hasPrefix("GET / ") {
+                let html = "<title>pending</title><script>\(entry)</script>"
+                return ("200 OK\r\nContent-Type: text/html", html)
+            }
+            if line.hasPrefix("GET /worker.js ") {
+                return ("200 OK\r\nContent-Type: text/javascript; charset=utf-8", script)
+            }
+            if line.contains(" /moved ") { return ("303 See Other\r\nLocation: /small", "") }
+            return ("200 OK", "")
+        } run: { url in
+            let session = BrowserSession()
+            let page = try await Page.load(url, session: session)
+            defer { page.close() }
+            try await waitForResult(on: page, session: session)
+            #expect(
+                page.title.components(separatedBy: "|") == [
+                    "loadstart,^loadstart 0/5,^progress 5/5,^load 5/5,^loadend 5/5,done,load,loadend",
+                    "loadstart,^loadstart 0/5,^progress 5/5,^load 5/5,^loadend 5/5,done,load,loadend",
+                    "loadstart,^loadstart 0/0,^progress 0/0,^load 0/0,^loadend 0/0,done,load,loadend",
+                    "loadstart,done,load,loadend",
+                    "loadstart,done,load,loadend",
+                    "loadstart,done,load,loadend",
+                    "loadstart,^loadstart 0/16777216,done,^abort 0/0,^loadend 0/0,abort,loadend",
+                    "loadstart,^loadstart 0/16777216,done,^timeout 0/0,^loadend 0/0,timeout,loadend",
+                    "loadstart,^loadstart 0/16777216,done,^error 0/0,^loadend 0/0,error,loadend",
+                ]
+            )
+        }
+    }
+
+    @Test func uploadProgressWaitsBetweenEventsButAlwaysReportsTheEnd() async throws {
+        let size = 24 << 20
+        // URLSession counts about every 100 ms. The pauses make the body take several counts to send.
+        try await withLoopbackServer(limit: size + 8192, pause: .milliseconds(20)) { _, _, _ in
+            ("200 OK", "")
+        } run: { url in
+            let session = BrowserSession()
+            let page = Page(
+                html: """
+                    <title>pending</title><script>
+                    const x = new XMLHttpRequest(), counts = [];
+                    x.upload.onprogress = e => counts.push(e.loaded);
+                    x.onloadend = () => document.title = `${counts.length <= 2 || counts.length}/${counts.at(-1)}`;
+                    x.open("POST", "/");
+                    x.send(new Uint8Array(\(size)));
+                    </script>
+                    """,
+                url: url
+            )
+            defer { page.close() }
+            // No time passes for the page, so only the first count and the last can be due.
+            let start = ContinuousClock.now
+            try await page.prepare(session: session, now: { start })
+            try await waitForResult(on: page, session: session)
+            #expect(page.title == "true/\(size)")
+        }
+    }
+
     enum RequestAPI: CaseIterable { case fetch, xhr, workerXHR }
 
     @Test(arguments: [301, 302, 303], RequestAPI.allCases)
@@ -1337,10 +1604,12 @@ struct ResourceLoadingTests {
                 .absent { background-image: url(absent.png) }
                 button:hover { background-image: url(hover.png) }
                 aside::before { background-image: url(generated.png) }
+                ul { list-style: url(marker.png) }
                 @media (min-width: 1000px) { .responsive { background-image: url(responsive.png) } }
                 .scripted { background-image: url(scripted.png) }
                 </style>
                 <div class="visible variable"></div><button></button><aside></aside><div class="responsive"></div><i></i>
+                <ul><li></ul>
                 <script>document.querySelector('i').className = 'scripted'</script>
                 """,
             url: URL(string: "https://resources.example.test/")!
@@ -1350,7 +1619,8 @@ struct ResourceLoadingTests {
         let requested = Set(ResourceSelectionProtocol.requested.withLock { $0 })
         #expect(
             requested == [
-                "custom.png", "visible.png", "hover.png", "generated.png", "responsive.png", "scripted.png",
+                "custom.png", "visible.png", "hover.png", "generated.png", "marker.png", "responsive.png",
+                "scripted.png",
             ]
         )
     }
@@ -1500,6 +1770,74 @@ struct ResourceLoadingTests {
         try await drainImports(on: page, session: session)
         #expect(DynamicCSSImageProtocol.paths.filter { $0 == "/missing.svg" }.count == 1)
         #expect(!DynamicCSSImageProtocol.paths.contains("/denied.svg"))
+    }
+
+    @Test("A font face uses its first source that loads and skips what it cannot use")
+    func fontSourceOrder() async throws {
+        ResourceSelectionProtocol.reset()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ResourceSelectionProtocol.self]
+        let page = Page(
+            html: """
+                <style>
+                @font-face { font-family: Next; src: local("No Such Face"), url(old.eot) format("embedded-opentype"),
+                    url(broken.woff2) format("woff2"), url(symbols.ttf), url(never.ttf) }
+                @font-face { font-family: Own; src: local("Arial Bold"), url(never.ttf); size-adjust: 200% }
+                </style>
+                <p style="font: 10px Next">\u{2701}</p><p style="font: 10px Own">b</p>
+                """,
+            url: URL(string: "https://resources.example.test/read/")!
+        )
+        defer { page.close() }
+        let size = CGSize(width: 300, height: 100)
+        try await page.prepare(
+            session: BrowserSession(configuration: configuration),
+            viewport: .init(size: size)
+        )
+        #expect(
+            ResourceSelectionProtocol.requested.withLock { $0 } == ["broken.woff2", "symbols.ttf"]
+        )
+        let fonts = page.makeLayout(viewport: size).paint(scroll: 0).displayList.commands.compactMap {
+            command -> String? in
+            guard case .text(_, let font, _, _, _) = command else { return nil }
+            return "\(CTFontCopyPostScriptName(font)) \(CTFontGetSize(font))"
+        }
+        #expect(fonts == ["ZapfDingbatsITC 10.0", "Arial-BoldMT 20.0"])
+    }
+
+    @Test("SVG content requests its fonts and images, and paints an image that arrives later")
+    func svgContentResources() async throws {
+        DynamicCSSImageProtocol.reset()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [DynamicCSSImageProtocol.self]
+        let session = BrowserSession(configuration: configuration)
+        let page = Page(
+            html: """
+                <style>@font-face { font-family: Face; src:url(/face.ttf) } svg { font-family: Face }</style>
+                <svg width="20" height="20"><text y="20">A</text><image href="/first.svg"/></svg>
+                <script>setTimeout(() => document.querySelector('image').setAttribute('href', '/later.svg'), 0)</script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        let viewport = LayoutViewport(size: CGSize(width: 120, height: 120))
+        try await page.prepare(session: session, viewport: viewport)
+        #expect(DynamicCSSImageProtocol.paths.sorted() == ["/face.ttf", "/first.svg"])
+
+        var layout: LayoutEngine? = page.makeLayout(viewport: viewport.size)
+        _ = layout?.paint(scroll: 0)
+        try await drainImports(on: page, session: session) { _ = $0.applyLayout(to: &layout) }
+        #expect(DynamicCSSImageProtocol.paths.contains("/later.svg"))
+        let list = (layout ?? page.makeLayout(viewport: viewport.size)).paint(scroll: 0).displayList
+        let bitmap = try #require(
+            list.commands.compactMap { command -> CGImage? in
+                guard case .image(let bitmap, _, _) = command else { return nil }
+                return bitmap
+            }.first
+        )
+        let bytes = try #require(bitmap.dataProvider?.data) as Data
+        let start = 5 * bitmap.bytesPerRow + 5 * 4
+        #expect(Array(bytes[start..<start + 4]) == [0, 170, 0, 255])
     }
 
     @Test("Font preloads fetch independently of layout and feed late matching rules")
@@ -2099,6 +2437,13 @@ struct ResourceLoadingTests {
                   const badSvg = new Image();
                   badSvg.src = 'data:image/svg+xml,not-valid-svg';
                   checkReject('bad-svg', badSvg.decode(), 'EncodingError');
+                  const root = 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="8" height="9"';
+                  const openSvg = new Image();
+                  openSvg.src = root + '><rect/>';
+                  checkReject('open-svg', openSvg.decode(), 'EncodingError');
+                  const emptySvg = new Image();
+                  emptySvg.src = root + '/>';
+                  jobs.push(emptySvg.decode().then(() => out.push('empty-svg:' + emptySvg.naturalWidth)));
 
                   // data:image/svg+xml (raw markup and percent-encoded with spaces) and data:image/png;base64.
                   const svgRaw = new Image();
@@ -2161,6 +2506,8 @@ struct ResourceLoadingTests {
         #expect(parts.contains("inert:EncodingError"))
         #expect(parts.contains("bad-png:true"))
         #expect(parts.contains("bad-svg:EncodingError"))
+        #expect(parts.contains("open-svg:EncodingError"))
+        #expect(parts.contains("empty-svg:8"))
         #expect(parts.contains("svg-raw:true:5x3"))
         #expect(parts.contains("svg-raw-again:true"))
         #expect(parts.contains("svg-esc:true:7x2"))
