@@ -173,7 +173,10 @@ func normalizedBackgroundImage(_ token: String) -> String? {
         }
         return token
     case "image", "image-set", "-webkit-image-set", "cross-fade", "element", "paint",
-        "conic-gradient", "repeating-conic-gradient":
+        "conic-gradient", "repeating-conic-gradient",
+        "-webkit-linear-gradient", "-webkit-repeating-linear-gradient",
+        "-webkit-radial-gradient", "-webkit-repeating-radial-gradient",
+        "-webkit-gradient":
         return token.last == ")" ? token : nil
     default:
         return nil

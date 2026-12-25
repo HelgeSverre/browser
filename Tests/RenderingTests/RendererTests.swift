@@ -1041,6 +1041,65 @@ final class RendererTests: XCTestCase {
         XCTAssertLessThanOrEqual(maxDiff, 1)
     }
 
+    func testLegacyWebKitGradientsPaintWithLegacyDirectionsInBothRenderers() throws {
+        let document = HTMLParser.parse(
+            """
+            <!doctype html>
+            <body>
+              <div id="angle"></div>
+              <div id="side"></div>
+              <div id="rep"></div>
+              <div id="rad"></div>
+              <div id="oldlin"></div>
+              <div id="oldrad"></div>
+            </body>
+            """
+        )
+        let list = LayoutEngine.render(
+            document,
+            css: """
+                body { margin: 0; background: white; }
+                div { width: 40px; height: 8px; }
+                #angle { background-image: -webkit-linear-gradient(0deg, red, blue); }
+                #side { background-image: -webkit-linear-gradient(top, red, blue); }
+                #rep { background-image: -webkit-repeating-linear-gradient(left, red 0px, red 10px, blue 10px, blue 20px); }
+                #rad { background-image: -webkit-radial-gradient(10px 4px, circle contain, red, blue); }
+                #oldlin { background-image: -webkit-gradient(linear, 0 0, 40 0, from(red), color-stop(50%, green), to(blue)); }
+                #oldrad { background-image: -webkit-gradient(radial, 20 4, 0, 20 4, 20, from(red), to(blue)); }
+                """,
+            viewport: CGSize(width: 40, height: 48)
+        ).displayList
+        let software = try SoftwareRenderer.render(list)
+
+        func check(_ image: CGImage) {
+            // -webkit-linear-gradient(0deg, red, blue): 0deg = East -> left red, right blue.
+            XCTAssertGreaterThan(pixel(image, x: 1, y: 4)[0], 220)
+            XCTAssertGreaterThan(pixel(image, x: 38, y: 4)[2], 220)
+            // -webkit-linear-gradient(top, red, blue): starts at top -> top red, bottom blue.
+            XCTAssertGreaterThan(pixel(image, x: 20, y: 8)[0], 220)
+            XCTAssertGreaterThan(pixel(image, x: 20, y: 15)[2], 220)
+            // -webkit-repeating-linear-gradient(left, ...): repeats at 20px.
+            XCTAssertEqual(pixel(image, x: 5, y: 20), [255, 0, 0, 255])
+            XCTAssertEqual(pixel(image, x: 15, y: 20), [0, 0, 255, 255])
+            XCTAssertEqual(pixel(image, x: 25, y: 20), [255, 0, 0, 255])
+            // -webkit-radial-gradient(10px 4px, circle contain, red, blue): radius 4px -> pixel (10.5, 4.5) is ~0.7px from center (r=210), x=15 is pure blue.
+            XCTAssertGreaterThan(pixel(image, x: 10, y: 28)[0], 200)
+            XCTAssertEqual(pixel(image, x: 15, y: 28), [0, 0, 255, 255])
+            // -webkit-gradient(linear, 0 0, 40 0, from(red), color-stop(50%, green), to(blue)).
+            XCTAssertGreaterThan(pixel(image, x: 1, y: 36)[0], 220)
+            XCTAssertGreaterThan(pixel(image, x: 20, y: 36)[1], 100)
+            XCTAssertGreaterThan(pixel(image, x: 38, y: 36)[2], 220)
+            // -webkit-gradient(radial, 20 4, 0, 20 4, 20, from(red), to(blue)).
+            XCTAssertGreaterThan(pixel(image, x: 20, y: 44)[0], 220)
+            XCTAssertGreaterThan(pixel(image, x: 0, y: 44)[2], 220)
+        }
+
+        check(software)
+        try requireMetal()
+        let metal = try MetalRenderer().render(list)
+        check(metal)
+        XCTAssertEqual(rgbaBytes(metal), rgbaBytes(software))
+    }
     func testPropagatedBackgroundCanPaintBeyondAnEmptyPositioningBox() throws {
         let document = HTMLParser.parse("<body><div></div></body>")
         let red: [UInt8] = [255, 0, 0, 255]

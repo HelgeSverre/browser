@@ -771,6 +771,21 @@ struct DeclarationTests {
         #expect(abs(transparentMid.w - 0.5) < 0.01)
     }
 
+    @Test("Legacy -webkit- prefixed gradient functions validate in background-image")
+    func legacyWebKitGradientSyntax() {
+        for valid in [
+            "-webkit-linear-gradient(top, red, blue)",
+            "-webkit-linear-gradient(0deg, red, blue)",
+            "-webkit-repeating-linear-gradient(left, red 0, blue 20px)",
+            "-webkit-radial-gradient(center, circle contain, red, blue)",
+            "-webkit-repeating-radial-gradient(10px 20px, cover, red 0, blue 20px)",
+            "-webkit-gradient(linear, left top, right bottom, from(red), color-stop(0.5, green), to(blue))",
+            "-webkit-gradient(radial, 20 20, 0, 20 20, 40, from(red), to(blue))",
+        ] {
+            #expect(StyleSheet.propertyValue(valid, for: "background-image") != nil, "\(valid)")
+        }
+    }
+
     @Test("container shorthand expands container-name and container-type and validates values")
     func containerShorthandExpansion() {
         let sheet = StyleSheet(
