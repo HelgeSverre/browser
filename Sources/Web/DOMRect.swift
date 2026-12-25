@@ -279,7 +279,7 @@ extension ScriptBridge {
                 case .scroll: size = box.scrollSize
                 case .offset:
                     // Each fragment shares the same translation, so it cancels in the border-box size.
-                    size = box.rects.reduce(CGRect.null) { $0.union($1) }.size
+                    size = box.layoutRects.reduce(CGRect.null) { $0.union($1) }.size
                 }
                 return .number(Double(size[keyPath: axis]).rounded())
             }

@@ -60,7 +60,7 @@ extension Node {
                 direction: current.direction,
                 marked: newValue
             )
-            formControlStateChanged()
+            textControlChanged()
         }
     }
 
@@ -165,7 +165,7 @@ extension Node {
             } ?? selection
         guard next != (selectionState ?? .initial) else { return }
         selectionState = next == .initial ? nil : next
-        if repaint { formControlStateChanged() }
+        if repaint { textControlChanged() }
         nodeDocument?.textSelectionDidChange?(self, explicit)
     }
 }

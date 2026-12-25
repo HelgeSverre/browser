@@ -1,3 +1,4 @@
+import DOM
 import Foundation
 import JavaScript
 import Networking
@@ -48,6 +49,7 @@ struct LocationComponents {
 /// Location and History refer to one active entry. Only the embedder can
 /// commit a new document. The realm may update its own entries synchronously.
 final class DocumentLocation {
+    weak var document: Node?
     weak var windowDocument: WindowDocument? {
         didSet { windowDocument?.currentURL = documentURL }
     }
@@ -87,9 +89,18 @@ final class DocumentLocation {
     func updateFragment(_ destination: URL, replace: Bool) {
         let old = url
         pendingScroll = .fragment(destination.fragment(percentEncoded: true) ?? "")
-        guard old.absoluteString != destination.absoluteString else { return }
-        history.update(destination, state: nil, replace: replace)
+        if old.absoluteString != destination.absoluteString {
+            history.update(destination, state: nil, replace: replace)
+        }
+        indicateTarget()
         if old.fragment != destination.fragment { fragmentChanged?(old, destination) }
+    }
+
+    /// HTML §7.4.6.4. The end of parsing and each navigation within the document choose the target
+    /// element. `pushState()` and later changes to the tree keep it.
+    func indicateTarget() {
+        guard let document else { return }
+        document.targetElement = url.fragment(percentEncoded: true).flatMap(document.elementIndicated)
     }
 
     func restoreScroll() {

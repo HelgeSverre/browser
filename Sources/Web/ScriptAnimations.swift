@@ -1223,8 +1223,8 @@ final class ScriptAnimations {
 
     private static let extraShorthandNames: Set<String> = [
         "border-inline-start", "border-inline-end", "border-block-start", "border-block-end",
-        "scroll-margin-block-start", "scroll-padding-block-start",
         "white-space", "text-wrap", "grid-area", "grid-row", "grid-column",
+        "grid", "grid-template", "place-content", "place-items", "place-self",
         "-webkit-appearance", "-webkit-user-select", "-webkit-mask",
         "-webkit-mask-image", "-webkit-mask-position", "-webkit-mask-size", "-webkit-mask-repeat",
     ]
@@ -1251,7 +1251,7 @@ final class ScriptAnimations {
             if isShorthandOrAlias(canonical) {
                 shorthands.append((canonical, normalized))
             } else {
-                longhands.append((canonical, normalized))
+                longhands.append((canonical, StyleSheet.cascadedValue(normalized, for: canonical)))
             }
         }
         var result: [(name: String, value: String)] = []

@@ -58,6 +58,9 @@ extension Box {
     fileprivate var isTableChild: Bool { isTableTrack || isTableCaption }
 
     fileprivate var needsTableParent: Bool { isTableCell || isTableChild }
+
+    /// Holds only its table layout. The boxes inside inherit from the nearest box of an element.
+    var isAnonymousBox: Bool { node.tag == "#anonymous-box" }
 }
 
 extension Engine {
@@ -119,7 +122,7 @@ extension Engine {
                 style[property] = parent.style[property]
             }
             let wrapper = Box(
-                node: Node(tag: "#anonymous-table-box"),
+                node: Node(tag: "#anonymous-box"),
                 style: style,
                 parent: parent,
                 engine: self

@@ -294,4 +294,44 @@ import Testing
             viewport: CGSize(width: 400, height: 300)
         )
     }
+
+    @Test func transformsMoveClientRectsOfTheBoxItsChildrenAndRanges() async throws {
+        try await check(
+            """
+            <style>
+              body { margin: 0 }
+              #box { position: absolute; left: 100px; top: 100px; width: 40px; height: 20px }
+              #child { position: absolute; left: 10px; top: 0; width: 10px; height: 10px }
+            </style>
+            <div id=box><div id=child></div></div>
+            """,
+            """
+            const box = document.getElementById("box"), child = document.getElementById("child");
+            const range = document.createRange();
+            range.selectNode(child);
+            const read = r => [r.x, r.y, r.width, r.height].map(Math.round).join();
+            // The transform origin is (120, 110). The child is up to 10 pixels left of and above it.
+            const cases = [
+              ["transform: rotate(90deg)", "110,90,20,40", "120,100,10,10"],
+              ["rotate: 90deg", "110,90,20,40", "120,100,10,10"],
+              ["transform: scale(.5)", "110,105,20,10", "115,105,5,5"],
+              ["scale: .5", "110,105,20,10", "115,105,5,5"],
+              ["transform: matrix(2, 0, 0, 1, 10, 0)", "90,100,80,20", "110,100,20,10"],
+              ["rotate: 90deg; scale: .5", "115,100,10,20", "120,105,5,5"],
+              ["transform: rotate(90deg); transform-origin: 0 0", "80,100,20,40", "90,110,10,10"],
+              ["", "100,100,40,20", "110,100,10,10"],
+            ];
+            for (const [style, outer, inner] of cases) {
+              box.style.cssText = style;
+              const found = [
+                box.getBoundingClientRect(), box.getClientRects()[0], child.getBoundingClientRect(),
+                range.getBoundingClientRect(), range.getClientRects()[0]
+              ].map(read).join("|");
+              check(found === [outer, outer, inner, inner, inner].join("|"), style + ": " + found);
+              check(box.offsetWidth === 40 && child.offsetLeft === 10, "layout size " + style);
+            }
+            """,
+            viewport: CGSize(width: 400, height: 300)
+        )
+    }
 }

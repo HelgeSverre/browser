@@ -1236,6 +1236,7 @@ extension Page {
         }
         selectedFiles[ObjectIdentifier(node)] = loaded
         node.formControlStateChanged()
+        node.userActionState.insert(.interacted)
         try await withTaskExecutorPreference(DocumentExecutor.shared, isolation: isolation) {
             try await runTask(using: scripts, session: session) {
                 let inputEvent = DOMEvent(type: "input", bubbles: true, cancelable: false)
@@ -1348,7 +1349,7 @@ extension Page {
             if update?.canceled != true {
                 let remaining = self.scroll(
                     in: documentID,
-                    at: hit?.nodeID,
+                    at: hit?.wheelTarget,
                     by: CGVector(dx: deltaX, dy: deltaY),
                     layout: layout
                 )
@@ -1456,10 +1457,7 @@ extension Page {
         _ = clientGeometry?.scrollIntoView(
             node,
             block: .center,
-            inline: .center,
-            computedStyle: { [weak self] target, pseudo in
-                self?.computedStyle(for: target, pseudoElement: pseudo) ?? [:]
-            }
+            inline: .center
         )
         return clientGeometry?.viewport?.scroll ?? 0
     }
