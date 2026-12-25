@@ -1875,6 +1875,82 @@ final class RendererTests: XCTestCase {
         }
     }
 
+    func testRoundedDashedAndDottedBordersPaintCornerArcs() throws {
+        let document = HTMLParser.parse("<div></div>")
+        let white: [UInt8] = [255, 255, 255, 255]
+        let blue: [UInt8] = [0, 0, 255, 255]
+        let red: [UInt8] = [255, 0, 0, 255]
+        let viewport = CGSize(width: 80, height: 80)
+
+        let dashedCSS = """
+            body { margin: 0 }
+            div { box-sizing: border-box; width: 80px; height: 80px;
+                  border: 4px dashed #0000ff; border-radius: 24px }
+            """
+        let dottedCSS = """
+            body { margin: 0 }
+            div { box-sizing: border-box; width: 80px; height: 80px;
+                  border: 4px dotted #ff0000; border-radius: 24px }
+            """
+        let circleCSS = """
+            body { margin: 0 }
+            div { box-sizing: border-box; width: 64px; height: 64px;
+                  border: 4px dotted #ff0000; border-radius: 50% }
+            """
+
+        // Sample arc pixels around the top-left corner centerline.
+        func cornerSamples(_ image: CGImage, center: CGFloat, radius: CGFloat) -> [[UInt8]] {
+            (1...19).map { step in
+                let t = (Double(step) / 20.0) * (.pi / 2)
+                let x = Int((center - radius * sin(t)).rounded())
+                let y = Int((center - radius * cos(t)).rounded())
+                return pixel(image, x: x, y: y)
+            }
+        }
+
+        let dashedList = LayoutEngine.render(document, css: dashedCSS, viewport: viewport, scale: 1)
+            .displayList
+        let groupCount = dashedList.commands.filter {
+            if case .group = $0 { return true }
+            return false
+        }.count
+        XCTAssertGreaterThanOrEqual(groupCount, 4)
+
+        let dottedList = LayoutEngine.render(document, css: dottedCSS, viewport: viewport, scale: 1)
+            .displayList
+        let dotFillCount = dottedList.commands.filter {
+            if case .fill(_, _, let radii) = $0, radii != .zero { return true }
+            return false
+        }.count
+        XCTAssertGreaterThan(dotFillCount, 8)
+
+        let circleList = LayoutEngine.render(
+            document,
+            css: circleCSS,
+            viewport: CGSize(width: 64, height: 64),
+            scale: 1
+        ).displayList
+
+        for (list, ink, center, radius) in [
+            (dashedList, blue, CGFloat(24), CGFloat(22)),
+            (dottedList, red, CGFloat(24), CGFloat(22)),
+            (circleList, red, CGFloat(32), CGFloat(30)),
+        ] {
+            func check(_ image: CGImage) {
+                let samples = cornerSamples(image, center: center, radius: radius)
+                let hasInk = samples.contains { $0[0] == ink[0] && $0[1] == ink[1] && $0[2] == ink[2] }
+                let hasGap = samples.contains(white)
+                XCTAssertTrue(hasInk, "expected ink along rounded corner arc")
+                XCTAssertTrue(hasGap, "expected gaps along rounded corner arc")
+                XCTAssertEqual(pixel(image, x: Int(center), y: Int(center)), white)
+            }
+            check(try SoftwareRenderer.render(list, scale: 1))
+            if MTLCreateSystemDefaultDevice() != nil {
+                check(try MetalRenderer().render(list, scale: 1))
+            }
+        }
+    }
+
     func testMetalCompositorRendersAnInsideStroke() throws {
         try requireMetal()
         let list = DisplayList(
