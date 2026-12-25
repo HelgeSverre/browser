@@ -287,7 +287,7 @@ extension ScriptBridge {
                 cached = (text, value)
                 node.setAttribute("style", value: text)
                 if node.root(composed: true) === document { styleAttributesChanged = true }
-                invalidateLayout(rendering: node)
+                invalidateLayout(rendering: node, reason: "style-attribute")
             }
         )
     }

@@ -638,6 +638,7 @@ extension Page {
     /// The provisional document can paint local styles before embedding
     /// policies exist. Scripted srcdoc uses the navigation path once they do.
     func prepareInlineFrameDocument(inheriting parent: Page, element: Node) {
+        forcedLayoutTrace = parent.forcedLayoutTrace
         installClientGeometry(viewport: nil)
         clientGeometry?.measureInitialViewport = { [weak self, weak parent, weak element] in
             guard let self, let element,

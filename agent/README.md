@@ -10,6 +10,7 @@ Work from a [GitHub issue](https://github.com/HelgeSverre/browser/issues) with a
 * [Release procedure](release.md) covers tag checks and signing.
 * [Driving the built shell](qa/README.md) repeats the live run of the shell with real input: test pages, a local server and a driver for the accessibility tree, keys and the pointer.
 * [Remote browser automation](automation.md) documents `--remote-debugging-port`, `--headless`, CDP (`agent-browser`), and WebDriver BiDi (`browse`).
+* `swift run -c release Benchmarks --page <url> [--trace-layouts]` measures a scripted navigation's milestones (`response-end`, `dom-content-loaded`, `load`, Metal readback); `--trace-layouts` counts and summarizes forced synchronous layouts and their triggers even if the page fails before `load`.
 
 ## Regression protocol
 

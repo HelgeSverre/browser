@@ -124,16 +124,24 @@ final class ScriptBridge {
         layoutRequired = true
     }
 
-    func invalidateLayout(changingChildrenOf parent: Node? = nil, previous: [Node]? = nil) {
+    func invalidateLayout(
+        changingChildrenOf parent: Node? = nil,
+        previous: [Node]? = nil,
+        reason: String? = nil
+    ) {
         layoutRequired = true
-        clientGeometry?.invalidate(changingChildrenOf: parent, previous: previous)
+        clientGeometry?.invalidate(
+            changingChildrenOf: parent,
+            previous: previous,
+            reason: reason ?? (parent != nil ? "child-list" : "dom")
+        )
         cachedNames = nil
         authorSheets.invalidate()
     }
 
     var styleAttributesChanged = false {
         didSet {
-            if styleAttributesChanged { clientGeometry?.invalidate() }
+            if styleAttributesChanged { clientGeometry?.invalidate(reason: "style-attribute") }
         }
     }
     let clientGeometry: ClientGeometry?
@@ -142,7 +150,7 @@ final class ScriptBridge {
     var needsPaint = false
     var animatedStylesChanged = false {
         didSet {
-            if animatedStylesChanged { clientGeometry?.invalidate() }
+            if animatedStylesChanged { clientGeometry?.invalidate(reason: "animation") }
         }
     }
     var scrollWake: AsyncStream<Void>.Continuation?

@@ -56,10 +56,18 @@ enum PageBenchmark {
         var identity: Identity?
         var native: [Sample] = []
         var reference: [Sample] = []
+        var lastTrace: ForcedLayoutTrace?
+        defer {
+            if let lastTrace {
+                FileHandle.standardError.write(Data((lastTrace.summary() + "\n").utf8))
+            }
+        }
         for round in -options.warmups..<options.samples {
             if round == 0, let seconds = options.profile {
                 try await Runner.profile("page", seconds: seconds) {
-                    try await browserSample(url, renderer: renderer).check(against: identity)
+                    let trace = options.traceLayouts ? ForcedLayoutTrace() : nil
+                    if let trace { lastTrace = trace }
+                    try await browserSample(url, renderer: renderer, trace: trace).check(against: identity)
                 }
                 return
             }
@@ -68,7 +76,9 @@ enum PageBenchmark {
             let chromeFirst = !round.isMultiple(of: 2)
             var other: Sample?
             if let chrome, chromeFirst { other = try await chromeSample(url, client: chrome) }
-            let sample = try await browserSample(url, renderer: renderer)
+            let trace = options.traceLayouts ? ForcedLayoutTrace() : nil
+            if let trace { lastTrace = trace }
+            let sample = try await browserSample(url, renderer: renderer, trace: trace)
             try sample.check(against: identity)
             identity = sample.identity
             if let chrome, !chromeFirst { other = try await chromeSample(url, client: chrome) }
@@ -114,7 +124,11 @@ enum PageBenchmark {
         )
     }
 
-    private static func browserSample(_ url: URL, renderer: MetalRenderer) async throws -> Sample {
+    private static func browserSample(
+        _ url: URL,
+        renderer: MetalRenderer,
+        trace: ForcedLayoutTrace? = nil
+    ) async throws -> Sample {
         let log = NetworkLog()
         log.isRecording = true
         let session = BrowserSession()
@@ -127,7 +141,8 @@ enum PageBenchmark {
                 networkLog: log,
                 history: NavigationHistory(),
                 observeIcons: true,
-                completion: .windowLoad()
+                completion: .windowLoad(),
+                forcedLayoutTrace: trace
             )
         )
         defer { page.close() }
