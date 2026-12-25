@@ -223,6 +223,30 @@ struct ScriptPolicy: Sendable {
         mediaPolicy(isVideo: true)
     }
 
+    var textTrackPolicy: ResourceRequestPolicy {
+        ResourceRequestPolicy(
+            checkRequest: { url in
+                guard url.user == nil, url.password == nil,
+                    url.scheme?.lowercased() == "data" || matchesCSPOrigin(url, documentURL)
+                        || (url.isWebAddress && documentURL.isWebAddress
+                            && embedderPolicy != "credentialless")
+                else { return false }
+                return mediaLists.allSatisfy { $0.allowsExternal(url, documentURL: documentURL) }
+            },
+            checkResponse: { response in
+                guard response.url.isWebAddress else { return true }
+                guard matchesCSPOrigin(response.url, documentURL) || allowsEmbedding(response) else {
+                    return false
+                }
+                guard (200..<300).contains(response.status) else { return true }
+                guard let type = response.mimeType else { return false }
+                return type == "text/vtt" || type == "text/plain"
+            },
+            documentURL: documentURL,
+            filter: network?.filter
+        )
+    }
+
     func allowsMediaSource(_ url: URL) -> Bool {
         url.scheme == "blob"
             && mediaLists.allSatisfy {

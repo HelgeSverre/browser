@@ -248,6 +248,13 @@ final class ScriptBridge {
     lazy var stylePropertyMaps = installStylePropertyMaps()
     lazy var tokenListPrototype = installTokenListPrototype()
     private(set) lazy var timeRangesPrototype = ScriptTimeRanges.install(in: context)
+    private(set) lazy var mediaErrorPrototype = installMediaErrorPrototype()
+    private(set) lazy var videoPlaybackQualityPrototype = installVideoPlaybackQualityPrototype()
+    private(set) lazy var pipInterfaces = installPictureInPictureInterfaces()
+    let textTracks = ScriptTextTracks()
+    let videoFrames = ScriptVideoFrameCallbacks()
+    weak var pictureInPictureElement: Node?
+    var pipWindowObject: JSObject?
     lazy var locationPrototype = context.installHostInterface("Location")
     let textEncoding: TextEncodingInstaller
     let webAssembly: WebAssemblyHost
@@ -492,6 +499,10 @@ final class ScriptBridge {
         _ = stylePropertyMaps
         _ = tokenListPrototype
         _ = timeRangesPrototype
+        _ = mediaErrorPrototype
+        _ = videoPlaybackQualityPrototype
+        _ = pipInterfaces
+        textTracks.install(in: self)
         window.hostState = windowTarget
         for type in Self.globalEventHandlerTypes {
             eventListeners.installHandler(type, on: window, target: windowTarget)
@@ -687,6 +698,7 @@ final class ScriptBridge {
         }
         if let frame = mediaPresentation.nextDeadline { deadline = min(deadline ?? frame, frame) }
         if let event = audio.nextDeadline { deadline = min(deadline ?? event, event) }
+        if let event = textTracks.nextDeadline { deadline = min(deadline ?? event, event) }
         if includingVideo {
             if let event = video.nextDeadline { deadline = min(deadline ?? event, event) }
             if let event = mediaSources.nextDeadline { deadline = min(deadline ?? event, event) }
@@ -867,6 +879,8 @@ final class ScriptBridge {
             event <= (timers.nextDeadline ?? event), event <= (fetches.nextDeadline ?? event)
         {
             try audio.deliver(in: self, session: session)
+        } else if let event = textTracks.nextDeadline, event <= timers.now() {
+            try textTracks.deliver(in: self, session: session)
         } else if try fetches.deliver(before: timers.nextDeadline, now: timers.now(), in: context) {
             preferDueTask = false
         } else {
@@ -909,6 +923,7 @@ final class ScriptBridge {
             if needsLayout { try audio.reconcile(in: context) }
             try video.reconcile(in: self)
             try mediaPresentation.reconcile(in: self)
+            textTracks.registerAllTracks(in: document, bridge: self)
             while true {
                 let result = try context.withExceptionCapture { take in
                     try context.performMicrotaskCheckpoint { error in
@@ -954,6 +969,10 @@ final class ScriptBridge {
         isClosed = true
         endAutomationWaits()
         video.close()
+        videoFrames.close()
+        textTracks.close()
+        pictureInPictureElement = nil
+        pipWindowObject = nil
         mediaSources.close()
         pendingScrolls.removeAll()
         scrollDeadline = nil
@@ -1010,6 +1029,9 @@ final class ScriptBridge {
             name == "src" || name == "srcset" || name == "sizes" || name == "loading"
         {
             imageRequests.sourceDidChange(node)
+        }
+        if node.tag == "track", node.namespace == .html {
+            textTracks.attributeDidChange(name, on: node, in: self)
         }
         if name == "src", node["src"] != nil { prepareInsertedScript(node) }
         if node.hasOnlyStyleEffects(for: name) {

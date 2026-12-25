@@ -2330,9 +2330,11 @@ public final class Page {
             scripts.canvases.observe { wake.yield() }
             let hasAudio = audio.observeTasks(wake)
             let hasVideo = scripts.video.observeTasks(wake)
+            let hasTracks = scripts.textTracks.observeTasks(wake)
             fetching =
                 fetching || scripts.fetches.hasPending
                 || scripts.workers?.hasPending == true || scripts.webAudio.hasPending || hasAudio || hasVideo
+                || hasTracks
             if waitForPaint {
                 scripts.scrollWake = wake
                 scripts.intersectionObservers.wake = wake
