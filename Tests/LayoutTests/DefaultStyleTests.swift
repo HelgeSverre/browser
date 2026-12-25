@@ -86,6 +86,19 @@ struct DefaultStyleTests {
         #expect((rule.backgroundColor?.w ?? 0) == (isFilled ? 1 : 0))
     }
 
+    @Test(arguments: [
+        ("", "center"), ("table { text-align:right }", "right"), ("tr { text-align:left }", "left"),
+        ("table { text-align:right } tr { text-align:start }", "center"),
+        ("table { text-align:end }", "end"), ("th { text-align:match-parent }", "left"),
+        ("th { text-align:end }", "end"),
+    ])
+    func headerCellsAreCenteredUnlessTheParentIsAligned(css: String, expected: String) throws {
+        let tree = boxes("<table><caption>x</caption><tr><th>x</table>", css: css)
+        #expect(tree["th"]?["text-align"] == expected)
+        #expect(tree["th"]?["font-weight"] == "700")
+        #expect(tree["caption"]?["text-align"] == "center")
+    }
+
     @Test(arguments: ["button", "input", "select", "textarea"])
     func controlsDoNotInheritTextStyles(tag: String) throws {
         let css = """

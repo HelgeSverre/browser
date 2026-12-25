@@ -1235,7 +1235,7 @@ public struct StyleSheet: Sendable {
                 applyAll(resets, to: &candidates, inheriting: parent)
             }
             result = cascadedValues(candidates, inheriting: parent, needingElement: &needingElement)
-            for name in ["font-family", "font-size", "padding-left", "padding-right"] {
+            for name in ["font-family", "font-size", "padding-left", "padding-right", "text-align"] {
                 winners[name] = Candidate.winner(candidates[name] ?? [])
             }
         } else {
@@ -1275,6 +1275,10 @@ public struct StyleSheet: Sendable {
             let rtl = parent["direction"] == "rtl"
             result["text-align"] =
                 switch inherited {
+                // HTML §15.3.10. Only the default style of header cells declares this value. They are
+                // centered unless the parent sets another alignment.
+                case _ where winners["text-align"]?.origin == .userAgent:
+                    inherited == "start" ? "center" : inherited
                 case "start": rtl ? "right" : "left"
                 case "end": rtl ? "left" : "right"
                 default: inherited
@@ -1772,7 +1776,7 @@ private func presentationDeclarations(_ node: Node) -> [Declaration] {
 
 let inheritedProperties = svgPaintProperties.union([
     "-webkit-text-fill-color",
-    "accent-color", "caption-side", "color", "color-scheme", "cursor", "pointer-events",
+    "accent-color", "border-spacing", "caption-side", "color", "color-scheme", "cursor", "pointer-events",
     "direction",
     "font-family",
     "font-size", "font-style",

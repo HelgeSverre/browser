@@ -22,7 +22,7 @@ let userAgentCSS = """
     slot { display:contents }
     [dir=ltr i] { direction:ltr }
     [dir=rtl i] { direction:rtl }
-    center { text-align:center }
+    center,caption { text-align:center }
     p,dir,menu,ol,ul,dl,pre,blockquote,figure { margin-top:1em; margin-bottom:1em }
     :is(dir,dl,menu,ol,ul) dir,:is(dir,dl,menu,ol,ul) dl,:is(dir,dl,menu,ol,ul) menu,:is(dir,dl,menu,ol,ul) ol,:is(dir,dl,menu,ol,ul) ul { margin-top:0; margin-bottom:0 }
     blockquote,figure { margin-left:40px; margin-right:40px }
@@ -58,7 +58,10 @@ let userAgentCSS = """
     pre,code,kbd,samp,tt { font-family:monospace }
     pre { white-space:pre }
     nobr { white-space:nowrap }
-    table { display:table; box-sizing:border-box; text-indent:0 }
+    table { display:table; box-sizing:border-box; border-spacing:2px; text-indent:0 }
+    thead,tbody,tfoot,table > tr { vertical-align:middle }
+    tr,td,th { vertical-align:inherit }
+    th { text-align:match-parent }
     td,th { display:table-cell }
     tbody { display:table-row-group }
     thead { display:table-header-group }

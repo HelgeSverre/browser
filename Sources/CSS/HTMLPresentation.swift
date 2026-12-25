@@ -5,6 +5,8 @@ func htmlPresentation(_ node: Node) -> [Declaration] {
     switch node.tag {
     case "ol", "ul", "li": listPresentation(node)
     case "hr": rulePresentation(node)
+    case "table": tablePresentation(node)
+    case "thead", "tbody", "tfoot", "tr", "td", "th": tablePartPresentation(node)
     default: []
     }
 }
@@ -33,6 +35,19 @@ private func rulePresentation(_ node: Node) -> [Declaration] {
     case nil: break
     }
     return result
+}
+
+/// HTML §15.3.10.
+private func tablePresentation(_ node: Node) -> [Declaration] {
+    guard let spacing = node.htmlInteger("cellspacing"), spacing >= 0 else { return [] }
+    return [hint("border-spacing", "\(spacing)px")]
+}
+
+private func tablePartPresentation(_ node: Node) -> [Declaration] {
+    guard let alignment = node["valign"]?.asciiLowercased,
+        ["top", "middle", "bottom", "baseline"].contains(alignment)
+    else { return [] }
+    return [hint("vertical-align", alignment)]
 }
 
 /// HTML §2.4.6. The rules for parsing a legacy color value give almost any text a color.
