@@ -863,6 +863,73 @@ private final class CoordinationStubProtocol: URLProtocol, @unchecked Sendable {
         #expect(result == "ok", Comment(rawValue: result))
     }
 
+    @Test func originPrivateFileHandleCreateWritableStagesCommitsAbortsAndLocks() async throws {
+        let origin = uniqueOrigin(prefix: "origin-private-writable")
+        let session = CoordinationStubProtocol.makeSession()
+        CoordinationStubProtocol.register(
+            "\(origin)writable-worker.js",
+            headers: ["Content-Type": "application/javascript"],
+            body: """
+                (async () => {
+                  const root = await navigator.storage.getDirectory();
+                  const file = await root.getFileHandle("doc.bin", { create: true });
+                  const w = await file.createWritable({ keepExistingData: true });
+                  let syncLocked = "none";
+                  try { await file.createSyncAccessHandle(); } catch (e) { syncLocked = e.name; }
+                  await w.write({ type: "seek", position: 5 });
+                  await w.write("!");
+                  await w.close();
+                  postMessage({ syncLocked });
+                })().catch(error => postMessage({ error: error.name + ":" + error.message }));
+                """
+        )
+        let result = try await runPage(
+            """
+            const root = await navigator.storage.getDirectory();
+            const file = await root.getFileHandle("doc.bin", { create: true });
+
+            // Atomic staging: getFile() does not observe uncommitted writes, and abort() discards them.
+            const aborted = await file.createWritable();
+            assert(aborted instanceof FileSystemWritableFileStream, "writable instance");
+            await aborted.write("discard");
+            assertEq(await (await file.getFile()).text(), "", "uncommitted write invisible");
+            await aborted.abort();
+            assertEq(await (await file.getFile()).text(), "", "aborted write discarded");
+
+            // Write string, BufferSource, Blob, seek, zero-pad, and WriteParams, then commit on close().
+            const stream = await file.createWritable();
+            await stream.write("ab");
+            await stream.write(new Uint8Array([99]));
+            await stream.write(new Blob(["d"]));
+            await stream.write({ type: "write", position: 6, data: "g" });
+            await stream.write({ type: "truncate", size: 5 });
+            await stream.seek(4);
+            await stream.write("e");
+            await stream.close();
+            assertEq(await (await file.getFile()).text(), "abcde", "committed bytes");
+
+            // keepExistingData: false (default) starts from empty buffer; true preserves existing bytes.
+            const kept = await file.createWritable({ keepExistingData: true });
+            await kept.write({ type: "write", position: 1, data: "B" });
+            await kept.close();
+            assertEq(await (await file.getFile()).text(), "aBcde", "keepExistingData preserved");
+
+            // Worker createWritable locks against createSyncAccessHandle and commits across realms.
+            const workerResult = await new Promise((resolve, reject) => {
+              const worker = new Worker("/writable-worker.js");
+              worker.onmessage = event => { worker.terminate(); resolve(event.data); };
+              worker.onerror = event => reject(new Error(event.message || "worker error"));
+            });
+            assert(!workerResult.error, "worker error: " + workerResult.error);
+            assertEq(workerResult.syncLocked, "NoModificationAllowedError", "writable locks sync handle");
+            assertEq(await (await file.getFile()).text(), "aBcde!", "worker writable visible to window");
+            """,
+            url: origin,
+            session: session
+        )
+        #expect(result == "ok", Comment(rawValue: result))
+    }
+
     // MARK: - Permissions
 
     @Test func permissionsQueryAndPermissionStatusBehavior() async throws {

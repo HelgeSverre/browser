@@ -432,4 +432,52 @@ extension ScriptWebAudioTests {
         #expect(try scripts.context.evaluate("read()").description == "0.5")
         #expect(page.diagnostics.isEmpty)
     }
+
+    @Test func offlineOscillatorThroughCompressorSatisfiesStandardInvariants() async throws {
+        let title = try await render(
+            """
+            let comp;
+            const [rendered] = await offline(1, 12000, context => {
+              const osc = context.createOscillator();
+              osc.type = 'triangle';
+              osc.frequency.value = 440;
+              comp = new DynamicsCompressorNode(context, {
+                threshold: -24, knee: 30, ratio: 12, attack: 0.003, release: 0.25
+              });
+              osc.start(0);
+              return osc.connect(comp);
+            });
+            // Instant attack/release/hard-knee edge case must remain finite (no NaN/Inf).
+            const [instant] = await offline(1, 2048, context => {
+              const osc = context.createOscillator();
+              osc.type = 'sine';
+              osc.frequency.value = 1000;
+              const hard = new DynamicsCompressorNode(context, {
+                threshold: -12, knee: 0, ratio: 4, attack: 0, release: 0
+              });
+              osc.start(0);
+              return osc.connect(hard);
+            });
+            const preDelaySilent = rendered.slice(0, 288).every(sample => sample === 0);
+            const hasSignal = rendered.slice(288).some(sample => Math.abs(sample) > 0.01);
+            const allFinite = rendered.every(Number.isFinite) && instant.every(Number.isFinite);
+            // Count positive zero-crossings in steady state [4000..8800] (0.1 s -> ~44 cycles at 440 Hz).
+            let crossings = 0;
+            let steadyPeak = 0;
+            for (let i = 4000; i < 8800; i++) {
+              steadyPeak = Math.max(steadyPeak, Math.abs(rendered[i]));
+              if (rendered[i - 1] <= 0 && rendered[i] > 0) crossings++;
+            }
+            document.title = [
+              preDelaySilent,
+              hasSignal,
+              allFinite,
+              comp.reduction < -1,
+              steadyPeak > 0.1 && steadyPeak < 1.0,
+              crossings >= 43 && crossings <= 45,
+            ].join('|');
+            """
+        )
+        #expect(title == "true|true|true|true|true|true")
+    }
 }
