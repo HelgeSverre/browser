@@ -559,7 +559,7 @@ package enum CSSInterpolation {
     private static let nonLinearMathFunctions: [String] = [
         "min(", "max(", "clamp(", "round(", "mod(", "rem(", "abs(", "sign(",
         "sin(", "cos(", "tan(", "asin(", "acos(", "atan(", "atan2(",
-        "sqrt(", "pow(", "hypot(", "log(", "exp(",
+        "sqrt(", "pow(", "hypot(", "log(", "exp(", "progress(",
     ]
 
     private static func containsNonLinearMathFunction(_ lower: String) -> Bool {

@@ -8,8 +8,8 @@ struct CSSMathValue {
     /// In the canonical unit of the type: pixels, degrees, seconds, hertz, dots per pixel or percent.
     fileprivate(set) var number: Double
     fileprivate(set) var type: CSSNumericType
-    /// Whether another font, viewport, container or percentage basis could change the value.
-    fileprivate(set) var isContextual = false
+    /// Whether another font, viewport or container could change the value.
+    fileprivate(set) var isRelative = false
 
     /// Nil if the value has another type. A plain number has no base type.
     func value(as base: CSSNumericType.Base?) -> Double? { type.matches(base) ? number : nil }
@@ -134,6 +134,11 @@ private struct CSSMathParser {
             && isDigit(bytes[position + 1])
     }
 
+    private var startsNumber: Bool {
+        let isSigned = peek == UInt8(ascii: "+") || peek == UInt8(ascii: "-")
+        return isNumber(at: isSigned ? position + 1 : position)
+    }
+
     private func text(_ range: Range<Int>) -> String {
         String(decoding: UnsafeBufferPointer(rebasing: bytes[range]), as: UTF8.self)
     }
@@ -151,6 +156,9 @@ private struct CSSMathParser {
     }
 
     // MARK: Grammar
+
+    // Nested calculations recur through `sum`, `product` and `operand`, so these leave the work with
+    // values to other functions, which keeps their stack frames small.
 
     private mutating func sum() -> CSSMathValue? {
         guard var value = product() else { return nil }
@@ -171,46 +179,63 @@ private struct CSSMathParser {
         while let sign = peek, sign == UInt8(ascii: "*") || sign == UInt8(ascii: "/") {
             position += 1
             skipSpace()
-            guard var right = operand(isNested: true) else { return nil }
+            guard let right = operand(isNested: true),
+                multiply(&value, right, inverted: sign == UInt8(ascii: "/"))
+            else { return nil }
             skipSpace()
-            if sign == UInt8(ascii: "/") {
-                value.number /= right.number
-                right.type = right.type.inverted
-            } else {
-                value.number *= right.number
-            }
-            guard let type = CSSNumericType.multiplying(value.type, right.type) else { return nil }
-            value.type = type
-            value.isContextual = value.isContextual || right.isContextual
         }
         return value
+    }
+
+    private func multiply(_ value: inout CSSMathValue, _ other: CSSMathValue, inverted: Bool) -> Bool {
+        guard let type = CSSNumericType.multiplying(value.type, inverted ? other.type.inverted : other.type)
+        else { return false }
+        if inverted { value.number /= other.number } else { value.number *= other.number }
+        value.type = type
+        value.isRelative = value.isRelative || other.isRelative
+        return true
     }
 
     /// Whether both have the same type, so that they can be added or compared.
     private func combine(_ value: inout CSSMathValue, _ other: CSSMathValue) -> Bool {
         guard value.type == other.type else { return false }
-        value.isContextual = value.isContextual || other.isContextual
+        value.isRelative = value.isRelative || other.isRelative
         return true
     }
 
     /// Leaves the space after the operand in place.
     private mutating func operand(isNested: Bool) -> CSSMathValue? {
-        guard stack.hasSpace, let first = peek else { return nil }
-        let isSigned = first == UInt8(ascii: "+") || first == UInt8(ascii: "-")
-        if isNumber(at: isSigned ? position + 1 : position) { return dimension() }
-        if isNested, first == UInt8(ascii: "(") {
+        guard stack.hasSpace else { return nil }
+        guard entersCalculation(isNested: isNested) else { return atom(isNested: isNested) }
+        let value = sum()
+        guard peek == UInt8(ascii: ")") else { return nil }
+        position += 1
+        return value
+    }
+
+    /// Consumes the start of `calc()` or, inside of another function, of parentheses.
+    private mutating func entersCalculation(isNested: Bool) -> Bool {
+        if isNested, peek == UInt8(ascii: "(") {
             position += 1
-            skipSpace()
-            return closing(sum())
+        } else if position + 4 < bytes.count, bytes[position + 4] == UInt8(ascii: "("),
+            bytes[position] | 0x20 == UInt8(ascii: "c"), bytes[position + 1] | 0x20 == UInt8(ascii: "a"),
+            bytes[position + 2] | 0x20 == UInt8(ascii: "l"), bytes[position + 3] | 0x20 == UInt8(ascii: "c")
+        {
+            position += 5
+        } else {
+            return false
         }
+        skipSpace()
+        return true
+    }
+
+    private mutating func atom(isNested: Bool) -> CSSMathValue? {
+        if startsNumber { return dimension() }
         guard let name = identifier() else { return nil }
-        if peek == UInt8(ascii: "(") {
-            position += 1
-            skipSpace()
-            return function(name)
-        }
-        guard isNested, let number = context.keywords[name] ?? Self.constant(name) else { return nil }
-        return CSSMathValue(number: number, type: CSSNumericType())
+        guard peek == UInt8(ascii: "(") else { return isNested ? constant(name) : nil }
+        position += 1
+        skipSpace()
+        return function(name)
     }
 
     private mutating func closing(_ value: CSSMathValue?) -> CSSMathValue? {
@@ -219,14 +244,18 @@ private struct CSSMathParser {
         return value
     }
 
-    private static func constant(_ name: String) -> Double? {
-        switch name {
-        case "pi": Double.pi
-        case "e": M_E
-        case "infinity": Double.infinity
-        case "-infinity": -Double.infinity
-        case "nan": Double.nan
-        default: nil
+    private func constant(_ name: String) -> CSSMathValue? {
+        let number: Double? =
+            switch name {
+            case "pi": .pi
+            case "e": M_E
+            case "infinity": .infinity
+            case "-infinity": -.infinity
+            case "nan": .nan
+            default: nil
+            }
+        return (context.keywords[name] ?? number).map {
+            CSSMathValue(number: $0, type: CSSNumericType())
         }
     }
 
@@ -238,7 +267,7 @@ private struct CSSMathParser {
         if peek == UInt8(ascii: "%") {
             position += 1
             if let basis = context.percentageBasis {
-                return CSSMathValue(number: number * basis / 100, type: .length, isContextual: true)
+                return length(number * basis / 100, from: number)
             }
             return CSSMathValue(number: number, type: .percent)
         }
@@ -247,12 +276,18 @@ private struct CSSMathParser {
         let unit = text(start..<position).asciiLowercased
         if unit == "px" { return CSSMathValue(number: number, type: .length) }
         if case .length(let pixels)? = context.lengths.dimension(number, unit: unit, percentageBasis: 0) {
-            return CSSMathValue(number: pixels, type: .length, isContextual: !CSSUnit.isAbsolute(unit))
+            return length(pixels, from: number, isRelative: !CSSUnit.isAbsolute(unit))
         }
         guard unit != "fr", CSSUnit.isAbsolute(unit), let type = CSSNumericType(unit: unit) else {
             return nil
         }
         return CSSMathValue(number: CSSUnit.canonicalized(number, unit).value, type: type)
+    }
+
+    /// Nil if the basis or the size that the unit refers to is indefinite.
+    private func length(_ pixels: Double, from number: Double, isRelative: Bool = false) -> CSSMathValue? {
+        guard pixels.isFinite || number.isInfinite else { return nil }
+        return CSSMathValue(number: pixels, type: .length, isRelative: isRelative)
     }
 
     /// CSS Syntax §4.3.12.
@@ -303,19 +338,18 @@ private struct CSSMathParser {
 
     private mutating func function(_ name: String) -> CSSMathValue? {
         switch name {
-        case "calc": return closing(sum())
         case "min": return fold(Self.lesser)
         case "max": return fold(Self.greater)
-        case "hypot": return fold(first: { abs($0) }) { Foundation.hypot($0, $1) }
+        case "hypot": return fold(first: { abs($0) }, { Foundation.hypot($0, $1) })
         case "clamp": return clamp()
         case "round": return round()
         case "mod": return binary(Self.modulus)
         case "rem": return binary { $1 == 0 ? .nan : fmod($0, $1) }
         case "abs": return unary { abs($0) }
         case "sign": return unary(as: CSSNumericType()) { $0 > 0 ? 1 : $0 < 0 ? -1 : $0 }
-        case "sin": return trigonometric({ Foundation.sin($0) }, quarters: [0, 1, 0, -1])
-        case "cos": return trigonometric({ Foundation.cos($0) }, quarters: [1, 0, -1, 0])
-        case "tan": return trigonometric({ Foundation.tan($0) }, quarters: [0, .infinity, 0, -.infinity])
+        case "sin": return trigonometric { __sinpi($0) }
+        case "cos": return trigonometric { __cospi($0) }
+        case "tan": return trigonometric { __tanpi($0) }
         case "asin": return numeric(as: .angle) { Foundation.asin($0) * 180 / .pi }
         case "acos": return numeric(as: .angle) { Foundation.acos($0) * 180 / .pi }
         case "atan": return numeric(as: .angle) { Foundation.atan($0) * 180 / .pi }
@@ -378,22 +412,13 @@ private struct CSSMathParser {
         return value
     }
 
-    /// `quarters` holds the exact results for the multiples of 90 degrees.
-    private mutating func trigonometric(
-        _ operation: (Double) -> Double,
-        quarters: [Double]
-    ) -> CSSMathValue? {
+    /// The operation takes multiples of pi, which gives exact results for the common angles in degrees.
+    private mutating func trigonometric(_ operation: (Double) -> Double) -> CSSMathValue? {
         guard var value = closing(sum()) else { return nil }
         if value.type.matches(.angle) {
-            let degrees = fmod(value.number, 360)
-            let quarter = degrees / 90
-            if let exact = Int(exactly: quarter) {
-                value.number = quarters[(exact + 4) % 4]
-            } else {
-                value.number = operation(degrees * .pi / 180)
-            }
+            value.number = operation(fmod(value.number, 360) / 180)
         } else if value.type.matches(nil) {
-            value.number = operation(value.number)
+            value.number = operation(value.number / .pi)
         } else {
             return nil
         }

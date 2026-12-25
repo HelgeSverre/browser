@@ -284,9 +284,7 @@ extension PropertySyntax.Component {
             guard case .length(let px) = CSSLength.absoluteValue(text) else { return nil }
             return CSSPropertyValue.serialize(px) + "px"
         }
-        let context = CSSLength(fontSize: 16, viewport: CGSize(width: 100, height: 100))
-        guard case .length = context.evaluate(text, basis: .nan) else { return nil }
-        return text
+        return CSSMathContext().evaluate(text)?.value(as: .length) == nil ? nil : text
     }
 
     private func normalizePercentage(_ text: String) -> String? {
@@ -301,13 +299,10 @@ extension PropertySyntax.Component {
     {
         guard CSSPropertyValue.mathFunction(text) != nil else { return nil }
         if computationallyIndependent {
-            let context = CSSLength(
-                fontSize: .nan,
-                viewport: CGSize(width: Double.nan, height: Double.nan),
-                rootFontSize: .nan
-            )
-            guard case .length = context.evaluate(text, basis: 100) else { return nil }
-            return text
+            guard let value = CSSMathContext(percentageBasis: 100).evaluate(text), !value.isRelative else {
+                return nil
+            }
+            return value.value(as: .length) == nil ? nil : text
         }
         return CSSLength.acceptsCalculation(text) ? text : nil
     }

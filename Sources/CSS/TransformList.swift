@@ -32,7 +32,8 @@ package struct AbsoluteTransformList {
     }
 
     package init?(_ source: String, length: (String, Axis) -> Double?) {
-        let input = CSSComponentScanner.strippingComments(source).trimmingCSSWhitespace()
+        let input = CSSMathReduction.reducingArguments(CSSComponentScanner.strippingComments(source))
+            .trimmingCSSWhitespace()
         if input.lowercased() == "none" { return }
         let valid = CSSPropertyValue.visitTransforms(input) { name, body in
             let args = CSSComponentScanner.splitTopLevel(body, separator: ",", keepEmptyLast: true)

@@ -1915,7 +1915,8 @@ final class Engine {
             )
             .resolve(size, basis: parent?.fontSize ?? 16)
         {
-            style["font-size"] = "\(pixels)px"
+            // Only a calculation can be negative.
+            style["font-size"] = "\(max(0, pixels))px"
         }
         return style
     }

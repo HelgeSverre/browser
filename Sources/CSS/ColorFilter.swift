@@ -16,7 +16,7 @@ package enum CSSColorFilter: Equatable, Sendable {
     case dropShadow(offsetX: String, offsetY: String, blur: String?, color: String?)
 
     package static func parse(_ source: String) -> [Self]? {
-        let input = source.trimmingCharacters(in: .cssWhitespace)
+        let input = CSSMathReduction.reducingArguments(source).trimmingCharacters(in: .cssWhitespace)
         if input.lowercased() == "none" { return [] }
         var index = input.startIndex
         var result: [Self] = []

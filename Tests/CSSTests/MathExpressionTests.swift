@@ -1,4 +1,5 @@
 import CoreGraphics
+import DOM
 import Testing
 
 @testable import CSS
@@ -30,11 +31,13 @@ struct MathExpressionTests {
         #expect(abs(try #require(evaluate(text, .length)) - pixels) < 1e-9)
     }
 
-    /// The multiples of a right angle are exact, although their radians are not.
+    /// The common angles are exact, although their radians are not.
     @Test func relatesAnglesAndNumbers() {
         #expect(evaluate("sin(90deg)") == 1)
         #expect(evaluate("sin(180deg)") == 0)
         #expect(evaluate("cos(.25turn)") == 0)
+        #expect(evaluate("sin(30deg)") == 0.5)
+        #expect(evaluate("tan(45deg)") == 1)
         #expect(evaluate("calc(1 / tan(90deg))") == 0)
         #expect(abs((evaluate("cos(pi / 3)") ?? 0) - 0.5) < 1e-9)
         #expect(evaluate("asin(1)", .angle) == 90)
@@ -78,12 +81,65 @@ struct MathExpressionTests {
         #expect(context.evaluate("calc(10% * 2)")?.value(as: .percent) == 20)
         #expect(context.evaluate("calc(10% + 1px)") == nil)
         #expect(context.evaluate("calc(R * 2)")?.value(as: nil) == 14)
-        #expect(context.evaluate("calc(1em / 2)")?.isContextual == true)
-        #expect(context.evaluate("calc(1in / 2)")?.isContextual == false)
+        #expect(context.evaluate("calc(1em / 2)")?.isRelative == true)
+        #expect(context.evaluate("calc(1in / 2)")?.isRelative == false)
+        context.percentageBasis = .nan
+        #expect(context.evaluate("calc(10% + 1px)") == nil)
     }
 
     @Test func roundsIntegersTowardPositiveInfinity() {
         #expect([1.5, -1.5, 2.4, -0.6].map(CSSMathValue.integer) == [2, -1, 2, -1])
         #expect(CSSMathValue.integer(1e300) == Int(Int32.max))
+    }
+
+    /// Script reads the specified calculation, but layout and paint read a plain number.
+    @Test(
+        arguments: [
+            ("opacity", "calc(1 / 4)", "0.25"), ("opacity", "calc(25%)", "25%"), ("opacity", "calc(2)", "1"),
+            ("z-index", "calc(2 * -1)", "-2"), ("z-index", "calc(1.5)", "2"), ("order", "calc(-1.5)", "-1"),
+            ("flex-grow", "calc(-1)", "0"), ("flex", "calc(1 + 1) 1 calc(1px + 1px)", "2 1 calc(1px + 1px)"),
+            ("font-weight", "calc(2000)", "1000"), ("aspect-ratio", "calc(4) / calc(3)", "4 / 3"),
+            ("column-count", "calc(0)", "1"), ("grid-column", "calc(1 + 1) / span calc(-1)", "2 / span 1"),
+            ("grid-template-columns", "repeat(calc(1 + 1), 10px)", "repeat(2, 10px)"),
+            ("rotate", "calc(10deg * -1)", "-10deg"), ("rotate", "x calc(.5turn)", "x 180deg"),
+            ("transform", "skewX(calc(1deg * 2)) scale(calc(1 / 2))", "skewX(2deg) scale(0.5)"),
+            ("filter", "hue-rotate(calc(1deg + 1deg))", "hue-rotate(2deg)"),
+            ("transition-duration", "calc(1s / 2), calc(-1s)", "0.5s, 0s"),
+            ("transition-timing-function", "steps(calc(1 + 1))", "steps(2)"),
+            (
+                "background-image", "linear-gradient(calc(45deg * 2), red, blue)",
+                "linear-gradient(90deg, red, blue)"
+            ),
+            ("width", "calc(1px + 1%)", "calc(1px + 1%)"), ("content", "\"calc(1)\"", "\"calc(1)\""),
+        ] as [(String, String, String)]
+    )
+    func reducesCalculations(_ property: String, _ value: String, _ plain: String) {
+        #expect(CSSMathReduction.reduce(value, for: property)?.text == plain)
+        #expect(StyleSheet.propertyValue(value, for: property) == value)
+    }
+
+    @Test(
+        arguments: [
+            ("width", "calc(1px+2px)"), ("width", "calc(50)"), ("width", "min(50px,)"),
+            ("width", "calc(50px * 2px)"), ("width", "calc(1px + 0)"), ("letter-spacing", "calc(1)"),
+            ("border-width", "calc(10%)"), ("opacity", "calc(50% + 0.1)"), ("rotate", "calc(1)"),
+            ("grid-column-start", "calc(0)"), ("transition-duration", "calc(1)"),
+            ("transform", "translateZ(calc(1%))"), ("filter", "brightness(calc(1px))"),
+            ("background-image", "linear-gradient(calc(1), red, blue)"),
+        ]
+    )
+    func rejectsCalculationsOfAnotherType(_ property: String, _ value: String) {
+        #expect(!StyleSheet.supports("\(property): \(value)"))
+    }
+
+    /// 20px / 40px and 1% of 400px / 1px.
+    @Test func numbersFollowRelativeLengths() {
+        let sheet = StyleSheet(
+            "p { font-size: 20px; opacity: calc(1em / 40px); order: var(--n); --n: calc(1vw / 1px) }",
+            viewportWidth: 400
+        )
+        let style = sheet.style(for: Node(tag: "p"))
+        #expect(style["opacity"] == "0.5")
+        #expect(style["order"] == "4")
     }
 }

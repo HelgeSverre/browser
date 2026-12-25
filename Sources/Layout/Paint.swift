@@ -1073,7 +1073,7 @@ private final class PaintPass {
             let rules = engine.sheet.match(box.node, pseudoElement: "placeholder")
             let style = engine.sheet.style(for: rules, inheriting: [:])
             if let color = style["color"] { hint = parseColor(color) ?? box.color }
-            if let opacity = Double(style["opacity"] ?? "") { hint.w *= Float(opacity) }
+            if let opacity = normalizedComponent(style["opacity"] ?? "") { hint.w *= Float(opacity) }
         }
         let highlight = engine.sheet.selectionStyle(for: box.node, originatingStyle: box.style)
             .colors(currentColor: box.color)

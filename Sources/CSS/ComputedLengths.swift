@@ -18,8 +18,8 @@ package func absolutizeInheritedLengths(
     let rootSize = pixels(rootFontSize)
     if let size = style["font-size"], pixels(size) == nil {
         let context = CSSLength(fontSize: parentSize, viewport: viewport, rootFontSize: rootSize ?? 16)
-        if !isContainerRelative(size), let length = context.resolve(size, basis: parentSize), length >= 0 {
-            style["font-size"] = CSSPropertyValue.serialize(length) + "px"
+        if !isContainerRelative(size), let length = context.resolve(size, basis: parentSize) {
+            style["font-size"] = CSSPropertyValue.serialize(max(0, length)) + "px"
         }
     }
     let fontSize = pixels(style["font-size"]) ?? parentSize
