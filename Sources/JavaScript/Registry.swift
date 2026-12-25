@@ -15,8 +15,9 @@ final class JSRegistry<Value: AnyObject> {
     /// Where the window starts.
     private var settledCount = 0
     private var compactionThreshold = JSRegistry.minimumCompactionThreshold
-    /// Dropping an entry can run code of the embedding application, which can register others.
-    private var isSearching = false
+    /// The positions without an entry while a search drops one. That can run code of the embedding
+    /// application, which can register others, start a cycle pass or close the realm.
+    private var hole: Range<Int>?
 
     deinit {
         entries.baseAddress?.deinitialize(count: count)
@@ -47,7 +48,7 @@ final class JSRegistry<Value: AnyObject> {
 
     /// Drops the entries of the window that nothing else keeps alive.
     func dropRecent() {
-        guard !isSearching else { return }
+        guard hole == nil else { return }
         search(from: settledCount)
         settledCount = count
         if count >= compactionThreshold { compact() }
@@ -55,7 +56,7 @@ final class JSRegistry<Value: AnyObject> {
 
     /// Drops all entries that nothing else keeps alive.
     func compact() {
-        guard !isSearching else { return }
+        guard hole == nil else { return }
         // An entry can hold a newer one, which is then found dead only by another search.
         for _ in 0..<3 {
             let before = count
@@ -75,7 +76,6 @@ final class JSRegistry<Value: AnyObject> {
     /// at the end of the range and then move down together.
     private func search(from start: Int) {
         guard start < count else { return }
-        isSearching = true
         let end = count
         var first = end
         var index = end
@@ -84,8 +84,10 @@ final class JSRegistry<Value: AnyObject> {
             // Dropping an entry can add others, and so replace the storage.
             let entry = entries.baseAddress.unsafelyUnwrapped + index
             if isKnownUniquelyReferenced(&entry.pointee) {
-                let last = entry.move()
-                withExtendedLifetime(last) {}
+                hole = index..<first
+                withExtendedLifetime(entry.move()) {}
+                // Whoever has taken all entries has left nothing to search.
+                guard hole != nil else { return }
             } else {
                 first -= 1
                 if first != index {
@@ -98,18 +100,20 @@ final class JSRegistry<Value: AnyObject> {
             (base + start).moveInitialize(from: base + first, count: count - first)
             count -= first - start
         }
-        isSearching = false
+        hole = nil
     }
 
-    /// Passes on every reference.
+    /// Passes on every reference. A search that is running ends with this.
     func removeAll(_ body: (Unmanaged<Value>) -> Void) {
         let taken = entries
         let takenCount = count
+        let hole = hole ?? count..<count
+        self.hole = nil
         entries = UnsafeMutableBufferPointer(start: nil, count: 0)
         count = 0
         settledCount = 0
-        for index in 0..<takenCount {
-            body(.passRetained((taken.baseAddress.unsafelyUnwrapped + index).move()))
+        for range in [0..<hole.lowerBound, hole.upperBound..<takenCount] {
+            for index in range { body(.passRetained((taken.baseAddress.unsafelyUnwrapped + index).move())) }
         }
         taken.deallocate()
     }

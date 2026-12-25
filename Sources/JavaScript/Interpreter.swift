@@ -362,7 +362,13 @@ final class JSInterpreter {
     /// objects obtained from it lose their properties. One that never held another object, and so was
     /// never registered, can keep its primitive values. A function that a script defines keeps its
     /// syntax and a scope that is empty.
+    ///
+    /// A cycle pass that is running on the realm finishes first and then calls this again.
     func releaseObjectGraph() {
+        guard !realm.collecting else {
+            realm.isReleaseDue = true
+            return
+        }
         realm.prototypeBases = nil
         realm.releaseReferences()
         for object in permanentObjects { object.releaseReferences() }

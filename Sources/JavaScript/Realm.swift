@@ -36,6 +36,8 @@ final class JSRealm {
     private var quartersSinceCollection = 0
     private var collectionInterval = JSRealm.minimumCollectionInterval
     private(set) var collecting = false
+    /// Set when the host has ended the context during a cycle pass.
+    var isReleaseDue = false
     /// Set when the realm has begun to empty its objects. It registers nothing from then on, because
     /// nothing would empty its registry again, and an object keeps its realm.
     private var isClosed = false
@@ -68,10 +70,11 @@ final class JSRealm {
     }
 
     func add(_ scope: JSScope) {
+        // This can run code of the host, so it comes first.
+        if scopes.isWindowFull { scopes.dropRecent() }
         guard !scope.registeredInRealm, !isClosed else { return }
         scope.registeredInRealm = true
         quartersSinceCollection += 4
-        if scopes.isWindowFull { scopes.dropRecent() }
         scopes.append(.passRetained(scope))
     }
 
@@ -164,7 +167,6 @@ final class JSRealm {
             )
         }
         for part in parts { part.realm.collecting = true }
-        defer { for part in parts { part.realm.collecting = false } }
         for part in parts { part.prepare() }
         var graph = JSReferenceGraph(registeredCount: parts.reduce(0) { $0 + $1.count })
         for index in parts.indices { parts[index].enroll(in: &graph) }
@@ -178,6 +180,11 @@ final class JSRealm {
             if !graph.isOpen(part.region) { part.held?.close() }
         }
         collectionInterval = max(JSRealm.minimumCollectionInterval, outcome.examined - outcome.reclaimed)
+        for part in parts { part.realm.collecting = false }
+        for part in parts where part.realm.isReleaseDue {
+            part.realm.isReleaseDue = false
+            part.interpreter.releaseObjectGraph()
+        }
         return outcome
     }
 

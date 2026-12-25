@@ -2042,6 +2042,77 @@ struct JavaScriptTests {
         #expect(caches.1.objects.count == 1)
     }
 
+    /// What the host does when script lets go of one of its objects.
+    enum ReleaseAction: CaseIterable { case collect, invalidate, evaluate }
+
+    @Test(
+        "the host can enter or close a context while script values are released",
+        arguments: ReleaseAction.allCases,
+        [
+            // The host object is the last reference that a turn, a cycle or the context lets go of.
+            "make(10); host(); make(10)",
+            "make(10); const value = { host: host() }; value.self = value",
+            "make(10); kept.host = host()",
+        ]
+    )
+    func releaseEntersContext(action: ReleaseAction, body: String) throws {
+        final class Owner {
+            let release: () -> Void
+            init(_ release: @escaping () -> Void) { self.release = release }
+            deinit { release() }
+        }
+        weak var realm: JSRealm?
+        weak var survivor: JSObject?
+        var releases = 0
+        try autoreleasepool {
+            let context = JSContext()
+            realm = context.interpreter.realm
+            context.setHostFunction("host") { [unowned context] _ in
+                let object = JSObject()
+                object.hostState = Owner {
+                    releases += 1
+                    switch action {
+                    case .collect: context.collectCycles()
+                    case .invalidate: context.invalidate()
+                    case .evaluate: _ = try? context.evaluate("make(200)")
+                    }
+                }
+                return .object(object)
+            }
+            guard
+                case .object(let kept) = try context.evaluate(
+                    """
+                    var kept = { count: 0 };
+                    kept.self = kept;
+                    function make(count) {
+                        for (let i = 0; i < count; i++) {
+                            const value = { child: { i } };
+                            value.child.parent = value;
+                            kept[kept.count++] = value;
+                        }
+                    }
+                    kept
+                    """
+                )
+            else {
+                Issue.record("expected an object")
+                return
+            }
+            survivor = kept
+            try context.evaluate("(() => { \(body) })()")
+            context.collectCycles()
+            if action != .invalidate {
+                let intact = "Array.from(kept, (value, i) => value.child.parent === value).every(Boolean)"
+                try context.evaluate("kept.length = kept.count")
+                #expect(try context.evaluate(intact).description == "true")
+            }
+            context.invalidate()
+        }
+        #expect(releases == 1)
+        #expect(realm == nil)
+        #expect(survivor == nil)
+    }
+
     @Test("a long-lived context frees cycles by itself as allocations accumulate")
     func cyclesAreFreedWithoutHostRequest() throws {
         let context = JSContext()
