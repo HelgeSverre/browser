@@ -382,7 +382,8 @@ final class JSDeleteMember: JSCompiledExpression {
 
 // MARK: Members
 
-/// A property name at one site in the source, with its packed key and the cache of the site.
+/// The name of a property that one site in the source reads, with its packed key and the cache of the
+/// site.
 struct JSCompiledName {
     let name: JSString
     let packed: PackedASCII?
@@ -398,7 +399,7 @@ struct JSCompiledName {
         self.packed = packed
         cache = caches.makeReadCache()
         isLength = name == "length"
-        isCanonicalNumber = packed?.mayBeNumeric != false && JSObject.integerIndexedKey(name) != nil
+        isCanonicalNumber = JSObject.isCanonicalNumber(name, packed)
     }
 
     @inline(__always)
@@ -433,21 +434,44 @@ struct JSCompiledName {
         if JSInterpreter.isNullish(base) { _ = try interpreter.propertyKey(.string(name), of: base) }
         return try interpreter.getValue(base, .string(name), packed: packed)
     }
+}
 
-    /// Writes the property of an object that the caller keeps alive.
+/// The name of a property that one site in the source assigns, with its packed key and the cache of the
+/// site.
+struct JSAssignedName {
+    let name: JSString
+    private let packed: PackedASCII?
+    private let cache: UnsafeMutablePointer<JSWriteCache>
+    /// Some kinds of objects keep such a property in another place, or ignore the assignment.
+    private let isCanonicalNumber: Bool
+
+    /// The compiled function that holds the name holds `caches` too.
+    init(name: JSString, packed: PackedASCII?, caches: JSPropertyCaches) {
+        self.name = name
+        self.packed = packed
+        cache = caches.makeWriteCache()
+        isCanonicalNumber = JSObject.isCanonicalNumber(name, packed)
+    }
+
+    /// Writes the property of an object that the caller keeps alive until a setter runs.
     @inline(__always)
     func write(object: JSObject, _ value: JSValue, _ interpreter: JSInterpreter) throws {
-        if interpreter.assignOrdinaryData(object, name, packed: packed, value) { return }
-        try interpreter.put(.object(object), .string(name), value)
+        if object.shapeID == cache.pointee.ownShape {
+            object.replaceCachedData(at: cache.pointee.ownSlot, of: name, value)
+            return
+        }
+        if isCanonicalNumber { return try writeUncached(.object(object), value, interpreter) }
+        try interpreter.writeNamed(object, name, packed, value, cache)
     }
 
     @inline(__always)
     func write(_ base: JSValue, _ value: JSValue, _ interpreter: JSInterpreter) throws {
-        if case .object(let object) = base,
-            interpreter.assignOrdinaryData(object, name, packed: packed, value)
-        {
-            return
-        }
+        if case .object(let object) = base { return try write(object: object, value, interpreter) }
+        try writeUncached(base, value, interpreter)
+    }
+
+    @inline(never)
+    private func writeUncached(_ base: JSValue, _ value: JSValue, _ interpreter: JSInterpreter) throws {
         try interpreter.put(base, .string(name), value)
     }
 }
@@ -606,12 +630,12 @@ final class JSPrivateRead: JSCompiledExpression {
 
 final class JSNamedAssignment: JSCompiledExpression {
     let object: JSCompiledExpression
-    let name: JSCompiledName
+    let name: JSAssignedName
     let operand: JSCompiledExpression
     private let objectOperand: JSOperand
     private let valueOperand: JSOperand
 
-    init(_ object: JSCompiledExpression, _ name: JSCompiledName, _ operand: JSCompiledExpression) {
+    init(_ object: JSCompiledExpression, _ name: JSAssignedName, _ operand: JSCompiledExpression) {
         self.object = object
         self.name = name
         self.operand = operand
@@ -776,10 +800,13 @@ final class JSMemberTarget {
 
     let object: JSCompiledExpression
     let key: Key
+    /// The name for assignments, if the key is a name.
+    let assignedName: JSAssignedName?
 
-    init(_ object: JSCompiledExpression, _ key: Key) {
+    init(_ object: JSCompiledExpression, _ key: Key, _ assignedName: JSAssignedName? = nil) {
         self.object = object
         self.key = key
+        self.assignedName = assignedName
     }
 
     @inline(__always)
@@ -813,7 +840,7 @@ final class JSMemberTarget {
     func write(_ reference: Reference, _ value: JSValue, _ interpreter: JSInterpreter) throws {
         switch reference {
         case .named(let base):
-            guard case .named(let name) = key else { preconditionFailure("a named reference has a name") }
+            guard let name = assignedName else { preconditionFailure("a named reference has a name") }
             if JSInterpreter.isNullish(base) {
                 _ = try interpreter.propertyKey(.string(name.name), of: base)
             }

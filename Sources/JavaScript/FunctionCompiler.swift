@@ -688,6 +688,10 @@ struct JSFunctionCompiler {
         JSCompiledName(name: name, packed: packed ?? name.packedASCII, caches: caches)
     }
 
+    private func assignedName(_ name: JSString, _ packed: PackedASCII?) -> JSAssignedName {
+        JSAssignedName(name: name, packed: packed ?? name.packedASCII, caches: caches)
+    }
+
     private mutating func key(_ key: JSExpression, _ packed: PackedASCII? = nil) throws -> JSMemberTarget.Key
     {
         if case .literal(.string(let name)) = key { return .named(compiledName(name, packed)) }
@@ -810,11 +814,10 @@ struct JSFunctionCompiler {
         switch target {
         case .member(let object, let key, let packed):
             let base = try expression(object)
-            switch try self.key(key, packed) {
-            case .named(let name): return JSNamedAssignment(base, name, try expression(value))
-            case .computed(let key): return JSElementAssignment(base, key, try expression(value))
-            case .privateName: preconditionFailure("a member key is not a private name")
+            if case .literal(.string(let name)) = key {
+                return JSNamedAssignment(base, assignedName(name, packed), try expression(value))
             }
+            return JSElementAssignment(base, try expression(key), try expression(value))
         case .privateMember(let object, let name):
             return JSPrivateAssignment(try expression(object), name, try expression(value))
         default: throw Unsupported()
@@ -824,7 +827,9 @@ struct JSFunctionCompiler {
     private mutating func memberTarget(_ target: JSExpression) throws -> JSMemberTarget {
         switch target {
         case .member(let object, let key, let packed):
-            return JSMemberTarget(try expression(object), try self.key(key, packed))
+            let assigned: JSAssignedName? =
+                if case .literal(.string(let name)) = key { assignedName(name, packed) } else { nil }
+            return JSMemberTarget(try expression(object), try self.key(key, packed), assigned)
         case .privateMember(let object, let name):
             return JSMemberTarget(try expression(object), .privateName(name))
         default: throw Unsupported()

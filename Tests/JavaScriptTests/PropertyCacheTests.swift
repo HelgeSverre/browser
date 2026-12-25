@@ -2,16 +2,18 @@ import Testing
 
 @testable import JavaScript
 
+extension JSContext {
+    /// The property lookups that no cache answered while a script ran.
+    func cacheMisses(in source: String) throws -> Int {
+        let state = interpreter.executionState
+        let before = state.pointee.cacheMisses
+        _ = try evaluate(source)
+        return state.pointee.cacheMisses - before
+    }
+}
+
 @Suite("Cached property reads")
 struct PropertyCacheTests {
-    /// Lookups that no cache answered while a script ran.
-    private func misses(_ context: JSContext, _ source: String) throws -> Int {
-        let state = context.interpreter.executionState
-        let before = state.pointee.readMisses
-        _ = try context.evaluate(source)
-        return state.pointee.readMisses - before
-    }
-
     /// Defines `read(object)`, which reads one name at one site, and `warm(object)`, which repeats it.
     private func context(reading name: String = "x", after setup: String) throws -> JSContext {
         let context = JSContext()
@@ -42,9 +44,9 @@ struct PropertyCacheTests {
                 function readAll() { for (let i = 0; i < 1000; i++) read(objects[i]); }
                 """
         )
-        let baseline = try misses(context, "function other() {}")
-        #expect(try misses(context, "readAll()") - baseline <= 2)
-        #expect(try misses(context, "readAll()") - baseline <= 0)
+        let baseline = try context.cacheMisses(in: "function other() {}")
+        #expect(try context.cacheMisses(in: "readAll()") - baseline <= 2)
+        #expect(try context.cacheMisses(in: "readAll()") - baseline <= 0)
     }
 
     @Test(
@@ -231,9 +233,9 @@ struct PropertyCacheTests {
     @Test("pruning unused shapes does not empty the cache of a site")
     func prunedShapes() throws {
         let context = try context(after: "const object = { x: 1 }; warm(object);")
-        let baseline = try misses(context, "0")
+        let baseline = try context.cacheMisses(in: "0")
         for _ in 0..<10 { context.interpreter.realm.shapes.prune() }
-        #expect(try misses(context, "warm(object)") - baseline <= 1)
+        #expect(try context.cacheMisses(in: "warm(object)") - baseline <= 1)
     }
 
     @Test("a global name is cached again after the global object has changed often")
@@ -248,7 +250,7 @@ struct PropertyCacheTests {
             """
         )
         _ = try context.evaluate("readGlobal()")
-        #expect(try misses(context, "readGlobal()") <= 2)
+        #expect(try context.cacheMisses(in: "readGlobal()") <= 2)
         #expect(try context.evaluate("counter = 2; readGlobal()").description == "200")
         #expect(
             try context.evaluate(

@@ -1044,6 +1044,12 @@ public final class JSObject: CustomStringConvertible {
         return .index(index)
     }
 
+    /// Whether a name spells a number the way a number is converted to a string. `packed` is its packed
+    /// form, or nil when it has none.
+    static func isCanonicalNumber(_ name: JSString, _ packed: PackedASCII?) -> Bool {
+        packed?.mayBeNumeric != false && integerIndexedKey(name) != nil
+    }
+
     func ownProperty(_ key: String) -> JSProperty? {
         ownProperty(JSString(key))
     }
@@ -1948,6 +1954,13 @@ extension JSObject {
         return self.slot(slot)
     }
 
+    /// The setter, or undefined, of an accessor whose slot was found on an object of the same shape.
+    @inline(__always)
+    func cachedSetter(at slot: UInt32, of name: JSString) -> JSValue {
+        assert(holds(slot, name), "the property has moved")
+        return self.slot(slot + 1)
+    }
+
     private func holds(_ slot: UInt32, _ name: JSString?) -> Bool {
         guard let name else { return true }
         guard let index = shape.index(of: .string(name)) else { return false }
@@ -2064,6 +2077,32 @@ extension JSObject {
     }
 
     // MARK: Writing
+
+    /// Changes the value of an own writable data property whose slot was found on an object of the same
+    /// shape. The old value is released last.
+    @inline(__always)
+    func replaceCachedData(at slot: UInt32, of name: JSString, _ value: JSValue) {
+        assert(holds(slot, name) && holdsWritableData(name), "the property has changed")
+        storeSlot(slot, value)
+    }
+
+    private func holdsWritableData(_ name: JSString) -> Bool {
+        guard let index = shape.index(of: .string(name)) else { return false }
+        let attributes = shape.property(at: index).attributes
+        return attributes.isData && attributes.contains(.writable)
+    }
+
+    /// Adds a plain property that turned an object of the same shape into one of the shape `next`.
+    @inline(__always)
+    func appendCachedData(_ name: JSString, _ value: JSValue, reaching next: JSShape) {
+        assert(next.parent === shape && next.transition == .add(.string(name), .plain), "another property")
+        let count = Int(shape.slotCount)
+        growSlots(from: count, toHold: count + 1)
+        (slots.unsafelyUnwrapped + count).initialize(to: value)
+        shape = next
+        // The shape had an identity, so the object is one that caches may use.
+        shapeID = next.id
+    }
 
     /// What an attempt to assign an own property without the ordinary property machinery came to.
     enum FastStore {

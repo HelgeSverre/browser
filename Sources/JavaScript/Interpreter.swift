@@ -73,7 +73,7 @@ final class JSInterpreter {
         var stackLimit = NativeStackLimit()
         var hasSourceStack = false
         /// Lookups that no cache answered.
-        var readMisses = 0
+        var cacheMisses = 0
         /// Where the prototypes of arrays and of array iterators have the methods that iterate arrays.
         var arrayIterator = JSRememberedSlot()
         var arrayIteratorNext = JSRememberedSlot()
