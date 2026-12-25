@@ -328,16 +328,74 @@ func paintBorderFrame(
             commands.append(.restore)
         }
     }
+    let cornerPairs = [
+        (resolvedTop, resolvedLeft), (resolvedTop, resolvedRight),
+        (resolvedBottom, resolvedRight), (resolvedBottom, resolvedLeft),
+    ]
+    let innerBox = rect.inset(by: border)
+    let cornerInnerRadii =
+        radii != .zero && !innerBox.isEmpty ? radii.inset(from: rect, to: innerBox) : .zero
+    var cornerArcs = [false, false, false, false]
+    if !solid, radii != .zero, !innerBox.isEmpty {
+        for (index, sides) in cornerPairs.enumerated() {
+            let (horizontal, vertical) = sides
+            let rx = Double(radii.x[index])
+            let ry = Double(radii.y[index])
+            guard rx > vertical.width, ry > horizontal.width,
+                horizontal.width > 0, vertical.width > 0,
+                horizontal.color.w > 0,
+                let pattern = horizontal.pattern,
+                horizontal.style == vertical.style,
+                horizontal.color == vertical.color
+            else { continue }
+            cornerArcs[index] = true
+            paintPatternedCornerArc(
+                index: index,
+                rect: rect,
+                innerRect: innerBox,
+                radii: radii,
+                innerRadii: cornerInnerRadii,
+                horizontalWidth: horizontal.width,
+                verticalWidth: vertical.width,
+                color: horizontal.color,
+                pattern: pattern,
+                viewport: viewport,
+                scale: scale,
+                commands: &commands
+            )
+        }
+    }
     for (edge, side) in [
         (CGRectEdge.minYEdge, resolvedTop), (.maxXEdge, resolvedRight),
         (.maxYEdge, resolvedBottom), (.minXEdge, resolvedLeft),
     ] {
         guard side.width > 0, side.color.w > 0 else { continue }
         let horizontal = edge == .minYEdge || edge == .maxYEdge
-        let edgeBox =
-            horizontal
-            ? CGRect(x: inner.minX, y: rect.minY, width: inner.width, height: rect.height)
-            : CGRect(x: rect.minX, y: inner.minY, width: rect.width, height: inner.height)
+        let edgeBox: CGRect
+        if horizontal {
+            let startCorner = edge == .minYEdge ? 0 : 3
+            let endCorner = edge == .minYEdge ? 1 : 2
+            let startTrim = cornerArcs[startCorner] ? CGFloat(radii.x[startCorner]) : 0
+            let endTrim = cornerArcs[endCorner] ? CGFloat(radii.x[endCorner]) : 0
+            edgeBox = CGRect(
+                x: inner.minX + startTrim,
+                y: rect.minY,
+                width: max(0, inner.width - startTrim - endTrim),
+                height: rect.height
+            )
+        } else {
+            let startCorner = edge == .minXEdge ? 0 : 1
+            let endCorner = edge == .minXEdge ? 3 : 2
+            let startTrim = cornerArcs[startCorner] ? CGFloat(radii.y[startCorner]) : 0
+            let endTrim = cornerArcs[endCorner] ? CGFloat(radii.y[endCorner]) : 0
+            edgeBox = CGRect(
+                x: rect.minX,
+                y: inner.minY + startTrim,
+                width: rect.width,
+                height: max(0, inner.height - startTrim - endTrim)
+            )
+        }
+        guard !edgeBox.isEmpty else { continue }
         let strip = edgeBox.divided(atDistance: side.width, from: edge).slice
         if side.isDouble, side.width * scale >= 3 {
             let band = max(1, floor(side.width * scale / 3)) / scale
@@ -371,6 +429,136 @@ func paintBorderFrame(
         }
     }
     if radii != .zero { commands.append(.restore) }
+}
+
+/// Paints dotted or dashed marks spaced evenly by arc length along one rounded corner quadrant.
+/// Emits `.fill` dots and `.group`-transformed dashes clipped between the outer and inner curves,
+/// keeping Software and Metal rendering identical without new draw commands.
+private func paintPatternedCornerArc(
+    index: Int,
+    rect: CGRect,
+    innerRect: CGRect,
+    radii: CornerRadii,
+    innerRadii: CornerRadii,
+    horizontalWidth: Double,
+    verticalWidth: Double,
+    color: Color,
+    pattern: BorderPattern,
+    viewport: CGRect,
+    scale: Double,
+    commands: inout [DrawCommand]
+) {
+    let rx = Double(radii.x[index])
+    let ry = Double(radii.y[index])
+    let isLeft = index == 0 || index == 3
+    let isTop = index < 2
+    let cornerRect = CGRect(
+        x: isLeft ? rect.minX : rect.maxX - rx,
+        y: isTop ? rect.minY : rect.maxY - ry,
+        width: rx,
+        height: ry
+    )
+    guard cornerRect.intersects(viewport) else { return }
+
+    // Centerline quarter-ellipse midpoint between outer (rx, ry) and inner (rx - wV, ry - wH).
+    let semiX = rx - verticalWidth / 2
+    let semiY = ry - horizontalWidth / 2
+    guard semiX > 0, semiY > 0 else { return }
+
+    let sampleCount = 32
+    var arcLengths = [Double](repeating: 0, count: sampleCount + 1)
+    var prevX = 0.0
+    var prevY = semiY
+    for step in 1...sampleCount {
+        let t = (Double(step) / Double(sampleCount)) * (.pi / 2)
+        let px = semiX * sin(t)
+        let py = semiY * cos(t)
+        arcLengths[step] = arcLengths[step - 1] + hypot(px - prevX, py - prevY)
+        prevX = px
+        prevY = py
+    }
+    let totalLength = arcLengths[sampleCount]
+    guard totalLength > 0 else { return }
+
+    func angle(forArcLength s: Double) -> Double {
+        let clamped = min(max(s, 0), totalLength)
+        for i in 1...sampleCount where arcLengths[i] >= clamped {
+            let span = arcLengths[i] - arcLengths[i - 1]
+            let fraction = span > 0 ? (clamped - arcLengths[i - 1]) / span : 0
+            return ((Double(i - 1) + fraction) / Double(sampleCount)) * (.pi / 2)
+        }
+        return .pi / 2
+    }
+
+    let nominalThickness = (horizontalWidth + verticalWidth) / 2
+    let pixels = nominalThickness * scale
+    let thinDash = pattern == .dashed && pixels <= 2
+    let nominalMark = pattern == .dotted ? nominalThickness : nominalThickness * (thinDash ? 3 : 2)
+    let nominalGap = thinDash ? 2 * nominalThickness : nominalThickness
+    let pitch = nominalMark + nominalGap
+    let count = max(1, Int(((totalLength - nominalGap) / pitch).rounded()))
+    let rawGap = (totalLength - Double(count) * nominalMark) / Double(count + 1)
+    let markLength = rawGap >= 0 ? nominalMark : totalLength / Double(count)
+    let gapLength = max(0, rawGap)
+
+    let centerX = isLeft ? Double(rect.minX) + rx : Double(rect.maxX) - rx
+    let centerY = isTop ? Double(rect.minY) + ry : Double(rect.maxY) - ry
+    let sx = isLeft ? -1.0 : 1.0
+    let sy = isTop ? -1.0 : 1.0
+
+    commands.append(.clip(cornerRect, radius: 0))
+    commands.append(.clipOut(innerRect, radii: innerRadii.only(index)))
+    for i in 0..<count {
+        let s = gapLength + markLength / 2 + Double(i) * (markLength + gapLength)
+        let t = angle(forArcLength: s)
+        let sinT = sin(t)
+        let cosT = cos(t)
+        let cx = centerX + sx * semiX * sinT
+        let cy = centerY + sy * semiY * cosT
+        let localThickness = hypot(horizontalWidth * cosT, verticalWidth * sinT)
+        if pattern == .dotted {
+            let radius = localThickness * scale > 3 ? localThickness / 2 : 0
+            let dotRect = CGRect(
+                x: cx - localThickness / 2,
+                y: cy - localThickness / 2,
+                width: localThickness,
+                height: localThickness
+            )
+            commands.append(.fill(dotRect, color, radius: radius))
+        } else {
+            let tangentAngle = atan2(-sy * semiY * sinT, sx * semiX * cosT)
+            let c = cos(tangentAngle)
+            let sn = sin(tangentAngle)
+            let dashHeight = max(horizontalWidth, verticalWidth)
+            let localDash = CGRect(
+                x: -markLength / 2,
+                y: -dashHeight / 2,
+                width: markLength,
+                height: dashHeight
+            )
+            let affine = CGAffineTransform(a: c, b: sn, c: -sn, d: c, tx: cx, ty: cy)
+            let halfW = (markLength * abs(c) + dashHeight * abs(sn)) / 2
+            let halfH = (markLength * abs(sn) + dashHeight * abs(c)) / 2
+            let worldBounds = CGRect(
+                x: cx - halfW,
+                y: cy - halfH,
+                width: halfW * 2,
+                height: halfH * 2
+            ).insetBy(dx: -1, dy: -1)
+            var effects = GroupEffects(opacity: 1)
+            effects.transform = Transform3D(affine)
+            effects.localBounds = localDash
+            commands.append(
+                .group(
+                    bounds: worldBounds,
+                    effects: effects,
+                    commands: [.fill(localDash, color, radius: 0)]
+                )
+            )
+        }
+    }
+    commands.append(.restore)
+    commands.append(.restore)
 }
 
 extension [DrawCommand] {
