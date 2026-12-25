@@ -331,4 +331,272 @@ import Testing
         )
         #expect(page.diagnostics.isEmpty)
     }
+
+    @Test func dragEventAndHandlersSitOnStandardPrototypes() async throws {
+        let page = Page(
+            html: """
+                <div id="el"></div>
+                <script>
+                  function errorName(fn) {
+                    try { fn(); return "none"; } catch (e) { return e.name; }
+                  }
+                  const dt = new DataTransfer();
+                  const el = document.getElementById("el");
+                  const plain = new DragEvent("drag");
+                  const withData = new DragEvent("drop", { dataTransfer: dt, clientX: 12, clientY: 34, bubbles: true, cancelable: true });
+                  const dragGetter = Object.getOwnPropertyDescriptor(DragEvent.prototype, "dataTransfer").get;
+                  const handlers = ["ondragstart", "ondrag", "ondragenter", "ondragover", "ondragleave", "ondrop", "ondragend"];
+                  const checks = [
+                    typeof DragEvent === "function",
+                    Object.getPrototypeOf(DragEvent.prototype) === MouseEvent.prototype,
+                    plain instanceof DragEvent && plain instanceof MouseEvent && plain instanceof UIEvent && plain instanceof Event,
+                    plain.dataTransfer === null,
+                    withData.dataTransfer === dt && withData.clientX === 12 && withData.clientY === 34 && withData.bubbles && withData.cancelable,
+                    Object.hasOwn(DragEvent.prototype, "dataTransfer") && !Object.hasOwn(plain, "dataTransfer"),
+                    errorName(() => new DragEvent("drag", { dataTransfer: {} })) === "TypeError",
+                    errorName(() => dragGetter.call(new InputEvent("input"))) === "TypeError",
+                    Object.hasOwn(DataTransfer.prototype, "setDragImage"),
+                    DataTransfer.prototype.setDragImage.length === 3,
+                    dt.setDragImage(el, 5, 10) === undefined,
+                    errorName(() => DataTransfer.prototype.setDragImage.call({}, el, 0, 0)) === "TypeError",
+                    errorName(() => dt.setDragImage(document, 0, 0)) === "TypeError",
+                    errorName(() => dt.setDragImage(el)) === "TypeError",
+                    handlers.every(name =>
+                      Object.hasOwn(HTMLElement.prototype, name) &&
+                      Object.hasOwn(SVGElement.prototype, name) &&
+                      Object.hasOwn(MathMLElement.prototype, name) &&
+                      Object.hasOwn(Document.prototype, name) &&
+                      Object.hasOwn(window, name)),
+                  ];
+                  document.title = checks.every(Boolean)
+                    ? "ok"
+                    : "fail:" + checks.map((c, i) => c ? "" : i).filter(Boolean).join(",");
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "ok")
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func draggableElementDropsOnCanceledDragoverTarget() async throws {
+        let page = Page(
+            html: """
+                <div id="src" draggable="true"></div>
+                <div id="reject"></div>
+                <div id="accept"></div>
+                <script>
+                  const src = document.getElementById("src");
+                  const reject = document.getElementById("reject");
+                  const accept = document.getElementById("accept");
+                  const log = [];
+                  let held = null;
+
+                  src.ondragstart = e => {
+                    held = e.dataTransfer;
+                    e.dataTransfer.effectAllowed = "move";
+                    e.dataTransfer.setData("text/plain", "payload");
+                    e.dataTransfer.setDragImage(src, 2, 3);
+                    log.push("dragstart:" + (e instanceof DragEvent) + ":" + e.dataTransfer.getData("text/plain"));
+                  };
+                  src.ondrag = e => {
+                    log.push("drag:" + e.dataTransfer.getData("text/plain") + ":" + e.dataTransfer.types.join());
+                  };
+                  src.ondragend = e => {
+                    log.push("dragend:" + e.dataTransfer.dropEffect + ":" + e.dataTransfer.getData("text/plain"));
+                  };
+                  for (const [name, el] of [["reject", reject], ["accept", accept]]) {
+                    el.ondragenter = e => log.push("enter:" + name + ":" + (e.relatedTarget ? e.relatedTarget.id : "none"));
+                    el.ondragleave = e => log.push("leave:" + name + ":" + (e.relatedTarget ? e.relatedTarget.id : "none"));
+                    el.ondragover = e => {
+                      log.push("over:" + name + ":" + e.dataTransfer.types.join() + ":" + e.dataTransfer.getData("text/plain"));
+                      if (name === "accept") e.preventDefault();
+                    };
+                    el.ondrop = e => {
+                      e.preventDefault();
+                      log.push("drop:" + name + ":" + e.dataTransfer.getData("text/plain") + ":" + e.dataTransfer.dropEffect);
+                    };
+                  }
+                  window.report = () => log.join("|") + "#after:" + held.types.length + ":" + held.getData("text/plain");
+                  window.resetLog = () => { log.length = 0; };
+                  window.cancelStart = () => {
+                    src.addEventListener("dragstart", e => e.preventDefault(), { once: true });
+                  };
+                </script>
+                """,
+            url: origin
+        )
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        let src = try #require(page.document.descendants.first { $0["id"] == "src" })
+        let reject = try #require(page.document.descendants.first { $0["id"] == "reject" })
+        let accept = try #require(page.document.descendants.first { $0["id"] == "accept" })
+        let docID = ObjectIdentifier(page.document)
+
+        func sendPointer(_ phase: DocumentInput.PointerPhase, target: Node, x: Double, buttons: Int = 1)
+            async throws
+        {
+            var mouse = MouseEventDetails()
+            mouse.button = 0
+            mouse.buttons = buttons
+            mouse.clientX = x
+            mouse.clientY = 10
+            let input = DocumentInput(
+                documentID: docID,
+                action: .pointer(phase, target: ObjectIdentifier(target), focus: nil, mouse: mouse)
+            )
+            _ = try await page.runDueTask(session: session, input: input)
+        }
+
+        // Accepted drop on target that cancels dragover.
+        try await sendPointer(.down, target: src, x: 0)
+        try await sendPointer(.move, target: reject, x: 10)
+        try await sendPointer(.move, target: accept, x: 20)
+        try await sendPointer(.up, target: accept, x: 20, buttons: 0)
+        let acceptedReport = try await page.automationEvaluate(
+            expression: "report()",
+            awaitPromise: false,
+            returnByValue: true,
+            session: session,
+            timeout: .seconds(5)
+        )
+        #expect(
+            acceptedReport.result.value
+                == .string(
+                    "dragstart:true:payload|drag::text/plain|enter:reject:none|over:reject:text/plain:|"
+                        + "drag::text/plain|enter:accept:reject|leave:reject:accept|over:accept:text/plain:|"
+                        + "drop:accept:payload:move|dragend:move:#after:0:"
+                )
+        )
+
+        // Release over target that does NOT cancel dragover fires dragleave + dragend with dropEffect none.
+        _ = try await page.automationEvaluate(
+            expression: "resetLog()",
+            awaitPromise: false,
+            returnByValue: true,
+            session: session,
+            timeout: .seconds(5)
+        )
+        try await sendPointer(.down, target: src, x: 0)
+        try await sendPointer(.move, target: reject, x: 10)
+        try await sendPointer(.up, target: reject, x: 10, buttons: 0)
+        let rejectedReport = try await page.automationEvaluate(
+            expression: "report()",
+            awaitPromise: false,
+            returnByValue: true,
+            session: session,
+            timeout: .seconds(5)
+        )
+        #expect(
+            rejectedReport.result.value
+                == .string(
+                    "dragstart:true:payload|drag::text/plain|enter:reject:none|over:reject:text/plain:|"
+                        + "leave:reject:none|dragend:none:#after:0:"
+                )
+        )
+
+        // Canceling dragstart prevents subsequent drag events.
+        _ = try await page.automationEvaluate(
+            expression: "resetLog(); cancelStart();",
+            awaitPromise: false,
+            returnByValue: true,
+            session: session,
+            timeout: .seconds(5)
+        )
+        try await sendPointer(.down, target: src, x: 0)
+        try await sendPointer(.move, target: accept, x: 20)
+        try await sendPointer(.up, target: accept, x: 20, buttons: 0)
+        let canceledReport = try await page.automationEvaluate(
+            expression: "report()",
+            awaitPromise: false,
+            returnByValue: true,
+            session: session,
+            timeout: .seconds(5)
+        )
+        #expect(canceledReport.result.value == .string("dragstart:true:payload#after:0:"))
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func externalFileDropDeliversFilesOnDropOnlyWhenDragoverCanceled() async throws {
+        let page = Page(
+            html: """
+                <div id="zone"></div>
+                <script>
+                  const zone = document.getElementById("zone");
+                  const log = [];
+                  let allow = true;
+                  zone.ondragenter = e => log.push("enter:" + e.dataTransfer.types.join() + ":" + e.dataTransfer.files.length);
+                  zone.ondragover = e => {
+                    log.push("over:" + e.dataTransfer.types.join() + ":" + e.dataTransfer.files.length);
+                    if (allow) e.preventDefault();
+                  };
+                  zone.ondragleave = () => log.push("leave");
+                  zone.ondrop = async e => {
+                    e.preventDefault();
+                    const count = e.dataTransfer.files.length;
+                    const file = e.dataTransfer.files[0];
+                    const text = await file.text();
+                    log.push("drop:" + count + ":" + file.name + ":" + file.type + ":" + file.size + ":" + text);
+                  };
+                  window.setAllow = value => { allow = value; log.length = 0; };
+                  window.report = () => log.join("|");
+                </script>
+                """,
+            url: origin
+        )
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        let zone = try #require(page.document.descendants.first { $0["id"] == "zone" })
+        let docID = ObjectIdentifier(page.document)
+        let meta = [DataTransfer.FileItem(name: "note.txt", type: "text/plain", data: Data())]
+        let payload = [DataTransfer.FileItem(name: "note.txt", type: "text/plain", data: Data("hello".utf8))]
+
+        func sendDrag(_ phase: DocumentInput.DragPhase, files: [DataTransfer.FileItem]) async throws {
+            let input = DocumentInput(
+                documentID: docID,
+                action: .externalDrag(
+                    phase,
+                    target: ObjectIdentifier(zone),
+                    mouse: MouseEventDetails(),
+                    files: files
+                )
+            )
+            _ = try await page.runDueTask(session: session, input: input)
+        }
+
+        try await sendDrag(.enter, files: meta)
+        try await sendDrag(.over, files: [])
+        try await sendDrag(.drop, files: payload)
+        let accepted = try await page.automationEvaluate(
+            expression: "Promise.resolve().then(() => new Promise(r => setTimeout(r, 10))).then(report)",
+            awaitPromise: true,
+            returnByValue: true,
+            session: session,
+            timeout: .seconds(5)
+        )
+        #expect(
+            accepted.result.value
+                == .string("enter:Files:0|over:Files:0|over:Files:0|drop:1:note.txt:text/plain:5:hello")
+        )
+
+        _ = try await page.automationEvaluate(
+            expression: "setAllow(false)",
+            awaitPromise: false,
+            returnByValue: true,
+            session: session,
+            timeout: .seconds(5)
+        )
+        try await sendDrag(.enter, files: meta)
+        try await sendDrag(.drop, files: payload)
+        let refused = try await page.automationEvaluate(
+            expression: "report()",
+            awaitPromise: false,
+            returnByValue: true,
+            session: session,
+            timeout: .seconds(5)
+        )
+        #expect(refused.result.value == .string("enter:Files:0|over:Files:0|leave"))
+        #expect(page.diagnostics.isEmpty)
+    }
 }
