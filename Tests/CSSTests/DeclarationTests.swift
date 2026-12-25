@@ -1,3 +1,4 @@
+import CoreGraphics
 import DOM
 import Testing
 
@@ -794,5 +795,51 @@ struct DeclarationTests {
         #expect(motion.value(for: "animation") == "1s infinite k")
         #expect(motion.value(for: "animation-name") == "k")
         #expect(motion.cssText == "transition: 1s; animation: 1s infinite k;")
+    }
+
+    @Test("multi-column shorthands and longhands expand and validate")
+    func multiColumnDeclarations() {
+        let cols = StyleSheet.inlineStyle("columns: 3 120px;")
+        #expect(cols.value(for: "column-width") == "120px")
+        #expect(cols.value(for: "column-count") == "3")
+        #expect(cols.value(for: "columns") == "120px 3")
+
+        let countOnly = StyleSheet.inlineStyle("columns: 2;")
+        #expect(countOnly.value(for: "column-width") == "auto")
+        #expect(countOnly.value(for: "column-count") == "2")
+
+        let rule = StyleSheet.inlineStyle("column-rule: 2px solid red;")
+        #expect(rule.value(for: "column-rule-width") == "2px")
+        #expect(rule.value(for: "column-rule-style") == "solid")
+        #expect(rule.value(for: "column-rule-color") == "red")
+
+        #expect(StyleSheet.propertyValue("auto", for: "column-width") == "auto")
+        #expect(StyleSheet.propertyValue("10em", for: "column-width") == "10em")
+        #expect(StyleSheet.propertyValue("-5px", for: "column-width") == nil)
+        #expect(StyleSheet.propertyValue("2", for: "column-count") == "2")
+        #expect(StyleSheet.propertyValue("0", for: "column-count") == nil)
+        #expect(StyleSheet.propertyValue("balance", for: "column-fill") == "balance")
+        #expect(StyleSheet.propertyValue("auto", for: "column-fill") == "auto")
+        #expect(StyleSheet.propertyValue("bogus", for: "column-fill") == nil)
+        #expect(StyleSheet.propertyValue("all", for: "column-span") == "all")
+        #expect(StyleSheet.propertyValue("none", for: "column-span") == "none")
+        #expect(StyleSheet.propertyValue("avoid-column", for: "break-inside") == "avoid-column")
+        #expect(StyleSheet.propertyValue("column", for: "break-before") == "column")
+        #expect(StyleSheet.propertyValue("column", for: "break-after") == "column")
+        #expect(StyleSheet.propertyValue("dashed", for: "column-rule-style") == "dashed")
+        #expect(StyleSheet.propertyValue("invalid", for: "column-rule-style") == nil)
+        #expect(StyleSheet.propertyValue("1 2 3", for: "columns") == nil)
+        #expect(StyleSheet.propertyValue("2 3", for: "columns") == nil)
+
+        // column-rule-width resolves to 0px when style is none or hidden.
+        let hiddenStyle = StyleSheet("div { column-rule: 4px none red; }", viewportWidth: 400)
+            .style(for: Node(tag: "div"))
+        let hiddenRule = CSSResolvedStyle(
+            style: hiddenStyle,
+            viewport: CGSize(width: 400, height: 300),
+            rootFontSize: { 16 },
+            box: nil
+        )
+        #expect(hiddenRule.value(for: "column-rule-width") == "0px")
     }
 }

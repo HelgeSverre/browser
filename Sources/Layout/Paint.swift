@@ -1572,6 +1572,14 @@ private final class PaintPass {
                 commands: &result.displayList.commands
             )
         }
+        if !box.columnRules.isEmpty {
+            box.paintColumnRules(
+                in: box.contentBox(in: bounds),
+                viewport: viewport,
+                scale: scale,
+                commands: &result.displayList.commands
+            )
+        }
         if let type = box.nativeCheckable {
             box.paintCheckable(type, in: bounds, commands: &result.displayList.commands)
         }
@@ -1881,6 +1889,50 @@ private final class PaintPass {
         let clipLabel = (box.select != nil || box.node.isButtonInput) && !box.lines.isEmpty
         if clipLabel {
             result.displayList.commands.append(.clip(target.space.snapped(target.content), radius: 0))
+        }
+        if let fragments = box.columnFragments {
+            for fragment in fragments {
+                let clip = CGRect(
+                    origin: CGPoint(
+                        x: origin.x + fragment.destination.x,
+                        y: origin.y + fragment.destination.y
+                    ),
+                    size: fragment.sourceRect.size
+                )
+                let shifted = CGPoint(
+                    x: origin.x + fragment.destination.x - fragment.sourceRect.minX,
+                    y: origin.y + fragment.destination.y - fragment.sourceRect.minY
+                )
+                result.displayList.commands.append(.clip(clip, radius: 0))
+                if textVisible, !clipLabel, !target.skipHits {
+                    for source in box.textSources
+                    where source.isVisible && source.bounds.intersects(fragment.sourceRect) {
+                        guard let owner = source.owner else { continue }
+                        if let port { result.scrollPorts[ObjectIdentifier(owner)] = port }
+                        if let node = source.styleSource?.node, let layer = inlineLayer(of: node, in: box) {
+                            var source = source
+                            let shift = engine.sticky?.lineOffset(of: source.owner) ?? .zero
+                            source.offset(CGPoint(x: shifted.x + shift.x, y: shifted.y + shift.y))
+                            inlineLayers[layer, default: InlineLayer()].text.append(source)
+                        } else {
+                            recordHit(of: source, at: shifted, in: target)
+                        }
+                    }
+                }
+                for command in ellipsized?.lines ?? box.lines where !command.isClearText {
+                    if let bounds = command.verticalBounds,
+                        bounds.maxY < fragment.sourceRect.minY || bounds.minY > fragment.sourceRect.maxY
+                    {
+                        continue
+                    }
+                    if isNear(command, at: shifted, viewport: viewport) {
+                        appendLine(command.offset(shifted, snappingFillYTo: scale), in: viewport)
+                    }
+                }
+                result.displayList.commands.append(.restore)
+            }
+            if clipLabel { result.displayList.commands.append(.restore) }
+            return
         }
         if textVisible, !clipLabel, !target.skipHits {
             for source in box.textSources where source.isVisible {

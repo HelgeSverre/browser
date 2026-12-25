@@ -131,6 +131,29 @@ extension CSSParser {
         case "outline":
             if expandPendingOrWide(longhands: ["outline-width", "outline-style", "outline-color"]) { return }
             output.append(contentsOf: outline(values: splitWhitespace(value), make: declaration))
+        case "columns":
+            if expandPendingOrWide(longhands: ["column-width", "column-count"]) { return }
+            output.append(contentsOf: columnsShorthand(values: splitWhitespace(value), make: declaration))
+        case "column-rule":
+            if expandPendingOrWide(
+                longhands: ["column-rule-width", "column-rule-style", "column-rule-color"]
+            ) {
+                return
+            }
+            output.append(
+                contentsOf: lineShorthand(
+                    prefix: "column-rule",
+                    values: splitWhitespace(value),
+                    allowAutoStyle: false,
+                    preserveEmpty: false,
+                    make: declaration
+                )
+            )
+        case "column-width", "column-count", "column-fill", "column-span",
+            "column-rule-width", "column-rule-style", "column-rule-color",
+            "break-inside", "break-before", "break-after":
+            guard let normalized = CSSPropertyValue.normalized(value, for: name) else { return }
+            output.append(declaration(name, normalized))
         case "text-decoration":
             if expandPendingOrWide(longhands: textDecorationLonghands) { return }
             for (longhand, value) in CSSPropertyValue.textDecoration(value) ?? [] {
@@ -599,6 +622,36 @@ private func border(prefix: String, values: [String], make: (String, String) -> 
 
 private func outline(values: [String], make: (String, String) -> Declaration) -> [Declaration] {
     lineShorthand(prefix: "outline", values: values, allowAutoStyle: true, preserveEmpty: false, make: make)
+}
+
+/// CSS Multicol 1 §3.3: `columns` accepts `<column-width>`, `<column-count>`, or both.
+private func columnsShorthand(values: [String], make: (String, String) -> Declaration) -> [Declaration] {
+    guard (1...2).contains(values.count) else { return [] }
+    var width: String?
+    var count: String?
+    var autos = 0
+    for token in values {
+        let lower = token.asciiLowercased
+        if lower == "auto" {
+            autos += 1
+        } else if count == nil, CSSPropertyValue.isASCIIInteger(token),
+            let parsed = CSSPropertyValue.normalized(token, for: "column-count"), parsed != "auto"
+        {
+            count = parsed
+        } else if width == nil,
+            let parsed = CSSPropertyValue.normalized(token, for: "column-width"), parsed != "auto"
+        {
+            width = parsed
+        } else {
+            return []
+        }
+    }
+    let slots = (width == nil ? 1 : 0) + (count == nil ? 1 : 0)
+    guard autos <= slots else { return [] }
+    return [
+        make("column-width", width ?? "auto"),
+        make("column-count", count ?? "auto"),
+    ]
 }
 
 private func logicalBorder(sides: [String], values: [String], make: (String, String) -> Declaration)

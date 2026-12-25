@@ -7,7 +7,7 @@ extension Box {
     var establishesFormattingContext: Bool {
         if display != "block" && display != "list-item" { return true }
         return overflow.scrollable || isReplaced || isFlowButton || hasLayoutContainment
-            || select != nil || usesTextControl || nativeControlSize != nil
+            || isMultiColumn || select != nil || usesTextControl || nativeControlSize != nil
             || node.namespace == .html && ["hr", "fieldset", "img"].contains(node.tag)
     }
 }

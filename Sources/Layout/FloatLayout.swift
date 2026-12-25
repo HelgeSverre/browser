@@ -520,7 +520,7 @@ extension Engine {
         context.add(FloatRecord(side: side, marginBox: marginBox))
     }
 
-    fileprivate func preparedMargin(of child: Box, available: Double) -> Edges {
+    func preparedMargin(of child: Box, available: Double) -> Edges {
         prepare(child, width: available)
         return child.margin
     }

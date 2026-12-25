@@ -475,6 +475,8 @@ package struct CSSStyleDeclaration: Sendable, Equatable {
             "border-bottom": ["border-bottom-width", "border-bottom-style", "border-bottom-color"],
             "border-left": ["border-left-width", "border-left-style", "border-left-color"],
             "outline": ["outline-width", "outline-style", "outline-color"],
+            "columns": ["column-width", "column-count"],
+            "column-rule": ["column-rule-width", "column-rule-style", "column-rule-color"],
             "overflow": ["overflow-x", "overflow-y"],
             "overscroll-behavior": ["overscroll-behavior-x", "overscroll-behavior-y"],
             "gap": ["row-gap", "column-gap"],
@@ -515,7 +517,7 @@ package struct CSSStyleDeclaration: Sendable, Equatable {
             "margin", "padding", "inset", "scroll-margin", "scroll-padding",
             "border", "border-top", "border-right", "border-bottom", "border-left",
             "border-width", "border-style", "border-color", "border-radius",
-            "outline", "overflow", "overscroll-behavior", "gap",
+            "outline", "columns", "column-rule", "overflow", "overscroll-behavior", "gap",
             "place-content", "place-items", "place-self", "flex-flow",
             "list-style", "text-decoration", "white-space", "text-wrap", "container",
             "font", "font-variant", "font-synthesis",
@@ -696,6 +698,14 @@ package struct CSSStyleDeclaration: Sendable, Equatable {
                 defaults: ["currentcolor", "none", "medium"],
                 empty: "none"
             )
+        case "columns":
+            return omitInitial(
+                ["column-width", "column-count"],
+                defaults: ["auto", "auto"],
+                empty: "auto"
+            )
+        case "column-rule":
+            return borderLine("column-rule")
         case "overflow":
             return pair("overflow-x", "overflow-y")
         case "overscroll-behavior":
