@@ -98,10 +98,7 @@ final class SVGPaintServer {
         in fragment: SVGBounds,
         viewport: CGSize
     ) -> (String, SVGAxis, Double) -> Double {
-        let context = SVGLengthContext(
-            viewport: userSpace ? viewport : CGSize(width: 1, height: 1),
-            lengths: fragment.lengths(style)
-        )
+        let context = fragment.lengths(style, in: userSpace ? viewport : CGSize(width: 1, height: 1))
         return { name, axis, fraction in
             self.geometry(name).flatMap { context.value($0, axis) } ?? context.basis(axis) * fraction
         }
@@ -157,7 +154,9 @@ final class SVGPaintServer {
             width: length("width", .horizontal, 0),
             height: length("height", .vertical, 0)
         )
-        guard tile.size.width > 0, tile.size.height > 0 else { return nil }
+        guard tile.size.width > 0, tile.size.height > 0,
+            !SVGViewBox.disablesRendering(attribute("viewBox"))
+        else { return nil }
         if !userSpace { tile = tile.applying(CGAffineTransform(mapping: bounds)) }
         // SVG 2 §14.3. The contents start at the corner of the tile.
         var contents = CGAffineTransform.identity

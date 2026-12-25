@@ -196,6 +196,14 @@ struct SVGViewBox {
     }
 
     var size: CGSize { CGSize(width: width, height: height) }
+
+    /// SVG 2 §8.6. A width or height of zero disables the rendering of the element. A negative
+    /// one makes the attribute invalid, which has no effect.
+    static func disablesRendering(_ text: String?) -> Bool {
+        guard let text else { return false }
+        let values = SVGNumbers(text).values
+        return values.count == 4 && min(values[2], values[3]) == 0
+    }
 }
 
 /// An SVG document used as an image. Its own style sheets apply.

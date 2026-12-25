@@ -234,6 +234,29 @@ struct SVGPaintingTests {
 
     /// The pixels 5, 15, 25, 35 and 95 of a line from 0 to 100.
     @Test(
+        "neighboring tiles leave no gap",
+        arguments: [
+            ("width='33.4' height='20'", 0), ("width='33.4' height='7.3'", 0),
+            ("width='40' height='40' patternTransform='rotate(20)'", 0),
+            ("width='60' height='60' patternTransform='rotate(20)'", 0),
+            // A slanted tile that is larger than the image is not drawn from a bitmap.
+            ("width='300' height='300' patternTransform='rotate(20)'", -300),
+        ]
+    )
+    func joinedTiles(tile: String, start: Int) throws {
+        let image = try raster(
+            """
+            <pattern id='p' patternUnits='userSpaceOnUse' \(tile)>
+              <rect x='\(start)' y='\(start)' width='900' height='900' fill='red'/>
+            </pattern>
+            <rect width='100' height='20' fill='url(#p)'/>
+            """
+        )
+        let gaps = (0..<20).flatMap { y in (0..<100).filter { !image.matches($0, y, Self.red) } }
+        #expect(gaps.isEmpty)
+    }
+
+    @Test(
         "dash patterns repeat along the outline",
         arguments: [
             ("stroke-dasharray='10'", "10100"), ("stroke-dasharray='10,20'", "10011"),
@@ -380,6 +403,18 @@ struct SVGPaintingTests {
         #expect(image.matches(10, 5, Self.red) && image.matches(29, 14, Self.red))
         #expect(image.matches(31, 10, Self.clear) && image.matches(20, 16, Self.clear))
         #expect(image.matches(52, 18, Self.blue) && image.matches(56, 5, Self.clear))
+    }
+
+    @Test(
+        "a viewBox without an area disables rendering, and one with a negative size has no effect",
+        arguments: [("0 0 0 5", clear), ("0 0 5 0", clear), ("0 0 -5 5", red), ("0 0 5 5", red)]
+    )
+    private func degenerateViewBoxes(viewBox: String, color: [Int]) throws {
+        let contents = "<rect width='100' height='100' fill='red'/>"
+        let nested = try raster("<svg viewBox='\(viewBox)'>\(contents)</svg>")
+        #expect(nested.matches(50, 10, color))
+        let used = try raster("<symbol id='s' viewBox='\(viewBox)'>\(contents)</symbol><use href='#s'/>")
+        #expect(used.matches(50, 10, color))
     }
 
     @Test(

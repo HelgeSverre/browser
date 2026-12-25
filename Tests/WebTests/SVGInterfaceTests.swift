@@ -247,6 +247,20 @@ struct SVGInterfaceTests {
         #expect(result == "passed")
     }
 
+    @Test func referencesToTheURLOfTheDocumentFindItsElements() async throws {
+        let result = try await failures(
+            """
+            <svg><rect id="r" width="30" height="10"/><use href="#r"/><use href="/#r"/>
+              <use href="https://example.com/#r"/><use href="/other#r"/><use href="/"/></svg>
+            """,
+            """
+            const widths = [...document.querySelectorAll("use")].map(use => use.getBBox().width);
+            same("widths", widths, "30,30,30,0,0");
+            """
+        )
+        #expect(result == "passed")
+    }
+
     @Test func elementsUseTheirInterfaces() async throws {
         let result = try await failures(
             "",

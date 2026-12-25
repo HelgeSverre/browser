@@ -42,6 +42,7 @@ struct SVGRenderer {
         guard node.tag == "svg", let context = makeContext(size, scaleX: scale, scaleY: scale) else {
             return nil
         }
+        if SVGViewBox.disablesRendering(node["viewBox"]) { return context.makeImage().map { ($0, false) } }
         let resources = Resources(currentColor: currentColor)
         let host = context.ctm
         // Without a viewBox a standalone image is scaled from its declared dimensions.
@@ -135,6 +136,7 @@ struct SVGRenderer {
 
     /// SVG 2 §8.2. A nested viewport clips its contents unless they may overflow.
     private func drawViewport(_ node: Node, style: [String: String]) {
+        guard !SVGViewBox.disablesRendering(node["viewBox"]) else { return }
         let nested = fragment.viewport(of: node, style: style, in: viewport)
         guard nested.frame.width > 0, nested.frame.height > 0 else { return }
         if clipsOverflow(node, style: style) {
@@ -201,7 +203,7 @@ struct SVGRenderer {
     func isVisible(_ style: [String: String]) -> Bool { (style["visibility"] ?? "visible") == "visible" }
 
     func lengths(_ style: [String: String]) -> SVGLengthContext {
-        SVGLengthContext(viewport: viewport, lengths: fragment.lengths(style))
+        fragment.lengths(style, in: viewport)
     }
 
     private func drawShape(_ node: Node, style: [String: String]) {
@@ -349,13 +351,14 @@ struct SVGRenderer {
 
         resources.patterns.append(pattern.server.element)
         defer { resources.patterns.removeLast() }
-        // A few tiles are painted in place. More of them repeat one bitmap, which is then
-        // smaller than the area.
-        if across * down > 4 {
-            let scale = CGSize(
-                width: hypot(context.ctm.a, context.ctm.b),
-                height: hypot(context.ctm.c, context.ctm.d)
-            )
+        let matrix = context.ctm
+        let isUpright = matrix.b == 0 && matrix.c == 0
+        let count = across * down
+        let scale = CGSize(width: hypot(matrix.a, matrix.b), height: hypot(matrix.c, matrix.d))
+        let pixels = tile.width * scale.width * tile.height * scale.height
+        // One tile, or a few upright ones, are painted in place. Others repeat one bitmap, which
+        // also joins them at a slanted edge, unless it would be larger than the whole image.
+        if count > 4 || (count > 1 && !isUpright && pixels <= Double(context.width * context.height)) {
             guard let bitmap = bitmap(of: pattern, scale: scale) else { return }
             context.setAlpha(CGFloat(opacity))
             draw(bitmap, in: tile, tiled: true)
@@ -366,16 +369,43 @@ struct SVGRenderer {
         for row in 0..<Int(down) {
             for column in 0..<Int(across) {
                 context.saveGState()
-                context.translateBy(
+                let frame = CGRect(
                     x: tile.minX + (columns + Double(column)) * tile.width,
-                    y: tile.minY + (rows + Double(row)) * tile.height
+                    y: tile.minY + (rows + Double(row)) * tile.height,
+                    width: tile.width,
+                    height: tile.height
                 )
+                if count > 1 { join(frame, isUpright: isUpright) }
+                context.translateBy(x: frame.minX, y: frame.minY)
                 context.clip(to: CGRect(origin: .zero, size: tile.size))
+                context.setShouldAntialias(true)
                 drawTile(of: pattern, in: context)
                 context.restoreGState()
             }
         }
         context.endTransparencyLayer()
+    }
+
+    /// Two tiles that each cover part of a pixel would leave a gap between them. Upright tiles
+    /// extend to whole pixels. The edge of any other tile gives each pixel to one side.
+    private func join(_ frame: CGRect, isUpright: Bool) {
+        context.setShouldAntialias(false)
+        guard isUpright else { return }
+        let pixels = context.convertToDeviceSpace(frame)
+        // Neighbors compute their common edge differently, so remove the last digits first.
+        func edge(_ value: CGFloat) -> Double { Double(value).layoutUnit().rounded() }
+        let (left, top) = (edge(pixels.minX), edge(pixels.minY))
+        let edges = CGRect(
+            x: left,
+            y: top,
+            width: edge(pixels.maxX) - left,
+            height: edge(pixels.maxY) - top
+        )
+        guard edges.width > 0, edges.height > 0 else { return }
+        let snapped = context.convertToUserSpace(edges)
+        context.translateBy(x: snapped.minX, y: snapped.minY)
+        context.scaleBy(x: snapped.width / frame.width, y: snapped.height / frame.height)
+        context.translateBy(x: -frame.minX, y: -frame.minY)
     }
 
     private func bitmap(of pattern: SVGPattern, scale: CGSize) -> CGImage? {
@@ -410,13 +440,13 @@ struct SVGRenderer {
 extension Engine {
     /// Draws the contents of an `svg` box, which keeps the bitmap until its size changes.
     func rasterizeSVG(_ box: Box, size: CGSize, scale: Double) {
-        let result = SVGRenderer.rasterize(
-            SVGBounds(box, size: size, in: nil, engine: self),
-            scale: scale,
-            currentColor: box.color
-        )
+        let fragment = SVGBounds(box, size: size, in: nil, engine: self)
+        let result = SVGRenderer.rasterize(fragment, scale: scale, currentColor: box.color)
         box.image = result.map { DecodedImage(bitmap: $0.bitmap, naturalSize: size) }
         box.dependsOnSVGImages = result?.hasImages == true
+        box.dependsOnViewport = fragment.dependencies.usesViewport
+        box.dependsOnOtherSVG = fragment.dependencies.usesOtherElements
+        if box.dependsOnOtherSVG { sharesSVGElements = true }
         // Text inside an SVG fragment takes no part in layout, which requests other fonts.
         requestPendingFonts()
     }

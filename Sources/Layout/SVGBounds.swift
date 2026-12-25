@@ -50,13 +50,19 @@ struct SVGBounds {
     let instance: Instance?
     /// Percentages on the outermost `svg` element refer to its containing block.
     private let containerSize: CGSize
+    /// Resolves a reference in a URL that is not only a fragment to the fragment, if the URL is
+    /// that of the document.
+    private let documentFragment: (String) -> String?
+    /// Shared with the fragments inside this one.
+    let dependencies: SVGDependencies
     private let stack = NativeStackLimit()
     private let cache = Cache()
 
     init(_ box: Box, size: CGSize? = nil, in container: Box?, engine: Engine) {
         var style = box.style
         style["font-size"] = "\(box.fontSize)px"
-        Self.resolveInheritedLengths(&style, unlike: [:], lengths: box.lengths)
+        let dependencies = SVGDependencies(owner: box.node)
+        Self.resolveInheritedLengths(&style, unlike: [:], lengths: box.lengths, dependencies: dependencies)
         let size = size ?? box.contentBox(in: box.frame).size
         self.init(
             box.node,
@@ -68,6 +74,7 @@ struct SVGBounds {
             fonts: engine.fonts,
             viewport: engine.viewport,
             rootFontSize: box.rootFontSize,
+            dependencies: dependencies,
             image: { engine.images[$0] }
         )
     }
@@ -83,6 +90,7 @@ struct SVGBounds {
         fonts: FontBook,
         viewport: CGSize,
         rootFontSize: Double = 16,
+        dependencies: SVGDependencies? = nil,
         image: @escaping (String) -> DecodedImage? = { _ in nil }
     ) {
         self.sheet = sheet
@@ -93,12 +101,14 @@ struct SVGBounds {
         self.root = root
         rootStyle = style
         rootSize = size
+        self.dependencies = dependencies ?? SVGDependencies(owner: root)
         scope = root.root(composed: false)
+        documentFragment = { [weak document = root.nodeDocument] in document?.sameDocumentFragment?($0) }
         instance = nil
         containerSize = container ?? size
         cache.viewports[ObjectIdentifier(root)] = NestedViewport(
             style: style,
-            lengths: SVGLengthContext(viewport: containerSize, lengths: lengths(style)),
+            lengths: lengths(style, in: containerSize),
             frame: CGRect(origin: .zero, size: size),
             contentSize: SVGViewBox(root["viewBox"])?.size ?? contentSize
         )
@@ -117,26 +127,39 @@ struct SVGBounds {
         rootStyle = style
         rootSize = size
         scope = other.scope
+        dependencies = other.dependencies
+        documentFragment = other.documentFragment
         self.instance = instance ?? other.instance
         containerSize = size
         cache.viewports[ObjectIdentifier(root)] = NestedViewport(
             style: style,
-            lengths: SVGLengthContext(viewport: size, lengths: lengths(style)),
+            lengths: lengths(style, in: size),
             frame: CGRect(origin: .zero, size: size),
             contentSize: size
         )
     }
 
-    /// The element that a same-document reference names.
+    /// SVG 2 §16.1.4. The element that a same-document reference names.
     func element(_ reference: String?) -> Node? {
-        guard let reference, reference.first == "#" else { return nil }
-        let name = String(reference.dropFirst())
-        if let known = cache.references[name] { return known }
+        guard let reference, !reference.isEmpty else { return nil }
+        if let known = cache.references[reference] { return known }
+        guard
+            let name = reference.first == "#"
+                ? String(reference.dropFirst()) : documentFragment(reference)
+        else {
+            cache.references[reference] = .some(nil)
+            return nil
+        }
         func find(_ id: String) -> Node? {
             scope.elementByID(.unicode(id)) ?? (scope.isElement && scope["id"] == id ? scope : nil)
         }
         let found = find(name) ?? name.removingPercentEncoding.flatMap { $0 == name ? nil : find($0) }
-        cache.references[name] = .some(found)
+        if let found, found !== dependencies.owner,
+            !found.elementAncestors.contains(where: { $0 === dependencies.owner })
+        {
+            dependencies.usesOtherElements = true
+        }
+        cache.references[reference] = .some(found)
         return found
     }
 
@@ -152,25 +175,27 @@ struct SVGBounds {
         if style["font-size"] != parent["font-size"] || style["font-size"] == nil {
             let inherited = pixels(parent["font-size"]) ?? 16
             let lengths = CSSLength(fontSize: inherited, viewport: viewport, rootFontSize: rootFontSize)
+            if let size = style["font-size"] { dependencies.note(size) }
             style["font-size"] =
                 "\(lengths.resolve(style["font-size"] ?? "", basis: inherited) ?? inherited)px"
         }
         let own = lengths(style)
-        Self.resolveInheritedLengths(&style, unlike: parent, lengths: own)
+        Self.resolveInheritedLengths(&style, unlike: parent, lengths: own, dependencies: dependencies)
         return style
     }
 
     private static func resolveInheritedLengths(
         _ style: inout [String: String],
         unlike parent: [String: String],
-        lengths: CSSLength
+        lengths: CSSLength,
+        dependencies: SVGDependencies
     ) {
         for name in inheritedLengths {
             guard let value = style[name], value != parent[name], !value.contains("%"),
                 let list = svgLengthList(value),
                 list.contains(where: { $0.utf8.contains { $0 >= 0x41 } && !$0.hasSuffix("px") })
             else { continue }
-            let own = SVGLengthContext(viewport: .zero, lengths: lengths)
+            let own = SVGLengthContext(viewport: .zero, lengths: lengths, dependencies: dependencies)
             let resolved = list.compactMap { own.value($0, .other).map { "\($0)px" } }
             if resolved.count == list.count { style[name] = resolved.joined(separator: ",") }
         }
@@ -208,10 +233,15 @@ struct SVGBounds {
         CSSLength(fontSize: fontSize(style), viewport: viewport, rootFontSize: rootFontSize)
     }
 
+    /// SVG lengths whose percentages refer to `viewport`.
+    func lengths(_ style: [String: String], in viewport: CGSize) -> SVGLengthContext {
+        SVGLengthContext(viewport: viewport, lengths: lengths(style), dependencies: dependencies)
+    }
+
     /// SVG attribute lengths, whose percentages refer to the element's nearest viewport.
     func lengths(of node: Node, style: [String: String]) -> SVGLengthContext {
         let size = node === root ? containerSize : nearestViewport(from: node.parent)?.contentSize
-        return SVGLengthContext(viewport: size ?? rootSize, lengths: lengths(style))
+        return lengths(style, in: size ?? rootSize)
     }
 
     /// A `symbol` establishes a viewport where a `use` element shows it.
@@ -224,7 +254,7 @@ struct SVGBounds {
     /// outermost one does not reach the elements inside.
     func viewport(of element: Node, style: [String: String], in outer: CGSize) -> NestedViewport {
         if let known = cache.viewports[ObjectIdentifier(element)] { return known }
-        let lengths = SVGLengthContext(viewport: outer, lengths: lengths(style))
+        let lengths = lengths(style, in: outer)
         // SVG 2 §5.5. The size on a `use` element replaces that of the viewport it shows.
         let shown = instance.flatMap { $0.target === element ? $0 : nil }
         func number(_ name: String, _ axis: SVGAxis) -> Double? {

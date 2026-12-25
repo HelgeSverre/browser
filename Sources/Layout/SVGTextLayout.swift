@@ -378,10 +378,7 @@ package struct SVGTextLayout {
                 case "sub": shift += (metrics.ascent + metrics.descent) / 2
                 case "super": shift -= (metrics.ascent + metrics.descent) / 2
                 default:
-                    let context = SVGLengthContext(
-                        viewport: CGSize(width: size, height: size),
-                        lengths: fragment.lengths(style)
-                    )
+                    let context = fragment.lengths(style, in: CGSize(width: size, height: size))
                     shift -= context.value(value, .other) ?? 0
                 }
             }

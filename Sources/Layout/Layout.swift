@@ -389,20 +389,29 @@ public final class LayoutEngine {
             var changedIDs = Set<ObjectIdentifier>()
             var ancestorIDs = Set<ObjectIdentifier>()
             var invalidatedSVG = Set<ObjectIdentifier>()
-            for node in changed {
-                let id = ObjectIdentifier(node)
-                changedIDs.insert(id)
+            func addAncestors(of node: Node) {
                 var current = node.flatTreeParent
                 while let ancestor = current {
                     let ancestorID = ObjectIdentifier(ancestor)
                     if !ancestorIDs.insert(ancestorID).inserted { break }
                     current = ancestor.flatTreeParent
                 }
+            }
+            for node in changed {
+                changedIDs.insert(ObjectIdentifier(node))
+                addAncestors(of: node)
                 // SVG descendants have no boxes of their own. Repaint the enclosing image.
                 if node.namespace == .svg,
                     let svg = node.elementAncestors.last(where: { $0.tag == "svg" })
                 {
                     invalidatedSVG.insert(ObjectIdentifier(svg))
+                }
+            }
+            if !invalidatedSVG.isEmpty, engine.sharesSVGElements {
+                root.visitStyleTree { box in
+                    guard box.dependsOnOtherSVG else { return }
+                    invalidatedSVG.insert(ObjectIdentifier(box.node))
+                    addAncestors(of: box.node)
                 }
             }
             update = Engine.PaintStyleUpdate(changedIDs: changedIDs, ancestorIDs: ancestorIDs)
@@ -827,6 +836,10 @@ final class Box {
     var image: DecodedImage?
     /// Whether the bitmap of an `svg` element shows other images, which can still arrive.
     var dependsOnSVGImages = false
+    /// Whether the bitmap of an `svg` element has lengths in units of the viewport.
+    var dependsOnViewport = false
+    /// Whether that bitmap shows elements of another `svg` element.
+    var dependsOnOtherSVG = false
     /// The border-box height that a flex container with a definite height stretches the item to.
     var stretchedHeight: Double?
     // A flex automatic minimum can depend on image content even when
@@ -1519,6 +1532,8 @@ final class Engine {
     var intrinsicWidths: [IntrinsicWidthKey: Double] = [:]
     var minimumWidths: [MinimumWidthKey: Double] = [:]
     var definiteHeight = DefiniteHeight()
+    /// Whether any `svg` box has shown elements of another one.
+    var sharesSVGElements = false
     private var prepareGeneration: UInt64 = 0
     /// Counts the changes that can leave the unused contents of a query container out of date.
     private var cascadeGeneration: UInt64 = 0
@@ -1570,6 +1585,7 @@ final class Engine {
             return build(box.node, parent: parent)
         }
         if parent == nil { topLayerBoxes.removeAll(keepingCapacity: true) }
+        if box.dependsOnViewport, box.viewport != viewport { box.image = nil }
         box.viewport = viewport
         box.frame = .zero
         box.ellipsized = nil

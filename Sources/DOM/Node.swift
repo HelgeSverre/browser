@@ -211,6 +211,8 @@ public final class Node: DOMEventTarget {
     package var measureDispatch: ((DOMEvent, Node) -> (() -> Void)?)?
     package var compilePattern: ((DOMString) -> ((DOMString) -> Bool)?)?
     package var isAbsoluteURL: ((String) -> Bool)?
+    /// The fragment of a URL reference that resolves to this document, or nil for any other.
+    package var sameDocumentFragment: ((String) -> String?)?
     private var customElementDefined = false
 
     /// DOM #concept-element-defined. Built-in elements are defined, while autonomous

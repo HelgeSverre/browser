@@ -57,6 +57,15 @@ public final class Page {
 
     var linkBaseURL: URL { baseURL(href: baseHref) }
 
+    /// The fragment of a reference that resolves to the URL of the document.
+    private func sameDocumentFragment(_ reference: String) -> String? {
+        guard reference.contains("#"), let target = URLRecord.resolve(reference, relativeTo: linkBaseURL),
+            let fragment = target.fragment(percentEncoded: true)
+        else { return nil }
+        func address(_ url: URL) -> Substring { url.absoluteString.prefix { $0 != "#" } }
+        return address(target) == address(location.documentURL) ? fragment : nil
+    }
+
     private func baseURL(href: String?) -> URL {
         let fallback = inheritedBaseURL ?? url
         guard let href, let base = URLRecord.resolve(href, relativeTo: fallback),
@@ -526,6 +535,7 @@ public final class Page {
             self?.performDialogCommand(command, on: dialog, button: button)
         }
         document.installControlValidators()
+        document.sameDocumentFragment = { [weak self] in self?.sameDocumentFragment($0) }
         document.selectorStateDidChange = { [weak self] requiresLayout in
             self?.synchronizeFullscreenDisplayMode()
             self?.clientGeometry?.invalidate()

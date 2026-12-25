@@ -8,14 +8,32 @@ package enum SVGAxis: Sendable {
     case horizontal, vertical, other
 }
 
+/// What the painted fragment has needed so far from outside its `svg` element.
+final class SVGDependencies {
+    let owner: Node
+    private(set) var usesViewport = false
+    /// An element in another `svg` element, such as a gradient in a shared list of definitions.
+    var usesOtherElements = false
+
+    init(owner: Node) { self.owner = owner }
+
+    /// Every viewport and container unit has one of these letters, and no other relative unit.
+    func note(_ text: String) {
+        guard !usesViewport else { return }
+        usesViewport = text.utf8.contains { [0x56, 0x76, 0x51, 0x71].contains($0) }
+    }
+}
+
 /// What relative SVG lengths of one element refer to: its nearest viewport and its font.
 package struct SVGLengthContext {
     private let viewport: CGSize
     private let lengths: CSSLength
+    private let dependencies: SVGDependencies?
 
-    init(viewport: CGSize, lengths: CSSLength) {
+    init(viewport: CGSize, lengths: CSSLength, dependencies: SVGDependencies? = nil) {
         self.viewport = viewport
         self.lengths = lengths
+        self.dependencies = dependencies
     }
 
     /// An element without a layout keeps the dimensions its ancestors declare in user units.
@@ -27,6 +45,7 @@ package struct SVGLengthContext {
                     ?? SVGNaturalSize(svg, lengths: CSSLength(fontSize: 16, viewport: .zero)).size
             } ?? .zero
         lengths = CSSLength(fontSize: 16, viewport: viewport)
+        dependencies = nil
     }
 
     /// The size of 100% along an axis.
@@ -42,6 +61,7 @@ package struct SVGLengthContext {
     /// Resolves a number, length, percentage or calculation in user units.
     package func value(_ text: String, _ axis: SVGAxis) -> Double? {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        dependencies?.note(text)
         switch lengths.evaluate(text, basis: basis(axis)) {
         case .number(let value), .length(let value): return value
         case nil: return nil
