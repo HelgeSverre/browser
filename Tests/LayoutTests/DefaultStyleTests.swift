@@ -116,6 +116,97 @@ struct DefaultStyleTests {
         #expect(styled.spacing.letter == 2)
     }
 
+    @Test func textControlAppliesTextTransformIndentAndEllipsis() throws {
+        func paintedTexts(
+            _ html: String,
+            css: String,
+            focused: Bool = false
+        ) -> [(text: String, x: Double, y: Double)] {
+            let document = HTMLParser.parse("<!doctype html>" + html)
+            if focused, let control = document.descendants.first(where: { $0.isTextEntryControl }) {
+                control.userActionState.insert(.focus)
+            }
+            let result = LayoutEngine.render(
+                document,
+                css: "body { margin:0 } input, textarea { border:0; padding:0; font:16px/20px Menlo }" + css,
+                viewport: CGSize(width: 200, height: 100)
+            )
+            return result.displayList.commands.compactMap { command in
+                if case .text(let text, _, _, let origin, _) = command {
+                    return (text, origin.x, origin.y)
+                }
+                return nil
+            }
+        }
+
+        // text-transform on value, placeholder, password, and length-changing ß -> SS.
+        let upper = paintedTexts(
+            "<input value='hello'>",
+            css: "input { text-transform: uppercase }"
+        )
+        #expect(upper.map(\.text).joined() == "HELLO")
+
+        let placeholder = paintedTexts(
+            "<input placeholder='enter name'>",
+            css: "input { text-transform: capitalize }"
+        )
+        #expect(placeholder.map(\.text).joined() == "Enter Name")
+
+        let password = paintedTexts(
+            "<input type='password' value='secret'>",
+            css: "input { text-transform: uppercase }"
+        )
+        #expect(password.map(\.text).joined() == "••••••")
+
+        let sharpS = paintedTexts(
+            "<input value='straße'>",
+            css: "input { text-transform: uppercase }"
+        )
+        #expect(sharpS.map(\.text).joined() == "STRASSE")
+
+        // text-indent on input and each-line textarea (with text-transform: lowercase).
+        let unindented = try #require(paintedTexts("<input value='hi'>", css: "").first)
+        let indented = try #require(
+            paintedTexts("<input value='hi'>", css: "input { text-indent: 20px }").first
+        )
+        #expect(indented.x - unindented.x == 20)
+
+        let area = paintedTexts(
+            "<textarea>FIRST\nSECOND</textarea>",
+            css:
+                "textarea { width:160px; height:60px; text-transform: lowercase; text-indent: 16px each-line }"
+        )
+        #expect(area.map(\.text) == ["first", "second"])
+        #expect(area.allSatisfy { $0.x == 16 })
+
+        // text-overflow: ellipsis on unfocused input value, placeholder, and clipping textarea.
+        let elidedValue = paintedTexts(
+            "<input value='long overflow text value'>",
+            css: "input { width:60px; text-overflow: ellipsis }"
+        )
+        #expect(elidedValue.contains { $0.text == "…" })
+
+        let focusedValue = paintedTexts(
+            "<input value='long overflow text value'>",
+            css: "input { width:60px; text-overflow: ellipsis }",
+            focused: true
+        )
+        #expect(!focusedValue.contains { $0.text == "…" })
+
+        let elidedPlaceholder = paintedTexts(
+            "<input placeholder='long overflow placeholder'>",
+            css: "input { width:60px; text-overflow: ellipsis }"
+        )
+        #expect(elidedPlaceholder.contains { $0.text == "…" })
+
+        let elidedArea = paintedTexts(
+            "<textarea>long overflow textarea line</textarea>",
+            css:
+                "textarea { width:60px; height:30px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }"
+        )
+        #expect(elidedArea.contains { $0.text == "…" })
+    }
+
     @Test(arguments: [
         ("color: initial", SIMD4<Float>(0, 0, 0, 1)),
         ("all: initial", SIMD4<Float>(0, 0, 0, 1)),
