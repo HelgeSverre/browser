@@ -307,6 +307,25 @@ struct ShapeTests {
         #expect(complete.slotCount == 2)
     }
 
+    @Test("reading a fixed shape that exists does not build its keys")
+    func fixedShapesAreReadDirectly() {
+        let table = JSShapeTable()
+        _ = (table.iteratorResult, table.matchResult, table.regExp)
+        let clock = ContinuousClock()
+        /// The fastest of several rounds, which other work on the computer disturbs least.
+        func time(_ read: () -> JSShape) -> Duration {
+            var best = Duration.seconds(60)
+            for _ in 0..<10 {
+                best = min(best, clock.measure { for _ in 0..<2_000 { _ = read() } })
+            }
+            return best
+        }
+        let root = time { table.root(.ordinary) }
+        #expect(time { table.iteratorResult } < root * 10)
+        #expect(time { table.matchResult } < root * 10)
+        #expect(time { table.regExp } < root * 10)
+    }
+
     // MARK: Pruning
 
     @Test func onePruneFreesAChain() throws {
@@ -473,6 +492,57 @@ struct ShapeTests {
         #expect(table.child(of: base, .add(key("other"), .plain)) != nil)
     }
 
+    @Test("parsed records share a shape however many shapes start with a key from source code")
+    func fixedChildrenLeaveRoomForDataKeys() throws {
+        let table = JSShapeTable()
+        let root = table.root(.ordinary)
+        let literals = try (0..<100).map { try shape(table, ["k\($0)"]) }
+        func record() -> JSShape {
+            ["id", "title", "price"].reduce(root) { table.adding(key($1), .plain, to: $0, origin: .data) }
+        }
+        let first = record()
+        #expect(!first.isDictionary)
+        #expect(record() === first)
+        withExtendedLifetime(literals) {}
+    }
+
+    @Test("unused children stop refusing data keys after a bounded number of refusals")
+    func refusedDataKeysStartAPrune() throws {
+        let table = JSShapeTable()
+        let base = try shape(table, ["a"])
+        for index in 0..<64 {
+            #expect(table.child(of: base, .add(key("k\(index)"), .plain), origin: .data) != nil)
+        }
+        var refusals = 0
+        while table.child(of: base, .add(key("other"), .plain), origin: .data) == nil {
+            refusals += 1
+            try #require(refusals <= JSShapeTable.minimumPruneInterval)
+        }
+        #expect(refusals > 0)
+        #expect(table.count == 2)
+
+        // A prune takes the freed children off the count, so there is room for as many again.
+        let children = (0..<63).map { table.child(of: base, .add(key("k\($0)"), .plain), origin: .data) }
+        #expect(children.allSatisfy { $0 != nil })
+    }
+
+    @Test("a table leaves the shapes of another one alone")
+    func shapesOfAnotherTable() throws {
+        let (table, other) = (JSShapeTable(), JSShapeTable())
+        let foreign = try shape(table, ["a"])
+        try #require(other.child(of: foreign, .add(key("b"), .plain)) == nil)
+        #expect(other.child(of: table.functionRoot, .configure(index: 0, .configurable)) == nil)
+        let dictionary = other.adding(key("b"), .plain, to: foreign)
+        #expect(dictionary.isDictionary)
+        #expect(names(dictionary) == ["a", "b"])
+        #expect(other.count == 0)
+        other.close()
+
+        let longer = try shape(table, ["b"], from: foreign)
+        #expect(names(longer) == ["a", "b"])
+        #expect(try shape(table, ["b"], from: foreign) === longer)
+    }
+
     @Test func deepLineageStartsDictionary() throws {
         let table = JSShapeTable()
         var shape = try shape(table, ["a"])
@@ -583,6 +653,42 @@ struct ShapeTests {
         #expect(dictionary.index(of: key("")) == nil)
     }
 
+    @Test func dictionaryFlagsFollowAttributes() throws {
+        let table = JSShapeTable()
+        let dictionary = JSShapeTable.makeDictionary(from: table.constructorRoot)
+        #expect(dictionary.flags.contains(.hasLazy) && !dictionary.flags.contains(.allPlain))
+        dictionary.configure(0, .plain)
+        dictionary.configure(1, .plain)
+        #expect(dictionary.flags.contains(.hasLazy) && !dictionary.flags.contains(.allPlain))
+        dictionary.configure(2, .writable)
+        #expect(!dictionary.flags.contains(.hasLazy) && !dictionary.flags.contains(.allPlain))
+        dictionary.configure(2, .plain)
+        #expect(dictionary.flags.contains(.allPlain))
+
+        // Deleting the only property of a kind clears its flag as well.
+        dictionary.add(key("a"), [.configurable, .lazy])
+        #expect(dictionary.flags.contains(.hasLazy) && !dictionary.flags.contains(.allPlain))
+        dictionary.remove(3)
+        #expect(!dictionary.flags.contains(.hasLazy) && dictionary.flags.contains(.allPlain))
+
+        dictionary.apply(.seal)
+        #expect(!dictionary.flags.contains(.allPlain))
+        for index in 0..<3 { dictionary.configure(index, .plain) }
+        #expect(dictionary.flags.contains(.allPlain))
+    }
+
+    @Test(
+        "changing the attributes of every key takes time in proportion to the keys",
+        .timeLimit(.minutes(1))
+    )
+    func dictionaryAttributeChangesScale() throws {
+        let dictionary = JSShapeTable.makeDictionary(from: JSShapeTable().root(.ordinary))
+        for index in 0..<10_000 { dictionary.add(key("k\(index)"), .plain) }
+        for index in 0..<10_000 { dictionary.configure(index, .enumerable) }
+        #expect(dictionary.property(at: 9_999).attributes == .enumerable)
+        #expect(!dictionary.flags.contains(.allPlain))
+    }
+
     @Test func detachedRootsStayUnwritten() throws {
         let roots =
             JSShapeTable.detachedRoots + [
@@ -634,6 +740,29 @@ struct ShapeTests {
         }
     }
 
+    @Test("the first buffer holds undefined in the slots of values that were not created")
+    func firstSlotBufferIsInitialized() throws {
+        let count = Int(JSShapeTable().functionRoot.slotCount)
+        for _ in 0..<64 {
+            // Leaves memory that is likely to be handed out next with other values in it.
+            let used = JSSlotBuffer.allocate(3)
+            used.initialize(repeating: .number(42), count: 4)
+            JSSlotBuffer.destroy(used, 3, initialized: 4)
+
+            var slots: UnsafeMutablePointer<JSValue>?
+            var sizeClass: UInt8 = 0
+            JSSlotBuffer.grow(&slots, &sizeClass, slotCount: count, toHold: count + 1)
+            let buffer = try #require(slots)
+            for index in 0..<count {
+                guard case .undefined = buffer[index] else {
+                    Issue.record("slot \(index) is not initialized")
+                    return
+                }
+            }
+            JSSlotBuffer.destroy(buffer, sizeClass, initialized: count)
+        }
+    }
+
     @Test func slotBufferGrowsAndFrees() throws {
         weak var first: JSObject?
         weak var last: JSObject?
@@ -643,7 +772,7 @@ struct ShapeTests {
             let objects = (JSObject(), JSObject())
             (first, last) = objects
             for index in 0..<100 {
-                JSSlotBuffer.grow(&slots, &sizeClass, initialized: index, toHold: index + 1)
+                JSSlotBuffer.grow(&slots, &sizeClass, slotCount: index, toHold: index + 1)
                 let value: JSValue =
                     index == 0
                     ? .object(objects.0)
@@ -653,7 +782,7 @@ struct ShapeTests {
         }
         let buffer = try #require(slots)
         #expect(sizeClass == JSSlotBuffer.sizeClass(for: 100))
-        JSSlotBuffer.grow(&slots, &sizeClass, initialized: 100, toHold: 100)
+        JSSlotBuffer.grow(&slots, &sizeClass, slotCount: 100, toHold: 100)
         #expect(slots == buffer, "the values fit")
         guard case .object(let stored) = buffer[0] else {
             Issue.record("slot 0 lost its value")

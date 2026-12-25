@@ -1,7 +1,8 @@
 /// Raw storage for the property values of one object.
 ///
-/// An object keeps a buffer pointer, a size class and the count of slots that hold a value. The
-/// functions here move and free memory only, except `destroy`, which also releases the values.
+/// An object keeps a buffer pointer, a size class and the count of its slots. Every counted slot of a
+/// buffer is initialized. An object whose slots all belong to values that have not been created needs
+/// no buffer.
 enum JSSlotBuffer {
     /// The class of the smallest buffer that holds `count` values. Class 0 has no buffer.
     static func sizeClass(for count: Int) -> UInt8 {
@@ -41,10 +42,11 @@ enum JSSlotBuffer {
     }
 
     /// Moves the first `count` values to a buffer with room for `needed`, unless they fit already.
+    /// Without a buffer there are no values to move, and those slots start as undefined.
     static func grow(
         _ slots: inout UnsafeMutablePointer<JSValue>?,
         _ sizeClass: inout UInt8,
-        initialized count: Int,
+        slotCount count: Int,
         toHold needed: Int
     ) {
         guard needed > capacity(of: sizeClass) else { return }
@@ -53,6 +55,8 @@ enum JSSlotBuffer {
         if let slots {
             buffer.moveInitialize(from: slots, count: count)
             free(slots, sizeClass)
+        } else {
+            buffer.initialize(repeating: .undefined, count: count)
         }
         slots = buffer
         sizeClass = larger

@@ -68,11 +68,14 @@ final class JSShapeIDCounter: Sendable {
 enum JSShapeIDs {
     static let shapes = JSShapeIDCounter()
     static let generations = JSShapeIDCounter()
+    static let tables = JSShapeIDCounter()
 
     /// An identity for a shape, or 0 when none is left.
     static func next() -> UInt32 { shapes.next() }
     /// A number for the state of a shape table between two prunes, or 0 when none is left.
     static func nextGeneration() -> UInt32 { generations.next() }
+    /// A number for a shape table, or 0 when none is left.
+    static func nextTable() -> UInt32 { tables.next() }
 }
 
 /// The properties of a lineage of shapes or of one dictionary.
@@ -87,6 +90,10 @@ final class JSPropertyTable {
     private var strings = FastStringMap<JSString, Int>()
     private var others: [JSShapeKey: Int] = [:]
     private var symbolCount = 0
+    /// The properties with the attribute `lazy`.
+    private var lazyCount = 0
+    /// The properties whose attributes are not `plain`.
+    private var otherThanPlainCount = 0
 
     // The rest changes in a dictionary only.
 
@@ -111,6 +118,8 @@ final class JSPropertyTable {
             strings = other.strings
             others = other.others
             symbolCount = other.symbolCount
+            lazyCount = other.lazyCount
+            otherThanPlainCount = other.otherThanPlainCount
             return
         }
         keys.reserveCapacity(count + 1)
@@ -130,12 +139,26 @@ final class JSPropertyTable {
     fileprivate var hasNames: Bool { !strings.isEmpty }
     fileprivate var hasSymbols: Bool { symbolCount > 0 }
     fileprivate var hasPrivateNames: Bool { others.count > symbolCount }
+    fileprivate var hasLazy: Bool { lazyCount > 0 }
+    fileprivate var allPlain: Bool { otherThanPlainCount == 0 }
 
     fileprivate func append(_ key: JSShapeKey, _ property: JSShapeProperty) {
         setIndex(keys.count, of: key)
         if case .symbol = key { symbolCount += 1 }
         keys.append(key)
         properties.append(property)
+        adjustCounts(for: property.attributes, by: 1)
+    }
+
+    private func adjustCounts(for attributes: JSPropertyAttributes, by change: Int) {
+        if attributes.contains(.lazy) { lazyCount += change }
+        if attributes != .plain { otherThanPlainCount += change }
+    }
+
+    private func setAttributes(_ attributes: JSPropertyAttributes, at index: Int) {
+        adjustCounts(for: properties[index].attributes, by: -1)
+        properties[index].attributes = attributes
+        adjustCounts(for: attributes, by: 1)
     }
 
     private func setIndex(_ index: Int?, of key: JSShapeKey) {
@@ -151,7 +174,7 @@ final class JSPropertyTable {
     fileprivate func truncate(to count: Int) {
         while keys.count > count {
             forget(keys.removeLast())
-            properties.removeLast()
+            adjustCounts(for: properties.removeLast().attributes, by: -1)
         }
     }
 
@@ -161,7 +184,7 @@ final class JSPropertyTable {
         if attributes.slotWidth != properties[index].attributes.slotWidth {
             properties[index].slot = allocate()
         }
-        properties[index].attributes = attributes
+        setAttributes(attributes, at: index)
     }
 
     /// Private names keep their attributes: integrity levels do not apply to them.
@@ -169,8 +192,9 @@ final class JSPropertyTable {
         guard integrity != .preventExtensions else { return }
         for index in keys.indices {
             if case .privateName = keys[index] { continue }
-            properties[index].attributes.remove(.configurable)
-            if integrity == .freeze { properties[index].attributes.remove(.writable) }
+            let excluded: JSPropertyAttributes =
+                integrity == .freeze ? [.configurable, .writable] : .configurable
+            setAttributes(properties[index].attributes.subtracting(excluded), at: index)
         }
     }
 
@@ -241,6 +265,7 @@ final class JSPropertyTable {
     fileprivate func remove(_ index: Int) {
         forget(keys[index])
         keys[index] = .string("")
+        adjustCounts(for: properties[index].attributes, by: -1)
         properties[index].attributes = .removed
         removed += 1
         // Each pass over the entries is paid for by the deletions since the one before it.
@@ -286,8 +311,7 @@ final class JSShape {
         static let hasLazy = Self(rawValue: 64)
         /// A cache relies on this dictionary not holding some key.
         static let absenceObserved = Self(rawValue: 128)
-        /// Every property is a writable, enumerable and configurable data property. Stays clear in a
-        /// dictionary after the last other property is deleted.
+        /// Every property is a writable, enumerable and configurable data property.
         static let allPlain = Self(rawValue: 256)
         /// The start for objects without a realm. All threads share it, so it is never written.
         static let isDetachedRoot = Self(rawValue: 512)
@@ -295,6 +319,9 @@ final class JSShape {
 
     /// Process-unique. Caches must not use a shape with the identity 0.
     private(set) var id: UInt32
+    /// The number of the shape table that this belongs to. 0 for dictionaries and detached roots,
+    /// which belong to none.
+    fileprivate let owner: UInt32
     let table: JSPropertyTable
     /// The entries of `table` that belong to this shape, deleted keys of a dictionary included.
     private(set) var count: UInt32
@@ -310,10 +337,14 @@ final class JSShape {
     /// Strong, so an object that outlives the shape table keeps every shape it can return to.
     let parent: JSShape?
     let transition: JSTransition?
+    /// The origin of the key that made this shape, `fixed` if no key did.
+    private let origin: JSKeyOrigin
 
     // The shape table owns the children and removes a child here before it lets go of it. After the
     // table has closed these references can dangle, and nothing reads them.
-    fileprivate private(set) var childCount: UInt32 = 0
+    private var childCount: UInt32 = 0
+    /// The children made for a key of origin `data`.
+    fileprivate private(set) var dataChildCount: UInt32 = 0
     /// The only child, or the one that was used last.
     private var lastChild: Unmanaged<JSShape>?
     /// Every child, once there have been two.
@@ -321,14 +352,17 @@ final class JSShape {
 
     fileprivate init(
         id: UInt32,
+        owner: UInt32,
         table: JSPropertyTable,
         slotCount: UInt32,
         flags: Flags,
         kindClass: JSKindClass,
         parent: JSShape? = nil,
-        transition: JSTransition? = nil
+        transition: JSTransition? = nil,
+        origin: JSKeyOrigin = .fixed
     ) {
         self.id = id
+        self.owner = owner
         self.table = table
         self.count = UInt32(table.keys.count)
         self.slotCount = slotCount
@@ -337,6 +371,7 @@ final class JSShape {
         self.depth = parent.map { $0.depth + 1 } ?? 0
         self.parent = parent
         self.transition = transition
+        self.origin = origin
     }
 
     var isDictionary: Bool { flags.contains(.dictionary) }
@@ -442,12 +477,14 @@ final class JSShape {
         children?[transition] = child
         lastChild = .passUnretained(child)
         childCount += 1
+        if child.origin == .data { dataChildCount += 1 }
     }
 
     fileprivate func remove(_ child: JSShape, for transition: JSTransition) {
         if lastChild?.toOpaque() == Unmanaged.passUnretained(child).toOpaque() { lastChild = nil }
         children?[transition] = nil
         childCount -= 1
+        if child.origin == .data { dataChildCount -= 1 }
         if childCount == 0 { children = nil }
     }
 
@@ -508,6 +545,7 @@ final class JSShape {
         flags.set(.hasNames, table.hasNames)
         flags.set(.hasSymbols, table.hasSymbols)
         flags.set(.hasPrivateNames, table.hasPrivateNames)
+        flags.noteAttributes(of: table)
         return property
     }
 
@@ -553,9 +591,8 @@ extension JSShape.Flags {
 
     /// Replaces what the flags say about attributes, for a table whose every entry is visible.
     fileprivate mutating func noteAttributes(of table: JSPropertyTable) {
-        let present = table.properties.lazy.map(\.attributes).filter { !$0.contains(.removed) }
-        set(.allPlain, present.allSatisfy { $0 == .plain })
-        set(.hasLazy, present.contains { $0.contains(.lazy) })
+        set(.allPlain, table.allPlain)
+        set(.hasLazy, table.hasLazy)
     }
 }
 
@@ -594,24 +631,35 @@ final class JSShapeTable {
     static let maximumSharedProperties = 128
     static let maximumSharedPropertiesWithIndexKey = 16
     static let maximumSharedPropertiesWithDataKey = 32
+    /// Counts only the children made for data keys. Those made for keys from source code do not show
+    /// that objects are used like maps.
     static let maximumChildrenForDataKey = 64
     /// Also bounds how deep the release of a shape nests.
     static let maximumDepth = 256
-    /// The fewest new shapes between two prunes that `child(of:_:origin:)` starts.
+    /// The fewest new or refused shapes between two prunes that `child(of:_:origin:)` starts.
     static let minimumPruneInterval = 4096
 
     private static let detachedFlags: JSShape.Flags = [.allPlain, .isDetachedRoot]
     /// Starts for objects without a realm, by kind class.
     nonisolated(unsafe) static let detachedRoots: [JSShape] = JSKindClass.allCases.map {
-        JSShape(id: 0, table: JSPropertyTable(), slotCount: 0, flags: detachedFlags, kindClass: $0)
+        JSShape(
+            id: 0,
+            owner: 0,
+            table: JSPropertyTable(),
+            slotCount: 0,
+            flags: detachedFlags,
+            kindClass: $0
+        )
     }
     nonisolated(unsafe) static let detachedFunctionRoot = makeFunctionRoot(
         id: 0,
+        owner: 0,
         flags: detachedFlags,
         constructs: false
     )
     nonisolated(unsafe) static let detachedConstructorRoot = makeFunctionRoot(
         id: 0,
+        owner: 0,
         flags: detachedFlags,
         constructs: true
     )
@@ -627,10 +675,13 @@ final class JSShapeTable {
     private(set) var constructorRoot: JSShape
     private var fixedShapes = [JSShape?](repeating: nil, count: Fixed.allCases.count)
     private(set) var isOpen = true
-    private var createdSincePrune = 0
+    /// New shapes, and data keys that were refused one because their parent had too many children.
+    private var requestsSincePrune = 0
     private var pruneInterval = JSShapeTable.minimumPruneInterval
     private let ids: JSShapeIDCounter
     private let generations: JSShapeIDCounter
+    /// The owner of the shapes of this table.
+    private let number: UInt32
 
     /// Changes whenever shapes are freed. An unmanaged shape is valid while the number that was read
     /// with it is still here. At 0 nothing may keep one.
@@ -639,11 +690,30 @@ final class JSShapeTable {
     init(ids: JSShapeIDCounter = JSShapeIDs.shapes, generations: JSShapeIDCounter = JSShapeIDs.generations) {
         self.ids = ids
         self.generations = generations
+        let number = JSShapeIDs.nextTable()
+        self.number = number
         roots = JSKindClass.allCases.map {
-            JSShape(id: ids.next(), table: JSPropertyTable(), slotCount: 0, flags: .allPlain, kindClass: $0)
+            JSShape(
+                id: ids.next(),
+                owner: number,
+                table: JSPropertyTable(),
+                slotCount: 0,
+                flags: .allPlain,
+                kindClass: $0
+            )
         }
-        functionRoot = Self.makeFunctionRoot(id: ids.next(), flags: .allPlain, constructs: false)
-        constructorRoot = Self.makeFunctionRoot(id: ids.next(), flags: .allPlain, constructs: true)
+        functionRoot = Self.makeFunctionRoot(
+            id: ids.next(),
+            owner: number,
+            flags: .allPlain,
+            constructs: false
+        )
+        constructorRoot = Self.makeFunctionRoot(
+            id: ids.next(),
+            owner: number,
+            flags: .allPlain,
+            constructs: true
+        )
         generation = .allocate(capacity: 1)
         generation.initialize(to: generations.next())
     }
@@ -674,10 +744,10 @@ final class JSShapeTable {
     private func fixed(
         _ name: Fixed,
         _ kindClass: JSKindClass,
-        _ properties: KeyValuePairs<JSString, JSPropertyAttributes>
+        _ properties: @autoclosure () -> KeyValuePairs<JSString, JSPropertyAttributes>
     ) -> JSShape {
         if let shape = fixedShapes[name.rawValue] { return shape }
-        let shape = properties.reduce(root(kindClass)) { adding(.string($1.key), $1.value, to: $0) }
+        let shape = properties().reduce(root(kindClass)) { adding(.string($1.key), $1.value, to: $0) }
         // One object owns a dictionary, so only a shared shape is kept.
         if !shape.isDictionary { fixedShapes[name.rawValue] = shape }
         return shape
@@ -685,9 +755,13 @@ final class JSShapeTable {
 
     /// The shape after a transition, or nil if the object needs a dictionary for it.
     ///
+    /// An object gets its shapes from the table of its own realm, whichever realm runs the script. A
+    /// shape of another table is refused, because it would keep a reference to a child that this
+    /// table can free.
+    ///
     /// This can prune, so the caller holds a strong reference to `shape`.
     func child(of shape: JSShape, _ transition: JSTransition, origin: JSKeyOrigin = .fixed) -> JSShape? {
-        guard isOpen, shape.flags.isDisjoint(with: [.dictionary, .isDetachedRoot]) else { return nil }
+        guard isOpen, shape.owner != 0, shape.owner == number else { return nil }
         switch transition {
         case .add(let key, _):
             assert(shape.index(of: key) == nil, "the key is present")
@@ -698,15 +772,18 @@ final class JSShapeTable {
             if shape.has(integrity) { return shape }
         }
         if let existing = shape.child(for: transition) { return existing }
-        if case .add = transition, origin == .data, shape.childCount >= Self.maximumChildrenForDataKey {
+        guard shape.depth < Self.maximumDepth else { return nil }
+        if requestsSincePrune >= pruneInterval { prune() }
+        // A refusal counts too, so that children which nothing uses do not refuse keys for ever.
+        requestsSincePrune += 1
+        if case .add = transition, origin == .data,
+            shape.dataChildCount >= Self.maximumChildrenForDataKey
+        {
             return nil
         }
-        guard shape.depth < Self.maximumDepth else { return nil }
-        if createdSincePrune >= pruneInterval { prune() }
-        let child = makeChild(of: shape, transition)
+        let child = makeChild(of: shape, transition, origin: origin)
         shape.insert(child, for: transition)
         all.append(child)
-        createdSincePrune += 1
         return child
     }
 
@@ -721,7 +798,7 @@ final class JSShapeTable {
         return true
     }
 
-    private func makeChild(of shape: JSShape, _ transition: JSTransition) -> JSShape {
+    private func makeChild(of shape: JSShape, _ transition: JSTransition, origin: JSKeyOrigin) -> JSShape {
         var flags = shape.flags
         var slotCount = shape.slotCount
         let table: JSPropertyTable
@@ -751,12 +828,14 @@ final class JSShapeTable {
         }
         return JSShape(
             id: ids.next(),
+            owner: number,
             table: table,
             slotCount: slotCount,
             flags: flags,
             kindClass: shape.kindClass,
             parent: shape,
-            transition: transition
+            transition: transition,
+            origin: origin
         )
     }
 
@@ -782,6 +861,7 @@ final class JSShapeTable {
         table.beginDictionary(slotCount: shape.slotCount)
         return JSShape(
             id: 0,
+            owner: 0,
             table: table,
             slotCount: shape.slotCount,
             flags: shape.flags.subtracting(.isDetachedRoot).union(.dictionary),
@@ -789,7 +869,12 @@ final class JSShapeTable {
         )
     }
 
-    private static func makeFunctionRoot(id: UInt32, flags: JSShape.Flags, constructs: Bool) -> JSShape {
+    private static func makeFunctionRoot(
+        id: UInt32,
+        owner: UInt32,
+        flags: JSShape.Flags,
+        constructs: Bool
+    ) -> JSShape {
         let table = JSPropertyTable()
         var flags = flags
         var properties: [(JSString, JSPropertyAttributes)] = [
@@ -805,6 +890,7 @@ final class JSShapeTable {
         }
         return JSShape(
             id: id,
+            owner: owner,
             table: table,
             slotCount: UInt32(properties.count),
             flags: flags,
@@ -829,7 +915,7 @@ final class JSShapeTable {
             all.removeAll { $0 == nil }
             generation.pointee = generations.next()
         }
-        createdSincePrune = 0
+        requestsSincePrune = 0
         pruneInterval = max(Self.minimumPruneInterval, all.count)
     }
 
