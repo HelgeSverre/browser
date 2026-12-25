@@ -69,6 +69,31 @@ struct DeclarationTests {
         #expect(!StyleSheet.supports(#"background-image: image-set("a.png" 1x,)"#))
     }
 
+    @Test func backgroundBlendModeValidation() {
+        let modes = [
+            "normal", "multiply", "screen", "overlay", "darken", "lighten",
+            "color-dodge", "color-burn", "hard-light", "soft-light",
+            "difference", "exclusion", "hue", "saturation", "color", "luminosity",
+        ]
+        for mode in modes {
+            #expect(StyleSheet.supports("background-blend-mode: \(mode)"))
+        }
+        #expect(StyleSheet.supports("background-blend-mode: multiply, SCREEN, difference"))
+        #expect(
+            CSSParser.normalizedValue("MULTIPLY, Screen", for: "background-blend-mode") == "multiply, screen"
+        )
+        for invalid in [
+            "", "dodge", "plus-lighter", "multiply,", ",screen", "multiply, , screen", "multiply screen",
+        ] {
+            #expect(!StyleSheet.supports("background-blend-mode: \(invalid)"))
+        }
+        let sheet = StyleSheet(
+            "div { background-blend-mode: screen, multiply; background-blend-mode: invalid; }",
+            viewportWidth: 320
+        )
+        #expect(sheet.style(for: Node(tag: "div"))["background-blend-mode"] == "screen, multiply")
+    }
+
     @Test func colorMixRespectsFallbacksAndCustomProperties() {
         let sheet = StyleSheet(
             """
