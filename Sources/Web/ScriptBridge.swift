@@ -388,7 +388,11 @@ final class ScriptBridge {
             guard let ref = self?.documentReferrer, !ref.isEmpty else { return nil }
             return ref
         }
-        loader.installModules(modules) { [weak self] in self?.policy.referrerPolicy ?? .noReferrer }
+        loader.installModules(
+            modules,
+            baseURL: { [weak self] in self?.documentBaseURL.flatMap { URL(string: $0.href) } },
+            referrerPolicy: { [weak self] in self?.policy.referrerPolicy ?? .noReferrer }
+        )
         fetches.reporting?.document = document
         if let timing = policy.network?.timing {
             performance.recordNavigation(timing)
@@ -541,9 +545,19 @@ final class ScriptBridge {
         if pendingScrollEnds.count == 1 { scrollWake?.yield() }
     }
 
-    func evaluate(_ source: String, sourceName: String? = nil, sourceStart: JSSourcePosition? = nil) throws {
+    func evaluate(
+        _ source: String,
+        sourceName: String? = nil,
+        sourceStart: JSSourcePosition? = nil,
+        options: ScriptFetchOptions = .default
+    ) throws {
         _ = try context.reportingExceptions(to: events.reportThrownValue) {
-            try context.evaluate(source, sourceName: sourceName, sourceStart: sourceStart)
+            try context.evaluate(
+                source,
+                sourceName: sourceName,
+                sourceStart: sourceStart,
+                hostDefined: modules.hostDefined(for: options)
+            )
         }
     }
 

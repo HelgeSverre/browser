@@ -149,7 +149,7 @@ func normalizedBackgroundImages(_ value: String) -> String? {
     return images.isEmpty ? nil : images.joined(separator: ", ")
 }
 
-private func normalizedBackgroundImage(_ token: String) -> String? {
+func normalizedBackgroundImage(_ token: String) -> String? {
     if token.lowercased() == "none" { return "none" }
     guard let start = token.firstIndex(of: "(") else { return nil }
     switch token[..<start].lowercased() {
@@ -174,8 +174,9 @@ private func isColorToken(_ token: String) -> Bool {
     }
     if let start = token.firstIndex(of: "("), token.last == ")" {
         switch token[..<start] {
-        case "color-mix": return parseColor(token) != nil
-        case "rgb", "rgba", "hsl", "hsla", "hwb", "lab", "lch", "oklab", "oklch", "color":
+        case "rgb", "rgba", "hsl", "hsla", "hwb", "oklab", "oklch", "color-mix", "light-dark":
+            return isCSSColor(token)
+        case "lab", "lch", "color":
             return true
         default:
             return false

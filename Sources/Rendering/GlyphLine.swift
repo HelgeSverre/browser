@@ -5,6 +5,9 @@ import Graphics
 import os
 import simd
 
+/// Glyph masks hold full coverage in white.
+private let maskInk = CGColor(gray: 1, alpha: 1)
+
 extension CGContext {
     func configureTextRasterization() {
         setShouldAntialias(true)
@@ -132,7 +135,12 @@ struct GrayScratchContext {
         mask.textPosition = .zero
         var g = glyph
         var pos = CGPoint(x: subpixelOffset / scale, y: 0)
-        CTFontDrawGlyphs(font, &g, &pos, 1, mask)
+        let style = GlyphStyle(font)
+        if style.isPlain {
+            CTFontDrawGlyphs(font, &g, &pos, 1, mask)
+        } else {
+            style.draw([g], of: font, at: [pos], color: maskInk, in: mask)
+        }
         mask.restoreGState()
         mask.textMatrix = .identity
         mask.textPosition = .zero
@@ -265,6 +273,9 @@ private func extractShapedLine(in line: CTLine, inputFont: CTFont, textByteCount
         guard CTFontGetMatrix(font).isIdentity,
             !CTFontGetSymbolicTraits(font).contains(.traitColorGlyphs)
         else { return nil }
+        // Glyphs are cached by font. Only the requested font tells how to style them.
+        let style = GlyphStyle(run, font: font)
+        guard style == GlyphStyle(font) else { return nil }
         var glyphs = [CGGlyph](repeating: 0, count: count)
         var positions = [CGPoint](repeating: .zero, count: count)
         CTRunGetGlyphs(run, CFRangeMake(0, count), &glyphs)
@@ -276,6 +287,7 @@ private func extractShapedLine(in line: CTLine, inputFont: CTFont, textByteCount
         }
         var glyphBounds = [CGRect](repeating: .zero, count: count)
         _ = CTFontGetBoundingRectsForGlyphs(font, .horizontal, glyphs, &glyphBounds, count)
+        if !style.isPlain { glyphBounds = glyphBounds.map(style.bounds) }
         for i in 0..<count {
             let b = glyphBounds[i]
             if b.isNull || b.isEmpty { continue }
@@ -310,6 +322,8 @@ private func extractShapedLine(in line: CTLine, inputFont: CTFont, textByteCount
 /// A shaped line with one set of glyph positions for immediate and texture drawing.
 struct GlyphLine {
     private let line: CTLine?
+    /// Whether runs of the unshaped line can have a synthetic style.
+    private let isStyled: Bool
     let color: Color
     let origin: CGPoint
     let scale: Double
@@ -327,6 +341,7 @@ struct GlyphLine {
         self.color = color
         self.origin = origin
         self.scale = scale
+        isStyled = fontSynthesis(of: font) != nil
 
         let key = ShapedRunKey(font: ObjectIdentifier(font), text: string, spacing: spacing)
         if let shapedCache {
@@ -372,6 +387,7 @@ struct GlyphLine {
         scale: Double
     ) {
         self.line = nil
+        isStyled = false
         self.shaped = shaped
         self.color = color
         self.origin = origin
@@ -424,6 +440,11 @@ struct GlyphLine {
         let baseline = origin.y.snapped(to: scale)
         guard let shaped else {
             guard let line else { return }
+            if isStyled {
+                context.translateBy(x: origin.x, y: baseline)
+                context.scaleBy(x: 1, y: -1)
+                return drawStyledLine(line, color: color.cgColor, in: context)
+            }
             context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
             context.textPosition = CGPoint(x: origin.x, y: baseline)
             CTLineDraw(line, context)
@@ -444,6 +465,7 @@ struct GlyphLine {
         context.textMatrix = .identity
         context.textPosition = .zero
         let snapScale = scale * 4
+        let ink = maskBounds == nil ? color.cgColor : maskInk
         var positions: [CGPoint] = []
         for run in shaped.runs {
             let count = run.glyphs.count
@@ -452,7 +474,13 @@ struct GlyphLine {
             for i in 0..<count {
                 positions.append(CGPoint(x: (origin.x + run.relativeX[i]).snapped(to: snapScale), y: 0))
             }
-            CTFontDrawGlyphs(run.font, run.glyphs, positions, count, context)
+            GlyphStyle(run.font).draw(
+                run.glyphs,
+                of: run.font,
+                at: positions,
+                color: ink,
+                in: context
+            )
         }
     }
 }

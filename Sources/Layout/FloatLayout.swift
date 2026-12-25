@@ -86,7 +86,7 @@ extension Box {
     }
 
     private var canReuseAtCurrentHeight: Bool {
-        guard !isReplaced, preferredRatio == nil,
+        guard !isReplaced, preferredRatio == nil, containment != .both,
             select == nil, !usesTextControl, nativeControlSize == nil
         else { return false }
         if display == "block" {
@@ -117,7 +117,7 @@ extension Box {
     // `targetHeight` cannot affect descendant sizes or positions, reuse the
     // existing layout (updating block frame height directly when growing).
     func reuseLayoutIfPossible(atHeight targetHeight: Double) -> Bool {
-        guard !isReplaced, preferredRatio == nil,
+        guard !isReplaced, preferredRatio == nil, containment != .both,
             select == nil, !usesTextControl, nativeControlSize == nil
         else { return false }
 
@@ -140,7 +140,13 @@ extension Box {
 extension Engine {
     func blockWithFloats(_ box: Box, width: Double, height: Double?, parent: BlockParent?) -> Double {
         let inherited = parent?.context(for: box, width: width)
-        let context = inherited ?? FloatContext(width: width)
+        let ownClamp = inherited == nil ? LegacyFlexbox(box.style)?.lineClamp.map(LineClamp.init) : nil
+        let context = inherited ?? FloatContext(width: width, clamp: ownClamp)
+        let outerFloats = context.count
+        let clamp = context.clamp
+        /// Where the last line that shows ends, and where the lines after it do.
+        var clamped: Double?
+        var contentBottom = 0.0
         var y = 0.0
         var adjoining = AdjoiningMargins()
         var inlineRun: [InlineContent] = []
@@ -148,6 +154,7 @@ extension Engine {
         var hasInlineContent = false
         var needsInlinePositions = false
         var hasInFlowBox = false
+        var isFirstLine = true
         let collapseStart = inherited != nil && box.border.top == 0 && box.padding.top == 0
         let collapseEnd =
             inherited != nil && box.border.bottom == 0 && box.padding.bottom == 0
@@ -157,13 +164,23 @@ extension Engine {
         func flushInlineRun() {
             guard !inlineRun.isEmpty else { return }
             let top = y + adjoining.value
+            let passedClamp = clamp?.isReached != false
             var lines = needsInlinePositions ? InlineLines() : nil
             let firstSource = box.textSources.count
             let firstFloat = context.count
             let floats = hasInlineFloat || context.bottom > top ? context : nil
             let lineHeight =
                 hasInlineContent
-                ? inline(inlineRun, in: box, y: top, width: width, floats: floats, lines: &lines) : 0
+                ? inline(
+                    inlineRun,
+                    in: box,
+                    y: top,
+                    width: width,
+                    floats: floats,
+                    startsBlock: isFirstLine,
+                    clamp: clamp,
+                    lines: &lines
+                ) : 0
             if let lines {
                 placeStaticBoxes(
                     in: inlineRun,
@@ -178,9 +195,15 @@ extension Engine {
                 )
             }
             if lineHeight > 0 {
+                isFirstLine = false
                 hasInFlowBox = true
                 endsWithClearance = false
                 y = top + lineHeight
+                if let clamp, !passedClamp, clamp.isReached {
+                    contentBottom = y
+                    y = clamp.bottom
+                    clamped = y
+                }
                 adjoining = AdjoiningMargins()
             }
             inlineRun.removeAll(keepingCapacity: true)
@@ -190,6 +213,7 @@ extension Engine {
         }
 
         func visit(_ child: Box, inlineContext: InlineContext? = nil) {
+            if child.isOutsideMarker { return }
             if child.outOfFlow {
                 inlineRun.append(.outOfFlow(child, inlineContext))
                 needsInlinePositions = true
@@ -208,6 +232,10 @@ extension Engine {
             // CSS 2 §9.2.1.1: an in-flow block splits the surrounding inline
             // ancestors. Keep the original tree for painting and positioning,
             // and carry the inline context only for the runs on either side.
+            if child.isWordBreakOpportunity {
+                inlineRun.append(.wordBreak)
+                return
+            }
             if child.isInlineContainer {
                 prepare(child, width: width)
                 child.resolveInlineOffset(in: width, height: height)
@@ -238,6 +266,9 @@ extension Engine {
                 return
             }
             flushInlineRun()
+            isFirstLine = false
+            clamp?.startBlock()
+            let passedClamp = clamp?.isReached != false
 
             let margin = preparedMargin(of: child, available: width)
             adjoining.include(margin.top)
@@ -273,12 +304,31 @@ extension Engine {
                 y = top + child.frame.height
                 adjoining = AdjoiningMargins()
             }
+            if !passedClamp, clamp?.isReached == true { clamped = y }
             adjoining.include(placement.end)
             adjoining.include(margin.bottom)
         }
         for child in box.children { visit(child) }
         flushInlineRun()
+        if box.isListItem, let marker = box.markerBox, marker.isOutsideMarker {
+            let bottom = placeOutsideMarker(
+                marker,
+                of: box,
+                width: width,
+                height: y,
+                beside: context,
+                before: outerFloats
+            )
+            if !hasInFlowBox, bottom > y { adjoining = AdjoiningMargins() }
+            hasInFlowBox = true
+            y = bottom
+        }
 
+        ownClamp?.finish()
+        if let clamped, clamp?.hasMore == true {
+            box.overflowExtent.height = max(contentBottom, y)
+            return clamped
+        }
         if !hasInFlowBox, inherited != nil, box.extras.height == 0, box.display == "block",
             height == nil || height == 0
         {
@@ -362,6 +412,9 @@ extension Engine {
             var records: [FloatRecord] = []
             var bottom = -Double.infinity
             var latestTop = -Double.infinity
+            let clamp: LineClamp?
+
+            init(clamp: LineClamp?) { self.clamp = clamp }
         }
 
         let width: Double
@@ -375,12 +428,14 @@ extension Engine {
         var bottom: Double { storage.bottom - origin.y }
         /// CSS 2 §9.5.1 rule 5: no later float starts above this position.
         var latestTop: Double { storage.latestTop - origin.y }
+        /// The limit on the lines of the whole formatting context.
+        var clamp: LineClamp? { storage.clamp }
 
-        init(width: Double) {
+        init(width: Double, clamp: LineClamp? = nil) {
             self.width = width
             offset = .zero
             edge = nil
-            storage = Storage()
+            storage = Storage(clamp: clamp)
         }
 
         private init(width: Double, offset: CGPoint, edge: BlockParent, storage: Storage) {
@@ -396,12 +451,12 @@ extension Engine {
             return Self(width: width, offset: point, edge: placement.joined ?? placement, storage: storage)
         }
 
-        /// The space between the first `count` floats at this position, or between all of them.
-        func span(at y: Double, lineHeight: Double, count: Int = .max) -> FloatSpan {
+        /// The space between the floats at a line, or only between those before the given index.
+        func span(at y: Double, lineHeight: Double, before end: Int = .max) -> FloatSpan {
             let probe = CGRect(x: origin.x, y: y + origin.y, width: width, height: max(1 / 64, lineHeight))
             var left = 0.0
             var right = width
-            for record in storage.records.prefix(count) where record.marginBox.intersects(probe) {
+            for record in storage.records.prefix(end) where record.marginBox.intersects(probe) {
                 switch record.side {
                 case .left: left = max(left, record.marginBox.maxX - origin.x)
                 case .right: right = min(right, record.marginBox.minX - origin.x)
