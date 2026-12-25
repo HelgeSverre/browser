@@ -7,7 +7,7 @@ import Graphics
 /// those inside isolated inline groups. Colors are resolved once per origin.
 final class SelectionPaint {
     private struct Style {
-        let originating: [String: String]
+        let originating: ComputedStyle
         let highlight: SelectionStyle
     }
 

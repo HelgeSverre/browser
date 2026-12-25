@@ -305,7 +305,7 @@ final class ClientGeometry {
         _ node: Node,
         block: ScrollLogicalPosition,
         inline: ScrollLogicalPosition,
-        computedStyle: (Node, String?) -> [String: String]
+        computedStyle: (Node, String?) -> ComputedStyle
     ) -> Bool {
         guard let viewport, let targetBox = box(for: node) else { return false }
         let nonEmpty = targetBox.rects.reduce(CGRect.null) { $1.isEmpty ? $0 : $0.union($1) }

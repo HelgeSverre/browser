@@ -47,7 +47,7 @@ package enum SVGImage {
         scale: Double = 1,
         currentColor: Color,
         sheet: StyleSheet,
-        rootStyle: [String: String]? = nil,
+        rootStyle: ComputedStyle? = nil,
         contentSize: CGSize? = nil,
         stretches: Bool = false,
         fonts: FontBook = FontBook(fonts: [:]),

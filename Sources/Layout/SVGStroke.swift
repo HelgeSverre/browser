@@ -14,7 +14,7 @@ package struct SVGStroke {
     private var offset = 0.0
 
     /// Returns nil when the stroke has no width.
-    package init?(_ style: [String: String], lengths: @autoclosure () -> SVGLengthContext) {
+    package init?(_ style: ComputedStyle, lengths: @autoclosure () -> SVGLengthContext) {
         func length(_ text: String) -> Double? { svgUserUnits(text) ?? lengths().value(text, .other) }
         width = style["stroke-width"].flatMap(length) ?? 1
         guard width > 0 else { return nil }

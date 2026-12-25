@@ -190,7 +190,7 @@ extension JSInterpreter {
         return locales
     }()
 
-    private static func intlLanguageTag(_ identifier: String) -> String {
+    static func intlLanguageTag(_ identifier: String) -> String {
         var extensionStarted = false
         return
             identifier
@@ -214,7 +214,7 @@ extension JSInterpreter {
             .joined(separator: "-")
     }
 
-    private static func isLanguageTag(_ tag: String) -> Bool {
+    static func isLanguageTag(_ tag: String) -> Bool {
         let subtags = tag.split(separator: "-", omittingEmptySubsequences: false)
         guard let language = subtags.first, (2...8).contains(language.count), language.count != 4,
             language.allSatisfy({ $0.isASCII && $0.isLetter })
@@ -256,6 +256,7 @@ extension JSInterpreter {
             return [Self.intlLanguageTag(locale.text)]
         }
         let object = try toObject(value)
+        if case .locale(let tag)? = object.intl?.service { return [tag.text] }
         let length = try lengthOfArrayLike(object)
         var locales: [String] = []
         for index in 0..<Int(length) {
@@ -266,7 +267,12 @@ extension JSInterpreter {
             case .object, .string: break
             default: throw JSError.type("locale must be a string or object")
             }
-            let locale = try toString(value)
+            let locale: String
+            if case .object(let object) = value, case .locale(let tag)? = object.intl?.service {
+                locale = tag.text
+            } else {
+                locale = try toString(value)
+            }
             guard Self.isLanguageTag(locale) else { throw JSError.range("invalid language tag") }
             let canonical = Self.intlLanguageTag(locale)
             if !locales.contains(canonical) { locales.append(canonical) }
@@ -317,9 +323,28 @@ extension JSInterpreter {
         return JSInterpreter.toBoolean(value)
     }
 
-    private func makeDateTimeFormatState(_ locales: JSValue, _ optionsValue: JSValue) throws
-        -> JSDateTimeFormatState
-    {
+    /// Parts of a date that an operation can require or fall back to.
+    enum DateParts {
+        case date, time, all
+
+        fileprivate var names: [String] {
+            let date = ["year", "month", "day"]
+            let time = ["hour", "minute", "second"]
+            return switch self {
+            case .date: date
+            case .time: time
+            case .all: date + time
+            }
+        }
+    }
+
+    /// `CreateDateTimeFormat`. The defaults apply when the options name none of the required parts.
+    private func makeDateTimeFormatState(
+        _ locales: JSValue,
+        _ optionsValue: JSValue,
+        required: DateParts = .all,
+        defaults: DateParts = .date
+    ) throws -> JSDateTimeFormatState {
         let requested = try intlLocales(locales)
         let (locale, localeIdentifier) = resolveIntlLocale(requested)
         let options: JSObject?
@@ -375,8 +400,13 @@ extension JSInterpreter {
             guard components.isEmpty else {
                 throw JSError.type("dateStyle and timeStyle cannot be combined with date components")
             }
-        } else if components.isEmpty {
-            components = ["year": "numeric", "month": "numeric", "day": "numeric"]
+            if (required == .date && timeStyle != nil) || (required == .time && dateStyle != nil) {
+                throw JSError.type("the style does not apply to this method")
+            }
+        } else if (required.names + (required == .time ? [] : ["weekday"]))
+            .allSatisfy({ components[$0] == nil })
+        {
+            for name in defaults.names { components[name] = "numeric" }
         }
         let hour12 = try dateTimeFormatBooleanOption(options, "hour12")
         let hourCycle = try intlOption(options, "hourCycle", allowed: ["h11", "h12", "h23", "h24"])
@@ -458,6 +488,20 @@ extension JSInterpreter {
         return ["weekday", "era", "year", "month", "day", "hour", "minute", "second", "timeZoneName"]
             .map { token($0, components) }
             .joined()
+    }
+
+    /// ECMA-402 §20.4.
+    func localizedDate(_ time: Double, _ arguments: [JSValue], required: DateParts, defaults: DateParts)
+        throws -> JSValue
+    {
+        guard !time.isNaN else { return .string("Invalid Date") }
+        let state = try makeDateTimeFormatState(
+            arguments.at(0),
+            arguments.at(1),
+            required: required,
+            defaults: defaults
+        )
+        return .string(state.formatter().string(from: Date(timeIntervalSince1970: time / 1_000)))
     }
 
     private func dateTimeValue(_ value: JSValue) throws -> Date {
@@ -555,6 +599,8 @@ extension JSInterpreter {
             return .object(interpreter.makeArray(parts))
         }
         intl.defineOwn("DateTimeFormat", .hidden(.object(constructor)))
+        installSupportedLocales(on: constructor)
+        installIntlServices(on: intl)
         globalObject.defineOwn("Intl", .hidden(.object(intl)))
     }
 

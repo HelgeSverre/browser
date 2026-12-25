@@ -19,7 +19,7 @@ final class SVGPaintServer {
 
     let kind: Kind
     let element: Node
-    let style: [String: String]
+    let style: ComputedStyle
     fileprivate private(set) var stops: [SVGGradient.Stop] = []
     private let templates: [Node]
 

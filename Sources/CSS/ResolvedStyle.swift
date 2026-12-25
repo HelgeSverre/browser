@@ -49,7 +49,7 @@ package func cssOMNumber(_ number: Double) -> String {
 /// CSSOM §9. The resolved values of one element or pseudo-element.
 package struct CSSResolvedStyle {
     /// The cascaded values. A property without a declaration is absent.
-    let style: [String: String]
+    let style: ComputedStyle
     let viewport: CGSize
     let fontSize: Double
     /// Reads the root element's style, so only relative lengths ask for it.
@@ -63,7 +63,7 @@ package struct CSSResolvedStyle {
     }
 
     package init(
-        style: [String: String],
+        style: ComputedStyle,
         viewport: CGSize,
         rootFontSize: @escaping () -> Double,
         box: (() -> CSSUsedBox?)?

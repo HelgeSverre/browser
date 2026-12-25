@@ -11,7 +11,7 @@ package struct SVGTextContent {
     struct Run {
         var range: Range<Int>
         let element: Node
-        let style: [String: String]
+        let style: ComputedStyle
     }
 
     package private(set) var units: [UInt16] = []
@@ -19,14 +19,14 @@ package struct SVGTextContent {
     package private(set) var sources: [(node: Node, offset: Int)] = []
     private(set) var runs: [Run] = []
     /// Elements after their descendants, each with the characters it contains.
-    private(set) var elements: [(element: Node, style: [String: String], range: Range<Int>)] = []
+    private(set) var elements: [(element: Node, style: ComputedStyle, range: Range<Int>)] = []
     private var endsWithCollapsibleSpace = true
 
     /// Without styles this assumes the initial value of every property.
     package init(
         _ text: Node,
-        style: [String: String] = [:],
-        childStyle: (Node, [String: String]) -> [String: String] = { _, _ in [:] }
+        style: ComputedStyle = [:],
+        childStyle: (Node, ComputedStyle) -> ComputedStyle = { _, _ in [:] }
     ) {
         collect(text, style: style, childStyle: childStyle)
         guard endsWithCollapsibleSpace, !units.isEmpty else { return }
@@ -45,14 +45,14 @@ package struct SVGTextContent {
     /// An element whose children are not all collected yet.
     private struct OpenElement {
         let element: Node
-        let style: [String: String]
+        let style: ComputedStyle
         /// Whether `xml:space`, which descendants inherit, preserves white space.
         let preservesByAttribute: Bool
         let preserves: Bool
         let start: Int
         var children: IndexingIterator<[Node]>
 
-        init(_ element: Node, style: [String: String], preserving inherited: Bool, start: Int) {
+        init(_ element: Node, style: ComputedStyle, preserving inherited: Bool, start: Int) {
             self.element = element
             self.style = style
             self.start = start
@@ -67,8 +67,8 @@ package struct SVGTextContent {
 
     private mutating func collect(
         _ text: Node,
-        style: [String: String],
-        childStyle: (Node, [String: String]) -> [String: String]
+        style: ComputedStyle,
+        childStyle: (Node, ComputedStyle) -> ComputedStyle
     ) {
         var open = [OpenElement(text, style: style, preserving: false, start: 0)]
         while let parent = open.last {
@@ -97,7 +97,7 @@ package struct SVGTextContent {
     private mutating func append(
         _ text: Node,
         of element: Node,
-        style: [String: String],
+        style: ComputedStyle,
         preserving: Bool
     ) {
         let start = units.count
@@ -167,7 +167,7 @@ package struct SVGTextLayout {
     package private(set) var characters: [Character]
     private(set) var glyphs: [Glyph] = []
 
-    init(_ text: Node, style: [String: String], in fragment: SVGBounds) {
+    init(_ text: Node, style: ComputedStyle, in fragment: SVGBounds) {
         content = SVGTextContent(text, style: style) { fragment.style(of: $0, inheriting: $1) }
         characters = Array(repeating: Character(), count: content.units.count)
         guard !characters.isEmpty else { return }
@@ -302,7 +302,7 @@ package struct SVGTextLayout {
         var y = x
         var dx = x
         var dy = x
-        var paths: [(range: Range<Int>, element: Node, style: [String: String])] = []
+        var paths: [(range: Range<Int>, element: Node, style: ComputedStyle)] = []
         // Ancestors come first, so a descendant overrides their values.
         for (element, style, range) in content.elements.reversed() where !range.isEmpty {
             if ["textPath", "textpath"].contains(element.tag) {
@@ -513,7 +513,7 @@ extension Node {
     /// SVG 2 §11.8. The outline a `textPath` refers to and where its text starts along it.
     fileprivate func svgTextPath(
         in fragment: SVGBounds,
-        style: [String: String]
+        style: ComputedStyle
     ) -> (measure: SVGPathMeasure, offset: Double)? {
         guard let shape = fragment.element(svgReference), shape.namespace == .svg else { return nil }
         let shapeStyle = fragment.styleOfReference(shape) ?? [:]

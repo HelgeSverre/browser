@@ -94,7 +94,7 @@ struct SVGRenderer {
 
     // MARK: Structure
 
-    private func render(_ node: Node, style: [String: String]) {
+    private func render(_ node: Node, style: ComputedStyle) {
         guard stack.hasSpace, style["display"] != "none" else { return }
         context.saveGState()
         defer { context.restoreGState() }
@@ -114,7 +114,7 @@ struct SVGRenderer {
         context.restoreGState()
     }
 
-    private func drawContents(of node: Node, style: [String: String]) {
+    private func drawContents(of node: Node, style: ComputedStyle) {
         switch node.tag {
         case "svg" where node !== fragment.root: drawViewport(node, style: style)
         case "symbol": if fragment.instance?.target === node { drawViewport(node, style: style) }
@@ -128,14 +128,14 @@ struct SVGRenderer {
         }
     }
 
-    private func drawChildren(of node: Node, style: [String: String]) {
+    private func drawChildren(of node: Node, style: ComputedStyle) {
         for child in node.renderedSVGChildren {
             render(child, style: fragment.style(of: child, inheriting: style))
         }
     }
 
     /// SVG 2 §8.2. A nested viewport clips its contents unless they may overflow.
-    private func drawViewport(_ node: Node, style: [String: String]) {
+    private func drawViewport(_ node: Node, style: ComputedStyle) {
         guard !SVGViewBox.disablesRendering(node["viewBox"]) else { return }
         let nested = fragment.viewport(of: node, style: style, in: viewport)
         guard nested.frame.width > 0, nested.frame.height > 0 else { return }
@@ -148,11 +148,11 @@ struct SVGRenderer {
         inner.drawChildren(of: node, style: style)
     }
 
-    private func clipsOverflow(_ node: Node, style: [String: String]) -> Bool {
+    private func clipsOverflow(_ node: Node, style: ComputedStyle) -> Bool {
         !["visible", "auto"].contains(style["overflow-x"] ?? node["overflow"] ?? "hidden")
     }
 
-    private func drawUse(_ node: Node, style: [String: String]) {
+    private func drawUse(_ node: Node, style: ComputedStyle) {
         let lengths = lengths(style)
         guard let shown = fragment.instance(of: node, style: style, lengths: lengths),
             let target = shown.instance?.target
@@ -163,7 +163,7 @@ struct SVGRenderer {
         inner.render(target, style: shown.style(of: target, inheriting: style))
     }
 
-    private func drawImage(_ node: Node, style: [String: String]) {
+    private func drawImage(_ node: Node, style: ComputedStyle) {
         guard let source = node.svgImageSource else { return }
         resources.hasImages = true
         guard isVisible(style), let image = fragment.image(source),
@@ -200,13 +200,13 @@ struct SVGRenderer {
 
     // MARK: Shapes
 
-    func isVisible(_ style: [String: String]) -> Bool { (style["visibility"] ?? "visible") == "visible" }
+    func isVisible(_ style: ComputedStyle) -> Bool { (style["visibility"] ?? "visible") == "visible" }
 
-    func lengths(_ style: [String: String]) -> SVGLengthContext {
+    func lengths(_ style: ComputedStyle) -> SVGLengthContext {
         fragment.lengths(style, in: viewport)
     }
 
-    private func drawShape(_ node: Node, style: [String: String]) {
+    private func drawShape(_ node: Node, style: ComputedStyle) {
         guard isVisible(style) else { return }
         // Only a dash pattern depends on where the outline starts.
         let isDashed = (style["stroke-dasharray"] ?? "none") != "none"
@@ -228,7 +228,7 @@ struct SVGRenderer {
     }
 
     /// SVG 2 §13.8. The stroke covers the fill unless `paint-order` puts it first.
-    func paint(_ style: [String: String], fill: () -> Void, stroke: () -> Void) {
+    func paint(_ style: ComputedStyle, fill: () -> Void, stroke: () -> Void) {
         let order = splitWhitespace(style["paint-order"] ?? "")
         let strokesFirst = order.firstIndex(of: "stroke").map { $0 < order.firstIndex(of: "fill") ?? .max }
         if strokesFirst == true {
@@ -240,7 +240,7 @@ struct SVGRenderer {
         }
     }
 
-    func fill(_ path: CGPath, style: [String: String], bounds: CGRect) {
+    func fill(_ path: CGPath, style: ComputedStyle, bounds: CGRect) {
         let rule: CGPathFillRule = style["fill-rule"] == "evenodd" ? .evenOdd : .winding
         let opacity = svgOpacity(style["fill-opacity"])
         switch brush("fill", style: style, bounds: bounds) {
@@ -258,7 +258,7 @@ struct SVGRenderer {
         }
     }
 
-    func stroke(_ path: CGPath, of node: Node?, style: [String: String], bounds: CGRect) {
+    func stroke(_ path: CGPath, of node: Node?, style: ComputedStyle, bounds: CGRect) {
         guard let paint = style["stroke"], paint != "none",
             let stroke = SVGStroke(style, lengths: lengths(style))
         else { return }
@@ -294,7 +294,7 @@ struct SVGRenderer {
     // MARK: Paint
 
     /// The paint of `fill` or `stroke` over the bounding box of an element.
-    func brush(_ property: String, style: [String: String], bounds: CGRect) -> SVGBrush {
+    func brush(_ property: String, style: ComputedStyle, bounds: CGRect) -> SVGBrush {
         guard let text = style[property] else {
             return property == "fill" ? .color(Color(0, 0, 0, 1)) : .none
         }
@@ -308,7 +308,7 @@ struct SVGRenderer {
         return fallback.map { color($0, style: style) } ?? .none
     }
 
-    private func color(_ text: String, style: [String: String]) -> SVGBrush {
+    private func color(_ text: String, style: ComputedStyle) -> SVGBrush {
         switch CSSPaintValue(text) {
         case .color(let color): .color(color)
         case .currentColor: .color(style["color"].flatMap(parseColor) ?? resources.currentColor)

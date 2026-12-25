@@ -7,7 +7,7 @@ import Graphics
 
 extension SVGRenderer {
     /// SVG 2 §11. Paints the characters where `SVGTextLayout` places them.
-    func drawText(_ node: Node, style: [String: String]) {
+    func drawText(_ node: Node, style: ComputedStyle) {
         let layout = SVGTextLayout(node, style: style, in: fragment)
         // Paint servers cover the box of the whole text, not of the element that uses them.
         guard let bounds = layout.bounds(of: node) else { return }
@@ -40,7 +40,7 @@ extension SVGRenderer {
     private func draw(
         _ glyphs: [SVGTextLayout.Glyph],
         of layout: SVGTextLayout,
-        style: [String: String],
+        style: ComputedStyle,
         bounds: CGRect
     ) {
         guard !glyphs.isEmpty else { return }
@@ -144,7 +144,7 @@ extension SVGRenderer {
     }
 
     /// The top of a line relative to the baseline, and its thickness, as whole bitmap pixels.
-    private func frame(of kind: Decoration, style: [String: String]) -> (top: Double, thickness: Double) {
+    private func frame(of kind: Decoration, style: ComputedStyle) -> (top: Double, thickness: Double) {
         let size = fragment.fontSize(style)
         let cascade = Box.cascade(style: style, size: size, fonts: fragment.fonts)
         let scale = max(hypot(context.ctm.c, context.ctm.d), .leastNormalMagnitude)

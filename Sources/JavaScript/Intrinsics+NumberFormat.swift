@@ -41,26 +41,36 @@ struct JSNumberFormat {
             set("currencyDisplay", .string(currencyDisplay))
             set("currencySign", .string(currencySign))
         }
-        set("minimumIntegerDigits", .number(Double(minimumInteger)))
-        if let fraction {
-            set("minimumFractionDigits", .number(Double(fraction.lowerBound)))
-            set("maximumFractionDigits", .number(Double(fraction.upperBound)))
-        }
-        if let significant {
-            set("minimumSignificantDigits", .number(Double(significant.lowerBound)))
-            set("maximumSignificantDigits", .number(Double(significant.upperBound)))
-        }
+        let digits = digitOptions
+        for (name, value) in digits.precision { set(name, value) }
         set("useGrouping", grouping.map { .string($0) } ?? .boolean(false))
-        set("notation", .string(notation))
-        if notation == "compact" {
-            set("compactDisplay", .string(compactDisplay))
-        }
+        for (name, value) in notationOptions { set(name, value) }
         set("signDisplay", .string(sign))
-        set("roundingIncrement", .number(Double(increment)))
-        set("roundingMode", .string(rounding))
-        set("roundingPriority", .string(priority))
-        set("trailingZeroDisplay", .string(trailingZero))
+        for (name, value) in digits.rounding { set(name, value) }
         return .object(result)
+    }
+
+    var notationOptions: [(String, JSValue)] {
+        let notation: [(String, JSValue)] = [("notation", .string(self.notation))]
+        return self.notation == "compact"
+            ? notation + [("compactDisplay", .string(compactDisplay))] : notation
+    }
+
+    /// The options that `SetNumberFormatDigitOptions` resolves, in the order scripts see them.
+    var digitOptions: (precision: [(String, JSValue)], rounding: [(String, JSValue)]) {
+        var precision: [(String, JSValue)] = [("minimumIntegerDigits", .number(Double(minimumInteger)))]
+        for (name, range) in [("FractionDigits", fraction), ("SignificantDigits", significant)] {
+            guard let range else { continue }
+            precision.append(("minimum" + name, .number(Double(range.lowerBound))))
+            precision.append(("maximum" + name, .number(Double(range.upperBound))))
+        }
+        return (
+            precision,
+            [
+                ("roundingIncrement", .number(Double(increment))), ("roundingMode", .string(rounding)),
+                ("roundingPriority", .string(priority)), ("trailingZeroDisplay", .string(trailingZero)),
+            ]
+        )
     }
 }
 
@@ -109,7 +119,7 @@ extension JSInterpreter {
         return (candidate, chosen == requestedSystem ? extended : identifier)
     }
 
-    private func makeNumberFormat(_ arguments: [JSValue]) throws -> JSNumberFormat {
+    func makeNumberFormat(_ arguments: [JSValue]) throws -> JSNumberFormat {
         let (requested, options) = try numberFormatLocales(arguments)
         let (locale, identifier) = try numberFormatLocale(requested, options: options)
         func option(_ name: String, _ fallback: String, _ allowed: Set<String>) throws -> String {

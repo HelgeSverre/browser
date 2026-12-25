@@ -81,7 +81,7 @@ extension SVGImage {
     /// The outline of a shape. The computed value of a geometry property comes before its attribute.
     static func path(
         for node: Node,
-        style: [String: String],
+        style: ComputedStyle,
         lengths: @autoclosure () -> SVGLengthContext
     ) -> CGPath? {
         if node.tag == "path", let data = style["d"] { return cssPathData(data).flatMap(svgPathData) }
@@ -99,7 +99,7 @@ extension SVGImage {
     /// proceeds as SVG 2 §10 defines, which decides where a distance along it falls.
     package static func measurablePath(
         for node: Node,
-        style: [String: String] = [:],
+        style: ComputedStyle = [:],
         lengths: @autoclosure () -> SVGLengthContext
     ) -> CGPath? {
         guard let path = path(for: node, style: style, lengths: lengths()) else { return nil }

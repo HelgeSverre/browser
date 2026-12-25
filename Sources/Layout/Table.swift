@@ -84,7 +84,7 @@ extension Engine {
             }
             var end = start + 1
             while end < children.count && matches(children[end]) { end += 1 }
-            var style = ["display": display]
+            var style: ComputedStyle = ["display": display]
             for property in ["border-spacing", "border-collapse"] {
                 style[property] = parent.style[property]
             }
