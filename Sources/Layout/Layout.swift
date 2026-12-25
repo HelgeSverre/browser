@@ -832,7 +832,7 @@ final class Box {
     var measuredIntrinsicWidth = false
     var select: SelectControl?
     private(set) var canvasSize: CGSize?
-    private let autoSizes: Bool
+    let autoSizes: Bool
     var embedsDocument: Bool {
         node.tag == "iframe" || node.objectRepresentation == .document
     }
@@ -2274,6 +2274,8 @@ final class Engine {
             preferred = box.textControlWidth
         } else if let size = box.nativeControlSize {
             preferred = size.width
+        } else if let width = box.widthFromRatio(filling: 0) {
+            preferred = width - box.extras.width
         } else if let size = box.naturalDimensions?.size {
             preferred = size.width
         } else if let embeddedViewportSize = box.embeddedViewportSize {
@@ -2314,6 +2316,7 @@ final class Engine {
         available: Double,
         percentagesAreAuto: Bool = false
     ) -> Double {
+        if let filled = box.widthFromRatio(filling: available) { return filled }
         let maximum = intrinsicContentWidth(
             of: box,
             width: width,
@@ -2436,9 +2439,10 @@ final class Engine {
     private func intrinsicKeywordWidth(of box: Box, width: Double, available: Double) -> Double? {
         switch box["width"].lowercased() {
         case "max-content":
-            return intrinsicContentWidth(of: box, width: width, percentagesAreAuto: false, maxContent: true)
+            return box.widthFromRatio(filling: available)
+                ?? intrinsicContentWidth(of: box, width: width, percentagesAreAuto: false, maxContent: true)
         case "min-content":
-            return minimumContentWidth(of: box, width: width)
+            return box.widthFromRatio(filling: available) ?? minimumContentWidth(of: box, width: width)
         case "fit-content":
             return shrinkToFit(box, width: width, available: available, percentagesAreAuto: true)
         default:
@@ -2483,6 +2487,8 @@ final class Engine {
         var outer: Double
         if let resolved = specifiedWidth ?? transferredWidth {
             outer = resolved
+        } else if let filled = box.widthFromRatio(filling: available, height: height) {
+            outer = filled
         } else if fitContentWidth {
             outer = fittedWidth
         } else if box.isTable || box.display.hasPrefix("inline-") || box.isReplaced

@@ -405,6 +405,12 @@ extension Engine {
         if !isColumn {
             // Shrink factors scale by the full inner base, even when one
             // item alone would overflow the row (Flexbox §9.2 and §9.7).
+            if let filled = box.widthFromRatio(filling: availableMain - box.margin.horizontal),
+                box.dimension("width", availableMain, percentagesAreAuto: !mainIsDefinite) == nil,
+                box.dimension("height", cross, percentagesAreAuto: true) == nil
+            {
+                return (filled, false)
+            }
             return flexWidth(
                 of: box,
                 width: availableMain,
