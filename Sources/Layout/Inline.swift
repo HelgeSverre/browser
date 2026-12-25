@@ -812,6 +812,7 @@ final class InlineContext {
             isContainingBlock || box.padding.horizontal != 0 || box.padding.vertical != 0
             || box.margin.left != 0 || box.margin.right != 0
             || box.border.horizontal != 0 || box.border.vertical != 0 || box.hasBackground
+            || box.hasBoxShadow
         clones = decorated && box.clonesDecoration
         let outer = parent?.clonedEdges
         clonedEdges =
@@ -2280,6 +2281,11 @@ private struct InlineLineAccumulator {
         let space = PaintSpace(scale: engine.scale)
         let painted = rect.offsetBy(dx: shift, dy: 0)
         let radii = box.cornerRadii(in: painted.size, slice: slice)
+        let bounds = space.snapped(painted)
+        let shadows = box.shadows(in: bounds, radii: radii, border: slice.edges(box.border))
+        for shadow in shadows where !shadow.inset {
+            container.lines.append(.shadow(shadow))
+        }
         // The text of this fragment follows its background.
         let textMask = fragmentText.count
         if box["background-clip"].lowercased().contains("text") {
@@ -2298,7 +2304,6 @@ private struct InlineLineAccumulator {
                 )
             )
             slicedGroups[ObjectIdentifier(box), default: []].append(id)
-            let bounds = space.snapped(painted)
             var placeholder = GroupEffects(opacity: 1)
             placeholder.mask = GroupMask(commands: [], bounds: bounds, clip: bounds, fragment: -(id + 1))
             container.lines.append(.group(bounds: bounds, effects: placeholder, commands: []))
@@ -2313,7 +2318,9 @@ private struct InlineLineAccumulator {
                 commands: &container.lines
             )
         }
-        let bounds = space.snapped(painted)
+        for shadow in shadows where shadow.inset {
+            container.lines.append(.shadow(shadow))
+        }
         box.paintBorder(
             in: bounds,
             radii: radii,

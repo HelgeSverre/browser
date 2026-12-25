@@ -1962,9 +1962,15 @@ extension Box {
 }
 
 extension Box {
-    fileprivate func shadows(in rect: CGRect, radii: CornerRadii) -> [BoxShadow] {
+    var hasBoxShadow: Bool {
+        let value = self["box-shadow"]
+        return !value.isEmpty && value != "none"
+    }
+
+    func shadows(in rect: CGRect, radii: CornerRadii, border: Edges? = nil) -> [BoxShadow] {
         let value = self["box-shadow"]
         guard !value.isEmpty, value != "none" else { return [] }
+        let activeBorder = border ?? self.border
         return splitTopLevel(value, separator: ",").reversed().compactMap { entry in
             let tokens = splitWhitespace(entry)
             let inset = tokens.contains("inset")
@@ -1975,7 +1981,7 @@ extension Box {
             }
             guard (2...4).contains(sizes.count), sizes.count == 2 || sizes[2] >= 0 else { return nil }
             let ink = tokens.compactMap { parseColor($0, currentColor: color) }.first ?? color
-            let box = inset ? rect.inset(by: border) : rect
+            let box = inset ? rect.inset(by: activeBorder) : rect
             return BoxShadow(
                 box,
                 color: ink,
