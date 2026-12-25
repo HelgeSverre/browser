@@ -792,7 +792,7 @@ public class JSObject: CustomStringConvertible {
 
     /// `shapes` are those of the realm that the caller registers the object with.
     convenience init(prototype: JSObject?, kind: Kind, shapes: JSShapeTable? = nil) {
-        assert(kind != .function, "a function needs its own class")
+        assert(kind != .function && kind != .date, "functions and dates have classes of their own")
         let shape = shapes?.root(kind.shapeClass) ?? JSShapeTable.detachedRoot(kind.shapeClass)
         self.init(prototype: prototype, kind: kind, shape: shape)
     }
