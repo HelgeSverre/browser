@@ -220,6 +220,17 @@ extension CSSParser {
             for (longhand, line) in zip(longhands, lines) {
                 output.append(declaration(longhand, line))
             }
+        case "grid", "grid-template":
+            let longhands = gridShorthandLonghands[name, default: []]
+            if expandPendingOrWide(longhands: longhands) { return }
+            guard let values = gridShorthandValues(name, value) else { return }
+            output.append(contentsOf: zip(longhands, values).map(declaration))
+        case "place-content", "place-items", "place-self":
+            let longhands = alignmentLonghands[name, default: []]
+            if expandPendingOrWide(longhands: longhands) { return }
+            guard let values = alignmentValues(name, value) else { return }
+            output.append(declaration(longhands[0], values.align))
+            output.append(declaration(longhands[1], values.justify))
         case "gap", "grid-gap":
             if expandPendingOrWide(longhands: ["row-gap", "column-gap"]) { return }
             let values = splitWhitespace(value)

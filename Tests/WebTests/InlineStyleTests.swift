@@ -248,6 +248,13 @@ import Web
         ("transition: opacity 0s 1s", "transition", "opacity 0s 1s"),
         ("animation: none", "animation", "none"),
         ("grid-area: a", "grid-area", "a"),
+        ("grid: auto-flow dense 10px / 1fr 2fr", "grid", "auto-flow dense 10px / 1fr 2fr"),
+        ("grid: 1fr / auto-flow", "grid", "1fr / auto-flow"),
+        (
+            "grid-template: [a] 'x x' 20px 'y .' / 1fr 2fr", "grid-template",
+            #"[a] "x x" 20px "y ." / 1fr 2fr"#
+        ),
+        ("place-items: center", "place-items", "center"),
         ("color: red; text-shadow: 1px 2px", "text-shadow", "rgb(255, 0, 0) 1px 2px 0px"),
         ("background: linear-gradient(red, blue) no-repeat", "background-repeat", "no-repeat"),
     ])

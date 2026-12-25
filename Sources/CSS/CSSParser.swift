@@ -708,7 +708,7 @@ final class CSSParser {
     static func normalizedValue(_ value: String, for name: String, validateShorthand: Bool = true) -> String?
     {
         guard let normalized = CSSPropertyValue.normalized(value, for: name) else { return nil }
-        guard validateShorthand, name == "white-space" || name == "animation" || name == "transition",
+        guard validateShorthand, validatedShorthands.contains(name),
             !CSSPropertyValue.cssWideKeywords.contains(normalized)
         else {
             return normalized
@@ -718,6 +718,12 @@ final class CSSParser {
     }
 
 }
+
+/// The shorthands whose expansion rejects every invalid value.
+private let validatedShorthands: Set<String> = [
+    "white-space", "animation", "transition", "grid", "grid-template", "place-content", "place-items",
+    "place-self",
+]
 
 private let supportedPropertyNames = Set(CSSProperty.allCases.map(\.rawValue))
 
