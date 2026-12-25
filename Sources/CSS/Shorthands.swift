@@ -109,7 +109,8 @@ extension CSSParser {
             let axes = splitWhitespace(normalized)
             output.append(declaration("overflow-x", axes[0]))
             output.append(declaration("overflow-y", axes[axes.count - 1]))
-        case "overflow-x", "overflow-y", "text-overflow", "float", "image-rendering", "image-orientation",
+        case "display", "overflow-x", "overflow-y", "text-overflow", "float", "image-rendering",
+            "image-orientation",
             "object-position",
             "object-fit", "box-decoration-break", "position", "list-style-type", "list-style-position",
             "list-style-image", "counter-reset", "counter-increment", "counter-set",

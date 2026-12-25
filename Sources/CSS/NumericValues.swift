@@ -229,6 +229,8 @@ enum CSSPropertyValue {
             return MotionShorthand.normalizedList(input, for: name)
         case "cursor":
             return normalizedCursor(input)
+        case "display":
+            return normalizedDisplay(input)
         case "all":
             // Only CSS-wide keywords and pending substitutions (above) are valid.
             return nil
@@ -712,6 +714,72 @@ package func cssAngle(_ text: String, allowingUnitless: Bool = false) -> Double?
     guard let degrees = cssRawAngle(text, allowingUnitless: allowingUnitless) else { return nil }
     let result = degrees.truncatingRemainder(dividingBy: 360)
     return result < 0 ? result + 360 : result
+}
+
+extension CSSPropertyValue {
+    private static let singleDisplayKeywords: Set<String> = [
+        "none", "contents",
+        "inline-block", "inline-table", "inline-flex", "inline-grid",
+        "-webkit-box", "-webkit-inline-box",
+        "table-row-group", "table-header-group", "table-footer-group",
+        "table-row", "table-column-group", "table-column", "table-cell", "table-caption",
+    ]
+
+    /// CSS Display 3 §2: validates and canonicalizes single- and multi-keyword `display` values.
+    private static func normalizedDisplay(_ input: String) -> String? {
+        let tokens = splitWhitespace(input.asciiLowercased)
+        guard (1...3).contains(tokens.count) else { return nil }
+        if tokens.count == 1 {
+            let token = tokens[0]
+            if singleDisplayKeywords.contains(token) { return token }
+            switch token {
+            case "block", "inline", "flow-root", "table", "flex", "grid", "list-item": return token
+            case "flow": return "block"
+            default: return nil
+            }
+        }
+        var outside: String?
+        var inside: String?
+        var isListItem = false
+        for token in tokens {
+            switch token {
+            case "block", "inline":
+                guard outside == nil else { return nil }
+                outside = token
+            case "flow", "flow-root", "table", "flex", "grid":
+                guard inside == nil else { return nil }
+                inside = token
+            case "list-item":
+                guard !isListItem else { return nil }
+                isListItem = true
+            default:
+                return nil
+            }
+        }
+        if isListItem {
+            if let inside, inside != "flow", inside != "flow-root" { return nil }
+            switch (outside == "inline", inside == "flow-root") {
+            case (false, false): return "list-item"
+            case (true, false): return "inline list-item"
+            case (false, true): return "flow-root list-item"
+            case (true, true): return "inline flow-root list-item"
+            }
+        }
+        guard let outside, let inside else { return nil }
+        switch (outside, inside) {
+        case ("block", "flow"): return "block"
+        case ("inline", "flow"): return "inline"
+        case ("block", "flow-root"): return "flow-root"
+        case ("inline", "flow-root"): return "inline-block"
+        case ("block", "flex"): return "flex"
+        case ("inline", "flex"): return "inline-flex"
+        case ("block", "grid"): return "grid"
+        case ("inline", "grid"): return "inline-grid"
+        case ("block", "table"): return "table"
+        case ("inline", "table"): return "inline-table"
+        default: return nil
+        }
+    }
 }
 
 /// CSS Sizing 4 §4.1. A degenerate fraction is valid, but behaves like auto.
