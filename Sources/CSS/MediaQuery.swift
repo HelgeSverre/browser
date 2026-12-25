@@ -784,9 +784,21 @@ private func mediaConnectorEnd(in source: String, at index: String.Index) -> Str
     return nil
 }
 
-func mediaLength(_ source: String) -> Double? {
+func mediaLength(_ source: String, fontSize: Double = 16, rootFontSize: Double = 16) -> Double? {
     let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard let (value, unit) = lengthComponent(trimmed), value >= 0, unit != "%" else { return nil }
-    let context = CSSLength(fontSize: 16, viewport: CGSize(width: Double.nan, height: Double.nan))
-    return context.resolve(trimmed, basis: 0)
+    guard !trimmed.isEmpty else { return nil }
+    let lengths = CSSLength(
+        fontSize: fontSize,
+        viewport: CGSize(width: Double.nan, height: Double.nan),
+        rootFontSize: rootFontSize
+    )
+    guard let value = CSSMathContext(lengths: lengths, percentageBasis: nil).evaluate(trimmed) else {
+        return nil
+    }
+    if let pixels = value.value(as: .length), pixels.isFinite { return pixels }
+    // MQ4 / CQ3 accept bare unitless `0` as a length, but not `calc(0)` or non-zero numbers.
+    if value.type.matches(nil), value.number == 0, CSSPropertyValue.mathFunction(trimmed) == nil {
+        return 0
+    }
+    return nil
 }

@@ -82,12 +82,7 @@ private struct ContainerLengthValue: Sendable {
     let raw: String
 
     func resolve(fontSize: Double, rootFontSize: Double) -> Double? {
-        let context = CSSLength(
-            fontSize: fontSize,
-            viewport: CGSize(width: Double.nan, height: Double.nan),
-            rootFontSize: rootFontSize
-        )
-        return context.resolve(raw, basis: 0)
+        mediaLength(raw, fontSize: fontSize, rootFontSize: rootFontSize)
     }
 }
 

@@ -132,6 +132,49 @@ struct MediaQueryTests {
         #expect(!MediaQuery("(min-width: 50%)").matches(viewportWidth: 400))
     }
 
+    @Test("math functions and negative lengths evaluate in media features and ranges")
+    func mediaMathFunctionsAndNegativeLengths() {
+        // calc(), min(), max(), clamp() at default 16px root/initial font size
+        #expect(MediaQuery("(min-width: calc(100px + 10em))").matches(viewportWidth: 260))
+        #expect(!MediaQuery("(min-width: calc(100px + 10em))").matches(viewportWidth: 259))
+        #expect(MediaQuery("(max-width: min(300px, 20rem))").matches(viewportWidth: 300))
+        #expect(!MediaQuery("(max-width: min(300px, 20rem))").matches(viewportWidth: 301))
+        #expect(MediaQuery("(width >= max(200px, 15em))").matches(viewportWidth: 240))
+        #expect(!MediaQuery("(width >= max(200px, 15em))").matches(viewportWidth: 239))
+        #expect(MediaQuery("(width = clamp(100px, 12em, 300px))").matches(viewportWidth: 192))
+        #expect(
+            MediaQuery("(calc(100px + 20px) <= width <= max(200px, 18em))").matches(viewportWidth: 250)
+        )
+        #expect(
+            !MediaQuery("(calc(100px + 20px) <= width <= max(200px, 18em))").matches(viewportWidth: 119)
+        )
+        #expect(
+            MediaQuery("(min-height: calc(10rem + 40px))").matches(viewport: CGSize(width: 400, height: 200))
+        )
+
+        // Negative lengths are syntactically valid (not unknown).
+        #expect(MediaQuery("(min-width: -10px)").matches(viewportWidth: 0))
+        #expect(!MediaQuery("(max-width: -1px)").matches(viewportWidth: 0))
+        #expect(MediaQuery("not (max-width: -1px)").matches(viewportWidth: 0))
+        #expect(MediaQuery("(min-width: calc(10px - 30px))").matches(viewportWidth: 0))
+        #expect(!MediaQuery("(max-width: min(-5px, 10px))").matches(viewportWidth: 0))
+        #expect(MediaQuery("not (max-width: min(-5px, 10px))").matches(viewportWidth: 0))
+
+        // Percentages, viewport units, and non-length math remain unknown.
+        for invalid in [
+            "(min-width: calc(10px + 50%))",
+            "(min-width: min(100px, 50%))",
+            "(min-width: clamp(10px, 50%, 100px))",
+            "(min-width: calc(10px + 10vw))",
+            "(min-width: calc(10px + 10vh))",
+            "(min-width: calc(0))",
+            "(min-width: calc(5))",
+        ] {
+            #expect(!MediaQuery(invalid).matches(viewportWidth: 800), "\(invalid)")
+            #expect(!MediaQuery("not \(invalid)").matches(viewportWidth: 800), "not \(invalid)")
+        }
+    }
+
     @Test("height, orientation, and aspect-ratio queries evaluate against viewport CGSize")
     func heightOrientationAndAspectRatio() {
         let landscape = CGSize(width: 800, height: 600)
