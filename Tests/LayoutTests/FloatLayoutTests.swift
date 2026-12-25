@@ -1,5 +1,6 @@
 import CoreGraphics
 import DOM
+import HTML
 import Layout
 import Testing
 
@@ -481,6 +482,11 @@ struct FloatLayoutTests {
             ("overflow:hidden; margin-left:10px", 40, 0, 160),
             ("overflow:hidden; width:60px; margin:0 auto", 90, 0, 60),
             ("overflow:hidden; clear:left", 0, 30, 200),
+            // Margins do not take part in whether the border box fits.
+            ("overflow:hidden; margin-right:20px; width:155px", 40, 0, 155),
+            ("overflow:hidden; margin:0 -10px", 40, 0, 160),
+            ("overflow:hidden; margin:0 -10px; width:165px", -10, 30, 165),
+            ("overflow:hidden; width:80%", 40, 0, 160),
         ]
     )
     func formattingContextBesideFloat(style: String, x: Int, y: Int, width: Int) {
@@ -495,6 +501,81 @@ struct FloatLayoutTests {
             box.offsetBy(dx: -container.minX, dy: -container.minY)
                 == CGRect(x: x, y: y, width: width, height: 10)
         )
+    }
+
+    @Test(
+        "negative margins widen a formatting context below a float that leaves no space",
+        arguments: [("0 -10px", -10, 220), ("0 0 0 -10px", -10, 210), ("0 -10px 0 0", 0, 210)]
+    )
+    func negativeMarginsBelowFloat(margin: String, x: Int, width: Int) {
+        let sample = fixture(
+            [
+                ("float", "float:left; width:100%; height:30px"),
+                ("box", "display:flex; height:10px; margin:\(margin)"),
+            ],
+            containerStyle: "width:200px; display:flow-root"
+        )
+        let result = render(sample)
+        let container = frame(sample.container, result)
+        #expect(
+            frame(sample.nodes["box"]!, result).offsetBy(dx: -container.minX, dy: -container.minY)
+                == CGRect(x: x, y: 30, width: width, height: 10)
+        )
+    }
+
+    @Test(
+        "an automatic table wraps to fit beside a float, down to its narrowest content",
+        arguments: [(40, 40, 0, 160), (130, 130, 0, 70), (150, 0, 30, 180)]
+    )
+    func automaticTableBesideFloat(float: Int, x: Int, y: Int, width: Int) throws {
+        let document = HTMLParser.parse(
+            """
+            <section><div></div><table><td><b></b><b></b><b></b></td></table></section>
+            """
+        )
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body { margin:0 }
+                section { width:200px; display:flow-root }
+                div { float:left; width:\(float)px; height:30px }
+                table { border-spacing:0 } td { padding:0 }
+                b { display:inline-block; width:60px; height:10px }
+                """,
+            viewport: CGSize(width: 500, height: 200)
+        )
+        let table = try #require(document.descendants.first { $0.tag == "table" })
+        let box = frame(table, result)
+        #expect(box.origin == CGPoint(x: x, y: y))
+        #expect(box.width == CGFloat(width))
+    }
+
+    @Test(
+        "nested formatting contexts beside floats of two widths take polynomial time",
+        .timeLimit(.minutes(1))
+    )
+    @MainActor func nestedFormattingContextsBesideFloats() throws {
+        // The box starts beside the narrow float but reaches the wide one below it, so each level
+        // has to be measured at two widths. Paint needs the stack of the main thread.
+        let depth = 24
+        let open = "<i></i><u></u><div>"
+        let document = HTMLParser.parse(
+            String(repeating: open, count: depth) + "<b></b>" + String(repeating: "</div>", count: depth)
+        )
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body { margin:0 }
+                i { float:left; width:3px; height:9px }
+                u { float:left; clear:left; width:5px; height:900px }
+                div { overflow:hidden }
+                b { display:block; height:10px }
+                """,
+            viewport: CGSize(width: 500, height: 200)
+        )
+        let inner = try #require(document.descendants.first { $0.tag == "b" })
+        #expect(frame(inner, result).minX == CGFloat(5 * depth))
+        #expect(frame(inner, result).width == CGFloat(500 - 5 * depth))
     }
 
     @Test(

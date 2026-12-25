@@ -1522,6 +1522,7 @@ final class Engine {
     var columnMinimums: [ObjectIdentifier: (width: Double, height: Double)] = [:]
     var intrinsicWidths: [IntrinsicWidthKey: Double] = [:]
     var minimumWidths: [MinimumWidthKey: Double] = [:]
+    var besideFloatsSizes: [BesideFloatsKey: CGSize] = [:]
     private var prepareGeneration: UInt64 = 0
     /// Counts the changes that can leave the unused contents of a query container out of date.
     private var cascadeGeneration: UInt64 = 0
@@ -2375,7 +2376,7 @@ final class Engine {
             minimumWidths[key] = result
             return result
         }
-        if box.isReplaced || box.isTable || box.usesNativeRange || box.usesTextControl {
+        if box.isReplaced || box.usesNativeRange || box.usesTextControl {
             let natural = intrinsicContentWidth(
                 of: box,
                 width: width,
@@ -2399,6 +2400,9 @@ final class Engine {
         if box.isQueryContainer {
             // Inline-axis size containment breaks the cycle between container size and descendants.
             content = 0
+        } else if box.isTable {
+            // CSS 2 §17.5.2.2. Without any space each column is as narrow as its content allows.
+            content = tableWidth(box, width: 0)
         } else if box.isGrid {
             content = preferredGridWidth(of: box, width: available, constraint: .minContent)
         } else if box.isFlex {
@@ -2440,6 +2444,7 @@ final class Engine {
         columnMinimums.removeAll(keepingCapacity: true)
         intrinsicWidths.removeAll(keepingCapacity: true)
         minimumWidths.removeAll(keepingCapacity: true)
+        besideFloatsSizes.removeAll(keepingCapacity: true)
         layout(root, width: viewport.width, height: viewport.height)
         root.propagateOverflowToViewport(offsets: scrollOffsets)
         if hasAbsoluteBoxes || hasFixedBoxes { positionOutOfFlowBoxes(in: root) }
@@ -2447,6 +2452,7 @@ final class Engine {
         columnMinimums.removeAll(keepingCapacity: true)
         intrinsicWidths.removeAll(keepingCapacity: true)
         minimumWidths.removeAll(keepingCapacity: true)
+        besideFloatsSizes.removeAll(keepingCapacity: true)
         // Flex and grid can measure an item several times. Clamp positions only
         // against the final geometry, never against a speculative measurement.
         root.resolveOverflow(offsets: scrollOffsets)

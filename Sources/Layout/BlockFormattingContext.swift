@@ -24,6 +24,14 @@ extension ComputedStyle {
 }
 
 extension Engine {
+    /// The size of a formatting context depends only on these values during one layout.
+    struct BesideFloatsKey: Hashable {
+        let box: ObjectIdentifier
+        let width: Double
+        let height: Double?
+        let available: Double
+    }
+
     /// CSS 2 §9.5. The border box of a formatting context must not overlap a float's margin box.
     /// Narrow an automatic width to the space that the floats leave over the whole height of the
     /// box. Move the box below a float only when it cannot fit beside it.
@@ -35,37 +43,64 @@ extension Engine {
     ) -> CGPoint {
         let width = floats.width
         let margin = box.margin
-        let minimum = box.isTable ? minimumContentWidth(of: box, width: width) : 0
+        let own =
+            intrinsicKeywordWidth(of: box, width: width, available: 0) ?? box.dimension("width", width)
+        let content = box.isTable ? minimumContentWidth(of: box, width: width) : 0
+        // No float makes the box narrower than this, so skip the places where it cannot fit.
+        let least = box.clampWidth(own ?? content, in: width)
+        // Floats do not narrow a natural width. Negative margins widen a box without any space.
+        let natural = box.isReplaced && !box.fillsAvailableWidth ? width - margin.horizontal : content
+        let minimum = max(natural, -margin.horizontal)
         var y = parent.top
         while true {
             var span = floats.span(at: y, lineHeight: 0)
-            while true {
+            while !span.isNarrowed(in: width) || least <= span.width {
+                let isNarrowed = span.isNarrowed(in: width)
                 // The margins can lie behind the floats.
-                let left = max(margin.left, span.left)
-                let available = max(0, min(width - margin.right, span.right) - left)
+                let left = isNarrowed ? max(margin.left, span.left) : margin.left
+                let right = isNarrowed ? min(width - margin.right, span.right) : width - margin.right
+                let available = max(minimum, right - left)
+                let key = BesideFloatsKey(
+                    box: ObjectIdentifier(box),
+                    width: width,
+                    height: height,
+                    available: available
+                )
+                // Nested contexts are measured again for each width of the outer one. Remember the
+                // sizes, or the work doubles at every level.
+                let known = besideFloatsSizes[key]
+                if known == nil {
+                    layout(box, width: width, height: height, availableWidth: available, parent: parent)
+                    besideFloatsSizes[key] = box.frame.size
+                }
+                let size = known ?? box.frame.size
+                guard !isNarrowed || size.width <= span.width else { break }
+                let covered = floats.span(at: y, lineHeight: size.height)
+                guard covered.left > span.left || covered.right < span.right else {
+                    if known != nil {
+                        layout(
+                            box,
+                            width: width,
+                            height: height,
+                            availableWidth: available,
+                            parent: parent
+                        )
+                    }
+                    let start = box["margin-left"] == "auto" ? box.margin.left : 0
+                    return CGPoint(x: left + start, y: y)
+                }
+                // A narrower box can be taller and reach further floats.
+                span.left = max(span.left, covered.left)
+                span.right = min(span.right, covered.right)
+            }
+            guard let next = floats.nextBottom(after: y) else {
                 layout(
                     box,
                     width: width,
                     height: height,
-                    availableWidth: max(minimum, available),
+                    availableWidth: max(minimum, width - margin.horizontal),
                     parent: parent
                 )
-                let covered = floats.span(at: y, lineHeight: box.frame.height)
-                let isNarrower = covered.left > span.left || covered.right < span.right
-                if box.frame.width <= available || !span.isNarrowed(in: width) && !isNarrower {
-                    guard isNarrower else {
-                        let start = box["margin-left"] == "auto" ? box.margin.left : 0
-                        return CGPoint(x: left + start, y: y)
-                    }
-                    // A narrower box can be taller and reach further floats.
-                    span.left = max(span.left, covered.left)
-                    span.right = min(span.right, covered.right)
-                    continue
-                }
-                break
-            }
-            // Below the last float the full width is available again.
-            guard let next = floats.nextBottom(after: y) else {
                 return CGPoint(x: box.margin.left, y: y)
             }
             y = next
