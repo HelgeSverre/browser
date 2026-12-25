@@ -935,6 +935,39 @@ final class RendererTests: XCTestCase {
         XCTAssertEqual(rgbaBytes(metal), rgbaBytes(software))
     }
 
+    func testWrappedInlineOutlineJoinsWithoutInteriorSeamInBothRenderers() throws {
+        let document = HTMLParser.parse(
+            "<!doctype html><body><span>aaaa<br>aaaa<br>aa</span></body>"
+        )
+        let list = LayoutEngine.render(
+            document,
+            css: """
+                body { margin: 10px; background: white; font: 16px/16px monospace; }
+                span { color: transparent; outline: 2px solid rgb(255, 0, 0); outline-offset: 0; }
+                """,
+            viewport: CGSize(width: 120, height: 80)
+        ).displayList
+        let software = try SoftwareRenderer.render(list)
+        let red: [UInt8] = [255, 0, 0, 255]
+        let white: [UInt8] = [255, 255, 255, 255]
+
+        func check(_ image: CGImage) {
+            // Outer top border (just above line 1) and outer bottom border (just below line 3) are red.
+            XCTAssertEqual(pixel(image, x: 20, y: 9), red)
+            XCTAssertEqual(pixel(image, x: 20, y: 58), red)
+            // Interior seam between abutting lines 1 and 2 (x = 20, y = 26) must be white (no red stroke).
+            XCTAssertEqual(pixel(image, x: 20, y: 26), white)
+            // Outer right edge of line 1 and left edge of line 2 are red.
+            XCTAssertEqual(pixel(image, x: 9, y: 32), red)
+        }
+
+        check(software)
+        try requireMetal()
+        let metal = try MetalRenderer().render(list)
+        check(metal)
+        XCTAssertEqual(rgbaBytes(metal), rgbaBytes(software))
+    }
+
     func testPropagatedBackgroundCanPaintBeyondAnEmptyPositioningBox() throws {
         let document = HTMLParser.parse("<body><div></div></body>")
         let red: [UInt8] = [255, 0, 0, 255]
