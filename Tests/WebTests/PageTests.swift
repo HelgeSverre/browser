@@ -3618,6 +3618,133 @@ import Web
         #expect(try await page.runDueTask(session: BrowserSession(), input: up) == nil)
     }
 
+    @Test func exifImageOrientationAppliesByDefaultAndHonorsNone() async throws {
+        func syntheticTIFF(orientation: Int) throws -> String {
+            // 4x2 RGBA image: top-left pixel (0, 0) is red; rest is blue.
+            var pixels = [UInt8](repeating: 0, count: 4 * 2 * 4)
+            for y in 0..<2 {
+                for x in 0..<4 {
+                    let i = (y * 4 + x) * 4
+                    pixels[i] = (x == 0 && y == 0) ? 255 : 0
+                    pixels[i + 2] = (x == 0 && y == 0) ? 0 : 255
+                    pixels[i + 3] = 255
+                }
+            }
+            let colorSpace = CGColorSpaceCreateDeviceRGB()
+            let bitmap = try #require(
+                pixels.withUnsafeMutableBytes { buffer in
+                    CGContext(
+                        data: buffer.baseAddress,
+                        width: 4,
+                        height: 2,
+                        bitsPerComponent: 8,
+                        bytesPerRow: 16,
+                        space: colorSpace,
+                        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                    )?.makeImage()
+                }
+            )
+            let data = NSMutableData()
+            let destination = try #require(
+                CGImageDestinationCreateWithData(data, "public.tiff" as CFString, 1, nil)
+            )
+            CGImageDestinationAddImage(
+                destination,
+                bitmap,
+                [kCGImagePropertyOrientation: orientation] as CFDictionary
+            )
+            try #require(CGImageDestinationFinalize(destination))
+            return "data:image/tiff;base64," + (data as Data).base64EncodedString()
+        }
+
+        func pixelRGB(_ image: CGImage, x: Int, y: Int) throws -> (UInt8, UInt8, UInt8) {
+            var pixel = [UInt8](repeating: 0, count: 4)
+            let context = try #require(
+                pixel.withUnsafeMutableBytes { buffer in
+                    CGContext(
+                        data: buffer.baseAddress,
+                        width: 1,
+                        height: 1,
+                        bitsPerComponent: 8,
+                        bytesPerRow: 4,
+                        space: CGColorSpaceCreateDeviceRGB(),
+                        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                    )
+                }
+            )
+            context.interpolationQuality = .none
+            context.draw(
+                image,
+                in: CGRect(x: -x, y: -(image.height - 1 - y), width: image.width, height: image.height)
+            )
+            return (pixel[0], pixel[1], pixel[2])
+        }
+
+        let rotatedURL = try syntheticTIFF(orientation: 6)  // 90 deg CW: 4x2 -> 2x4, red moves to (1, 0)
+        let flippedURL = try syntheticTIFF(orientation: 2)  // flip X: 4x2 -> 4x2, red moves to (3, 0)
+
+        let page = Page(
+            html: """
+                <style>
+                  body { margin: 0; }
+                  img { display: block; }
+                  #raw { image-orientation: none; }
+                  #bg-default { width: 20px; height: 20px; background: url("\(rotatedURL)") no-repeat; }
+                  #bg-raw { width: 20px; height: 20px; image-orientation: none; background: url("\(rotatedURL)") no-repeat; }
+                </style>
+                <img id="rot" src="\(rotatedURL)">
+                <img id="raw" src="\(rotatedURL)">
+                <img id="flip" src="\(flippedURL)">
+                <div id="bg-default"></div>
+                <div id="bg-raw"></div>
+                <script>
+                  window.report = () => {
+                    const rot = document.getElementById("rot");
+                    const raw = document.getElementById("raw");
+                    const flip = document.getElementById("flip");
+                    return [
+                      CSS.supports("image-orientation", "from-image"),
+                      CSS.supports("image-orientation", "none"),
+                      CSS.supports("image-orientation", "90deg"),
+                      rot.naturalWidth + "x" + rot.naturalHeight,
+                      rot.getBoundingClientRect().width + "x" + rot.getBoundingClientRect().height,
+                      raw.getBoundingClientRect().width + "x" + raw.getBoundingClientRect().height,
+                      flip.naturalWidth + "x" + flip.naturalHeight
+                    ].join("|");
+                  };
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        let session = BrowserSession()
+        try await page.prepare(session: session, viewport: .init(size: CGSize(width: 200, height: 200)))
+        let report = try await page.automationEvaluate(
+            expression: "report()",
+            awaitPromise: false,
+            returnByValue: true,
+            session: session,
+            timeout: .seconds(5)
+        )
+        #expect(report.result.value == .string("true|true|false|2x4|2x4|4x2|4x2"))
+
+        let displayList = page.layout(viewport: CGSize(width: 200, height: 200)).displayList
+        let images = displayList.commands.compactMap { command -> (CGImage, CGRect)? in
+            if case .image(let bitmap, let rect, _) = command { return (bitmap, rect) }
+            return nil
+        }
+        // Order: rot (2x4), raw (4x2), flip (4x2), bg-default (2x4), bg-raw (4x2)
+        try #require(images.count == 5)
+        #expect(images[0].1.size == CGSize(width: 2, height: 4))
+        #expect(images[1].1.size == CGSize(width: 4, height: 2))
+        #expect(images[2].1.size == CGSize(width: 4, height: 2))
+        #expect(images[3].1.size == CGSize(width: 2, height: 4))
+        #expect(images[4].1.size == CGSize(width: 4, height: 2))
+        #expect(try pixelRGB(images[0].0, x: 1, y: 0).0 > 200)  // rotated red at top-right
+        #expect(try pixelRGB(images[1].0, x: 0, y: 0).0 > 200)  // raw red stays at top-left
+        #expect(try pixelRGB(images[2].0, x: 3, y: 0).0 > 200)  // flipped red at top-right
+        #expect(page.diagnostics.isEmpty)
+    }
+
     @Test func cssRegisterPropertyValidatesDefinitionsAndUpdatesComputedStyles() async throws {
         let page = Page(
             html: """

@@ -411,6 +411,9 @@ enum CSSPropertyValue {
                 "optimizequality",
             ]
             return keyword.flatMap { supported.contains($0) ? $0 : nil }
+        case "image-orientation":
+            let keyword = cssUnescapeIdentifier(input)?.asciiLowercased
+            return keyword == "from-image" || keyword == "none" ? keyword : nil
         case "container-type":
             let keyword = input.asciiLowercased
             return ["normal", "size", "inline-size"].contains(keyword) ? keyword : nil

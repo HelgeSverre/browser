@@ -51,7 +51,8 @@ extension Engine {
             let clip = space.snapped(box.backgroundBox(clips[index], in: area.whole))
                 .intersection(space.snapped(area.fragment))
             let origin = space.snapped(box.backgroundBox(origins[index], in: area.whole))
-            let source = cssResourceURLs(in: layer).first.flatMap { images[$0.value] }
+            let source = cssResourceURLs(in: layer).first.flatMap { images[$0.value] }?
+                .oriented(ignoringEXIF: box["image-orientation"] == "none")
             // A layer without an image, such as one that failed to load, is transparent black.
             guard
                 let geometry = BackgroundGeometry(

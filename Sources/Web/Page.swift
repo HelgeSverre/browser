@@ -3860,28 +3860,67 @@ public final class Page {
         else { return nil }
         // Keep native samples for the renderer's destination-specific filter.
         // Only sources that cannot fit a texture need a mip at decode time.
+        let orientation = (metadata[kCGImagePropertyOrientation] as? Int) ?? 1
+        let swapsAxes = (5...8).contains(orientation)
+        let orientedSize =
+            swapsAxes ? CGSize(width: height, height: width) : CGSize(width: width, height: height)
         let maximumSide = DecodedImage.maximumTextureDimension
-        let bitmap: CGImage?
+        if orientation == 1 {
+            let bitmap: CGImage?
+            if max(width, height) > maximumSide {
+                let options: [CFString: Any] = [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceThumbnailMaxPixelSize: maximumSide,
+                ]
+                if let decoded = sourceAlignedMip(
+                    source,
+                    width: width,
+                    height: height,
+                    depth: metadata[kCGImagePropertyDepth] as? Int,
+                    maximumSide: maximumSide,
+                    keepCropSource: keepCropSource
+                ) {
+                    return decoded
+                }
+                bitmap = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+            } else {
+                bitmap = CGImageSourceCreateImageAtIndex(source, 0, nil)
+            }
+            return bitmap.map { DecodedImage(bitmap: $0, naturalSize: orientedSize) }
+        }
+        let orientedOptions: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: min(max(width, height), maximumSide),
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        guard
+            let orientedBitmap = CGImageSourceCreateThumbnailAtIndex(
+                source,
+                0,
+                orientedOptions as CFDictionary
+            )
+        else { return nil }
+        var decoded = DecodedImage(bitmap: orientedBitmap, naturalSize: orientedSize)
+        let rawBitmap: CGImage?
         if max(width, height) > maximumSide {
-            let options: [CFString: Any] = [
+            let rawOptions: [CFString: Any] = [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceThumbnailMaxPixelSize: maximumSide,
+                kCGImageSourceCreateThumbnailWithTransform: false,
             ]
-            if let decoded = sourceAlignedMip(
-                source,
-                width: width,
-                height: height,
-                depth: metadata[kCGImagePropertyDepth] as? Int,
-                maximumSide: maximumSide,
-                keepCropSource: keepCropSource
-            ) {
-                return decoded
-            }
-            bitmap = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+            rawBitmap = CGImageSourceCreateThumbnailAtIndex(source, 0, rawOptions as CFDictionary)
         } else {
-            bitmap = CGImageSourceCreateImageAtIndex(source, 0, nil)
+            rawBitmap = CGImageSourceCreateImageAtIndex(source, 0, nil)
         }
-        return bitmap.map { DecodedImage(bitmap: $0, naturalSize: CGSize(width: width, height: height)) }
+        if let rawBitmap {
+            decoded.unoriented = (
+                bitmap: rawBitmap,
+                naturalSize: CGSize(width: width, height: height),
+                cropSource: nil
+            )
+        }
+        return decoded
     }
 
     private static func sourceAlignedMip(
