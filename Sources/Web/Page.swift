@@ -2816,7 +2816,7 @@ public final class Page {
         if let tree, !deferFontsForObjects {
             try await loadRequestedFonts(in: tree, fonts: fonts, sheet: sheet)
         }
-        let (files, blocked) = try await imageFiles
+        let (files, failedImages, blocked) = try await imageFiles
         guard documentFonts === fonts else { throw CancellationError() }
         cssImageRevision = CSSImageRevision(
             selectors: selectors,
@@ -2833,7 +2833,7 @@ public final class Page {
         // attributed to the first element that asked for it.
         var reported: Set<ImageResource<URL>> = []
         for (source, initiator) in initiators {
-            guard let file = files[source], let request = file.timingRequestURL,
+            guard let file = files[source] ?? failedImages[source], let request = file.timingRequestURL,
                 reported.insert(ImageResource(request, width: source.width)).inserted
             else { continue }
             recordElementTiming(file, initiator: initiator)
@@ -3021,8 +3021,17 @@ public final class Page {
         result: Result<Response, Error>,
         needsLayout: inout Bool
     ) -> ObjectIdentifier? {
-        let file = try? result.get()
-        if let file { recordElementTiming(file, initiator: "css") }
+        let file: Response?
+        switch result {
+        case .success(let response):
+            file = response
+            recordElementTiming(response, initiator: "css")
+        case .failure(let error as HTTPStatusError):
+            file = nil
+            recordElementTiming(error.response, initiator: "css")
+        case .failure:
+            file = nil
+        }
         guard let file, let image = decodedImage(file, width: nil, crop: false) else {
             record(.resourceLoadFailure)
             return nil
@@ -3067,7 +3076,14 @@ public final class Page {
         -> ObjectIdentifier?
     {
         var loaded = false
-        if case .success(let file) = result { recordElementTiming(file, initiator: node.tag) }
+        switch result {
+        case .success(let file):
+            recordElementTiming(file, initiator: node.tag)
+        case .failure(let error as HTTPStatusError):
+            recordElementTiming(error.response, initiator: node.tag)
+        case .failure:
+            break
+        }
         // A pending replacement can have a different width from the visible image.
         let width = loader.images.requestedWidth(for: node)
         lazy var image: DecodedImage? = {
@@ -3106,6 +3122,9 @@ public final class Page {
             try node.dispatchEvent(DOMEvent(type: "load"))
             return
         }
+        if case .failure(let error as HTTPStatusError) = result {
+            recordElementTiming(error.response, initiator: "link")
+        }
         record(.resourceLoadFailure)
         try node.dispatchEvent(DOMEvent(type: "error"))
     }
@@ -3118,6 +3137,9 @@ public final class Page {
         guard node.nodeDocument === document, scripts === bridge else { return }
         switch result {
         case .failure(let error):
+            if let statusError = error as? HTTPStatusError {
+                recordElementTiming(statusError.response, initiator: "script")
+            }
             recordScriptLoadFailure(error)
             try node.dispatchEvent(DOMEvent(type: "error"))
         case .success(let response):
@@ -3332,6 +3354,9 @@ public final class Page {
                 start = bridge.scriptStart(response)
             } catch {
                 try Task.checkCancellation()
+                if let statusError = error as? HTTPStatusError {
+                    recordElementTiming(statusError.response, initiator: "script")
+                }
                 recordScriptLoadFailure(error)
                 try await runTask(using: bridge, session: resources.session) {
                     try withInsertionPoint(insertion, of: bridge) {

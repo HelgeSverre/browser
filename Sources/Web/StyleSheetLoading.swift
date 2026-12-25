@@ -212,6 +212,7 @@ struct StyleSheetLoader {
         /// The requested and final URL, without fragments.
         var addresses: Set<Int> = []
         var response: Response?
+        var failedResponse: Response?
         var sheet: ExternalStyleSheet?
         /// Nil until the source text is available.
         var prelude: ImportPrelude?
@@ -276,7 +277,7 @@ struct StyleSheetLoader {
             enclose(root, in: [])
         }
         try discoverImports()
-        try await withThrowingTaskGroup(of: (Key, Response?).self) { group in
+        try await withThrowingTaskGroup(of: (Key, Result<Response, Error>).self) { group in
             var next = 0
             var available = resources.session.requestConcurrency
             while true {
@@ -284,17 +285,30 @@ struct StyleSheetLoader {
                     let key = queue[next]
                     group.addTask { [resources, policies] in
                         let policy = policies[key.policy]
-                        return (key, try? await resources.styleSheet(key.request, policy: policy))
+                        do {
+                            return (
+                                key, .success(try await resources.styleSheet(key.request, policy: policy))
+                            )
+                        } catch {
+                            return (key, .failure(error))
+                        }
                     }
                     next += 1
                     available -= 1
                 }
-                guard let (key, response) = try await group.next() else { break }
+                guard let (key, result) = try await group.next() else { break }
                 try Task.checkCancellation()
                 available += 1
-                guard let response, response.isStyleSheet, let index = indices[key] else { continue }
-                receive(response, at: index)
-                try discoverImports()
+                guard let index = indices[key] else { continue }
+                switch result {
+                case .success(let response) where response.isStyleSheet:
+                    receive(response, at: index)
+                    try discoverImports()
+                case .failure(let error as HTTPStatusError):
+                    sources[index].failedResponse = error.response
+                default:
+                    break
+                }
             }
         }
         try Task.checkCancellation()
@@ -443,6 +457,11 @@ struct StyleSheetLoader {
                     }
                 } else {
                     result.failed = true
+                    if isVisible, let failedResponse = source.failedResponse {
+                        result.transfers.append(
+                            Transfer(key: key, response: failedResponse, isImport: index != root)
+                        )
+                    }
                 }
             }
             let isReadable = source.sheet?.originClean ?? true
