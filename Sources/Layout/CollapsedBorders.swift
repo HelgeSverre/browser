@@ -77,6 +77,8 @@ final class CollapsedBorders {
         var bottom = Edge()
         var left = Edge()
 
+        init() {}
+
         init(of box: Box, isTable: Bool = false, scale: Double) {
             func edge(_ side: String) -> Edge {
                 let key = "border-\(side)-style"
@@ -95,6 +97,7 @@ final class CollapsedBorders {
 
     private let rowCount: Int
     private let columnCount: Int
+    private let hasVisibleTracks: Bool
     /// The edges on the line above each row, then the one below the last row, column by column.
     private var horizontal: [Edge]
     /// The edges on the line before each column, then the one after the last column, row by row.
@@ -114,11 +117,21 @@ final class CollapsedBorders {
         self.columnCount = columnCount
         horizontal = Array(repeating: Edge(), count: (rowCount + 1) * columnCount)
         vertical = Array(repeating: Edge(), count: rowCount * (columnCount + 1))
-        guard rowCount > 0, columnCount > 0 else { return }
+        let collapsedRows = grid.rows.map(\.isCollapsed)
+        let collapsedColumns = (0..<columnCount).map {
+            $0 < grid.columns.count && grid.columns[$0].isCollapsed
+        }
+        hasVisibleTracks =
+            rowCount > 0 && columnCount > 0
+            && collapsedRows.contains(false) && collapsedColumns.contains(false)
+        guard hasVisibleTracks else { return }
 
         // Which cell covers each position, or -1.
         var owners = Array(repeating: -1, count: rowCount * columnCount)
         for (index, slot) in grid.slots.enumerated() {
+            let allRowsCollapsed = slot.rows.allSatisfy { collapsedRows[$0] }
+            let allColumnsCollapsed = slot.columns.allSatisfy { collapsedColumns[$0] }
+            if allRowsCollapsed || allColumnsCollapsed { continue }
             for row in slot.rows {
                 for column in slot.columns { owners[row * columnCount + column] = index }
             }
@@ -129,11 +142,18 @@ final class CollapsedBorders {
             for (index, track) in tracks.enumerated() {
                 let previous = index > 0 ? tracks[index - 1] : nil
                 boxes.append(
-                    previous?.box === track.box ? boxes[index - 1] : Sides(of: track.box, scale: scale)
+                    track.isCollapsed
+                        ? Sides()
+                        : (previous?.box === track.box && previous?.isCollapsed == false
+                            ? boxes[index - 1] : Sides(of: track.box, scale: scale))
                 )
+                let groupCollapsed = track.group?.isCollapsedTrack == true
                 groups.append(
-                    previous != nil && previous?.group === track.group
-                        ? groups[index - 1] : track.group.map { Sides(of: $0, scale: scale) }
+                    groupCollapsed
+                        ? nil
+                        : (previous != nil && previous?.group === track.group
+                            && previous?.group?.isCollapsedTrack != true
+                            ? groups[index - 1] : track.group.map { Sides(of: $0, scale: scale) })
                 )
             }
             return (boxes, groups)
@@ -267,7 +287,9 @@ final class CollapsedBorders {
         table: Box,
         commands: inout [DrawCommand]
     ) {
-        guard !table.isHidden, rowLines.count == rowCount + 1, columnLines.count == columnCount + 1 else {
+        guard !table.isHidden, hasVisibleTracks, rowLines.count == rowCount + 1,
+            columnLines.count == columnCount + 1
+        else {
             return
         }
         func paint(_ line: Line) {

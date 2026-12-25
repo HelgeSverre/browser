@@ -985,6 +985,10 @@ final class Box {
     var unshiftedBaselines: (first: Double, last: Double)?
     var tableBackgrounds: [TableBackground] = []
     var tableState: TableState?
+    /// Set when every row or every column covered by a table cell has `visibility: collapse`.
+    var isInCollapsedTrack = false
+    /// Set when a visible spanning cell intersects a collapsed row or column and must clip.
+    var clipsCollapsedSpan = false
     /// This table's or cell's share of the borders of a collapsed table.
     var collapsedBorder: Edges?
     /// Set while a table measures the row around a scroll container that fits its cell.
@@ -2922,7 +2926,8 @@ final class Engine {
             used = max(used, contentHeight)
         }
         used = box.isTable ? natural : max(minimum, min(used, maximum))
-        box.frame.size = CGSize(width: w + extra.width, height: used + extra.height)
+        let tableWidth = box.isTable ? (box.tableState?.layout?.width ?? w) : w
+        box.frame.size = CGSize(width: tableWidth + extra.width, height: used + extra.height)
         // HTML buttons center their anonymous flow box when it fits. Flex and
         // grid buttons distribute the available space in their own layout.
         if flowButton { box.flowOffsetY = max(0, (used - natural) / 2) }
