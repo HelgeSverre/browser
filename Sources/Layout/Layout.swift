@@ -2785,6 +2785,7 @@ final class Engine {
         prepare(box, width: width)
         box.overflowExtent = .zero
         box.startOverflow = 0
+        box.flowOffsetY = 0
         box.ellipsized = nil
         box.firstLineBaseline = nil
         box.lines.removeAll(keepingCapacity: true)
@@ -2923,13 +2924,11 @@ final class Engine {
         }
         used = box.isTable ? natural : max(minimum, min(used, maximum))
         box.frame.size = CGSize(width: w + extra.width, height: used + extra.height)
-        // Reset before computing vertical content offset so relayouts cannot keep stale values.
-        box.flowOffsetY = 0
         if isCell {
             // A cell reports its free space here until the table aligns its content.
             box.flowOffsetY = max(0, used - natural)
         } else if let aligned = Self.blockAlignContentOffset(for: box, free: used - natural) {
-            box.flowOffsetY = aligned
+            box.flowOffsetY += aligned
         } else if flowButton {
             // HTML buttons center their anonymous flow box when it fits. Flex and
             // grid buttons distribute the available space in their own layout.
