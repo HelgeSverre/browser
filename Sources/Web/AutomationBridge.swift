@@ -1236,6 +1236,7 @@ extension Page {
         }
         selectedFiles[ObjectIdentifier(node)] = loaded
         node.formControlStateChanged()
+        node.userActionState.insert(.interacted)
         try await withTaskExecutorPreference(DocumentExecutor.shared, isolation: isolation) {
             try await runTask(using: scripts, session: session) {
                 let inputEvent = DOMEvent(type: "input", bubbles: true, cancelable: false)
