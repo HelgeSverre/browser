@@ -755,6 +755,59 @@ import Testing
         #expect(itemFrame.minY == 0)
     }
 
+    @Test func containerStyleQueriesResolveNearestAndNamedAncestorsInLayout() throws {
+        let doc = HTMLParser.parse(
+            """
+            <!DOCTYPE html>
+            <html><body>
+              <div id="outer">
+                <div id="inner">
+                  <div id="probe"></div>
+                </div>
+                <div id="reset"><div id="cleared"></div></div>
+                <div id="mixed"><div id="sized"></div></div>
+              </div>
+            </body></html>
+            """
+        )
+        let probe = try #require(doc.descendants.first { $0["id"] == "probe" })
+        let cleared = try #require(doc.descendants.first { $0["id"] == "cleared" })
+        let sized = try #require(doc.descendants.first { $0["id"] == "sized" })
+        let css = """
+            body { margin: 0; }
+            #outer { container-name: outer; container-type: inline-size; width: 600px; --mode: light; --flag: 1; }
+            #inner { --mode: dark; }
+            #reset { --flag: initial; }
+            #mixed { --tone: warm; }
+            #probe, #cleared, #sized { width: 10px; height: 10px; }
+            @container style(--mode: dark) { #probe { height: 22px; } }
+            @container outer style(--mode: light) { #probe { width: 33px; } }
+            @container (min-width: 500px) { #probe { margin-top: 11px; } }
+            @container style(--flag) { #cleared { width: 44px; } }
+            @container not style(--flag) { #cleared { height: 55px; } }
+            @container style(--tone: warm) and (min-width: 500px) { #sized { width: 66px; } }
+            @container outer style(--tone: warm) { #sized { height: 77px; } }
+            """
+        let result = LayoutEngine.render(doc, css: css, viewport: CGSize(width: 800, height: 600))
+        let probeFrame = try #require(result.frames[ObjectIdentifier(probe)])
+        let clearedFrame = try #require(result.frames[ObjectIdentifier(cleared)])
+        let sizedFrame = try #require(result.frames[ObjectIdentifier(sized)])
+
+        // Nearest unnamed parent satisfies style(--mode: dark); named outer satisfies outer style(--mode: light);
+        // unnamed #inner does not block size query (min-width: 500px) from finding #outer.
+        #expect(probeFrame.height == 22)
+        #expect(probeFrame.width == 33)
+        #expect(probeFrame.minY == 11)
+
+        // Resetting --flag to initial removes it from #reset's snapshot so #cleared does not inherit outer's flag.
+        #expect(clearedFrame.width == 10)
+        #expect(clearedFrame.height == 55)
+
+        // Mixed style + size skips unnamed #mixed; named outer lacks --tone: warm on #outer.
+        #expect(sizedFrame.width == 10)
+        #expect(sizedFrame.height == 10)
+    }
+
     @Test func slottedAndPartRulesAffectShadowDOMLayoutGeometry() throws {
         let document = HTMLParser.parse("<!DOCTYPE html><html><body><x-box></x-box></body></html>")
         let host = try #require(document.descendants.first { $0.tag == "x-box" })
