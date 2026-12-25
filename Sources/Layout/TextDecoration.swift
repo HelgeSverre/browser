@@ -224,12 +224,24 @@ extension Box {
         display != "inline" && (display.hasPrefix("inline") || display.hasPrefix("-webkit-inline"))
     }
 
-    /// Whether this box takes over the decorations of its parent. Floats, atomic inlines
-    /// and boxes out of flow do not (CSS Text Decoration 4 §2.1).
-    static func inheritsDecorations(display: String, style: ComputedStyle, outOfFlow: Bool) -> Bool {
-        guard !outOfFlow, !isAtomicInline(display) else { return false }
+    /// Whether the children are the items of a flex or grid container, which are block-level
+    /// (CSS Display 3 §2.7). A legacy box wraps its inline children instead.
+    var blockifiesChildren: Bool { (isFlex || isGrid) && !isLegacyFlexbox }
+
+    /// The parent, if its decorations also cross a child of this kind. They do not cross floats,
+    /// atomic inlines and boxes out of flow (CSS Text Decoration 4 §2.1).
+    static func decorationParent(
+        _ parent: Box?,
+        display: String,
+        style: ComputedStyle,
+        outOfFlow: Bool
+    ) -> Box? {
         let float = style["float"] ?? "none"
-        return float.isEmpty || float == "none"
+        guard !outOfFlow, float.isEmpty || float == "none" else { return nil }
+        guard isAtomicInline(display) else { return parent }
+        var container = parent
+        while let box = container, box.display == "contents" { container = box.decorationParent }
+        return container?.blockifiesChildren == true ? parent : nil
     }
 
     /// The boxes that decorate this text, outermost first.

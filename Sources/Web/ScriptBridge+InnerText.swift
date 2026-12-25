@@ -15,16 +15,21 @@ extension ScriptBridge {
         // Required block boundaries collapse to their maximum count. Explicit
         // breaks, including leading and trailing br elements, always survive.
         enum Work {
-            case visit(Node, ComputedStyle)
+            /// `isItem` marks the children of a flex or grid container, which are block-level.
+            case visit(Node, ComputedStyle, isItem: Bool)
             case boundary(Int)
         }
         var text = InnerTextBuffer()
-        var work = element.children.reversed().map { Work.visit($0, style) }
+        func hasItems(_ style: ComputedStyle) -> Bool {
+            let display = style["display"] ?? "inline"
+            return display.hasSuffix("flex") || display.hasSuffix("grid")
+        }
+        var work = element.children.reversed().map { Work.visit($0, style, isItem: hasItems(style)) }
         while let item = work.popLast() {
             switch item {
             case .boundary(let count):
                 text.boundary(count)
-            case .visit(let node, let parentStyle):
+            case .visit(let node, let parentStyle, let isItem):
                 if node.isText {
                     if (parentStyle["visibility"] ?? "visible") == "visible" {
                         text.append(node, style: parentStyle)
@@ -41,7 +46,7 @@ extension ScriptBridge {
                     text.insideWord = false
                     continue
                 }
-                if display != "inline", display != "contents" { text.insideWord = false }
+                if display != "contents", isItem || display != "inline" { text.insideWord = false }
                 if visible {
                     let lines: Int
                     switch display {
@@ -49,14 +54,17 @@ extension ScriptBridge {
                         "table-caption",
                         "table-row", "table-row-group", "table-header-group", "table-footer-group":
                         lines = node.tag == "p" ? 2 : 1
-                    default: lines = node.tag == "p" ? 2 : 0
+                    default: lines = node.tag == "p" ? 2 : isItem && display != "contents" ? 1 : 0
                     }
                     if lines > 0 {
                         text.boundary(lines)
                         work.append(.boundary(lines))
                     }
                 }
-                for child in node.children.reversed() { work.append(.visit(child, childStyle)) }
+                let holdsItems = display == "contents" ? isItem : hasItems(childStyle)
+                for child in node.children.reversed() {
+                    work.append(.visit(child, childStyle, isItem: holdsItems))
+                }
             }
         }
         return .unicode(text.value)

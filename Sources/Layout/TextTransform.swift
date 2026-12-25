@@ -148,7 +148,12 @@ extension Engine {
             if child.node.tag == "#text" {
                 child.continuesWord = insideWord
                 insideWord = TextTransform.endsInsideWord(child.node.data, after: insideWord)
-            } else if child.outOfFlow || floatSide(of: child) != nil {
+            } else if child.outOfFlow {
+                markWordStarts(in: child)
+            } else if box.blockifiesChildren {
+                insideWord = false
+                markWordStarts(in: child)
+            } else if floatSide(of: child) != nil {
                 markWordStarts(in: child)
             } else if child.isInlineContainer {
                 markWordStarts(in: child, insideWord: &insideWord)

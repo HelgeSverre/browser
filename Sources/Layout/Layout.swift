@@ -1100,12 +1100,12 @@ final class Box {
             positioning = resolvedPositioning
             if positioning != .static || style["z-index"] != nil { engine.hasPositionedBoxes = true }
         }
-        decorationParent =
-            Self.inheritsDecorations(
-                display: display,
-                style: style,
-                outOfFlow: positioning == .absolute || positioning == .fixed
-            ) ? parent : nil
+        decorationParent = Self.decorationParent(
+            parent,
+            display: display,
+            style: style,
+            outOfFlow: positioning == .absolute || positioning == .fixed
+        )
         if node.tag == "#text", style["text-transform"] == "capitalize" { engine.capitalizesText = true }
         let parentSize = parent?.fontSize ?? 16
         let size =

@@ -18,6 +18,10 @@ struct TextTransformTests {
         ("on<i style='float:left'>two</i>e", "OnTwoe"),
         ("on<i style='position:absolute'>two</i>e", "OnTwoe"),
         ("fo<i style='text-transform:none'>ur </i>five", "Four Five"),
+        // The items of a container are blocks.
+        ("<p style='display:flex'><i>one</i><b>two</b><i style='float:left'>on</i>e</p>", "OneTwoOnE"),
+        ("<p style='display:grid'><u style='display:contents'><i>one</i></u><b>two</b></p>", "OneTwo"),
+        ("<p style='display:-webkit-box'><i>one</i><b>two</b></p>", "Onetwo"),
         // Punctuation separates words, except for an apostrophe between letters.
         ("one-two one/two (three) \"four\" 'five'", "One-Two One/Two (Three) \"Four\" 'Five'"),
         ("“one” ‘two’ don't l’été one_two", "“One” ‘Two’ Don't L’été One_two"),

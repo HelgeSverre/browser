@@ -22,6 +22,13 @@ struct TextDecorationTests {
         ("<a>ab<i style='position:absolute; left:200px'>cd</i>ef</a>", "abef"),
         ("<a>ab<i style='position:relative'>cd</i>ef</a>", "abcdef"),
         ("<a style='display:flex'><i>ab</i></a>", "ab"),
+        // The items of a container are blocks, whatever their specified display.
+        ("<a style='display:flex'><i style='display:inline-block'>ab</i></a>", "ab"),
+        (
+            "<a style='display:grid'><b style='display:contents'><i style='display:inline-flex'>ab</i></b></a>",
+            "ab"
+        ),
+        ("<a style='display:-webkit-box'><i style='display:inline-block'>ab</i></a>", ""),
         ("<a style='display:table'><i>ab</i></a>", "ab"),
         ("<a style='display:contents'>ab <b>cd</b></a>", ""),
         ("<a style='visibility:hidden'><b style='visibility:visible'>cd</b>ab</a>", "cd"),
@@ -40,7 +47,7 @@ struct TextDecorationTests {
             fill.rect.minX > 0 && !fills.contains { abs($0.rect.maxX - fill.rect.minX) < 0.05 }
         }
         // Only an atomic inline interrupts the line.
-        #expect(gaps == content.contains("inline-block"))
+        #expect(gaps == content.contains("ab<i style='display:inline-block"))
     }
 
     /// A tenth of an em is four pixels here, and half of it separates the underline from the
