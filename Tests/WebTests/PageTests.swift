@@ -1335,6 +1335,67 @@ import Web
         #expect(page.diagnostics.isEmpty)
     }
 
+    @Test func deviceMediaFeaturesFollowScreenSizeAcrossStyleAndMatchMedia() async throws {
+        let page = Page(
+            html: """
+                <style>
+                  body { margin: 0; color: rgb(0, 0, 0); }
+                  @media (device-width: 1200px) and (device-height: 800px) {
+                    body { color: rgb(1, 2, 3); }
+                  }
+                  @media (device-aspect-ratio: 4/3) {
+                    body { color: rgb(4, 5, 6); }
+                  }
+                </style>
+                <body>
+                <script>
+                  const events = [];
+                  const qWide = matchMedia('(min-device-width: 1000px)');
+                  const qRatio = matchMedia('(device-aspect-ratio: 4/3)');
+                  qWide.addEventListener('change', e => events.push('w:' + e.matches));
+                  qRatio.addEventListener('change', e => events.push('r:' + e.matches));
+                  window.report = () => [
+                    getComputedStyle(document.body).color,
+                    matchMedia('(device-width: 1200px)').matches,
+                    matchMedia('(width: 400px)').matches,
+                    qWide.matches,
+                    qRatio.matches,
+                    events.join(',')
+                  ].join('|');
+                </script>
+                </body>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        let session = BrowserSession()
+        try await page.prepare(
+            session: session,
+            viewport: .init(size: CGSize(width: 400, height: 600)),
+            screen: ScreenMetrics(size: CGSize(width: 1200, height: 800))
+        )
+        let before = try await page.automationEvaluate(
+            expression: "report()",
+            awaitPromise: false,
+            returnByValue: true,
+            session: session,
+            timeout: .seconds(5)
+        )
+        #expect(before.result.value == .string("rgb(1, 2, 3)|true|true|true|false|"))
+
+        // Changing screen size updates @media and fires matchMedia change events even with unchanged viewport.
+        page.updateScreen(ScreenMetrics(size: CGSize(width: 800, height: 600)))
+        while try await page.runDueTask(session: session) != nil {}
+        let after = try await page.automationEvaluate(
+            expression: "report()",
+            awaitPromise: false,
+            returnByValue: true,
+            session: session,
+            timeout: .seconds(5)
+        )
+        #expect(after.result.value == .string("rgb(4, 5, 6)|false|true|false|true|w:false,r:true"))
+        #expect(page.diagnostics.isEmpty)
+    }
+
     @Test(arguments: [true, false])
     func windowResizeUsesTheCurrentCSSViewport(initialViewport: Bool) async throws {
         let page = Page(

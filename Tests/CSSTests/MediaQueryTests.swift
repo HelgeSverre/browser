@@ -237,5 +237,45 @@ struct MediaQueryTests {
         #expect(MediaQuery("all, not all and (unknown-feature)").matches(viewport: viewport))
         #expect(!MediaQuery("all and color").matches(viewport: viewport))
         #expect(!MediaQuery("all and min-color: 0").matches(viewport: viewport))
+
+        // Device dimensions evaluate against MediaPreferences, falling back to viewport when unset.
+        let device = MediaPreferences(deviceWidth: 1440, deviceHeight: 900)
+        #expect(MediaQuery("(device-width)", preferences: device).matches(viewport: viewport))
+        #expect(MediaQuery("(device-width: 1440px)", preferences: device).matches(viewport: viewport))
+        #expect(!MediaQuery("(device-width: 800px)", preferences: device).matches(viewport: viewport))
+        #expect(MediaQuery("(min-device-width: 1200px)", preferences: device).matches(viewport: viewport))
+        #expect(MediaQuery("(max-device-width: 1440px)", preferences: device).matches(viewport: viewport))
+        #expect(
+            MediaQuery("(1000px <= device-width <= 1500px)", preferences: device).matches(viewport: viewport)
+        )
+        #expect(MediaQuery("(device-height)", preferences: device).matches(viewport: viewport))
+        #expect(MediaQuery("(device-height: 900px)", preferences: device).matches(viewport: viewport))
+        #expect(
+            MediaQuery("(800px < device-height < 1000px)", preferences: device).matches(viewport: viewport)
+        )
+        #expect(MediaQuery("(device-aspect-ratio)", preferences: device).matches(viewport: viewport))
+        #expect(MediaQuery("(device-aspect-ratio: 16/10)", preferences: device).matches(viewport: viewport))
+        #expect(
+            MediaQuery("(min-device-aspect-ratio: 3/2)", preferences: device).matches(viewport: viewport)
+        )
+        #expect(
+            MediaQuery("(max-device-aspect-ratio: 16/9)", preferences: device).matches(viewport: viewport)
+        )
+        #expect(
+            MediaQuery("(4/3 < device-aspect-ratio < 16/9)", preferences: device).matches(viewport: viewport)
+        )
+        #expect(!MediaQuery("(device-aspect-ratio: 4/3)", preferences: device).matches(viewport: viewport))
+        #expect(
+            MediaQuery("(width: 800px) and (device-width: 1440px)", preferences: device).matches(
+                viewport: viewport
+            )
+        )
+        // Unset device dimensions fall back to the viewport size.
+        #expect(MediaQuery("(device-width: 800px)").matches(viewport: viewport))
+        #expect(MediaQuery("(device-height: 600px)").matches(viewport: viewport))
+        #expect(MediaQuery("(device-aspect-ratio: 4/3)").matches(viewport: viewport))
+        let zeroDevice = MediaPreferences(deviceWidth: 0, deviceHeight: 0)
+        #expect(!MediaQuery("(device-width)", preferences: zeroDevice).matches(viewport: viewport))
+        #expect(!MediaQuery("(device-aspect-ratio)", preferences: zeroDevice).matches(viewport: viewport))
     }
 }

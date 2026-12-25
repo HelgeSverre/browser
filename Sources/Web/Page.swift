@@ -130,8 +130,14 @@ public final class Page {
     private var pendingSelectPicker: SelectPicker?
     private(set) var displayPreferences: ClientHintPreferences?
     private var mediaPreferences: MediaPreferences {
-        (displayPreferences?.mediaPreferences ?? .init())
-            .updated(fullscreen: fullscreenDisplayMode, scale: mediaScale, scripting: permitsScripting)
+        let deviceSize = screenMetrics.size == .zero ? nil : screenMetrics.size
+        return (displayPreferences?.mediaPreferences ?? .init())
+            .updated(
+                fullscreen: fullscreenDisplayMode,
+                scale: mediaScale,
+                scripting: permitsScripting,
+                deviceSize: deviceSize
+            )
     }
     package var isFullscreenDisplayMode: Bool { fullscreenDisplayMode }
     /// What the content blocker hides here. Known before the first paint, so that nothing moves later.
@@ -2104,8 +2110,10 @@ public final class Page {
     /// A move to another display can leave every document's viewport unchanged.
     public func updateScreen(_ screen: ScreenMetrics) {
         guard screenMetrics != screen else { return }
+        let sizeChanged = screenMetrics.size != screen.size
         screenMetrics = screen
         scripts?.screen.update(to: screen)
+        if sizeChanged { invalidateMediaPreferences() }
         for child in inlineFrames.values { child.page.updateScreen(screen) }
     }
 
