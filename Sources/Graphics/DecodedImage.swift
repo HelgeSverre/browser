@@ -16,8 +16,12 @@ public struct DecodedImage {
     public let bitmap: CGImage
     public package(set) var naturalSize: CGSize
     package let cropSource: CGImage?
+    /// Whether the source has a natural width or height. `naturalSize` holds default dimensions otherwise.
     package var hasIntrinsicDimensions = true
-    package var rasterize: ((CGSize) -> CGImage?)?
+    /// Whether `naturalSize` has the proportions of the source.
+    package var hasNaturalRatio = true
+    /// Draws a vector source at a size in CSS pixels and a number of bitmap pixels for each of them.
+    package var rasterize: ((CGSize, Double) -> CGImage?)?
     package var videoFrame: VideoFrameProvider?
 
     /// Vector sources can draw directly on the destination backing grid.
@@ -25,7 +29,7 @@ public struct DecodedImage {
         guard let rasterize else { return bitmap }
         let target = CGSize(width: ceil(size.width * scale), height: ceil(size.height * scale))
         if target.width == CGFloat(bitmap.width), target.height == CGFloat(bitmap.height) { return bitmap }
-        return rasterize(target) ?? bitmap
+        return rasterize(size, scale) ?? bitmap
     }
 
     public init(_ bitmap: CGImage) {

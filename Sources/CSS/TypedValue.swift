@@ -187,6 +187,11 @@ extension CSSTypedValue {
     /// Whether scripts can name the property.
     package static func isProperty(_ name: String) -> Bool { isSupportedProperty(name) }
 
+    /// The least number that a property accepts. A smaller calculation takes this value.
+    static func minimum(for property: String) -> Double {
+        NumericGrammar.properties[property]?.range.lowerBound ?? -.infinity
+    }
+
     /// A number as the value of a property. A number outside the range of the property becomes a
     /// calculation, which is clamped when it is used. Nil if the type does not fit.
     package static func adapted(_ value: CSSTypedNumber, to property: String) -> CSSTypedNumber? {
@@ -422,7 +427,9 @@ enum CSSShorthands {
         "border-image", "border-inline", "border-inline-color", "border-inline-end", "border-inline-start",
         "border-inline-style", "border-inline-width", "border-left", "border-radius", "border-right",
         "border-style", "border-top", "border-width", "column-rule", "columns", "contain-intrinsic-size",
-        "container", "flex", "flex-flow", "font", "gap", "grid", "grid-area", "grid-column", "grid-gap",
+        "container", "flex", "flex-flow", "font", "font-synthesis", "font-variant", "gap", "grid",
+        "grid-area",
+        "grid-column", "grid-gap",
         "grid-row", "grid-template", "inset", "inset-block", "inset-inline", "list-style", "margin",
         "margin-block", "margin-inline", "marker", "mask", "mask-border", "offset", "outline", "overflow",
         "overscroll-behavior", "padding", "padding-block", "padding-inline", "place-content", "place-items",

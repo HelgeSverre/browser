@@ -85,11 +85,19 @@ final class JSPromiseReaction {
     let kind: Kind
     let handler: JSValue?
     let capability: JSPromiseCapability?
+    /// HTML's HostMakeJobCallback keeps the active script for a built-in handler such as `eval`.
+    let referrer: JSDynamicImportReferrer?
 
-    init(kind: Kind, handler: JSValue?, capability: JSPromiseCapability?) {
+    init(
+        kind: Kind,
+        handler: JSValue?,
+        capability: JSPromiseCapability?,
+        referrer: JSDynamicImportReferrer?
+    ) {
         self.kind = kind
         self.handler = handler
         self.capability = capability
+        self.referrer = referrer
     }
 }
 
@@ -189,7 +197,7 @@ enum JSJob {
     case callback(JSObject, JSValue, [JSValue])
     case hostMicrotask(() throws -> Void)
     case promiseReaction(JSPromiseReaction, JSValue)
-    case promiseResolveThenable(JSObject, JSObject, JSObject)
+    case promiseResolveThenable(JSObject, JSObject, JSObject, JSDynamicImportReferrer?)
 }
 
 extension JSInterpreter {
@@ -201,7 +209,9 @@ extension JSInterpreter {
             try operation()
         case .promiseReaction(let reaction, let argument):
             try runPromiseReaction(reaction, argument: argument)
-        case .promiseResolveThenable(let promise, let thenable, let then):
+        case .promiseResolveThenable(let promise, let thenable, let then, let referrer):
+            let saved = beginCode(strict: strict, referrer: referrer)
+            defer { endCode(saved) }
             try runPromiseResolveThenableJob(promise, thenable: thenable, then: then)
         }
     }
@@ -345,15 +355,18 @@ extension JSInterpreter {
         if slots.state == .pending, slots.fulfillReactions.count >= limits.maximumQueuedJobs {
             throw JSError.budgetExceeded("maximumQueuedJobs reached")
         }
+        let referrer = activeReferrer
         let fulfillReaction = JSPromiseReaction(
             kind: .fulfill,
             handler: JSInterpreter.isCallable(onFulfilled) ? onFulfilled : nil,
-            capability: capability
+            capability: capability,
+            referrer: referrer
         )
         let rejectReaction = JSPromiseReaction(
             kind: .reject,
             handler: JSInterpreter.isCallable(onRejected) ? onRejected : nil,
-            capability: capability
+            capability: capability,
+            referrer: referrer
         )
         switch slots.state {
         case .pending:
@@ -378,6 +391,8 @@ extension JSInterpreter {
             }
             return
         }
+        let saved = beginCode(strict: strict, referrer: reaction.referrer)
+        defer { endCode(saved) }
         do {
             let value = try call(handler, this: .undefined, [argument])
             if let target { try resolvePromise(target, with: value) }

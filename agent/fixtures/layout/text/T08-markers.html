@@ -1,0 +1,14 @@
+<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="../common.css"><title>List markers</title>
+<style>
+section > div { display:flex; gap:16px }
+section > div > div { width:180px }
+ul, ol { margin:0 }
+span { display:inline-block }
+#large li::marker { font-size:28px }
+#small li::marker { font-size:7px; color:#b93a7a }
+</style>
+<section title="Bullets of nested lists and a control without them"><div><div><ul><li><span>one</span><ul><li><span>two</span><ul><li><span>three</span></li></ul></li></ul></li><li><span>four</span></li></ul></div><div><ul style="list-style:none"><li><span>one</span><ul style="list-style:none"><li><span>two</span></li></ul></li><li><span>four</span></li></ul></div></div></section>
+<section title="Outside and inside"><div><div><ul><li><span>wraps onto a line</span> below</li></ul></div><div><ul style="list-style-position:inside"><li><span>wraps</span> onto a line below</li></ul></div><div><ol style="list-style-position:inside"><li><span>one</span></li><li> <span>two</span></li></ol></div></div></section>
+<section title="Numbers from start, value and reversed"><div><div><ol start="9"><li><span>nine</span></li><li><span>ten</span></li><li value="20"><span>twenty</span></li></ol></div><div><ol reversed><li><span>three</span></li><li><span>two</span></li><li><span>one</span></li></ol></div><div><ol type="i"><li><span>one</span></li><li><span>two</span></li><li style="list-style-type:'- '"><span>dash</span></li></ol></div></div></section>
+<section title="First baseline inside boxes"><div><div><ol><li style="padding:6px"><span>padded</span></li><li><div style="padding-top:9px"><span>nested</span></div></li></ol></div><div><ol><li><div style="height:10px"></div><span>after</span></li><li></li><li><span>last</span></li></ol></div></div></section>
+<section title="Markers in another font size"><div><div><ol id="large"><li><span>one</span></li><li><span>two</span></li></ol></div><div><ol id="small"><li><span>one</span></li><li><span>two</span></li></ol></div></div></section>

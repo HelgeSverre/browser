@@ -1,3 +1,4 @@
+import CSS
 import CoreGraphics
 import DOM
 import Graphics
@@ -141,6 +142,261 @@ import Testing
             viewport: CGSize(width: 400, height: 200)
         )
         #expect(result.frames[ObjectIdentifier(svg)]?.size == CGSize(width: width, height: height))
+    }
+
+    /// The container is 200 wide and the natural ratio is 4.
+    @Test(
+        "An SVG with only a ratio fills the available width",
+        arguments: [
+            ("", "", 200, 50),
+            ("", "display:block", 200, 50),
+            ("", "display:block; padding:10px", 200, 65),
+            ("", "width:50%", 100, 25),
+            ("", "max-width:100px", 100, 25),
+            ("", "height:20px", 80, 20),
+            ("", "max-height:20px", 80, 20),
+            ("", "min-height:60px", 240, 60),
+            ("", "float:left", 200, 50),
+            ("position:relative", "position:absolute; left:10px; right:30px", 160, 40),
+            ("display:flex; align-items:start", "", 200, 50),
+            ("display:grid", "", 200, 50),
+            // The width of these containers depends on the image, which contributes nothing.
+            ("float:left; width:auto", "", 0, 0),
+            // A definite height decides the width through the ratio.
+            ("height:20px", "height:100%", 80, 20),
+            ("height:20px", "max-height:100%", 80, 20),
+            ("height:20px", "display:block; height:50%", 40, 10),
+            ("display:inline-block; width:auto; height:20px", "height:100%", 80, 20),
+            ("position:relative; height:20px", "position:absolute; height:100%", 80, 20),
+            ("position:relative; height:20px", "position:absolute; inset:0", 200, 50),
+            ("display:flex; height:20px", "", 80, 20),
+            ("display:flex; height:20px", "flex-shrink:0; margin:5px 0", 40, 10),
+            ("display:flex; height:20px; align-items:center", "", 200, 50),
+            ("display:flex; height:20px; align-items:center", "height:100%", 80, 20),
+            ("display:inline-flex; width:auto; height:20px", "", 80, 20),
+            ("display:inline-flex; width:auto; height:20px; align-items:center", "height:100%", 80, 20),
+            // An item with hidden overflow can shrink below the 320 of its ratio.
+            ("display:flex; height:80px", "", 200, 80),
+            ("display:flex; height:80px", "overflow:visible", 320, 80),
+            ("display:flex; align-items:start", "overflow:visible; flex:0 0 0px; width:24px", 24, 6),
+            ("display:flex; align-items:start", "overflow:visible; flex:0 0 0px", 200, 50),
+        ]
+    )
+    func ratioOnlySVG(container: String, style: String, width: Double, height: Double) throws {
+        let document = HTMLParser.parse(
+            "<div style='width:200px; \(container)'><svg viewBox='0 0 40 10' style='\(style)'></svg></div>"
+        )
+        let svg = try #require(document.descendants.first { $0.tag == "svg" })
+        let result = LayoutEngine.render(
+            document,
+            css: "body { margin:0 }",
+            viewport: CGSize(width: 400, height: 200)
+        )
+        #expect(result.frames[ObjectIdentifier(svg)]?.size == CGSize(width: width, height: height))
+    }
+
+    /// The image is 30 by 60, the ratio of the other box is 2 and the container is 200 wide.
+    @Test(
+        "Limits of the height transfer through the ratio to an automatic width",
+        arguments: [
+            ("img", "max-height:20px", 10, 20),
+            ("img", "min-height:80px; max-width:35px", 35, 80),
+            ("img", "height:50px; max-height:20px", 10, 20),
+            ("img", "padding:3px; border:1px solid; max-height:20px", 18, 28),
+            ("b", "max-height:20px", 40, 20),
+            ("b", "min-height:150px", 300, 150),
+            ("b", "min-height:150px; max-width:220px", 220, 150),
+            ("b", "max-height:20px; min-width:60px", 60, 20),
+            ("b", "width:100px; max-height:20px", 100, 20),
+            ("b", "float:left; min-height:20px", 40, 20),
+            ("b", "box-sizing:border-box; padding:5px; max-height:20px", 40, 20),
+        ]
+    )
+    func transferredLimits(tag: String, style: String, width: Double, height: Double) throws {
+        let document = HTMLParser.parse("<div><\(tag) src='a' style='\(style)'></div>")
+        let box = try #require(document.descendants.first { $0.tag == tag })
+        let layout = try layout(document, css: "div { width:200px } b { aspect-ratio:2 }", image: (30, 60))
+        #expect(
+            layout.paint(scroll: 0).frames[ObjectIdentifier(box)]?.size
+                == CGSize(width: width, height: height)
+        )
+    }
+
+    @Test(
+        "Content widens a box that takes its width from its height",
+        arguments: [("", 70), ("overflow:hidden", 40), ("min-width:0", 40), ("float:left", 70)]
+    )
+    func ratioWidthFitsContent(style: String, width: Double) throws {
+        let document = HTMLParser.parse("<b style='\(style)'><i></i></b>")
+        let box = try #require(document.descendants.first { $0.tag == "b" })
+        let result = LayoutEngine.render(
+            document,
+            css: "b { display:block; aspect-ratio:2; height:20px } i { display:inline-block; width:70px }",
+            viewport: CGSize(width: 400, height: 200)
+        )
+        #expect(result.frames[ObjectIdentifier(box)]?.size == CGSize(width: width, height: 20))
+    }
+
+    @Test(
+        "Dimension attributes give media without data a ratio",
+        arguments: [
+            ("video", "60", "30", "width:40px; height:auto", 40, 20),
+            ("video", "60", "30", "width:auto; height:10px", 20, 10),
+            ("video", "60", "30", "width:auto; height:auto", 200, 100),
+            ("video", "0", "30", "width:40px; height:auto", 40, 150),
+            ("img", "100", "50", "", 100, 50),
+            ("img", "100", "50", "width:50px; height:auto", 50, 25),
+            ("img", "400", "200", "max-width:100%; height:auto", 200, 100),
+            ("img", "100", "50", "aspect-ratio:1; width:40px; height:auto", 40, 40),
+            ("img", "100", "50", "width:auto; height:auto", 0, 0),
+            ("img", "50%", "50", "width:50px; height:auto", 50, 0),
+        ]
+    )
+    func attributeRatio(
+        tag: String,
+        attributeWidth: String,
+        attributeHeight: String,
+        style: String,
+        width: Double,
+        height: Double
+    ) throws {
+        let document = HTMLParser.parse(
+            "<div><\(tag) width='\(attributeWidth)' height='\(attributeHeight)' style='\(style)'></div>"
+        )
+        let media = try #require(document.descendants.first { $0.tag == tag })
+        let result = LayoutEngine.render(
+            document,
+            css: "body { margin:0 } div { width:200px } img, video { display:block }",
+            viewport: CGSize(width: 400, height: 200)
+        )
+        #expect(result.frames[ObjectIdentifier(media)]?.size == CGSize(width: width, height: height))
+    }
+
+    /// The attributes have a ratio of 2 and the image has a ratio of 4.
+    @Test func imageReservesSpaceUntilItLoads() throws {
+        let document = HTMLParser.parse("<img src='a' width='100' height='50'><p></p>")
+        let image = try #require(document.descendants.first { $0.tag == "img" })
+        let layout = try layout(document, css: "img { width:80px; height:auto }", image: nil)
+        #expect(layout.paint(scroll: 0).frames[ObjectIdentifier(image)]?.height == 40)
+        let loaded = try decodedImage(width: 40, height: 10)
+        #expect(layout.refreshImages(["a": loaded]) { _, _ in (nil, nil) })
+        #expect(layout.paint(scroll: 0).frames[ObjectIdentifier(image)]?.height == 20)
+    }
+
+    /// The column is 80 wide and the replaced item is 40 by 20.
+    @Test(
+        "A column transfers the width of a stretched item through its ratio",
+        arguments: [
+            ("", "", 80, 40), ("", "max-width:60px", 60, 30), ("", "max-height:30px", 80, 30),
+            ("", "margin:5px", 70, 35), ("", "padding:5px", 80, 45), ("height:20px", "", 80, 40),
+            ("align-items:start", "", 40, 20), ("align-items:start", "max-height:10px", 20, 10),
+            ("", "margin:0 auto", 40, 20), ("", "width:30px", 30, 15),
+        ]
+    )
+    func stretchedColumnRatio(column: String, item: String, width: Double, height: Double) throws {
+        let document = HTMLParser.parse("<div style='\(column)'><img src='a' style='\(item)'></div>")
+        let image = try #require(document.descendants.first { $0.tag == "img" })
+        let css = "div { display:flex; flex-direction:column; width:80px }"
+        let layout = try layout(document, css: css, image: (40, 20))
+        #expect(
+            layout.paint(scroll: 0).frames[ObjectIdentifier(image)]?.size
+                == CGSize(width: width, height: height)
+        )
+    }
+
+    private func decodedImage(width: Int, height: Int) throws -> DecodedImage {
+        let context = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )
+        return DecodedImage(try #require(context?.makeImage()))
+    }
+
+    /// Lays out a document in which every box but the text is a block. `image` is the size of `a`.
+    private func layout(_ document: Node, css: String, image: (width: Int, height: Int)?) throws
+        -> LayoutEngine
+    {
+        LayoutEngine(
+            document,
+            sheet: StyleSheet(
+                author: "body { margin:0 } div, p, b, img { display:block; margin:0 } " + css,
+                userAgent: "",
+                viewportWidth: 400
+            ),
+            viewport: CGSize(width: 400, height: 200),
+            images: try image.map { ["a": try decodedImage(width: $0.width, height: $0.height)] } ?? [:],
+            fontSources: [],
+            scale: 1,
+            scrollbarStyle: .overlay
+        )
+    }
+
+    @Test func imageWithOnlyARatioFillsTheAvailableWidth() throws {
+        let document = HTMLParser.parse("<img src='a'><img src='a' style='width:60px'>")
+        let context = try #require(
+            CGContext(
+                data: nil,
+                width: 4,
+                height: 1,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )
+        )
+        var image = DecodedImage(
+            bitmap: try #require(context.makeImage()),
+            naturalSize: CGSize(width: 300, height: 75)
+        )
+        image.hasIntrinsicDimensions = false
+        let result = LayoutEngine(
+            document,
+            sheet: StyleSheet(
+                author: "body { margin:0 } img { display:block }",
+                userAgent: "",
+                viewportWidth: 400
+            ),
+            viewport: CGSize(width: 400, height: 200),
+            images: ["a": image],
+            fontSources: [],
+            scale: 1,
+            scrollbarStyle: .overlay
+        )
+        .paint(scroll: 0)
+        let sizes = document.descendants.filter { $0.tag == "img" }.compactMap {
+            result.frames[ObjectIdentifier($0)]?.size
+        }
+        #expect(sizes == [CGSize(width: 400, height: 100), CGSize(width: 60, height: 15)])
+    }
+
+    @Test("A replaced element keeps its natural width in a narrower container")
+    func replacedElementOverflowsNarrowerContainer() {
+        let document = HTMLParser.parse(
+            """
+            <main><img width=30 height=60><video></video><img width=30 height=60 class=fit></main>
+            """
+        )
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body { margin:0 } main { width:20px; line-height:0 } main * { display:block }
+                .fit { max-width:100%; height:auto }
+                """,
+            viewport: CGSize(width: 500, height: 500)
+        )
+        let sizes = document.descendants.filter { $0.tag == "img" || $0.tag == "video" }.compactMap {
+            result.frames[ObjectIdentifier($0)]?.size
+        }
+        #expect(
+            sizes == [
+                CGSize(width: 30, height: 60), CGSize(width: 300, height: 150), CGSize(width: 20, height: 40),
+            ]
+        )
     }
 
     @Test func replacedElementPrefersItsNaturalRatioOnlyWithAuto() throws {

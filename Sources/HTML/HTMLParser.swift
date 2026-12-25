@@ -870,6 +870,7 @@ final class Builder {
     /// boundaries for all open-element searches.
     private var templateRoots: [TemplateRoot] = []
     private var inertTemplateDepth = 0
+    private var ignoresLineBreak = false
     private var scope: ArraySlice<Node> { stack[(templateRoots.last?.stackIndex ?? 0)...] }
     private var html: Node?
     private var head: Node?
@@ -909,6 +910,10 @@ final class Builder {
     private static let tableBoundaries: Set<String> = ["table"]
     private static let trTags: Set<String> = ["tr"]
     private static let cellTags: Set<String> = ["td", "th"]
+    private static let captionTags: Set<String> = ["caption"]
+    private static let captionEndTags: Set<String> = [
+        "caption", "col", "colgroup", "tbody", "td", "tfoot", "th", "thead", "tr",
+    ]
     private static let cellBoundaries: Set<String> = ["tr", "table"]
 
     init(
@@ -996,21 +1001,37 @@ final class Builder {
             default: initial = false
             }
         }
+        let skipsLineBreak = ignoresLineBreak
+        ignoresLineBreak = false
         switch token {
         case .doctype: break
         case .startTag(let name, let attributes, let selfClosing, let sourceStart):
             let closesItself = selfClosing && (fragmentContext == nil || namespaceForStartTag(name) != .html)
             start(name, attributes, closesItself)
             if let sourceStart, current.tag == name { current.sourceStart = sourceStart }
+            // HTML §13.2.6.4.7. Authors can start the content of these elements on its own line.
+            switch name {
+            case "pre", "listing", "textarea":
+                ignoresLineBreak = current.tag == name && current.namespace == .html
+            default: break
+            }
         case .endTag(let name):
             let closed = current
             end(name)
             if inertTemplateDepth == 0, closed.tag == name, name == "script" || name == "style" {
                 insertion?.completed(closed)
             }
-        case .text(let value): text(value)
+        case .text(let value): text(skipsLineBreak ? withoutLeadingLineBreak(value) : value)
         case .comment(let value): append(makeNode(tag: "#comment", data: value), to: current)
         }
+    }
+
+    /// The input keeps CR LF pairs, which HTML §13.2.3.5 turns into a line feed.
+    private func withoutLeadingLineBreak(_ value: String) -> String {
+        var content = value.utf8[...]
+        if content.first == UInt8(ascii: "\r") { content.removeFirst() }
+        if content.first == UInt8(ascii: "\n") { content.removeFirst() }
+        return String(Substring(content))
     }
 
     private func makeNode(
@@ -1120,6 +1141,8 @@ final class Builder {
             popForeignContent(for: name)
         }
 
+        // HTML §13.2.6.4.12. A template is already handled above. Any other tag ends the group.
+        if name != "col", isInColumnGroup { popStack() }
         if name == "table", shouldCloseTableForNewTable {
             // A table start tag in table context closes the active table before
             // creating its sibling. This also handles a select opened from a
@@ -1233,6 +1256,7 @@ final class Builder {
             return
         }
         if isInTableContext, fostersContent, !value.allSatisfy(\.isWhitespace) {
+            if isInColumnGroup { popStack() }
             fosterText(value)
             return
         }
@@ -1260,6 +1284,10 @@ final class Builder {
         if Self.blockElements.contains(name) {
             closeInScope(Self.pTags, before: Self.pBoundaries)
             return
+        }
+        // HTML §13.2.6.4.11. The parts of a table end an open caption.
+        if Self.captionEndTags.contains(name) {
+            closeInScope(Self.captionTags, before: Self.tableBoundaries)
         }
         switch name {
         case "li":
@@ -1370,6 +1398,8 @@ final class Builder {
             }
         }
     }
+
+    private var isInColumnGroup: Bool { current.tag == "colgroup" && current.namespace == .html }
 
     private var shouldCloseTableForNewTable: Bool {
         guard let tableIndex else { return false }

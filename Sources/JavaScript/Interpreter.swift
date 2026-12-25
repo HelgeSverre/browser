@@ -70,6 +70,9 @@ final class JSInterpreter {
         var stepsRemaining = 0
         var callDepth = 0
         var strict = false
+        /// The script or module of the evaluated code, and the compiled function around it.
+        var referrer: JSDynamicImportReferrer?
+        var referrerFrame: JSFramePointer?
         var stackLimit = NativeStackLimit()
         var hasSourceStack = false
         /// Lookups that no cache answered.
@@ -347,7 +350,6 @@ final class JSInterpreter {
         scope.isCatchParameter = false
         scope.thisValue = nil
         scope.importMeta = nil
-        scope.dynamicImportReferrer = nil
         scope.function = nil
         scope.newTarget = nil
         scope.awaitsSuper = false
@@ -421,7 +423,7 @@ final class JSInterpreter {
         sourceStart: JSSourcePosition? = nil,
         goal: JSParser.Goal = .script,
         strict: Bool = false,
-        context: JSParser.EvalContext = JSParser.EvalContext()
+        context: JSParser.EvalContext? = nil
     ) throws -> JSProgramNode {
         guard source.utf8.count <= limits.maximumSourceLength else {
             throw JSError.budgetExceeded("source is larger than maximumSourceLength")
@@ -451,13 +453,11 @@ final class JSInterpreter {
     /// Runs a script in the global scope. Uncaught exceptions surface as `JSThrow` or `JSError`.
     func run(_ program: JSProgramNode) throws -> JSValue {
         beginActivation()
-        let savedStrict = strict
-        strict = program.strict
+        let saved = beginCode(strict: program.strict, referrer: program.dynamicImportReferrer)
         defer {
+            endCode(saved)
             endActivation()
-            strict = savedStrict
         }
-        globalScope.dynamicImportReferrer = .script(program.sourceName)
         try instantiateGlobalDeclarations(of: program)
         if case .normal(let value) = try executeList(program.body, in: globalScope) {
             return value ?? .undefined
@@ -623,7 +623,7 @@ final class JSInterpreter {
     }
 
     func enqueuePromiseResolveThenable(_ promise: JSObject, thenable: JSObject, then: JSObject) throws {
-        try enqueueJob(.promiseResolveThenable(promise, thenable, then))
+        try enqueueJob(.promiseResolveThenable(promise, thenable, then, activeReferrer))
     }
 
     private func enqueueJob(_ job: JSJob) throws {
@@ -1998,14 +1998,13 @@ final class JSInterpreter {
         }
         callDepth += 1
         sourceStack?.push(node.name ?? node.inferredName, ObjectIdentifier(node))
-        let savedStrict = strict
+        let saved = beginCode(strict: node.strict, referrer: node.dynamicImportReferrer)
         defer {
             sourceStack?.pop()
             callDepth -= 1
-            strict = savedStrict
+            endCode(saved)
         }
 
-        strict = node.strict
         do {
             let environments = try prepareUser(
                 node,
@@ -2098,15 +2097,14 @@ final class JSInterpreter {
         }
         let savedDepth = executionState.pointee.callDepth
         guard savedDepth < limits.maximumCallDepth else { throw JSError.range("maximumCallDepth reached") }
-        let savedStrict = executionState.pointee.strict
         let hasStack = executionState.pointee.hasSourceStack
         executionState.pointee.callDepth = savedDepth + 1
-        executionState.pointee.strict = node.strict
+        let saved = beginCode(strict: node.strict, referrer: node.dynamicImportReferrer)
         if hasStack { sourceStack?.push(node.name ?? node.inferredName, ObjectIdentifier(node)) }
         defer {
             if hasStack { sourceStack?.pop() }
             executionState.pointee.callDepth = savedDepth
-            executionState.pointee.strict = savedStrict
+            endCode(saved)
         }
         if node.formals == nil, !node.usesArguments {
             let scope = try prepareSimpleUser(
@@ -2219,7 +2217,6 @@ final class JSInterpreter {
                     + node.declarations.lexicals.count + node.declarations.functions.count
             )
         }
-        if node.usesDynamicImport { scope.dynamicImportReferrer = node.dynamicImportReferrer }
         scope.isVarScope = true
         scope.varScopeRaw = Unmanaged.passUnretained(scope).toOpaque()
         setStaticLayout(scope, raw: Unmanaged.passUnretained(node).toOpaque(), dynamic: node.usesDirectEval)
@@ -2277,15 +2274,14 @@ final class JSInterpreter {
     @inline(never)
     func runSimpleUserBody(_ node: JSFunctionNode, scope: JSScope) throws -> JSValue {
         let savedDepth = executionState.pointee.callDepth
-        let savedStrict = executionState.pointee.strict
         let hasStack = executionState.pointee.hasSourceStack
         executionState.pointee.callDepth = savedDepth + 1
-        executionState.pointee.strict = node.strict
+        let saved = beginCode(strict: node.strict, referrer: node.dynamicImportReferrer)
         if hasStack { sourceStack?.push(node.name ?? node.inferredName, ObjectIdentifier(node)) }
         defer {
             if hasStack { sourceStack?.pop() }
             executionState.pointee.callDepth = savedDepth
-            executionState.pointee.strict = savedStrict
+            endCode(saved)
             recycleFunctionScope(scope, for: node)
         }
         if case .returned(let value) = try executeList(node.body, in: scope) {
@@ -2342,9 +2338,6 @@ final class JSInterpreter {
                     + node.declarations.lexicals.count + node.declarations.functions.count
             )
         }
-        if node.usesDynamicImport {
-            scope.dynamicImportReferrer = node.dynamicImportReferrer
-        }
         scope.isVarScope = true
         scope.varScopeRaw = Unmanaged.passUnretained(scope).toOpaque()
         setStaticLayout(scope, raw: Unmanaged.passUnretained(node).toOpaque(), dynamic: node.usesDirectEval)
@@ -2394,10 +2387,6 @@ final class JSInterpreter {
                 node.parameters.count + node.varNames.count + node.declarations.lexicals.count
                     + node.declarations.functions.count + (node.usesArguments ? 1 : 0)
             )
-        }
-        // Parameter initializers and direct eval also use the defining script or module.
-        if node.usesDynamicImport || node.usesArguments {
-            functionScope.dynamicImportReferrer = node.dynamicImportReferrer
         }
         var scope = functionScope
         scope.isVarScope = true
@@ -3108,15 +3097,6 @@ final class JSInterpreter {
         throw JSError.syntax("'import.meta' is only valid in modules")
     }
 
-    func dynamicImportReferrer(in scope: JSScope) -> JSDynamicImportReferrer {
-        var current: JSScope? = scope
-        while let candidate = current {
-            if let referrer = candidate.dynamicImportReferrer { return referrer }
-            current = candidate.parent
-        }
-        return .script(nil)
-    }
-
     func varScope(of scope: JSScope) -> JSScope {
         var current = scope
         while !current.isVarScope, let parent = current.parent { current = parent }
@@ -3147,7 +3127,8 @@ final class JSInterpreter {
         let program: JSProgramNode
         do {
             var context = JSParser.EvalContext()
-            if let callerScope { context.dynamicImportReferrer = dynamicImportReferrer(in: callerScope) }
+            // Both forms of eval keep the ScriptOrModule of the running code.
+            context.dynamicImportReferrer = activeReferrer
             if let callerScope, let function = functionScope(of: callerScope)?.function {
                 context.allowsNewTarget = true
                 context.allowsSuperProperty = function.homeObject != nil

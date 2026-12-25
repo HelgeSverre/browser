@@ -1,0 +1,99 @@
+import CSS
+import Foundation
+
+/// Everything that selects a font and its glyphs. It is the key for resolved fonts.
+package struct FontRequest: Hashable {
+    package var family: String
+    package var size: Double
+    package var weight: Double
+    package var width: Double
+    package var style: CSSFontStyle
+    /// The other font properties, or nil if none of them has an effect.
+    package var details: FontDetails?
+
+    package init(
+        family: String,
+        size: Double,
+        weight: Double = CSSFontWeight.normal,
+        width: Double = CSSFontWidth.normal,
+        style: CSSFontStyle = .normal,
+        details: FontDetails? = nil
+    ) {
+        self.family = family
+        self.size = size
+        self.weight = weight
+        self.width = width
+        self.style = style
+        self.details = details == FontDetails() ? nil : details
+    }
+
+    init(style: ComputedStyle, size: Double) {
+        self.init(
+            family: style["font-family"] ?? "Times",
+            size: max(0.01, size),
+            weight: style["font-weight"].flatMap(Double.init) ?? CSSFontWeight.normal,
+            width: style["font-width"].flatMap { Double($0.dropLast()) } ?? CSSFontWidth.normal,
+            style: style["font-style"].flatMap(CSSFontStyle.init) ?? .normal,
+            details: FontDetails(style: style)
+        )
+    }
+}
+
+/// The properties that select glyphs or adjust a font once its face is known.
+package struct FontDetails: Hashable {
+    /// The keyword of `font-variant-caps`.
+    package var capitals = "normal"
+    /// The features of `font-kerning` and the other `font-variant` longhands.
+    var variants: [CSSFontSetting] = []
+    /// The entries of `font-feature-settings`, which override the other features.
+    var features: [CSSFontSetting] = []
+    var variations: [CSSFontSetting] = []
+    var hasOpticalSizing = true
+    var synthesizesWeight = true
+    var synthesizesStyle = true
+    var synthesizesCapitals = true
+
+    package init() {}
+
+    init?(style: ComputedStyle) {
+        guard CSSFontProperties.details.contains(where: { style[$0] != nil }) else { return nil }
+        for name in CSSFontProperties.details {
+            guard let value = style[name] else { continue }
+            switch name {
+            case "font-variant-caps": capitals = value
+            case "font-feature-settings": features = CSSFontSetting.parse(value, as: .feature)
+            case "font-variation-settings": variations = CSSFontSetting.parse(value, as: .variation)
+            case "font-optical-sizing": hasOpticalSizing = value != "none"
+            case "font-synthesis-weight": synthesizesWeight = value != "none"
+            case "font-synthesis-style": synthesizesStyle = value != "none"
+            case "font-synthesis-small-caps": synthesizesCapitals = value != "none"
+            case "font-kerning":
+                if value != "auto" {
+                    variants.append(CSSFontSetting(tag: "kern", value: value == "none" ? 0 : 1))
+                }
+            case "font-variant-ligatures" where value == "none":
+                variants += Self.ligatures.map { CSSFontSetting(tag: $0, value: 0) }
+            default:
+                for keyword in value.split(separator: " ") {
+                    let isOff = keyword.hasPrefix("no-")
+                    let tags = Self.tags[String(isOff ? keyword.dropFirst(3) : keyword)] ?? []
+                    variants += tags.map { CSSFontSetting(tag: $0, value: isOff ? 0 : 1) }
+                }
+            }
+        }
+    }
+
+    private static let ligatures = ["liga", "clig", "dlig", "hlig", "calt"]
+
+    /// CSS Fonts 4 §6. The OpenType features for the keywords of the `font-variant` longhands.
+    private static let tags: [String: [String]] = [
+        "common-ligatures": ["liga", "clig"], "discretionary-ligatures": ["dlig"],
+        "historical-ligatures": ["hlig"], "contextual": ["calt"], "historical-forms": ["hist"],
+        "lining-nums": ["lnum"], "oldstyle-nums": ["onum"], "proportional-nums": ["pnum"],
+        "tabular-nums": ["tnum"], "diagonal-fractions": ["frac"], "stacked-fractions": ["afrc"],
+        "ordinal": ["ordn"], "slashed-zero": ["zero"], "jis78": ["jp78"], "jis83": ["jp83"],
+        "jis90": ["jp90"], "jis04": ["jp04"], "simplified": ["smpl"], "traditional": ["trad"],
+        "full-width": ["fwid"], "proportional-width": ["pwid"], "ruby": ["ruby"], "sub": ["subs"],
+        "super": ["sups"],
+    ]
+}

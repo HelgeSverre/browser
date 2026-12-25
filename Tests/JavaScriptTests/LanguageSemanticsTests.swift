@@ -809,6 +809,84 @@ struct LanguageSemanticsTests {
                 .module("module.js"),
             ]
         )
+
+        // Scripts with one name keep their own host data, also around a nested script.
+        context.setHostFunction("nest") { [weak context] _ in
+            _ = try context?.evaluate("import('inner')", sourceName: "same.js", hostDefined: 2)
+            return .undefined
+        }
+        try context.evaluate(
+            """
+            nest(); import('outer');
+            var later = () => import('later');
+            var evaluated = () => eval("import('evaluated')");
+            """,
+            sourceName: "same.js",
+            hostDefined: 1
+        )
+        try context.evaluate("later(); evaluated()", sourceName: "same.js", hostDefined: 3)
+        #expect(
+            requests.suffix(4).map(\.referrer) == [
+                .script("same.js", hostDefined: 2),
+                .script("same.js", hostDefined: 1),
+                .script("same.js", hostDefined: 1),
+                .script("same.js", hostDefined: 1),
+            ]
+        )
+
+        // ECMA-262 §9.4.1. Code from a string belongs to the running function, not to the last script.
+        requests = []
+        context.setHostFunction("reenter") { [weak context] _ in
+            try context?.evaluate("0", sourceName: "same.js", hostDefined: 4) ?? .undefined
+        }
+        try context.evaluate(
+            """
+            var indirect = [
+                () => (0, eval)("import('direct call')"),
+                () => ["import('from a built-in')"].map(eval),
+                () => { reenter(); (0, eval)("import('after a nested script')"); },
+                () => { eval('0'); (0, eval)("import('from an evaluated function')"); },
+                () => new class { field = (0, eval)("import('field')"); },
+                () => { const steps = generator(); steps.next(); steps.next(); },
+                () => (0, eval)("() => import('returned')")(),
+                () => new Function("return import('constructed')")(),
+                async () => { await 0; (0, eval)("import('resumed')"); },
+                () => Promise.resolve("import('reaction')").then(eval),
+                () => Promise.resolve({ then: eval.bind(null, "import('thenable')") }),
+            ];
+            function* generator() { yield; (0, eval)("import('generator')"); }
+            """,
+            sourceName: "same.js",
+            hostDefined: 1
+        )
+        try context.evaluate(
+            "for (const run of indirect) run(); import('caller')",
+            sourceName: "same.js",
+            hostDefined: 3
+        )
+        _ = try context.performMicrotaskCheckpoint()
+        #expect(requests.count == 12)
+        for request in requests {
+            let owner = request.specifier == "caller" ? 3 : 1
+            #expect(request.referrer == .script("same.js", hostDefined: owner), "\(request.specifier)")
+        }
+
+        // Without a script on the stack there is none to report. An event handler has none of its own.
+        requests = []
+        let evaluate = try context.callback(from: context.evaluate("eval", sourceName: "same.js"))
+        try context.invoke(evaluate, arguments: [.string("import('host')")])
+        let handler = try context.compileFunction(
+            name: "handler",
+            parameters: "",
+            body: "import('handler')",
+            objectEnvironments: []
+        )
+        try context.invoke(context.callback(from: handler))
+        context.globalObject["handler"] = handler
+        try context.evaluate("handler()", sourceName: "same.js", hostDefined: 3)
+        #expect(
+            requests.map(\.referrer) == [.script(nil), .script(nil), .script("same.js", hostDefined: 3)]
+        )
     }
 
     @Test("Sloppy block functions retain the Annex B declaration extension")

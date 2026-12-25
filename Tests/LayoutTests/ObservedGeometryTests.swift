@@ -86,6 +86,31 @@ struct ObservedGeometryTests {
         #expect(layout(document, css: css, viewport: viewport).paint(scroll: 10).ancestorClips.isEmpty)
     }
 
+    @Test func overflowOfATableClipsItsCellsButNotItsCaptions() throws {
+        let document = HTMLParser.parse(
+            "<table><caption><p></p></caption><tr><td><div></div></table>"
+        )
+        let css = """
+            body, p { margin:0 }
+            table { width:50px; table-layout:fixed; border-spacing:0; overflow:hidden }
+            p { height:10px }
+            td { padding:0 }
+            div { width:90px; height:20px }
+            """
+        let engine = layout(
+            document,
+            css: css,
+            viewport: CGSize(width: 100, height: 100),
+            didPaint: { _, _ in }
+        )
+        let result = engine.paint(scroll: 0)
+        func clip(_ tag: String) throws -> CGRect? {
+            result.ancestorClips[ObjectIdentifier(try #require(document.descendants.first { $0.tag == tag }))]
+        }
+        #expect(try clip("p") == nil)
+        #expect(try clip("div") == CGRect(x: 0, y: 10, width: 50, height: 20))
+    }
+
     @Test func observedInlineBoundsUnionWrappedFragmentsBeforeClipping() throws {
         let document = HTMLParser.parse(
             """

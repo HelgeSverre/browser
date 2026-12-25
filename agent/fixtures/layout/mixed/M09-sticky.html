@@ -1,0 +1,32 @@
+<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="../common.css"><title>Sticky boxes and backdrop filters</title>
+<style>
+section > div { display:flex; gap:12px; height:108px }
+section > div > div { position:relative; flex:1; min-width:0; overflow:hidden; padding:6px; border:2px solid #1b1c1f }
+div > div > div { width:600px; height:240px; background:#ffffff }
+b { width:36px; height:24px }
+section:nth-of-type(n+3) div > div > div { width:auto; height:96px; background:linear-gradient(to right, #b93a7a 30%, #1f7a46 30% 60%, #e8e9ec 60%) }
+section:nth-of-type(n+3) p { height:96px; margin:0 }
+section:nth-of-type(n+3) b { position:absolute; top:12px; width:60px; height:60px; background:rgb(47 95 208 / .25) }
+</style>
+<section title="Insets from each edge of a scroll container"><div>
+<div><div><b style="position:sticky;top:12px"></b></div></div>
+<div><div><b style="height:120px"></b><b style="position:sticky;bottom:4px"></b></div></div>
+<div><div style="display:grid;justify-items:end"><b style="position:sticky;right:10px"></b></div></div>
+<div><div style="display:grid;justify-items:end;align-content:end"><b style="position:sticky;right:10%;bottom:10%"></b></div></div>
+</div></section>
+<section title="A sticky box stops at the margins of its container"><div>
+<div><div style="padding-top:60px;box-sizing:border-box"><div style="height:120px;width:auto"><b style="height:60px"></b><b style="position:sticky;bottom:40px;margin-top:8px"></b></div></div></div>
+<div><div style="padding-top:60px;box-sizing:border-box"><div style="height:120px;width:auto"><b style="height:60px"></b><b style="position:relative;bottom:40px;margin-top:8px"></b></div></div></div>
+</div></section>
+<section title="Filtered backdrops inside border boxes"><div>
+<div><div><b style="left:20%;backdrop-filter:invert(1)"></b></div></div>
+<div><div><b style="left:20%;border-radius:30px;backdrop-filter:saturate(3) brightness(.8)"></b></div></div>
+<div><div><b style="left:20%;backdrop-filter:hue-rotate(90deg) contrast(.5)"></b></div></div>
+<div><div><b style="left:20%"></b></div></div>
+</div></section>
+<section title="Backdrops behind transformed groups, and in a group of its own"><div>
+<div><div><p style="transform:scale(.8)"><b style="left:20%;backdrop-filter:invert(1)"></b></p></div></div>
+<div><div><p style="transform-style:preserve-3d;transform:scaleX(-1)"><b style="left:20%;backdrop-filter:invert(1)"></b></p></div></div>
+<div><div><p style="clip-path:inset(0)"><b style="left:20%;backdrop-filter:invert(1)"></b></p></div></div>
+<div><div><p style="opacity:.8"><b style="left:20%;backdrop-filter:invert(1)"></b></p></div></div>
+</div></section>

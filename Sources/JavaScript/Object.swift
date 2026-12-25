@@ -1513,8 +1513,6 @@ final class JSScope {
     var thisValue: JSValue?
     /// The host-created object exposed by `import.meta` in a module scope.
     var importMeta: JSObject?
-    /// The script or module record that dynamic import expressions report to their host.
-    var dynamicImportReferrer: JSDynamicImportReferrer?
     /// The function this scope was created to call. Arrow functions and blocks leave it unset, and so
     /// do functions that cannot observe it.
     var function: JSObject?
@@ -1734,7 +1732,6 @@ final class JSScope {
         object = nil
         thisValue = nil
         importMeta = nil
-        dynamicImportReferrer = nil
         function = nil
         newTarget = nil
     }

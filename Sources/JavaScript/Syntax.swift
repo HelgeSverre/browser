@@ -107,7 +107,6 @@ final class JSFunctionNode {
     /// method would only form a cycle between the method and the object that has it.
     var needsHomeObject: Bool { isMethod && usesFunctionObject }
     /// The body contains a dynamic `import()` expression.
-    var usesDynamicImport = false
     /// Annex B.3.3: a sloppy block-level declaration that also assigns the `var` of its function.
     var hoistsToVarScope = false
     var varNames: [String] = []
@@ -236,6 +235,7 @@ final class JSProgramNode {
     var hasTopLevelAwait = false
     var body: [JSStatement] = []
     var sourceName: String?
+    var dynamicImportReferrer: JSDynamicImportReferrer?
     var strict = false
     var varNames: [String] = []
     var declarations = JSDeclarations()

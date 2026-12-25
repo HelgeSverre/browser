@@ -10,6 +10,16 @@ package struct CSSPosition {
         var vertical: Bool { edge == "top" || edge == "bottom" }
         var text: String { [edge, offset].compactMap { $0 }.joined(separator: " ") }
 
+        /// The distance from the left or top edge.
+        var length: String {
+            let distance = offset.map { cssNumber($0) == 0 ? "0px" : $0 }
+            switch edge {
+            case "center": return "50%"
+            case "right", "bottom": return distance.map { "calc(100% - \($0))" } ?? "100%"
+            default: return distance ?? "0%"
+            }
+        }
+
         func resolve(_ basis: Double, lengths: CSSLength) -> Double? {
             if edge == "center" { return basis / 2 }
             let distance: Double
@@ -64,6 +74,8 @@ package struct CSSPosition {
     }
 
     var text: String { x.text + " " + y.text }
+
+    var lengths: (x: String, y: String) { (x.length, y.length) }
 
     package func resolve(in space: CGSize, lengths: CSSLength) -> CGPoint? {
         guard let x = x.resolve(space.width, lengths: lengths),
