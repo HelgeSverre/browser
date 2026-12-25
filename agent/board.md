@@ -37,14 +37,17 @@ gh api -X GET "$items" -f fields=$fields -f q="$issue" --jq "$row"
 
 ## Create an issue
 
-Give missing work an area label, milestone, scope and acceptance checks. Adding an issue to the board returns its item. If the issue is already there, the call fails with "Content already exists"; find its item with the `q` call above.
+Give missing work an area label, milestone, scope and acceptance checks. The board usually adds a new issue by itself; the `POST` then returns HTTP 422 ("Content already exists") with the error JSON on stdout, so fall back to looking up the card by issue number.
 
 ```sh
 gh api repos/HelgeSverre/browser/issues -f title='…' -F body=@body.md -f 'labels[]=area:js' -F milestone=2 --jq .number
 issue=21 # the number it printed
 id=$(gh api "repos/HelgeSverre/browser/issues/$issue" --jq .id)
-item=$(gh api -X POST "$items" -f type=Issue -F id="$id" --jq '.id // .value.id')
+item=$(gh api -X POST "$items" -f type=Issue -F id="$id" --jq '.id // .value.id' 2>/dev/null) ||
+  item=$(gh api -X GET "$items" -f q="$issue" --jq ".[] | select(.content.number == $issue) | .id")
 ```
+
+If `item` is empty due to board sync lag, wait a few seconds and repeat the `GET` call. Skipping the `||` fallback leaves the 422 error JSON from stdout in `item`.
 
 `gh api repos/HelgeSverre/browser/milestones --jq '.[] | [.number, .title] | @tsv'` lists the milestone numbers.
 
