@@ -550,8 +550,12 @@ struct Selector: Sendable {
         return Array(keys)
     }
 
+    fileprivate var matchesElementDirectly: Bool {
+        pseudoElement == nil && slottedCompound == nil && partSelector == nil
+    }
+
     func matches(_ node: Node, scope: Node? = nil) -> Bool {
-        guard pseudoElement == nil, slottedCompound == nil, partSelector == nil else { return false }
+        guard matchesElementDirectly else { return false }
         return matchesOriginating(node, scope: scope)
     }
 
@@ -956,7 +960,10 @@ private enum Condition: Sendable {
             default: return false
             }
         case .alternatives(let selectors, let negated):
-            for selector in selectors where selector.matches(node, context: &context) { return !negated }
+            for selector in selectors
+            where selector.matchesElementDirectly && selector.matches(node, context: &context) {
+                return !negated
+            }
             return negated
         case .has(let selectors):
             return selectors.contains { $0.matchesRelative(to: node, context: &context) }
@@ -1133,10 +1140,18 @@ private struct SelectorParser {
                     part.conditions.append(attribute)
                     part.addSpecificity(100)
                 case "&":
-                    guard let parents, !parents.isEmpty else { return [] }
-                    includeDependencies(of: parents)
-                    part.conditions.append(.alternatives(parents, negated: false))
-                    part.addSpecificity(parents.lazy.map(\.specificity).max() ?? 0)
+                    if let parents, !parents.isEmpty {
+                        let matchable = parents.filter(\.matchesElementDirectly)
+                        includeDependencies(of: matchable)
+                        part.conditions.append(
+                            matchable.isEmpty ? .never : .alternatives(matchable, negated: false)
+                        )
+                        part.addSpecificity(parents.lazy.map(\.specificity).max() ?? 0)
+                    } else {
+                        // CSS Nesting §2.1: outside a style rule, `&` matches
+                        // the scoping root (`:scope` / document root) with specificity 0.
+                        part.conditions.append(.pseudo("scope"))
+                    }
                 case ":":
                     let colon = index - 1
                     let pseudoElement = take(":")

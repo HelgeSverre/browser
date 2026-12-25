@@ -49,7 +49,40 @@ import Testing
         #expect(generated.pseudoElement == "before")
         #expect(sameElement.specificity == 10_100)
         #expect(repeatedParent.specificity == 20_000)
-        #expect(Selector.list("&.active").isEmpty)
+
+        // CSS Nesting §2.1: top-level `&` matches the scoping root (`:scope` / document root) with specificity 0.
+        let topLevelAmp = try #require(Selector.list("&").first)
+        #expect(topLevelAmp.specificity == 0)
+        #expect(topLevelAmp.matches(wrapper))
+        #expect(!topLevelAmp.matches(section))
+        #expect(topLevelAmp.matches(section, scope: section))
+        #expect(!topLevelAmp.matches(wrapper, scope: section))
+        #expect(ElementSelector.serialized("&") == "&")
+
+        let topLevelActive = try #require(Selector.list("&.active").first)
+        #expect(topLevelActive.specificity == 100)
+        #expect(!topLevelActive.matches(wrapper))
+        #expect(!topLevelActive.matches(section))
+        #expect(topLevelActive.matches(section, scope: section))
+
+        // Nested `&` under a pseudo-element matches nothing while preserving specificity.
+        let pseudoOnly = try #require(Selector.nestedList("&", parents: Selector.list("p::before")).first)
+        #expect(pseudoOnly.specificity == 2)
+        #expect(!pseudoOnly.matches(direct))
+        #expect(!pseudoOnly.matches(wrapper))
+        let pseudoChild = try #require(
+            Selector.nestedList("& span", parents: Selector.list("p::before")).first
+        )
+        #expect(!pseudoChild.matches(Node(tag: "span")))
+
+        // Mixed parent lists still match non-pseudo-element selectors and keep max specificity.
+        let mixed = try #require(
+            Selector.nestedList("&", parents: Selector.list("p::before, section")).first
+        )
+        #expect(mixed.specificity == 2)
+        #expect(!mixed.matches(direct))
+        #expect(mixed.matches(section))
+
         #expect(Selector.nestedList("& >", parents: parents).isEmpty)
         #expect(Selector.nestedList("&, , .item", parents: parents).isEmpty)
         #expect(Selector.nestedList("&", parents: []).isEmpty)
