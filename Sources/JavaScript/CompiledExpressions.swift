@@ -400,7 +400,7 @@ struct JSCompiledName {
     @inline(__always)
     func read(_ base: JSValue, _ interpreter: JSInterpreter, site: AnyObject) throws -> JSValue {
         if case .object(let object) = base, let packed, object.supportsPackedLookup {
-            if let value = object.fastOwnDataValue(packed: packed) { return value }
+            if let value = object.storedData(packed: packed) { return value }
             if caches {
                 return try interpreter.getNamed(
                     base,
@@ -434,7 +434,7 @@ struct JSCompiledName {
     func read(object: JSObject, _ interpreter: JSInterpreter, site: AnyObject) throws -> JSValue {
         if let packed {
             if object.supportsPackedLookup {
-                if let value = object.fastOwnDataValue(packed: packed) { return value }
+                if let value = object.storedData(packed: packed) { return value }
                 if caches {
                     return try interpreter.getNamed(
                         object: object,
@@ -530,7 +530,7 @@ extension JSInterpreter {
     @inline(never)
     private func writeElementSlowly(_ base: JSValue, _ key: JSValue, _ value: JSValue) throws {
         if try fastPutElement(base, key, value) != nil { return }
-        try put(base, try propertyKey(key, of: base), value)
+        try put(base, try propertyKey(key, of: base), value, origin: .data)
     }
 }
 
@@ -1014,7 +1014,7 @@ final class JSObjectLiteral: JSCompiledExpression {
 
     override func value(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
         let object = interpreter.makeObject()
-        object.storage.reserveCapacity(properties.count)
+        object.reserveSlots(properties.count)
         for index in 0..<properties.count {
             let key: JSPropertyKey
             if let computed = properties[index].key {

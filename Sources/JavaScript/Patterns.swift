@@ -83,7 +83,7 @@ enum JSReference {
         case .binding(let name, let holder): try interpreter.writeBinding(name, value, in: holder)
         case .property(let base, let key):
             if try interpreter.fastPutElement(base, key, value) != nil { return }
-            try interpreter.put(base, interpreter.propertyKey(key, of: base), value)
+            try interpreter.put(base, interpreter.propertyKey(key, of: base), value, origin: .data)
         case .privateProperty(let base, let name): try interpreter.privateSet(base, name, value)
         case .superProperty(let reference):
             try interpreter.putSuper(reference, interpreter.toPropertyKey(reference.key), value)
@@ -277,7 +277,7 @@ extension JSInterpreter {
         for key in try ownPropertyKeys(source) where !excluded.contains(key) {
             try step()
             guard try getOwnProperty(source, key)?.enumerable == true else { continue }
-            target.defineOwn(key, JSProperty(slot: .data(try get(source, key))))
+            target.defineOwn(key, JSProperty(slot: .data(try get(source, key))), origin: .data)
         }
     }
 

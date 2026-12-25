@@ -254,14 +254,14 @@ public final class JSObject: CustomStringConvertible {
 
     private final class LazyPropertyTable {
         let schema: JSLazyPropertySchema
-        let sequenceBase: Int
-        /// Bitset of slots resolved (materialized into `storage` or deleted).
+        let sequenceBase: Int32
+        /// Bitset of slots resolved (materialized or deleted).
         /// Allocated on first touch so untouched tables hold no bitset buffer.
         var resolved: [UInt64] = []
         let materialize: (Int) -> JSProperty?
         var next: LazyPropertyTable?
 
-        init(schema: JSLazyPropertySchema, sequenceBase: Int, materialize: @escaping (Int) -> JSProperty?) {
+        init(schema: JSLazyPropertySchema, sequenceBase: Int32, materialize: @escaping (Int) -> JSProperty?) {
             self.schema = schema
             self.sequenceBase = sequenceBase
             self.materialize = materialize
@@ -324,9 +324,9 @@ public final class JSObject: CustomStringConvertible {
     /// Objects created by the host inherit from the intrinsic prototype of the context that reads them.
     var usesIntrinsicPrototype = false
     var extensible = true
-    var storage = FastStringMap<JSString, JSProperty>()
+    private var storage = FastStringMap<JSString, JSProperty>()
     /// Properties keyed by symbols. They share the creation sequence of `storage`.
-    var symbolStorage = [JSSymbol: JSProperty]()
+    private var symbolStorage = [JSSymbol: JSProperty]()
     /// Private fields, methods and accessors. Methods are data properties that are not writable.
     var privateElements = [JSPrivateName: JSProperty]()
     /// The time value of a `Date`.
@@ -435,7 +435,7 @@ public final class JSObject: CustomStringConvertible {
         set { builtinSlots = newValue.map(BuiltinSlots.classElements) }
     }
     private var nextSequence = 0
-    /// The dense prefix of an array. Indexes past it live in `storage`.
+    /// The dense prefix of an array. Indexes past it are stored properties.
     var elements = JSDenseElements()
     var lengthWritable = true
     var arrayLength = 0
@@ -446,7 +446,7 @@ public final class JSObject: CustomStringConvertible {
     var userNodeRaw: UnsafeMutableRawPointer?
     var userClosureRaw: UnsafeMutableRawPointer?
     /// Own `length`, `name` and `prototype` properties of a function that have
-    /// not yet been materialized into `storage`. Bits: 1 length, 2 name, 4 prototype.
+    /// not yet been stored. Bits: 1 length, 2 name, 4 prototype.
     private var lazyFunctionBits: UInt8 = 0
     /// A built-in whose call a compiled call site carries out itself, so that the arguments
     /// of the function it calls go straight into that function's registers.
@@ -528,8 +528,8 @@ public final class JSObject: CustomStringConvertible {
         nextSequence += 2
     }
 
-    @inline(__always) private func lazySequence(for bit: UInt8) -> Int {
-        Int(lazyFunctionSequenceBase) + bit.trailingZeroBitCount
+    @inline(__always) private func lazySequence(for bit: UInt8) -> Int32 {
+        lazyFunctionSequenceBase + Int32(bit.trailingZeroBitCount)
     }
 
     @inline(__always) private func hasLazyFunctionProperty(_ key: JSString) -> Bool {
@@ -551,51 +551,44 @@ public final class JSObject: CustomStringConvertible {
     func materializeLazyFunctionProperties() {
         guard kind == .function, lazyFunctionBits != 0 else { return }
         let bits = lazyFunctionBits
-        let base = Int(lazyFunctionSequenceBase)
         if bits & 4 != 0 {
             _ = ownProperty(Self.lazyPrototypeKey)
         }
         if bits & 1 != 0, let value = lazyLengthValue() {
             lazyFunctionBits &= ~1
-            var property = JSProperty(
-                slot: .data(value),
-                writable: false,
-                enumerable: false,
-                configurable: true
+            setStored(
+                .string(Self.lazyLengthKey),
+                JSProperty(slot: .data(value), writable: false, enumerable: false),
+                sequence: lazySequence(for: 1)
             )
-            property.sequence = base
-            storage[Self.lazyLengthKey] = property
         }
         if bits & 2 != 0, let name = lazyNameValue() {
             lazyFunctionNameValue = nil
             lazyFunctionBits &= ~2
-            var property = JSProperty(
-                slot: .data(.string(name)),
-                writable: false,
-                enumerable: false,
-                configurable: true
+            setStored(
+                .string(Self.lazyNameKey),
+                JSProperty(slot: .data(.string(name)), writable: false, enumerable: false),
+                sequence: lazySequence(for: 2)
             )
-            property.sequence = base + 1
-            storage[Self.lazyNameKey] = property
         }
     }
 
     /// Registers a table of lazy own-property descriptors backed by a shared schema.
-    /// Properties materialize into `storage` on first descriptor/value access while
+    /// Properties are stored on first descriptor/value access while
     /// preserving the creation order reserved at registration time.
     func defineLazyProperties(
         schema: JSLazyPropertySchema,
         materialize: @escaping (Int) -> JSProperty?
     ) {
         guard !schema.keys.isEmpty else { return }
-        let table = LazyPropertyTable(schema: schema, sequenceBase: nextSequence, materialize: materialize)
+        let table = LazyPropertyTable(
+            schema: schema,
+            sequenceBase: Int32(nextSequence),
+            materialize: materialize
+        )
         nextSequence += schema.keys.count
-        if !storage.isEmpty {
-            for existingKey in storage.keys {
-                if let index = schema.indexByKey[existingKey] {
-                    table.markResolved(index)
-                }
-            }
+        for case .string(let existingKey) in storedKeys {
+            if let index = schema.indexByKey[existingKey] { table.markResolved(index) }
         }
         if let hostProperties {
             if var tail = hostProperties.lazy {
@@ -629,8 +622,9 @@ public final class JSObject: CustomStringConvertible {
                 if table.isResolved(index) { return nil }
                 table.markResolved(index)
                 guard var property = table.materialize(index) else { return nil }
-                property.sequence = table.sequenceBase + index
-                storage[key] = property
+                let sequence = table.sequenceBase + Int32(index)
+                property.sequence = Int(sequence)
+                setStored(.string(key), property, sequence: sequence)
                 return property
             }
             current = table.next
@@ -638,20 +632,20 @@ public final class JSObject: CustomStringConvertible {
         return nil
     }
 
-    private func consumeLazyPropertySequence(for key: JSString) -> Int? {
+    private func consumeLazyPropertySequence(for key: JSString) -> Int32? {
         var current = hostProperties?.lazy
         while let table = current {
             if let index = table.schema.indexByKey[key] {
                 guard !table.isResolved(index) else { return nil }
                 table.markResolved(index)
-                return table.sequenceBase + index
+                return table.sequenceBase + Int32(index)
             }
             current = table.next
         }
         return nil
     }
 
-    /// Moves all remaining lazy own properties into `storage`. Used before
+    /// Stores all remaining lazy own properties. Used before
     /// integrity levels rewrite stored property attributes.
     func materializeLazyProperties() {
         guard let hostProperties, var current = hostProperties.lazy else { return }
@@ -660,9 +654,8 @@ public final class JSObject: CustomStringConvertible {
             let base = current.sequenceBase
             for index in keys.indices where !current.isResolved(index) {
                 current.markResolved(index)
-                guard var property = current.materialize(index) else { continue }
-                property.sequence = base + index
-                storage[keys[index]] = property
+                guard let property = current.materialize(index) else { continue }
+                setStored(.string(keys[index]), property, sequence: base + Int32(index))
             }
             guard let next = current.next else { break }
             current = next
@@ -852,11 +845,6 @@ public final class JSObject: CustomStringConvertible {
         return changed
     }
 
-    /// Fast path for an own writable data property on an ordinary object.
-    @inline(__always) func fastOwnDataValue(packed: PackedASCII) -> JSValue? {
-        storage.packedDataValue(packed)
-    }
-
     @inline(__always) func fastContainsOwnPacked(_ packed: PackedASCII) -> Bool {
         storage.containsPacked(packed)
     }
@@ -893,11 +881,11 @@ public final class JSObject: CustomStringConvertible {
     /// ordinary property machinery must decide, as for `length` and an index.
     @inline(__always)
     func inheritedArrayMethod(_ packed: PackedASCII, from arrayPrototype: JSObject) -> JSValue? {
-        guard kind == .array, proxy == nil, hostProperties == nil, storage.isEmpty,
+        guard kind == .array, proxy == nil, hostProperties == nil, !hasStoredNames,
             prototype === arrayPrototype, arrayPrototype.hostProperties == nil,
             !packed.startsWithDigit
         else { return nil }
-        return arrayPrototype.storage.packedDataValue(packed)
+        return arrayPrototype.storedData(packed: packed)
     }
 
     /// A data property that a primitive value inherits from this object, the prototype of its
@@ -905,12 +893,12 @@ public final class JSObject: CustomStringConvertible {
     @inline(__always)
     func inheritedPrimitiveMember(_ packed: PackedASCII) -> JSValue? {
         guard hostProperties == nil else { return nil }
-        return storage.packedDataValue(packed)
+        return storedData(packed: packed)
     }
 
     /// An array whose elements all are plain data in `elements` and whose length can change.
     var isPlainArray: Bool {
-        kind == .array && proxy == nil && storage.isEmpty && lengthWritable && elements.count == arrayLength
+        kind == .array && proxy == nil && !hasStoredNames && lengthWritable && elements.count == arrayLength
     }
 
     /// Whether assigning `name` on an object that inherits from this one may
@@ -926,7 +914,13 @@ public final class JSObject: CustomStringConvertible {
 
     /// Adds an enumerable, writable and configurable property after the caller
     /// has established that `storage` holds every own property and lacks `name`.
-    @inline(__always) func appendData(_ name: JSString, packed: PackedASCII?, _ value: JSValue) {
+    @inline(__always)
+    func appendData(
+        _ name: JSString,
+        packed: PackedASCII?,
+        _ value: JSValue,
+        origin: JSKeyOrigin = .fixed
+    ) {
         let property = JSProperty(slot: .data(value), sequence: nextSequence)
         nextSequence += 1
         if let packed { storage.insertAbsent(packed, property) } else { storage[name] = property }
@@ -996,7 +990,7 @@ public final class JSObject: CustomStringConvertible {
             }
         }
         set {
-            if case .host(let accessor) = storage[property]?.slot {
+            if case .host(let accessor) = storedProperty(.string(property))?.slot {
                 accessor.setter?(newValue ?? .undefined)
             } else {
                 if let newValue { realm?.adopt(newValue) }
@@ -1031,7 +1025,7 @@ public final class JSObject: CustomStringConvertible {
         let key = JSString(name)
         var current = prototype
         while let holder = current, holder.proxy == nil {
-            if holder.storage[key] != nil || holder.hasUnresolvedLazyProperty(key)
+            if holder.storedProperty(.string(key)) != nil || holder.hasUnresolvedLazyProperty(key)
                 || holder.hasLazyFunctionProperty(key)
             {
                 return true
@@ -1216,7 +1210,7 @@ public final class JSObject: CustomStringConvertible {
                     writable: false,
                     enumerable: false,
                     configurable: true,
-                    sequence: lazySequence(for: 1)
+                    sequence: Int(lazySequence(for: 1))
                 )
             }
             if key == Self.lazyNameKey, lazyFunctionBits & 2 != 0, let name = lazyNameValue() {
@@ -1225,7 +1219,7 @@ public final class JSObject: CustomStringConvertible {
                     writable: false,
                     enumerable: false,
                     configurable: true,
-                    sequence: lazySequence(for: 2)
+                    sequence: Int(lazySequence(for: 2))
                 )
             }
             if key == Self.lazyPrototypeKey, lazyFunctionBits & 4 != 0, let node = lazyUserFunctionNode {
@@ -1242,9 +1236,9 @@ public final class JSObject: CustomStringConvertible {
                     writable: true,
                     enumerable: false,
                     configurable: false,
-                    sequence: sequence
+                    sequence: Int(sequence)
                 )
-                storage[key] = property
+                setStored(.string(key), property, sequence: sequence)
                 return property
             }
         }
@@ -1268,7 +1262,8 @@ public final class JSObject: CustomStringConvertible {
             }
         case .arguments:
             guard let index = JSObject.arrayIndex(key), let name = mappedParameters[index],
-                let binding = parameterScope?.binding(named: name), var property = storage[key]
+                let binding = parameterScope?.binding(named: name),
+                var property = storedProperty(.string(key))
             else { break }
             property.slot = .data(binding.value)
             return property
@@ -1279,7 +1274,7 @@ public final class JSObject: CustomStringConvertible {
             return JSProperty(slot: .data(value))
         default: break
         }
-        if let stored = storage[key] { return stored }
+        if let stored = storedProperty(.string(key)) { return stored }
         guard let hostProperties else { return nil }
         if hostProperties.lazy != nil, let lazy = materializeLazyProperty(key) { return lazy }
         guard let hostValue = hostProperties.value, key.isWellFormed, let value = hostValue(key.text) else {
@@ -1301,31 +1296,21 @@ public final class JSObject: CustomStringConvertible {
     func ownProperty(_ key: JSPropertyKey) -> JSProperty? {
         switch key {
         case .string(let name): ownProperty(name)
-        case .symbol(let symbol): symbolStorage[symbol]
+        case .symbol: storedProperty(key)
         }
     }
 
-    func defineOwn(_ key: JSPropertyKey, _ property: JSProperty) {
+    func defineOwn(_ key: JSPropertyKey, _ property: JSProperty, origin: JSKeyOrigin = .fixed) {
         switch key {
-        case .string(let name): defineOwn(name, property)
-        case .symbol(let symbol):
-            var stored = property
-            if let existing = symbolStorage[symbol] {
-                stored.sequence = existing.sequence
-            } else {
-                stored.sequence = nextSequence
-                nextSequence += 1
-            }
-            symbolStorage[symbol] = stored
-            baseShapeID &+= 1
+        case .string(let name): defineOwn(name, property, origin: origin)
+        case .symbol: setStored(key, property, origin: origin)
         }
     }
 
     func removeOwn(_ key: JSPropertyKey) {
         switch key {
         case .string(let name): removeOwn(name)
-        case .symbol(let symbol):
-            if symbolStorage.removeValue(forKey: symbol) != nil { baseShapeID &+= 1 }
+        case .symbol: removeStored(key)
         }
     }
 
@@ -1354,7 +1339,7 @@ public final class JSObject: CustomStringConvertible {
         defineOwn(JSString(key), property)
     }
 
-    private func defineOwn(_ key: JSString, _ property: JSProperty) {
+    private func defineOwn(_ key: JSString, _ property: JSProperty, origin: JSKeyOrigin = .fixed) {
         if kind == .function, lazyFunctionBits != 0 {
             var bit: UInt8 = 0
             if key == Self.lazyLengthKey {
@@ -1369,16 +1354,12 @@ public final class JSObject: CustomStringConvertible {
                 lazyFunctionBits &= ~bit
                 if bit == 2 { lazyFunctionNameValue = nil }
                 if bit == 4 { lazyPrototypeBase = nil }
-                var stored = property
-                stored.sequence = sequence
-                storage[key] = stored
+                setStored(.string(key), property, sequence: sequence, origin: origin)
                 return
             }
         }
         if hostProperties?.lazy != nil, let sequence = consumeLazyPropertySequence(for: key) {
-            var stored = property
-            stored.sequence = sequence
-            storage[key] = stored
+            setStored(.string(key), property, sequence: sequence, origin: origin)
             return
         }
         if kind == .array, let index = JSObject.arrayIndex(key) {
@@ -1389,7 +1370,7 @@ public final class JSObject: CustomStringConvertible {
                 }
                 sparsify(from: index)
             } else if index == elements.count, property.isPlainData, case .data(let value) = property.slot,
-                storage.isEmpty || storage[key] == nil
+                !hasStoredNames || storedProperty(.string(key)) == nil
             {
                 elements.append(value)
                 arrayLength = max(arrayLength, index + 1)
@@ -1397,24 +1378,7 @@ public final class JSObject: CustomStringConvertible {
             }
             arrayLength = max(arrayLength, index + 1)
         }
-        var stored = property
-        if !storage.isEmpty, let existing = storage[key] {
-            if case .data(let newValue) = property.slot,
-                case .data = existing.slot,
-                existing.writable == property.writable,
-                existing.enumerable == property.enumerable,
-                existing.configurable == property.configurable
-            {
-                _ = storage.withValueResult(key) { $0.slot = .data(newValue) }
-            } else {
-                stored.sequence = existing.sequence
-                storage[key] = stored
-            }
-        } else {
-            stored.sequence = nextSequence
-            nextSequence += 1
-            storage[key] = stored
-        }
+        setStored(.string(key), property, origin: origin)
         if !mappedParameters.isEmpty, let index = JSObject.arrayIndex(key), let name = mappedParameters[index]
         {
             if case .data(let value) = property.slot {
@@ -1453,16 +1417,16 @@ public final class JSObject: CustomStringConvertible {
             elements.removeLast()
             return
         }
-        storage[key] = nil
+        removeStored(.string(key))
         if let index = JSObject.arrayIndex(key) { mappedParameters[index] = nil }
     }
 
-    /// Moves dense elements from `index` onwards into keyed storage.
+    /// Moves dense elements from `index` onwards into stored properties.
     func sparsify(from index: Int) {
         guard index < elements.count else { return }
         for position in index..<elements.count {
-            storage[String(position)] = JSProperty(slot: .data(elements[position]), sequence: nextSequence)
-            nextSequence += 1
+            let name = JSString(String(position))
+            appendData(name, packed: name.packedASCII, elements[position])
         }
         elements.removeSubrange(index...)
     }
@@ -1475,11 +1439,11 @@ public final class JSObject: CustomStringConvertible {
         }
         if length < elements.count { elements.removeSubrange(length...) }
         var blocked = -1
-        for key in storage.keys {
-            guard let index = JSObject.arrayIndex(key.text), index >= length,
-                let property = storage[key]
+        for case .string(let name) in storedKeys {
+            guard let index = JSObject.arrayIndex(name), index >= length,
+                let property = storedProperty(.string(name))
             else { continue }
-            if property.configurable { storage[key] = nil } else { blocked = max(blocked, index) }
+            if property.configurable { removeStored(.string(name)) } else { blocked = max(blocked, index) }
         }
         arrayLength = max(length, blocked + 1)
         return blocked < 0
@@ -1514,7 +1478,7 @@ public final class JSObject: CustomStringConvertible {
                 if let arrayIndex = JSObject.arrayIndex(key) {
                     indexes.append(arrayIndex)
                 } else {
-                    names.append((base + index, key))
+                    names.append((Int(base) + index, key))
                 }
             }
             table = current.next
@@ -1531,7 +1495,7 @@ public final class JSObject: CustomStringConvertible {
         result.append(contentsOf: (0..<elements.count).map { JSString(String($0)) })
         if let hostKeys = hostProperties?.keys {
             result.append(
-                contentsOf: hostKeys().filter { storage[$0] == nil }.map { JSString($0) }
+                contentsOf: hostKeys().filter { storedProperty(.string($0)) == nil }.map { JSString($0) }
             )
         }
         result.append(contentsOf: indexes.map { JSString(String($0)) })
@@ -1960,7 +1924,168 @@ enum JSText {
     }
 }
 
+/// The access to stored properties: those that are neither elements, nor computed on demand, nor lazy.
+///
+/// `packed` is the packed form of a name, or nil when it has none or when the caller has not
+/// computed it. `origin` says where a key that may be new to the object came from.
 extension JSObject {
+    @inline(__always)
+    func storedProperty(_ key: JSPropertyKey) -> JSProperty? {
+        switch key {
+        case .string(let name): storage[name]
+        case .symbol(let symbol): symbolStorage[symbol]
+        }
+    }
+
+    /// The value of a stored data property.
+    @inline(__always)
+    func storedData(packed: PackedASCII) -> JSValue? { storage.packedDataValue(packed) }
+
+    /// Where a name is stored, for `storedData(at:expecting:)`.
+    func storedIndex(packed: PackedASCII) -> Int? { storage.slotIndex(for: packed) }
+
+    /// The value of the data property at an index from `storedIndex(packed:)`. Nil when another key,
+    /// or none, is stored there now.
+    @inline(__always)
+    func storedData(at index: Int, expecting packed: PackedASCII) -> JSValue? {
+        storage.dataValue(slot: index, expecting: packed)
+    }
+
+    /// Changes the value of a writable data property, or adds a plain property after the others.
+    /// Returns false without side effects for an accessor and for a read-only property.
+    func storeData(
+        _ key: JSPropertyKey,
+        packed: PackedASCII? = nil,
+        _ value: JSValue,
+        origin: JSKeyOrigin = .fixed
+    ) -> Bool {
+        if case .string(let name) = key, let packed = packed ?? name.packedASCII {
+            if storage.setPackedDataValue(packed, value) { return true }
+            guard !storage.containsPacked(packed) else { return false }
+            appendData(name, packed: packed, value, origin: origin)
+            return true
+        }
+        var property = JSProperty(slot: .data(value))
+        if let existing = storedProperty(key) {
+            guard case .data = existing.slot, existing.writable else { return false }
+            property.enumerable = existing.enumerable
+            property.configurable = existing.configurable
+        }
+        setStored(key, property, origin: origin)
+        return true
+    }
+
+    /// Adds or replaces a stored property. `sequence` is its creation order when that was reserved
+    /// earlier. Otherwise a property that exists keeps its own, and a new one comes last.
+    func setStored(
+        _ key: JSPropertyKey,
+        _ property: JSProperty,
+        sequence: Int32? = nil,
+        origin: JSKeyOrigin = .fixed
+    ) {
+        var stored = property
+        switch key {
+        case .string(let name):
+            if let sequence {
+                stored.sequence = Int(sequence)
+            } else if !storage.isEmpty, let existing = storage[name] {
+                if case .data(let value) = property.slot,
+                    case .data = existing.slot,
+                    existing.writable == property.writable,
+                    existing.enumerable == property.enumerable,
+                    existing.configurable == property.configurable
+                {
+                    _ = storage.withValueResult(name) { $0.slot = .data(value) }
+                    return
+                }
+                stored.sequence = existing.sequence
+            } else {
+                stored.sequence = takeSequence()
+            }
+            storage[name] = stored
+        case .symbol(let symbol):
+            stored.sequence = sequence.map(Int.init) ?? symbolStorage[symbol]?.sequence ?? takeSequence()
+            symbolStorage[symbol] = stored
+            baseShapeID &+= 1
+        }
+    }
+
+    private func takeSequence() -> Int {
+        defer { nextSequence += 1 }
+        return nextSequence
+    }
+
+    /// Makes a stored property non-configurable and, if `frozen`, a data property read-only.
+    func restrictStored(_ key: JSPropertyKey, frozen: Bool) {
+        guard var property = storedProperty(key) else { return }
+        property.configurable = false
+        if frozen, case .data = property.slot { property.writable = false }
+        setStored(key, property)
+    }
+
+    func removeStored(_ key: JSPropertyKey) {
+        switch key {
+        case .string(let name): storage[name] = nil
+        case .symbol(let symbol):
+            if symbolStorage.removeValue(forKey: symbol) != nil { baseShapeID &+= 1 }
+        }
+    }
+
+    /// Visits the names, then the symbols, each in no particular order. `body` must not change the
+    /// stored properties of this object.
+    func forEachStored(_ body: (JSPropertyKey, JSProperty) throws -> Void) rethrows {
+        try storage.forEachEntry { try body(.string($0), $1) }
+        for (symbol, property) in symbolStorage { try body(.symbol(symbol), property) }
+    }
+
+    /// The names, then the symbols, each in no particular order.
+    var storedKeys: [JSPropertyKey] {
+        var keys: [JSPropertyKey] = []
+        forEachStored { key, _ in keys.append(key) }
+        return keys
+    }
+
+    /// Whether a string is the key of a stored property.
+    @inline(__always)
+    var hasStoredNames: Bool { !storage.isEmpty }
+
+    /// The number of stored properties whose key is a string.
+    var storedNameCount: Int { storage.count }
+
+    @inline(__always)
+    var hasStoredSymbols: Bool { !symbolStorage.isEmpty }
+
+    /// Whether an array index may be the key of a stored property.
+    var mayHoldIndexKeys: Bool { storage.keys.contains { JSObject.arrayIndex($0) != nil } }
+
+    /// Makes room for `count` properties whose keys are strings.
+    func reserveSlots(_ count: Int) { storage.reserveCapacity(count) }
+
+    /// Reports the references that stored properties hold.
+    func visitStored(_ graph: inout JSReferenceGraph) {
+        if !storage.isEmpty {
+            storage.claimStorage()
+            storage.forEachValue { graph.visit($0) }
+        }
+        if !symbolStorage.isEmpty {
+            symbolStorage.claimStorage()
+            for property in symbolStorage.values { graph.visit(property) }
+        }
+    }
+}
+
+extension JSObject {
+    /// The named properties and the callable of an object that holds no other references.
+    struct PropertyRemains {
+        private var storage = FastStringMap<JSString, JSProperty>()
+        private var callable: JSCallable?
+
+        init(taking object: JSObject) {
+            swap(&storage, &object.storage)
+            swap(&callable, &object.callable)
+        }
+    }
+
     /// The references an object holds to other script values, and to the records that hold more.
     /// A record moves whole: destroying it inside the drain loop releases its contents at the
     /// same constant depth.

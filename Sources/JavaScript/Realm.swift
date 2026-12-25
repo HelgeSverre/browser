@@ -173,8 +173,7 @@ final class JSRealm {
             guard object.realm == nil else { continue }
             register(object)
             for case .object(let element) in object.elements { pending.append(element) }
-            for property in object.storage.values { property.enqueueReferences(in: &pending) }
-            for property in object.symbolStorage.values { property.enqueueReferences(in: &pending) }
+            object.forEachStored { _, property in property.enqueueReferences(in: &pending) }
         }
         return value
     }

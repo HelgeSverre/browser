@@ -548,10 +548,12 @@ extension JSInterpreter {
             array.kind == .array,
             array.proxy == nil,
             array.prototype === arrayPrototype,
-            array.symbolStorage.isEmpty,
+            !array.hasStoredSymbols,
             let arrayValues,
             let initialArrayIteratorNext,
-            case .data(.object(let iteratorMethod))? = arrayPrototype.symbolStorage[symbols.iterator]?.slot,
+            case .data(.object(let iteratorMethod))? = arrayPrototype.storedProperty(
+                .symbol(symbols.iterator)
+            )?.slot,
             iteratorMethod === arrayValues,
             case .data(.object(let nextMethod))? = arrayIteratorPrototypeObject.ownProperty("next")?.slot,
             nextMethod === initialArrayIteratorNext,
@@ -1147,7 +1149,7 @@ extension JSInterpreter {
             })
         {
             let object = makeObject()
-            object.storage.reserveCapacity(properties.count)
+            object.reserveSlots(properties.count)
             for property in properties {
                 guard case .fixed(let name) = property.key else { preconditionFailure() }
                 let value = try evaluate(property.value, in: scope)
@@ -1561,10 +1563,7 @@ extension JSInterpreter {
         let raw = makeArray(site.raw.map(JSValue.string))
         for array in [raw, strings] {
             array.sparsify(from: 0)
-            for key in array.storage.keys {
-                array.storage[key]?.writable = false
-                array.storage[key]?.configurable = false
-            }
+            for key in array.storedKeys { array.restrictStored(key, frozen: true) }
             array.lengthWritable = false
             array.extensible = false
         }
@@ -1875,7 +1874,7 @@ extension JSInterpreter {
                 let keyValue = try evaluate(keyExpression, in: scope)
                 let value = try evaluate(expression, in: scope)
                 if try fastPutElement(base, keyValue, value) != nil { return value }
-                try put(base, try propertyKey(keyValue, of: base), value)
+                try put(base, try propertyKey(keyValue, of: base), value, origin: .data)
                 return value
             }
         } else {
@@ -1934,9 +1933,9 @@ extension JSInterpreter {
                     )
                 else { return existing }
                 if let resolvedKey {
-                    try put(base, resolvedKey, value)
+                    try put(base, resolvedKey, value, origin: .data)
                 } else if try fastPutElement(base, keyValue, value) == nil {
-                    try put(base, try propertyKey(keyValue, of: base), value)
+                    try put(base, try propertyKey(keyValue, of: base), value, origin: .data)
                 }
                 return value
             }
@@ -2020,7 +2019,7 @@ extension JSInterpreter {
                 }
                 return try update(old) { newValue in
                     if try fastPutElement(base, keyValue, newValue) == nil {
-                        try put(base, try propertyKey(keyValue, of: base), newValue)
+                        try put(base, try propertyKey(keyValue, of: base), newValue, origin: .data)
                     }
                 }
             }

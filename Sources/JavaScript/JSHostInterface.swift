@@ -57,7 +57,7 @@ package final class JSHostInterface {
     }
 
     /// Registers a static table of accessor properties whose getter and setter
-    /// functions materialize into `prototype.storage` on first access.
+    /// functions are created and stored in the prototype on first access.
     package func lazyAccessors(
         schema: JSLazyPropertySchema,
         get: @escaping (Int, JSValue) throws -> JSValue,

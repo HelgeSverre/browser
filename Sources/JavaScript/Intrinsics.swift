@@ -150,7 +150,7 @@ extension JSInterpreter {
     /// `CreateListFromArrayLike`.
     func list(fromArrayLike value: JSValue) throws -> [JSValue] {
         let object = try requireObject(value, "an argument list")
-        if object.kind == .array, object.storage.isEmpty, object.elements.count == object.arrayLength {
+        if object.kind == .array, !object.hasStoredNames, object.elements.count == object.arrayLength {
             return object.elements.values
         }
         let length = try lengthOfArrayLike(object)
@@ -185,7 +185,7 @@ extension JSInterpreter {
             throw JSError.type("'caller', 'callee' and 'arguments' are restricted function properties")
         }
         thrower.materializeLazyFunctionProperties()
-        for name in ["length", "name"] { thrower.storage[name]?.configurable = false }
+        for name in ["length", "name"] { thrower.restrictStored(.string(name), frozen: false) }
         thrower.extensible = false
         throwTypeError = thrower
         for name in ["caller", "arguments"] {
@@ -422,7 +422,12 @@ extension JSInterpreter {
             for key in try interpreter.ownPropertyKeys(target) {
                 try interpreter.step()
                 guard let property = try interpreter.getOwnProperty(target, key) else { continue }
-                try interpreter.createDataProperty(result, key, interpreter.fromPropertyDescriptor(property))
+                try interpreter.createDataProperty(
+                    result,
+                    key,
+                    interpreter.fromPropertyDescriptor(property),
+                    origin: .data
+                )
             }
             return .object(result)
         }
@@ -439,7 +444,12 @@ extension JSInterpreter {
                     }
                     let key = try interpreter.get(pair, "0")
                     let value = try interpreter.get(pair, "1")
-                    try interpreter.createDataProperty(result, try interpreter.toPropertyKey(key), value)
+                    try interpreter.createDataProperty(
+                        result,
+                        try interpreter.toPropertyKey(key),
+                        value,
+                        origin: .data
+                    )
                 }
             }
             return .object(result)
@@ -652,18 +662,9 @@ extension JSInterpreter {
         object.materializeLazyProperties()
         object.sparsify(from: 0)
         if object.kind == .array, frozen { object.lengthWritable = false }
-        for key in object.storage.keys {
-            try step()
-            guard var property = object.storage[key] else { continue }
-            property.configurable = false
-            if frozen, case .data = property.slot { property.writable = false }
-            object.storage[key] = property
-        }
-        for symbol in object.symbolStorage.keys {
-            guard var property = object.symbolStorage[symbol] else { continue }
-            property.configurable = false
-            if frozen, case .data = property.slot { property.writable = false }
-            object.symbolStorage[symbol] = property
+        for key in object.storedKeys {
+            if case .string = key { try step() }
+            object.restrictStored(key, frozen: frozen)
         }
     }
 
@@ -748,7 +749,10 @@ extension JSInterpreter {
             try js.createDynamicFunction(args, newTarget: target, isAsync: true)
         }
         asyncFunction.prototype = function
-        asyncFunctionPrototype.storage["constructor"]?.writable = false
+        asyncFunctionPrototype.defineOwn(
+            "constructor",
+            JSProperty(slot: .data(.object(asyncFunction)), writable: false, enumerable: false)
+        )
         defineTag(asyncFunctionPrototype, "AsyncFunction")
 
         let asyncGenerator = makeConstructor(
@@ -759,7 +763,10 @@ extension JSInterpreter {
             try js.createDynamicFunction(args, newTarget: target, isAsync: true, isGenerator: true)
         }
         asyncGenerator.prototype = function
-        asyncGeneratorFunctionPrototype.storage["constructor"]?.writable = false
+        asyncGeneratorFunctionPrototype.defineOwn(
+            "constructor",
+            JSProperty(slot: .data(.object(asyncGenerator)), writable: false, enumerable: false)
+        )
 
         method(functionPrototype, "call", 1) { interpreter, this, arguments, _ in
             try interpreter.call(

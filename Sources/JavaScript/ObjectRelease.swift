@@ -8,18 +8,8 @@ import Foundation
 /// per-thread queue. The first holder destroyed on a thread drains that queue, and every holder
 /// destroyed while it drains only adds its own references, so the depth stays constant.
 enum JSRelease {
-    private struct Properties {
-        var storage = FastStringMap<JSString, JSProperty>()
-        var callable: JSCallable?
-
-        init(taking object: JSObject) {
-            swap(&storage, &object.storage)
-            swap(&callable, &object.callable)
-        }
-    }
-
     private final class Queue {
-        var properties: [Properties] = []
+        var properties: [JSObject.PropertyRemains] = []
         var draining = false
         var objects: [JSObject.Remains] = []
         var scopes: [JSScope.Remains] = []
@@ -62,7 +52,7 @@ enum JSRelease {
     /// `deinit`, which is the recursion this type exists to avoid.
     static func discardProperties(of object: JSObject) {
         let queue = queue
-        queue.properties.append(Properties(taking: object))
+        queue.properties.append(JSObject.PropertyRemains(taking: object))
         drain(queue)
     }
 

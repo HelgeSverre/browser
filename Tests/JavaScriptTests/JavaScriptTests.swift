@@ -2236,7 +2236,7 @@ struct JavaScriptTests {
     func lazyBuiltinFunctionProperties() throws {
         let context = JSContext()
         let fresh = context.makeHostFunction("sample", length: 2) { _ in .undefined }
-        #expect(fresh.storage.isEmpty)
+        #expect(!fresh.hasStoredNames)
         context.setGlobal("sample", value: .object(fresh))
         #expect(
             try context.evaluate(
@@ -2294,11 +2294,11 @@ struct JavaScriptTests {
         let secondProto = install(in: secondContext, tag: "b")
 
         // Untouched lazy accessors do not populate prototype storage.
-        #expect(firstProto.storage["alpha"] == nil)
-        #expect(firstProto.storage["beta"] == nil)
+        #expect(firstProto.storedProperty("alpha") == nil)
+        #expect(firstProto.storedProperty("beta") == nil)
         let probe = firstContext.makeHostObject(prototype: firstProto)
         #expect(probe.inheritsStoredProperty("alpha"))
-        #expect(firstProto.storage["alpha"] == nil)
+        #expect(firstProto.storedProperty("alpha") == nil)
 
         #expect(
             try firstContext.evaluate(
@@ -2854,6 +2854,47 @@ struct JavaScriptTests {
             return
         }
         #expect(!proxied.supportsPackedLookup)
+    }
+
+    @Test("stored properties keep their order and attributes when a value or an attribute changes")
+    func storedPropertyAccess() throws {
+        let symbol = JSSymbol("tag")
+        let long = "a name of more than sixteen characters"
+        for key in [.string("short"), .string(long), .symbol(symbol)] as [JSPropertyKey] {
+            let object = JSObject()
+            #expect(object.storeData(key, .number(1)))
+            #expect(object.storedProperty(key)?.isPlainData == true)
+            object.setStored("late", .hidden(.null))
+            object.setStored("reserved", .hidden(.null), sequence: 7)
+
+            // A new value keeps the attributes, and new attributes keep the position.
+            object.setStored(key, JSProperty(slot: .data(.number(2)), enumerable: false))
+            #expect(object.storeData(key, .number(3)))
+            let hidden = try #require(object.storedProperty(key))
+            #expect(!hidden.enumerable && hidden.configurable && hidden.sequence == 0)
+            #expect(object.storedProperty("late")?.sequence == 1)
+            #expect(object.storedProperty("reserved")?.sequence == 7)
+
+            object.restrictStored(key, frozen: true)
+            #expect(!object.storeData(key, .number(4)))
+            let frozen = try #require(object.storedProperty(key))
+            #expect(!frozen.writable && !frozen.configurable && !frozen.enumerable)
+            guard case .data(.number(3)) = frozen.slot else {
+                Issue.record("a rejected write changed the value")
+                return
+            }
+
+            object.setStored(key, JSProperty(slot: .accessor(getter: nil, setter: nil)))
+            #expect(!object.storeData(key, .number(5)))
+            #expect(object.storedProperty(key)?.isAccessor == true)
+            #expect(Set(object.storedKeys) == [key, "late", "reserved"])
+
+            object.removeStored(key)
+            #expect(object.storedProperty(key) == nil)
+            #expect(object.hasStoredNames && !object.hasStoredSymbols && !object.mayHoldIndexKeys)
+            object.setStored("12", JSProperty(slot: .data(.null)))
+            #expect(object.mayHoldIndexKeys)
+        }
     }
 
     @Test("TypedArray fast paths preserve numeric edge cases and string-keyed lookups")

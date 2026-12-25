@@ -25,7 +25,7 @@ final class JSRegExpIntrinsics {
     final class FlagGetters {
         struct Entry {
             let name: String
-            let key: PackedASCII?
+            let key: JSPropertyKey
             let letter: Character
             let function: JSObject
         }
@@ -38,9 +38,9 @@ final class JSRegExpIntrinsics {
 
         func unchanged(on prototype: JSObject) -> Bool {
             entries.allSatisfy { entry in
-                guard let key = entry.key,
-                    case .accessor(let getter, _) = prototype.storage.lookupPacked(key)?.slot
-                else { return false }
+                guard case .accessor(let getter, _) = prototype.storedProperty(entry.key)?.slot else {
+                    return false
+                }
                 return getter === entry.function
             }
         }
@@ -53,9 +53,10 @@ final class JSRegExpIntrinsics {
     weak var flagGetters: FlagGetters?
 
     func canMatch(_ prototype: JSObject, symbol: JSSymbol) -> Bool {
-        guard case .data(.object(let method)) = prototype.symbolStorage[symbol]?.slot, method === match,
-            case .data(.object(let function)) = prototype.storage["exec"]?.slot, function === exec,
-            case .accessor(let getter?, _) = prototype.storage["flags"]?.slot, getter === flags
+        guard case .data(.object(let method)) = prototype.storedProperty(.symbol(symbol))?.slot,
+            method === match,
+            case .data(.object(let function)) = prototype.storedProperty("exec")?.slot, function === exec,
+            case .accessor(let getter?, _) = prototype.storedProperty("flags")?.slot, getter === flags
         else { return false }
         return flagGetters?.unchanged(on: prototype) == true
     }
@@ -268,8 +269,8 @@ extension JSInterpreter {
         }
         let result = makeArray(values)
         result.initializeProperties(initialMatchProperties)
-        _ = result.storage.withValue("index") { $0.slot = .data(.number(Double(captures[0]))) }
-        _ = result.storage.withValue("input") { $0.slot = .data(.string(text)) }
+        _ = result.storeData("index", .number(Double(captures[0])))
+        _ = result.storeData("input", .string(text))
 
         // A name that several groups share stands for the one that took part in the match.
         func namedGroups(_ source: [JSValue]) throws -> JSValue {
@@ -285,7 +286,7 @@ extension JSInterpreter {
             }
             return groups.map(JSValue.object) ?? .undefined
         }
-        if program.groupCount > 0 { result.storage["groups"]?.slot = .data(try namedGroups(values)) }
+        if program.groupCount > 0 { _ = result.storeData("groups", try namedGroups(values)) }
         if flags.contains(.hasIndices) {
             let indices = makeArray(pairs)
             try createDataProperty(indices, "groups", try namedGroups(pairs))
@@ -513,7 +514,7 @@ extension JSInterpreter {
                     if object === prototype { return .undefined }
                     throw JSError.type("RegExp.prototype.\(name) requires a regular expression")
                 }
-                return .init(name: name, key: name.packedASCII, letter: letter, function: function)
+                return .init(name: name, key: .string(name), letter: letter, function: function)
             }
         )
         regExpIntrinsics.flagGetters = getters
@@ -521,7 +522,7 @@ extension JSInterpreter {
             let object = try regExp(this, "flags")
             // RegExpAlloc installs a non-configurable lastIndex. With no other
             // own names, unchanged intrinsic getters can read the flags together.
-            if let state = object.regExp, object.prototype === prototype, object.storage.count == 1,
+            if let state = object.regExp, object.prototype === prototype, object.storedNameCount == 1,
                 getters.unchanged(on: prototype)
             {
                 return .string(state.flagText)

@@ -104,8 +104,8 @@ final class JSEnvironmentName {
             cache.pointee.generalEpoch == interpreter.bindingEpoch,
             JSScope.layoutID(of: frame.pointee.scope) == generalLayout
         else { return nil }
-        if let value = interpreter.globalObject.storage.dataValue(
-            slot: cache.pointee.globalSlot,
+        if let value = interpreter.globalObject.storedData(
+            at: cache.pointee.globalSlot,
             expecting: packed
         ) {
             return value
@@ -133,7 +133,7 @@ final class JSEnvironmentName {
                 cache.pointee.generalEpoch = interpreter.bindingEpoch
                 let isGlobal = current === interpreter.globalObjectScope
                 cache.pointee.globalSlot =
-                    isGlobal ? interpreter.globalObject.storage.slotIndex(for: packed) ?? -1 : -1
+                    isGlobal ? interpreter.globalObject.storedIndex(packed: packed) ?? -1 : -1
                 return nil
             }
             if let index = current.bindings.slotIndex(for: packed) {

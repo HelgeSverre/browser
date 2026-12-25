@@ -366,14 +366,7 @@ extension JSObject: JSReferenceHolder {
             elements.claimStorage()
             for element in elements { graph.visit(element) }
         }
-        if !storage.isEmpty {
-            storage.claimStorage()
-            storage.forEachValue { graph.visit($0) }
-        }
-        if !symbolStorage.isEmpty {
-            symbolStorage.claimStorage()
-            for property in symbolStorage.values { graph.visit(property) }
-        }
+        visitStored(&graph)
         if !privateElements.isEmpty {
             privateElements.claimStorage()
             for property in privateElements.values { graph.visit(property) }
