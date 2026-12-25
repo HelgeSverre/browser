@@ -175,7 +175,12 @@ final class DocumentInteraction {
     private var press: (path: [Node], button: Int, asksForContextMenu: Bool)?
     private var keyboardPress: [Node] = []
     private var pendingChanges: UserActionState = []
-    private var selectSession: SelectSession?
+    private var selectSession: SelectSession? {
+        didSet {
+            oldValue?.select.userActionState.remove(.pickerOpen)
+            selectSession?.select.userActionState.insert(.pickerOpen)
+        }
+    }
     private let listBox = ListBoxInteraction()
     private weak var pressedListBox: Node?
     let pointerCapture = PointerCapture()

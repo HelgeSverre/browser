@@ -66,6 +66,12 @@ extension Node {
         userActionState.contains(.interacted) ? constraintValidity : nil
     }
 
+    /// Selectors §12.6. Lists and other controls without a picker are never open.
+    package var isOpen: Bool {
+        if isHTMLDetails || isHTMLDialog { return self["open"] != nil }
+        return userActionState.contains(.pickerOpen)
+    }
+
     /// A user's committed choice counts for `:user-valid` before its events run.
     package func dispatchUserInputAndChange() throws(DOMEventError) {
         userActionState.insert(.interacted)

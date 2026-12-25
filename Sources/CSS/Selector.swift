@@ -925,6 +925,7 @@ private enum Condition: Sendable {
             case "placeholder-shown": return node.showsPlaceholder
             case "default": return node.isDefaultControl
             case "in-range", "out-of-range": return node.isInRange == (name == "in-range")
+            case "open": return node.isOpen
             case "disabled", "enabled":
                 guard node.namespace == .html else { return false }
                 switch node.tag {
@@ -1736,7 +1737,7 @@ private let userActionClasses: [String: UserActionState] = [
 
 /// The states whose change can alter the match without a change to the tree.
 private let elementStates: [String: UserActionState] = [
-    "invalid": .controlValue, "placeholder-shown": .controlValue,
+    "invalid": .controlValue, "open": .pickerOpen, "placeholder-shown": .controlValue,
     "user-invalid": [.controlValue, .interacted],
     "user-valid": [.controlValue, .interacted], "valid": .controlValue,
 ]

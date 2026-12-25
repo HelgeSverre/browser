@@ -37,6 +37,8 @@ import Testing
         (":out-of-range", "low noon"),
         ("fieldset:has(:placeholder-shown) :default", "early"),
         ("input[min]:not(:in-range, :out-of-range)", "barred"),
+        (":open", "shown dialog"),
+        ("details:not(:open)", "folded"),
         (":user-valid, :user-invalid", ""),
     ])
     func stateSelectorsMatchTheControlsTheyDescribe(selector: String, expected: String) throws {
