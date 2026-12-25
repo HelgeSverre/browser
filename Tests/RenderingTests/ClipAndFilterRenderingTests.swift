@@ -683,4 +683,98 @@ struct ClipAndFilterRenderingTests {
             .max() ?? 0
         #expect(maxBlueShadowAlpha > 110 && maxBlueShadowAlpha < 140)
     }
+
+    @Test("clip-path: url(#id) and mask: url(#id) apply inline SVG clipPath and mask definitions")
+    func svgClipPathAndMaskReferences() throws {
+        let html = """
+            <svg width="0" height="0" style="position:absolute">
+              <defs>
+                <clipPath id="ClipUser">
+                  <rect x="0" y="0" width="10" height="20"/>
+                  <rect x="10" y="10" width="10" height="10"/>
+                </clipPath>
+                <clipPath id="ClipBBox" clipPathUnits="objectBoundingBox">
+                  <rect x="0.5" y="0" width="0.5" height="0.5"/>
+                </clipPath>
+                <clipPath id="ClipCycle">
+                  <use href="#ClipCycle"/>
+                  <rect x="0" y="0" width="10" height="20"/>
+                </clipPath>
+                <mask id="MaskLum" maskUnits="userSpaceOnUse" x="0" y="0" width="20" height="20">
+                  <rect x="0" y="0" width="10" height="20" fill="white"/>
+                  <rect x="10" y="0" width="10" height="10" fill="#808080"/>
+                  <rect x="10" y="10" width="10" height="10" fill="black"/>
+                </mask>
+                <mask id="MaskBBox" maskContentUnits="objectBoundingBox">
+                  <rect x="0" y="0.5" width="0.5" height="0.5" fill="white"/>
+                </mask>
+                <mask id="MaskAlpha" mask-type="alpha" maskUnits="userSpaceOnUse" x="0" y="0" width="20" height="20">
+                  <rect x="0" y="0" width="10" height="20" fill="black"/>
+                </mask>
+                <mask id="MaskCycle" maskUnits="userSpaceOnUse" x="0" y="0" width="20" height="20">
+                  <use href="#MaskCycle"/>
+                  <rect x="0" y="0" width="10" height="20" fill="white"/>
+                </mask>
+              </defs>
+            </svg>
+            <div class="box" style="left:0; clip-path:url(#ClipUser)"></div>
+            <div class="box" style="left:20px; clip-path:url(#ClipBBox)"></div>
+            <div class="box" style="left:40px; clip-path:url(#clipuser)"></div>
+            <div class="box" style="left:60px; clip-path:url(#ClipCycle)"></div>
+            <div class="box" style="left:0; top:20px; mask:url(#MaskLum)"></div>
+            <div class="box" style="left:20px; top:20px; mask-image:url(#MaskBBox)"></div>
+            <div class="box" style="left:40px; top:20px; mask:url(#MaskAlpha)"></div>
+            <div class="box" style="left:60px; top:20px; mask:url(#MaskCycle)"></div>
+            """
+        let css = """
+            body { margin: 0; background: white }
+            .box { position: absolute; top: 0; width: 20px; height: 20px; background: rgb(255, 0, 0) }
+            """
+        let size = CGSize(width: 80, height: 40)
+        let red: [UInt8] = [255, 0, 0, 255]
+        let white: [UInt8] = [255, 255, 255, 255]
+
+        func verify(_ img: CGImage) {
+            // clip-path: url(#ClipUser) (userSpaceOnUse, two rects)
+            #expect(pixel(img, x: 5, y: 5) == red)
+            #expect(pixel(img, x: 15, y: 5) == white)
+            #expect(pixel(img, x: 15, y: 15) == red)
+
+            // clip-path: url(#ClipBBox) (objectBoundingBox, top-right quadrant)
+            #expect(pixel(img, x: 25, y: 5) == white)
+            #expect(pixel(img, x: 35, y: 5) == red)
+            #expect(pixel(img, x: 35, y: 15) == white)
+
+            // Case-sensitive ID mismatch (#clipuser != #ClipUser) leaves element unclipped
+            #expect(pixel(img, x: 55, y: 5) == red)
+
+            // Recursive <use href="#ClipCycle"> terminates cleanly and still clips
+            #expect(pixel(img, x: 65, y: 5) == red)
+            #expect(pixel(img, x: 75, y: 5) == white)
+
+            // mask: url(#MaskLum) (luminance: white=opaque, gray=partial, black=transparent)
+            #expect(pixel(img, x: 5, y: 25) == red)
+            let grayMasked = pixel(img, x: 15, y: 25)
+            #expect(grayMasked[0] == 255 && grayMasked[1] > 150 && grayMasked[1] < 240)
+            #expect(pixel(img, x: 15, y: 35) == white)
+
+            // mask-image: url(#MaskBBox) (maskContentUnits="objectBoundingBox", bottom-left quadrant)
+            #expect(pixel(img, x: 25, y: 25) == white)
+            #expect(pixel(img, x: 25, y: 35) == red)
+            #expect(pixel(img, x: 35, y: 35) == white)
+
+            // mask: url(#MaskAlpha) (mask-type="alpha": opaque black masks in!)
+            #expect(pixel(img, x: 45, y: 25) == red)
+            #expect(pixel(img, x: 55, y: 25) == white)
+
+            // Recursive <use href="#MaskCycle"> terminates cleanly and still masks
+            #expect(pixel(img, x: 65, y: 25) == red)
+            #expect(pixel(img, x: 75, y: 25) == white)
+        }
+
+        verify(try render(html, css: css, size: size, metal: false))
+        if MTLCreateSystemDefaultDevice() != nil {
+            verify(try render(html, css: css, size: size, metal: true))
+        }
+    }
 }

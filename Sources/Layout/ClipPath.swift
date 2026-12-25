@@ -1,5 +1,7 @@
 import CSS
 import CoreGraphics
+import DOM
+import Foundation
 import Graphics
 
 /// The used shape of a `clip-path`. Rounded rectangles and ellipses clip without an isolated surface.
@@ -84,7 +86,94 @@ extension Box {
         case .commands(let commands, let from, let evenOdd):
             guard let path = geometry.path(commands, from: from) else { return nil }
             return BoxClip(bounds: path.boundingBoxOfPath, outline: .path(path, evenOdd: evenOdd))
+        case .url(let url):
+            return svgClipPath(url, in: reference)
         }
+    }
+
+    private func svgClipPath(_ url: String, in reference: CGRect) -> BoxClip? {
+        guard let clipElement = svgFragmentElement(url, tag: "clippath", from: node) else { return nil }
+        let units = (svgAttribute(clipElement, "clipPathUnits") ?? "userSpaceOnUse").lowercased()
+        let isObjectBBox = units == "objectboundingbox"
+        let viewport = isObjectBBox ? CGSize(width: 1, height: 1) : reference.size
+        var rootTransform = CGAffineTransform(translationX: reference.minX, y: reference.minY)
+        if isObjectBBox {
+            rootTransform = rootTransform.scaledBy(x: reference.width, y: reference.height)
+        }
+        let combined = CGMutablePath()
+        var visited: Set<ObjectIdentifier> = [ObjectIdentifier(clipElement)]
+        var evenOdd = false
+        let baseLengths = SVGLengthContext(viewport: viewport, lengths: lengths)
+
+        func collect(from element: Node, transform: CGAffineTransform) {
+            for child in element.children where child.isElement {
+                let tag = child.tag.lowercased()
+                let childTransform = SVGImage.transform(of: child).concatenating(transform)
+                if tag == "g" {
+                    let id = ObjectIdentifier(child)
+                    guard visited.insert(id).inserted else { continue }
+                    collect(from: child, transform: childTransform)
+                    visited.remove(id)
+                    continue
+                }
+                if tag == "use" {
+                    guard let href = child["href"] ?? child["xlink:href"],
+                        let target = svgFragmentElement(href, tag: nil, from: child)
+                    else { continue }
+                    let id = ObjectIdentifier(target)
+                    guard visited.insert(id).inserted else { continue }
+                    let dx = child["x"].flatMap { baseLengths.value($0, .horizontal) } ?? 0
+                    let dy = child["y"].flatMap { baseLengths.value($0, .vertical) } ?? 0
+                    let useTransform = CGAffineTransform(translationX: dx, y: dy).concatenating(
+                        childTransform
+                    )
+                    if target.tag.lowercased() == "g" {
+                        collect(from: target, transform: useTransform)
+                    } else {
+                        appendShape(target, transform: useTransform)
+                    }
+                    visited.remove(id)
+                    continue
+                }
+                appendShape(child, transform: childTransform)
+            }
+        }
+
+        func appendShape(_ element: Node, transform: CGAffineTransform) {
+            guard
+                let path = SVGImage.path(
+                    for: element,
+                    number: { attr, axis in
+                        element[attr].flatMap { baseLengths.value($0, axis) }
+                    }
+                ), !path.isEmpty
+            else { return }
+            if svgClipRuleIsEvenOdd(element) { evenOdd = true }
+            combined.addPath(path, transform: transform)
+        }
+
+        collect(from: clipElement, transform: rootTransform)
+        guard !combined.isEmpty else {
+            return BoxClip(bounds: .zero, outline: .path(combined, evenOdd: false))
+        }
+        let bounds = combined.boundingBoxOfPath
+        return BoxClip(bounds: bounds, outline: .path(combined, evenOdd: evenOdd))
+    }
+
+    private func svgClipRuleIsEvenOdd(_ element: Node) -> Bool {
+        if let attr = svgAttribute(element, "clip-rule"), attr.lowercased() == "evenodd" { return true }
+        if let inline = element["style"], inline.lowercased().contains("clip-rule") {
+            for part in inline.split(separator: ";") {
+                let pair = part.split(separator: ":", maxSplits: 1)
+                if pair.count == 2,
+                    pair[0].trimmingCharacters(in: .whitespaces).lowercased() == "clip-rule",
+                    pair[1].trimmingCharacters(in: .whitespaces).lowercased() == "evenodd"
+                {
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     private func referenceBox(_ box: CSSClipPath.ReferenceBox, in frame: CGRect) -> CGRect {
@@ -296,4 +385,28 @@ private struct ShapeGeometry {
         }
         return path
     }
+}
+
+/// Resolves a same-document `#id` fragment URL to an element matching `tag`
+/// (case-insensitively when `tag` is non-nil). Preserves fragment case sensitivity.
+func svgFragmentElement(_ reference: String, tag: String?, from node: Node) -> Node? {
+    guard reference.first == "#" else { return nil }
+    let rawID = String(reference.dropFirst())
+    guard !rawID.isEmpty else { return nil }
+    let scope = node.root(composed: false)
+    func lookup(_ id: String) -> Node? {
+        scope.elementByID(.unicode(id)) ?? (scope.isElement && scope["id"] == id ? scope : nil)
+    }
+    guard
+        let found = lookup(rawID)
+            ?? rawID.removingPercentEncoding.flatMap({ $0 == rawID ? nil : lookup($0) })
+    else { return nil }
+    if let tag, found.tag.lowercased() != tag { return nil }
+    return found
+}
+
+/// Case-insensitive attribute lookup for SVG elements parsed by either HTML or XML parsers.
+func svgAttribute(_ element: Node, _ name: String) -> String? {
+    if let exact = element[name] { return exact }
+    return element[name.lowercased()]
 }
