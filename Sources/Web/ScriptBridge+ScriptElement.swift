@@ -1,4 +1,5 @@
 import DOM
+import Foundation
 import JavaScript
 import Networking
 
@@ -144,23 +145,32 @@ extension ScriptBridge {
             processImportMap(script)
             return
         }
-        guard case .classic = script.kind else { return }
+        if case .module(let credentials) = script.kind {
+            // An inline module that a policy stops fires no event.
+            if case .inline(let text) = script.source, !allowsInlineScript(text, script, element: node) {
+                return
+            }
+            let base = documentBaseURL.flatMap { URL(string: $0.href) } ?? location.url
+            loader.enqueueModule(
+                script,
+                entry: Result {
+                    try modules.prepareEntry(script, at: base, credentials: credentials, policy: policy)
+                },
+                element: node,
+                base: location.url,
+                credentials: credentials,
+                policy: policy,
+                now: timers.now()
+            )
+            return
+        }
         switch script.source {
         case .external(let source):
             // Capture both the URL and fetch settings before later mutations.
             let address = source.isEmpty ? "" : URLRecord.parse(source, base: documentBaseURL)?.href ?? ""
             loader.enqueue(script, element: node, address: address, base: location.url, policy: policy)
         case .inline(let text):
-            guard policy.allowsInlineScript(text, options: script.options) else {
-                reportHandlerDiagnostic(.scriptPolicyRejected)
-                reportInlineViolation(
-                    of: "script-src-elem",
-                    source: text,
-                    options: script.options,
-                    element: node
-                )
-                return
-            }
+            guard allowsInlineScript(text, script, element: node) else { return }
             // Insertion runs a classic script synchronously. Preparation has
             // already marked it started, including during nested DOM operations.
             runWithCheckpoint(at: node) {
@@ -173,6 +183,13 @@ extension ScriptBridge {
                 }
             }
         }
+    }
+
+    private func allowsInlineScript(_ text: String, _ script: DocumentScript, element: Node) -> Bool {
+        if policy.allowsInlineScript(text, options: script.options) { return true }
+        reportHandlerDiagnostic(.scriptPolicyRejected)
+        reportInlineViolation(of: "script-src-elem", source: text, options: script.options, element: element)
+        return false
     }
 
     func processImportMap(_ script: DocumentScript) {

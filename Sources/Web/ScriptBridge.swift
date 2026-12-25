@@ -391,7 +391,11 @@ final class ScriptBridge {
         loader.installModules(
             modules,
             baseURL: { [weak self] in self?.documentBaseURL.flatMap { URL(string: $0.href) } },
-            referrerPolicy: { [weak self] in self?.policy.referrerPolicy ?? .noReferrer }
+            referrerPolicy: { [weak self] in self?.policy.referrerPolicy ?? .noReferrer },
+            didReject: { [weak self] request in
+                guard let self else { return }
+                reportScriptViolation(of: request.url, options: request.referrer.options, under: policy)
+            }
         )
         fetches.reporting?.document = document
         if let timing = policy.network?.timing {
@@ -702,7 +706,7 @@ final class ScriptBridge {
         nextTaskDeadline.map { $0 <= timers.now() } ?? false
     }
 
-    func runNextTask(session: BrowserSession, execute: (Node, Result<Response, Error>) throws -> Void) throws
+    func runNextTask(session: BrowserSession, execute: (Node, DocumentLoader.Delivery) throws -> Void) throws
     {
         let giveOthersTurn = lastTaskWasMedia
         lastTaskWasMedia = false

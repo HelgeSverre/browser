@@ -81,7 +81,7 @@ struct ResourceLoadingTests {
                 document.head.append(container.cloneNode(true));
                 document.head.appendChild(container.firstChild);
                 document.head.lastChild.outerHTML = '<script src=/replacement.js><'+'/script>';
-                for (const type of ['module', 'text/plain', ' ']) {
+                for (const type of ['text/plain', ' ']) {
                   const block = document.createElement('script');
                   block.type = type;
                   block.src = '/ignored.js';
@@ -238,6 +238,78 @@ struct ResourceLoadingTests {
         )
         try await page.prepare(session: session)
         #expect(page.title == "/missing:error/nested:error/specifier:load/ready/complete")
+    }
+
+    /// HTML §4.12.1.1 "prepare the script element". The scripts marked in order run in order.
+    @Test func insertedModulesRunWithTheirDependencies() async throws {
+        let session = moduleSession()
+        let page = Page(
+            html: Self.scriptEventLog + """
+                <script>
+                const insert = (id, properties, inOrder) => {
+                  const script = document.createElement('script');
+                  Object.assign(script, { id, type: 'module', onload: seen, onerror: seen }, properties);
+                  if (inOrder) script.async = false;
+                  document.head.append(script);
+                };
+                insert('entry', { src: '/entry.js' }, true);
+                insert('classic', { type: '', src: '/logs.js' }, true);
+                insert('inline', { text: "import { shared } from '/shared.js'; log('inline ' + shared)" }, true);
+                insert('nested', { src: '/fails.js' }, true);
+                insert('missing', { text: "import '/missing.js'; log('unreachable')" }, true);
+                insert('invalid', { src: '/invalid.js' }, true);
+                insert('empty', { src: '' }, true);
+                insert('any', { src: '/logs.js' });
+                log('inserted');
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        try await page.prepare(session: session)
+        try await drainImports(on: page, session: session)
+        let title = page.title
+        #expect(title.hasPrefix("/inserted"))
+        #expect(title.hasSuffix("/complete"))
+        #expect(!title.contains("unreachable"))
+        let inOrder = [
+            "child/shared", "/entry:load", "/classic:load", "/inline shared", "/nested:error",
+            "/missing:error",
+            "/invalid:load", "/empty:error",
+        ]
+        let positions = inOrder.map { title.range(of: $0)?.lowerBound }
+        #expect(!positions.contains(nil), "\(title)")
+        #expect(positions.compactMap { $0 } == positions.compactMap { $0 }.sorted(), "\(title)")
+        #expect(title.contains("/any:load"))
+        #expect(ModuleLoadingProtocol.paths.count { $0 == "/shared.js" } == 1)
+    }
+
+    /// CSP §4.1.2. The violation of a request has no element.
+    @Test(arguments: [
+        "<script src=/active.js></script>", "<script defer src=/active.js></script>",
+        "<script type=module src=/active.js></script>",
+        "<script nonce=n>const s = document.createElement('script'); s.src = '/active.js'; document.head.append(s)</script>",
+        """
+        <script nonce=n>
+        const s = document.createElement('script'); s.type = 'module'; s.src = '/active.js'; document.head.append(s)
+        </script>
+        """,
+    ])
+    func blockedExternalScriptsReportTheirPolicy(markup: String) async throws {
+        let session = moduleSession()
+        let page = Page(
+            html: """
+                <title></title><script nonce=n>
+                document.addEventListener('securitypolicyviolation', event => document.title +=
+                  [event.target.nodeName, event.effectiveDirective, event.blockedURI, event.originalPolicy].join('|'));
+                </script>
+                """ + markup,
+            url: URL(string: "https://example.test/")!
+        )
+        let policy = "script-src 'nonce-n'"
+        try await page.prepare(session: session, policyHeaders: [policy, "script-src * 'unsafe-inline'"])
+        try await drainImports(on: page, session: session)
+        #expect(page.title == "#document|script-src-elem|https://example.test/active.js|\(policy)")
+        #expect(ModuleLoadingProtocol.paths.isEmpty)
     }
 
     @Test func rejectedInlineScriptsFireNoEvents() async throws {
@@ -2273,6 +2345,13 @@ struct ResourceLoadingTests {
                   const badSvg = new Image();
                   badSvg.src = 'data:image/svg+xml,not-valid-svg';
                   checkReject('bad-svg', badSvg.decode(), 'EncodingError');
+                  const root = 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="8" height="9"';
+                  const openSvg = new Image();
+                  openSvg.src = root + '><rect/>';
+                  checkReject('open-svg', openSvg.decode(), 'EncodingError');
+                  const emptySvg = new Image();
+                  emptySvg.src = root + '/>';
+                  jobs.push(emptySvg.decode().then(() => out.push('empty-svg:' + emptySvg.naturalWidth)));
 
                   // data:image/svg+xml (raw markup and percent-encoded with spaces) and data:image/png;base64.
                   const svgRaw = new Image();
@@ -2335,6 +2414,8 @@ struct ResourceLoadingTests {
         #expect(parts.contains("inert:EncodingError"))
         #expect(parts.contains("bad-png:true"))
         #expect(parts.contains("bad-svg:EncodingError"))
+        #expect(parts.contains("open-svg:EncodingError"))
+        #expect(parts.contains("empty-svg:8"))
         #expect(parts.contains("svg-raw:true:5x3"))
         #expect(parts.contains("svg-raw-again:true"))
         #expect(parts.contains("svg-esc:true:7x2"))
@@ -2345,13 +2426,6 @@ struct ResourceLoadingTests {
         page.close()
     }
 
-                  const root = 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="8" height="9"';
-                  const openSvg = new Image();
-                  openSvg.src = root + '><rect/>';
-                  checkReject('open-svg', openSvg.decode(), 'EncodingError');
-                  const emptySvg = new Image();
-                  emptySvg.src = root + '/>';
-                  jobs.push(emptySvg.decode().then(() => out.push('empty-svg:' + emptySvg.naturalWidth)));
     @Test func imageDecodeHandlesInFlightNetworkConcurrencyAndSourceMutation() async throws {
         ResourceWindowProtocol.reset()
         defer { ResourceWindowProtocol.reset() }
@@ -2414,8 +2488,6 @@ struct ResourceLoadingTests {
                     const ephemeral = new Image();
                     ephemeral.src = '/ephemeral.svg';
                     jobs.push(
-        #expect(parts.contains("open-svg:EncodingError"))
-        #expect(parts.contains("empty-svg:8"))
                       ephemeral.decode().then((v) => {
                         out.push('ephemeral:' + (v === undefined) + ':' + ephemeral.naturalWidth);
                       })
