@@ -43,6 +43,7 @@ extension Node {
         case "summary":
             return parent?.tag == "details" && parent?.children.first(where: { $0.tag == "summary" }) === self
         default:
+            if nodeDocument?.designMode == true { return true }
             guard let editable = self["contenteditable"]?.lowercased() else { return false }
             return ["", "true", "plaintext-only"].contains(editable)
         }

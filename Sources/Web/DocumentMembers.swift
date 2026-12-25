@@ -68,6 +68,24 @@ extension ScriptBridge {
             guard case .object(let view) = try view(of: state.framePage) else { return .null }
             return try context.property("customElements", of: .object(view))
         }
+        prototype.accessor(
+            "designMode",
+            get: { [weak self] receiver in
+                guard let self else { return .undefined }
+                let doc = try wrappedParent(receiver, as: .document)
+                return .string(doc.designMode ? "on" : "off")
+            },
+            set: { [weak self] receiver, value in
+                guard let self else { return }
+                let doc = try wrappedParent(receiver, as: .document)
+                let keyword = try context.string(value).asciiLowercased
+                guard keyword == "on" || keyword == "off" else { return }
+                let enabled = keyword == "on"
+                guard doc.designMode != enabled else { return }
+                doc.designMode = enabled
+                if doc === document { needsLayout = true }
+            }
+        )
         installTimeline(on: prototype)
         installAll(on: prototype)
     }

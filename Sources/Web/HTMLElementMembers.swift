@@ -142,7 +142,8 @@ extension Node {
     }
 
     /// An element without its own state follows the nearest ancestor that has one.
-    fileprivate var isEditable: Bool {
+    var isEditable: Bool {
+        if namespace == .html, nodeDocument?.designMode == true { return true }
         for ancestor in elementAncestors where ancestor.namespace == .html {
             if let state = ancestor.editingState { return state != .disabled }
         }

@@ -123,6 +123,7 @@ public final class Node: DOMEventTarget {
     /// tree order. Modal dialogs and fullscreen elements both participate.
     var topLayerNodes: [WeakNode] = []
     var isFullscreen = false
+    package var designMode = false
     weak var storedFullscreenElement: Node?
     var popoverState: PopoverState?
     /// The popover under the pointer when its button went down.
