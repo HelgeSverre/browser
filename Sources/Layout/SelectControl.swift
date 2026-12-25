@@ -8,6 +8,7 @@ import Graphics
 final class SelectControl {
     let label: String
     let widestLabel: Double
+    let selectedLabelWidth: Double
     private let indicatorWidth: CGFloat
     private var indicator: CGImage?
 
@@ -15,21 +16,29 @@ final class SelectControl {
         if box.node.isListBox {
             label = ""
             indicatorWidth = 0
-            widestLabel = box.children.reduce(0) { widest, row in
+            let widest = box.children.reduce(0) { widest, row in
                 max(widest, ceil(engine.textWidth(row.rowLabel, box: row)) + row.rowIndent + 4)
             }
+            widestLabel = widest
+            selectedLabelWidth = widest
             return
         }
         var widest = 0.0
+        var selectedWidth = 0.0
         var selected: String?
         for option in box.node.options {
             let label = option.optionLabel
-            if selected == nil && option.optionSelected { selected = label }
             let indent = option.optionGroup == nil ? 0 : ceil(box.fontSize)
-            widest = max(widest, ceil(engine.textWidth(label, box: box)) + indent)
+            let width = ceil(engine.textWidth(label, box: box)) + indent
+            if selected == nil && option.optionSelected {
+                selected = label
+                selectedWidth = width
+            }
+            widest = max(widest, width)
         }
         self.label = selected ?? ""
         widestLabel = widest
+        selectedLabelWidth = selectedWidth
         let native =
             box["appearance"] != "none" && box["-webkit-appearance"] != "none"
             && box.node.isDropDownSelect

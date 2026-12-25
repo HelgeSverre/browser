@@ -299,6 +299,8 @@ enum CSSPropertyValue {
             return keyword(input, in: ["auto", "balance", "balance-all"])
         case "column-span":
             return keyword(input, in: ["none", "all"])
+        case "field-sizing":
+            return keyword(input, in: ["fixed", "content"])
         case "break-inside":
             return keyword(input, in: ["auto", "avoid", "avoid-page", "avoid-column"])
         case "break-before", "break-after":

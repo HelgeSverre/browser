@@ -886,6 +886,220 @@ final class RendererTests: XCTestCase {
         XCTAssertEqual(rgbaBytes(try MetalRenderer().render(list)), rgbaBytes(image))
     }
 
+    func testFieldsetNotchesTopBorderBehindRenderedLegendInBothRenderers() throws {
+        let document = HTMLParser.parse(
+            """
+            <!doctype html>
+            <body>
+              <fieldset id="custom"><legend id="leg"></legend><div id="content"></div></fieldset>
+              <fieldset id="plain"><div id="pcontent"></div></fieldset>
+            </body>
+            """
+        )
+        let list = LayoutEngine.render(
+            document,
+            css: """
+                body { margin: 0; background: white; }
+                fieldset { margin: 0; }
+                #custom { width: 100px; border: 4px solid rgb(255, 0, 0); padding: 8px; background: white; }
+                #leg { width: 40px; height: 16px; padding: 0; background: transparent; }
+                #content { height: 20px; }
+                #plain { width: 100px; border: 4px solid rgb(0, 0, 255); padding: 8px; background: white; }
+                #pcontent { height: 10px; }
+                """,
+            viewport: CGSize(width: 140, height: 120)
+        ).displayList
+        let software = try SoftwareRenderer.render(list)
+
+        let red: [UInt8] = [255, 0, 0, 255]
+        let blue: [UInt8] = [0, 0, 255, 255]
+        let white: [UInt8] = [255, 255, 255, 255]
+
+        func check(_ image: CGImage) {
+            // Legend height is 16px over a 4px border, so painted top border sits at y = 6..9.
+            XCTAssertEqual(pixel(image, x: 4, y: 2), white)
+            XCTAssertEqual(pixel(image, x: 4, y: 7), red)
+            XCTAssertEqual(pixel(image, x: 80, y: 7), red)
+            // Top border is notched behind the legend (x = 12..51).
+            XCTAssertEqual(pixel(image, x: 30, y: 7), white)
+            // Left border stays continuous along the shifted border box.
+            XCTAssertEqual(pixel(image, x: 2, y: 20), red)
+            // Custom fieldset total height is 56px, so plain fieldset top border sits at y = 56..59.
+            XCTAssertEqual(pixel(image, x: 30, y: 57), blue)
+        }
+
+        check(software)
+        try requireMetal()
+        let metal = try MetalRenderer().render(list)
+        check(metal)
+        XCTAssertEqual(rgbaBytes(metal), rgbaBytes(software))
+    }
+
+    func testWrappedInlineOutlineJoinsWithoutInteriorSeamInBothRenderers() throws {
+        let document = HTMLParser.parse(
+            "<!doctype html><body><span>aaaa<br>aaaa<br>aa</span></body>"
+        )
+        let list = LayoutEngine.render(
+            document,
+            css: """
+                body { margin: 10px; background: white; font: 16px/16px monospace; }
+                span { color: transparent; outline: 2px solid rgb(255, 0, 0); outline-offset: 0; }
+                """,
+            viewport: CGSize(width: 120, height: 80)
+        ).displayList
+        let software = try SoftwareRenderer.render(list)
+        let red: [UInt8] = [255, 0, 0, 255]
+        let white: [UInt8] = [255, 255, 255, 255]
+
+        func check(_ image: CGImage) {
+            // Outer top border (just above line 1) and outer bottom border (just below line 3) are red.
+            XCTAssertEqual(pixel(image, x: 20, y: 9), red)
+            XCTAssertEqual(pixel(image, x: 20, y: 58), red)
+            // Interior seam between abutting lines 1 and 2 (x = 20, y = 26) must be white (no red stroke).
+            XCTAssertEqual(pixel(image, x: 20, y: 26), white)
+            // Outer right edge of line 1 and left edge of line 2 are red.
+            XCTAssertEqual(pixel(image, x: 9, y: 32), red)
+        }
+
+        check(software)
+        try requireMetal()
+        let metal = try MetalRenderer().render(list)
+        check(metal)
+        XCTAssertEqual(rgbaBytes(metal), rgbaBytes(software))
+    }
+
+    func testGradientColorInterpolationSpacesMatchInBothRenderers() throws {
+        let document = HTMLParser.parse(
+            """
+            <!doctype html>
+            <body>
+              <div id="short"></div>
+              <div id="long"></div>
+              <div id="oklch"></div>
+              <div id="p3"></div>
+              <div id="modern"></div>
+              <div id="fade"></div>
+            </body>
+            """
+        )
+        let list = LayoutEngine.render(
+            document,
+            css: """
+                body { margin: 0; background: white; }
+                div { width: 41px; height: 4px; }
+                #short { background-image: linear-gradient(to right in hsl shorter hue, red, blue); }
+                #long { background-image: linear-gradient(in hsl longer hue to right, red, blue); }
+                #oklch { background-image: linear-gradient(in oklch to right, red, blue); }
+                #p3 { background-image: radial-gradient(in display-p3, red, blue); }
+                #modern { background-image: linear-gradient(to right, oklch(0.627955 0.257683 29.233885), oklch(0.452014 0.313214 264.052021)); }
+                #fade { background-image: linear-gradient(to right in oklch, transparent, red); }
+                """,
+            viewport: CGSize(width: 41, height: 24)
+        ).displayList
+        let software = try SoftwareRenderer.render(list)
+
+        func check(_ image: CGImage) {
+            // Shorter hue 0->240 passes through magenta (r & b high, g low).
+            let shortMid = pixel(image, x: 20, y: 1)
+            XCTAssertGreaterThan(shortMid[0], 220)
+            XCTAssertLessThan(shortMid[1], 30)
+            XCTAssertGreaterThan(shortMid[2], 220)
+
+            // Longer hue 0->240 passes through green (g high, r & b low).
+            let longMid = pixel(image, x: 20, y: 5)
+            XCTAssertLessThan(longMid[0], 30)
+            XCTAssertGreaterThan(longMid[1], 220)
+            XCTAssertLessThan(longMid[2], 30)
+
+            // Explicit `in oklch` and default non-legacy `oklab` both produce smooth non-black midpoints.
+            let oklchMid = pixel(image, x: 20, y: 9)
+            XCTAssertGreaterThan(Int(oklchMid[0]) + Int(oklchMid[1]) + Int(oklchMid[2]), 180)
+            let modernMid = pixel(image, x: 20, y: 17)
+            XCTAssertGreaterThan(modernMid[0], 100)
+            XCTAssertGreaterThan(modernMid[2], 100)
+
+            // Radial display-p3 paints red center transitioning smoothly toward blue edge.
+            let p3Center = pixel(image, x: 20, y: 13)
+            let p3Edge = pixel(image, x: 0, y: 13)
+            XCTAssertGreaterThan(p3Center[0], p3Center[2])
+            XCTAssertGreaterThan(p3Edge[2], p3Edge[0])
+
+            // Transparent -> red in oklch produces clean tinted white-over-red blend with zero black fringe.
+            let fadeMid = pixel(image, x: 20, y: 21)
+            XCTAssertGreaterThan(fadeMid[0], 230)
+            XCTAssertGreaterThan(fadeMid[1], 80)
+        }
+
+        check(software)
+        try requireMetal()
+        let metal = try MetalRenderer().render(list)
+        check(metal)
+        let softwareBytes = rgbaBytes(software)
+        let metalBytes = rgbaBytes(metal)
+        XCTAssertEqual(metalBytes.count, softwareBytes.count)
+        let maxDiff = zip(metalBytes, softwareBytes).map { abs(Int($0) - Int($1)) }.max() ?? 0
+        XCTAssertLessThanOrEqual(maxDiff, 1)
+    }
+
+    func testLegacyWebKitGradientsPaintWithLegacyDirectionsInBothRenderers() throws {
+        let document = HTMLParser.parse(
+            """
+            <!doctype html>
+            <body>
+              <div id="angle"></div>
+              <div id="side"></div>
+              <div id="rep"></div>
+              <div id="rad"></div>
+              <div id="oldlin"></div>
+              <div id="oldrad"></div>
+            </body>
+            """
+        )
+        let list = LayoutEngine.render(
+            document,
+            css: """
+                body { margin: 0; background: white; }
+                div { width: 40px; height: 8px; }
+                #angle { background-image: -webkit-linear-gradient(0deg, red, blue); }
+                #side { background-image: -webkit-linear-gradient(top, red, blue); }
+                #rep { background-image: -webkit-repeating-linear-gradient(left, red 0px, red 10px, blue 10px, blue 20px); }
+                #rad { background-image: -webkit-radial-gradient(10px 4px, circle contain, red, blue); }
+                #oldlin { background-image: -webkit-gradient(linear, 0 0, 40 0, from(red), color-stop(50%, green), to(blue)); }
+                #oldrad { background-image: -webkit-gradient(radial, 20 4, 0, 20 4, 20, from(red), to(blue)); }
+                """,
+            viewport: CGSize(width: 40, height: 48)
+        ).displayList
+        let software = try SoftwareRenderer.render(list)
+
+        func check(_ image: CGImage) {
+            // -webkit-linear-gradient(0deg, red, blue): 0deg = East -> left red, right blue.
+            XCTAssertGreaterThan(pixel(image, x: 1, y: 4)[0], 220)
+            XCTAssertGreaterThan(pixel(image, x: 38, y: 4)[2], 220)
+            // -webkit-linear-gradient(top, red, blue): starts at top -> top red, bottom blue.
+            XCTAssertGreaterThan(pixel(image, x: 20, y: 8)[0], 220)
+            XCTAssertGreaterThan(pixel(image, x: 20, y: 15)[2], 220)
+            // -webkit-repeating-linear-gradient(left, ...): repeats at 20px.
+            XCTAssertEqual(pixel(image, x: 5, y: 20), [255, 0, 0, 255])
+            XCTAssertEqual(pixel(image, x: 15, y: 20), [0, 0, 255, 255])
+            XCTAssertEqual(pixel(image, x: 25, y: 20), [255, 0, 0, 255])
+            // -webkit-radial-gradient(10px 4px, circle contain, red, blue): radius 4px -> pixel (10.5, 4.5) is ~0.7px from center (r=210), x=15 is pure blue.
+            XCTAssertGreaterThan(pixel(image, x: 10, y: 28)[0], 200)
+            XCTAssertEqual(pixel(image, x: 15, y: 28), [0, 0, 255, 255])
+            // -webkit-gradient(linear, 0 0, 40 0, from(red), color-stop(50%, green), to(blue)).
+            XCTAssertGreaterThan(pixel(image, x: 1, y: 36)[0], 220)
+            XCTAssertGreaterThan(pixel(image, x: 20, y: 36)[1], 100)
+            XCTAssertGreaterThan(pixel(image, x: 38, y: 36)[2], 220)
+            // -webkit-gradient(radial, 20 4, 0, 20 4, 20, from(red), to(blue)).
+            XCTAssertGreaterThan(pixel(image, x: 20, y: 44)[0], 220)
+            XCTAssertGreaterThan(pixel(image, x: 0, y: 44)[2], 220)
+        }
+
+        check(software)
+        try requireMetal()
+        let metal = try MetalRenderer().render(list)
+        check(metal)
+        XCTAssertEqual(rgbaBytes(metal), rgbaBytes(software))
+    }
     func testPropagatedBackgroundCanPaintBeyondAnEmptyPositioningBox() throws {
         let document = HTMLParser.parse("<body><div></div></body>")
         let red: [UInt8] = [255, 0, 0, 255]

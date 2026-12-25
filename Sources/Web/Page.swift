@@ -364,11 +364,17 @@ public final class Page {
                     hiddenStyleRoots.contains(ObjectIdentifier($0))
                 }
             }
+            let root = node.flatTreeElementAncestors.last.map { computedStyle(for: $0) }
+            let rootPx =
+                root?["font-size"].flatMap {
+                    if case .length(let px)? = CSSLength.absoluteValue($0) { px } else { nil }
+                } ?? 16
             inherited = sheet.style(
                 for: sheet.match(node, pseudoElement: pseudoElement),
-                inheriting: pseudoElement == "marker" ? styleInheritedByMarker(from: origin) : origin
+                inheriting: pseudoElement == "marker" ? styleInheritedByMarker(from: origin) : origin,
+                containers: [],
+                rootFontSize: rootPx
             )
-            let root = node.flatTreeElementAncestors.last.map { computedStyle(for: $0) }
             absolutizeInheritedLengths(
                 in: &inherited,
                 parentFontSize: origin["font-size"],
@@ -400,7 +406,16 @@ public final class Page {
                     inherited = cached
                 } else {
                     let parentFontSize = inherited["font-size"]
-                    inherited = sheet.style(for: ancestor, inheriting: inherited)
+                    let rootPx =
+                        rootFontSize.flatMap {
+                            if case .length(let px)? = CSSLength.absoluteValue($0) { px } else { nil }
+                        } ?? 16
+                    inherited = sheet.style(
+                        for: ancestor,
+                        inheriting: inherited,
+                        containers: [],
+                        rootFontSize: rootPx
+                    )
                     absolutizeInheritedLengths(
                         in: &inherited,
                         parentFontSize: parentFontSize,
