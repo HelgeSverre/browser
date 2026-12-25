@@ -2336,17 +2336,21 @@ struct StyleSheetTests {
             @property --space { syntax: "<length>"; inherits: true; initial-value: 0px; }
             @property --root-space { syntax: "<length>"; inherits: true; initial-value: 0px; }
             @property --mixed { syntax: "<length-percentage>"; inherits: true; initial-value: 0px; }
+            @property --neg-mixed { syntax: "<length-percentage>"; inherits: true; initial-value: 0px; }
             @property --angle { syntax: "<angle>"; inherits: true; initial-value: 0deg; }
             @property --delay { syntax: "<time>"; inherits: true; initial-value: 0s; }
             @property --ink { syntax: "<color>"; inherits: true; initial-value: black; }
+            @property --scheme-init { syntax: "<color>"; inherits: true; initial-value: light-dark(red, blue); }
             @property --raw { syntax: "*"; inherits: true; initial-value: 1em; }
             .root { font-size: 20px; }
             .parent {
                 font-size: 10px;
                 color: rgb(10, 20, 200);
+                color-scheme: dark;
                 --space: 2em;
                 --root-space: calc(1rem + 4px);
                 --mixed: calc(2em + 10%);
+                --neg-mixed: calc(-2em + 10%);
                 --angle: 0.5turn;
                 --delay: 250ms;
                 --ink: currentColor;
@@ -2378,12 +2382,20 @@ struct StyleSheetTests {
         #expect(childStyle["--root-space"] == "24px")
         #expect(parentStyle["--mixed"] == "calc(20px + 10%)")
         #expect(childStyle["--mixed"] == "calc(20px + 10%)")
+        #expect(parentStyle["--neg-mixed"] == "calc(-20px + 10%)")
+        #expect(childStyle["--neg-mixed"] == "calc(-20px + 10%)")
         #expect(parentStyle["--angle"] == "180deg")
         #expect(childStyle["--angle"] == "180deg")
         #expect(parentStyle["--delay"] == "0.25s")
         #expect(childStyle["--delay"] == "0.25s")
         #expect(parentStyle["--ink"] == "rgb(10, 20, 200)")
         #expect(childStyle["--ink"] == "rgb(10, 20, 200)")
+        // `light-dark(...)` initial-value resolves per element rather than freezing to light mode at registration.
+        #expect(rootStyle["--scheme-init"] == "rgb(255, 0, 0)")
+        #expect(
+            sheet.style(for: Node(tag: "div", attributes: ["class": "parent"]))["--scheme-init"]
+                == "rgb(0, 0, 255)"
+        )
         // Universal `"*"` stays uncomputed.
         #expect(parentStyle["--raw"] == "2em")
         #expect(childStyle["--raw"] == "2em")

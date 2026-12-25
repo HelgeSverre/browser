@@ -359,7 +359,10 @@ extension PropertySyntax.Component {
         case .color:
             if text.lowercased() == "currentcolor" { return "currentcolor" }
             guard isCSSColor(text) else { return nil }
-            if computationallyIndependent, !CSSSystemColors.containsKeyword(in: text),
+            if computationallyIndependent,
+                !CSSSystemColors.containsKeyword(in: text),
+                !text.containsFunction({ $0 == "light-dark" }),
+                !text.asciiLowercased.contains("currentcolor"),
                 let rgba = parseColor(text)
             {
                 return serializedCSSColor(rgba)
@@ -567,14 +570,20 @@ extension PropertySyntax.Component {
         var output = ""
         output.reserveCapacity(text.count)
         var index = 0
+        func isIdentBase(_ b: UInt8) -> Bool {
+            (b >= 0x61 && b <= 0x7A) || (b >= 0x41 && b <= 0x5A)
+                || (b >= 0x30 && b <= 0x39) || b == 0x5F
+        }
         while index < bytes.count {
             let byte = bytes[index]
             let prevIsIdent =
                 index > 0
                 && {
                     let p = bytes[index - 1]
-                    return (p >= 0x61 && p <= 0x7A) || (p >= 0x41 && p <= 0x5A)
-                        || (p >= 0x30 && p <= 0x39) || p == 0x2D || p == 0x5F
+                    if isIdentBase(p) { return true }
+                    // Treat '-' as an identifier continuation only when preceded by an identifier byte or '-'.
+                    return p == 0x2D && index > 1
+                        && (isIdentBase(bytes[index - 2]) || bytes[index - 2] == 0x2D)
                 }()
             let startsNumber =
                 (byte >= 0x30 && byte <= 0x39)
