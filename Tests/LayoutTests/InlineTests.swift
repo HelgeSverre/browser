@@ -191,9 +191,9 @@ struct InlineTests {
 
     @Test(arguments: [
         ("ltr", "slice", [(0.0, 160.0), (-60.0, 160.0)], [70.0]),
-        ("rtl", "slice", [(-100.0, 160.0), (0.0, 160.0)], [30.0]),
+        ("rtl", "slice", [(80.0, 160.0), (140.0, 160.0)], [210.0]),
         ("ltr", "clone", [(0.0, 60.0), (0.0, 100.0)], [30.0, 70.0]),
-        ("rtl", "clone", [(0.0, 60.0), (0.0, 100.0)], [30.0, 70.0]),
+        ("rtl", "clone", [(180.0, 60.0), (140.0, 100.0)], [210.0, 210.0]),
     ])
     func wrappedInlineBackgroundSlicesAcrossCombinedWidthInBothDirections(
         direction: String,

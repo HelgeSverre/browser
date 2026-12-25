@@ -510,7 +510,10 @@ final class ClientGeometry {
             point.x >= 0, point.y >= 0,
             point.x < viewport.size.width, point.y < viewport.size.height
         else { return nil }
-        if let hit = currentLayout()?.caretPosition(at: point, scroll: viewport.scroll) {
+        if let hit = currentLayout(reader: "caretPosition")?.caretPosition(
+            at: point,
+            scroll: viewport.scroll
+        ) {
             return (hit.node, hit.offset, hit.rect)
         }
         guard let target = element(at: point, in: document, retargetTo: document) else { return nil }
