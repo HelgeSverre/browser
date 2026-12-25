@@ -27,6 +27,17 @@ package func parseColor(_ source: String, currentColor: SIMD4<Float>) -> SIMD4<F
         .color(source.trimmingCharacters(in: .cssWhitespace).lowercased())
 }
 
+/// Parses a CSS color for gradient stop interpolation while preserving which
+/// sRGB-analogous channels or alpha were explicitly specified as `none` (bits 0..3).
+package func parseColorStop(_ source: String, currentColor: SIMD4<Float>) -> (
+    color: SIMD4<Float>, missing: UInt8
+)? {
+    let input = source.trimmingCharacters(in: .cssWhitespace).lowercased()
+    let parser = ColorParser(currentColor: currentColor, isDark: false)
+    guard let rgba = parser.color(input) else { return nil }
+    return (rgba, parser.missingChannels(input))
+}
+
 /// Whether the text is a color, also one that needs an element.
 func isCSSColor(_ source: String) -> Bool {
     ColorParser.standalone.color(source.trimmingCharacters(in: .cssWhitespace).lowercased()) != nil
@@ -71,6 +82,8 @@ struct ColorParser {
         case "rgb", "rgba": return rgb(body)
         case "hsl", "hsla": return hsl(body)
         case "hwb": return hwb(body)
+        case "lab": return lab(body)
+        case "lch": return lch(body)
         case "oklab": return oklab(body)
         case "oklch": return oklch(body)
         case "color": return colorFunction(body)
@@ -88,9 +101,42 @@ struct ColorParser {
         }
         return isDark ? dark : light
     }
+
+    /// Returns a bitmask of channels written as `none` (bits 0..2 = color, bit 3 = alpha).
+    /// Non-RGB color models only preserve missing alpha because their channels are not sRGB.
+    func missingChannels(_ input: String) -> UInt8 {
+        guard let open = input.firstIndex(of: "("), input.last == ")" else { return 0 }
+        let function = String(input[..<open])
+        let body = String(input[input.index(after: open)..<input.index(before: input.endIndex)])
+        func mask(_ arguments: ColorArguments?, includeRGB: Bool) -> UInt8 {
+            guard let arguments, !arguments.isLegacy else { return 0 }
+            var bits: UInt8 = 0
+            if includeRGB {
+                for index in 0..<3 where arguments.isNone(index) { bits |= 1 << index }
+            }
+            if arguments.isNone(3) { bits |= 1 << 3 }
+            return bits
+        }
+        switch function {
+        case "rgb", "rgba":
+            return mask(ColorArguments(body, self), includeRGB: true)
+        case "color":
+            let text = body.trimmingCharacters(in: .cssWhitespace)
+            guard let spaceEnd = text.firstIndex(where: isCSSWhitespace) else { return 0 }
+            return mask(ColorArguments(String(text[spaceEnd...]), self), includeRGB: true)
+        case "hsl", "hsla", "hwb", "oklab", "oklch":
+            return mask(ColorArguments(body, self), includeRGB: false)
+        case "light-dark" where NativeStackLimit().hasSpace:
+            let sides = CSSComponentScanner.splitTopLevel(body, separator: ",", keepEmptyLast: true)
+            guard let isDark, sides.count == 2 else { return 0 }
+            return missingChannels(isDark ? sides[1] : sides[0])
+        default:
+            return 0
+        }
+    }
 }
 
-private enum PredefinedColorSpace: String {
+enum PredefinedColorSpace: String {
     case srgb
     case srgbLinear = "srgb-linear"
     case displayP3 = "display-p3"
@@ -160,105 +206,56 @@ private enum PredefinedColorSpace: String {
             return clippedEncodedSRGB(xyzD65ToLinearSRGB(xyzD50ToD65(c)))
         }
     }
-
-    private func xyzD50ToD65(_ xyz: SIMD3<Double>) -> SIMD3<Double> {
-        SIMD3(
-            0.9554734527042182 * xyz.x - 0.023098536874261423 * xyz.y + 0.0632593086610217 * xyz.z,
-            -0.028369706963208136 * xyz.x + 1.0099954580058226 * xyz.y + 0.021041398966943008 * xyz.z,
-            0.012314001688319899 * xyz.x - 0.020507696433477912 * xyz.y + 1.3303659366080753 * xyz.z
-        )
-    }
-
-    private func xyzD65ToLinearSRGB(_ xyz: SIMD3<Double>) -> SIMD3<Double> {
-        SIMD3(
-            3.2409699419045226 * xyz.x - 1.537383177570094 * xyz.y - 0.4986107602930034 * xyz.z,
-            -0.9692436362808796 * xyz.x + 1.8759675015077202 * xyz.y + 0.04155505740717559 * xyz.z,
-            0.05563007969699366 * xyz.x - 0.20397695888897652 * xyz.y + 1.0569715142428786 * xyz.z
-        )
-    }
 }
 
-private enum MixSpace {
-    case srgb
-    case srgbLinear
-    case oklab
+private func xyzD50ToD65(_ xyz: SIMD3<Double>) -> SIMD3<Double> {
+    SIMD3(
+        0.9554734527042182 * xyz.x - 0.023098536874261423 * xyz.y + 0.0632593086610217 * xyz.z,
+        -0.028369706963208136 * xyz.x + 1.0099954580058226 * xyz.y + 0.021041398966943008 * xyz.z,
+        0.012314001688319899 * xyz.x - 0.020507696433477912 * xyz.y + 1.3303659366080753 * xyz.z
+    )
+}
 
-    init?(_ tokens: [String]) {
-        guard tokens.count == 2, tokens[0] == "in" else { return nil }
-        switch tokens[1] {
-        case "srgb": self = .srgb
-        case "srgb-linear": self = .srgbLinear
-        case "oklab": self = .oklab
-        default: return nil
-        }
-    }
-
-    func fromSRGB(_ srgb: SIMD3<Double>) -> SIMD3<Double> {
-        switch self {
-        case .srgb: return srgb
-        case .srgbLinear: return linearSRGB(fromEncoded: srgb)
-        case .oklab: return CSS.oklab(from: srgb)
-        }
-    }
-
-    func toSRGB(_ value: SIMD3<Double>) -> SIMD3<Double> {
-        switch self {
-        case .srgb: return value
-        case .srgbLinear: return clippedEncodedSRGB(value)
-        case .oklab: return gamutMappedSRGB(for: value)
-        }
-    }
+private func xyzD65ToLinearSRGB(_ xyz: SIMD3<Double>) -> SIMD3<Double> {
+    SIMD3(
+        3.2409699419045226 * xyz.x - 1.537383177570094 * xyz.y - 0.4986107602930034 * xyz.z,
+        -0.9692436362808796 * xyz.x + 1.8759675015077202 * xyz.y + 0.04155505740717559 * xyz.z,
+        0.05563007969699366 * xyz.x - 0.20397695888897652 * xyz.y + 1.0569715142428786 * xyz.z
+    )
 }
 
 extension ColorParser {
-    /// CSS Color 5 §3. Omitted weights share the unused percentage. Interpolate in
-    /// premultiplied rectangular space, then apply any remaining transparency to
-    /// alpha alone.
+    /// CSS Color 5 §3. Omitted `in <colorspace>` defaults to `in oklab`.
+    /// Omitted weights share the unused percentage; rectangular channels and
+    /// non-hue polar channels are premultiplied by alpha.
     fileprivate func mix(_ body: String) -> SIMD4<Float>? {
         let arguments = CSSComponentScanner.splitTopLevel(body, separator: ",", keepEmptyLast: true)
-        guard arguments.count >= 2, let space = MixSpace(splitWhitespace(arguments[0])) else { return nil }
-        var specified = SIMD4<Double>.zero
-        var unspecified = SIMD4<Double>.zero
-        var midpoint = SIMD4<Double>.zero
-        var total = 0.0
-        var omitted = 0
-        for (index, argument) in arguments.dropFirst().enumerated() {
-            guard let item = mixItem(argument) else { return nil }
-            if arguments.count == 2 {
-                var color = item.color
-                color.w *= Float((item.percentage ?? 100) / 100)
-                return color
-            }
-            let alpha = Double(item.color.w)
-            let components = space.fromSRGB(
-                SIMD3(Double(item.color.x), Double(item.color.y), Double(item.color.z))
-            )
-            let premultiplied = SIMD4(components * alpha, alpha)
-            if let weight = item.percentage {
-                specified += premultiplied * weight
-                total += weight
-                // With all weights zero the specification uses successive
-                // midpoints, then sets the final alpha to zero.
-                if total == 0, omitted == 0 {
-                    midpoint = index == 0 ? premultiplied : (midpoint + premultiplied) / 2
-                }
-            } else {
-                unspecified += premultiplied
-                omitted += 1
-            }
+        guard arguments.count >= 2 else { return nil }
+        let firstTokens = splitWhitespace(arguments[0])
+        let hasExplicitSpace = firstTokens.first == "in"
+        let space: ColorMixSpace
+        let colorArguments: ArraySlice<String>
+        if hasExplicitSpace {
+            guard let parsed = ColorMixSpace(firstTokens) else { return nil }
+            space = parsed
+            colorArguments = arguments.dropFirst()
+        } else {
+            space = .oklab
+            colorArguments = arguments[...]
         }
-        let share = omitted == 0 ? 0 : max(0, 100 - total) / Double(omitted)
-        let allZero = total == 0 && omitted == 0
-        let mixed = allZero ? midpoint : specified + unspecified * share
-        guard mixed.w > 0 else { return .zero }
-        let interpolated = space.toSRGB(SIMD3(mixed.x, mixed.y, mixed.z) / mixed.w)
-        let alpha = allZero ? 0 : mixed.w / max(100, total)
-        return SIMD4<Float>(
-            Float(interpolated.x),
-            Float(interpolated.y),
-            Float(interpolated.z),
-            Float(alpha)
-        )
+        guard !colorArguments.isEmpty else { return nil }
+        var items: [(color: SIMD4<Float>, percentage: Double?)] = []
+        items.reserveCapacity(colorArguments.count)
+        for argument in colorArguments {
+            guard let item = mixItem(argument) else { return nil }
+            items.append(item)
+        }
+        if hasExplicitSpace && items.count == 1 {
+            var color = items[0].color
+            color.w *= Float((items[0].percentage ?? 100) / 100)
+            return color
+        }
+        return space.mix(items)
     }
 
     private func mixItem(_ argument: String) -> (color: SIMD4<Float>, percentage: Double?)? {
@@ -318,7 +315,7 @@ func serializedSpecifiedCSSColor(_ source: String) -> String? {
             let dark = serializedSpecifiedCSSColor(sides[1])
         else { return nil }
         return "light-dark(\(light), \(dark))"
-    case "oklab", "oklch":
+    case "lab", "lch", "oklab", "oklch":
         return isCSSColor(lower) ? trimmed : nil
     default:
         return nil
@@ -354,12 +351,21 @@ private func serializedColorMix(_ body: String) -> String? {
     guard ColorParser.standalone.color("color-mix(\(body))") != nil else { return nil }
     let arguments = CSSComponentScanner.splitTopLevel(body, separator: ",", keepEmptyLast: true)
     guard arguments.count >= 2 else { return nil }
-    let spaceTokens = splitWhitespace(arguments[0])
-    guard spaceTokens.count == 2, spaceTokens[0] == "in" else { return nil }
-    let spaceText = "in \(spaceTokens[1])"
+    let firstTokens = splitWhitespace(arguments[0])
+    let space: ColorMixSpace
+    let colorArguments: ArraySlice<String>
+    if firstTokens.first == "in" {
+        guard let parsed = ColorMixSpace(firstTokens) else { return nil }
+        space = parsed
+        colorArguments = arguments.dropFirst()
+    } else {
+        space = .oklab
+        colorArguments = arguments[...]
+    }
+    let spaceText = space.serialized
 
     var parsed: [(color: String, percentage: Double?)] = []
-    for item in arguments.dropFirst() {
+    for item in colorArguments {
         let parts = splitWhitespace(item)
         guard (1...2).contains(parts.count) else { return nil }
         if parts.count == 1 {
@@ -532,6 +538,32 @@ extension ColorParser {
         )
     }
 
+    fileprivate func lab(_ body: String) -> SIMD4<Float>? {
+        guard let arguments = ColorArguments(body, self), !arguments.isLegacy,
+            let lightness = arguments.number(0, percentageReference: 100),
+            let a = arguments.number(1, percentageReference: 125),
+            let b = arguments.number(2, percentageReference: 125),
+            let alpha = arguments.alpha
+        else { return nil }
+        return cieLabColor(lightness: min(100, max(0, lightness)), a: a, b: b, alpha: alpha)
+    }
+
+    fileprivate func lch(_ body: String) -> SIMD4<Float>? {
+        guard let arguments = ColorArguments(body, self), !arguments.isLegacy,
+            let lightness = arguments.number(0, percentageReference: 100),
+            let chroma = arguments.number(1, percentageReference: 150).map({ max(0, $0) }),
+            let hue = arguments.hue(2),
+            let alpha = arguments.alpha
+        else { return nil }
+        let radians = hue * .pi / 180
+        return cieLabColor(
+            lightness: min(100, max(0, lightness)),
+            a: chroma * cos(radians),
+            b: chroma * sin(radians),
+            alpha: alpha
+        )
+    }
+
     fileprivate func colorFunction(_ body: String) -> SIMD4<Float>? {
         let text = body.trimmingCharacters(in: .cssWhitespace)
         guard let spaceEnd = text.firstIndex(where: isCSSWhitespace) else { return nil }
@@ -548,7 +580,24 @@ extension ColorParser {
     }
 }
 
-private func hslToSRGB(hue: Double, saturation: Double, lightness: Double, alpha: Double) -> SIMD4<Float> {
+private func cieLabColor(lightness: Double, a: Double, b: Double, alpha: Double) -> SIMD4<Float> {
+    // CSS Color 4 §10.2 & §18: CIE Lab (D50) -> XYZ-D50 -> XYZ-D65 -> linear sRGB -> sRGB.
+    let kappa = 24389.0 / 27.0
+    let epsilon = 216.0 / 24389.0
+    let d50White = SIMD3<Double>(0.3457 / 0.3585, 1.0, (1.0 - 0.3457 - 0.3585) / 0.3585)
+    let f1 = (lightness + 16.0) / 116.0
+    let f0 = a / 500.0 + f1
+    let f2 = f1 - b / 200.0
+    let f0Cubed = f0 * f0 * f0
+    let f2Cubed = f2 * f2 * f2
+    let x = f0Cubed > epsilon ? f0Cubed : (116.0 * f0 - 16.0) / kappa
+    let y = lightness > kappa * epsilon ? f1 * f1 * f1 : lightness / kappa
+    let z = f2Cubed > epsilon ? f2Cubed : (116.0 * f2 - 16.0) / kappa
+    let encoded = clippedEncodedSRGB(xyzD65ToLinearSRGB(xyzD50ToD65(SIMD3(x, y, z) * d50White)))
+    return SIMD4(Float(encoded.x), Float(encoded.y), Float(encoded.z), Float(alpha))
+}
+
+func hslToSRGB(hue: Double, saturation: Double, lightness: Double, alpha: Double) -> SIMD4<Float> {
     let chroma = (1 - abs(2 * lightness - 1)) * saturation
     let x = chroma * (1 - abs((hue / 60).truncatingRemainder(dividingBy: 2) - 1))
     let m = lightness - chroma / 2
@@ -696,7 +745,7 @@ private func splitTopLevelColorTokens(_ text: String) -> [String] {
     return tokens
 }
 
-private func srgbToHSL(r: Double, g: Double, b: Double) -> (h: Double, s: Double, l: Double) {
+func srgbToHSL(r: Double, g: Double, b: Double) -> (h: Double, s: Double, l: Double) {
     let maxC = max(r, max(g, b))
     let minC = min(r, min(g, b))
     let delta = maxC - minC

@@ -110,6 +110,7 @@ extension CSSParser {
             output.append(declaration("overflow-x", axes[0]))
             output.append(declaration("overflow-y", axes[axes.count - 1]))
         case "display", "overflow-x", "overflow-y", "text-overflow", "float", "image-rendering",
+            "image-orientation",
             "object-position",
             "object-fit", "box-decoration-break", "position", "list-style-type", "list-style-position",
             "list-style-image", "counter-reset", "counter-increment", "counter-set",
@@ -271,9 +272,19 @@ extension CSSParser {
         case "grid-row-gap": output.append(declaration("row-gap", value))
         case "grid-column-gap": output.append(declaration("column-gap", value))
         case "border-radius", "border-top-left-radius", "border-top-right-radius",
-            "border-bottom-right-radius", "border-bottom-left-radius":
+            "border-bottom-right-radius", "border-bottom-left-radius",
+            "border-start-start-radius", "border-start-end-radius",
+            "border-end-start-radius", "border-end-end-radius":
+            let target: String
+            switch name {
+            case "border-start-start-radius": target = "border-top-left-radius"
+            case "border-start-end-radius": target = "border-top-right-radius"
+            case "border-end-start-radius": target = "border-bottom-left-radius"
+            case "border-end-end-radius": target = "border-bottom-right-radius"
+            default: target = name
+            }
             let shorthand = name == "border-radius"
-            let properties = shorthand ? borderRadiusLonghands : [name]
+            let properties = shorthand ? borderRadiusLonghands : [target]
             if expandPendingOrWide(longhands: properties) { return }
             func valid(_ component: String) -> Bool {
                 isLengthOrPercentage(component, allowNegative: false)
@@ -281,7 +292,7 @@ extension CSSParser {
             if !shorthand {
                 let values = splitWhitespace(value)
                 guard (1...2).contains(values.count), values.allSatisfy(valid) else { return }
-                output.append(declaration(name, value))
+                output.append(declaration(target, value))
                 return
             }
             let axes = splitTopLevel(value, separator: "/").map(splitWhitespace)
@@ -312,38 +323,56 @@ extension CSSParser {
             let longhands = ["width", "style", "color"].map { "\(name)-\($0)" }
             if expandPendingOrWide(longhands: longhands) { return }
             output.append(contentsOf: border(prefix: name, values: splitWhitespace(value), make: declaration))
-        case "border-inline":
+        case "border-inline", "border-block":
+            let sides = name == "border-inline" ? ["left", "right"] : ["top", "bottom"]
+            let longhands = sides.flatMap { side in
+                ["width", "style", "color"].map { "border-\(side)-\($0)" }
+            }
+            if expandPendingOrWide(longhands: longhands) { return }
             output.append(
                 contentsOf: logicalBorder(
-                    sides: ["left", "right"],
+                    sides: sides,
                     values: splitWhitespace(value),
                     make: declaration
                 )
             )
-        case "border-block":
+        case "border-inline-start", "border-inline-end", "border-block-start", "border-block-end":
+            let side =
+                switch name {
+                case "border-inline-start": "left"
+                case "border-inline-end": "right"
+                case "border-block-start": "top"
+                default: "bottom"
+                }
+            let prefix = "border-\(side)"
+            let longhands = ["width", "style", "color"].map { "\(prefix)-\($0)" }
+            if expandPendingOrWide(longhands: longhands) { return }
             output.append(
-                contentsOf: logicalBorder(
-                    sides: ["top", "bottom"],
+                contentsOf: lineShorthand(
+                    prefix: prefix,
                     values: splitWhitespace(value),
+                    allowAutoStyle: false,
+                    preserveEmpty: false,
                     make: declaration
                 )
             )
-        case "border-inline-start":
-            output.append(
-                contentsOf: border(prefix: "border-left", values: splitWhitespace(value), make: declaration)
-            )
-        case "border-inline-end":
-            output.append(
-                contentsOf: border(prefix: "border-right", values: splitWhitespace(value), make: declaration)
-            )
-        case "border-block-start":
-            output.append(
-                contentsOf: border(prefix: "border-top", values: splitWhitespace(value), make: declaration)
-            )
-        case "border-block-end":
-            output.append(
-                contentsOf: border(prefix: "border-bottom", values: splitWhitespace(value), make: declaration)
-            )
+        case "border-inline-width", "border-inline-style", "border-inline-color",
+            "border-block-width", "border-block-style", "border-block-color":
+            let parts = name.split(separator: "-")
+            let sides = parts[1] == "inline" ? ["left", "right"] : ["top", "bottom"]
+            let component = String(parts[2])
+            let longhands = sides.map { "border-\($0)-\(component)" }
+            if expandPendingOrWide(longhands: longhands) { return }
+            let values = splitWhitespace(value)
+            guard (1...2).contains(values.count) else { return }
+            let pair = [values[0], values.count == 2 ? values[1] : values[0]]
+            var resolved: [Declaration] = []
+            for (side, part) in zip(sides, pair) {
+                let longhand = "border-\(side)-\(component)"
+                guard CSSPropertyValue.normalized(part, for: longhand) != nil else { return }
+                resolved.append(declaration(longhand, part))
+            }
+            output.append(contentsOf: resolved)
         case let property where property.hasPrefix("border-inline-start-"):
             output.append(
                 declaration("border-left-\(property.dropFirst("border-inline-start-".count))", value)
@@ -371,7 +400,22 @@ extension CSSParser {
                     make: declaration
                 )
             )
-        case "-webkit-mask-image", "-webkit-mask-position", "-webkit-mask-size", "-webkit-mask-repeat",
+        case "background-position", "mask-position", "-webkit-mask-position":
+            let canonical = name == "background-position" ? "background-position" : "mask-position"
+            let longhands =
+                name == "background-position"
+                ? ["background-position-x", "background-position-y"]
+                : ["-webkit-mask-position-x", "-webkit-mask-position-y"]
+            if expandPendingOrWide(canonical, longhands: longhands) { return }
+            guard let pairs = CSSPosition.expandList(value) else { return }
+            output.append(declaration(longhands[0], pairs.x.joined(separator: ", ")))
+            output.append(declaration(longhands[1], pairs.y.joined(separator: ", ")))
+        case "background-position-x", "background-position-y",
+            "-webkit-mask-position-x", "-webkit-mask-position-y":
+            if expandPendingOrWide(longhands: [name]) { return }
+            guard let normalized = CSSPropertyValue.normalized(value, for: name) else { return }
+            output.append(declaration(name, normalized))
+        case "-webkit-mask-image", "-webkit-mask-size", "-webkit-mask-repeat",
             "-webkit-mask-origin", "-webkit-mask-clip",
             "-webkit-background-clip", "-webkit-background-origin", "-webkit-background-size":
             output.append(declaration(String(name.dropFirst("-webkit-".count)), value))
@@ -605,7 +649,15 @@ private func outline(values: [String], make: (String, String) -> Declaration) ->
 private func logicalBorder(sides: [String], values: [String], make: (String, String) -> Declaration)
     -> [Declaration]
 {
-    sides.flatMap { border(prefix: "border-\($0)", values: values, make: make) }
+    sides.flatMap {
+        lineShorthand(
+            prefix: "border-\($0)",
+            values: values,
+            allowAutoStyle: false,
+            preserveEmpty: false,
+            make: make
+        )
+    }
 }
 
 /// Validate a plain length or percentage before the cascade. Resolution of

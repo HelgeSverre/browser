@@ -696,7 +696,7 @@ struct ViewportTests {
         try await withSelectionPage(
             """
             <style>body { margin:0; min-height:240px; font:20px monospace }</style>
-            <a href="/more">amber violet</a>
+            <a href="/more" draggable="false">amber violet</a>
             """
         ) { viewport, window, file in
             let link = try #require(viewport.frameData?.links.first?.rect)
@@ -940,10 +940,12 @@ struct ViewportTests {
 
     @Test(arguments: ["mousedown", "selectstart"], [1, 2])
     func canceledMouseSelectionStillAllowsAnOrdinaryLinkClick(event: String, count: Int) async throws {
+        // Default links are draggable, so single-click dragging starts a drag instead of selectstart.
+        let draggable = event == "selectstart" && count == 1 ? " draggable=\"false\"" : ""
         try await withSelectionPage(
             """
             <style>body { margin:0; font:20px monospace }</style>
-            <a href="/more">paper lantern</a>
+            <a href="/more"\(draggable)>paper lantern</a>
             <script>
             document.querySelector('a').addEventListener('\(event)', event => {
                 document.title = event.type;
@@ -977,6 +979,75 @@ struct ViewportTests {
             try click(viewport, at: link)
             await viewport.pageTasks?.value
             #expect(followed == ["/more"])
+        }
+    }
+
+    @Test func draggingALinkStartsADragUntilDragstartIsCanceled() async throws {
+        try await withSelectionPage(
+            """
+            <style>body { margin:0; font:20px monospace }</style>
+            <a href="/next">cedar harbor</a>
+            <script>
+            const link = document.querySelector('a');
+            const log = [];
+            let cancelDrag = false;
+            link.addEventListener('dragstart', event => {
+                log.push('dragstart:' + event.dataTransfer.getData('text/uri-list'));
+                if (cancelDrag) event.preventDefault();
+                document.title = log.join('|');
+            });
+            link.addEventListener('dragend', () => {
+                log.push('dragend');
+                document.title = log.join('|');
+            });
+            link.addEventListener('selectstart', () => {
+                log.push('selectstart');
+                document.title = log.join('|');
+            });
+            window.allowSelectionOnDrag = () => {
+                cancelDrag = true;
+                log.length = 0;
+            };
+            </script>
+            """
+        ) { viewport, _, _ in
+            let link = try #require(viewport.frameData?.links.first?.rect)
+            let start = CGRect(x: link.minX + 0.5, y: link.midY, width: 0, height: 0)
+            let end = CGRect(x: link.maxX - 0.5, y: link.midY, width: 0, height: 0)
+            var titles: [String] = []
+            var followed: [String] = []
+            var copied: [String] = []
+            viewport.onDocumentUpdate = { if let title = $0.title { titles.append(title) } }
+            viewport.onLink = { url, _, _ in followed.append(url.path) }
+            viewport.writeSelectionToPasteboard = { copied.append($0) }
+
+            @MainActor func dragAndCopy() async throws {
+                viewport.mouseDown(with: try mouseEvent(.leftMouseDown, in: viewport, at: start))
+                viewport.mouseDragged(with: try mouseEvent(.leftMouseDragged, in: viewport, at: end))
+                viewport.mouseUp(with: try mouseEvent(.leftMouseUp, in: viewport, at: end))
+                viewport.copy(nil)
+                await viewport.pageTasks?.value
+                await viewport.drawing?.value
+            }
+
+            try await dragAndCopy()
+            #expect(titles.last == "dragstart:/next|dragend")
+            #expect(viewport.frameData?.hasTextSelection == false)
+            #expect(copied.isEmpty)
+            #expect(followed.isEmpty)
+
+            let console = try #require(await viewport.content.console)
+            await viewport.evaluate("allowSelectionOnDrag()", in: console)
+            titles.removeAll()
+            try await dragAndCopy()
+            #expect(titles.last == "dragstart:/next|selectstart")
+            #expect(viewport.frameData?.hasTextSelection == true)
+            #expect(copied == ["cedar harbor"])
+            #expect(followed.isEmpty)
+
+            try click(viewport, at: link)
+            await viewport.pageTasks?.value
+            #expect(followed == ["/next"])
         }
     }
 
