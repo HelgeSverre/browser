@@ -16,7 +16,7 @@ let userAgentCSS = """
     [popover]:not(:popover-open):not(dialog[open]) { display:none }
     dialog:popover-open { display:block }
     [popover] { position:fixed; inset:0; width:fit-content; height:fit-content; margin:auto; border:solid; padding:.25em; overflow:auto; background-color:white; color:black }
-    :popover-open:not(:modal):not(:fullscreen)::backdrop { background-color:transparent; pointer-events:none }
+    :popover-open:not(:modal):not(:fullscreen)::backdrop { background-color:transparent; pointer-events:none !important }
     [hidden]:not(embed) { display:none }
     input[type=hidden i] { display:none !important }
     slot { display:contents }

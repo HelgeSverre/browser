@@ -467,7 +467,7 @@ public struct StyleSheet: Sendable {
             case "":
                 if let nested = supportsCondition(inner) { return nested }
                 return firstTopLevelColon(inner) != nil && supportsDeclaration(inner)
-            case "selector": return ElementSelector(validating: inner) != nil
+            case "selector": return ElementSelector(validating: inner)?.isSupported == true
             default: return false
             }
         }
@@ -1431,7 +1431,7 @@ public struct StyleSheet: Sendable {
         var sourceOrder = 0
         for (styleRule, rule) in parsed.enumerated() {
             if !rule.containers.isEmpty { result.hasContainerQueries = true }
-            for selector in rule.selectors {
+            for selector in rule.selectors where !selector.isUnsupported {
                 actions.formUnion(selector.userActions)
                 sourceOrder += 1
                 let selectorRule = SelectorRule(

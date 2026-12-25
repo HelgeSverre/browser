@@ -23,7 +23,11 @@ final class WorkerModuleLoader {
             guard let self else {
                 throw JSError.type("Worker import queue is unavailable")
             }
-            let job = try map.beginImport(request, policy: script.policy.referrerPolicy)
+            let job = try map.beginImport(
+                request,
+                clientBase: script.base,
+                policy: script.policy.referrerPolicy
+            )
             pending.append(job)
             if pending.count == 1 { schedule(nil) }
             return job.value

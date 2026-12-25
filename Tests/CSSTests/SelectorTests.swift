@@ -407,6 +407,80 @@ import Testing
         #expect(ElementSelector(":nth-child(2n + 1)").matches(third))
     }
 
+    @Test func filteredNthCountsOnlyMatchingSiblings() throws {
+        let document = Node(tag: "#document")
+        let list = Node(tag: "ul")
+        document.append(list)
+        for name in ["a", "b", "a", "a", "b"] {
+            list.append(Node(tag: "li", attributes: ["class": name]))
+        }
+        func matches(_ source: String) throws -> [Int] {
+            let selector = try #require(ElementSelector(validating: source))
+            return list.children.indices.filter { selector.matches(list.children[$0]) }
+        }
+        #expect(try matches(":nth-child(odd of .a)") == [0, 3])
+        #expect(try matches(":nth-last-child(1 OF .a)") == [3])
+        #expect(try matches(":nth-child(n+2 of .a, ul > .b)") == [1, 2, 3, 4])
+        #expect(try matches(".a:not(:nth-child(1 of .a))") == [2, 3])
+        #expect(try matches(":nth-child(1 of :nth-child(even of .a))") == [2])
+
+        list.children[0].setAttribute("class", value: "b")
+        #expect(try matches(":nth-child(odd of .a)") == [2])
+        list.append(list.children[2])
+        #expect(try matches(":nth-child(odd of .a)") == [2])
+        #expect(try matches(":nth-last-child(1 of .a)") == [4])
+
+        let sheet = StyleSheet(
+            ":nth-child(n of li, .b) { color: red } li.b { color: blue } li:first-child { color: green }",
+            viewportWidth: 100
+        )
+        #expect(sheet.style(for: list.children[0])["color"] == "red")
+        for (source, expected) in [
+            (":nth-child(odd of .a)", ":nth-child(2n+1 of .a)"),
+            (":nth-last-child(+3 of  *,b>i )", ":nth-last-child(3 of *, b > i)"),
+            (":nth-child(n of.a)", ":nth-child(n of .a)"),
+        ] {
+            #expect(ElementSelector.serialized(source) == expected)
+        }
+        for source in ["2 of", "2 of ,", "2of .a", "of .a", "2 of .a, :unknown", "2 of ::before"] {
+            #expect(ElementSelector(validating: ":nth-child(\(source))") == nil, "\(source)")
+        }
+        #expect(ElementSelector(validating: ":nth-of-type(2 of .a)") == nil)
+    }
+
+    @Test func webkitNamesKeepTheirSelectorListValid() {
+        let field = Node(tag: "input", attributes: ["href": ""])
+        let link = Node(tag: "a", attributes: ["href": "/", "class": "x"])
+        for name in [
+            "::-webkit-slider-thumb", "::-webkit-foo:hover", "::-webkit-foo:not(:hover)",
+            "::-webkit-scrollbar-thumb:horizontal", "::part(x)::-webkit-foo", ":-webkit-autofill",
+            ":-webkit-full-screen", "::-webkit-input-placeholder", "::-webkit-file-upload-button",
+        ] {
+            let sheet = StyleSheet("input, \(name) { color: red }", viewportWidth: 100)
+            #expect(sheet.style(for: field)["color"] == "red", "\(name)")
+        }
+        for name in [
+            "::-moz-foo", "::-ms-clear", "::unknown", ":-webkit-slider-thumb", ":-moz-any-link",
+            "::-webkit-foo.x", "::-webkit-foo:checked", "::-webkit-foo(a)", "::slotted(a)::-webkit-foo",
+            "::-webkit-scrollbar:focus", "::placeholder:hover", ":-webkit-any()", ":-webkit-any(a b)",
+        ] {
+            #expect(ElementSelector(validating: "input, \(name)") == nil, "\(name)")
+        }
+        #expect(ElementSelector(":-webkit-any(a, b).x").matches(link))
+        #expect(ElementSelector(":-webkit-any-link").matches(link))
+        #expect(ElementSelector.serialized("a::-webkit-FOO") == "a::-webkit-foo")
+        #expect(StyleSheet.supportsCondition("selector(::-webkit-foo)") == false)
+        #expect(StyleSheet.supportsCondition("selector(::-webkit-input-placeholder)") == true)
+
+        let sheet = StyleSheet(
+            "::-webkit-input-placeholder { color: red } ::-webkit-input-placeholder:hover { color: blue }",
+            viewportWidth: 100
+        )
+        let placeholder = sheet.match(field, pseudoElement: "placeholder")
+        #expect(sheet.style(for: placeholder, inheriting: [:])["color"] == "red")
+        #expect(sheet.style(for: field)["color"] == nil)
+    }
+
     @Test func structuralSelectorsCountLiveElementSiblingsByNamespaceAndType() {
         let parent = Node(tag: "div")
         let first = Node(tag: "a")

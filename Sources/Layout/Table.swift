@@ -28,6 +28,9 @@ extension Box {
     fileprivate var isTableChild: Bool { isTableTrack || display == "table-caption" }
 
     fileprivate var needsTableParent: Bool { display == "table-cell" || isTableChild }
+
+    /// Holds only its table layout. The boxes inside inherit from the nearest box of an element.
+    var isAnonymousTableBox: Bool { node.tag == "#anonymous-table-box" }
 }
 
 extension Engine {
