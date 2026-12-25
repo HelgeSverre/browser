@@ -15,6 +15,7 @@ enum IDBEngineError: Error, Sendable, Equatable {
     case abort(String)
     case syntax(String)
     case security(String)
+    case quotaExceeded(String)
 
     var domExceptionName: String {
         switch self {
@@ -29,6 +30,7 @@ enum IDBEngineError: Error, Sendable, Equatable {
         case .abort: "AbortError"
         case .syntax: "SyntaxError"
         case .security: "SecurityError"
+        case .quotaExceeded: "QuotaExceededError"
         }
     }
 
@@ -44,7 +46,8 @@ enum IDBEngineError: Error, Sendable, Equatable {
             .version(let text),
             .abort(let text),
             .syntax(let text),
-            .security(let text):
+            .security(let text),
+            .quotaExceeded(let text):
             text
         }
     }
@@ -404,7 +407,9 @@ final class IDBStorageRegistry: Sendable {
 
     private struct OriginStore: Sendable {
         var databases: [IDBExactName: IDBDatabaseSnapshot] = [:]
+        var sizes: [IDBExactName: Int] = [:]
         var loaded = false
+        var totalBytes: Int { sizes.values.reduce(0, +) }
     }
 
     private static let activeRegistries = Mutex<[ObjectIdentifier: WeakRegistry]>([:])
@@ -453,9 +458,17 @@ final class IDBStorageRegistry: Sendable {
                 storageDirectory: storageDirectory,
                 origin: key.origin
             )
-            map[key] = OriginStore(databases: loaded, loaded: true)
+            map[key] = OriginStore(databases: loaded.databases, sizes: loaded.sizes, loaded: true)
         } else {
-            map[key] = OriginStore(databases: [:], loaded: true)
+            map[key] = OriginStore(databases: [:], sizes: [:], loaded: true)
+        }
+    }
+
+    func usage(for key: LocalStorage.Key) -> Int {
+        guard key.origin != "null" else { return 0 }
+        return stores.withLock { map in
+            Self.ensureLoaded(key, in: &map)
+            return map[key]?.totalBytes ?? 0
         }
     }
 
@@ -483,12 +496,22 @@ final class IDBStorageRegistry: Sendable {
     func commitSnapshot(_ snapshot: IDBDatabaseSnapshot, for key: LocalStorage.Key) throws {
         try Self.requireOrigin(key)
         let exact = IDBExactName(snapshot.name)
+        let encoded = (try? IndexedDBPersistence.encode(snapshot, origin: key.origin)) ?? Data()
+        let externalUsage = ScriptFileSystem.usage(for: key) + ScriptCacheStorage.usage(for: key)
+        let quota = ScriptStorageManager.quota(for: key)
         try stores.withLock { map in
             Self.ensureLoaded(key, in: &map)
+            let existingStore = map[key] ?? OriginStore(databases: [:], sizes: [:], loaded: true)
+            let oldSize = existingStore.sizes[exact] ?? 0
+            let delta = encoded.count - oldSize
+            if delta > 0 && delta > quota - externalUsage - existingStore.totalBytes {
+                throw IDBEngineError.quotaExceeded("The storage quota was exceeded")
+            }
             if let storageDirectory = key.storageDirectory, !key.isReadOnly {
                 do {
                     try IndexedDBPersistence.save(
-                        snapshot,
+                        encoded,
+                        databaseName: snapshot.name,
                         storageDirectory: storageDirectory,
                         origin: key.origin
                     )
@@ -498,7 +521,10 @@ final class IDBStorageRegistry: Sendable {
                     )
                 }
             }
-            map[key, default: OriginStore(databases: [:], loaded: true)].databases[exact] = snapshot
+            var updated = existingStore
+            updated.databases[exact] = snapshot
+            updated.sizes[exact] = encoded.count
+            map[key] = updated
         }
     }
 
@@ -522,6 +548,7 @@ final class IDBStorageRegistry: Sendable {
                     )
                 }
             }
+            map[key]?.sizes.removeValue(forKey: exact)
             return map[key]?.databases.removeValue(forKey: exact)?.version
         }
     }

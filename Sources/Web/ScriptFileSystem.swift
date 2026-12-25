@@ -1,14 +1,29 @@
+import CryptoKit
+import Darwin
 import Foundation
 import JavaScript
 import Networking
+import Platform
 import Synchronization
 
 /// Origin private file system handles used by `StorageManager.getDirectory()`.
-/// Files live in an origin-partitioned in-memory tree shared by Window and
-/// DedicatedWorker realms in the same browsing session.
+/// Files live in an origin-partitioned tree shared by Window and DedicatedWorker
+/// realms in the same browsing session. When the profile has a `storageDirectory`,
+/// files persist under `<storageDirectory>/opfs/<origin-sha256>/` using `0o700`
+/// directories and `0o600` files via `PrivateFile`. Private windows keep them in
+/// memory for the session only.
 enum ScriptFileSystem {
-    private enum Kind: String {
+    private static let rootFolderName = "opfs"
+    private static let manifestFileName = "manifest.json"
+
+    private enum Kind: String, Codable {
         case file, directory
+    }
+
+    private struct ManifestEntry: Codable {
+        let path: [String]
+        let kind: Kind
+        let blob: String?
     }
 
     /// A handle is a locator. Resolve it against the current tree for each operation
@@ -17,15 +32,108 @@ enum ScriptFileSystem {
 
     private final class Entry {
         let kind: Kind
+        let blobName: String?
         var data = Data()
         var locked = false
 
-        init(kind: Kind) { self.kind = kind }
+        init(kind: Kind, blobName: String? = nil) {
+            self.kind = kind
+            self.blobName = blobName
+        }
     }
 
     private struct Contents {
         var entries: [Path: Entry] = [[]: Entry(kind: .directory)]
         var usage = 0
+        var loaded = false
+        let storageDirectory: URL?
+        let origin: String
+        let isReadOnly: Bool
+
+        init(storageDirectory: URL? = nil, origin: String = "", isReadOnly: Bool = false) {
+            self.storageDirectory = storageDirectory
+            self.origin = origin
+            self.isReadOnly = isReadOnly
+        }
+
+        private var originDirectory: URL? {
+            storageDirectory.map { ScriptFileSystem.originDirectory(in: $0, origin: origin) }
+        }
+
+        mutating func ensureLoaded() {
+            guard !loaded else { return }
+            loaded = true
+            guard let root = storageDirectory.map(ScriptFileSystem.rootDirectory(in:)),
+                let dir = originDirectory,
+                (try? PrivateFile.directoryExists(at: root)) == true,
+                (try? PrivateFile.directoryExists(at: dir)) == true,
+                let manifestData = try? PrivateFile.read(
+                    at: dir.appending(path: manifestFileName, directoryHint: .notDirectory)
+                ),
+                let items = try? JSONDecoder().decode([ManifestEntry].self, from: manifestData)
+            else { return }
+            for item in items where !item.path.isEmpty {
+                let entry = Entry(kind: item.kind, blobName: item.blob)
+                if item.kind == .file, let blob = item.blob {
+                    let blobURL = dir.appending(path: blob + ".bin", directoryHint: .notDirectory)
+                    if let bytes = try? PrivateFile.read(at: blobURL) {
+                        entry.data = bytes
+                        usage += bytes.count
+                    }
+                }
+                entries[item.path] = entry
+            }
+        }
+
+        private func persistManifest() {
+            guard !isReadOnly, let root = storageDirectory.map(ScriptFileSystem.rootDirectory(in:)),
+                let dir = originDirectory
+            else { return }
+            let items = entries.compactMap { path, entry -> ManifestEntry? in
+                guard !path.isEmpty else { return nil }
+                return ManifestEntry(path: path, kind: entry.kind, blob: entry.blobName)
+            }.sorted { $0.path.lexicographicallyPrecedes($1.path) }
+            if items.isEmpty {
+                try? PrivateFile.remove(
+                    at: dir.appending(path: manifestFileName, directoryHint: .notDirectory)
+                )
+                _ = rmdir(ScriptFileSystem.posixPath(dir))
+                return
+            }
+            guard let data = try? JSONEncoder().encode(items) else { return }
+            try? PrivateFile.ensurePrivateDirectory(at: root)
+            try? PrivateFile.ensurePrivateDirectory(at: dir)
+            try? PrivateFile.write(
+                data,
+                to: dir.appending(path: manifestFileName, directoryHint: .notDirectory)
+            )
+        }
+
+        func persistFile(_ entry: Entry) {
+            guard !isReadOnly, entry.kind == .file, let blob = entry.blobName,
+                let root = storageDirectory.map(ScriptFileSystem.rootDirectory(in:)),
+                let dir = originDirectory
+            else { return }
+            try? PrivateFile.ensurePrivateDirectory(at: root)
+            try? PrivateFile.ensurePrivateDirectory(at: dir)
+            try? PrivateFile.write(
+                entry.data,
+                to: dir.appending(path: blob + ".bin", directoryHint: .notDirectory)
+            )
+        }
+
+        private func removeBlob(_ blob: String) {
+            guard !isReadOnly, let dir = originDirectory else { return }
+            try? PrivateFile.remove(at: dir.appending(path: blob + ".bin", directoryHint: .notDirectory))
+        }
+
+        mutating func createEntry(at path: Path, kind: Kind) {
+            let blob = kind == .file ? ScriptFileSystem.blobName(for: path) : nil
+            let entry = Entry(kind: kind, blobName: blob)
+            entries[path] = entry
+            if kind == .file { persistFile(entry) }
+            persistManifest()
+        }
 
         @discardableResult
         func require(_ path: Path, kind: Kind) throws -> Entry {
@@ -47,15 +155,19 @@ enum ScriptFileSystem {
                 throw JSHostException("NoModificationAllowedError", "The file is locked")
             }
             for target in targets {
-                if let removed = entries.removeValue(forKey: target) { usage -= removed.data.count }
+                if let removed = entries.removeValue(forKey: target) {
+                    usage -= removed.data.count
+                    if let blob = removed.blobName { removeBlob(blob) }
+                }
             }
+            persistManifest()
         }
 
         // The exclusive access lock keeps the file present while its size changes.
-        // Check the bucket's advertised budget before allocating any zero-filled gap.
-        mutating func resize(_ entry: Entry, to size: Int) throws {
+        // Check the origin's shared quota before allocating any zero-filled gap.
+        mutating func resize(_ entry: Entry, to size: Int, externalUsage: Int, quota: Int) throws {
             let delta = size - entry.data.count
-            guard delta <= ScriptStorageManager.defaultQuotaBytes - usage else {
+            guard delta <= quota - externalUsage - usage else {
                 throw JSHostException("QuotaExceededError", "The storage quota was exceeded")
             }
             entry.data.count = size
@@ -66,7 +178,19 @@ enum ScriptFileSystem {
     /// Serialize tree edits, locks and usage accounting across Window and workers.
     /// Argument conversion and promise settlement always happen outside this lock.
     private final class Bucket: Sendable {
-        let contents = Mutex(Contents())
+        let key: LocalStorage.Key
+        let contents: Mutex<Contents>
+
+        init(key: LocalStorage.Key) {
+            self.key = key
+            var initial = Contents(
+                storageDirectory: key.storageDirectory,
+                origin: key.origin,
+                isReadOnly: key.isReadOnly
+            )
+            initial.ensureLoaded()
+            contents = Mutex(initial)
+        }
     }
 
     private final class HandleState {
@@ -90,7 +214,7 @@ enum ScriptFileSystem {
                         throw JSHostException("TypeMismatchError", "The entry is not a \(kind.rawValue)")
                     }
                 } else if create {
-                    contents.entries[child] = Entry(kind: kind)
+                    contents.createEntry(at: child, kind: kind)
                 } else {
                     throw JSHostException("NotFoundError", "The entry does not exist")
                 }
@@ -137,20 +261,37 @@ enum ScriptFileSystem {
 
         func write(_ bytes: [UInt8], at offset: Int) throws {
             let end = offset + bytes.count
+            let key = file.bucket.key
+            let external = IDBStorageRegistry.shared.usage(for: key) + ScriptCacheStorage.usage(for: key)
+            let quota = ScriptStorageManager.quota(for: key)
             try file.bucket.contents.withLock { contents in
                 let entry = try contents.require(file.path, kind: .file)
-                if end > entry.data.count { try contents.resize(entry, to: end) }
+                if end > entry.data.count {
+                    try contents.resize(entry, to: end, externalUsage: external, quota: quota)
+                }
                 entry.data.replaceSubrange(offset..<end, with: bytes)
+                contents.persistFile(entry)
             }
             cursor = end
         }
 
         func truncate(to size: Int) throws {
+            let key = file.bucket.key
+            let external = IDBStorageRegistry.shared.usage(for: key) + ScriptCacheStorage.usage(for: key)
+            let quota = ScriptStorageManager.quota(for: key)
             try file.bucket.contents.withLock { contents in
                 let entry = try contents.require(file.path, kind: .file)
-                try contents.resize(entry, to: size)
+                try contents.resize(entry, to: size, externalUsage: external, quota: quota)
+                contents.persistFile(entry)
             }
             cursor = min(cursor, size)
+        }
+
+        func flush() throws {
+            try file.bucket.contents.withLock { contents in
+                let entry = try contents.require(file.path, kind: .file)
+                contents.persistFile(entry)
+            }
         }
     }
 
@@ -170,15 +311,69 @@ enum ScriptFileSystem {
         _ = registerCleanupOnce
         return roots.withLock { map in
             if let existing = map[key] { return existing }
-            let created = Bucket()
+            let created = Bucket(key: key)
             map[key] = created
             return created
         }
     }
 
     static func usage(for key: LocalStorage.Key) -> Int {
-        let bucket = roots.withLock { $0[key] }
-        return bucket?.contents.withLock { $0.usage } ?? 0
+        guard key.origin != "null" else { return 0 }
+        if key.storageDirectory == nil {
+            let bucket = roots.withLock { $0[key] }
+            return bucket?.contents.withLock { $0.usage } ?? 0
+        }
+        return root(for: key).contents.withLock { $0.usage }
+    }
+
+    /// Removes all persisted and in-memory private files for an origin in the given profile.
+    package static func removeOrigin(storageDirectory: URL, origin: String) throws {
+        let normalized = storageDirectory.standardizedFileURL
+        roots.withLock { map in
+            map = map.filter { key, _ in
+                !(key.storageDirectory == normalized && key.origin == origin)
+            }
+        }
+        let root = rootDirectory(in: normalized)
+        let dir = originDirectory(in: normalized, origin: origin)
+        guard try PrivateFile.directoryExists(at: root),
+            try PrivateFile.directoryExists(at: dir)
+        else { return }
+        try FileManager.default.removeItem(at: dir)
+    }
+
+    static func rootDirectory(in storageDirectory: URL) -> URL {
+        storageDirectory.appending(path: rootFolderName, directoryHint: .isDirectory)
+    }
+
+    static func originDirectory(in storageDirectory: URL, origin: String) -> URL {
+        rootDirectory(in: storageDirectory)
+            .appending(path: sha256Hex(Data(origin.utf8)), directoryHint: .isDirectory)
+    }
+
+    private static func blobName(for path: Path) -> String {
+        var bytes = Data()
+        for component in path {
+            bytes.append(Data(component.utf8))
+            bytes.append(0)
+        }
+        return sha256Hex(bytes)
+    }
+
+    private static func sha256Hex(_ data: Data) -> String {
+        SHA256.hash(data: data).map { byte in
+            let high = byte >> 4
+            let low = byte & 0x0F
+            let h = high < 10 ? (UInt32(0x30) + UInt32(high)) : (UInt32(0x61) + UInt32(high - 10))
+            let l = low < 10 ? (UInt32(0x30) + UInt32(low)) : (UInt32(0x61) + UInt32(low - 10))
+            return String(Unicode.Scalar(h)!) + String(Unicode.Scalar(l)!)
+        }.joined()
+    }
+
+    private static func posixPath(_ url: URL) -> String {
+        var path = url.path(percentEncoded: false)
+        while path.count > 1 && path.hasSuffix("/") { path.removeLast() }
+        return path
     }
 
     private static func validName(_ name: String) throws -> String {
@@ -424,6 +619,7 @@ enum ScriptFileSystem {
                 interface.method("flush", length: 0) { receiver, _ in
                     let state = try requireSyncAccess(receiver)
                     try state.requireOpen()
+                    try state.flush()
                     return .undefined
                 }
 
