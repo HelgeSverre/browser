@@ -163,6 +163,8 @@ final class DocumentInteraction {
     let focus: DocumentFocus
     var notifyActivation: ((DocumentInput.Action) -> Void)?
     var requestCloseDialog: ((Node) throws -> Void)?
+    /// Whether a point of the viewport is in the border box of a dialog.
+    var dialogContains: ((Node, CGPoint) -> Bool)?
     /// The page supplies native video-control behavior. Keeping this as a
     /// callback means input dispatch stays independent from media decoding and
     /// still sends the normal composed pointer and click events first.
@@ -236,6 +238,12 @@ final class DocumentInteraction {
         if let press, press.path.first?.flatTreeElementAncestors.last?.parent !== document { releasePress() }
         if let pending = pointerCapture.pending, !isConnected(pending) { pointerCapture.pending = nil }
         focusDidChange()
+    }
+
+    private func dismissDialog(at target: Node?, isInside: (Node) -> Bool) throws {
+        if let dialog = document.finishDialogDismissal(at: target, isInside: isInside) {
+            try requestCloseDialog?(dialog)
+        }
     }
 
     func handle(_ input: DocumentInput) throws -> Result {
@@ -346,9 +354,9 @@ final class DocumentInteraction {
                     popover.hidePopover()
                     break
                 }
-                if let modal = document.topModalDialog, modal.dialogClosedBy != "none" {
+                if let dialog = document.dialogForCloseRequest {
                     result.handledKeyboardActivation = true
-                    try requestCloseDialog?(modal)
+                    try requestCloseDialog?(dialog)
                     break
                 }
             }
@@ -442,6 +450,9 @@ final class DocumentInteraction {
             let captured = phase == .move || phase == .up ? rangeInteraction.captured : nil
             let target = pointerCapture.target ?? captured ?? element(id)
             let path = target?.flatTreeElementAncestors ?? []
+            let isInsideDialog = { [dialogContains] (dialog: Node) in
+                dialogContains?(dialog, CGPoint(x: mouse.clientX, y: mouse.clientY)) ?? true
+            }
             if !hovered.elementsEqual(path, by: { $0 === $1 }) {
                 try transition(to: path, mouse: mouse)
                 result.changes.insert(.hover)
@@ -466,12 +477,16 @@ final class DocumentInteraction {
                     set(.active, from: [], to: path)
                     result.changes.insert(.active)
                 }
-                if target == nil { document.beginLightDismissal(at: nil) }
+                if target == nil {
+                    document.beginLightDismissal(at: nil)
+                    document.beginDialogDismissal(at: nil, isInside: isInsideDialog)
+                }
                 let allowed =
                     try target.map { target in
                         notifyActivation?(action)
                         suppressesMouse = try !sendPointer("pointerdown", to: target, mouse: mouse)
                         document.beginLightDismissal(at: target)
+                        document.beginDialogDismissal(at: target, isInside: isInsideDialog)
                         return try suppressesMouse || send("mousedown", to: target, mouse: mouse)
                     } ?? true
                 result.canceled = !allowed
@@ -502,12 +517,14 @@ final class DocumentInteraction {
                 if original?.button == 0 { result.changes.insert(.active) }
                 guard let target else {
                     document.finishLightDismissal(at: nil)
+                    if original != nil { try dismissDialog(at: nil, isInside: isInsideDialog) }
                     suppressesMouse = false
                     try releasePointer(mouse: mouse)
                     break
                 }
                 try sendPointer("pointerup", to: target, mouse: mouse)
                 document.finishLightDismissal(at: target)
+                if original != nil { try dismissDialog(at: target, isInside: isInsideDialog) }
                 try releasePointer(mouse: mouse)
                 let allowed = try suppressesMouse || send("mouseup", to: target, mouse: mouse)
                 suppressesMouse = false

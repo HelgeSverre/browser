@@ -750,6 +750,107 @@ import Testing
         #expect(page.title == "content/content,second/second,first/first,behind/behind")
     }
 
+    /// HTML §4.11.4 "light dismiss open dialogs".
+    @Test(arguments: [true, false])
+    func closedByDecidesWhetherOutsideClicksAndEscapeClose(modal: Bool) async throws {
+        let page = Page(
+            html: """
+                <style>
+                  body { margin: 0 }
+                  dialog { inset: 20px auto auto 20px; position: fixed; margin: 0; border: 0; padding: 0 }
+                  dialog { width: 60px; height: 40px }
+                </style>
+                <dialog id=d></dialog>
+                <script>
+                  let cancel = false;
+                  d.oncancel = event => { document.title += "c"; if (cancel) event.preventDefault() };
+                  const show = value => { d.close(); d.closedBy = value; \(modal ? "d.showModal()" : "d.show()") };
+                </script>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        let viewport = CGSize(width: 200, height: 150)
+        try await page.prepare(session: session, viewport: LayoutViewport(size: viewport))
+        #expect(page.diagnostics.isEmpty)
+        let dialog = try #require(page.document.descendants.first { $0["id"] == "d" })
+        let inside = CGPoint(x: 30, y: 30)
+        let outside = CGPoint(x: 150, y: 100)
+
+        func run(_ source: String) async throws {
+            _ = try await page.evaluateConsole(source, in: page.console, session: session)
+        }
+        /// Whether the dialog is open after a press and a release.
+        func staysOpen(from start: CGPoint, to end: CGPoint) async throws -> Bool {
+            for (phase, point) in [(AutomationPointerPhase.down, start), (.up, end)] {
+                _ = try await page.automationDispatchPointer(
+                    phase: phase,
+                    x: point.x,
+                    y: point.y,
+                    button: "left",
+                    buttons: phase == .down ? 1 : 0,
+                    viewport: viewport,
+                    session: session
+                )
+            }
+            return dialog["open"] != nil
+        }
+
+        for value in ["none", "closerequest"] {
+            try await run("show('\(value)')")
+            #expect(try await staysOpen(from: outside, to: outside))
+            _ = try await sendKey("Escape", code: "Escape", on: page, session: session)
+            #expect((dialog["open"] != nil) == (value == "none"))
+        }
+
+        try await run("show('any'); cancel = true; document.title = ''")
+        #expect(try await staysOpen(from: inside, to: inside))
+        #expect(try await staysOpen(from: inside, to: outside))
+        #expect(try await staysOpen(from: outside, to: inside))
+        #expect(page.title.isEmpty)
+        #expect(try await staysOpen(from: outside, to: outside))
+        #expect(page.title == "c")
+        try await run("cancel = false")
+        #expect(try await !staysOpen(from: outside, to: outside))
+        try await run("show('any')")
+        _ = try await sendKey("Escape", code: "Escape", on: page, session: session)
+        #expect(dialog["open"] == nil)
+    }
+
+    @Test func outsideClicksCloseTheDialogThatOpenedLast() async throws {
+        let page = Page(
+            html: """
+                <dialog id=a closedby=any open></dialog><dialog id=b closedby=any></dialog>
+                <dialog id=c closedby=any></dialog><dialog id=d></dialog>
+                <script>c.show(); b.show()</script>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(
+            session: session,
+            viewport: LayoutViewport(size: CGSize(width: 200, height: 150))
+        )
+        func open() -> String {
+            page.document.descendants.filter { $0.isHTMLDialog && $0["open"] != nil }.compactMap { $0["id"] }
+                .joined()
+        }
+        var states = [open()]
+        for _ in 0..<3 {
+            for phase in [DocumentInput.PointerPhase.down, .up] {
+                let input = DocumentInput(
+                    documentID: ObjectIdentifier(page.document),
+                    action: .pointer(phase, target: nil, focus: nil, mouse: MouseEventDetails())
+                )
+                _ = try await page.runDueTask(session: session, input: input)
+            }
+            states.append(open())
+        }
+        #expect(states == ["abc", "ac", "a", ""])
+    }
+
     @Test func modalDialogExcludesBackgroundTextFromFindAndSelection() async throws {
         let page = Page(
             html: """

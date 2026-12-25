@@ -543,6 +543,10 @@ public final class Page {
         interaction.requestCloseDialog = { [weak self] dialog in
             try self?.requestCloseDialog(dialog)
         }
+        interaction.dialogContains = { [weak self] dialog, point in
+            guard let rects = self?.clientGeometry?.box(for: dialog)?.rects else { return true }
+            return rects.contains { $0.contains(point) }
+        }
         document.performDialogCommand = { [weak self] dialog, command, button in
             self?.performDialogCommand(command, on: dialog, button: button)
         }
