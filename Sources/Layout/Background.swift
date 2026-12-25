@@ -128,6 +128,7 @@ extension Engine {
         positioningRect: CGRect? = nil,
         recording: ScrollSnapshot.Recording? = nil,
         unclipped: Bool = false,
+        fixedArea: CGRect? = nil,
         textMask: ((CGRect) -> GroupMask)? = nil,
         commands: inout [DrawCommand]
     ) {
@@ -192,7 +193,16 @@ extension Engine {
                 } else {
                     (root ?? box).backgroundBox(origins[index], in: rect, slice: slice)
                 }
-            let area = attachments[index] == "fixed" ? canvas : space.snapped(positioningBox)
+            let area: CGRect
+            switch attachments[index] {
+            case "fixed":
+                area = fixedArea ?? canvas
+            case "local":
+                let scrolled = positioningBox.offsetBy(dx: -box.contentScroll.x, dy: -box.contentScroll.y)
+                area = space.snapped(scrolled)
+            default:
+                area = space.snapped(positioningBox)
+            }
             let resolved = resolveImageLayer(layer, box: box, images: images, scale: scale)
             if case .empty? = resolved { continue }
             let source: DecodedImage? =
