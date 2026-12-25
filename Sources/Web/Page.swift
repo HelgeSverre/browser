@@ -687,6 +687,23 @@ public final class Page {
         windowRealm?.detach()
     }
 
+    /// HTML §7.2.2 `window.stop()`: cancel pending document loads and navigations without closing
+    /// the script realm or aborting independent `fetch()`/`XHR` transfers.
+    func stopDocumentLoading() {
+        linkedSheetPreparation = nil
+        documentIcons?.close()
+        documentIcons = nil
+        documentFonts?.close()
+        loader.cancelAll()
+        location.pending = nil
+        navigation = nil
+        plannedSubmissions.removeAll()
+        windowDocument.window.context?.cancelPendingNavigation()
+        for frame in inlineFrames.values {
+            frame.stopLoading()
+        }
+    }
+
     private func stop() {
         documentNetwork = nil
         document.submitForm = nil
@@ -771,6 +788,12 @@ public final class Page {
         interaction.focus.textEditing.geometry = geometry
         interaction.rangeInteraction.geometry = geometry
         interaction.focus.textEditing.scrollOffsets = scrollOffsets
+        interaction.focus.textEditing.onHostEdit = { [weak self] in
+            guard let self else { return }
+            self.scripts?.needsLayout = true
+            self.preparedLayout = nil
+            self.clientGeometry?.invalidate()
+        }
         scrollOffsets.didScroll = { [weak geometry] node in geometry?.elementDidScroll(node) }
     }
 
@@ -1903,6 +1926,7 @@ public final class Page {
         try console.install(in: bridge.context)
         bridge.reportHandlerDiagnostic = { [weak self] in self?.record($0) }
         bridge.reportFailure = { [weak self] in self?.recordRuntimeFailure($0, details: $1, origin: $2) }
+        bridge.onStop = { [weak self] in self?.stopDocumentLoading() }
         windowRealm = bridge
         for timing in pendingResourceTimings { bridge.performance.recordResource(timing) }
         pendingResourceTimings.removeAll()
@@ -2312,6 +2336,26 @@ public final class Page {
         return (nextTaskDeadline, fetching)
     }
 
+    package var pendingTaskSummary: String {
+        var items: [String] = []
+        if documentFonts?.isLoading == true { items.append("fonts") }
+        if loader.hasPending { items.append("loader") }
+        if let scripts {
+            if scripts.fetches.hasPending { items.append("fetches") }
+            if let workers = scripts.workers, workers.hasPending {
+                items.append("workers(events:\(workers.hasEvents),blocked:\(workers.hasBlockedWorker))")
+            }
+            if scripts.webAudio.hasPending { items.append("webAudio") }
+        }
+        let loadingFrames = inlineFrames.values.filter(\.isLoading).count
+        if loadingFrames > 0 { items.append("frames(\(loadingFrames))") }
+        for child in inlineFrames.values {
+            let summary = child.page.pendingTaskSummary
+            if summary != "none" { items.append("child[\(summary)]") }
+        }
+        return items.isEmpty ? "none" : items.joined(separator: ", ")
+    }
+
     private func observePendingWork(_ wake: AsyncStream<Void>.Continuation, waitForPaint: Bool) -> Bool {
         documentFonts?.observe(wake)
         loader.observe(wake)
@@ -2330,9 +2374,11 @@ public final class Page {
             scripts.canvases.observe { wake.yield() }
             let hasAudio = audio.observeTasks(wake)
             let hasVideo = scripts.video.observeTasks(wake)
+            let hasTracks = scripts.textTracks.observeTasks(wake)
             fetching =
                 fetching || scripts.fetches.hasPending
                 || scripts.workers?.hasPending == true || scripts.webAudio.hasPending || hasAudio || hasVideo
+                || hasTracks
             if waitForPaint {
                 scripts.scrollWake = wake
                 scripts.intersectionObservers.wake = wake

@@ -693,4 +693,106 @@ struct DeclarationTests {
     func predefinedCounterStyles(name: String, value: Int, expected: String) {
         #expect(CounterStyle.text(for: value, in: name) == expected)
     }
+
+    @Test("CSSOM §6.7.2 shorthand expansion, shortest quads, and mixed priorities")
+    func shorthandExpansionAndShortestSerialization() {
+        let quad = StyleSheet.inlineStyle("margin: 1px 2px 1px 2px; inset: 0;")
+        #expect(quad.value(for: "margin") == "1px 2px")
+        #expect(quad.value(for: "margin-top") == "1px")
+        #expect(quad.value(for: "margin-right") == "2px")
+        #expect(quad.value(for: "inset") == "0px")
+        #expect(quad.value(for: "top") == "0px")
+        #expect(quad.cssText == "margin: 1px 2px; inset: 0px;")
+
+        let updated = StyleSheet.inlineStyle("")
+            .setting(property: "margin", value: "1px", important: false)
+            .setting(property: "margin-top", value: "2px", important: false)
+        #expect(updated.value(for: "margin-top") == "2px")
+        #expect(updated.value(for: "margin-right") == "1px")
+        #expect(updated.value(for: "margin") == "2px 1px 1px")
+        #expect(updated.cssText == "margin: 2px 1px 1px;")
+
+        let mixed = StyleSheet.inlineStyle("margin: 1px; margin-top: 2px !important;")
+        #expect(mixed.value(for: "margin") == "")
+        #expect(mixed.priority(for: "margin") == "")
+        #expect(mixed.priority(for: "margin-top") == "important")
+        #expect(
+            mixed.cssText
+                == "margin-top: 2px !important; margin-right: 1px; margin-bottom: 1px; margin-left: 1px;"
+        )
+
+        let pending = StyleSheet.inlineStyle("margin: var(--space);")
+        #expect(pending.value(for: "margin") == "var(--space)")
+        #expect(pending.value(for: "margin-top") == "")
+        #expect(pending.cssText == "margin: var(--space);")
+
+        let partialPending = pending.setting(property: "margin-top", value: "4px", important: false)
+        #expect(partialPending.value(for: "margin") == "")
+        #expect(partialPending.value(for: "margin-top") == "4px")
+        #expect(partialPending.value(for: "margin-right") == "")
+        #expect(partialPending.cssText == "margin-top: 4px;")
+
+        let removed = quad.removing(property: "margin")
+        #expect(removed.value(for: "margin") == "")
+        #expect(removed.value(for: "margin-top") == "")
+        #expect(removed.cssText == "inset: 0px;")
+    }
+
+    @Test("CSSOM §6.7.2 specified calc, URL/font quoting, colors, and motion shorthands")
+    func specifiedValueNormalization() {
+        #expect(StyleSheet.propertyValue("calc(1px + 2px)", for: "width") == "calc(3px)")
+        #expect(StyleSheet.propertyValue("calc(100% - 20px + 10px)", for: "width") == "calc(100% - 10px)")
+        #expect(StyleSheet.propertyValue("calc(1em + 2em)", for: "width") == "calc(3em)")
+        #expect(StyleSheet.propertyValue("calc(1em + 2px)", for: "width") == "calc(1em + 2px)")
+
+        #expect(StyleSheet.propertyValue("url(a.png)", for: "background-image") == #"url("a.png")"#)
+        #expect(StyleSheet.propertyValue("url(a.png), pointer", for: "cursor") == #"url("a.png"), pointer"#)
+        #expect(StyleSheet.propertyValue("url(a.png)", for: "list-style-image") == #"url("a.png")"#)
+
+        #expect(
+            StyleSheet.propertyValue("'Times New Roman', Arial, SERIF", for: "font-family")
+                == #""Times New Roman", Arial, serif"#
+        )
+        #expect(
+            StyleSheet.propertyValue("Times New Roman, sans-serif", for: "font-family")
+                == #""Times New Roman", sans-serif"#
+        )
+
+        let font = StyleSheet.inlineStyle("font: 12px/1.5 'Open Sans', sans-serif;")
+        #expect(font.value(for: "font") == #"12px / 1.5 "Open Sans", sans-serif"#)
+        #expect(font.value(for: "font-size") == "12px")
+        #expect(font.value(for: "line-height") == "1.5")
+        #expect(font.cssText == #"font: 12px / 1.5 "Open Sans", sans-serif;"#)
+
+        #expect(
+            StyleSheet.propertyValue("color-mix(in srgb, red 50%, blue)", for: "color")
+                == "color-mix(in srgb, red, blue)"
+        )
+        #expect(
+            StyleSheet.propertyValue("color-mix(in oklab, #ff0000 30%, blue 70%)", for: "color")
+                == "color-mix(in oklab, rgb(255, 0, 0) 30%, blue)"
+        )
+        #expect(
+            StyleSheet.propertyValue("color(display-p3 1 0.5 0)", for: "color")
+                == "color(display-p3 1 0.5 0)"
+        )
+        #expect(
+            StyleSheet.propertyValue("color(display-p3 100% 50% 0% / 50%)", for: "color")
+                == "color(display-p3 1 0.5 0 / 0.5)"
+        )
+        #expect(
+            StyleSheet.propertyValue("color(xyz 0.5 0.5 0.5)", for: "color")
+                == "color(xyz-d65 0.5 0.5 0.5)"
+        )
+        #expect(parseColor("color(display-p3 1 0 0)") != nil)
+        #expect(parseColor("color(rec2020 0.5 0.5 0.5)") != nil)
+        #expect(parseColor("color(unknown-space 1 0 0)") == nil)
+
+        let motion = StyleSheet.inlineStyle("transition: 1s; animation: 1s k infinite;")
+        #expect(motion.value(for: "transition") == "1s")
+        #expect(motion.value(for: "transition-duration") == "1s")
+        #expect(motion.value(for: "animation") == "1s infinite k")
+        #expect(motion.value(for: "animation-name") == "k")
+        #expect(motion.cssText == "transition: 1s; animation: 1s infinite k;")
+    }
 }

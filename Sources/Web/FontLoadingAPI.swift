@@ -712,9 +712,7 @@ final class ScriptFontFaceSet: ScriptEventTarget {
         guard let object else { return }
         let event = DOMEvent(type: type, bubbles: false, cancelable: false)
         let values = faces.compactMap { $0.object.map(JSValue.object) }
-        try? bridge.events.dispatch(event, on: object) { eventObject in
-            eventObject["fontfaces"] = try bridge.context.makeArray(values)
-        }
+        try? bridge.dispatchFontFaceSetLoadEvent(event, on: object, fontFaces: values)
     }
 
     private func syncStyleSheetFaces() {
@@ -784,6 +782,33 @@ private final class FontFaceSetCursor: JSReferenceHolder {
 }
 
 extension ScriptBridge {
+    private static let fontFaceSetLoadEventPrototypeSlot = JSHostSlot("fontFaceSetLoadEventPrototype")
+    private static let fontFaceSetLoadEventFacesSlot = JSHostSlot("fontFaceSetLoadEventFaces")
+
+    private func frozenFontFaceArray(_ values: [JSValue]) throws -> JSValue {
+        let array = try context.makeArray(values)
+        if let objectGlobal = context.globalObject["Object"],
+            let freeze = try? context.property("freeze", of: objectGlobal),
+            let callback = try? context.callback(from: freeze)
+        {
+            return try context.invoke(callback, arguments: [array])
+        }
+        return array
+    }
+
+    func dispatchFontFaceSetLoadEvent(
+        _ event: DOMEvent,
+        on target: JSObject,
+        fontFaces: [JSValue]
+    ) throws {
+        guard case .object(let prototype) = Self.fontFaceSetLoadEventPrototypeSlot[context.globalObject]
+        else { return }
+        let frozen = try frozenFontFaceArray(fontFaces)
+        try events.dispatch(event, on: target, prototype: prototype) { eventObject in
+            Self.fontFaceSetLoadEventFacesSlot[eventObject] = frozen
+        }
+    }
+
     func installFontLoadingAPI(on documentPrototype: JSHostInterface) {
         let fontFaceSetSlot = JSHostSlot("fonts")
         let faceInterface = context.installHostInterface("FontFace", length: 2) {
@@ -1123,6 +1148,44 @@ extension ScriptBridge {
                 return promise.value
             }
         }
+
+        let loadEventInterface = context.installHostInterface(
+            "FontFaceSetLoadEvent",
+            length: 1,
+            inheriting: events.eventPrototype
+        ) { [weak self] object, arguments in
+            guard let self else { throw JSError.host("Context closed") }
+            let options = try events.initializeConstructedEvent(object, arguments: arguments)
+            var faces: [JSValue] = []
+            if case .object = options {
+                let raw = try context.property("fontfaces", of: options)
+                if case .undefined = raw {
+                    // Defaults to an empty FrozenArray.
+                } else {
+                    guard
+                        try context.forEachIterable(
+                            raw,
+                            { item in
+                                _ = try requireFontFace(item)
+                                faces.append(item)
+                            }
+                        )
+                    else {
+                        throw JSError.type("FontFaceSetLoadEventInit.fontfaces must be iterable")
+                    }
+                }
+            }
+            Self.fontFaceSetLoadEventFacesSlot[object] = try frozenFontFaceArray(faces)
+        }
+        loadEventInterface.getter("fontfaces") { receiver in
+            guard case .object(let object) = receiver,
+                let value = Self.fontFaceSetLoadEventFacesSlot[object]
+            else {
+                throw JSError.type("Expected a FontFaceSetLoadEvent")
+            }
+            return value
+        }
+        Self.fontFaceSetLoadEventPrototypeSlot[context.globalObject] = .object(loadEventInterface.prototype)
 
         documentPrototype.getter("fonts") { [weak self] receiver in
             guard let self, case .object(let docObject) = receiver else {

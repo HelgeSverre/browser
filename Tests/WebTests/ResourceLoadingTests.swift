@@ -1111,7 +1111,7 @@ struct ResourceLoadingTests {
             let log = NetworkLog()
             log.isRecording = true
             let page = try await Page.load(url, session: session, networkLog: log)
-            try await drainImports(on: page, session: session)
+            try await drainImports(on: page, session: session, networkLog: log)
             let hops = log.snapshot.filter { $0.kind == .fetch }
             #expect(hops.map(\.method) == ["POST", "POST", "POST", "GET"])
             #expect(hops.map(\.status) == [307, 308, rewrite, 200])
@@ -3073,9 +3073,12 @@ func waitForResult(
 
 /// Drain asynchronous document resources and report whether their arrival requested a new layout.
 @discardableResult
-func drainImports(on page: Page, session: BrowserSession, onUpdate: (Page.TaskUpdate) -> Void = { _ in })
-    async throws -> Bool
-{
+func drainImports(
+    on page: Page,
+    session: BrowserSession,
+    networkLog: NetworkLog? = nil,
+    onUpdate: (Page.TaskUpdate) -> Void = { _ in }
+) async throws -> Bool {
     var invalidated = false
     let (signals, wake) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
     let timeout = Task {
@@ -3097,9 +3100,20 @@ func drainImports(on page: Page, session: BrowserSession, onUpdate: (Page.TaskUp
             }
         } else if pending {
             let signal: Void? = await iterator.next()
-            try #require(signal != nil, "Resource loader did not wake the document")
+            try #require(
+                signal != nil,
+                "Resource loader did not wake the document (pending: \(page.pendingTaskSummary); requests: \(describeRecentRequests(in: networkLog)))"
+            )
         } else {
             return invalidated
         }
     }
+}
+
+private func describeRecentRequests(in log: NetworkLog?) -> String {
+    guard let records = log?.snapshot.suffix(8), !records.isEmpty else { return "none" }
+    return records.map { record in
+        let status = record.status.map(String.init) ?? String(describing: record.state)
+        return "\(record.method) \(record.address) -> \(status)"
+    }.joined(separator: ", ")
 }

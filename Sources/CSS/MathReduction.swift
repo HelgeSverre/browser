@@ -35,6 +35,65 @@ enum CSSMathReduction {
         value.containsFunction { mathFunctions.contains($0) }
     }
 
+    /// CSS Values 4 §10.9.1. Simplifies constant arithmetic and compatible units
+    /// inside `calc(...)` at specified-value time without resolving relative units
+    /// against dummy lengths, keeping the outer `calc(...)` wrapper.
+    static func simplifySpecified(_ value: String) -> String {
+        guard containsMathFunction(value) else { return value }
+        let bytes = Array(value.utf8)
+        var position = 0
+        var copied = 0
+        var output: [UInt8] = []
+        var changed = false
+
+        while position < bytes.count {
+            let byte = bytes[position]
+            switch byte {
+            case UInt8(ascii: "\""), UInt8(ascii: "'"):
+                position = endOfString(bytes, from: position)
+            case UInt8(ascii: "\\"):
+                position += 2
+            case UInt8(ascii: "c"), UInt8(ascii: "C"):
+                let prevIsName =
+                    position > 0 && isIdentifierByte(bytes[position - 1])
+                if !prevIsName,
+                    position + 4 < bytes.count,
+                    (bytes[position + 1] | 0x20) == UInt8(ascii: "a"),
+                    (bytes[position + 2] | 0x20) == UInt8(ascii: "l"),
+                    (bytes[position + 3] | 0x20) == UInt8(ascii: "c"),
+                    bytes[position + 4] == UInt8(ascii: "("),
+                    let close = closingParenthesis(bytes, from: position + 4)
+                {
+                    let inner = String(decoding: bytes[(position + 5)..<close], as: UTF8.self)
+                    if let simplified = SymbolicCalcSimplifier.simplify(inner) {
+                        let replacement = "calc(\(simplified))"
+                        output += bytes[copied..<position]
+                        output += replacement.utf8
+                        copied = close + 1
+                        changed = true
+                        position = close + 1
+                        continue
+                    }
+                }
+                position += 1
+            default:
+                position += 1
+            }
+        }
+        guard changed else { return value }
+        output += bytes[copied...]
+        return String(decoding: output, as: UTF8.self)
+    }
+
+    private static func isIdentifierByte(_ byte: UInt8) -> Bool {
+        switch byte {
+        case UInt8(ascii: "a")...UInt8(ascii: "z"), UInt8(ascii: "A")...UInt8(ascii: "Z"),
+            UInt8(ascii: "0")...UInt8(ascii: "9"), UInt8(ascii: "-"), UInt8(ascii: "_"), 0x80...:
+            true
+        default: false
+        }
+    }
+
     /// CSS Grid 1 §8.3. Zero is not a line, but `span` takes at least one track.
     private static func reducePlacement(_ value: String, lengths: CSSLength?) -> Result? {
         var isRelative = false
@@ -400,5 +459,248 @@ extension String {
             start = bytes.index(after: open)
         }
         return false
+    }
+}
+
+/// Symbolic linear-combination simplifier for CSS Values 4 §10.9.1 `calc(...)`
+/// specified values. Combines compatible units and constant arithmetic without
+/// resolving relative units (`%`, `em`, `rem`, `vw`, `cq*`, etc.) against dummy sizes.
+private struct SymbolicCalcSimplifier {
+    private struct Term {
+        var value: Double
+        var unit: String
+    }
+
+    private let bytes: [UInt8]
+    private var position = 0
+    private var isSpaced = false
+    private let stack = NativeStackLimit()
+
+    static func simplify(_ inner: String) -> String? {
+        var parser = SymbolicCalcSimplifier(bytes: Array(inner.utf8))
+        parser.skipSpace()
+        guard let terms = parser.sum() else { return nil }
+        parser.skipSpace()
+        guard parser.position == parser.bytes.count else { return nil }
+        return format(terms)
+    }
+
+    private var peek: UInt8? { position < bytes.count ? bytes[position] : nil }
+
+    private mutating func skipSpace() {
+        isSpaced = false
+        while let byte = peek {
+            switch byte {
+            case 0x20, 0x09, 0x0A, 0x0C, 0x0D:
+                isSpaced = true
+                position += 1
+            default: return
+            }
+        }
+    }
+
+    private mutating func sum() -> [Term]? {
+        guard var terms = product() else { return nil }
+        while let sign = peek, sign == UInt8(ascii: "+") || sign == UInt8(ascii: "-") {
+            guard isSpaced else { return nil }
+            position += 1
+            skipSpace()
+            guard isSpaced, var right = product() else { return nil }
+            if sign == UInt8(ascii: "-") {
+                for i in right.indices { right[i].value = -right[i].value }
+            }
+            terms = Self.combine(terms, right)
+        }
+        return terms
+    }
+
+    private mutating func product() -> [Term]? {
+        guard var terms = operand() else { return nil }
+        skipSpace()
+        while let sign = peek, sign == UInt8(ascii: "*") || sign == UInt8(ascii: "/") {
+            position += 1
+            skipSpace()
+            guard let right = operand() else { return nil }
+            skipSpace()
+            if sign == UInt8(ascii: "*") {
+                if let scalar = Self.plainScalar(terms) {
+                    terms = right.map { Term(value: $0.value * scalar, unit: $0.unit) }
+                } else if let scalar = Self.plainScalar(right) {
+                    terms = terms.map { Term(value: $0.value * scalar, unit: $0.unit) }
+                } else {
+                    return nil
+                }
+            } else {
+                guard let scalar = Self.plainScalar(right), scalar != 0 else { return nil }
+                terms = terms.map { Term(value: $0.value / scalar, unit: $0.unit) }
+            }
+            guard terms.allSatisfy({ $0.value.isFinite }) else { return nil }
+        }
+        return terms
+    }
+
+    private mutating func operand() -> [Term]? {
+        guard stack.hasSpace else { return nil }
+        if peek == UInt8(ascii: "(") {
+            position += 1
+            skipSpace()
+            let inner = sum()
+            guard peek == UInt8(ascii: ")") else { return nil }
+            position += 1
+            return inner
+        }
+        if position + 4 < bytes.count, bytes[position + 4] == UInt8(ascii: "("),
+            (bytes[position] | 0x20) == UInt8(ascii: "c"),
+            (bytes[position + 1] | 0x20) == UInt8(ascii: "a"),
+            (bytes[position + 2] | 0x20) == UInt8(ascii: "l"),
+            (bytes[position + 3] | 0x20) == UInt8(ascii: "c")
+        {
+            position += 5
+            skipSpace()
+            let inner = sum()
+            guard peek == UInt8(ascii: ")") else { return nil }
+            position += 1
+            return inner
+        }
+        return atom()
+    }
+
+    private mutating func atom() -> [Term]? {
+        guard let first = peek else { return nil }
+        if isStartsNumber() {
+            return dimension()
+        }
+        if isLetter(first) {
+            let start = position
+            while let byte = peek, isLetter(byte) || isDigit(byte) || byte == UInt8(ascii: "-") {
+                position += 1
+            }
+            guard peek != UInt8(ascii: "(") else { return nil }
+            let ident = String(decoding: bytes[start..<position], as: UTF8.self).asciiLowercased
+            switch ident {
+            case "pi": return [Term(value: .pi, unit: "")]
+            case "e": return [Term(value: M_E, unit: "")]
+            default: return nil
+            }
+        }
+        return nil
+    }
+
+    private mutating func dimension() -> [Term]? {
+        let start = position
+        if peek == UInt8(ascii: "+") || peek == UInt8(ascii: "-") { position += 1 }
+        var hasDigits = false
+        while let b = peek, isDigit(b) {
+            hasDigits = true
+            position += 1
+        }
+        if peek == UInt8(ascii: ".") {
+            let dot = position
+            position += 1
+            var frac = false
+            while let b = peek, isDigit(b) {
+                frac = true
+                position += 1
+            }
+            if !frac { position = dot } else { hasDigits = true }
+        }
+        guard hasDigits else { return nil }
+        if peek == UInt8(ascii: "e") || peek == UInt8(ascii: "E") {
+            let exp = position
+            position += 1
+            if peek == UInt8(ascii: "+") || peek == UInt8(ascii: "-") { position += 1 }
+            var expDigits = false
+            while let b = peek, isDigit(b) {
+                expDigits = true
+                position += 1
+            }
+            if !expDigits { position = exp }
+        }
+        let numberText = String(decoding: bytes[start..<position], as: UTF8.self)
+        guard let number = Double(numberText), number.isFinite else { return nil }
+        let unitStart = position
+        if peek == UInt8(ascii: "%") {
+            position += 1
+        } else {
+            while let b = peek, isLetter(b) || isDigit(b) || b == UInt8(ascii: "-") { position += 1 }
+        }
+        let rawUnit = String(decoding: bytes[unitStart..<position], as: UTF8.self).asciiLowercased
+        let (canonicalValue, canonicalUnit) = Self.canonicalize(number, unit: rawUnit)
+        guard canonicalValue.isFinite else { return nil }
+        return [Term(value: canonicalValue, unit: canonicalUnit)]
+    }
+
+    private func isStartsNumber() -> Bool {
+        let idx = (peek == UInt8(ascii: "+") || peek == UInt8(ascii: "-")) ? position + 1 : position
+        guard idx < bytes.count else { return false }
+        if isDigit(bytes[idx]) { return true }
+        return bytes[idx] == UInt8(ascii: ".") && idx + 1 < bytes.count && isDigit(bytes[idx + 1])
+    }
+
+    private func isLetter(_ byte: UInt8) -> Bool {
+        (UInt8(ascii: "a")...UInt8(ascii: "z")).contains(byte | 0x20)
+    }
+
+    private func isDigit(_ byte: UInt8) -> Bool {
+        (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(byte)
+    }
+
+    private static func plainScalar(_ terms: [Term]) -> Double? {
+        guard terms.count == 1, terms[0].unit.isEmpty else { return nil }
+        return terms[0].value
+    }
+
+    private static func canonicalize(_ value: Double, unit: String) -> (Double, String) {
+        switch unit {
+        case "": (value, "")
+        case "px": (value, "px")
+        case "in": (value * 96, "px")
+        case "cm": (value * 96 / 2.54, "px")
+        case "mm": (value * 96 / 25.4, "px")
+        case "q": (value * 96 / 101.6, "px")
+        case "pt": (value * 96 / 72, "px")
+        case "pc": (value * 16, "px")
+        case "deg": (value, "deg")
+        case "grad": (value * 0.9, "deg")
+        case "turn": (value * 360, "deg")
+        case "rad": (value * 180 / .pi, "deg")
+        case "s": (value, "s")
+        case "ms": (value / 1000, "s")
+        case "hz": (value, "hz")
+        case "khz": (value * 1000, "hz")
+        case "dppx", "x": (value, "dppx")
+        case "dpi": (value / 96, "dppx")
+        case "dpcm": (value * 2.54 / 96, "dppx")
+        default: (value, unit)
+        }
+    }
+
+    private static func combine(_ lhs: [Term], _ rhs: [Term]) -> [Term] {
+        var result = lhs
+        for term in rhs {
+            if let idx = result.firstIndex(where: { $0.unit == term.unit }) {
+                result[idx].value += term.value
+            } else {
+                result.append(term)
+            }
+        }
+        return result
+    }
+
+    private static func format(_ terms: [Term]) -> String? {
+        guard !terms.isEmpty else { return nil }
+        let nonZero = terms.filter { $0.value != 0 }
+        let active = nonZero.isEmpty ? [Term(value: 0, unit: terms[0].unit)] : nonZero
+        var text = ""
+        for (index, term) in active.enumerated() {
+            if index == 0 {
+                text += CSSPropertyValue.serialize(term.value) + term.unit
+            } else if term.value < 0 {
+                text += " - " + CSSPropertyValue.serialize(-term.value) + term.unit
+            } else {
+                text += " + " + CSSPropertyValue.serialize(term.value) + term.unit
+            }
+        }
+        return text
     }
 }

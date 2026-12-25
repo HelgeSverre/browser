@@ -12,9 +12,10 @@ struct ScriptKeyframe: Sendable {
     var properties: [(name: String, value: String)] = []
 }
 
-/// Parsed effect timing from `Element.animate(keyframes, options)`.
+/// Parsed effect timing from `Element.animate(keyframes, options)` or `KeyframeEffect`.
 struct ScriptEffectTiming: Sendable {
     var duration: Double = 0
+    var durationIsAuto: Bool = true
     var delay: Double = 0
     var endDelay: Double = 0
     var iterations: Double = 1
@@ -38,17 +39,264 @@ struct ScriptEffectTiming: Sendable {
     var fillsForwards: Bool {
         fill == "forwards" || fill == "both"
     }
+
+    var resolvedFill: String {
+        fill == "auto" ? "none" : fill
+    }
+
+    func timingObject(in context: JSContext) throws -> JSValue {
+        let object = try context.makeObject()
+        object["delay"] = .number(delay)
+        object["direction"] = .string(direction)
+        object["duration"] = durationIsAuto ? .string("auto") : .number(duration)
+        object["easing"] = .string(easing)
+        object["endDelay"] = .number(endDelay)
+        object["fill"] = .string(fill)
+        object["iterationStart"] = .number(iterationStart)
+        object["iterations"] = .number(iterations)
+        return .object(object)
+    }
+
+    func computedTimingObject(
+        in context: JSContext,
+        localTime: Double?,
+        playbackRate: Double
+    ) throws -> JSValue {
+        let object = try context.makeObject()
+        let active = activeDuration
+        let end = endTime
+        object["delay"] = .number(delay)
+        object["direction"] = .string(direction)
+        object["duration"] = .number(duration)
+        object["easing"] = .string(easing)
+        object["endDelay"] = .number(endDelay)
+        object["fill"] = .string(fill)
+        object["iterationStart"] = .number(iterationStart)
+        object["iterations"] = .number(iterations)
+        object["activeDuration"] = .number(active)
+        object["endTime"] = .number(end)
+        object["localTime"] = localTime.map(JSValue.number) ?? .null
+
+        guard let local = localTime else {
+            object["progress"] = .null
+            object["currentIteration"] = .null
+            return .object(object)
+        }
+
+        let beforeActiveBoundary = max(min(delay, end), 0)
+        let activeAfterBoundary = max(min(delay + active, end), 0)
+        let forward = playbackRate >= 0
+        enum Phase { case before, active, after }
+        let phase: Phase
+        if local < beforeActiveBoundary || (local == beforeActiveBoundary && !forward) {
+            phase = .before
+        } else if local > activeAfterBoundary || (local == activeAfterBoundary && forward) {
+            phase = .after
+        } else {
+            phase = .active
+        }
+
+        let effFill = resolvedFill
+        let activeTime: Double?
+        switch phase {
+        case .before:
+            activeTime =
+                (effFill == "backwards" || effFill == "both") ? max(local - delay, 0) : nil
+        case .active:
+            activeTime = local - delay
+        case .after:
+            activeTime =
+                (effFill == "forwards" || effFill == "both")
+                ? max(min(local - delay, active), 0) : nil
+        }
+
+        guard let activeTime else {
+            object["progress"] = .null
+            object["currentIteration"] = .null
+            return .object(object)
+        }
+
+        var overallProgress: Double
+        if duration == 0 {
+            overallProgress = phase == .before ? 0 : iterations
+        } else {
+            overallProgress = activeTime / duration
+        }
+        if iterations == 0 {
+            overallProgress = 0
+        }
+        overallProgress += iterationStart
+
+        var simpleIterationProgress: Double
+        if overallProgress.isInfinite {
+            simpleIterationProgress = iterationStart.truncatingRemainder(dividingBy: 1)
+        } else {
+            simpleIterationProgress = overallProgress.truncatingRemainder(dividingBy: 1)
+        }
+        if simpleIterationProgress == 0,
+            phase == .active || phase == .after,
+            activeTime == active,
+            iterations != 0
+        {
+            simpleIterationProgress = 1.0
+        }
+
+        let currentIteration: Double
+        if activeTime == active, iterations == .infinity {
+            currentIteration = .infinity
+        } else if simpleIterationProgress == 1.0 {
+            currentIteration = floor(overallProgress) - 1
+        } else {
+            currentIteration = floor(overallProgress)
+        }
+
+        let reversed: Bool
+        switch direction {
+        case "reverse":
+            reversed = true
+        case "alternate":
+            reversed = currentIteration.isFinite && currentIteration.truncatingRemainder(dividingBy: 2) == 1
+        case "alternate-reverse":
+            reversed =
+                !currentIteration.isFinite || currentIteration.truncatingRemainder(dividingBy: 2) == 0
+        default:
+            reversed = false
+        }
+        let directedProgress = reversed ? 1.0 - simpleIterationProgress : simpleIterationProgress
+        let transformedProgress =
+            TimingFunction.parse(easing)?.value(at: directedProgress, before: phase == .before)
+            ?? directedProgress
+
+        object["progress"] = .number(transformedProgress)
+        object["currentIteration"] = .number(currentIteration)
+        return .object(object)
+    }
+}
+
+/// Host state for Web Animations 1 `AnimationEffect` and `KeyframeEffect`.
+final class ScriptKeyframeEffect {
+    weak var owner: ScriptAnimations?
+    weak var object: JSObject?
+    weak var animation: ScriptAnimation?
+    weak var target: Node?
+    var pseudoElement: String?
+    var composite: String
+    var keyframes: [ScriptKeyframe]
+    var timing: ScriptEffectTiming
+    var usesDelegateState: Bool
+
+    init(
+        owner: ScriptAnimations,
+        target: Node? = nil,
+        pseudoElement: String? = nil,
+        composite: String = "replace",
+        keyframes: [ScriptKeyframe] = [],
+        timing: ScriptEffectTiming = ScriptEffectTiming(),
+        usesDelegateState: Bool = false
+    ) {
+        self.owner = owner
+        self.target = target
+        self.pseudoElement = pseudoElement
+        self.composite = composite
+        self.keyframes = keyframes
+        self.timing = timing
+        self.usesDelegateState = usesDelegateState
+    }
+
+    func effectiveTiming() -> ScriptEffectTiming {
+        if usesDelegateState, let delegate = animation?.delegate {
+            return ScriptEffectTiming(
+                duration: delegate.durationMs,
+                durationIsAuto: false,
+                delay: delegate.delayMs,
+                endDelay: 0,
+                iterations: delegate.iterations,
+                iterationStart: 0,
+                direction: delegate.direction,
+                fill: delegate.fill,
+                easing: delegate.easing
+            )
+        }
+        return timing
+    }
+
+    func effectiveKeyframes() -> [ScriptKeyframe] {
+        if usesDelegateState, let delegate = animation?.delegate {
+            return delegate.keyframes().map { snap in
+                ScriptKeyframe(
+                    offset: snap.offset,
+                    easing: snap.easing,
+                    composite: "auto",
+                    properties: snap.properties
+                )
+            }
+        }
+        return keyframes
+    }
+
+    func setKeyframes(_ newKeyframes: [ScriptKeyframe]) throws {
+        usesDelegateState = false
+        keyframes = newKeyframes
+        if let animation {
+            animation.keyframes = newKeyframes
+            try animation.syncEffectToTimeline()
+        }
+    }
+
+    func updateTiming(_ newTiming: ScriptEffectTiming) throws {
+        if usesDelegateState, let delegate = animation?.delegate {
+            timing = effectiveTiming()
+            usesDelegateState = false
+            keyframes = delegate.keyframes().map { snap in
+                ScriptKeyframe(
+                    offset: snap.offset,
+                    easing: snap.easing,
+                    composite: "auto",
+                    properties: snap.properties
+                )
+            }
+        }
+        timing = newTiming
+        if let animation {
+            animation.timing = newTiming
+            try animation.syncEffectToTimeline()
+        }
+    }
+
+    func setTarget(_ newTarget: Node?) throws {
+        guard newTarget !== target else { return }
+        target = newTarget
+        if let animation {
+            animation.element = newTarget
+            try animation.retargetOnTimeline(to: newTarget)
+        }
+    }
+
+    func setPseudoElement(_ value: String?) {
+        pseudoElement = value
+        if let animation {
+            animation.pseudoElement = value
+        }
+    }
 }
 
 /// Optional backing delegate so CSS-owned animations/transitions and Element.animate
 /// effects in DocumentTimeline share the exact same JS Animation host object.
 protocol ScriptAnimationDelegate: AnyObject {
+    var handle: DocumentTimeline.AnimationHandle { get }
     var playState: String { get }
     var currentTimeMs: Double? { get }
     var startTimeMs: Double? { get }
     var playbackRate: Double { get }
     var isRelevant: Bool { get }
     var endTimeMs: Double { get }
+    var durationMs: Double { get }
+    var delayMs: Double { get }
+    var iterations: Double { get }
+    var direction: String { get }
+    var fill: String { get }
+    var easing: String { get }
+    func keyframes() -> [DocumentTimeline.AnimationKeyframeSnapshot]
     func setID(_ id: String)
     func setCurrentTime(_ ms: Double?) throws
     func setStartTime(_ ms: Double?) throws
@@ -57,6 +305,9 @@ protocol ScriptAnimationDelegate: AnyObject {
     func pause() throws
     func cancel() throws
     func finish() throws
+    func updateEffect(_ effect: CSSAnimationEffect)
+    func retarget(to node: Node)
+    func remove()
 }
 
 /// Bridges a JS `Animation` / `CSSAnimation` / `CSSTransition` wrapper directly to
@@ -142,6 +393,49 @@ final class TimelineAnimationDelegate: ScriptAnimationDelegate {
     var endTimeMs: Double {
         _ = currentSnapshot()
         return lastEndTimeMs
+    }
+
+    var durationMs: Double {
+        currentSnapshot()?.duration ?? 0
+    }
+
+    var delayMs: Double {
+        currentSnapshot()?.delay ?? 0
+    }
+
+    var iterations: Double {
+        currentSnapshot()?.iterations ?? 1
+    }
+
+    var direction: String {
+        currentSnapshot()?.direction ?? "normal"
+    }
+
+    var fill: String {
+        currentSnapshot()?.fill ?? "none"
+    }
+
+    var easing: String {
+        currentSnapshot()?.easing ?? "linear"
+    }
+
+    func keyframes() -> [DocumentTimeline.AnimationKeyframeSnapshot] {
+        timeline?.keyframes(for: handle) ?? []
+    }
+
+    func updateEffect(_ effect: CSSAnimationEffect) {
+        _ = timeline?.updateWebAnimationEffect(handle, effect: effect)
+        markDirty()
+    }
+
+    func retarget(to node: Node) {
+        _ = timeline?.retargetWebAnimation(handle, to: node)
+        markDirty()
+    }
+
+    func remove() {
+        _ = timeline?.removeWebAnimation(handle)
+        markDirty()
     }
 
     func setID(_ id: String) {
@@ -235,6 +529,15 @@ final class ScriptAnimation: ScriptEventTarget {
     var keyframes: [ScriptKeyframe] = []
     var timing: ScriptEffectTiming = ScriptEffectTiming()
     var delegate: (any ScriptAnimationDelegate)?
+    var effectObject: JSObject?
+    var effectDetached: Bool = false
+    var timelineObject: JSObject?
+    var hasNullTimeline: Bool = false
+    var timelineOriginMs: Double = 0
+
+    var effect: ScriptKeyframeEffect? {
+        effectObject?.hostState as? ScriptKeyframeEffect
+    }
 
     private var startTimeMs: Double?
     private var holdTimeMs: Double?
@@ -254,7 +557,11 @@ final class ScriptAnimation: ScriptEventTarget {
         id: String = "",
         keyframes: [ScriptKeyframe] = [],
         timing: ScriptEffectTiming = ScriptEffectTiming(),
-        delegate: (any ScriptAnimationDelegate)? = nil
+        delegate: (any ScriptAnimationDelegate)? = nil,
+        effectObject: JSObject? = nil,
+        timelineObject: JSObject? = nil,
+        hasNullTimeline: Bool = false,
+        timelineOriginMs: Double = 0
     ) {
         self.kind = kind
         self.creationOrder = creationOrder
@@ -265,6 +572,10 @@ final class ScriptAnimation: ScriptEventTarget {
         self.keyframes = keyframes
         self.timing = timing
         self.delegate = delegate
+        self.effectObject = effectObject
+        self.timelineObject = timelineObject
+        self.hasNullTimeline = hasNullTimeline
+        self.timelineOriginMs = timelineOriginMs
         self.listeners = owner.events.listeners.forSingleTarget()
     }
 
@@ -272,16 +583,25 @@ final class ScriptAnimation: ScriptEventTarget {
         listeners.visitReferences(&graph)
         if let readyPromise { graph.visit(readyPromise) }
         if let finishedPromise { graph.visit(finishedPromise) }
+        if let effectObject { graph.visit(.object(effectObject)) }
+        if let timelineObject { graph.visit(.object(timelineObject)) }
     }
 
     func releaseReferences() {
         listeners.removeAll()
         readyPromise = nil
         finishedPromise = nil
+        effectObject = nil
+        timelineObject = nil
     }
 
-    private func timelineNowMs() -> Double {
-        owner?.timelineNowMs() ?? 0
+    private func timelineNowMs() -> Double? {
+        guard !hasNullTimeline else { return nil }
+        return (owner?.timelineNowMs() ?? 0) - timelineOriginMs
+    }
+
+    var effectiveTiming: ScriptEffectTiming {
+        effect?.effectiveTiming() ?? timing
     }
 
     var playbackRate: Double {
@@ -291,12 +611,14 @@ final class ScriptAnimation: ScriptEventTarget {
     var currentTimeMs: Double? {
         if let delegate { return delegate.currentTimeMs }
         if let holdTimeMs { return holdTimeMs }
-        guard let startTimeMs else { return nil }
-        return (timelineNowMs() - startTimeMs) * playbackRateValue
+        guard let startTimeMs, let now = timelineNowMs() else { return nil }
+        return (now - startTimeMs) * playbackRateValue
     }
 
     var startTime: Double? {
-        if let delegate { return delegate.startTimeMs }
+        if let delegate {
+            return delegate.startTimeMs.map { $0 - timelineOriginMs }
+        }
         return startTimeMs
     }
 
@@ -306,7 +628,8 @@ final class ScriptAnimation: ScriptEventTarget {
             return startTimeMs == nil ? "idle" : "running"
         }
         if startTimeMs == nil { return "paused" }
-        if (playbackRateValue > 0 && ct >= timing.endTime) || (playbackRateValue < 0 && ct <= 0) {
+        let end = effectiveTiming.endTime
+        if (playbackRateValue > 0 && ct >= end) || (playbackRateValue < 0 && ct <= 0) {
             return "finished"
         }
         return "running"
@@ -320,7 +643,7 @@ final class ScriptAnimation: ScriptEventTarget {
         case "running", "paused":
             return true
         case "finished":
-            return timing.fillsForwards
+            return effectiveTiming.fillsForwards
         default:
             return false
         }
@@ -370,19 +693,20 @@ final class ScriptAnimation: ScriptEventTarget {
             guard state == "running" else { return nil }
             return delegateFinishInstant(delegate, origin: origin)
         }
-        guard let startTimeMs, holdTimeMs == nil else {
+        guard !hasNullTimeline, let startTimeMs, holdTimeMs == nil else {
             return playState == "finished" ? origin : nil
         }
+        let end = effectiveTiming.endTime
         let targetTime: Double
         if playbackRateValue > 0 {
-            guard timing.endTime.isFinite else { return nil }
-            targetTime = timing.endTime
+            guard end.isFinite else { return nil }
+            targetTime = end
         } else if playbackRateValue < 0 {
             targetTime = 0
         } else {
             return nil
         }
-        let finishTimelineMs = startTimeMs + targetTime / playbackRateValue
+        let finishTimelineMs = startTimeMs + timelineOriginMs + targetTime / playbackRateValue
         guard let candidate = DocumentTimeline.safeAdd(finishTimelineMs / 1000.0, to: origin) else {
             return playState == "finished" ? origin : nil
         }
@@ -400,13 +724,14 @@ final class ScriptAnimation: ScriptEventTarget {
             }
             return
         }
-        guard let startTimeMs, holdTimeMs == nil else { return }
-        let unconstrained = (timelineNowMs() - startTimeMs) * playbackRateValue
+        guard let startTimeMs, holdTimeMs == nil, let now = timelineNowMs() else { return }
+        let end = effectiveTiming.endTime
+        let unconstrained = (now - startTimeMs) * playbackRateValue
         let reachedEnd =
-            (playbackRateValue > 0 && unconstrained >= timing.endTime)
+            (playbackRateValue > 0 && unconstrained >= end)
             || (playbackRateValue < 0 && unconstrained <= 0)
         guard reachedEnd else { return }
-        let limit = playbackRateValue > 0 ? timing.endTime : 0
+        let limit = playbackRateValue > 0 ? end : 0
         holdTimeMs = didSeek ? unconstrained : limit
         try settleFinished(dispatchEvent: dispatchEvents)
     }
@@ -490,7 +815,281 @@ final class ScriptAnimation: ScriptEventTarget {
         return promise.value
     }
 
+    private func canAttachToEngineTimeline() -> Bool {
+        guard delegate == nil,
+            kind == .script,
+            !hasNullTimeline,
+            let owner,
+            owner.timeline != nil,
+            let effect,
+            effect.target != nil
+        else { return false }
+        if let tlState = timelineObject?.hostState as? TimelineState,
+            let bridge = owner.bridge,
+            tlState.bridge !== bridge
+        {
+            return false
+        }
+        return true
+    }
+
+    private func attachToTimelineIfNeeded() {
+        guard canAttachToEngineTimeline(),
+            let owner,
+            let timeline = owner.timeline,
+            let effect,
+            let target = effect.target,
+            let object
+        else { return }
+        let cssEffect = owner.makeCSSEffect(keyframes: effect.keyframes, timing: effect.timing)
+        let snapshot = timeline.addWebAnimation(on: target, effect: cssEffect, id: id)
+        let newDelegate = TimelineAnimationDelegate(
+            timeline: timeline,
+            handle: snapshot.handle,
+            snapshot: snapshot,
+            bridge: owner.bridge
+        )
+        delegate = newDelegate
+        element = target
+        pseudoElement = effect.pseudoElement
+        keyframes = effect.keyframes
+        timing = effect.timing
+        if playbackRateValue != 1.0 {
+            try? newDelegate.setPlaybackRate(playbackRateValue)
+        }
+        owner.detachFromStandaloneTracking(self)
+        owner.registerWrapper(handle: snapshot.handle, animation: self, object: object)
+        owner.bridge?.animatedStylesChanged = true
+        owner.bridge?.needsPaint = true
+    }
+
+    private func detachFromTimelinePreservingState() {
+        guard let delegate, let owner, kind == .script else { return }
+        let current = delegate.currentTimeMs
+        let start = delegate.startTimeMs.map { $0 - timelineOriginMs }
+        let rate = delegate.playbackRate
+        let state = delegate.playState
+        let handle = delegate.handle
+        delegate.remove()
+        self.delegate = nil
+        owner.removeWrapper(handle: handle)
+        playbackRateValue = rate
+        switch state {
+        case "paused":
+            holdTimeMs = current
+            startTimeMs = nil
+        case "running", "finished":
+            holdTimeMs = nil
+            startTimeMs = start
+        default:
+            holdTimeMs = nil
+            startTimeMs = nil
+        }
+        owner.registerIfActive(self)
+    }
+
+    func syncEffectToTimeline() throws {
+        guard let owner, let effect else { return }
+        if let delegate, kind == .script {
+            let cssEffect = owner.makeCSSEffect(keyframes: effect.keyframes, timing: effect.timing)
+            delegate.updateEffect(cssEffect)
+            if finishedSettled || finishedEventFired, delegate.playState != "finished" {
+                resetFinishedPromise()
+            }
+            owner.registerIfActive(self)
+            try updateFinishedState(didSeek: false)
+        }
+    }
+
+    func retargetOnTimeline(to newTarget: Node?) throws {
+        if let delegate, kind == .script {
+            if let newTarget {
+                delegate.retarget(to: newTarget)
+            } else {
+                detachFromTimelinePreservingState()
+            }
+        } else if delegate == nil, newTarget != nil, playState != "idle" {
+            let savedHold = holdTimeMs
+            let savedStart = startTimeMs
+            let savedState = playState
+            attachToTimelineIfNeeded()
+            if let delegate {
+                if savedState == "paused" {
+                    try delegate.pause()
+                    if let savedHold { try delegate.setCurrentTime(savedHold) }
+                } else if let savedStart {
+                    try delegate.setStartTime(savedStart + timelineOriginMs)
+                }
+            }
+        }
+    }
+
+    func persist() {
+        replaceState = "persisted"
+    }
+
+    func detachEffect() {
+        effect?.animation = nil
+        effectObject = nil
+        effectDetached = true
+        element = nil
+        pseudoElement = nil
+        keyframes = []
+        if delegate != nil, kind == .script {
+            detachFromTimelinePreservingState()
+        }
+    }
+
+    func setEffect(_ value: JSValue) throws {
+        switch value {
+        case .null, .undefined:
+            detachEffect()
+        case .object(let object):
+            guard let newEffect = object.hostState as? ScriptKeyframeEffect else {
+                throw JSError.type("Expected an AnimationEffect")
+            }
+            guard newEffect !== effect else { return }
+            if let previousAnimation = newEffect.animation, previousAnimation !== self {
+                previousAnimation.detachEffect()
+            }
+            effect?.animation = nil
+            effectObject = object
+            effectDetached = false
+            newEffect.animation = self
+            element = newEffect.target
+            pseudoElement = newEffect.pseudoElement
+            keyframes = newEffect.effectiveKeyframes()
+            timing = newEffect.effectiveTiming()
+            if let delegate, kind == .script {
+                if let newTarget = newEffect.target {
+                    delegate.retarget(to: newTarget)
+                    try syncEffectToTimeline()
+                } else {
+                    detachFromTimelinePreservingState()
+                }
+            } else if delegate == nil, newEffect.target != nil, playState != "idle" {
+                let savedHold = holdTimeMs
+                let savedStart = startTimeMs
+                let savedState = playState
+                attachToTimelineIfNeeded()
+                if let delegate {
+                    if savedState == "paused" {
+                        try delegate.pause()
+                        if let savedHold { try delegate.setCurrentTime(savedHold) }
+                    } else if let savedStart {
+                        try delegate.setStartTime(savedStart + timelineOriginMs)
+                    }
+                }
+            }
+        default:
+            throw JSError.type("Expected an AnimationEffect")
+        }
+    }
+
+    func setTimeline(_ value: JSValue) throws {
+        switch value {
+        case .null, .undefined:
+            if hasNullTimeline { return }
+            let ct = currentTimeMs
+            let wasActive = playState != "idle"
+            if delegate != nil, kind == .script {
+                detachFromTimelinePreservingState()
+            }
+            hasNullTimeline = true
+            timelineObject = nil
+            timelineOriginMs = 0
+            if wasActive {
+                holdTimeMs = ct
+                startTimeMs = nil
+            } else {
+                holdTimeMs = nil
+                startTimeMs = nil
+            }
+        case .object(let object):
+            let newState = try TimelineState.from(value)
+            if timelineObject === object { return }
+            let ct = currentTimeMs
+            let oldState = playState
+            if delegate != nil, kind == .script, newState.bridge !== owner?.bridge {
+                detachFromTimelinePreservingState()
+            }
+            hasNullTimeline = false
+            timelineObject = object
+            timelineOriginMs = newState.origin
+            if let delegate {
+                if oldState == "running", let ct {
+                    try delegate.setCurrentTime(ct)
+                }
+            } else if oldState == "paused" {
+                holdTimeMs = ct
+                startTimeMs = nil
+            } else if oldState != "idle", let ct {
+                if canAttachToEngineTimeline() {
+                    attachToTimelineIfNeeded()
+                    if let delegate { try delegate.setCurrentTime(ct) }
+                } else if let now = timelineNowMs(), playbackRateValue != 0 {
+                    startTimeMs = now - ct / playbackRateValue
+                    holdTimeMs = nil
+                } else {
+                    holdTimeMs = ct
+                }
+            }
+            owner?.registerIfActive(self)
+        default:
+            throw JSError.type("Expected an AnimationTimeline")
+        }
+    }
+
+    func commitStyles() throws {
+        guard let effect = effect else { return }
+        guard let target = effect.target else { return }
+        if let pseudo = effect.pseudoElement, !pseudo.isEmpty {
+            throw JSHostException(
+                "NoModificationAllowedError",
+                "Cannot commit styles for a pseudo-element"
+            )
+        }
+        guard target.isElement else { return }
+        guard let owner, let bridge = owner.bridge else { return }
+        guard target.root(composed: true) === bridge.document else {
+            throw JSHostException(
+                "InvalidStateError",
+                "Cannot commit styles for a disconnected element"
+            )
+        }
+        owner.syncAnimations?(.element(target, subtree: false))
+        let computed = bridge.computedStyle(target, nil)
+        if computed["display"]?.lowercased() == "none" {
+            throw JSHostException(
+                "InvalidStateError",
+                "Cannot commit styles for an element that is not being rendered"
+            )
+        }
+        let frames = effect.effectiveKeyframes()
+        var properties: [String] = []
+        var seen = Set<String>()
+        for frame in frames {
+            for (name, _) in ScriptAnimations.expandKeyframeProperties(frame.properties) {
+                if seen.insert(name).inserted {
+                    properties.append(name)
+                }
+            }
+        }
+        let style = bridge.elementStyle(for: target)
+        for prop in properties {
+            let value = computed[prop] ?? CSSInterpolation.initialValue(for: prop)
+            style.set(property: prop, value: value, priority: "")
+        }
+    }
+
     func setCurrentTime(_ ms: Double?) throws {
+        if delegate == nil, ms != nil {
+            let wasPausedOrIdle = startTimeMs == nil
+            attachToTimelineIfNeeded()
+            if wasPausedOrIdle, let delegate {
+                try delegate.pause()
+            }
+        }
         if let delegate {
             try delegate.setCurrentTime(ms)
             if finishedSettled || finishedEventFired, delegate.playState != "finished" {
@@ -506,16 +1105,16 @@ final class ScriptAnimation: ScriptEventTarget {
             }
             return
         }
-        let now = timelineNowMs()
-        if startTimeMs != nil, playbackRateValue != 0 {
+        if let now = timelineNowMs(), startTimeMs != nil, playbackRateValue != 0 {
             startTimeMs = now - ms / playbackRateValue
             holdTimeMs = nil
         } else {
             holdTimeMs = ms
         }
+        let end = effectiveTiming.endTime
         if finishedSettled || finishedEventFired {
             let stillFinished =
-                (playbackRateValue > 0 && ms >= timing.endTime)
+                (playbackRateValue > 0 && ms >= end)
                 || (playbackRateValue < 0 && ms <= 0)
             if !stillFinished { resetFinishedPromise() }
         }
@@ -524,8 +1123,11 @@ final class ScriptAnimation: ScriptEventTarget {
     }
 
     func setStartTime(_ ms: Double?) throws {
+        if delegate == nil, ms != nil {
+            attachToTimelineIfNeeded()
+        }
         if let delegate {
-            try delegate.setStartTime(ms)
+            try delegate.setStartTime(ms.map { $0 + timelineOriginMs })
             if finishedSettled || finishedEventFired, delegate.playState != "finished" {
                 resetFinishedPromise()
             }
@@ -545,9 +1147,10 @@ final class ScriptAnimation: ScriptEventTarget {
         if playbackRateValue != 0 {
             holdTimeMs = nil
         }
+        let end = effectiveTiming.endTime
         if finishedSettled || finishedEventFired, let ct = currentTimeMs {
             let stillFinished =
-                (playbackRateValue > 0 && ct >= timing.endTime)
+                (playbackRateValue > 0 && ct >= end)
                 || (playbackRateValue < 0 && ct <= 0)
             if !stillFinished { resetFinishedPromise() }
         }
@@ -567,17 +1170,18 @@ final class ScriptAnimation: ScriptEventTarget {
         }
         let previous = currentTimeMs
         playbackRateValue = rate
-        if let previous, startTimeMs != nil {
+        if let previous, startTimeMs != nil, let now = timelineNowMs() {
             if rate != 0 {
-                startTimeMs = timelineNowMs() - previous / rate
+                startTimeMs = now - previous / rate
                 holdTimeMs = nil
             } else {
                 holdTimeMs = previous
             }
         }
+        let end = effectiveTiming.endTime
         if finishedSettled || finishedEventFired, let ct = currentTimeMs {
             let stillFinished =
-                (rate > 0 && ct >= timing.endTime)
+                (rate > 0 && ct >= end)
                 || (rate < 0 && ct <= 0)
             if !stillFinished { resetFinishedPromise() }
         }
@@ -586,6 +1190,28 @@ final class ScriptAnimation: ScriptEventTarget {
     }
 
     func play() throws {
+        if delegate == nil {
+            let savedHold = holdTimeMs
+            let savedRate = playbackRateValue
+            attachToTimelineIfNeeded()
+            if let delegate {
+                let end = effectiveTiming.endTime
+                if savedRate < 0, end.isInfinite, savedHold.map({ $0 <= 0 }) ?? true {
+                    throw JSHostException(
+                        "InvalidStateError",
+                        "Cannot play an infinite animation in reverse"
+                    )
+                }
+                if let savedHold {
+                    try delegate.setCurrentTime(savedHold)
+                }
+                try delegate.play()
+                if finishedSettled || finishedEventFired { resetFinishedPromise() }
+                owner?.registerIfActive(self)
+                try updateFinishedState(didSeek: false)
+                return
+            }
+        }
         if let delegate {
             try delegate.play()
             if finishedSettled || finishedEventFired { resetFinishedPromise() }
@@ -594,7 +1220,7 @@ final class ScriptAnimation: ScriptEventTarget {
             return
         }
         let current = currentTimeMs
-        let end = timing.endTime
+        let end = effectiveTiming.endTime
         if playbackRateValue > 0, current.map({ $0 < 0 || $0 >= end }) ?? true {
             holdTimeMs = 0
         } else if playbackRateValue < 0, current.map({ $0 <= 0 || $0 > end }) ?? true {
@@ -606,12 +1232,16 @@ final class ScriptAnimation: ScriptEventTarget {
             holdTimeMs = 0
         }
         let effective = holdTimeMs ?? current ?? 0
-        let now = timelineNowMs()
-        if playbackRateValue != 0 {
-            startTimeMs = now - effective / playbackRateValue
-            holdTimeMs = nil
+        if let now = timelineNowMs() {
+            if playbackRateValue != 0 {
+                startTimeMs = now - effective / playbackRateValue
+                holdTimeMs = nil
+            } else {
+                startTimeMs = now
+                holdTimeMs = effective
+            }
         } else {
-            startTimeMs = now
+            startTimeMs = nil
             holdTimeMs = effective
         }
         if finishedSettled || finishedEventFired {
@@ -622,6 +1252,13 @@ final class ScriptAnimation: ScriptEventTarget {
     }
 
     func pause() throws {
+        if delegate == nil {
+            let savedHold = holdTimeMs
+            attachToTimelineIfNeeded()
+            if let delegate, let savedHold {
+                try delegate.setCurrentTime(savedHold)
+            }
+        }
         if let delegate {
             let wasFinished = delegate.playState == "finished"
             try delegate.pause()
@@ -633,15 +1270,16 @@ final class ScriptAnimation: ScriptEventTarget {
         }
         if playState == "paused" { return }
         let wasFinished = playState == "finished"
+        let end = effectiveTiming.endTime
         if let current = currentTimeMs {
             holdTimeMs = current
         } else if playbackRateValue >= 0 {
             holdTimeMs = 0
         } else {
-            guard timing.endTime.isFinite else {
+            guard end.isFinite else {
                 throw JSHostException("InvalidStateError", "Cannot pause an infinite animation in reverse")
             }
-            holdTimeMs = timing.endTime
+            holdTimeMs = end
         }
         startTimeMs = nil
         if wasFinished || finishedSettled || finishedEventFired {
@@ -681,6 +1319,9 @@ final class ScriptAnimation: ScriptEventTarget {
     }
 
     func finish() throws {
+        if delegate == nil {
+            attachToTimelineIfNeeded()
+        }
         if let delegate {
             try delegate.finish()
             try settleFinished(dispatchEvent: true)
@@ -689,12 +1330,13 @@ final class ScriptAnimation: ScriptEventTarget {
         guard playbackRateValue != 0 else {
             throw JSHostException("InvalidStateError", "Cannot finish an animation with zero playbackRate")
         }
-        if playbackRateValue > 0, timing.endTime.isInfinite {
+        let end = effectiveTiming.endTime
+        if playbackRateValue > 0, end.isInfinite {
             throw JSHostException("InvalidStateError", "Cannot finish an infinite animation")
         }
-        let limit = playbackRateValue > 0 ? timing.endTime : 0
+        let limit = playbackRateValue > 0 ? end : 0
         holdTimeMs = limit
-        startTimeMs = timelineNowMs() - limit / playbackRateValue
+        startTimeMs = timelineNowMs().map { $0 - limit / playbackRateValue }
         try settleFinished(dispatchEvent: true)
     }
 
@@ -718,11 +1360,13 @@ final class ScriptAnimations {
     unowned let events: EventInterfaces
     private let clock: PerformanceClock
     private let origin: ContinuousClock.Instant
-    private weak var timeline: DocumentTimeline?
+    fileprivate weak var timeline: DocumentTimeline?
     weak var bridge: ScriptBridge?
     private var nextOrder: UInt64 = 0
     private var nextPlaybackEventID: UInt64 = 0
 
+    let animationEffectPrototype: JSObject
+    let keyframeEffectPrototype: JSObject
     let animationPrototype: JSObject
     let cssAnimationPrototype: JSObject
     let cssTransitionPrototype: JSObject
@@ -778,19 +1422,162 @@ final class ScriptAnimations {
         self.timeline = timeline
 
         let box = OwnerBox()
+        let animationEffectPrototype = context.installHostInterface("AnimationEffect") { interface in
+            interface.method("getTiming", length: 0) { [weak box] receiver, _ in
+                guard let owner = box?.animations else { throw JSError.host("Animation realm closed") }
+                let effect = try Self.requireEffect(receiver)
+                return try effect.effectiveTiming().timingObject(in: owner.context)
+            }
+            interface.method("getComputedTiming", length: 0) { [weak box] receiver, _ in
+                guard let owner = box?.animations else { throw JSError.host("Animation realm closed") }
+                let effect = try Self.requireEffect(receiver)
+                if let animation = effect.animation {
+                    try animation.updateFinishedState(didSeek: false, dispatchEvents: false)
+                }
+                let localTime = effect.animation?.currentTimeMs
+                let rate = effect.animation?.playbackRate ?? 1.0
+                return try effect.effectiveTiming().computedTimingObject(
+                    in: owner.context,
+                    localTime: localTime,
+                    playbackRate: rate
+                )
+            }
+            interface.method("updateTiming", length: 0) { [weak box] receiver, arguments in
+                guard let owner = box?.animations else { throw JSError.host("Animation realm closed") }
+                let effect = try Self.requireEffect(receiver)
+                var updated = effect.effectiveTiming()
+                if let arg = arguments.first {
+                    try owner.applyTimingDictionary(arg, to: &updated)
+                }
+                try effect.updateTiming(updated)
+                return .undefined
+            }
+        }
+
+        let keyframeEffectInterface = context.installHostInterface(
+            "KeyframeEffect",
+            length: 1,
+            inheriting: animationEffectPrototype
+        ) { [weak box] object, arguments in
+            guard let owner = box?.animations else { throw JSError.host("Animation realm closed") }
+            guard let first = arguments.first else {
+                throw JSError.type("KeyframeEffect constructor requires at least 1 argument")
+            }
+            // Copy constructor: new KeyframeEffect(source)
+            if arguments.count == 1, case .object(let srcObj) = first,
+                let source = srcObj.hostState as? ScriptKeyframeEffect
+            {
+                let copied = ScriptKeyframeEffect(
+                    owner: owner,
+                    target: source.target,
+                    pseudoElement: source.pseudoElement,
+                    composite: source.composite,
+                    keyframes: source.effectiveKeyframes(),
+                    timing: source.effectiveTiming()
+                )
+                copied.object = object
+                object.hostState = copied
+                return
+            }
+
+            let target: Node?
+            switch first {
+            case .null, .undefined:
+                target = nil
+            case .object(let targetObj):
+                guard let node = owner.bridge?.nodeWrapperTarget(targetObj), node.isElement else {
+                    throw JSError.type("KeyframeEffect target must be an Element or null")
+                }
+                target = node
+            default:
+                throw JSError.type("KeyframeEffect target must be an Element or null")
+            }
+            let keyframes = try owner.parseKeyframes(arguments.dropFirst().first ?? .undefined)
+            let parsed = try owner.parseEffectOptions(arguments.dropFirst(2).first ?? .undefined)
+            let effect = ScriptKeyframeEffect(
+                owner: owner,
+                target: target,
+                pseudoElement: parsed.pseudoElement,
+                composite: parsed.composite ?? "replace",
+                keyframes: keyframes,
+                timing: parsed.timing
+            )
+            effect.object = object
+            object.hostState = effect
+        }
+        let installedKeyframeEffect = keyframeEffectInterface.prototype
+
         let animationInterface = context.installHostInterface(
             "Animation",
             length: 0,
             inheriting: events.targetPrototype
-        ) { object, _ in
+        ) { object, arguments in
             guard let owner = box.animations else { throw JSError.host("Animation realm closed") }
+            var effectObject: JSObject?
+            var effectState: ScriptKeyframeEffect?
+            if let effectArg = arguments.first {
+                switch effectArg {
+                case .null, .undefined:
+                    break
+                case .object(let candidate):
+                    guard let state = candidate.hostState as? ScriptKeyframeEffect else {
+                        throw JSError.type("Expected an AnimationEffect")
+                    }
+                    effectObject = candidate
+                    effectState = state
+                default:
+                    throw JSError.type("Expected an AnimationEffect")
+                }
+            }
+
+            let timelineObject: JSObject?
+            let hasNullTimeline: Bool
+            let timelineOriginMs: Double
+            if arguments.count >= 2 {
+                switch arguments[1] {
+                case .undefined:
+                    timelineObject = owner.bridge?.defaultDocumentTimeline()
+                    hasNullTimeline = timelineObject == nil
+                    timelineOriginMs =
+                        (timelineObject?.hostState as? TimelineState)?.origin ?? 0
+                case .null:
+                    timelineObject = nil
+                    hasNullTimeline = true
+                    timelineOriginMs = 0
+                case .object(let candidate):
+                    let tlState = try TimelineState.from(arguments[1])
+                    timelineObject = candidate
+                    hasNullTimeline = false
+                    timelineOriginMs = tlState.origin
+                default:
+                    throw JSError.type("Expected an AnimationTimeline")
+                }
+            } else {
+                timelineObject = owner.bridge?.defaultDocumentTimeline()
+                hasNullTimeline = timelineObject == nil
+                timelineOriginMs =
+                    (timelineObject?.hostState as? TimelineState)?.origin ?? 0
+            }
+
+            if let prevAnimation = effectState?.animation {
+                prevAnimation.detachEffect()
+            }
             let state = ScriptAnimation(
                 kind: .script,
                 creationOrder: owner.allocateOrder(),
-                owner: owner
+                owner: owner,
+                element: effectState?.target,
+                pseudoElement: effectState?.pseudoElement,
+                keyframes: effectState?.effectiveKeyframes() ?? [],
+                timing: effectState?.effectiveTiming() ?? ScriptEffectTiming(),
+                effectObject: effectObject,
+                timelineObject: timelineObject,
+                hasNullTimeline: hasNullTimeline,
+                timelineOriginMs: timelineOriginMs
             )
             state.object = object
             object.hostState = state
+            effectState?.animation = state
         }
         let installedAnimation = animationInterface.prototype
 
@@ -820,11 +1607,14 @@ final class ScriptAnimations {
             }
         }
 
+        self.animationEffectPrototype = animationEffectPrototype
+        self.keyframeEffectPrototype = installedKeyframeEffect
         self.animationPrototype = installedAnimation
         self.cssAnimationPrototype = installedCSSAnimation
         self.cssTransitionPrototype = installedCSSTransition
         box.animations = self
 
+        installKeyframeEffectMembers(on: keyframeEffectInterface)
         installAnimationMembers(on: animationInterface)
     }
 
@@ -837,6 +1627,100 @@ final class ScriptAnimations {
             let state = object.hostState as? ScriptAnimation
         else { throw JSError.type("Expected an Animation") }
         return state
+    }
+
+    private static func requireEffect(_ receiver: JSValue) throws -> ScriptKeyframeEffect {
+        guard case .object(let object) = receiver,
+            let state = object.hostState as? ScriptKeyframeEffect
+        else { throw JSError.type("Expected an AnimationEffect") }
+        return state
+    }
+
+    private static func requireKeyframeEffect(_ receiver: JSValue) throws -> ScriptKeyframeEffect {
+        guard case .object(let object) = receiver,
+            let state = object.hostState as? ScriptKeyframeEffect
+        else { throw JSError.type("Expected a KeyframeEffect") }
+        return state
+    }
+
+    private func installKeyframeEffectMembers(on interface: JSHostInterface) {
+        interface.accessor(
+            "target",
+            get: { [weak self] receiver in
+                guard let self else { return .null }
+                let effect = try Self.requireKeyframeEffect(receiver)
+                guard let target = effect.target, let bridge else { return .null }
+                return bridge.wrap(target)
+            },
+            set: { [weak self] receiver, value in
+                guard let self else { return }
+                let effect = try Self.requireKeyframeEffect(receiver)
+                switch value {
+                case .null, .undefined:
+                    try effect.setTarget(nil)
+                case .object(let object):
+                    guard let node = bridge?.nodeWrapperTarget(object), node.isElement else {
+                        throw JSError.type("KeyframeEffect target must be an Element or null")
+                    }
+                    try effect.setTarget(node)
+                default:
+                    throw JSError.type("KeyframeEffect target must be an Element or null")
+                }
+            }
+        )
+        interface.accessor(
+            "pseudoElement",
+            get: { receiver in
+                let effect = try Self.requireKeyframeEffect(receiver)
+                return effect.pseudoElement.map(JSValue.string) ?? .null
+            },
+            set: { [weak self] receiver, value in
+                guard let self else { return }
+                let effect = try Self.requireKeyframeEffect(receiver)
+                let normalized = try parsePseudoElement(value)
+                effect.setPseudoElement(normalized)
+            }
+        )
+        interface.accessor(
+            "composite",
+            get: { receiver in
+                let effect = try Self.requireKeyframeEffect(receiver)
+                return .string(effect.composite)
+            },
+            set: { [weak self] receiver, value in
+                guard let self else { return }
+                let effect = try Self.requireKeyframeEffect(receiver)
+                effect.composite = try validateEffectComposite(context.string(value))
+            }
+        )
+        interface.method("getKeyframes", length: 0) { [weak self] receiver, _ in
+            guard let self else { return .undefined }
+            let effect = try Self.requireKeyframeEffect(receiver)
+            let frames = effect.effectiveKeyframes()
+            let offsets = Self.computedOffsets(for: frames)
+            var result: [JSValue] = []
+            result.reserveCapacity(frames.count)
+            for (index, frame) in frames.enumerated() {
+                let object = try context.makeObject()
+                for (cssName, value) in frame.properties {
+                    let idlName = Self.idlPropertyName(from: cssName)
+                    object[idlName] = .string(value)
+                }
+                object["offset"] = frame.offset.map(JSValue.number) ?? .null
+                object["computedOffset"] = .number(offsets[index])
+                object["easing"] = .string(frame.easing)
+                object["composite"] = .string(frame.composite)
+                result.append(.object(object))
+            }
+            return try context.makeArray(result)
+        }
+        interface.method("setKeyframes", length: 1) { [weak self] receiver, arguments in
+            guard let self else { return .undefined }
+            let effect = try Self.requireKeyframeEffect(receiver)
+            let frames = try parseKeyframes(arguments.first ?? .null)
+            try effect.setKeyframes(frames)
+            return .undefined
+        }
     }
 
     private func installAnimationMembers(on interface: JSHostInterface) {
@@ -972,6 +1856,57 @@ final class ScriptAnimations {
             try requireState(receiver).reverse()
             return .undefined
         }
+        interface.accessor(
+            "effect",
+            get: { [weak self] receiver in
+                guard let self else { return .null }
+                let state = try requireState(receiver)
+                if let existing = state.effectObject { return .object(existing) }
+                // Lazily materialize KeyframeEffect for CSS animations/transitions and
+                // delegate-backed animations created by element.animate().
+                guard !state.effectDetached, state.delegate != nil else {
+                    return .null
+                }
+                let usesDelegate = state.delegate != nil && state.keyframes.isEmpty
+                let effectObject = makeEffectObject(for: state, usesDelegateState: usesDelegate)
+                state.effectObject = effectObject
+                return .object(effectObject)
+            },
+            set: { [weak self] receiver, value in
+                guard let self else { return }
+                let state = try requireState(receiver)
+                try state.setEffect(value)
+            }
+        )
+        interface.accessor(
+            "timeline",
+            get: { [weak self] receiver in
+                guard let self else { return .null }
+                let state = try requireState(receiver)
+                if state.hasNullTimeline { return .null }
+                if let timelineObject = state.timelineObject { return .object(timelineObject) }
+                if let defaultTimeline = bridge?.defaultDocumentTimeline() {
+                    state.timelineObject = defaultTimeline
+                    return .object(defaultTimeline)
+                }
+                return .null
+            },
+            set: { [weak self] receiver, value in
+                guard let self else { return }
+                let state = try requireState(receiver)
+                try state.setTimeline(value)
+            }
+        )
+        interface.method("persist", length: 0) { [weak self] receiver, _ in
+            guard let self else { return .undefined }
+            try requireState(receiver).persist()
+            return .undefined
+        }
+        interface.method("commitStyles", length: 0) { [weak self] receiver, _ in
+            guard let self else { return .undefined }
+            try requireState(receiver).commitStyles()
+            return .undefined
+        }
         interface.method("updatePlaybackRate", length: 1) { [weak self] receiver, arguments in
             guard let self else { return .undefined }
             let state = try requireState(receiver)
@@ -995,6 +1930,44 @@ final class ScriptAnimations {
     func track(_ animation: ScriptAnimation, object: JSObject) {
         guard !tracked.contains(where: { $0.animation === animation }) else { return }
         tracked.append(Tracked(animation: animation, object: object))
+    }
+
+    func detachFromStandaloneTracking(_ animation: ScriptAnimation) {
+        tracked.removeAll { $0.animation === animation }
+    }
+
+    func registerWrapper(
+        handle: DocumentTimeline.AnimationHandle,
+        animation: ScriptAnimation,
+        object: JSObject
+    ) {
+        liveWrappers[handle] = WeakTracked(animation: animation, object: object)
+        timelineWrappers[handle] = Tracked(animation: animation, object: object)
+    }
+
+    func removeWrapper(handle: DocumentTimeline.AnimationHandle) {
+        liveWrappers.removeValue(forKey: handle)
+        timelineWrappers.removeValue(forKey: handle)
+    }
+
+    private func makeEffectObject(
+        for state: ScriptAnimation,
+        usesDelegateState: Bool
+    ) -> JSObject {
+        let object = context.makeHostObject(prototype: keyframeEffectPrototype)
+        let effect = ScriptKeyframeEffect(
+            owner: self,
+            target: state.element,
+            pseudoElement: state.pseudoElement,
+            composite: "replace",
+            keyframes: state.keyframes,
+            timing: state.timing,
+            usesDelegateState: usesDelegateState
+        )
+        effect.object = object
+        effect.animation = state
+        object.hostState = effect
+        return object
     }
 
     func registerIfActive(_ animation: ScriptAnimation) {
@@ -1108,6 +2081,7 @@ final class ScriptAnimations {
             kind = .script
         }
         let object = context.makeHostObject(prototype: prototype)
+        let defaultTimeline = bridge?.defaultDocumentTimeline()
         let state = ScriptAnimation(
             kind: kind,
             creationOrder: allocateOrder(),
@@ -1115,7 +2089,9 @@ final class ScriptAnimations {
             element: snapshot.target,
             pseudoElement: snapshot.pseudoElement.isEmpty ? nil : snapshot.pseudoElement,
             id: snapshot.id,
-            delegate: delegate
+            delegate: delegate,
+            timelineObject: defaultTimeline,
+            hasNullTimeline: defaultTimeline == nil
         )
         state.object = object
         object.hostState = state
@@ -1130,7 +2106,10 @@ final class ScriptAnimations {
             throw JSError.type("Element.animate requires at least 1 argument")
         }
         let keyframes = try parseKeyframes(keyframesArg)
-        let (timing, id) = try parseOptions(arguments.dropFirst().first ?? .undefined)
+        let parsed = try parseEffectOptions(arguments.dropFirst().first ?? .undefined)
+        let timing = parsed.timing
+        let id = parsed.id
+        let defaultTimeline = bridge?.defaultDocumentTimeline()
 
         if let timeline {
             let effect = makeCSSEffect(keyframes: keyframes, timing: timing)
@@ -1139,6 +2118,21 @@ final class ScriptAnimations {
             if let entry = timelineWrappers[snapshot.handle] {
                 entry.animation.keyframes = keyframes
                 entry.animation.timing = timing
+                entry.animation.timelineObject = defaultTimeline
+                entry.animation.hasNullTimeline = defaultTimeline == nil
+                let effectObject = makeEffectObject(for: entry.animation, usesDelegateState: false)
+                if let composite = parsed.composite,
+                    let effectState = effectObject.hostState as? ScriptKeyframeEffect
+                {
+                    effectState.composite = composite
+                }
+                if let pseudo = parsed.pseudoElement,
+                    let effectState = effectObject.hostState as? ScriptKeyframeEffect
+                {
+                    effectState.pseudoElement = pseudo
+                    entry.animation.pseudoElement = pseudo
+                }
+                entry.animation.effectObject = effectObject
                 try entry.animation.updateFinishedState(didSeek: false, dispatchEvents: false)
             }
             bridge?.animatedStylesChanged = true
@@ -1152,21 +2146,28 @@ final class ScriptAnimations {
             creationOrder: allocateOrder(),
             owner: self,
             element: element,
+            pseudoElement: parsed.pseudoElement,
             id: id,
             keyframes: keyframes,
-            timing: timing
+            timing: timing,
+            timelineObject: defaultTimeline,
+            hasNullTimeline: defaultTimeline == nil
         )
+        let effectObject = makeEffectObject(for: animation, usesDelegateState: false)
+        if let composite = parsed.composite,
+            let effectState = effectObject.hostState as? ScriptKeyframeEffect
+        {
+            effectState.composite = composite
+        }
+        animation.effectObject = effectObject
         animation.object = object
         object.hostState = animation
         try animation.play()
         return .object(object)
     }
 
-    private func makeCSSEffect(
-        keyframes: [ScriptKeyframe],
-        timing: ScriptEffectTiming
-    ) -> CSSAnimationEffect {
-        // Compute missing keyframe offsets per Web Animations 1 §5.3.3.
+    /// Compute missing keyframe offsets per Web Animations 1 §5.3.3.
+    static func computedOffsets(for keyframes: [ScriptKeyframe]) -> [Double] {
         var offsets: [Double?] = keyframes.map(\.offset)
         if offsets.count == 1 {
             if offsets[0] == nil { offsets[0] = 1.0 }
@@ -1187,10 +2188,18 @@ final class ScriptAnimations {
                 }
             }
         }
+        return offsets.map { $0 ?? 1.0 }
+    }
+
+    func makeCSSEffect(
+        keyframes: [ScriptKeyframe],
+        timing: ScriptEffectTiming
+    ) -> CSSAnimationEffect {
+        let offsets = Self.computedOffsets(for: keyframes)
 
         var properties: [String: [CSSKeyframeStop]] = [:]
         for (index, frame) in keyframes.enumerated() {
-            let offset = offsets[index] ?? 1.0
+            let offset = offsets[index]
             let stopTiming = TimingFunction.parse(frame.easing)
             let expanded = Self.expandKeyframeProperties(frame.properties)
             for (name, value) in expanded {
@@ -1235,7 +2244,7 @@ final class ScriptAnimations {
 
     /// Expands CSS shorthands in a keyframe to longhands (shorthands before longhands per
     /// Web Animations 1 §5.3.2) and validates/normalizes each declaration value.
-    private static func expandKeyframeProperties(
+    static func expandKeyframeProperties(
         _ raw: [(name: String, value: String)]
     ) -> [(name: String, value: String)] {
         var shorthands: [(name: String, value: String)] = []
@@ -1678,12 +2687,40 @@ final class ScriptAnimations {
         }
     }
 
-    private func parseOptions(_ value: JSValue) throws -> (ScriptEffectTiming, String) {
+    private func validateEffectComposite(_ value: String) throws -> String {
+        switch value {
+        case "replace", "add", "accumulate":
+            return value
+        default:
+            throw JSError.type("Invalid effect composite operation")
+        }
+    }
+
+    private func parsePseudoElement(_ value: JSValue) throws -> String? {
+        switch value {
+        case .null, .undefined:
+            return nil
+        default:
+            let text = try context.string(value)
+            if text.isEmpty { return nil }
+            guard let name = ElementSelector.pseudoElementName(text) else {
+                throw JSHostException("SyntaxError", "Invalid pseudoElement selector")
+            }
+            return "::\(name)"
+        }
+    }
+
+    private struct ParsedEffectOptions {
         var timing = ScriptEffectTiming()
         var id = ""
+        var composite: String?
+        var pseudoElement: String?
+    }
+
+    private func applyTimingDictionary(_ value: JSValue, to timing: inout ScriptEffectTiming) throws {
         switch value {
         case .undefined, .null:
-            return (timing, id)
+            return
         case .object:
             let delay = try context.property("delay", of: value)
             if case .undefined = delay {
@@ -1704,7 +2741,9 @@ final class ScriptAnimations {
             let duration = try context.property("duration", of: value)
             if case .undefined = duration {
             } else {
-                timing.duration = try parseDuration(duration)
+                let parsed = try parseDuration(duration)
+                timing.duration = parsed.value
+                timing.durationIsAuto = parsed.isAuto
             }
             let easing = try context.property("easing", of: value)
             if case .undefined = easing {
@@ -1727,11 +2766,6 @@ final class ScriptAnimations {
                 }
                 timing.fill = f
             }
-            let idValue = try context.property("id", of: value)
-            if case .undefined = idValue {
-            } else {
-                id = try context.string(idValue)
-            }
             let iterationStart = try context.property("iterationStart", of: value)
             if case .undefined = iterationStart {
             } else {
@@ -1746,26 +2780,75 @@ final class ScriptAnimations {
                 guard !n.isNaN, n >= 0 else { throw JSError.type("Invalid animation iterations") }
                 timing.iterations = n
             }
-            return (timing, id)
+        default:
+            throw JSError.type("Timing options must be an object")
+        }
+    }
+
+    private func parseEffectOptions(_ value: JSValue) throws -> ParsedEffectOptions {
+        var parsed = ParsedEffectOptions()
+        switch value {
+        case .undefined, .null:
+            return parsed
+        case .object:
+            try applyTimingDictionary(value, to: &parsed.timing)
+            let idValue = try context.property("id", of: value)
+            if case .undefined = idValue {
+            } else {
+                parsed.id = try context.string(idValue)
+            }
+            let compositeValue = try context.property("composite", of: value)
+            if case .undefined = compositeValue {
+            } else {
+                parsed.composite = try validateEffectComposite(context.string(compositeValue))
+            }
+            let pseudoValue = try context.property("pseudoElement", of: value)
+            if case .undefined = pseudoValue {
+            } else {
+                parsed.pseudoElement = try parsePseudoElement(pseudoValue)
+            }
+            return parsed
         default:
             let duration = try context.number(value)
             guard !duration.isNaN, duration >= 0 else {
                 throw JSError.type("Animation duration must be non-negative")
             }
-            timing.duration = duration
-            return (timing, id)
+            parsed.timing.duration = duration
+            parsed.timing.durationIsAuto = false
+            return parsed
         }
     }
 
-    private func parseDuration(_ value: JSValue) throws -> Double {
+    private func parseDuration(_ value: JSValue) throws -> (value: Double, isAuto: Bool) {
         if case .string(let text) = value {
-            if text == "auto" { return 0 }
+            if text == "auto" { return (0, true) }
         }
         let number = try context.number(value)
         guard !number.isNaN, number >= 0 else {
             throw JSError.type("Animation duration must be non-negative or 'auto'")
         }
-        return number
+        return (number, false)
+    }
+
+    /// Web Animations 1 §5.3.2: convert CSS property name back to IDL camelCase name.
+    static func idlPropertyName(from css: String) -> String {
+        if css.hasPrefix("--") { return css }
+        if css == "float" { return "cssFloat" }
+        if css == "offset" { return "cssOffset" }
+        var output = ""
+        output.reserveCapacity(css.count)
+        var uppercaseNext = false
+        for char in css {
+            if char == "-" {
+                uppercaseNext = true
+            } else if uppercaseNext {
+                output.append(char.uppercased())
+                uppercaseNext = false
+            } else {
+                output.append(char)
+            }
+        }
+        return output
     }
 
     /// Web Animations 1 §5.3.2: convert IDL camelCase property name to CSS property name.

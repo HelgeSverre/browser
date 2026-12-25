@@ -8,6 +8,7 @@ struct UIEventFields {
     private let which = EventAttribute("which")
     private let relatedTarget = EventAttribute("relatedTarget")
     private let dataTransfer = EventAttribute("dataTransfer")
+    private let dragDataTransfer = EventAttribute("dataTransfer")
 
     private func initialize(_ object: JSObject, view: JSValue, detail: Int, which: UInt32 = 0) {
         self.view.slot[object] = view
@@ -141,7 +142,9 @@ struct UIEventFields {
             case .object(let ranges) where try context.iterate(.object(ranges)).isEmpty: break
             default: throw JSError.type("Expected a sequence of StaticRange objects")
             }
-        } else if name == "MouseEvent" || name == "PointerEvent" || name == "WheelEvent" {
+        } else if name == "MouseEvent" || name == "PointerEvent" || name == "WheelEvent"
+            || name == "DragEvent"
+        {
             var mouse = MouseEventDetails()
             mouse.detail = detail
             mouse.modifiers = try DOMEventModifiers(member: member)
@@ -163,6 +166,9 @@ struct UIEventFields {
                     deltaZ: try context.eventNumber(member("deltaZ")),
                     deltaMode: UInt32(bitPattern: try context.int32(member("deltaMode")))
                 )
+            }
+            if name == "DragEvent" {
+                dragDataTransfer.slot[object] = try ScriptDataTransfer.nullable(member("dataTransfer"))
             }
         }
     }
@@ -262,6 +268,14 @@ struct UIEventFields {
         interface.getter("offsetX") { .number(try offset($0).x) }
         interface.getter("offsetY") { .number(try offset($0).y) }
         installModifiers(on: interface, in: context) { try mouse($0).modifiers }
+    }
+
+    func setDragDataTransfer(_ value: JSValue, on object: JSObject) {
+        dragDataTransfer.slot[object] = value
+    }
+
+    func installDrag(on interface: JSHostInterface) {
+        dragDataTransfer.install(on: interface)
     }
 
     func installWheel(on interface: JSHostInterface) {
