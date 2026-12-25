@@ -87,8 +87,9 @@ extension Page {
         interaction.videoControlAction = { [weak self, weak bridge] node, point in
             guard let self, let bridge,
                 let state = bridge.video.controlsState(for: node, in: bridge),
-                let rect = self.clientGeometry?.box(for: node)?.rects.first,
-                let action = VideoControlsGeometry(content: rect, state: state)?.action(at: point)
+                let box = self.clientGeometry?.box(for: node), let rect = box.layoutRects.first,
+                let action = VideoControlsGeometry(content: rect, state: state)?
+                    .action(at: box.layoutPoint(point))
             else { return false }
             return try bridge.video.performControl(action, for: node, in: bridge)
         }

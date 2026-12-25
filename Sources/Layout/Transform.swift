@@ -112,6 +112,13 @@ extension Box {
             .concatenating(.translation(-origin.x, -origin.y, -origin.z))
     }
 
+    /// The transform without animations, inside the perspective of the parent.
+    func resolvedTransform(in bounds: CGRect, parentPerspective: Transform3D?) -> Transform3D {
+        let own = hasTransformEffect ? resolvedTransform(in: bounds) : .identity
+        guard let parentPerspective, !own.isIdentity || preserves3D else { return own }
+        return parentPerspective.concatenating(own)
+    }
+
     /// Resolve the box's transform-origin in page coordinates.
     func transformOrigin(in bounds: CGRect) -> SIMD3<Double> {
         let originTokens = splitWhitespace(self["transform-origin"])

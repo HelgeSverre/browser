@@ -1519,17 +1519,9 @@ extension Engine {
             in: pageBounds,
             parentPerspective: parentPerspective
         )
-        let transform: Transform3D
-        if liveTransform != nil {
-            transform = .identity
-        } else {
-            let ownTransform = box.hasTransformEffect ? box.resolvedTransform(in: pageBounds) : .identity
-            if let parentPerspective, !ownTransform.isIdentity || preserves3D {
-                transform = parentPerspective.concatenating(ownTransform)
-            } else {
-                transform = ownTransform
-            }
-        }
+        let transform =
+            liveTransform == nil
+            ? box.resolvedTransform(in: pageBounds, parentPerspective: parentPerspective) : .identity
         guard
             base != nil || box.hasImageMask || !transform.isIdentity || liveTransform != nil || preserves3D
                 || hidesBackface || isolates || clipPath?.path != nil

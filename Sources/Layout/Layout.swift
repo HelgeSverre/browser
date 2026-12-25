@@ -91,6 +91,7 @@ public final class LayoutEngine {
             scroll: scroll,
             scale: engine.scale,
             viewport: engine.viewport,
+            transforms: engine.positionedOrder != nil,
             at: engine.timeline?.currentInstant ?? .now
         )
     }
@@ -547,9 +548,9 @@ public final class LayoutEngine {
 
     package func textControlPosition(in control: Node, at point: CGPoint, scroll: Double) -> Int? {
         guard point.x.isFinite, point.y.isFinite,
-            let (field, origin) = textControlGeometry(in: control, scroll: scroll)
+            let (client, field, origin) = textControlGeometry(in: control, scroll: scroll)
         else { return nil }
-        return field.position(at: point, origin: origin)
+        return field.position(at: client.layoutPoint(point), origin: origin)
     }
 
     package func textControlPosition(
@@ -559,15 +560,18 @@ public final class LayoutEngine {
         preferredX: Double? = nil,
         scroll: Double
     ) -> TextControlCaret? {
-        guard let (field, origin) = textControlGeometry(in: control, scroll: scroll) else { return nil }
+        guard let (_, field, origin) = textControlGeometry(in: control, scroll: scroll) else { return nil }
         return field.caret(from: offset, movingByLines: lines, preferredX: preferredX, origin: origin)
     }
 
-    private func textControlGeometry(in control: Node, scroll: Double) -> (TextControlGeometry, CGPoint)? {
+    private func textControlGeometry(
+        in control: Node,
+        scroll: Double
+    ) -> (client: ClientBox, field: TextControlGeometry, origin: CGPoint)? {
         guard let client = clientBoxes(scroll: scroll)[ObjectIdentifier(control)],
-            let box = client.control, let field = box.textGeometry, let frame = client.rects.first
+            let box = client.control, let field = box.textGeometry, let frame = client.layoutRects.first
         else { return nil }
-        return (field, box.scrolledContent(in: frame).origin)
+        return (client, field, box.scrolledContent(in: frame).origin)
     }
 
     package func preventsTextSelection(at point: CGPoint, scroll: Double) -> Bool {

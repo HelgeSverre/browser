@@ -115,6 +115,19 @@ public struct Transform3D: Sendable, Equatable {
         return Transform3D(planar: h.inverse).projectedBounds(of: area) ?? .infinite
     }
 
+    /// Bounds of a rectangle in another plane, seen in this one, or nil when either is out of view.
+    package func converting(_ rect: CGRect, from other: Transform3D) -> CGRect? {
+        guard !isSingular else { return nil }
+        return Transform3D(planar: homography.inverse * other.homography).projectedBounds(of: rect)
+    }
+
+    /// The transform for the contents of a box that does not preserve their depth.
+    package var flatteningContents: Transform3D {
+        var result = self
+        result.matrix[2] = .zero
+        return result
+    }
+
     private init(planar h: simd_double3x3) {
         var matrix = matrix_identity_double4x4
         matrix[0] = SIMD4(h[0].x, h[0].y, 0, h[0].z)
