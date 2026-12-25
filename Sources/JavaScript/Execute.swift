@@ -373,6 +373,10 @@ extension JSInterpreter {
                     assert(ownPropertyIsCurrent(object, name: 3, cache.pointee.ownSlot, frame, pc))
                     let source = object.cachedStorage(at: cache.pointee.ownSlot)
                     try pc.register(1, registers).copy(UnsafePointer(source))
+                } else if object.isObject,
+                    let source = JSReadCache.inheritedData(cache, of: object.knownObject)
+                {
+                    try pc.register(1, registers).copy(UnsafePointer(source))
                 } else {
                     try getNamed(frame, pc)
                 }
@@ -471,11 +475,43 @@ extension JSInterpreter {
 
             // MARK: Calls
             case .call:
-                frame = try call(frame, pc)
-                (registers, constants, readCaches, writeCaches, variables, pc) = parts(of: frame)
+                let window = pc.register(2, registers)
+                let result = pc.register(1, registers)
+                if let (entered, code) = try enter(
+                    window,
+                    Int(pc[3]),
+                    isMethod: false,
+                    result,
+                    frame,
+                    pc,
+                    state
+                ) {
+                    frame = entered
+                    registers = UnsafeMutableRawPointer(window - JSBytecode.functionRegister)
+                    (constants, readCaches, writeCaches, variables, pc) = tables(of: code)
+                } else {
+                    frame = try call(frame, pc)
+                    (registers, constants, readCaches, writeCaches, variables, pc) = parts(of: frame)
+                }
             case .callMethod:
-                frame = try callMethod(frame, pc)
-                (registers, constants, readCaches, writeCaches, variables, pc) = parts(of: frame)
+                let window = pc.register(2, registers)
+                let result = pc.register(1, registers)
+                if let (entered, code) = try enter(
+                    window,
+                    Int(pc[3]),
+                    isMethod: true,
+                    result,
+                    frame,
+                    pc,
+                    state
+                ) {
+                    frame = entered
+                    registers = UnsafeMutableRawPointer(window - JSBytecode.functionRegister)
+                    (constants, readCaches, writeCaches, variables, pc) = tables(of: code)
+                } else {
+                    frame = try callMethod(frame, pc)
+                    (registers, constants, readCaches, writeCaches, variables, pc) = parts(of: frame)
+                }
             case .callWithSpread:
                 frame = try callWithSpread(frame, pc)
                 (registers, constants, readCaches, writeCaches, variables, pc) = parts(of: frame)
@@ -492,9 +528,15 @@ extension JSInterpreter {
 
             // MARK: Completion
             case .return:
-                guard let caller = try leave(frame, pc) else { return }
-                frame = caller
-                (registers, constants, readCaches, writeCaches, variables, pc) = parts(of: frame)
+                if frame.pointee.scopeDepth == 0, frame.pointee.flags.rawValue == 0 {
+                    frame = try leave(frame, pc.register(1, registers), state)
+                    (registers, constants, readCaches, writeCaches, variables, pc) = parts(of: frame)
+                    pc += JSBytecode.callLength
+                } else {
+                    guard let caller = try leave(frame, pc) else { return }
+                    frame = caller
+                    (registers, constants, readCaches, writeCaches, variables, pc) = parts(of: frame)
+                }
             case .throw: try throwValue(frame, pc)
             }
         }
@@ -517,6 +559,128 @@ extension JSInterpreter {
                 frame.pointee.instruction.unsafelyUnwrapped
             )
         }
+    }
+
+    /// The tables of a function and its first instruction.
+    @_transparent
+    private func tables(of code: Unmanaged<JSBytecode>) -> (
+        UnsafeRawPointer, UnsafeMutableRawPointer, UnsafeMutableRawPointer, UnsafeMutableRawPointer,
+        UnsafePointer<Int32>
+    ) {
+        code._withUnsafeGuaranteedRef { code in
+            (
+                UnsafeRawPointer(code.constants), UnsafeMutableRawPointer(code.readCaches.start),
+                UnsafeMutableRawPointer(code.writeCaches.start),
+                UnsafeMutableRawPointer(code.variables.start), UnsafePointer(code.words)
+            )
+        }
+    }
+
+    // MARK: Calls and returns
+
+    /// Enters the function in a window, if that takes nothing but a frame and registers that are at hand.
+    /// The receiver of a method is in place, and any other call has none. Otherwise it returns nil
+    /// before anything has changed, and the function for the instruction carries out the call.
+    ///
+    /// It reads the code through `Unmanaged`, because the compiler leaves a closure of this size as a call.
+    @_transparent
+    private func enter(
+        _ window: UnsafeMutablePointer<JSValue>,
+        _ count: Int,
+        isMethod: Bool,
+        _ result: UnsafeMutablePointer<JSValue>,
+        _ frame: JSFramePointer,
+        _ pc: UnsafePointer<Int32>,
+        _ state: UnsafeMutablePointer<ExecutionState>
+    ) throws -> (JSFramePointer, Unmanaged<JSBytecode>)? {
+        guard window.isObject, let code = window.knownObject._withUnsafeGuaranteedRef({ $0.codeToEnter })
+        else { return nil }
+        if isMethod {
+            guard code.isCalledPlainly || code.isCalledPlainlyOnObjects && (window + 1).isObject else {
+                return nil
+            }
+        } else {
+            guard code.isCalledPlainly else { return nil }
+        }
+        let registers = window - JSBytecode.functionRegister
+        let registerCount = code.registerCount
+        let end = registers + registerCount
+        let depth = state.pointee.callDepth
+        let remaining = state.pointee.stepsRemaining
+        let steps = code.entrySteps &+ 2
+        // A function with fewer registers than arguments has to end those behind its registers, and a
+        // charge that reaches a poll can throw.
+        guard depth < limits.maximumCallDepth, count <= registerCount, remaining & 63 >= steps,
+            state.pointee.frameStack.holdsRegisters(upTo: end),
+            let entered = state.pointee.frameStack.openFrame
+        else { return nil }
+        state.pointee.stepsRemaining = remaining &- steps
+        frame.pointee.instruction = pc
+        if !isMethod {
+            if _slowPath(!(window + 1).isPlain) { try (window + 1).end() }
+            (window + 1).setUndefined()
+        }
+        // The registers behind the parameters start as `undefined`. Those that the caller has used
+        // before can hold any value, and those above have none.
+        let top = state.pointee.frameStack.top
+        let parameterCount = code.parameterCount
+        var register = registers + (count < parameterCount ? count : parameterCount)
+        while register < end {
+            if register < top, _slowPath(!register.isPlain) { try register.end() }
+            register.setUndefined()
+            register += 1
+        }
+        if top < end { state.pointee.frameStack.top = end }
+        // The window keeps the function, which keeps the closure and the code.
+        entered.start(
+            code.asCode,
+            at: code.words,
+            registers: registers,
+            scope: window.knownObject._withUnsafeGuaranteedRef { $0.closureToEnter },
+            flags: .none,
+            callerIsStrict: state.pointee.strict,
+            callerTop: top,
+            result: result,
+            caller: frame,
+            sourceDepth: state.pointee.sourceDepth
+        )
+        state.pointee.frameStack.enter(entered)
+        state.pointee.callDepth = depth &+ 1
+        state.pointee.strict = code.strict
+        state.pointee.frame = entered
+        return (entered, code)
+    }
+
+    /// Ends a function that an instruction of this loop has entered, without environment records, and
+    /// moves the value of `source` to the register that its caller named. Returns the frame of the caller.
+    ///
+    /// The function and the receiver stay in the window, which is a part of the caller's registers. A
+    /// loop that calls the same function again then finds both in place and counts no reference.
+    @_transparent
+    private func leave(
+        _ frame: JSFramePointer,
+        _ source: UnsafeMutablePointer<JSValue>,
+        _ state: UnsafeMutablePointer<ExecutionState>
+    ) throws -> JSFramePointer {
+        // The loop has no values of its own, so the value moves as plain memory. Its register lies
+        // below those of this function.
+        let result = frame.pointee.result
+        if !result.isPlain { try result.end() }
+        result.words.pointee = source.words.pointee
+        source.setUndefined()
+        var register = frame.pointee.registers
+        let end = register + frame.pointee.code._withUnsafeGuaranteedRef { $0.registerCount }
+        while register < end {
+            if !register.isPlain { try register.end() }
+            register += 1
+        }
+        let caller = frame.pointee.caller.unsafelyUnwrapped
+        state.pointee.frameStack.top = frame.pointee.callerTop.unsafelyUnwrapped
+        state.pointee.callDepth = state.pointee.callDepth &- 1
+        state.pointee.strict = frame.pointee.callerIsStrict
+        state.pointee.frame = caller
+        state.pointee.frameStack.leave(frame)
+        return caller
     }
 
     // MARK: Operands that are numbers
@@ -671,6 +835,18 @@ extension UnsafePointer<JSValue> {
     /// copied part by part.
     @_transparent
     var isPlain: Bool { words.pointee.isPlain }
+
+    /// If this is false, the function for the other cases still has to look at the value.
+    @_transparent
+    var isObject: Bool { words.pointee.tag == JSValueWords.objectTag }
+
+    /// The value, which is known to be an object, without a reference of its own.
+    @_transparent
+    var knownObject: Unmanaged<JSObject> {
+        // The payload of an object is its address.
+        let address = UnsafeRawPointer(self).assumingMemoryBound(to: UnsafeRawPointer.self).pointee
+        return .fromOpaque(address)
+    }
 }
 
 extension UnsafeMutablePointer<JSValue> {
@@ -711,14 +887,28 @@ extension UnsafeMutablePointer<JSValue> {
         }
     }
 
+    /// Stores `undefined` over a plain value, or in memory without a value.
+    @_transparent
+    func setUndefined() {
+        words.pointee.payload = 0
+        words.pointee.second = 0
+        words.pointee.tag = JSValueWords.undefinedTag
+    }
+
     @_transparent
     func storeUndefined() throws {
-        if isPlain { initialize(to: .undefined) } else { try replaceWithUndefined() }
+        if isPlain { setUndefined() } else { try replaceWithUndefined() }
     }
 
     @_transparent
     func storeNull() throws {
-        if isPlain { initialize(to: .null) } else { try replaceWithNull() }
+        if isPlain {
+            words.pointee.payload = Double(bitPattern: 1)
+            words.pointee.second = 0
+            words.pointee.tag = JSValueWords.undefinedTag
+        } else {
+            try replaceWithNull()
+        }
     }
 
     // The functions that follow never throw. They are declared to, because the loop would otherwise
@@ -743,10 +933,31 @@ extension UnsafeMutablePointer<JSValue> {
     /// Copies a register or constant, which can be this one.
     @_transparent
     func copy(_ source: UnsafePointer<JSValue>) throws {
-        if source.isPlain, isPlain {
-            words.pointee = source.words.pointee
-        } else {
+        if isPlain {
+            if source.isPlain {
+                words.pointee = source.words.pointee
+            } else if source.isObject {
+                // An object is the value that is copied most after numbers.
+                _ = source.knownObject.retain()
+                words.pointee = source.words.pointee
+            } else {
+                try replace(withCopyOf: source)
+            }
+        } else if !(isObject && source.isObject && knownObject.toOpaque() == source.knownObject.toOpaque()) {
+            // Otherwise the object is in place, as the function and the receiver of a call in a loop are.
             try replace(withCopyOf: source)
+        }
+    }
+
+    /// Ends a value that is not plain and leaves `undefined`.
+    @_transparent
+    func end() throws {
+        if isObject {
+            let object = knownObject
+            setUndefined()
+            object.release()
+        } else {
+            try clear()
         }
     }
 
@@ -779,14 +990,11 @@ extension UnsafeMutablePointer<JSValue> {
 
     /// If this is false, the function for the other cases still has to look at the value.
     @_transparent
-    var isObject: Bool { words.pointee.tag == JSValueWords.objectTag }
+    var isObject: Bool { UnsafePointer(self).isObject }
 
     /// The value, which is known to be an object, without a reference of its own.
     @_transparent
-    var knownObject: Unmanaged<JSObject> {
-        let address = UnsafeRawPointer(bitPattern: UInt(words.pointee.payload.bitPattern))
-        return .fromOpaque(address.unsafelyUnwrapped)
-    }
+    var knownObject: Unmanaged<JSObject> { UnsafePointer(self).knownObject }
 
     // What follows is for values that are known to be objects.
 
@@ -837,4 +1045,34 @@ extension UnsafeMutablePointer<JSValue> {
     /// Releases a value that is not plain. It does not throw, as for the functions above.
     @inline(never)
     func clear() throws { _ = take() }
+}
+
+/// The parts of a `JSBytecode` that entering and leaving its function read. Each is read through
+/// `Unmanaged`, which counts no reference.
+extension Unmanaged<JSBytecode> {
+    @_transparent
+    fileprivate var isCalledPlainly: Bool { _withUnsafeGuaranteedRef { $0.isCalledPlainly } }
+
+    @_transparent
+    fileprivate var isCalledPlainlyOnObjects: Bool {
+        _withUnsafeGuaranteedRef { $0.isCalledPlainlyOnObjects }
+    }
+
+    @_transparent
+    fileprivate var registerCount: Int { _withUnsafeGuaranteedRef { $0.registerCount } }
+
+    @_transparent
+    fileprivate var parameterCount: Int { _withUnsafeGuaranteedRef { $0.parameterCount } }
+
+    @_transparent
+    fileprivate var entrySteps: Int { _withUnsafeGuaranteedRef { $0.entrySteps } }
+
+    @_transparent
+    fileprivate var strict: Bool { _withUnsafeGuaranteedRef { $0.strict } }
+
+    @_transparent
+    fileprivate var words: UnsafePointer<Int32> { _withUnsafeGuaranteedRef { UnsafePointer($0.words) } }
+
+    @_transparent
+    fileprivate var asCode: Unmanaged<JSCode> { Unmanaged<JSCode>.fromOpaque(toOpaque()) }
 }

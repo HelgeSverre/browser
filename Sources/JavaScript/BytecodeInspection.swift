@@ -92,6 +92,13 @@ extension JSBytecode {
                     var count = Int(words[word + index + 2])
                     if instruction.opcode.format.operands[index + 1] == .arguments {
                         count -= Self.functionRegister
+                        // A function moves its value to the caller before it ends its own registers,
+                        // which start with the arguments.
+                        if let first = instruction.operands.first, first.kind == .destination,
+                            Self.value(ofOperand: first.word)! >= Self.value(ofOperand: operand.word)! + 2
+                        {
+                            return "word \(word): the value of \(instruction.opcode) replaces an argument"
+                        }
                     }
                     if Self.value(ofOperand: operand.word)! + count > registerCount {
                         return "word \(word): the window of \(instruction.opcode) ends after the registers"

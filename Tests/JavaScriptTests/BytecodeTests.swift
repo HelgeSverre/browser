@@ -133,6 +133,7 @@ struct BytecodeTests {
     struct Defect: @unchecked Sendable, CustomTestStringConvertible {
         let words: [Int32]
         var constants: [JSValue] = []
+        var registers = 2
         let message: String
 
         var testDescription: String { message }
@@ -204,6 +205,11 @@ struct BytecodeTests {
                 message: "word 0: the window of call ends after the registers"
             ),
             Defect(
+                words: [word(.call), register * 2, 0, 1, word(.return), 0],
+                registers: 3,
+                message: "word 0: the value of call replaces an argument"
+            ),
+            Defect(
                 words: [word(.appendHoles), 0, -1, word(.return), 0],
                 message: "word 0: operand 1 of appendHoles is negative"
             ),
@@ -234,7 +240,7 @@ struct BytecodeTests {
         ]
     )
     func defects(_ defect: Defect) {
-        let code = code(defect.words, defect.constants, registerCount: 2)
+        let code = code(defect.words, defect.constants, registerCount: defect.registers)
         #expect(code.defect == defect.message)
     }
 }

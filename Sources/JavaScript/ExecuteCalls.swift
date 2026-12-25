@@ -182,19 +182,17 @@ extension JSInterpreter {
             let closure = window.knownObject._withUnsafeGuaranteedRef {
                 unsafeDowncast($0, to: JSFunction.self).closureRef.unsafelyUnwrapped.toOpaque()
             }
-            frame.initialize(
-                to: JSFrame(
-                    registers: registers,
-                    scope: closure,
-                    instruction: UnsafePointer(code.words),
-                    flags: flags,
-                    callerIsStrict: state.pointee.strict,
-                    callerTop: top,
-                    result: result,
-                    code: Unmanaged.passUnretained(code),
-                    caller: state.pointee.frame,
-                    sourceDepth: state.pointee.sourceDepth
-                )
+            frame.start(
+                Unmanaged.passUnretained(code),
+                at: UnsafePointer(code.words),
+                registers: registers,
+                scope: closure,
+                flags: flags,
+                callerIsStrict: state.pointee.strict,
+                callerTop: top,
+                result: result,
+                caller: state.pointee.frame,
+                sourceDepth: state.pointee.sourceDepth
             )
             state.pointee.callDepth = depth &+ 1
             state.pointee.strict = code.strict

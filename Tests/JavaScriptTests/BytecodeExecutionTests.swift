@@ -273,6 +273,19 @@ struct BytecodeExecutionTests {
                 "const v = new Uint8Array(2); v[1] = 255 + a; v[2] = 1; v[-0] = b; return [v[1], v[2], v[0], v[0.5]] + '';",
                 "1,,3,"
             ),
+            // A loop calls the function and the receiver that the call before it has left in place, or others.
+            (
+                "function P() {} P.prototype.m = function () { return this.n; }; const o = new P(), p = new P(); o.n = 1; p.n = 5; let s = 0; for (let i = 0; i < 8; i++) { if (i == 2) P.prototype.m = function () { return this.n * 10; }; if (i == 4) o.m = () => 100; if (i == 6) delete P.prototype.m; s += (i & 1 ? p : o).m?.() ?? 1000; } return s;",
+                "1316"
+            ),
+            (
+                "const f = x => x + 1, g = x => x * 2; let h = f, s = 0; for (let i = 0; i < 4; i++) { s += h(g(i), h = i & 1 ? f : g); s += [f, g][i & 1](s); } return s;",
+                "195"
+            ),
+            (
+                "class A { get x() { return a; } static y = b; } const o = new A(), e = Object.create(Object.create(null)); let s = ''; for (let i = 0; i < 3; i++) s += o.x + '' + o.none + A.y + e.x; return s;",
+                "2undefined3undefined2undefined3undefined2undefined3undefined"
+            ),
             // Runaway recursion ends in an error that a script can catch, and leaves nothing behind.
             (
                 "let n = 0; function f() { n++; return f() + 1; } const g = {get x() { return this.x; }}, t = f => { try { f(); } catch (e) { return e.name; } }; return t(f) + (n > 10) + t(() => g.x) + t(function m() { return [1].map(m); }) + a;",
@@ -460,6 +473,9 @@ struct BytecodeExecutionTests {
             "f(a);", "f(1, 2, 3, a);", "f.call(a, a);", "f.apply(a, [a, a, a]);", "f.bind(a, a)(a);",
             "Object.is(a, a);", "new f(a);", "f(a, missing);", "a.missing(a);", "a(a);", "new a(a);", "g(a);",
             "new g(a);", "[a].map(g);", "h(a);", "f(...[a], a);",
+            "for (let i = 0; i < 3; i++) { f(a); ({m: f}).m(a); f(f(a), f(a)); }",
+            "a.f = f; for (let i = 0; i < 3; i++) a.f(a); (x => x)(a.f(a));",
+            "a.f = f; for (let i = 0; i < 3; i++) a.f(i ? a.f(a) : g);",
         ]
     )
     func arguments(call: String) throws {
@@ -503,6 +519,17 @@ struct BytecodeExecutionTests {
         for value: JSValue in [.undefined, .null, .string("a"), .object(JSObject())] {
             #expect(words(value).tag >= JSValueWords.otherTags)
         }
+        for (value, payload): (JSValue, UInt64) in [(.undefined, 0), (.null, 1)] {
+            #expect(words(value).payload.bitPattern == payload)
+            #expect(words(value).second == 0)
+            #expect(words(value).tag == JSValueWords.undefinedTag)
+        }
+        let object = JSObject()
+        #expect(words(.object(object)).tag == JSValueWords.objectTag)
+        #expect(
+            UInt(words(.object(object)).payload.bitPattern)
+                == UInt(bitPattern: Unmanaged.passUnretained(object).toOpaque())
+        )
         for value: JSValue in [.undefined, .null, .number(2), .boolean(true)] {
             #expect(words(value).isPlain)
         }

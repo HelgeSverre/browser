@@ -223,6 +223,18 @@ extension JSObject {
     @inline(__always)
     var enteredCode: Unmanaged<JSBytecode>? { asFunction?.code }
 
+    /// The same, for `JSInterpreter.execute`.
+    @_transparent
+    var codeToEnter: Unmanaged<JSBytecode>? {
+        kind == .function ? unsafeDowncast(self, to: JSFunction.self).code : nil
+    }
+
+    /// The scope that a function with code was created in.
+    @_transparent
+    var closureToEnter: UnsafeMutableRawPointer {
+        unsafeDowncast(self, to: JSFunction.self).closureRef.unsafelyUnwrapped.toOpaque()
+    }
+
     /// The body of an intrinsic.
     @inline(__always)
     var builtinBody: JSBuiltinBody? { asFunction?.native?.body }

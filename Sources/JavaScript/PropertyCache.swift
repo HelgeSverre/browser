@@ -135,6 +135,26 @@ struct JSSiteCache<Entry: JSCacheEntry> {
 /// goes through `JSLookupCache`.
 typealias JSReadCache = JSSiteCache<JSReadEntry>
 
+extension JSSiteCache<JSReadEntry> {
+    /// The storage of the data property that the first entry of a cache finds for an object, on the
+    /// object or on one of its prototypes, for a use that ends before any other code runs. Nil if the
+    /// entry is for other objects or for another kind of property.
+    @inline(never)
+    static func inheritedData(_ cache: UnsafeMutablePointer<Self>, of object: Unmanaged<JSObject>)
+        -> UnsafeMutablePointer<JSValue>?
+    {
+        object._withUnsafeGuaranteedRef { object in
+            guard cache.pointee.first.receiver == object.shapeID, cache.pointee.first.kind == .data else {
+                return nil
+            }
+            return withUnsafePointer(to: &cache.pointee.first) { entry in
+                object.end(of: JSReadEntry.hops(of: entry), depth: entry.pointee.depth)?
+                    ._withUnsafeGuaranteedRef { $0.cachedStorage(at: entry.pointee.slot) }
+            }
+        }
+    }
+}
+
 /// The caches of one compiled function, at addresses that its nodes keep.
 final class JSPropertyCaches {
     private var reads = JSCacheArena<JSReadEntry>()

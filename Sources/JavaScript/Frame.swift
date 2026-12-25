@@ -64,7 +64,7 @@ struct JSFrame {
         func union(_ other: Flags) -> Flags { Flags(rawValue: rawValue | other.rawValue) }
     }
 
-    let registers: UnsafeMutablePointer<JSValue>
+    var registers: UnsafeMutablePointer<JSValue>
     /// The innermost environment record, from `JSScope.reference`. In a tree, a block that creates a
     /// record holds it while this points to it.
     var scope: UnsafeMutableRawPointer
@@ -87,17 +87,69 @@ struct JSFrame {
     var arguments: UnsafePointer<[JSValue]>?
     /// The register that receives the value of a `return` completion. For a `JSBytecode` it is a register
     /// of its caller.
-    let result: UnsafeMutablePointer<JSValue>
-    let code: Unmanaged<JSCode>
+    var result: UnsafeMutablePointer<JSValue>
+    var code: Unmanaged<JSCode>
     /// The next compiled function on the stack.
-    let caller: JSFramePointer?
+    var caller: JSFramePointer?
     /// The number of evaluated functions below this one.
-    let sourceDepth: Int
+    var sourceDepth: Int
 
     @inline(__always) var environment: JSScope { JSScope.record(of: scope) }
+
+    /// The frame of a `JSCompiledFunction`.
+    init(
+        registers: UnsafeMutablePointer<JSValue>,
+        scope: UnsafeMutableRawPointer,
+        arguments: UnsafePointer<[JSValue]>?,
+        result: UnsafeMutablePointer<JSValue>,
+        code: Unmanaged<JSCode>,
+        caller: JSFramePointer?,
+        sourceDepth: Int
+    ) {
+        self.registers = registers
+        self.scope = scope
+        self.arguments = arguments
+        self.result = result
+        self.code = code
+        self.caller = caller
+        self.sourceDepth = sourceDepth
+    }
 }
 
 typealias JSFramePointer = UnsafeMutablePointer<JSFrame>
+
+extension UnsafeMutablePointer<JSFrame> {
+    /// Makes memory without a value the frame of a `JSBytecode` in front of its first instruction. It
+    /// stores each field in place, because a frame that is built first is copied as a whole.
+    @_transparent
+    func start(
+        _ code: Unmanaged<JSCode>,
+        at instruction: UnsafePointer<Int32>,
+        registers: UnsafeMutablePointer<JSValue>,
+        scope: UnsafeMutableRawPointer,
+        flags: JSFrame.Flags,
+        callerIsStrict: Bool,
+        callerTop: UnsafeMutablePointer<JSValue>,
+        result: UnsafeMutablePointer<JSValue>,
+        caller: JSFramePointer?,
+        sourceDepth: Int
+    ) {
+        pointee.registers = registers
+        pointee.scope = scope
+        pointee.site = nil
+        pointee.instruction = instruction
+        pointee.label = -1
+        pointee.scopeDepth = 0
+        pointee.flags = flags
+        pointee.callerIsStrict = callerIsStrict
+        pointee.callerTop = callerTop
+        pointee.arguments = nil
+        pointee.result = result
+        pointee.code = code
+        pointee.caller = caller
+        pointee.sourceDepth = sourceDepth
+    }
+}
 
 /// The registers and frames of the compiled functions that run in one interpreter.
 ///
@@ -140,8 +192,8 @@ struct JSFrameStack {
 
     /// The first register that is not in use.
     var top: UnsafeMutablePointer<JSValue> {
-        @inline(__always) get { registers.top.assumingMemoryBound(to: JSValue.self) }
-        @inline(__always) set { registers.top = UnsafeMutableRawPointer(newValue) }
+        @_transparent get { registers.top.assumingMemoryBound(to: JSValue.self) }
+        @_transparent set { registers.top = UnsafeMutableRawPointer(newValue) }
     }
 
     /// Makes sure that the registers up to `end` are in use. The new ones hold `undefined`.
@@ -182,6 +234,28 @@ struct JSFrameStack {
         frames.top = UnsafeMutableRawPointer(frame)
     }
 
+    // What follows is for `JSInterpreter.execute`, which enters and leaves a function without a call.
+
+    /// Whether the registers up to `end` need no more memory.
+    @_transparent
+    func holdsRegisters(upTo end: UnsafeMutablePointer<JSValue>) -> Bool {
+        UnsafeMutableRawPointer(end) <= registers.end
+    }
+
+    /// The place of the next frame, or nil if it needs more memory. `enter` makes it the innermost.
+    @_transparent
+    var openFrame: JSFramePointer? {
+        let top = frames.top
+        guard MemoryLayout<JSFrame>.stride < frames.end - top else { return nil }
+        return top.assumingMemoryBound(to: JSFrame.self)
+    }
+
+    @_transparent
+    mutating func enter(_ frame: JSFramePointer) { frames.top = UnsafeMutableRawPointer(frame + 1) }
+
+    @_transparent
+    mutating func leave(_ frame: JSFramePointer) { frames.top = UnsafeMutableRawPointer(frame) }
+
     @inline(never)
     private static func exhausted() -> JSError { .range("call nesting is too deep") }
 
@@ -210,7 +284,7 @@ private struct JSStackRegion {
     /// The first byte that is not in use. Before the first use it equals `end`, an address that is
     /// never read.
     var top = Self.unmapped
-    private var end = Self.unmapped
+    private(set) var end = Self.unmapped
     /// The bytes from the start that were open at some time.
     private var touched = 0
 
