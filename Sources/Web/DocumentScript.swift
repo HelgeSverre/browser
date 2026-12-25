@@ -73,7 +73,7 @@ extension Node {
         if parser { forceAsync = false }
         scriptState = parser ? .parserStarted : .started
         guard root === document, nodeDocument === document else { return nil }
-        return DocumentScript(self)
+        return DocumentScript(self, parserInserted: parser)
     }
 
     var scriptKind: ScriptKind? {
@@ -99,6 +99,21 @@ extension Node {
     }
 }
 
+/// The HTML §8.1.4.2 script fetch options that Content Security Policy inspects.
+struct ScriptFetchOptions: Sendable, Hashable {
+    /// Workers, `importScripts()` and imports without an active script use these options.
+    static let `default` = Self(nonce: nil, parserInserted: false)
+
+    let nonce: String?
+    var integrity = ""
+    let parserInserted: Bool
+
+    /// An imported module keeps the nonce and parser metadata, but not the integrity, of its importer.
+    func descendant(integrity: String = "") -> Self {
+        Self(nonce: nonce, integrity: integrity, parserInserted: parserInserted)
+    }
+}
+
 /// Snapshot a prepared script before any later parser script modifies its element.
 struct DocumentScript {
     enum Source {
@@ -110,17 +125,19 @@ struct DocumentScript {
     private(set) var source: Source
     let sourceStart: (line: Int, column: Int)?
     let deferred: Bool
-    let integrity: String
-    let nonce: String?
+    let options: ScriptFetchOptions
     let referrerPolicy: ReferrerPolicy?
     var moduleEntry: Result<String, Error>?
     var isExternal: Bool { if case .external = source { true } else { false } }
 
-    init?(_ node: Node) {
+    init?(_ node: Node, parserInserted: Bool) {
         guard let kind = node.scriptKind else { return nil }
         self.kind = kind
-        integrity = node["integrity"] ?? ""
-        nonce = node.policyNonce
+        options = ScriptFetchOptions(
+            nonce: node.policyNonce,
+            integrity: node["integrity"] ?? "",
+            parserInserted: parserInserted
+        )
         referrerPolicy = ReferrerPolicy(rawValue: node["referrerpolicy"]?.asciiLowercased ?? "")
         sourceStart = node["src"] == nil ? node.sourceStart : nil
         source = node["src"].map(Source.external) ?? .inline(node.childTextContent)

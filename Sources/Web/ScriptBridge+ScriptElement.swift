@@ -151,12 +151,12 @@ extension ScriptBridge {
             let address = source.isEmpty ? "" : URLRecord.parse(source, base: documentBaseURL)?.href ?? ""
             loader.enqueue(script, element: node, address: address, base: location.url, policy: policy)
         case .inline(let text):
-            guard policy.allowsInlineScript(nonce: script.nonce, source: text) else {
+            guard policy.allowsInlineScript(text, options: script.options) else {
                 reportHandlerDiagnostic(.scriptPolicyRejected)
                 reportInlineViolation(
                     of: "script-src-elem",
                     source: text,
-                    nonce: script.nonce,
+                    options: script.options,
                     element: node
                 )
                 return
@@ -165,7 +165,7 @@ extension ScriptBridge {
             // already marked it started, including during nested DOM operations.
             runWithCheckpoint(at: node) {
                 do {
-                    try evaluate(text, sourceName: documentBaseURL?.href)
+                    try evaluate(text, sourceName: documentBaseURL?.href, options: script.options)
                 } catch let error as JSSyntaxDiagnostic {
                     reportHandlerDiagnostic(error.unsupported ? .unsupportedScript : .scriptSyntaxFailure)
                 } catch {
@@ -177,7 +177,7 @@ extension ScriptBridge {
 
     func processImportMap(_ script: DocumentScript) {
         guard case .inline(let source) = script.source, let base = documentBaseURL else { return }
-        guard policy.allowsInlineScript(nonce: script.nonce, source: source) else {
+        guard policy.allowsInlineScript(source, options: script.options) else {
             reportHandlerDiagnostic(.scriptPolicyRejected)
             return
         }

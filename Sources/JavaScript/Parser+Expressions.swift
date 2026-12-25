@@ -398,7 +398,6 @@ extension JSParser {
                 _ = consume(",")
             }
             try expect(")")
-            state.usesDynamicImport = true
             base = .dynamicImport(specifier, options)
         } else {
             base = try primary()
