@@ -990,6 +990,166 @@ private final class NavigationProtocol: URLProtocol, @unchecked Sendable {
     override func stopLoading() {}
 }
 
+extension NavigationSessionTests {
+    @Test func navigationAPIPrototypesInterceptCancelAndState() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <script>
+                  window.events = [];
+                  const err = fn => {
+                    try { fn(); return "ok"; }
+                    catch (e) { return e.name; }
+                  };
+                  const protosOk = [
+                    window.navigation instanceof Navigation,
+                    window.navigation instanceof EventTarget,
+                    navigation.currentEntry instanceof NavigationHistoryEntry,
+                    navigation.currentEntry instanceof EventTarget,
+                    Object.getPrototypeOf(NavigateEvent.prototype) === Event.prototype,
+                    Object.getPrototypeOf(NavigationCurrentEntryChangeEvent.prototype) === Event.prototype,
+                    err(() => Object.getOwnPropertyDescriptor(Navigation.prototype, "currentEntry").get.call({})) === "TypeError",
+                    err(() => Object.getOwnPropertyDescriptor(NavigationHistoryEntry.prototype, "key").get.call({})) === "TypeError",
+                    err(() => Object.getOwnPropertyDescriptor(NavigationDestination.prototype, "url").get.call({})) === "TypeError",
+                    err(() => NavigateEvent.prototype.intercept.call({})) === "TypeError",
+                    err(() => Object.getOwnPropertyDescriptor(NavigationCurrentEntryChangeEvent.prototype, "from").get.call({})) === "TypeError",
+                  ].every(Boolean);
+
+                  const startURL = location.href;
+                  let initialEntry = navigation.currentEntry;
+                  history.replaceState({ h: 1 }, "");
+                  navigation.updateCurrentEntry({ state: { n: 10 } });
+                  const stateIndependent = history.state.h === 1 && navigation.currentEntry.getState().n === 10
+                    && navigation.currentEntry.key === initialEntry.key
+                    && navigation.currentEntry.url === startURL;
+
+                  navigation.addEventListener("currententrychange", e => {
+                    window.events.push("change:" + e.navigationType + ":" + e.from.url + "->" + navigation.currentEntry.url);
+                  });
+                  navigation.addEventListener("navigatesuccess", () => window.events.push("success"));
+                  navigation.addEventListener("navigateerror", () => window.events.push("error"));
+
+                  (async () => {
+                    // 1. Intercepted same-origin navigation updates URL without loading a document.
+                    let interceptedEvent = null;
+                    const onNav1 = e => {
+                      interceptedEvent = e;
+                      window.events.push("nav:" + e.navigationType + ":" + e.canIntercept + ":" + (e.signal instanceof AbortSignal) + ":" + e.destination.url);
+                      e.intercept({
+                        handler: async () => {
+                          await Promise.resolve();
+                          window.events.push("handled");
+                        }
+                      });
+                    };
+                    navigation.addEventListener("navigate", onNav1);
+                    const r1 = navigation.navigate("/spa/page", { state: { page: 2 }, info: "go" });
+                    const committed1 = await r1.committed;
+                    const finished1 = await r1.finished;
+                    navigation.removeEventListener("navigate", onNav1);
+                    const afterIntercept = {
+                      href: location.href,
+                      entries: navigation.entries().length,
+                      canGoBack: navigation.canGoBack,
+                      canGoForward: navigation.canGoForward,
+                      state: committed1.getState().page,
+                      sameEntry: committed1.id === finished1.id && committed1.id === navigation.currentEntry.id,
+                      info: interceptedEvent.info,
+                      destOk: interceptedEvent.destination instanceof NavigationDestination,
+                    };
+
+                    // 2. preventDefault() without intercept() cancels and leaves URL unchanged.
+                    const onNavCancel = e => e.preventDefault();
+                    navigation.addEventListener("navigate", onNavCancel);
+                    const r2 = navigation.navigate("/blocked");
+                    r2.finished.catch(() => {});
+                    const cancelErr = await r2.committed.then(() => "ok", e => e.name);
+                    navigation.removeEventListener("navigate", onNavCancel);
+                    const urlAfterCancel = location.pathname;
+
+                    // 3. Rejected handler fires navigateerror, aborts signal, and rejects finished.
+                    let rejectedSignalAborted = false;
+                    const onNavReject = e => {
+                      e.signal.addEventListener("abort", () => { rejectedSignalAborted = true; });
+                      e.intercept({
+                        handler: () => Promise.reject(new Error("boom"))
+                      });
+                    };
+                    navigation.addEventListener("navigate", onNavReject);
+                    const r3 = navigation.navigate("/fail");
+                    await r3.committed;
+                    const rejectMsg = await r3.finished.then(() => "ok", e => e.message);
+                    navigation.removeEventListener("navigate", onNavReject);
+
+                    // 4. Cross-origin navigation has canIntercept === false and throws SecurityError on intercept().
+                    let crossOriginError = "";
+                    const onNavCross = e => {
+                      crossOriginError = e.canIntercept + ":" + err(() => e.intercept());
+                      e.preventDefault();
+                    };
+                    navigation.addEventListener("navigate", onNavCross);
+                    const r4 = navigation.navigate("https://other.example.test/x");
+                    r4.finished.catch(() => {});
+                    await r4.committed.catch(() => {});
+                    navigation.removeEventListener("navigate", onNavCross);
+
+                    document.title = JSON.stringify({
+                      protosOk,
+                      stateIndependent,
+                      afterIntercept,
+                      cancelErr,
+                      urlAfterCancel,
+                      rejectMsg,
+                      rejectedSignalAborted,
+                      crossOriginError,
+                      events: window.events,
+                    });
+                  })();
+                </script>
+                """,
+            url: URL(string: "https://origin.example.test/start")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        let deadline = ContinuousClock.now + .seconds(2)
+        while page.title.isEmpty && ContinuousClock.now < deadline {
+            if try await page.runDueTask(session: session) == nil {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+        }
+        let json = try #require(
+            try JSONSerialization.jsonObject(with: Data(page.title.utf8)) as? [String: Any]
+        )
+        #expect(json["protosOk"] as? Bool == true)
+        #expect(json["stateIndependent"] as? Bool == true)
+        let after = try #require(json["afterIntercept"] as? [String: Any])
+        #expect(after["href"] as? String == "https://origin.example.test/spa/page")
+        #expect(after["entries"] as? Int == 2)
+        #expect(after["canGoBack"] as? Bool == true)
+        #expect(after["canGoForward"] as? Bool == false)
+        #expect(after["state"] as? Int == 2)
+        #expect(after["sameEntry"] as? Bool == true)
+        #expect(after["info"] as? String == "go")
+        #expect(after["destOk"] as? Bool == true)
+        #expect(json["cancelErr"] as? String == "AbortError")
+        #expect(json["urlAfterCancel"] as? String == "/spa/page")
+        #expect(json["rejectMsg"] as? String == "boom")
+        #expect(json["rejectedSignalAborted"] as? Bool == true)
+        #expect(json["crossOriginError"] as? String == "false:SecurityError")
+        let events = try #require(json["events"] as? [String])
+        #expect(events.contains("handled"))
+        #expect(events.contains("success"))
+        #expect(events.contains("error"))
+        #expect(
+            events.contains(
+                "change:push:https://origin.example.test/start->https://origin.example.test/spa/page"
+            )
+        )
+        #expect(page.url.path == "/fail")
+        #expect(page.diagnostics.isEmpty)
+    }
+}
+
 private func response(
     _ url: URL,
     _ status: Int,
