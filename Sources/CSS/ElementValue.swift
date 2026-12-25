@@ -21,10 +21,23 @@ struct CSSCascadedValue {
                     text.containsFunction { $0 == "light-dark" }
                     || property == "color" && text.utf8.count >= 12
                         && text.asciiLowercased.contains("currentcolor")
+                    || (Self.mayContainSystemColor(property) && CSSSystemColors.containsKeyword(in: text))
             }
         }
         self.text = text
         self.needsElement = needsElement
+    }
+
+    static func mayContainSystemColor(_ property: String) -> Bool {
+        if property == "color" || property.hasSuffix("-color") { return true }
+        switch property {
+        case "fill", "stroke", "background-image", "border-image-source", "box-shadow", "text-shadow",
+            "filter", "backdrop-filter", "mask-image", "-webkit-mask-image", "list-style-image",
+            "shape-outside":
+            return true
+        default:
+            return false
+        }
     }
 }
 
@@ -61,7 +74,9 @@ struct CSSElementContext {
 
     private func resolved(_ value: String, for property: String) -> String {
         let text = CSSMathReduction.reduce(value, for: property, lengths: lengths)?.text ?? value
-        return Self.replacingLightDark(in: text, isDark: isDark)
+        let schemeResolved = Self.replacingLightDark(in: text, isDark: isDark)
+        guard CSSCascadedValue.mayContainSystemColor(property) else { return schemeResolved }
+        return Self.replacingSystemColors(in: schemeResolved, isDark: isDark)
     }
 
     private static func isDependentColor(_ value: String) -> Bool {
@@ -104,6 +119,50 @@ struct CSSElementContext {
             }
         }
         return result + rest
+    }
+
+    /// CSS Color 4 §6.2. Resolves standalone system color keywords for the element's used color scheme.
+    static func replacingSystemColors(in value: String, isDark: Bool) -> String {
+        guard CSSSystemColors.containsKeyword(in: value) else { return value }
+        var result = ""
+        result.reserveCapacity(value.count)
+        var index = value.startIndex
+        while index < value.endIndex {
+            let character = value[index]
+            if character == "\"" || character == "'" {
+                let end = endOfString(value[index...])
+                result += value[index..<end]
+                index = end
+                continue
+            }
+            if CSSSystemColors.isIdentByte(value.utf8[index]) {
+                let start = index
+                while index < value.endIndex, CSSSystemColors.isIdentByte(value.utf8[index]) {
+                    index = value.index(after: index)
+                }
+                let token = value[start..<index]
+                let lower = String(token).asciiLowercased
+                if index < value.endIndex, value[index] == "(" {
+                    if lower == "url", let close = matchingParen(in: value, from: index) {
+                        let after = value.index(after: close)
+                        result += value[start..<after]
+                        index = after
+                    } else {
+                        result += token
+                    }
+                    continue
+                }
+                if let rgba = CSSSystemColors.rgba(lower, isDark: isDark) {
+                    result += "color(srgb \(rgba.x) \(rgba.y) \(rgba.z) / \(rgba.w))"
+                } else {
+                    result += token
+                }
+                continue
+            }
+            result.append(character)
+            index = value.index(after: index)
+        }
+        return result
     }
 
     private static func endOfString(_ text: Substring) -> String.Index {

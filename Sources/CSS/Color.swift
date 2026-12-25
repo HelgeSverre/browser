@@ -74,6 +74,7 @@ struct ColorParser {
         if input == "transparent" { return .zero }
         if input.first == "#" { return parseHexColor(String(input.dropFirst())) }
         if let rgb = CSSNamedColors.rgb[input] { return CSS.color(rgb) }
+        if let rgba = CSSSystemColors.rgba(input, isDark: isDark ?? false) { return rgba }
 
         guard let open = input.firstIndex(of: "("), input.last == ")" else { return nil }
         let function = String(input[..<open])
@@ -289,7 +290,9 @@ func serializedSpecifiedCSSColor(_ source: String) -> String? {
     let trimmed = source.trimmingCharacters(in: .cssWhitespace)
     guard !trimmed.isEmpty else { return nil }
     let lower = trimmed.asciiLowercased
-    if lower == "transparent" || lower == "currentcolor" || CSSNamedColors.rgb[lower] != nil {
+    if lower == "transparent" || lower == "currentcolor" || CSSNamedColors.rgb[lower] != nil
+        || CSSSystemColors.rgb[lower] != nil
+    {
         return lower
     }
     if lower.first == "#" {
@@ -774,3 +777,57 @@ package func normalizedComponent(_ text: String) -> Double? {
 }
 
 private func clamp(_ value: Double) -> Double { min(1, max(0, value)) }
+
+/// CSS Color 4 §6.2 system color keywords with light and dark scheme sRGB values.
+enum CSSSystemColors {
+    static let rgb: [String: (light: UInt32, dark: UInt32)] = [
+        "canvas": (0xFFFFFF, 0x121212),
+        "canvastext": (0x000000, 0xFFFFFF),
+        "linktext": (0x0000EE, 0x9E9EFF),
+        "visitedtext": (0x551A8B, 0xD0ADF0),
+        "activetext": (0xFF0000, 0xFF6666),
+        "buttonface": (0xF0F0F0, 0x3B3B3B),
+        "buttontext": (0x000000, 0xFFFFFF),
+        "buttonborder": (0x767676, 0x858585),
+        "field": (0xFFFFFF, 0x3B3B3B),
+        "fieldtext": (0x000000, 0xFFFFFF),
+        "highlight": (0x0078D7, 0x3A7BD5),
+        "highlighttext": (0xFFFFFF, 0xFFFFFF),
+        "selecteditem": (0x0078D7, 0x3A7BD5),
+        "selecteditemtext": (0xFFFFFF, 0xFFFFFF),
+        "mark": (0xFFFF00, 0xFFFF00),
+        "marktext": (0x000000, 0x000000),
+        "graytext": (0x6D6D6D, 0x8D8D8D),
+        "accentcolor": (0x0060DF, 0x4D9BFF),
+        "accentcolortext": (0xFFFFFF, 0x000000),
+    ]
+
+    static func rgba(_ lower: String, isDark: Bool) -> SIMD4<Float>? {
+        guard let pair = rgb[lower] else { return nil }
+        return CSS.color(isDark ? pair.dark : pair.light)
+    }
+
+    static func containsKeyword(in value: String) -> Bool {
+        var index = value.startIndex
+        while index < value.endIndex {
+            guard isIdentByte(value.utf8[index]) else {
+                index = value.index(after: index)
+                continue
+            }
+            let start = index
+            while index < value.endIndex, isIdentByte(value.utf8[index]) {
+                index = value.index(after: index)
+            }
+            if rgb[String(value[start..<index]).asciiLowercased] != nil { return true }
+        }
+        return false
+    }
+
+    static func isIdentByte(_ byte: UInt8) -> Bool {
+        (byte >= 0x61 && byte <= 0x7A)
+            || (byte >= 0x41 && byte <= 0x5A)
+            || (byte >= 0x30 && byte <= 0x39)
+            || byte == 0x2D
+            || byte == 0x5F
+    }
+}

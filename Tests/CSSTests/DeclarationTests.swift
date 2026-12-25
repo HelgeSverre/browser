@@ -195,6 +195,79 @@ struct DeclarationTests {
         }
     }
 
+    @Test("CSS Color 4 system colors parse, serialize, compose, and follow color-scheme")
+    func systemColors() throws {
+        let keywords = [
+            "Canvas", "CanvasText", "LinkText", "VisitedText", "ActiveText",
+            "ButtonFace", "ButtonText", "ButtonBorder", "Field", "FieldText",
+            "Highlight", "HighlightText", "SelectedItem", "SelectedItemText",
+            "Mark", "MarkText", "GrayText", "AccentColor", "AccentColorText",
+        ]
+        #expect(keywords.count == 19)
+        for keyword in keywords {
+            #expect(StyleSheet.supports("color: \(keyword)"))
+            #expect(StyleSheet.supports("color: \(keyword.uppercased())"))
+            #expect(StyleSheet.supports("color: \(keyword.lowercased())"))
+            #expect(parseColor(keyword) != nil)
+            #expect(serializedSpecifiedCSSColor(keyword) == keyword.lowercased())
+            #expect(GradientColor(keyword) != nil)
+        }
+
+        // Composition inside color-mix(), light-dark(), and relative color syntax.
+        #expect(StyleSheet.supports("background: color-mix(in srgb, Highlight 50%, Canvas)"))
+        #expect(StyleSheet.supports("color: light-dark(CanvasText, AccentColor)"))
+        #expect(StyleSheet.supports("color: rgb(from ButtonFace r g b / 0.5)"))
+        let mixed = try #require(parseColor("color-mix(in srgb, Canvas 50%, CanvasText)"))
+        #expect(abs(mixed.x - 0.5) < 0.01)
+        #expect(abs(mixed.y - 0.5) < 0.01)
+        #expect(abs(mixed.z - 0.5) < 0.01)
+        #expect(mixed.w == 1)
+
+        // Light vs dark scheme resolution via color-scheme and prefersDark.
+        let sheet = StyleSheet(
+            """
+            .light { color-scheme: light; color: CanvasText; background-color: Canvas; }
+            .dark { color-scheme: dark; color: CanvasText; background-color: Canvas; border: 1px solid AccentColor; }
+            .auto { color-scheme: light dark; color: BUTTONFACE; background-color: light-dark(white, Field); }
+            .safe { content: "CanvasText"; color: color-mix(in srgb, Canvas 50%, CanvasText); }
+            .mixed { color-scheme: dark; background-color: rgb(from CanvasText r g b / 0.5); }
+            """,
+            viewportWidth: 320
+        )
+        let lightStyle = sheet.style(for: Node(tag: "div", attributes: ["class": "light"]))
+        let darkStyle = sheet.style(for: Node(tag: "div", attributes: ["class": "dark"]))
+        #expect(lightStyle["color"].flatMap(serializedCSSColor) == "rgb(0, 0, 0)")
+        #expect(lightStyle["background-color"].flatMap(serializedCSSColor) == "rgb(255, 255, 255)")
+        #expect(darkStyle["color"].flatMap(serializedCSSColor) == "rgb(255, 255, 255)")
+        #expect(darkStyle["background-color"].flatMap(serializedCSSColor) == "rgb(18, 18, 18)")
+        #expect(darkStyle["border-top-color"].flatMap(serializedCSSColor) == "rgb(77, 155, 255)")
+
+        let autoLight = sheet.style(for: Node(tag: "div", attributes: ["class": "auto"]))
+        let autoDark = sheet.preferring(dark: true).style(
+            for: Node(tag: "div", attributes: ["class": "auto"])
+        )
+        #expect(autoLight["color"].flatMap(serializedCSSColor) == "rgb(240, 240, 240)")
+        #expect(autoDark["color"].flatMap(serializedCSSColor) == "rgb(59, 59, 59)")
+        #expect(autoLight["background-color"].flatMap(serializedCSSColor) == "rgb(255, 255, 255)")
+        #expect(autoDark["background-color"].flatMap(serializedCSSColor) == "rgb(59, 59, 59)")
+
+        // Non-color properties and quoted strings are not rewritten.
+        let safeStyle = sheet.style(for: Node(tag: "div", attributes: ["class": "safe"]))
+        #expect(safeStyle["content"] == "\"CanvasText\"")
+        let mixedDark = sheet.style(for: Node(tag: "div", attributes: ["class": "mixed"]))
+        #expect(mixedDark["background-color"].flatMap(parseColor) == SIMD4<Float>(1, 1, 1, 0.5))
+
+        // CSSResolvedStyle serializes resolved system colors to rgb(...).
+        let resolvedDark = CSSResolvedStyle(
+            style: darkStyle,
+            viewport: CGSize(width: 320, height: 240),
+            rootFontSize: { 16 },
+            box: nil
+        )
+        #expect(resolvedDark.value(for: "color") == "rgb(255, 255, 255)")
+        #expect(resolvedDark.value(for: "background-color") == "rgb(18, 18, 18)")
+    }
+
     @Test("CSS numbers distinguish exponents from units and reject incomplete decimals")
     func numericDeclarations() {
         let style = StyleSheet.inlineStyle(
