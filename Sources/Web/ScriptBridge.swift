@@ -215,6 +215,7 @@ final class ScriptBridge {
     var reportHandlerDiagnostic: (PageDiagnostic) -> Void = { _ in }
     enum FailureOrigin { case host, uncaught }
     var reportFailure: (Error, JSExceptionDetails?, FailureOrigin) -> Void = { _, _, _ in }
+    var onStop: (() -> Void)?
     private lazy var mutationObservers = MutationObserverInstaller(bridge: self)
     lazy var intersectionObservers = IntersectionObservers(bridge: self)
     lazy var resizeObservers = ResizeObservers(bridge: self)
@@ -612,11 +613,11 @@ final class ScriptBridge {
 
     /// HTML report an exception. Save the original stack before a listener
     /// can throw. A nested failure goes to the console without another event.
-    private func reportThrownValue(_ value: JSValue) {
-        let details = context.takeExceptionDetails()
+    func reportThrownValue(_ value: JSValue, allowMuting: Bool = true) {
+        let details = allowMuting ? context.takeExceptionDetails() : nil
         let position = details?.frames.lazy.compactMap(\.position).first
         // An unlocated throw cannot safely be attributed to a public source.
-        let muted = position?.redactErrors ?? hasOpaqueScript
+        let muted = allowMuting && (position?.redactErrors ?? hasOpaqueScript)
         let info: ScriptErrorInfo =
             muted
             ? .muted

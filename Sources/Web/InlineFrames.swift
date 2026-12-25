@@ -595,6 +595,12 @@ final class InlineFrameDocument {
         return scroll != previous
     }
 
+    func stopLoading() {
+        navigation = nil
+        inlineLoad = nil
+        page.stopDocumentLoading()
+    }
+
     func close(removed: Bool = false) {
         guard !closed else { return }
         navigation = nil
