@@ -335,6 +335,53 @@ import Testing
         ] {
             #expect(!ElementSelector(source).matches(node))
         }
+
+        // HTML §4.16.2 ASCII case-insensitive attribute values in HTML documents.
+        let htmlDoc = Node(tag: "#document")
+        let input = Node(
+            tag: "input",
+            attributes: [
+                "type": "radio", "dir": "rtl", "method": "post", "scope": "col",
+                "enctype": "multipart/form-data", "lang": "en-US", "media": "screen",
+                "value": "Radio", "data-key": "k",
+            ]
+        )
+        let form = Node(tag: "form", attributes: ["method": "post"])
+        htmlDoc.append(input)
+        htmlDoc.append(form)
+        for source in [
+            #"[type="RADIO"]"#, #"[type^="RAD"]"#, #"[dir="RTL"]"#, #"[method="POST"]"#,
+            #"[scope="COL"]"#, #"[enctype*="FORM-DATA"]"#, #"[lang|="EN"]"#, #"[media="SCREEN"]"#,
+            #"[type="radio" s]"#, #"[value="radio" i]"#, #"[rel~="STYLESHEET"]"#,
+        ] {
+            let target = source.contains("rel") ? node : input
+            #expect(ElementSelector(source).matches(target), "\(source)")
+        }
+        for source in [
+            #"[type="RADIO" s]"#, #"[value="RADIO"]"#, #"[data-key="K"]"#,
+        ] {
+            #expect(!ElementSelector(source).matches(input), "\(source)")
+        }
+        #expect(ElementSelector(#"[method="POST"]"#).matches(form))
+
+        // ASCII-only folding must not fold Kelvin sign U+212A to ASCII 'k'.
+        let kelvin = Node(tag: "div", attributes: ["data-key": "\u{212A}", "type": "\u{212A}"])
+        htmlDoc.append(kelvin)
+        #expect(!ElementSelector(#"[data-key="k" i]"#).matches(kelvin))
+        #expect(!ElementSelector(#"[type="k"]"#).matches(kelvin))
+
+        // XML documents and SVG elements remain case-sensitive unless `i` is specified.
+        let xmlDoc = Node.emptyDocument()
+        let xmlInput = Node(tag: "input", namespace: .html, attributes: ["type": "radio"])
+        xmlDoc.append(xmlInput)
+        #expect(!ElementSelector(#"[type="RADIO"]"#).matches(xmlInput))
+        #expect(ElementSelector(#"[type="RADIO" i]"#).matches(xmlInput))
+        #expect(ElementSelector(#"[type="radio"]"#).matches(xmlInput))
+
+        let svgNode = Node(tag: "rect", namespace: .svg, attributes: ["type": "radio"])
+        htmlDoc.append(svgNode)
+        #expect(!ElementSelector(#"[type="RADIO"]"#).matches(svgNode))
+        #expect(ElementSelector(#"[type="RADIO" i]"#).matches(svgNode))
     }
 
     @Test func quotedAttributeSelectorsDecodeCSSIdentifierEscapes() {
