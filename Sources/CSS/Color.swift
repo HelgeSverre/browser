@@ -51,7 +51,7 @@ private func usesLegacyColorSyntax(_ input: String) -> Bool {
     let body = input[input.index(after: open)...]
     switch input[..<open] {
     case "rgb", "rgba", "hsl", "hsla", "hwb":
-        return !body.drop(while: isCSSWhitespace).hasPrefix("from")
+        return !isRelativeColorBody(String(body))
     case "light-dark":
         return CSSComponentScanner.splitTopLevel(String(body.dropLast()), separator: ",").first
             .map(usesLegacyColorSyntax) ?? false
@@ -119,12 +119,34 @@ struct ColorParser {
         }
         switch function {
         case "rgb", "rgba":
-            return mask(ColorArguments(body, self), includeRGB: true)
+            return mask(ColorArguments(body, self, channels: rgbChannels), includeRGB: true)
         case "color":
             let text = body.trimmingCharacters(in: .cssWhitespace)
+            let tokens = splitTopLevelColorTokens(text)
+            if tokens.count >= 6, tokens[0] == "from" {
+                guard let origin = color(tokens[1]),
+                    let space = PredefinedColorSpace(rawValue: tokens[2])
+                else { return 0 }
+                return mask(
+                    ColorArguments(
+                        tokens: Array(tokens[3...]),
+                        origin: origin,
+                        keywords: space.relativeChannels(for: origin)
+                    ),
+                    includeRGB: true
+                )
+            }
             guard let spaceEnd = text.firstIndex(where: isCSSWhitespace) else { return 0 }
             return mask(ColorArguments(String(text[spaceEnd...]), self), includeRGB: true)
-        case "hsl", "hsla", "hwb", "oklab", "oklch":
+        case "hsl", "hsla":
+            return mask(ColorArguments(body, self, channels: hslChannels), includeRGB: false)
+        case "hwb":
+            return mask(ColorArguments(body, self, channels: hwbChannels), includeRGB: false)
+        case "lab":
+            return mask(ColorArguments(body, self, channels: labChannels), includeRGB: false)
+        case "lch":
+            return mask(ColorArguments(body, self, channels: lchChannels), includeRGB: false)
+        case "oklab", "oklch":
             return mask(ColorArguments(body, self), includeRGB: false)
         case "light-dark" where NativeStackLimit().hasSpace:
             let sides = CSSComponentScanner.splitTopLevel(body, separator: ",", keepEmptyLast: true)
@@ -149,6 +171,41 @@ enum PredefinedColorSpace: String {
 
     /// CSS Color 4 §15.5: `xyz` serializes as its alias `xyz-d65`.
     var canonicalName: String { self == .xyz ? "xyz-d65" : rawValue }
+
+    /// Converts gamma-encoded sRGB into three components in this space.
+    func fromEncodedSRGB(_ srgb: SIMD3<Double>) -> SIMD3<Double> {
+        switch self {
+        case .srgb:
+            return srgb
+        case .srgbLinear:
+            return linearSRGB(fromEncoded: srgb)
+        case .displayP3:
+            return ColorSpaceMath.encodedDisplayP3(fromSRGB: srgb)
+        case .a98RGB:
+            return ColorSpaceMath.encodedA98RGB(fromSRGB: srgb)
+        case .prophotoRGB:
+            return ColorSpaceMath.encodedProPhotoRGB(fromSRGB: srgb)
+        case .rec2020:
+            return ColorSpaceMath.encodedRec2020(fromSRGB: srgb)
+        case .xyz, .xyzD65:
+            return ColorSpaceMath.linearSRGBToXYZD65(linearSRGB(fromEncoded: srgb))
+        case .xyzD50:
+            return ColorSpaceMath.xyzD65ToD50(
+                ColorSpaceMath.linearSRGBToXYZD65(linearSRGB(fromEncoded: srgb))
+            )
+        }
+    }
+
+    /// Channel keywords exposed to `color(from <origin> <space> ...)` (CSS Color 5 §4).
+    func relativeChannels(for origin: SIMD4<Float>) -> [String: Double] {
+        let components = fromEncodedSRGB(SIMD3(Double(origin.x), Double(origin.y), Double(origin.z)))
+        switch self {
+        case .xyz, .xyzD50, .xyzD65:
+            return ["x": components.x, "y": components.y, "z": components.z, "alpha": Double(origin.w)]
+        case .srgb, .srgbLinear, .displayP3, .a98RGB, .prophotoRGB, .rec2020:
+            return ["r": components.x, "g": components.y, "b": components.z, "alpha": Double(origin.w)]
+        }
+    }
 
     /// Converts three components in this space into gamma-encoded sRGB.
     func toEncodedSRGB(_ c: SIMD3<Double>) -> SIMD3<Double> {
@@ -300,12 +357,12 @@ func serializedSpecifiedCSSColor(_ source: String) -> String? {
     let body = String(lower[lower.index(after: open)..<lower.index(before: lower.endIndex)])
     switch function {
     case "rgb", "rgba", "hsl", "hsla", "hwb":
-        if body.trimmingCharacters(in: .cssWhitespace).hasPrefix("from") {
+        if isRelativeColorBody(body) {
             return isCSSColor(lower) ? trimmed : nil
         }
         return serializedCSSColor(lower)
     case "color":
-        return serializedColorFunction(body)
+        return serializedColorFunction(body, original: trimmed)
     case "color-mix":
         return serializedColorMix(body)
     case "light-dark":
@@ -322,7 +379,16 @@ func serializedSpecifiedCSSColor(_ source: String) -> String? {
     }
 }
 
-private func serializedColorFunction(_ body: String) -> String? {
+private func isRelativeColorBody(_ body: String) -> Bool {
+    let trimmed = body.trimmingCharacters(in: .cssWhitespace)
+    guard trimmed.hasPrefix("from") else { return false }
+    return trimmed.dropFirst(4).first.map(isCSSWhitespace) == true
+}
+
+private func serializedColorFunction(_ body: String, original: String) -> String? {
+    if isRelativeColorBody(body) {
+        return isCSSColor("color(\(body))") ? original : nil
+    }
     let text = body.trimmingCharacters(in: .cssWhitespace)
     guard let spaceEnd = text.firstIndex(where: isCSSWhitespace) else { return nil }
     let spaceName = String(text[..<spaceEnd])
@@ -476,14 +542,54 @@ private func color(_ rgb: UInt32) -> SIMD4<Float> {
     )
 }
 
+private func rgbChannels(_ origin: SIMD4<Float>) -> [String: Double] {
+    [
+        "r": Double(origin.x) * 255, "g": Double(origin.y) * 255, "b": Double(origin.z) * 255,
+        "alpha": Double(origin.w),
+    ]
+}
+
+private func hslChannels(_ origin: SIMD4<Float>) -> [String: Double] {
+    let (h, s, l) = srgbToHSL(r: Double(origin.x), g: Double(origin.y), b: Double(origin.z))
+    return ["h": h, "s": s * 100, "l": l * 100, "alpha": Double(origin.w)]
+}
+
+private func hwbChannels(_ origin: SIMD4<Float>) -> [String: Double] {
+    let r = Double(origin.x)
+    let g = Double(origin.y)
+    let b = Double(origin.z)
+    let white = min(r, min(g, b))
+    let black = 1 - max(r, max(g, b))
+    let (h, _, _) = srgbToHSL(r: r, g: g, b: b)
+    let hue = white + black >= 1 - 1e-6 ? 0 : h
+    return ["h": hue, "w": white * 100, "b": black * 100, "alpha": Double(origin.w)]
+}
+
+private func cieLabComponents(_ origin: SIMD4<Float>) -> SIMD3<Double> {
+    let xyzD50 = ColorSpaceMath.xyzD65ToD50(
+        ColorSpaceMath.linearSRGBToXYZD65(
+            linearSRGB(fromEncoded: SIMD3(Double(origin.x), Double(origin.y), Double(origin.z)))
+        )
+    )
+    return ColorSpaceMath.lab(fromXYZD50: xyzD50)
+}
+
+private func labChannels(_ origin: SIMD4<Float>) -> [String: Double] {
+    let lab = cieLabComponents(origin)
+    return ["l": lab.x, "a": lab.y, "b": lab.z, "alpha": Double(origin.w)]
+}
+
+private func lchChannels(_ origin: SIMD4<Float>) -> [String: Double] {
+    let lab = cieLabComponents(origin)
+    let chroma = hypot(lab.y, lab.z)
+    // CSS Color 4's rounded D65->D50 Bradford matrix leaves ~1e-5 residual chroma on sRGB grays.
+    let hue = chroma < 1e-4 ? 0 : atan2(lab.z, lab.y) * 180 / .pi
+    return ["l": lab.x, "c": chroma, "h": hue < 0 ? hue + 360 : hue, "alpha": Double(origin.w)]
+}
+
 extension ColorParser {
     fileprivate func rgb(_ body: String) -> SIMD4<Float>? {
-        let arguments = ColorArguments(body, self) { origin in
-            [
-                "r": Double(origin.x) * 255, "g": Double(origin.y) * 255, "b": Double(origin.z) * 255,
-                "alpha": Double(origin.w),
-            ]
-        }
+        let arguments = ColorArguments(body, self, channels: rgbChannels)
         guard let arguments, !arguments.isLegacy || arguments.hasSingleType,
             let red = arguments.number(0, percentageReference: 255),
             let green = arguments.number(1, percentageReference: 255),
@@ -499,10 +605,7 @@ extension ColorParser {
     }
 
     fileprivate func hsl(_ body: String) -> SIMD4<Float>? {
-        let arguments = ColorArguments(body, self) { origin in
-            let (h, s, l) = srgbToHSL(r: Double(origin.x), g: Double(origin.y), b: Double(origin.z))
-            return ["h": h, "s": s * 100, "l": l * 100, "alpha": Double(origin.w)]
-        }
+        let arguments = ColorArguments(body, self, channels: hslChannels)
         guard let arguments, let hue = arguments.hue(0),
             // Only the modern syntax has numbers instead of percentages.
             !arguments.isLegacy || arguments.isPercentage(1) && arguments.isPercentage(2),
@@ -519,7 +622,8 @@ extension ColorParser {
     }
 
     fileprivate func hwb(_ body: String) -> SIMD4<Float>? {
-        guard let arguments = ColorArguments(body, self), !arguments.isLegacy, let hue = arguments.hue(0),
+        let arguments = ColorArguments(body, self, channels: hwbChannels)
+        guard let arguments, !arguments.isLegacy, let hue = arguments.hue(0),
             let white = arguments.number(1, percentageReference: 100).map { clamp($0 / 100) },
             let black = arguments.number(2, percentageReference: 100).map { clamp($0 / 100) },
             let alpha = arguments.alpha
@@ -539,7 +643,8 @@ extension ColorParser {
     }
 
     fileprivate func lab(_ body: String) -> SIMD4<Float>? {
-        guard let arguments = ColorArguments(body, self), !arguments.isLegacy,
+        let arguments = ColorArguments(body, self, channels: labChannels)
+        guard let arguments, !arguments.isLegacy,
             let lightness = arguments.number(0, percentageReference: 100),
             let a = arguments.number(1, percentageReference: 125),
             let b = arguments.number(2, percentageReference: 125),
@@ -549,7 +654,8 @@ extension ColorParser {
     }
 
     fileprivate func lch(_ body: String) -> SIMD4<Float>? {
-        guard let arguments = ColorArguments(body, self), !arguments.isLegacy,
+        let arguments = ColorArguments(body, self, channels: lchChannels)
+        guard let arguments, !arguments.isLegacy,
             let lightness = arguments.number(0, percentageReference: 100),
             let chroma = arguments.number(1, percentageReference: 150).map({ max(0, $0) }),
             let hue = arguments.hue(2),
@@ -566,11 +672,32 @@ extension ColorParser {
 
     fileprivate func colorFunction(_ body: String) -> SIMD4<Float>? {
         let text = body.trimmingCharacters(in: .cssWhitespace)
-        guard let spaceEnd = text.firstIndex(where: isCSSWhitespace) else { return nil }
-        let spaceName = String(text[..<spaceEnd])
-        guard let space = PredefinedColorSpace(rawValue: spaceName),
-            let arguments = ColorArguments(String(text[spaceEnd...]), self), !arguments.isLegacy,
-            let c0 = arguments.number(0, percentageReference: 1),
+        let tokens = splitTopLevelColorTokens(text)
+        let space: PredefinedColorSpace
+        let arguments: ColorArguments
+        if tokens.count >= 6, tokens[0] == "from" {
+            // CSS Color 5 §4: `color(from <origin-color> <colorspace> <c1> <c2> <c3> [ / <alpha> ]?)`.
+            guard NativeStackLimit().hasSpace,
+                let origin = color(tokens[1]),
+                let parsedSpace = PredefinedColorSpace(rawValue: tokens[2]),
+                let parsedArguments = ColorArguments(
+                    tokens: Array(tokens[3...]),
+                    origin: origin,
+                    keywords: parsedSpace.relativeChannels(for: origin)
+                )
+            else { return nil }
+            space = parsedSpace
+            arguments = parsedArguments
+        } else {
+            guard let spaceEnd = text.firstIndex(where: isCSSWhitespace),
+                let parsedSpace = PredefinedColorSpace(rawValue: String(text[..<spaceEnd])),
+                let parsedArguments = ColorArguments(String(text[spaceEnd...]), self),
+                !parsedArguments.isLegacy
+            else { return nil }
+            space = parsedSpace
+            arguments = parsedArguments
+        }
+        guard let c0 = arguments.number(0, percentageReference: 1),
             let c1 = arguments.number(1, percentageReference: 1),
             let c2 = arguments.number(2, percentageReference: 1),
             let alpha = arguments.alpha
@@ -675,6 +802,21 @@ struct ColorArguments {
         var components: [Component] = []
         for token in tokens {
             guard let component = Component(token, isLegacy: isLegacy, keywords: keywords) else { return nil }
+            components.append(component)
+        }
+        self.components = components
+    }
+
+    /// Initializes from pre-split modern tokens whose `from <origin> <space>` prefix was consumed.
+    init?(tokens: [String], origin: SIMD4<Float>, keywords: [String: Double]) {
+        var tokens = tokens
+        guard tokens.count == 3 || tokens.count == 5 && tokens[3] == "/" else { return nil }
+        if tokens.count == 5 { tokens.remove(at: 3) }
+        isLegacy = false
+        originAlpha = Double(origin.w)
+        var components: [Component] = []
+        for token in tokens {
+            guard let component = Component(token, isLegacy: false, keywords: keywords) else { return nil }
             components.append(component)
         }
         self.components = components

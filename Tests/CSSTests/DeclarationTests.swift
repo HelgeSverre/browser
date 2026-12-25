@@ -565,6 +565,93 @@ struct DeclarationTests {
         #expect(abs(resolvedColor.w - 0.5) < 0.002)
         let resolvedBG = try #require(style["background-color"].flatMap(parseColor))
         #expect(abs(resolvedBG.w - 0.25) < 0.002)
+
+        // hwb(from ...) with hue/whiteness/blackness math, alpha override, and achromatic hue = 0.
+        let hwbGreen = try #require(
+            parseColor("hwb(from #ff0000 calc(h + 120) calc(w + 20) calc(b + 20) / 0.5)")
+        )
+        #expect(abs(hwbGreen.x - 0.2) < 0.002)
+        #expect(abs(hwbGreen.y - 0.8) < 0.002)
+        #expect(abs(hwbGreen.z - 0.2) < 0.002)
+        #expect(abs(hwbGreen.w - 0.5) < 0.002)
+        let hwbGray = try #require(parseColor("hwb(from #808080 h 0 0)"))
+        #expect(abs(hwbGray.x - 1) < 0.002)
+        #expect(abs(hwbGray.y - 0) < 0.002)
+        #expect(abs(hwbGray.z - 0) < 0.002)
+
+        // lab(from ...) and lch(from ...) round-trip and channel math.
+        let origin = try #require(parseColor("#336699"))
+        let labRoundTrip = try #require(parseColor("lab(from #336699 l a b)"))
+        #expect(abs(labRoundTrip.x - origin.x) < 0.005)
+        #expect(abs(labRoundTrip.y - origin.y) < 0.005)
+        #expect(abs(labRoundTrip.z - origin.z) < 0.005)
+        let labLighter = try #require(parseColor("lab(from #336699 calc(l + 15) a b / 0.6)"))
+        #expect(labLighter.x > origin.x && labLighter.y > origin.y && abs(labLighter.w - 0.6) < 0.002)
+        let labNone = try #require(parseColor("lab(from #336699 l none b)"))
+        #expect(labNone.x.isFinite && labNone.y.isFinite && labNone.z.isFinite)
+
+        let lchRoundTrip = try #require(parseColor("lch(from #336699 l c h)"))
+        #expect(abs(lchRoundTrip.x - origin.x) < 0.005)
+        #expect(abs(lchRoundTrip.y - origin.y) < 0.005)
+        #expect(abs(lchRoundTrip.z - origin.z) < 0.005)
+        let lchRotated = try #require(parseColor("lch(from #ff0000 l c calc(h + 120) / 75%)"))
+        #expect(lchRotated.y > lchRotated.x && abs(lchRotated.w - 0.75) < 0.002)
+        let lchGray = try #require(parseColor("lch(from #808080 50 40 h)"))
+        #expect(lchGray.x > lchGray.y)
+
+        // color(from <origin> <space> ...) across all 9 predefined color spaces.
+        for space in [
+            "srgb", "srgb-linear", "display-p3", "a98-rgb", "prophoto-rgb", "rec2020",
+        ] {
+            let roundTrip = try #require(parseColor("color(from #336699 \(space) r g b)"))
+            #expect(abs(roundTrip.x - origin.x) < 0.005, "\(space)")
+            #expect(abs(roundTrip.y - origin.y) < 0.005, "\(space)")
+            #expect(abs(roundTrip.z - origin.z) < 0.005, "\(space)")
+            #expect(StyleSheet.propertyValue("color(from #336699 \(space) r g b)", for: "color") != nil)
+        }
+        for space in ["xyz", "xyz-d50", "xyz-d65"] {
+            let roundTrip = try #require(parseColor("color(from #336699 \(space) x y z)"))
+            #expect(abs(roundTrip.x - origin.x) < 0.005, "\(space)")
+            #expect(abs(roundTrip.y - origin.y) < 0.005, "\(space)")
+            #expect(abs(roundTrip.z - origin.z) < 0.005, "\(space)")
+            #expect(StyleSheet.propertyValue("color(from #336699 \(space) x y z)", for: "color") != nil)
+        }
+
+        // Channel calc, alpha preservation/override, none, and gradient missing-channel tracking.
+        let srgbShift = try #require(
+            parseColor("color(from rgba(102, 51, 204, 0.4) srgb calc(r + 0.1) none b)")
+        )
+        #expect(abs(srgbShift.x - (102.0 / 255.0 + 0.1)) < 0.002)
+        #expect(abs(srgbShift.y - 0) < 0.002)
+        #expect(abs(srgbShift.z - 204.0 / 255.0) < 0.002)
+        #expect(abs(srgbShift.w - 0.4) < 0.002)
+        let stop = try #require(
+            parseColorStop("color(from #336699 srgb r none b / none)", currentColor: .zero)
+        )
+        #expect(stop.missing == 0b1010)
+        #expect(StyleSheet.propertyValue("hwb(from red h w b)", for: "color") == "hwb(from red h w b)")
+        #expect(StyleSheet.propertyValue("lab(from red l a b)", for: "color") == "lab(from red l a b)")
+        #expect(StyleSheet.propertyValue("lch(from red l c h)", for: "color") == "lch(from red l c h)")
+        #expect(isCSSColor("color(from display-p3-invalid srgb r g b)") == false)
+        #expect(isCSSColor("color(from #336699 display-p3 r g b / 0.5)") == true)
+        #expect(isCSSColor("color(from currentcolor srgb r g b)") == true)
+
+        // Reject invalid channel keywords and wrong color() `from` ordering.
+        for invalid in [
+            "hwb(from red r g b)",
+            "hwb(from red h s l)",
+            "lab(from red r g b)",
+            "lab(from red l c h)",
+            "lch(from red l a b)",
+            "color(from red srgb x y z)",
+            "color(from red xyz-d65 r g b)",
+            "color(srgb from red r g b)",
+            "color(from red unknown r g b)",
+        ] {
+            #expect(parseColor(invalid) == nil, "\(invalid)")
+            #expect(!isCSSColor(invalid), "\(invalid)")
+            #expect(StyleSheet.propertyValue(invalid, for: "color") == nil, "\(invalid)")
+        }
     }
 
     @Test("container shorthand expands container-name and container-type and validates values")
