@@ -189,6 +189,131 @@ struct InlineTests {
         #expect(radii == expected)
     }
 
+    @Test(arguments: [
+        ("ltr", "slice", [(0.0, 160.0), (-60.0, 160.0)], [70.0]),
+        ("rtl", "slice", [(-100.0, 160.0), (0.0, 160.0)], [30.0]),
+        ("ltr", "clone", [(0.0, 60.0), (0.0, 100.0)], [30.0, 70.0]),
+        ("rtl", "clone", [(0.0, 60.0), (0.0, 100.0)], [30.0, 70.0]),
+    ])
+    func wrappedInlineBackgroundSlicesAcrossCombinedWidthInBothDirections(
+        direction: String,
+        mode: String,
+        expectedGradients: [(Double, Double)],
+        expectedImageX: [Double]
+    ) throws {
+        // Synthetic 30x10 raster swatch for positioned no-repeat image checks.
+        let context = try #require(
+            CGContext(
+                data: nil,
+                width: 30,
+                height: 10,
+                bitsPerComponent: 8,
+                bytesPerRow: 120,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )
+        )
+        let swatch = try #require(context.makeImage())
+
+        let gradientDocument = HTMLParser.parse(
+            "<div dir='\(direction)'><span><i class=a></i><br><i class=b></i></span></div>"
+        )
+        let gradientResult = LayoutEngine.render(
+            gradientDocument,
+            css: """
+                body { margin: 0 }
+                div { font: 16px/20px Menlo }
+                span { background: linear-gradient(90deg, #0000ff, #ff0000); box-decoration-break: \(mode) }
+                i { display: inline-block; height: 10px }
+                .a { width: 60px }
+                .b { width: 100px }
+                """,
+            viewport: CGSize(width: 240, height: 100)
+        )
+        let gradients = gradientResult.displayList.commands.compactMap { command -> (Double, Double)? in
+            guard case .gradient(_, let rect) = command else { return nil }
+            return (rect.minX, rect.width)
+        }
+        #expect(gradients.count == expectedGradients.count)
+        for (actual, expected) in zip(gradients, expectedGradients) {
+            #expect(actual.0 == expected.0)
+            #expect(actual.1 == expected.1)
+        }
+
+        let imageDocument = HTMLParser.parse(
+            "<div dir='\(direction)'><span><i class=a></i><br><i class=b></i></span></div>"
+        )
+        let imageLayout = LayoutEngine(
+            imageDocument,
+            css: """
+                body { margin: 0 }
+                div { font: 16px/20px Menlo }
+                span {
+                    background: url(swatch) no-repeat right top;
+                    box-decoration-break: \(mode);
+                }
+                i { display: inline-block; height: 10px }
+                .a { width: 60px }
+                .b { width: 100px }
+                """,
+            viewport: CGSize(width: 240, height: 100),
+            images: ["swatch": swatch],
+            fonts: [:]
+        )
+        let imagePositions = imageLayout.paint(scroll: 0).displayList.commands.compactMap {
+            command -> Double? in
+            guard case .image(_, let rect, _) = command else { return nil }
+            return rect.minX
+        }
+        #expect(imagePositions == expectedImageX)
+    }
+
+    @Test func slicedTextClippedBackgroundSpansWrappedFragmentsInsideGroups() throws {
+        let document = HTMLParser.parse(
+            "<div><b style='opacity:0.5'><span>aa<br>bbbb<br>cc</span></b></div>"
+        )
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body { margin: 0 }
+                div { font: 16px/24px Menlo }
+                span {
+                    background: linear-gradient(90deg, #0000ff, #ff0000);
+                    background-clip: text;
+                    color: transparent;
+                }
+                """,
+            viewport: CGSize(width: 240, height: 120)
+        )
+        func collectMaskedGradients(in commands: [DrawCommand]) -> [(rect: CGRect, masked: Bool)] {
+            var collected: [(CGRect, Bool)] = []
+            for command in commands {
+                if case .group(_, let effects, let children) = command {
+                    let hasMask = !(effects.mask?.commands.isEmpty ?? true)
+                    for child in children {
+                        if case .gradient(_, let rect) = child {
+                            collected.append((rect, hasMask))
+                        }
+                    }
+                    collected.append(contentsOf: collectMaskedGradients(in: children))
+                }
+            }
+            return collected
+        }
+        let fragments = collectMaskedGradients(in: result.displayList.commands)
+        #expect(fragments.count == 3)
+        #expect(fragments.map(\.masked) == [true, true, true])
+        let totalWidth = fragments[0].rect.width
+        #expect(totalWidth > 0)
+        // Each fragment samples the same combined-width gradient shifted left
+        // by the accumulated width of earlier fragments.
+        #expect(fragments[0].rect.minX == 0)
+        #expect(fragments[1].rect.width == totalWidth)
+        #expect(fragments[2].rect.width == totalWidth)
+        #expect(fragments[1].rect.minX < 0)
+        #expect(fragments[2].rect.minX < fragments[1].rect.minX)
+    }
+
     @Test(arguments: [42, 160])
     func nestedInlineEdgesSurroundAtomicContentAndExcludeMarginsFromHits(width: Int) throws {
         let document = HTMLParser.parse("<a href='#target'><span><i></i></span></a>")

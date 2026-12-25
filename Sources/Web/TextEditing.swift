@@ -7,6 +7,7 @@ import Layout
 final class TextEditing {
     weak var geometry: ClientGeometry?
     weak var scrollOffsets: ElementScrollOffsets?
+    var onHostEdit: (() -> Void)?
     private var uncommittedValue: DOMString?
     private var preferredX: Double?
     private var dragAnchor: Range<Int>?
@@ -251,6 +252,10 @@ final class TextEditing {
         in field: Node,
         focused: () -> Bool
     ) throws -> Bool {
+        if !field.isTextEntryControl {
+            guard field.isEditable, focused() else { return false }
+            return try handleEditingHost(key, in: field, focused: focused)
+        }
         finishComposition(in: field)
         guard let selection = field.textSelection, focused() else { return false }
         let modifiers = key.modifiers
@@ -285,6 +290,63 @@ final class TextEditing {
             edit = .insert(key.key)
         }
         try apply(edit, to: field, focused: focused)
+        return true
+    }
+
+    private func handleEditingHost(
+        _ key: KeyboardEventDetails,
+        in host: Node,
+        focused: () -> Bool
+    ) throws -> Bool {
+        let modifiers = key.modifiers
+        guard !modifiers.ctrlKey, !modifiers.metaKey else { return false }
+        let edit: Edit
+        switch key.key {
+        case "Enter":
+            edit = .lineBreak
+        case "Backspace", "Delete":
+            edit = .delete(.character, backward: key.key == "Backspace")
+        default:
+            guard key.key.count == 1,
+                let scalar = key.key.unicodeScalars.first,
+                !CharacterSet.controlCharacters.contains(scalar),
+                !(0xF700...0xF8FF).contains(scalar.value)
+            else { return false }
+            edit = .insert(key.key)
+        }
+        let details = edit.event
+        guard try host.dispatchBeforeInput(details), focused(), host.isEditable else { return true }
+        var changed = false
+        switch edit {
+        case .insert(let text):
+            if let last = host.children.last, last.isText {
+                last.data += text
+            } else {
+                _ = host.append(Node(tag: "#text", data: text))
+            }
+            changed = true
+        case .lineBreak:
+            _ = host.append(Node(tag: "br", namespace: .html))
+            changed = true
+        case .delete(_, backward: true):
+            if let last = host.children.last {
+                if last.isText {
+                    if !last.data.isEmpty {
+                        last.data.removeLast()
+                        if last.data.isEmpty { _ = host.remove(last) }
+                        changed = true
+                    }
+                } else if last.tag == "br" {
+                    _ = host.remove(last)
+                    changed = true
+                }
+            }
+        case .delete(_, backward: false), .paste, .cut:
+            break
+        }
+        guard changed else { return true }
+        onHostEdit?()
+        try host.dispatchInput(details)
         return true
     }
 

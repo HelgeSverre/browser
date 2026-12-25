@@ -304,22 +304,34 @@ private func canvasTextOffset(_ state: CanvasTextState, width: CGFloat) -> CGFlo
 private struct CanvasBaselines {
     let ascent: CGFloat
     let descent: CGFloat
+    let emAscent: CGFloat
+    let emDescent: CGFloat
     let offset: CGFloat
     var hanging: CGFloat { ascent * 0.8 }
 
     init(_ state: CanvasTextState) {
         // Use the first font's typographic metrics, not the union of all
         // glyph outlines. Alignment must not change with the measured string.
-        let ascent = CTFontGetAscent(state.font.coreText).rounded()
-        let descent = CTFontGetDescent(state.font.coreText).rounded()
+        let rawAscent = CTFontGetAscent(state.font.coreText)
+        let rawDescent = CTFontGetDescent(state.font.coreText)
+        let ascent = rawAscent.rounded()
+        let descent = rawDescent.rounded()
+        let height = rawAscent + rawDescent
+        let emAscent = height > 0 ? state.font.size * rawAscent / height : state.font.size
+        let emDescent = state.font.size - emAscent
         self.ascent = ascent
         self.descent = descent
+        self.emAscent = emAscent
+        self.emDescent = emDescent
+        // HTML Canvas 2D §4.12.5.1.10–11: top/middle/bottom align to the em square,
+        // while hanging/alphabetic/ideographic align to their respective baselines.
         offset =
             switch state.baseline {
-            case "top": ascent
+            case "top": emAscent
             case "hanging": ascent * 0.8
-            case "middle": (ascent - descent) / 2
-            case "ideographic", "bottom": -descent
+            case "middle": (emAscent - emDescent) / 2
+            case "ideographic": -descent
+            case "bottom": -emDescent
             default: 0
             }
     }
@@ -341,7 +353,6 @@ private final class CanvasTextMetrics {
     let ideographicBaseline: Double
 
     init?(text: String, state: CanvasTextState) {
-        let font = state.font.coreText
         let line = canvasTextLine(text, state: state)
         let advance = CTLineGetTypographicBounds(line, nil, nil, nil)
         guard advance.isFinite else { return nil }
@@ -359,10 +370,8 @@ private final class CanvasTextMetrics {
         fontBoundingBoxDescent = baselines.descent + baseline
         actualBoundingBoxAscent = (hasInk ? glyphBounds.maxY : 0) - baseline
         actualBoundingBoxDescent = (hasInk ? -glyphBounds.minY : 0) + baseline
-        let height = CTFontGetAscent(font) + CTFontGetDescent(font)
-        let emAscent = height > 0 ? state.font.size * CTFontGetAscent(font) / height : 0
-        emHeightAscent = emAscent - baseline
-        emHeightDescent = state.font.size - emAscent + baseline
+        emHeightAscent = baselines.emAscent - baseline
+        emHeightDescent = baselines.emDescent + baseline
         hangingBaseline = baselines.hanging - baseline
         alphabeticBaseline = -baseline
         ideographicBaseline = -baselines.descent - baseline

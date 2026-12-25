@@ -89,6 +89,8 @@ struct StyleSheetContent: Hashable, Sendable {
     var media = ""
     /// Without loaded imports the parser ignores every import.
     var imports: ImportedStyleSheets?
+    /// The parent element of a `<style>` owner, used as the root for prelude-less `@scope`.
+    var implicitScopeRoot: ObjectIdentifier? = nil
 
     /// Flattened source for inspection and font discovery. It omits the
     /// layers and conditions of the imports.
@@ -121,7 +123,8 @@ struct StyleSheetContent: Hashable, Sendable {
                 media: media,
                 imports: imported,
                 viewportWidth: viewportWidth,
-                preferences: preferences
+                preferences: preferences,
+                implicitScopeRoot: implicitScopeRoot
             ) { report($0, $1, $2, nil) }
         }
     }
@@ -172,12 +175,26 @@ extension Response {
 /// Loads the sheets of a parsed document together with everything they import.
 /// A sheet that fails leaves a gap in its parent, whose own rules still apply.
 struct StyleSheetLoader {
+    /// Requests with the same key share one download, keeping the `Referer`
+    /// and referrer policy of the first request queued for that key.
     /// A link discovered before an opt-in or a meta policy can select a
     /// different response from a later link with the same URL.
     struct Key: Hashable, Sendable {
-        let request: StyleSheetRequest
+        let url: URL
+        let credentials: ScriptCredentials?
+        let integrity: String
+        /// Authorizes the request of a link. CSS gives imports no nonce.
+        let nonce: String?
         /// Index of the document policy in force where the owner was parsed.
         let policy: Int
+
+        init(request: StyleSheetRequest, policy: Int) {
+            url = request.url
+            credentials = request.credentials
+            integrity = request.integrity
+            nonce = request.nonce
+            self.policy = policy
+        }
     }
 
     enum Owner: Sendable {
@@ -212,6 +229,7 @@ struct StyleSheetLoader {
         /// The requested and final URL, without fragments.
         var addresses: Set<Int> = []
         var response: Response?
+        var failedResponse: Response?
         var sheet: ExternalStyleSheet?
         /// Nil until the source text is available.
         var prelude: ImportPrelude?
@@ -241,7 +259,7 @@ struct StyleSheetLoader {
 
     private var sources: [Source] = []
     private var indices: [Key: Int] = [:]
-    private var queue: [Key] = []
+    private var queue: [(key: Key, request: StyleSheetRequest)] = []
     private var addresses: [Substring: Int] = [:]
     /// Sources whose text or enclosing sheets changed since their imports were read.
     private var changed: [Int] = []
@@ -259,7 +277,7 @@ struct StyleSheetLoader {
             let root: Int
             switch owner {
             case .link(let request, let policy):
-                root = source(for: Key(request: request, policy: policy))
+                root = source(for: request, policy: policy)
             case .style(let css, let base, let policy):
                 root = sources.count
                 var source = Source(
@@ -276,47 +294,62 @@ struct StyleSheetLoader {
             enclose(root, in: [])
         }
         try discoverImports()
-        try await withThrowingTaskGroup(of: (Key, Response?).self) { group in
+        try await withThrowingTaskGroup(of: (Key, Result<Response, Error>).self) { group in
             var next = 0
             var available = resources.session.requestConcurrency
             while true {
                 while available > 0, next < queue.count {
-                    let key = queue[next]
+                    let entry = queue[next]
                     group.addTask { [resources, policies] in
-                        let policy = policies[key.policy]
-                        return (key, try? await resources.styleSheet(key.request, policy: policy))
+                        let policy = policies[entry.key.policy]
+                        do {
+                            return (
+                                entry.key,
+                                .success(try await resources.styleSheet(entry.request, policy: policy))
+                            )
+                        } catch {
+                            return (entry.key, .failure(error))
+                        }
                     }
                     next += 1
                     available -= 1
                 }
-                guard let (key, response) = try await group.next() else { break }
+                guard let (key, result) = try await group.next() else { break }
                 try Task.checkCancellation()
                 available += 1
-                guard let response, response.isStyleSheet, let index = indices[key] else { continue }
-                receive(response, at: index)
-                try discoverImports()
+                guard let index = indices[key] else { continue }
+                switch result {
+                case .success(let response) where response.isStyleSheet:
+                    receive(response, at: index)
+                    try discoverImports()
+                case .failure(let error as HTTPStatusError):
+                    sources[index].failedResponse = error.response
+                default:
+                    break
+                }
             }
         }
         try Task.checkCancellation()
         return try assemble(roots)
     }
 
-    private mutating func source(for key: Key) -> Int {
+    private mutating func source(for request: StyleSheetRequest, policy: Int) -> Int {
+        let key = Key(request: request, policy: policy)
         if let index = indices[key] { return index }
-        let url = key.request.url
+        let url = request.url
         let index = sources.count
         sources.append(
             Source(
                 key: key,
-                policy: key.policy,
+                policy: policy,
                 base: url,
                 referrer: url,
-                referrerPolicy: key.request.referrerPolicy,
+                referrerPolicy: request.referrerPolicy,
                 addresses: [address(url)]
             )
         )
         indices[key] = index
-        queue.append(key)
+        queue.append((key, request))
         return index
     }
 
@@ -367,7 +400,7 @@ struct StyleSheetLoader {
                         referrer: source.referrer,
                         referrerPolicy: source.referrerPolicy
                     )
-                    target = self.source(for: Key(request: request, policy: source.policy))
+                    target = self.source(for: request, policy: source.policy)
                     sources[index].targets[position] = target
                 }
                 if let target { enclose(target, in: chain) }
@@ -443,6 +476,11 @@ struct StyleSheetLoader {
                     }
                 } else {
                     result.failed = true
+                    if isVisible, let failedResponse = source.failedResponse {
+                        result.transfers.append(
+                            Transfer(key: key, response: failedResponse, isImport: index != root)
+                        )
+                    }
                 }
             }
             let isReadable = source.sheet?.originClean ?? true

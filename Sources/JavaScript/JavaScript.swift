@@ -724,6 +724,7 @@ public final class JSContext {
     @discardableResult
     package func installHostException(
         _ name: String,
+        length: Int = 0,
         inheriting parent: JSHostExceptionType? = nil,
         publish: Bool = true,
         constants: [(String, JSValue)] = [],
@@ -755,7 +756,7 @@ public final class JSContext {
             return object
         }
 
-        let constructor = interpreter.makeConstructor(name, 0, prototype: prototype) {
+        let constructor = interpreter.makeConstructor(name, length, prototype: prototype) {
             vm,
             _,
             arguments,

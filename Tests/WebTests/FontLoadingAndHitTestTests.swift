@@ -252,8 +252,14 @@ struct FontLoadingAndHitTestTests {
                   const f1 = new FontFace("Alpha", bytes);
                   const f2 = new FontFace("Beta", bytes, { weight: "700", unicodeRange: "U+0041-0045" });
                   const events = [];
-                  document.fonts.addEventListener("loading", (e) => events.push("loading:" + e.fontfaces.length));
-                  document.fonts.addEventListener("loadingdone", (e) => events.push("done:" + e.fontfaces.length));
+                  document.fonts.addEventListener("loading", (e) => {
+                    if (!(e instanceof FontFaceSetLoadEvent) || !Object.isFrozen(e.fontfaces)) throw new Error("bad loading event");
+                    events.push("loading:" + e.fontfaces.length);
+                  });
+                  document.fonts.addEventListener("loadingdone", (e) => {
+                    if (!(e instanceof FontFaceSetLoadEvent) || !Object.isFrozen(e.fontfaces)) throw new Error("bad loadingdone event");
+                    events.push("done:" + e.fontfaces.length);
+                  });
                   const returnedThis = document.fonts.add(f1) === document.fonts;
                   document.fonts.add(f1);
                   document.fonts.add(f2);
@@ -724,5 +730,64 @@ struct FontLoadingAndHitTestTests {
         )
         #expect(page.diagnostics.isEmpty)
         #expect(page.title == "near|near,far|stage")
+    }
+
+    @Test("FontFaceSetLoadEvent and CaretPosition expose standard interfaces and runtime behavior")
+    func fontFaceSetLoadEventAndCaretPositionInterfaces() async throws {
+        let page = Page(
+            html: """
+                <!doctype html>
+                <html>
+                  <body style="margin: 0; font: 16px sans-serif">
+                    <p id="line" style="margin: 10px">Hello world</p>
+                    <script>
+                      const errorName = fn => { try { fn(); return "ok"; } catch (e) { return e.name; } };
+                      const face = new FontFace("Sample", new ArrayBuffer(0));
+                      const manual = new FontFaceSetLoadEvent("loadingdone", { fontfaces: [face] });
+                      const emptyEvent = new FontFaceSetLoadEvent("loading");
+                      const facesGetter = Object.getOwnPropertyDescriptor(
+                        FontFaceSetLoadEvent.prototype, "fontfaces"
+                      ).get;
+
+                      const p = document.getElementById("line");
+                      const text = p.firstChild;
+                      const box = p.getBoundingClientRect();
+                      const startCaret = document.caretPositionFromPoint(box.left + 2, box.top + box.height / 2);
+                      const laterCaret = document.caretPositionFromPoint(box.left + 40, box.top + box.height / 2);
+                      const startRect = startCaret?.getClientRect();
+                      const caretNodeGetter = Object.getOwnPropertyDescriptor(
+                        CaretPosition.prototype, "offsetNode"
+                      ).get;
+
+                      document.title = [
+                        manual instanceof Event && manual instanceof FontFaceSetLoadEvent,
+                        manual.fontfaces.length === 1 && manual.fontfaces[0] === face && Object.isFrozen(manual.fontfaces),
+                        emptyEvent.fontfaces.length === 0 && Object.isFrozen(emptyEvent.fontfaces),
+                        errorName(() => new FontFaceSetLoadEvent("loading", { fontfaces: [{}] })) === "TypeError",
+                        errorName(() => facesGetter.call({})) === "TypeError",
+                        errorName(() => new CaretPosition()) === "TypeError",
+                        errorName(() => caretNodeGetter.call({})) === "TypeError",
+                        errorName(() => CaretPosition.prototype.getClientRect.call({})) === "TypeError",
+                        startCaret instanceof CaretPosition && startCaret.offsetNode === text,
+                        laterCaret instanceof CaretPosition && laterCaret.offsetNode === text &&
+                          laterCaret.offset > startCaret.offset,
+                        startRect instanceof DOMRect && startRect.width === 0 && startRect.height > 0,
+                        document.caretPositionFromPoint(-5, 10) === null &&
+                          document.caretPositionFromPoint(NaN, 10) === null &&
+                          document.caretPositionFromPoint(500, 10) === null,
+                      ].join("|");
+                    </script>
+                  </body>
+                </html>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(
+            session: BrowserSession(),
+            viewport: .init(size: CGSize(width: 240, height: 200))
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true|true|true|true|true|true|true|true|true|true|true|true")
     }
 }

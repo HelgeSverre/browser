@@ -80,6 +80,9 @@ package struct ImportPrelude: Sendable {
 
     private(set) var statements: [Statement] = []
     package private(set) var imports: [StyleSheetImport] = []
+    /// True when the sheet may contain an `!important` `revert-layer` declaration,
+    /// directly or through substitution or escaping.
+    let mayRevertLayer: Bool
 
     /// The number of `@layer` statements before the first import.
     var leadingLayerCount: Int {
@@ -94,6 +97,16 @@ package struct ImportPrelude: Sendable {
 
     package init(css: String) {
         let source = CSSInput.preprocess(css)[...]
+        // A CSS `!important` declaration requires an unescaped `!`.
+        if source.utf8.contains(0x21) {
+            mayRevertLayer =
+                source.utf8.contains(0x5C)
+                || source.range(of: "revert-layer", options: .caseInsensitive) != nil
+                || source.range(of: "var(", options: .caseInsensitive) != nil
+                || source.range(of: "env(", options: .caseInsensitive) != nil
+        } else {
+            mayRevertLayer = false
+        }
         var index = source.startIndex
         var layers: [Statement] = []
         while index < source.endIndex {

@@ -101,6 +101,7 @@ extension Node {
 
     /// An element without its own state follows the nearest ancestor that has one.
     package var isEditable: Bool {
+        if namespace == .html, isElement, nodeDocument?.designMode == true { return true }
         var current: Node? = self
         while let node = current {
             if node.namespace == .html, node.isElement, let state = node.editingState {

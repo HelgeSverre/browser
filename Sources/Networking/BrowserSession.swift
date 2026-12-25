@@ -476,7 +476,8 @@ public actor BrowserSession {
     /// before applying its referrer policy. An opaque initiator still has a
     /// document URL for cookie checks but sends no referrer.
     /// A `credentialless` subresource request omits cookies from every hop that
-    /// is not same-origin with the document.
+    /// is not same-origin with the document. An opaque initiator is
+    /// cross-origin with every URL, so it omits cookies on every hop.
     public func fetch(
         _ url: URL,
         topLevel: URL? = nil,
@@ -840,6 +841,7 @@ public actor BrowserSession {
                 maxBytes: options.maxBytes,
                 inspector: options.inspector,
                 clientHints: options.clientHints,
+                timingForDocument: !options.opaqueImport,
                 bodyProgress: options.bodyProgress
             )
         )
@@ -1002,7 +1004,8 @@ public actor BrowserSession {
                 let sendsCredentials =
                     script?.sendsCredentials
                     ?? (!options.credentialless
-                        || (!crossedOrigin && HTTPOrigin(current) == clientOrigin))
+                        || (!options.opaqueInitiator && !crossedOrigin
+                            && HTTPOrigin(current) == clientOrigin))
                 try form?.apply(to: &request, target: current, policy: currentReferrer?.policy ?? .noReferrer)
                 if let header = referer {
                     request.setValue(header, forHTTPHeaderField: "Referer")
@@ -1173,7 +1176,33 @@ public actor BrowserSession {
                         // Hand off only after policy and cookie processing. The collector
                         // owns the inspector hop until the body finishes or is cancelled.
                         try Task.checkCancellation()
-                        try collector.accept(received ?? response, pending: result.pending)
+                        let makeTiming: (@Sendable (ResponseCollector.Received) -> NavigationFetchTiming)? =
+                            if collectTiming && script != nil && !opaqueImport {
+                                {
+                                    [
+                                        restartTime,
+                                        redirectStart = crossedOrigin ? nil : redirectStart,
+                                        redirectEnd = crossedOrigin ? nil : redirectEnd,
+                                        redirectCount = crossedOrigin ? 0 : redirects,
+                                        fetchStart
+                                    ] final in
+                                    NavigationFetchTiming(
+                                        restart: restartTime,
+                                        redirectStart: redirectStart,
+                                        redirectEnd: redirectEnd,
+                                        redirectCount: redirectCount,
+                                        fetchStart: fetchStart,
+                                        result: final
+                                    )
+                                }
+                            } else {
+                                nil
+                            }
+                        try collector.accept(
+                            received ?? response,
+                            pending: result.pending,
+                            makeTiming: makeTiming
+                        )
                         handedOff = true
                         response.download = result.pending?.download
                     } else {

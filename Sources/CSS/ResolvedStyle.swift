@@ -9,6 +9,8 @@ package struct CSSUsedBox {
     package var padding: (top: Double, right: Double, bottom: Double, left: Double) = (0, 0, 0, 0)
     /// The distances from an absolutely positioned box to its containing block.
     package var inset: (top: Double, right: Double, bottom: Double, left: Double)?
+    package var gridTemplateColumns: String?
+    package var gridTemplateRows: String?
 
     package init() {}
 
@@ -17,6 +19,7 @@ package struct CSSUsedBox {
         "width", "height", "margin-top", "margin-right", "margin-bottom", "margin-left",
         "padding-top", "padding-right", "padding-bottom", "padding-left",
         "top", "right", "bottom", "left", "transform-origin", "perspective-origin",
+        "grid-template-columns", "grid-template-rows",
     ]
 
     func value(_ property: String) -> Double? {
@@ -184,6 +187,8 @@ package struct CSSResolvedStyle {
 
     private func usedValue(_ property: String) -> String? {
         guard let box else { return nil }
+        if property == "grid-template-columns" { return box()?.gridTemplateColumns }
+        if property == "grid-template-rows" { return box()?.gridTemplateRows }
         if property.hasPrefix("margin") || property.hasPrefix("padding") {
             // Layout does not change an absolute length.
             guard let value = style[property], CSSLength.absoluteValue(value) == nil else { return nil }

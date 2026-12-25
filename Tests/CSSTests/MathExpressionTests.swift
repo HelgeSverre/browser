@@ -92,30 +92,45 @@ struct MathExpressionTests {
         #expect(CSSMathValue.integer(1e300) == Int(Int32.max))
     }
 
-    /// Script reads the specified calculation, but layout and paint read a plain number.
+    /// Script reads the simplified specified calculation, while layout and paint read a plain number.
     @Test(
         arguments: [
-            ("opacity", "calc(1 / 4)", "0.25"), ("opacity", "calc(25%)", "25%"), ("opacity", "calc(2)", "1"),
-            ("z-index", "calc(2 * -1)", "-2"), ("z-index", "calc(1.5)", "2"), ("order", "calc(-1.5)", "-1"),
-            ("flex-grow", "calc(-1)", "0"), ("flex", "calc(1 + 1) 1 calc(1px + 1px)", "2 1 calc(1px + 1px)"),
-            ("font-weight", "calc(2000)", "1000"), ("aspect-ratio", "calc(4) / calc(3)", "4 / 3"),
-            ("column-count", "calc(0)", "1"), ("grid-column", "calc(1 + 1) / span calc(-1)", "2 / span 1"),
-            ("grid-template-columns", "repeat(calc(1 + 1), 10px)", "repeat(2, 10px)"),
-            ("rotate", "calc(10deg * -1)", "-10deg"), ("rotate", "x calc(.5turn)", "x 180deg"),
-            ("transform", "skewX(calc(1deg * 2)) scale(calc(1 / 2))", "skewX(2deg) scale(0.5)"),
-            ("filter", "hue-rotate(calc(1deg + 1deg))", "hue-rotate(2deg)"),
-            ("transition-duration", "calc(1s / 2), calc(-1s)", "0.5s, 0s"),
-            ("transition-timing-function", "steps(calc(1 + 1))", "steps(2)"),
+            ("opacity", "calc(1 / 4)", "0.25", "calc(0.25)"),
+            ("opacity", "calc(25%)", "25%", "calc(25%)"),
+            ("opacity", "calc(2)", "1", "calc(2)"),
+            ("z-index", "calc(2 * -1)", "-2", "calc(-2)"),
+            ("z-index", "calc(1.5)", "2", "calc(1.5)"),
+            ("order", "calc(-1.5)", "-1", "calc(-1.5)"),
+            ("flex-grow", "calc(-1)", "0", "calc(-1)"),
+            ("flex", "calc(1 + 1) 1 calc(1px + 1px)", "2 1 calc(1px + 1px)", "calc(2) 1 calc(2px)"),
+            ("font-weight", "calc(2000)", "1000", "calc(2000)"),
+            ("aspect-ratio", "calc(4) / calc(3)", "4 / 3", "calc(4) / calc(3)"),
+            ("column-count", "calc(0)", "1", "calc(0)"),
+            ("grid-column", "calc(1 + 1) / span calc(-1)", "2 / span 1", "calc(2) / span calc(-1)"),
+            (
+                "grid-template-columns", "repeat(calc(1 + 1), 10px)", "repeat(2, 10px)",
+                "repeat(calc(2), 10px)"
+            ),
+            ("rotate", "calc(10deg * -1)", "-10deg", "calc(-10deg)"),
+            ("rotate", "x calc(.5turn)", "x 180deg", "x calc(180deg)"),
+            (
+                "transform", "skewX(calc(1deg * 2)) scale(calc(1 / 2))", "skewX(2deg) scale(0.5)",
+                "skewX(calc(2deg)) scale(calc(0.5))"
+            ),
+            ("filter", "hue-rotate(calc(1deg + 1deg))", "hue-rotate(2deg)", "hue-rotate(calc(2deg))"),
+            ("transition-duration", "calc(1s / 2), calc(-1s)", "0.5s, 0s", "calc(0.5s), calc(-1s)"),
+            ("transition-timing-function", "steps(calc(1 + 1))", "steps(2)", "steps(calc(2))"),
             (
                 "background-image", "linear-gradient(calc(45deg * 2), red, blue)",
-                "linear-gradient(90deg, red, blue)"
+                "linear-gradient(90deg, red, blue)", "linear-gradient(calc(90deg), red, blue)"
             ),
-            ("width", "calc(1px + 1%)", "calc(1px + 1%)"), ("content", "\"calc(1)\"", "\"calc(1)\""),
-        ] as [(String, String, String)]
+            ("width", "calc(1px + 1%)", "calc(1px + 1%)", "calc(1px + 1%)"),
+            ("content", "\"calc(1)\"", "\"calc(1)\"", "\"calc(1)\""),
+        ] as [(String, String, String, String)]
     )
-    func reducesCalculations(_ property: String, _ value: String, _ plain: String) {
+    func reducesCalculations(_ property: String, _ value: String, _ plain: String, _ specified: String) {
         #expect(CSSMathReduction.reduce(value, for: property)?.text == plain)
-        #expect(StyleSheet.propertyValue(value, for: property) == value)
+        #expect(StyleSheet.propertyValue(value, for: property) == specified)
     }
 
     @Test(

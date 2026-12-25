@@ -24,7 +24,12 @@ extension Box {
     }
 
     var hasBackground: Bool {
-        (backgroundColor?.w ?? 0) > 0 || !["", "none"].contains(self["background-image"])
+        (backgroundColor?.w ?? 0) > 0 || hasBackgroundImage
+    }
+
+    var hasBackgroundImage: Bool {
+        let value = self["background-image"]
+        return !value.isEmpty && value.lowercased() != "none"
     }
 
     func backgroundBox(_ value: String, in rect: CGRect, slice: InlineSlice = .whole) -> CGRect {
@@ -76,6 +81,7 @@ extension Engine {
         tableCell: CGRect? = nil,
         insideBorders: Bool = false,
         slice: InlineSlice = .whole,
+        positioningRect: CGRect? = nil,
         recording: ScrollSnapshot.Recording? = nil,
         unclipped: Bool = false,
         textMask: ((CGRect) -> GroupMask)? = nil,
@@ -135,7 +141,12 @@ extension Engine {
             let layer = layers[index]
             guard layer != "none" else { continue }
             let (bounds, corner) = clip(index)
-            let positioningBox = (root ?? box).backgroundBox(origins[index], in: rect, slice: slice)
+            let positioningBox =
+                if let positioningRect {
+                    (root ?? box).backgroundBox(origins[index], in: positioningRect, slice: .whole)
+                } else {
+                    (root ?? box).backgroundBox(origins[index], in: rect, slice: slice)
+                }
             let area = attachments[index] == "fixed" ? canvas : space.snapped(positioningBox)
             let source = cssResourceURLs(in: layer).first.flatMap { images[$0.value] }
             if let recording, source?.rasterize != nil,

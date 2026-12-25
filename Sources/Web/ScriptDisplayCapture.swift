@@ -86,6 +86,7 @@ enum ScriptDisplayCapture {
                     }
 
                     let queue = bridge.displayCaptureRequests
+                    let now = bridge.timers.now
                     let request = queue.register { [weak bridge] result in
                         guard let bridge, !bridge.isClosed else { return }
                         do {
@@ -111,7 +112,7 @@ enum ScriptDisplayCapture {
                     }
                     provider.requestDisplayCapture(site: bridge.windowDocument.site) {
                         result in
-                        queue.reply(result, for: request, at: .now)
+                        queue.reply(result, for: request, at: now())
                     }
                 } catch {
                     if let thrown = take() {

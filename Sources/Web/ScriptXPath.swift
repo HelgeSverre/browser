@@ -758,11 +758,59 @@ private struct XPathEvaluatorEngine {
 }
 
 enum ScriptXPath {
+    private final class CompiledExpression {
+        let ast: XPathParser.Expr
+
+        init(_ ast: XPathParser.Expr) {
+            self.ast = ast
+        }
+    }
+
+    private final class EvaluatorState {}
+
     private static func requireResult(_ receiver: JSValue) throws -> ScriptXPathResult {
         guard case .object(let object) = receiver, let result = object.hostState as? ScriptXPathResult else {
             throw JSError.type("Expected an XPathResult")
         }
         return result
+    }
+
+    private static func requireExpression(_ receiver: JSValue) throws -> CompiledExpression {
+        guard case .object(let object) = receiver, let expression = object.hostState as? CompiledExpression
+        else {
+            throw JSError.type("Expected an XPathExpression")
+        }
+        return expression
+    }
+
+    private static func requireEvaluator(_ receiver: JSValue) throws {
+        guard case .object(let object) = receiver, object.hostState is EvaluatorState else {
+            throw JSError.type("Expected an XPathEvaluator")
+        }
+    }
+
+    private static func parseRequestedType(_ value: JSValue?, in context: JSContext) throws -> UInt16 {
+        guard let value else { return 0 }
+        if case .undefined = value { return 0 }
+        return UInt16(truncatingIfNeeded: try context.int32(value))
+    }
+
+    private static func runExpression(
+        _ ast: XPathParser.Expr,
+        contextNode: Node,
+        document: Node,
+        requestedType: UInt16,
+        resultPrototype: JSObject,
+        in context: JSContext
+    ) throws -> JSValue {
+        let ownerDocument =
+            contextNode.tag == "#document" ? contextNode : (contextNode.nodeDocument ?? document)
+        let engine = XPathEvaluatorEngine(document: ownerDocument, isHTML: ownerDocument.isHTMLDocument)
+        let value = engine.evaluate(ast, context: .node(contextNode))
+        let result = try ScriptXPathResult(requestedType: requestedType, value: value)
+        let object = context.makeHostObject(prototype: resultPrototype)
+        object.hostState = result
+        return .object(object)
     }
 
     static func install(on documentInterface: JSHostInterface, in bridge: ScriptBridge) {
@@ -843,6 +891,92 @@ enum ScriptXPath {
             }
         }
 
+        let expressionPrototype = context.installHostInterface("XPathExpression") { interface in
+            interface.method("evaluate", length: 1) { [weak bridge] receiver, arguments in
+                guard let bridge else { return .undefined }
+                let compiled = try requireExpression(receiver)
+                guard let first = arguments.first else {
+                    throw JSError.type("XPathExpression.evaluate requires a contextNode")
+                }
+                let contextNode = try bridge.wrappedNode(from: first)
+                let requestedType = try parseRequestedType(arguments.dropFirst().first, in: bridge.context)
+                return try runExpression(
+                    compiled.ast,
+                    contextNode: contextNode,
+                    document: bridge.document,
+                    requestedType: requestedType,
+                    resultPrototype: resultPrototype,
+                    in: bridge.context
+                )
+            }
+        }
+
+        func makeExpression(_ source: String, in context: JSContext) throws -> JSValue {
+            let ast = try XPathParser.parse(source)
+            let object = context.makeHostObject(prototype: expressionPrototype)
+            object.hostState = CompiledExpression(ast)
+            return .object(object)
+        }
+
+        func resolveNodeResolver(_ arguments: [JSValue], in bridge: ScriptBridge) throws -> JSValue {
+            guard let first = arguments.first else {
+                throw JSError.type("createNSResolver requires a nodeResolver")
+            }
+            _ = try bridge.wrappedNode(from: first)
+            return first
+        }
+
+        let evaluatorInterface = context.installHostInterface("XPathEvaluator", length: 0) { object, _ in
+            object.hostState = EvaluatorState()
+        }
+        evaluatorInterface.method("createExpression", length: 1) { [weak bridge] receiver, arguments in
+            guard let bridge else { return .undefined }
+            try requireEvaluator(receiver)
+            guard let first = arguments.first else {
+                throw JSError.type("XPathEvaluator.createExpression requires an expression")
+            }
+            return try makeExpression(try bridge.context.string(first), in: bridge.context)
+        }
+        evaluatorInterface.method("createNSResolver", length: 1) { [weak bridge] receiver, arguments in
+            guard let bridge else { return .undefined }
+            try requireEvaluator(receiver)
+            return try resolveNodeResolver(arguments, in: bridge)
+        }
+        evaluatorInterface.method("evaluate", length: 2) { [weak bridge] receiver, arguments in
+            guard let bridge else { return .undefined }
+            try requireEvaluator(receiver)
+            guard arguments.count >= 2 else {
+                throw JSError.type("XPathEvaluator.evaluate requires expression and contextNode")
+            }
+            let expression = try bridge.context.string(arguments[0])
+            let contextNode = try bridge.wrappedNode(from: arguments[1])
+            let requestedType = try parseRequestedType(arguments.dropFirst(3).first, in: bridge.context)
+            let ast = try XPathParser.parse(expression)
+            return try runExpression(
+                ast,
+                contextNode: contextNode,
+                document: bridge.document,
+                requestedType: requestedType,
+                resultPrototype: resultPrototype,
+                in: bridge.context
+            )
+        }
+
+        documentInterface.method("createExpression", length: 1) { [weak bridge] receiver, arguments in
+            guard let bridge else { return .undefined }
+            let doc = try bridge.wrappedNode(from: receiver)
+            guard doc.tag == "#document" else { throw JSError.type("Expected a Document") }
+            guard let first = arguments.first else {
+                throw JSError.type("Document.createExpression requires an expression")
+            }
+            return try makeExpression(try bridge.context.string(first), in: bridge.context)
+        }
+        documentInterface.method("createNSResolver", length: 1) { [weak bridge] receiver, arguments in
+            guard let bridge else { return .undefined }
+            let doc = try bridge.wrappedNode(from: receiver)
+            guard doc.tag == "#document" else { throw JSError.type("Expected a Document") }
+            return try resolveNodeResolver(arguments, in: bridge)
+        }
         documentInterface.method("evaluate", length: 2) { [weak bridge] receiver, arguments in
             guard let bridge else { return .undefined }
             let doc = try bridge.wrappedNode(from: receiver)
@@ -854,21 +988,16 @@ enum ScriptXPath {
             }
             let expression = try bridge.context.string(arguments[0])
             let contextNode = try bridge.wrappedNode(from: arguments[1])
-            let requestedType: UInt16
-            if let typeArg = arguments.dropFirst(3).first, case .undefined = typeArg {
-                requestedType = 0
-            } else if let typeArg = arguments.dropFirst(3).first {
-                requestedType = UInt16(truncatingIfNeeded: try bridge.context.int32(typeArg))
-            } else {
-                requestedType = 0
-            }
+            let requestedType = try parseRequestedType(arguments.dropFirst(3).first, in: bridge.context)
             let ast = try XPathParser.parse(expression)
-            let engine = XPathEvaluatorEngine(document: doc, isHTML: doc.isHTMLDocument)
-            let value = engine.evaluate(ast, context: .node(contextNode))
-            let result = try ScriptXPathResult(requestedType: requestedType, value: value)
-            let object = bridge.context.makeHostObject(prototype: resultPrototype)
-            object.hostState = result
-            return .object(object)
+            return try runExpression(
+                ast,
+                contextNode: contextNode,
+                document: doc,
+                requestedType: requestedType,
+                resultPrototype: resultPrototype,
+                in: bridge.context
+            )
         }
     }
 }

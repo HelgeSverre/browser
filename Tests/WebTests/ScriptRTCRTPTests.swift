@@ -198,11 +198,15 @@ struct ScriptRTCRTPTests {
                   const reset = await pc.createOffer();
                   const defaultOrder = reset.sdp.split("\\r\\n").find(line => line.startsWith("m=audio"));
                   document.title = [
-                    send.codecs.length === 2 && send.codecs[0].mimeType === "audio/opus" && send.codecs[1].mimeType === "audio/PCMU",
-                    receive.codecs.length === 2 && RTCRtpSender.getCapabilities("application") === null,
+                    send.codecs.length === 3 && send.codecs[0].mimeType === "audio/opus"
+                      && send.codecs[1].mimeType === "audio/PCMU" && send.codecs[2].mimeType === "audio/PCMA"
+                      && send.codecs[2].clockRate === 8_000 && send.codecs[2].channels === 1,
+                    receive.codecs.length === 3 && receive.codecs[2].mimeType === "audio/PCMA"
+                      && RTCRtpSender.getCapabilities("application") === null,
                     ordered.endsWith(" 0 111"),
-                    defaultOrder.endsWith(" 111 0"),
-                    offer.sdp.includes(" H264/90000") && offer.sdp.includes(" PCMU/8000"),
+                    defaultOrder.endsWith(" 111 0 8"),
+                    offer.sdp.includes(" H264/90000") && offer.sdp.includes(" PCMU/8000")
+                      && reset.sdp.includes(" PCMA/8000"),
                     videoSend.codecs.map(codec => codec.mimeType).join(",") === "video/H264,video/VP8"
                       && videoReceive.codecs.map(codec => codec.mimeType).join(",") === "video/H264,video/VP8",
                     videoLine.endsWith(" 97 96") && offer.sdp.includes("a=rtcp-fb:97 nack pli")

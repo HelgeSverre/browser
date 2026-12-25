@@ -127,6 +127,7 @@ public final class Page {
     private var linkedSheetPreparation: LinkedSheetPreparation?
     /// A scriptless document may get its first realm from a parent frame or the console.
     private var pendingResourceTimings: [PerformanceTimeline.ResourceTiming] = []
+    private var pendingSelectPicker: SelectPicker?
     private(set) var displayPreferences: ClientHintPreferences?
     private var mediaPreferences: MediaPreferences {
         (displayPreferences?.mediaPreferences ?? .init())
@@ -146,6 +147,10 @@ public final class Page {
     var viewportWidth: Double = 0
     var viewportHeight: Double?
     package var automationOptions = PageAutomationOptions()
+    /// Optional forced-layout trace shared with `clientGeometry` and child frames.
+    package var forcedLayoutTrace: ForcedLayoutTrace? {
+        didSet { clientGeometry?.trace = forcedLayoutTrace }
+    }
     var untrackedDownloads: [FrameDownload] = []
     /// A remote control command that has not started to wait for a promise yet ends too.
     var endsAutomationWaits = false
@@ -554,7 +559,7 @@ public final class Page {
         document.sameDocumentFragment = { [weak self] in self?.sameDocumentFragment($0) }
         document.selectorStateDidChange = { [weak self] requiresLayout in
             self?.synchronizeFullscreenDisplayMode()
-            self?.clientGeometry?.invalidate()
+            self?.clientGeometry?.invalidate(reason: "selector-state")
             if requiresLayout { self?.formControlsChanged = true }
         }
         interaction.focus.isRendered = { [weak self] in self?.isRendered($0) == true }
@@ -687,6 +692,23 @@ public final class Page {
         windowRealm?.detach()
     }
 
+    /// HTML §7.2.2 `window.stop()`: cancel pending document loads and navigations without closing
+    /// the script realm or aborting independent `fetch()`/`XHR` transfers.
+    func stopDocumentLoading() {
+        linkedSheetPreparation = nil
+        documentIcons?.close()
+        documentIcons = nil
+        documentFonts?.close()
+        loader.cancelAll()
+        location.pending = nil
+        navigation = nil
+        plannedSubmissions.removeAll()
+        windowDocument.window.context?.cancelPendingNavigation()
+        for frame in inlineFrames.values {
+            frame.stopLoading()
+        }
+    }
+
     private func stop() {
         documentNetwork = nil
         document.submitForm = nil
@@ -767,10 +789,17 @@ public final class Page {
                 scrollbarStyle: viewport.scrollbarStyle
             )
         }
+        geometry.trace = forcedLayoutTrace
         clientGeometry = geometry
         interaction.focus.textEditing.geometry = geometry
         interaction.rangeInteraction.geometry = geometry
         interaction.focus.textEditing.scrollOffsets = scrollOffsets
+        interaction.focus.textEditing.onHostEdit = { [weak self] in
+            guard let self else { return }
+            self.scripts?.needsLayout = true
+            self.preparedLayout = nil
+            self.clientGeometry?.invalidate()
+        }
         scrollOffsets.didScroll = { [weak geometry] node in geometry?.elementDidScroll(node) }
     }
 
@@ -971,6 +1000,7 @@ public final class Page {
         package var preview: LoadingPreview?
         package var completion: LoadCompletion
         package var automation: PageAutomationOptions?
+        package var forcedLayoutTrace: ForcedLayoutTrace?
 
         package init(
             scripting: Bool = true,
@@ -984,7 +1014,8 @@ public final class Page {
             observeIcons: Bool = false,
             preview: LoadingPreview? = nil,
             completion: LoadCompletion = .interactive,
-            automation: PageAutomationOptions? = nil
+            automation: PageAutomationOptions? = nil,
+            forcedLayoutTrace: ForcedLayoutTrace? = nil
         ) {
             self.scripting = scripting
             self.networkLog = networkLog
@@ -998,6 +1029,7 @@ public final class Page {
             self.preview = preview
             self.completion = completion
             self.automation = automation
+            self.forcedLayoutTrace = forcedLayoutTrace
         }
     }
 
@@ -1224,6 +1256,7 @@ public final class Page {
         page.location.history = provisional
         page.location.restoreScroll()
         if let automation = options.automation { page.applyAutomationOptions(automation) }
+        page.forcedLayoutTrace = options.forcedLayoutTrace
         await progress(.parsed)
         try await page.prepare(
             response: response,
@@ -1508,8 +1541,8 @@ public final class Page {
         var sheets: [ObjectIdentifier: StyleSheetLoader.Loaded] = [:]
         for ((node, text), loaded) in zip(sheetNodes, loadedSheets) {
             sheets[ObjectIdentifier(node)] = loaded
-            if let text, let imports = loaded.imports {
-                authorSheets.setImports(imports, graph: loaded.graph, of: node, source: text)
+            if let text {
+                authorSheets.setImports(loaded.imports, graph: loaded.graph, of: node, source: text)
             }
         }
         let bridge = needsScripts ? try installScripts(policy: policy, session: session) : nil
@@ -1826,7 +1859,7 @@ public final class Page {
 
     private func activateStyleSheet(_ node: Node, externalSheet: DocumentStyleSheets.Sheet? = nil) {
         authorSheets.activate(node, externalSheet: externalSheet)
-        clientGeometry?.invalidate()
+        clientGeometry?.invalidate(reason: "stylesheet")
     }
 
     /// Initial documents share the embedder's policy and clock. A scriptless
@@ -1884,6 +1917,10 @@ public final class Page {
         bridge.clearSelectedFiles = { [weak self] node in
             self?.selectedFiles.removeValue(forKey: ObjectIdentifier(node))
         }
+        bridge.openSelectPicker = { [weak self] select in
+            guard let self else { return }
+            self.pendingSelectPicker = self.interaction.openPicker(select)
+        }
         bridge.emulatedMediaType = { [weak self] in
             self?.automationOptions.emulatedMediaType
         }
@@ -1903,6 +1940,7 @@ public final class Page {
         try console.install(in: bridge.context)
         bridge.reportHandlerDiagnostic = { [weak self] in self?.record($0) }
         bridge.reportFailure = { [weak self] in self?.recordRuntimeFailure($0, details: $1, origin: $2) }
+        bridge.onStop = { [weak self] in self?.stopDocumentLoading() }
         windowRealm = bridge
         for timing in pendingResourceTimings { bridge.performance.recordResource(timing) }
         pendingResourceTimings.removeAll()
@@ -2184,7 +2222,7 @@ public final class Page {
         computedStyles.removeAll()
         hiddenStyleRoots.removeAll()
         preparedLayout = nil
-        clientGeometry?.invalidate()
+        clientGeometry?.invalidate(reason: "preferences")
         updateMediaLinks()
         mediaEnvironmentDidChange(resizedFrom: previous, preferencesChanged: true)
     }
@@ -2312,6 +2350,26 @@ public final class Page {
         return (nextTaskDeadline, fetching)
     }
 
+    package var pendingTaskSummary: String {
+        var items: [String] = []
+        if documentFonts?.isLoading == true { items.append("fonts") }
+        if loader.hasPending { items.append("loader") }
+        if let scripts {
+            if scripts.fetches.hasPending { items.append("fetches") }
+            if let workers = scripts.workers, workers.hasPending {
+                items.append("workers(events:\(workers.hasEvents),blocked:\(workers.hasBlockedWorker))")
+            }
+            if scripts.webAudio.hasPending { items.append("webAudio") }
+        }
+        let loadingFrames = inlineFrames.values.filter(\.isLoading).count
+        if loadingFrames > 0 { items.append("frames(\(loadingFrames))") }
+        for child in inlineFrames.values {
+            let summary = child.page.pendingTaskSummary
+            if summary != "none" { items.append("child[\(summary)]") }
+        }
+        return items.isEmpty ? "none" : items.joined(separator: ", ")
+    }
+
     private func observePendingWork(_ wake: AsyncStream<Void>.Continuation, waitForPaint: Bool) -> Bool {
         documentFonts?.observe(wake)
         loader.observe(wake)
@@ -2330,9 +2388,11 @@ public final class Page {
             scripts.canvases.observe { wake.yield() }
             let hasAudio = audio.observeTasks(wake)
             let hasVideo = scripts.video.observeTasks(wake)
+            let hasTracks = scripts.textTracks.observeTasks(wake)
             fetching =
                 fetching || scripts.fetches.hasPending
                 || scripts.workers?.hasPending == true || scripts.webAudio.hasPending || hasAudio || hasVideo
+                || hasTracks
             if waitForPaint {
                 scripts.scrollWake = wake
                 scripts.intersectionObservers.wake = wake
@@ -2411,7 +2471,7 @@ public final class Page {
                 guard let documentFonts else { return nil }
                 if !documentFonts.finish() { record(.resourceLoadFailure) }
                 preparedLayout = nil
-                clientGeometry?.invalidate()
+                clientGeometry?.invalidate(reason: "fonts")
                 return TaskUpdate(
                     needsLayout: true,
                     styleAttributesChanged: false,
@@ -2467,7 +2527,7 @@ public final class Page {
                 case .layout:
                     animatedStylesChanged = true
                     needsPaint = true
-                    clientGeometry?.invalidate()
+                    clientGeometry?.invalidate(reason: "animation")
                 }
             }
         }
@@ -2543,7 +2603,7 @@ public final class Page {
         if bridge.location.rejected { record(.navigationPolicyRejected) }
         try await commit(writes, using: bridge, session: session)
         guard scripts === bridge else { return nil }
-        if bridge.needsLayout || !plannedSubmissions.isEmpty {
+        if bridge.needsLayout || bridge.scrollChanged || !plannedSubmissions.isEmpty {
             startFrameNavigations(using: session)
         }
         var changes = interaction.takePendingChanges()
@@ -2563,7 +2623,7 @@ public final class Page {
             focus: focus,
             canceled: false,
             handledKeyboardActivation: false,
-            selectPicker: nil,
+            selectPicker: takePendingSelectPicker(),
             clipboardText: nil,
             title: bridge.titleChanged ? title : nil,
             navigation: location.takeRequest(),
@@ -2640,7 +2700,7 @@ public final class Page {
                 outcome = try handleInput(input)
             } else if let arrival {
                 preparedLayout = nil
-                clientGeometry?.invalidate()
+                clientGeometry?.invalidate(reason: "frame-navigation")
                 download = try arrival.finishNavigation(parent: self, session: session).map {
                     FrameDownload(transfer: $0, frame: ObjectIdentifier(arrival.element))
                 }
@@ -2669,9 +2729,7 @@ public final class Page {
                             try executeInsertedScript(node, delivery: delivery, using: bridge)
                             return
                         }
-                        if node.tag == "link" {
-                            try finishStyleSheet(node, result: result, using: bridge)
-                        } else if node.tag == "img" {
+                        if node.tag == "img" {
                             refreshedLayout = finishImage(
                                 node,
                                 result: result,
@@ -2680,6 +2738,8 @@ public final class Page {
                         } else {
                             try executeInsertedScript(node, delivery: delivery, using: bridge)
                         }
+                    } styleSheet: { node, result in
+                        try self.finishStyleSheet(node, result: result, using: bridge)
                     }
                 }
             }
@@ -2706,7 +2766,8 @@ public final class Page {
             }
             loader.startPending(policy: framePolicy, now: frameClock)
         }
-        if scripts?.needsLayout == true || !plannedSubmissions.isEmpty {
+        let scrolled = scripts?.scrollChanged == true
+        if scripts?.needsLayout == true || scrolled || !plannedSubmissions.isEmpty {
             startFrameNavigations(using: session)
         }
         let followed = outcome.link.map { follow($0, from: input, session: session) }
@@ -2714,7 +2775,6 @@ public final class Page {
         if focus != nil { outcome.changes.formUnion([.focus, .focusVisible, .focusWithin]) }
         let styleAttributesChanged = scripts?.styleAttributesChanged == true
         scripts?.styleAttributesChanged = false
-        let scrolled = scripts?.scrollChanged == true
         // A write measured after a mutation may have updated only a provisional
         // layout. Reflow the retained tree from the shared offsets in that case.
         let measuredScroll = scrolled && clientGeometry?.hasPresentedLayout != true
@@ -2737,7 +2797,7 @@ public final class Page {
             focus: focus,
             canceled: outcome.canceled,
             handledKeyboardActivation: outcome.handledKeyboardActivation,
-            selectPicker: outcome.selectPicker,
+            selectPicker: outcome.selectPicker ?? takePendingSelectPicker(),
             clipboardText: outcome.clipboardText,
             title: scripts?.titleChanged == true ? title : nil,
             navigation: location.takeRequest(),
@@ -2789,6 +2849,11 @@ public final class Page {
             hasNonPassiveWheelListeners: hasNonPassiveWheelListeners,
             download: update.download
         )
+    }
+
+    private func takePendingSelectPicker() -> SelectPicker? {
+        defer { pendingSelectPicker = nil }
+        return pendingSelectPicker
     }
 
     package func updateFragment(to destination: URL, replace: Bool = false) {
@@ -2863,7 +2928,7 @@ public final class Page {
         if let tree, !deferFontsForObjects {
             try await loadRequestedFonts(in: tree, fonts: fonts, sheet: sheet)
         }
-        let (files, blocked) = try await imageFiles
+        let (files, failedImages, blocked) = try await imageFiles
         guard documentFonts === fonts else { throw CancellationError() }
         cssImageRevision = CSSImageRevision(
             selectors: selectors,
@@ -2871,7 +2936,7 @@ public final class Page {
             preferences: mediaPreferences
         )
         attemptedCSSImages.formUnion(cssImages)
-        if !files.isEmpty { clientGeometry?.invalidate() }
+        if !files.isEmpty { clientGeometry?.invalidate(reason: "images") }
         if files.count != sources.count { record(.resourceLoadFailure) }
         // Preserve crop detail for replaced elements even when a background
         // references the same resolved image first.
@@ -2880,7 +2945,7 @@ public final class Page {
         // attributed to the first element that asked for it.
         var reported: Set<ImageResource<URL>> = []
         for (source, initiator) in initiators {
-            guard let file = files[source], let request = file.timingRequestURL,
+            guard let file = files[source] ?? failedImages[source], let request = file.timingRequestURL,
                 reported.insert(ImageResource(request, width: source.width)).inserted
             else { continue }
             recordElementTiming(file, initiator: initiator)
@@ -2916,7 +2981,7 @@ public final class Page {
             guard documentFonts === fonts else { throw CancellationError() }
             if !loaded { record(.resourceLoadFailure) }
             tree.updateFonts(fontSources(for: sheet))
-            clientGeometry?.invalidate()
+            clientGeometry?.invalidate(reason: "fonts")
             paths = tree.requestedFonts()
         }
     }
@@ -2991,7 +3056,7 @@ public final class Page {
         if changed {
             refreshResponsiveImages(loader.images)
             preparedLayout = nil
-            clientGeometry?.invalidate()
+            clientGeometry?.invalidate(reason: "images")
             scripts?.needsLayout = true
         }
         return changed
@@ -3053,7 +3118,7 @@ public final class Page {
             focus: nil,
             canceled: false,
             handledKeyboardActivation: false,
-            selectPicker: nil,
+            selectPicker: takePendingSelectPicker(),
             clipboardText: nil,
             title: nil,
             navigation: nil,
@@ -3068,8 +3133,17 @@ public final class Page {
         result: Result<Response, Error>,
         needsLayout: inout Bool
     ) -> ObjectIdentifier? {
-        let file = try? result.get()
-        if let file { recordElementTiming(file, initiator: "css") }
+        let file: Response?
+        switch result {
+        case .success(let response):
+            file = response
+            recordElementTiming(response, initiator: "css")
+        case .failure(let error as HTTPStatusError):
+            file = nil
+            recordElementTiming(error.response, initiator: "css")
+        case .failure:
+            file = nil
+        }
         guard let file, let image = decodedImage(file, width: nil, crop: false) else {
             record(.resourceLoadFailure)
             return nil
@@ -3093,7 +3167,7 @@ public final class Page {
         }
         guard element.hidingReasons != reasons else { return false }
         preparedLayout = nil
-        clientGeometry?.invalidate()
+        clientGeometry?.invalidate(reason: "content-blocker")
         return true
     }
 
@@ -3101,7 +3175,7 @@ public final class Page {
     private func runProceduralHiding() {
         guard proceduralHiding?.run(in: self) == true else { return }
         preparedLayout = nil
-        clientGeometry?.invalidate()
+        clientGeometry?.invalidate(reason: "content-blocker")
     }
 
     /// Removes an element for a rule, with the same effects as a removal by a script.
@@ -3114,7 +3188,14 @@ public final class Page {
         -> ObjectIdentifier?
     {
         var loaded = false
-        if case .success(let file) = result { recordElementTiming(file, initiator: node.tag) }
+        switch result {
+        case .success(let file):
+            recordElementTiming(file, initiator: node.tag)
+        case .failure(let error as HTTPStatusError):
+            recordElementTiming(error.response, initiator: node.tag)
+        case .failure:
+            break
+        }
         // A pending replacement can have a different width from the visible image.
         let width = loader.images.requestedWidth(for: node)
         lazy var image: DecodedImage? = {
@@ -3141,20 +3222,57 @@ public final class Page {
 
     private func finishStyleSheet(
         _ node: Node,
-        result: Result<Response, Error>,
+        result: Result<DocumentLoader.LoadedStyleSheet, Error>,
         using bridge: ScriptBridge
     ) throws {
-        guard scripts === bridge, authorSheets.hasCurrentRequest(for: node) else { return }
-        if case .success(let response) = result, response.isStyleSheet {
-            recordElementTiming(response, initiator: "link")
-            let external = ExternalStyleSheet(response, client: (url, sandboxedOrigin))
-            activateStyleSheet(node, externalSheet: .init(node: node, external: external))
+        guard scripts === bridge else { return }
+        switch result {
+        case .success(.link(let loaded)):
+            guard authorSheets.hasCurrentRequest(for: node) else { return }
+            for transfer in loaded.transfers {
+                recordElementTiming(transfer.response, initiator: transfer.isImport ? "css" : "link")
+            }
+            guard let external = loaded.sheet else {
+                record(.resourceLoadFailure)
+                try node.dispatchEvent(DOMEvent(type: "error"))
+                return
+            }
+            if loaded.failed { record(.resourceLoadFailure) }
+            activateStyleSheet(
+                node,
+                externalSheet: .init(
+                    node: node,
+                    external: external,
+                    imports: loaded.imports,
+                    graph: loaded.graph
+                )
+            )
             bridge.needsLayout = true
             try node.dispatchEvent(DOMEvent(type: "load"))
-            return
+        case .success(.style(let source, let loaded)):
+            guard authorSheets.hasCurrentStyleRequest(for: node, source: source) else { return }
+            for transfer in loaded.transfers {
+                recordElementTiming(transfer.response, initiator: "css")
+            }
+            if loaded.failed { record(.resourceLoadFailure) }
+            if let imports = loaded.imports {
+                authorSheets.setImports(imports, graph: loaded.graph, of: node, source: source)
+                authorSheets.invalidate()
+                if !authorSheets.hasRuleEdit(for: node) {
+                    bridge.styleSheetObjects[ObjectIdentifier(node)] = nil
+                }
+                bridge.needsLayout = true
+            }
+        case .failure(let error):
+            if node.tag == "link" {
+                guard authorSheets.hasCurrentRequest(for: node) else { return }
+                if let statusError = error as? HTTPStatusError {
+                    recordElementTiming(statusError.response, initiator: "link")
+                }
+                record(.resourceLoadFailure)
+                try node.dispatchEvent(DOMEvent(type: "error"))
+            }
         }
-        record(.resourceLoadFailure)
-        try node.dispatchEvent(DOMEvent(type: "error"))
     }
 
     private func executeInsertedScript(
@@ -3175,6 +3293,9 @@ public final class Page {
                 using: bridge
             )
         case .resource(.failure(let error)):
+            if let statusError = error as? HTTPStatusError {
+                recordElementTiming(statusError.response, initiator: "script")
+            }
             recordScriptLoadFailure(error)
             if let rejection = error as? ScriptRequestRejection {
                 bridge.reportScriptViolation(
@@ -3242,6 +3363,7 @@ public final class Page {
         switch node.tag {
         case "style":
             activateStyleSheet(node)
+            bridge.needsLayout = true
         case "meta":
             bridge.policy.applyParserPolicy(node)
         case "script":
@@ -3402,6 +3524,9 @@ public final class Page {
                 start = bridge.scriptStart(response)
             } catch {
                 try Task.checkCancellation()
+                if let statusError = error as? HTTPStatusError {
+                    recordElementTiming(statusError.response, initiator: "script")
+                }
                 recordScriptLoadFailure(error)
                 try await runTask(using: bridge, session: resources.session) {
                     try withInsertionPoint(insertion, of: bridge) {

@@ -527,4 +527,162 @@ import Web
             ]
         )
     }
+
+    @Test func specifiedStyleSerializesShortestStandardFormsAndExpandsShorthands() async throws {
+        let page = Page(
+            html: """
+                <style>
+                  .box {
+                    margin: 1px 2px 1px 2px;
+                    inset: 0;
+                    width: calc(1px + 2px);
+                    background: url(a.png);
+                    font: 12px/1.5 'Open Sans', serif;
+                    color: color-mix(in srgb, red 50%, blue);
+                    border-color: color(display-p3 1 0.5 0);
+                    transition: 1s;
+                    animation: 1s k infinite;
+                  }
+                </style>
+                <div id=target></div>
+                <script>
+                  const rule = document.styleSheets[0].cssRules[0].style;
+                  const el = document.getElementById('target');
+                  el.style.margin = '1px';
+                  const afterMargin = [el.style.marginTop, el.style.marginRight, el.style.margin].join(',');
+                  el.style.setProperty('margin-top', '2px', 'important');
+                  const mixed = [el.style.margin, el.style.getPropertyPriority('margin'),
+                    el.style.getPropertyPriority('margin-top')].join(',');
+                  const removed = el.style.removeProperty('margin');
+                  const afterRemove = el.style.marginTop;
+
+                  el.style.margin = 'var(--gap)';
+                  const pending = [el.style.margin, el.style.marginTop, el.style.cssText].join(',');
+
+                  document.title = [
+                    rule.margin,
+                    rule.marginTop,
+                    rule.inset,
+                    rule.top,
+                    rule.width,
+                    rule.backgroundImage,
+                    rule.font,
+                    rule.color,
+                    rule.borderTopColor,
+                    rule.transition,
+                    rule.animation,
+                    afterMargin,
+                    mixed,
+                    removed + ':' + afterRemove,
+                    pending,
+                  ].join(' | ');
+                </script>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title.components(separatedBy: " | ") == [
+                "1px 2px",
+                "1px",
+                "0px",
+                "0px",
+                "calc(3px)",
+                #"url("a.png")"#,
+                #"12px / 1.5 "Open Sans", serif"#,
+                "color-mix(in srgb, red, blue)",
+                "color(display-p3 1 0.5 0)",
+                "1s",
+                "1s infinite k",
+                "1px,1px,1px",
+                ",,important",
+                ":",
+                "var(--gap),,margin: var(--gap);",
+            ]
+        )
+    }
+
+    @Test func computedGridTemplatesReturnUsedTrackSizes() async throws {
+        let page = Page(
+            html: """
+                <style>
+                  body { margin: 0 }
+                  #basic { display: grid; width: 400px; grid-template-columns: 100px 25% 1fr 1fr; grid-template-rows: 20px 40px }
+                  #named { display: grid; width: 300px; grid-template-columns: [start] repeat(2, [a] 1fr [b]) [end] }
+                  #autofit { display: grid; width: 300px; grid-template-columns: repeat(auto-fit, 100px); grid-auto-rows: 30px }
+                  #implicit { display: grid; width: 200px; grid-template-columns: 80px; grid-auto-columns: 60px; grid-auto-rows: 25px }
+                  #implicit > :nth-child(2) { grid-column: 3 }
+                  #empty { display: grid; width: 200px }
+                  #hidden { display: none; grid-template-columns: 20% 1fr }
+                  #block { display: block; grid-template-columns: 1fr 2fr; grid-template-rows: 50% }
+                  #flexview { display: grid; width: 100%; grid-template-columns: 1fr 1fr }
+                </style>
+                <div id="basic"><div></div><div></div><div></div><div></div><div></div></div>
+                <div id="named"><div></div><div></div></div>
+                <div id="autofit"><div></div></div>
+                <div id="implicit"><div></div><div></div></div>
+                <div id="empty"></div>
+                <div id="hidden"></div>
+                <div id="block"></div>
+                <div id="flexview"><div></div><div></div></div>
+                <script>
+                  const col = id => getComputedStyle(document.getElementById(id)).gridTemplateColumns;
+                  const row = id => getComputedStyle(document.getElementById(id)).gridTemplateRows;
+                  window.readAll = () => ({
+                    basicC: col("basic"),
+                    basicR: row("basic"),
+                    namedC: col("named"),
+                    autofitC: col("autofit"),
+                    autofitR: row("autofit"),
+                    implicitC: col("implicit"),
+                    implicitR: row("implicit"),
+                    emptyC: col("empty"),
+                    emptyR: row("empty"),
+                    hiddenC: col("hidden"),
+                    blockC: col("block"),
+                    blockR: row("block"),
+                    flexC: col("flexview"),
+                  });
+                  const first = window.readAll();
+                  document.getElementById("basic").style.width = "500px";
+                  const resized = col("basic");
+                  window.onresize = () => {
+                    document.title = col("flexview");
+                  };
+                  document.title = JSON.stringify({ ...first, resized });
+                </script>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(
+            session: session,
+            viewport: .init(size: CGSize(width: 400, height: 300))
+        )
+        #expect(page.diagnostics.isEmpty)
+        let data = Data(page.title.utf8)
+        let json = try #require(JSONSerialization.jsonObject(with: data) as? [String: String])
+        #expect(json["basicC"] == "100px 100px 100px 100px")
+        #expect(json["basicR"] == "20px 40px")
+        #expect(json["namedC"] == "[start a] 150px [b a] 150px [b end]")
+        #expect(json["autofitC"] == "100px 0px 0px")
+        #expect(json["autofitR"] == "30px")
+        #expect(json["implicitC"] == "80px 60px 60px")
+        #expect(json["implicitR"] == "25px")
+        #expect(json["emptyC"] == "none")
+        #expect(json["emptyR"] == "none")
+        #expect(json["hiddenC"] == "20% 1fr")
+        #expect(json["blockC"] == "1fr 2fr")
+        #expect(json["blockR"] == "50%")
+        #expect(json["flexC"] == "200px 200px")
+        #expect(json["resized"] == "100px 125px 137.5px 137.5px")
+
+        // Viewport resize updates resolved used sizes on next read.
+        _ = page.layout(viewport: CGSize(width: 600, height: 300), scale: 1)
+        _ = try await page.runDueTask(session: session)
+        #expect(page.title == "300px 300px")
+    }
 }
