@@ -114,4 +114,50 @@ import Web
             ]
         )
     }
+
+    @Test func rulesOfRemovedElementsNoLongerApply() async throws {
+        let results = try await run(
+            """
+            <style>p { width: 1px }</style><p></p>
+            <script>
+              const element = document.querySelector("style"), { sheet } = element;
+              const style = getComputedStyle(document.querySelector("p"));
+              sheet.cssRules[0].style.width = "2px";
+              const values = [style.width];
+              const holder = document.createElement("div");
+              for (const parent of [null, holder]) {
+                parent ? parent.append(element) : element.remove();
+                sheet.cssRules[0].style.width = "3px";
+                values.push(String(element.sheet), style.width);
+              }
+              document.title = values.join(" | ");
+            </script>
+            """
+        )
+        #expect(results == ["2px", "null", "184px", "null", "184px"])
+    }
+
+    @Test func ruleEditsCostTheSameInAnyDocument() async throws {
+        func milliseconds(elements: Int) async throws -> Double {
+            let results = try await run(
+                """
+                <style>p { width: 1px }</style>\(String(repeating: "<i></i>", count: elements))
+                <script>
+                  const { style } = document.styleSheets[0].cssRules[0];
+                  let best = Infinity;
+                  for (let round = 0; round < 5; ++round) {
+                    const start = performance.now();
+                    for (let width = 0; width < 40; ++width) style.width = width + "px";
+                    best = Math.min(best, performance.now() - start);
+                  }
+                  document.title = best;
+                </script>
+                """
+            )
+            return try #require(Double(results[0]))
+        }
+        let small = try await milliseconds(elements: 10)
+        let large = try await milliseconds(elements: 20_000)
+        #expect(large < 5 * small + 5)
+    }
 }
