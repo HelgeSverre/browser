@@ -366,6 +366,125 @@ import Testing
             """
         #expect(try await value(script, in: page) == "true,true,true,0,60,,5,,true")
     }
+
+    @Test func windowActionsPrintFocusGeometryAndCrossOriginProxy() async throws {
+        let page = try await open(
+            """
+            <body onbeforeprint="log.push('attr-before')" onafterprint="log.push('attr-after')">
+            <iframe sandbox="allow-scripts" srcdoc="<script>0</script>"></iframe>
+            <script>
+              const log = [];
+              addEventListener("beforeprint", e => log.push("before:" + e.bubbles + ":" + e.cancelable));
+              addEventListener("afterprint", e => log.push("after:" + e.bubbles + ":" + e.cancelable));
+              const printRet = print();
+              const focusRet = focus();
+              const blurRet = blur();
+              frames[0].focus();
+              frames[0].blur();
+
+              const coerced = [];
+              const num = label => ({ valueOf() { coerced.push(label); return 12; } });
+              let missing = 0;
+              let threw = false;
+              const sentinel = {};
+              for (const name of ["moveTo", "moveBy", "resizeTo", "resizeBy"]) {
+                if (window[name].length !== 2) log.push("len:" + name);
+                try { window[name](1); } catch (e) { if (e instanceof TypeError) missing++; }
+                if (window[name](num(name + "0"), num(name + "1")) !== undefined) log.push("ret:" + name);
+              }
+              try { moveTo({ valueOf() { throw sentinel; } }, 1); }
+              catch (e) { threw = e === sentinel; }
+              document.title = [
+                print.length, focus.length, blur.length, stop.length,
+                printRet === undefined && focusRet === undefined && blurRet === undefined,
+                missing, threw, coerced.length, log.join(",")
+              ].join("|");
+            </script>
+            """
+        )
+        defer { page.close() }
+        #expect(
+            page.title
+                == "0|0|0|0|true|4|true|8|attr-before,before:false:false,attr-after,after:false:false"
+        )
+    }
+
+    @Test func reportErrorDispatchesCancelableErrorEventAndLogsOnlyWhenUncanceled() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const log = [];
+                  let missing = false;
+                  try { reportError(); } catch (e) { missing = e instanceof TypeError; }
+                  const first = new TypeError("logged");
+                  const second = new RangeError("handled");
+                  let nested = false;
+                  addEventListener("error", event => {
+                    log.push([event instanceof ErrorEvent, event.cancelable,
+                      event.error === first, event.error === second, event.message].join());
+                    if (event.error === first && !nested) {
+                      nested = true;
+                      reportError("reentrant");
+                    }
+                    if (event.error === second) event.preventDefault();
+                  });
+                  reportError(first);
+                  reportError(second);
+                  document.title = [reportError.length, missing, log.length, log[0], log[1]].join("|");
+                </script>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        #expect(
+            page.title
+                == "1|true|2|true,true,true,false,TypeError: logged|true,true,false,true,RangeError: handled"
+        )
+        let errors = page.console.snapshot.filter { $0.level == .error }
+        #expect(errors.contains { $0.text.contains("TypeError") })
+        #expect(!errors.contains { $0.text.contains("RangeError") })
+
+        let suppressed = try await open(
+            """
+            <script>
+              addEventListener("error", event => event.preventDefault());
+              reportError(new RangeError("quiet"));
+              document.title = "suppressed";
+            </script>
+            """
+        )
+        defer { suppressed.close() }
+        #expect(suppressed.title == "suppressed")
+        #expect(suppressed.console.snapshot.isEmpty)
+    }
+
+    @Test func windowStopCancelsPendingNavigationWithoutClosingTheRealm() async throws {
+        let navigating = try await open(
+            """
+            <script>
+              location.href = "https://example.org/next";
+            </script>
+            """
+        )
+        defer { navigating.close() }
+        #expect(navigating.navigation == .navigate(URL(string: "https://example.org/next")!))
+
+        let page = try await open(
+            """
+            <script>
+              location.href = "https://example.org/next";
+              window.stop();
+              document.title = "alive";
+            </script>
+            """
+        )
+        defer { page.close() }
+        #expect(page.navigation == nil)
+        #expect(page.location.pending == nil)
+        #expect(page.title == "alive")
+        #expect(try await value("1 + 2", in: page) == "3")
+    }
 }
 
 @Suite struct ServerTimingTests {

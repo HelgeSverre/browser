@@ -683,6 +683,23 @@ public final class Page {
         windowRealm?.detach()
     }
 
+    /// HTML §7.2.2 `window.stop()`: cancel pending document loads and navigations without closing
+    /// the script realm or aborting independent `fetch()`/`XHR` transfers.
+    func stopDocumentLoading() {
+        linkedSheetPreparation = nil
+        documentIcons?.close()
+        documentIcons = nil
+        documentFonts?.close()
+        loader.cancelAll()
+        location.pending = nil
+        navigation = nil
+        plannedSubmissions.removeAll()
+        windowDocument.window.context?.cancelPendingNavigation()
+        for frame in inlineFrames.values {
+            frame.stopLoading()
+        }
+    }
+
     private func stop() {
         documentNetwork = nil
         document.submitForm = nil
@@ -1899,6 +1916,7 @@ public final class Page {
         try console.install(in: bridge.context)
         bridge.reportHandlerDiagnostic = { [weak self] in self?.record($0) }
         bridge.reportFailure = { [weak self] in self?.recordRuntimeFailure($0, details: $1, origin: $2) }
+        bridge.onStop = { [weak self] in self?.stopDocumentLoading() }
         windowRealm = bridge
         for timing in pendingResourceTimings { bridge.performance.recordResource(timing) }
         pendingResourceTimings.removeAll()

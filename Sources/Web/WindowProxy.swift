@@ -184,6 +184,8 @@ final class WindowProxy {
             if let bridge { target?.requestClose(from: bridge.windowDocument) }
             return .undefined
         }
+        let focus = context.makeHostFunction("focus", length: 0) { _ in .undefined }
+        let blur = context.makeHostFunction("blur", length: 0) { _ in .undefined }
         func listener(_ name: String, adding: Bool) -> JSObject {
             context.makeHostFunction(name, length: 2) { [self] arguments in
                 try checkAccess()
@@ -195,7 +197,8 @@ final class WindowProxy {
         let add = listener("addEventListener", adding: true)
         let remove = listener("removeEventListener", adding: false)
         let shared = [
-            "window", "self", "frames", "length", "parent", "top", "opener", "closed", "postMessage", "close",
+            "window", "self", "frames", "length", "parent", "top", "opener", "closed", "postMessage",
+            "close", "focus", "blur",
         ]
         let local = ["origin", "DOMException", "fetch", "location"]
         let initial = ["onload", "addEventListener", "removeEventListener"]
@@ -253,6 +256,8 @@ final class WindowProxy {
                         self.destination == nil || bridge.windowDocument.hasRequestedClose(of: self.target)
                     )
                 case "close": return .object(close)
+                case "focus": return .object(focus)
+                case "blur": return .object(blur)
                 case "postMessage": return .object(send)
                 case "then" where self.accessibleDocument == nil: return nil
                 default:
