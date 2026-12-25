@@ -216,7 +216,7 @@ public class JSObject: CustomStringConvertible {
         static let callable = Flags(rawValue: 64)
         /// A callable proxy whose target was a constructor.
         static let constructsProxy = Flags(rawValue: 128)
-        /// The object has entered its realm, which counts it as one of its own.
+        /// The registry of the realm has the object, or the interpreter keeps it.
         static let registered = Flags(rawValue: 256)
         /// A slot or an element holds an object, or did so before. Set before the first one is stored.
         static let holdsObjects = Flags(rawValue: 512)
@@ -262,6 +262,7 @@ public class JSObject: CustomStringConvertible {
                 "a built-in record is already installed"
             )
         }
+        didSet { if builtinSlots != nil { registerInRealm() } }
     }
     /// The values that few objects have.
     final var extra: JSObjectExtra?
@@ -269,6 +270,13 @@ public class JSObject: CustomStringConvertible {
     /// The realm that the object belongs to for good. Nil until a host object is first given to one.
     final var realm: JSRealm? { @inline(__always) get { shape.realm } }
     final var isRegistered: Bool { flags.contains(.registered) }
+    /// Whether the object may hold script values other than its prototype and the closure of a function
+    /// that a script defines. Only such an object can close a reference cycle, or has anything to empty
+    /// when its realm ends, so the realm has to find no other one again.
+    @inline(__always)
+    final var needsRegistration: Bool {
+        holdsObjects || extra != nil || builtinSlots != nil || asFunction?.isNative == true
+    }
     /// Whether a slot or an element may hold an object. Without one, nothing has to look through them.
     @inline(__always)
     final var holdsObjects: Bool { flags.contains(.holdsObjects) }
@@ -567,7 +575,7 @@ public class JSObject: CustomStringConvertible {
             let base = realm.prototypeBase(of: node)
         {
             let prototype = JSObject(prototype: base, kind: .ordinary, shapes: realm.shapes)
-            realm.register(prototype)
+            realm.add(prototype)
             if !node.isGenerator { prototype.defineOwn("constructor", .hidden(.object(self))) }
             value = .object(prototype)
             configureStored(index, stored.attributes.subtracting(.lazy), value)
@@ -926,13 +934,13 @@ public class JSObject: CustomStringConvertible {
         setter: ((JSValue) throws -> Void)?
     ) -> JSProperty {
         let get = JSNativeFunction(hostFunction: "get \(name)", length: 0) { _ in try getter() }
-        realm?.register(get)
+        realm?.add(get)
         let set = setter.map { setter in
             let function = JSNativeFunction(hostFunction: "set \(name)", length: 1) { arguments in
                 try setter(arguments.first ?? .undefined)
                 return .undefined
             }
-            realm?.register(function)
+            realm?.add(function)
             return function
         }
         return JSProperty(slot: .accessor(getter: get, setter: set))
@@ -945,7 +953,7 @@ public class JSObject: CustomStringConvertible {
         body: @escaping ([JSValue]) throws -> JSValue
     ) {
         let function = JSNativeFunction(hostFunction: property, length: length, body: body)
-        realm?.register(function)
+        realm?.add(function)
         defineOwn(property, JSProperty(slot: .data(.object(function))))
     }
 
@@ -1809,13 +1817,23 @@ extension JSObject {
     /// Makes `realm` the realm of the object for good. An object that has stored nothing shares the
     /// shapes of the realm from then on.
     func enter(_ realm: JSRealm) {
-        flags.set(.registered)
         guard shape.realm == nil else {
             assert(self.realm === realm, "the object belongs to another realm")
             return
         }
         if shape.isDictionary { shape.enter(realm) } else { shape = realm.shapes.root(matching: shape) }
         refreshShapeID()
+    }
+
+    /// Notes that the realm can find the object without another entry in its registry.
+    func markRegistered() { flags.set(.registered) }
+
+    /// Puts the object in the registry of its realm. An object without a realm waits until it has one.
+    ///
+    /// This releases nothing, so whoever changes the object can keep what it knows about it.
+    func registerInRealm() {
+        guard !isRegistered, let realm else { return }
+        realm.register(self)
     }
 
     /// Gives the object a shape of its own, for objects that many keys come to or that change often.
@@ -1850,13 +1868,19 @@ extension JSObject {
     /// Every value goes through this before a slot or an element holds it.
     @inline(__always)
     private func noteStored(_ value: JSValue) {
-        if case .object = value { flags.set(.holdsObjects) }
+        if case .object = value, !holdsObjects { beginHoldingObjects() }
+    }
+
+    @inline(never)
+    private func beginHoldingObjects() {
+        flags.set(.holdsObjects)
+        registerInRealm()
     }
 
     private func noteStored(_ values: some Collection<JSValue>) {
         guard !holdsObjects else { return }
         for case .object in values {
-            flags.set(.holdsObjects)
+            beginHoldingObjects()
             return
         }
     }

@@ -32,28 +32,47 @@ final class JSRealm {
     private let scopes = JSRegistry<JSScope>()
     private var finalizationRegistries: [FinalizationReference] = []
     private var finalizationRegistryCompactionThreshold = 64
-    private var allocationsSinceCollection = 0
+    /// The registrations since the last cycle pass, and a quarter of the allocations, in quarters.
+    private var quartersSinceCollection = 0
     private var collectionInterval = JSRealm.minimumCollectionInterval
     private(set) var collecting = false
+    /// Set when the realm has begun to empty its objects. It registers nothing from then on, because
+    /// nothing would empty its registry again, and an object keeps its realm.
+    private var isClosed = false
     fileprivate(set) var needsIdleCollection = false
 
-    /// Whether enough has been allocated since the last cycle pass to justify another.
-    var isDueForCollection: Bool { allocationsSinceCollection >= collectionInterval }
+    /// Whether enough has been allocated since the last cycle pass to justify another. Only what is
+    /// registered can be part of a cycle, but a cycle can keep any number of other objects alive.
+    var isDueForCollection: Bool { quartersSinceCollection >= collectionInterval * 4 }
 
     init() { shapes.enter(self) }
 
-    func register(_ object: JSObject) {
-        guard !object.isRegistered else { return }
+    /// Makes a new object one of this realm. It is registered now or when it first needs to be.
+    ///
+    /// This can release other objects.
+    @inline(__always)
+    func add(_ object: JSObject) {
         object.enter(self)
-        allocationsSinceCollection += 1
-        objects.insert(object)
+        quartersSinceCollection += 1
+        if objects.isWindowFull { objects.dropRecent() }
+        if object.needsRegistration { object.registerInRealm() }
     }
 
-    func register(_ scope: JSScope) {
-        guard !scope.registeredInRealm else { return }
+    /// Only `JSObject.registerInRealm` calls this, for an object that is not registered yet.
+    func register(_ object: JSObject) {
+        assert(object.realm === self && !object.isRegistered)
+        guard !isClosed else { return }
+        object.markRegistered()
+        quartersSinceCollection += 4
+        objects.append(.passRetained(object))
+    }
+
+    func add(_ scope: JSScope) {
+        guard !scope.registeredInRealm, !isClosed else { return }
         scope.registeredInRealm = true
-        allocationsSinceCollection += 1
-        scopes.insert(scope)
+        quartersSinceCollection += 4
+        if scopes.isWindowFull { scopes.dropRecent() }
+        scopes.append(.passRetained(scope))
     }
 
     func finishRegistration() {
@@ -118,7 +137,8 @@ final class JSRealm {
         var pending = [root]
         while let object = pending.popLast() {
             guard object.realm == nil else { continue }
-            register(object)
+            add(object)
+            guard object.holdsObjects else { continue }
             for case .object(let element) in object.elements { pending.append(element) }
             for case .object(let child) in object.storedValues { pending.append(child) }
         }
@@ -163,7 +183,7 @@ final class JSRealm {
 
     /// Counts the objects of a realm that this one now keeps alive as its own allocations.
     func countAllocations(of other: JSRealm) {
-        allocationsSinceCollection += other.objects.count + other.scopes.count
+        quartersSinceCollection += (other.objects.count + other.scopes.count) * 4
     }
 
     /// One realm's share of a cycle pass.
@@ -200,7 +220,7 @@ final class JSRealm {
         /// The registries hand over their references, so that the graph has the only one that the realm
         /// holds.
         mutating func enroll(in graph: inout JSReferenceGraph) {
-            region = graph.addRegion(cache: cache)
+            region = graph.addRegion(realm, cache: cache)
             for object in interpreter.permanentObjects { graph.enroll(.passRetained(object), in: region) }
             graph.enroll(.passRetained(interpreter.globalObjectScope), in: region)
             graph.enroll(.passRetained(interpreter.globalScope), in: region)
@@ -217,12 +237,13 @@ final class JSRealm {
             graph.moveScopes(in: scopes) { realm.scopes.append($0) }
             realm.objects.settle()
             realm.scopes.settle()
-            realm.allocationsSinceCollection = 0
+            realm.quartersSinceCollection = 0
         }
     }
 
     /// Empties everything that the realm has registered, which breaks every reference cycle.
     func releaseReferences() {
+        isClosed = true
         finalizationRegistries.removeAll()
         var liveObjects = ContiguousArray<Unmanaged<JSObject>>()
         var liveScopes = ContiguousArray<Unmanaged<JSScope>>()

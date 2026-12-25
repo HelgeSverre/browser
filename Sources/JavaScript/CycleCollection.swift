@@ -109,6 +109,7 @@ package struct JSReferenceGraph {
 
     /// One of the realms that the pass covers.
     private struct Region {
+        let realm: ObjectIdentifier
         let cache: (any JSHostObjectCache)?
         /// The position of the hold that this realm depends on.
         var hold: Int?
@@ -162,8 +163,36 @@ package struct JSReferenceGraph {
         }
     }
 
+    /// The position of an object, which joins the graph if the pass covers its realm. Not every object
+    /// of a realm is registered, and one that is not can still lead to others through its prototype,
+    /// its closure or the host.
+    @inline(__always)
+    private mutating func enrolledPosition(of object: JSObject) -> Int? {
+        position(of: object) ?? enrollUnregistered(object)
+    }
+
+    @inline(never)
+    private mutating func enrollUnregistered(_ object: JSObject) -> Int? {
+        guard let region = region(of: object) else { return nil }
+        enroll(.passRetained(object), in: region)
+        return position(of: object)
+    }
+
+    /// The number of the realm that an object belongs to. Nil if the pass does not cover it.
+    private func region(of object: JSObject) -> Int32? {
+        guard let realm = object.realm.map({ ObjectIdentifier($0) }) else { return nil }
+        // Most references stay in one realm.
+        if visitedRegion != Self.noRegion, regions[Int(visitedRegion)].realm == realm { return visitedRegion }
+        return regions.firstIndex { $0.realm == realm }.map { Int32($0) }
+    }
+
     private mutating func hostIndex(_ holder: some JSReferenceHolder) -> Int? {
-        guard let index = position(ofAny: holder) else { return nil }
+        let found =
+            switch holder.referenceKind {
+            case .object: enrolledPosition(of: unsafeDowncast(holder, to: JSObject.self))
+            case .scope, .record: position(ofAny: holder)
+            }
+        guard let index = found else { return nil }
         // Internal records can be enrolled while visiting the graph.
         if index >= hostEntries.count {
             hostEntries.append(
@@ -181,7 +210,7 @@ package struct JSReferenceGraph {
     /// A host may expose another object without holding a Swift reference to
     /// its wrapper. These links propagate reachability without counting retains.
     package mutating func link(_ source: some JSReferenceHolder, to target: JSObject) {
-        guard let source = hostIndex(source), let destination = position(of: target) else { return }
+        guard let source = hostIndex(source), let destination = enrolledPosition(of: target) else { return }
         hostLinks.append((destination, hostEntries[source].firstLink))
         hostEntries[source].firstLink = hostLinks.count - 1
     }
@@ -199,8 +228,8 @@ package struct JSReferenceGraph {
     }
 
     /// Adds a realm and returns its number.
-    mutating func addRegion(cache: (any JSHostObjectCache)?) -> Int32 {
-        regions.append(Region(cache: cache))
+    mutating func addRegion(_ realm: JSRealm, cache: (any JSHostObjectCache)?) -> Int32 {
+        regions.append(Region(realm: ObjectIdentifier(realm), cache: cache))
         return Int32(regions.count - 1)
     }
 
@@ -239,10 +268,13 @@ package struct JSReferenceGraph {
         holders.append(Holder(reference: .fromOpaque(scope.toOpaque()), region: region, kind: .scope))
     }
 
-    /// Adds a holder that belongs to the realm of the one that reports it, unless it is there already.
+    /// Adds a holder unless it is there already. One that does not know its realm belongs to that of the
+    /// holder which reports it.
     private mutating func enroll(record: some JSReferenceHolder) {
         switch record.referenceKind {
-        case .object: enroll(.passRetained(unsafeDowncast(record, to: JSObject.self)), in: visitedRegion)
+        case .object:
+            let object = unsafeDowncast(record, to: JSObject.self)
+            enroll(.passRetained(object), in: region(of: object) ?? visitedRegion)
         case .scope: enroll(.passRetained(unsafeDowncast(record, to: JSScope.self)), in: visitedRegion)
         case .record:
             guard positions[ObjectIdentifier(record)] == nil, Int32(exactly: holders.count) != nil else {
@@ -262,25 +294,20 @@ package struct JSReferenceGraph {
         if let position { targets.append(Int32(truncatingIfNeeded: position)) }
     }
 
-    /// Reports a reference to an object. One that no realm registry enrolled is skipped, which
+    /// Reports a reference to an object. One of a realm that the pass does not cover is skipped, which
     /// leaves everything it references pinned.
     @inline(__always)
     mutating func visit(_ object: JSObject?) {
-        if let object { report(position(of: object)) }
+        if let object { report(enrolledPosition(of: object)) }
     }
 
     mutating func visit(_ scope: JSScope?) {
         if let scope { report(position(of: scope)) }
     }
 
-    private func position(of value: JSValue?) -> Int? {
-        guard case .object(let object) = value else { return nil }
-        return position(of: object)
-    }
-
     @inline(__always)
     package mutating func visit(_ value: JSValue) {
-        if case .object(let object) = value { report(position(of: object)) }
+        if case .object(let object) = value { report(enrolledPosition(of: object)) }
     }
 
     package mutating func visit(_ value: JSValue?) {
@@ -300,12 +327,14 @@ package struct JSReferenceGraph {
     /// Reports a value the holder being visited stores for a key it does not retain.
     mutating func visit(_ value: JSValue, heldFor key: AnyObject?) {
         // A key outside the graph can never be shown unreachable, so the value is held outright.
-        guard let object = key as? JSObject, let keyPosition = position(of: object) else {
+        guard let object = key as? JSObject, let keyPosition = enrolledPosition(of: object) else {
             visit(value)
             return
         }
         guard let record = visitedRecord else { preconditionFailure("only a record has weak entries") }
-        weakEntries[record, default: []].append((keyPosition, position(of: value)))
+        var valuePosition: Int?
+        if case .object(let object) = value { valuePosition = enrolledPosition(of: object) }
+        weakEntries[record, default: []].append((keyPosition, valuePosition))
     }
 
     /// Reports a reference to an internal record, enrolling it the first time it is seen.

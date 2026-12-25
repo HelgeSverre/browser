@@ -967,11 +967,16 @@ struct JavaScriptTests {
                 let context = JSContext()
                 for object in survivors {
                     #expect(object.realm === released)
-                    #expect(object.ownProperty("a") == nil)
                     #expect(throws: JSError.self) { try context.makeArray([.object(object)]) }
-                    // What the embedding application still adds does not change that.
-                    object["late"] = .number(1)
+                    // What the embedding application still changes does not change that.
+                    object["a"] = .number(1)
+                    #expect(object["a"]?.description == "1")
+                    object.removeOwn("a")
+                    #expect(object["a"] == nil)
+                    object["late"] = .object(JSObject())
                     #expect(throws: JSError.self) { try context.makeArray([.object(object)]) }
+                    context.setGlobal("survivor", value: .object(object))
+                    #expect(try context.evaluate("typeof survivor.late").description == "object")
                     object.removeOwn("late")
                 }
                 context.invalidate()
@@ -1469,6 +1474,14 @@ struct JavaScriptTests {
         arguments: [
             "const node = {}; node.self = node; return node",
             "const list = [1, 2]; list.push({ list }); return list",
+            "const list = [1, 2]; list[0] = list; return list",
+            "const owner = {}; Object.defineProperty(owner, 'set', { set() { return owner } }); return owner",
+            "const owner = {}; owner[Symbol()] = owner; return owner",
+            "const read = () => 1; read.self = read; return read",
+            "class Node { static self = this } return Node",
+            "const base = {}; base.instance = Object.create(base); return base",
+            "const base = {}; base.instance = Object.create(base); return base.instance",
+            "const key = {}, map = new WeakMap(); map.set(key, [key, map]); map.key = key; return key",
             "const owner = { method() { return super.toString() } }; return owner",
             "const owner = {}; (function (value) { owner.arguments = arguments; return () => value })(owner); return owner",
             "function counter() { return counter.calls++ } counter.calls = 0; return counter",
@@ -1947,6 +1960,88 @@ struct JavaScriptTests {
         #expect(try context.evaluate("log.join()").description == "job,reaction,settled,host promise")
     }
 
+    /// Keeps objects for a host, and the contexts that scripts refer to through a `Hold`.
+    private final class HostCache: JSHostObjectCache {
+        final class Hold: JSReferenceHolder {
+            func visitReferences(_ graph: inout JSReferenceGraph) {}
+        }
+
+        var objects: [JSObject] = []
+        var held: [JSHeldRealm] = []
+
+        func visitCachedObjects(_ graph: inout JSReferenceGraph) {
+            for object in objects { graph.visitCached(object) }
+        }
+        func removeCachedObject(_ object: JSObject) { objects.removeAll { $0 === object } }
+        func heldRealms() -> [JSHeldRealm] { held }
+    }
+
+    @Test("a host cache keeps an object without references only while scripts can reach it")
+    func cyclePassEvictsPlainCachedObjects() throws {
+        let context = JSContext()
+        let cache = HostCache()
+        context.hostObjectCache = cache
+        weak var cached: JSObject?
+        try autoreleasepool {
+            guard case .object(let object) = try context.evaluate("var plain = { a: 1 }; plain") else {
+                Issue.record("expected an object")
+                return
+            }
+            cached = object
+            cache.objects = [object]
+        }
+        autoreleasepool { _ = context.collectCycles() }
+        #expect(cached != nil && cache.objects.count == 1)
+        try context.evaluate("plain = Object.create(plain); plain.b = 2")
+        autoreleasepool { _ = context.collectCycles() }
+        #expect(cached != nil && cache.objects.count == 1)
+        #expect(try context.evaluate("plain.a + plain.b").description == "3")
+        try context.evaluate("plain = null")
+        autoreleasepool { _ = context.collectCycles() }
+        #expect(cached == nil && cache.objects.isEmpty)
+    }
+
+    @Test("what the host holds in another realm is a root only while a script can reach that realm")
+    func cyclePassDependsOnHold() throws {
+        let context = JSContext()
+        let other = JSContext()
+        let caches = (HostCache(), HostCache())
+        context.hostObjectCache = caches.0
+        other.hostObjectCache = caches.1
+        var closed = false
+        weak var kept: JSObject?
+        try autoreleasepool {
+            let hold = HostCache.Hold()
+            let view = context.makeHostObject(prototype: context.interpreter.objectPrototype)
+            view.hostState = hold
+            view["self"] = .object(view)
+            context.setGlobal("view", value: .object(view))
+            caches.0.held = [JSHeldRealm(context: other, hold: hold) { closed = true }]
+            guard case .object(let base) = try context.evaluate("(() => { const o = {}; return o.o = o })()"),
+                case .object(let plain) = try other.evaluate("({ a: 1 })")
+            else {
+                Issue.record("expected objects")
+                return
+            }
+            // The object of the other realm holds nothing but its prototype.
+            plain.prototype = base
+            caches.1.objects = [plain]
+            kept = base
+        }
+        // Another reference of the host, besides the one that the cache reports.
+        let plain = try #require(caches.1.objects.first)
+        autoreleasepool { _ = context.collectCycles() }
+        #expect(!closed)
+        #expect(kept?["o"] != nil)
+        try context.evaluate("view = null")
+        autoreleasepool { _ = context.collectCycles() }
+        #expect(closed)
+        #expect(kept?["o"] == nil)
+        // The host closes the realm, which stays whole until then.
+        #expect(plain["a"]?.description == "1")
+        #expect(caches.1.objects.count == 1)
+    }
+
     @Test("a long-lived context frees cycles by itself as allocations accumulate")
     func cyclesAreFreedWithoutHostRequest() throws {
         let context = JSContext()
@@ -1983,6 +2078,7 @@ struct JavaScriptTests {
             """
             function make(value) {
                 const read = () => value;
+                read.self = read;
                 return read;
             }
             function work() {

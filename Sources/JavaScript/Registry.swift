@@ -23,12 +23,9 @@ final class JSRegistry<Value: AnyObject> {
         entries.deallocate()
     }
 
-    /// Adds a value that the caller keeps alive, after dropping dead entries when it is time to.
+    /// Whether it is time for `dropRecent`.
     @inline(__always)
-    func insert(_ value: Value) {
-        if count - settledCount >= Self.windowSize { dropRecent() }
-        append(.passRetained(value))
-    }
+    var isWindowFull: Bool { count - settledCount >= Self.windowSize }
 
     /// Adds a value and takes over the reference of the caller. Drops nothing.
     @inline(__always)

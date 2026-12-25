@@ -799,7 +799,7 @@ public final class JSContext {
     ) {
         let interface = globalObject.prototype
         let names = JSObject(prototype: interface?.prototype)
-        interpreter.realm.register(names)
+        interpreter.realm.add(names)
         interpreter.defineTag(names, "WindowProperties")
         names.defineLiveProperties(writable: true, keys: keys, value: value)
         if let interface { interface.prototype = names } else { globalObject.prototype = names }

@@ -131,6 +131,7 @@ extension JSObject {
         if let extra { return extra }
         let created = JSObjectExtra()
         extra = created
+        registerInRealm()
         return created
     }
 }

@@ -251,6 +251,7 @@ final class JSInterpreter {
         globalScope.hasDynamicLayout = false
         for object in permanentObjects {
             object.isIntrinsicPrototype = true
+            object.markRegistered()
             object.enter(realm)
             object.useDictionaryProperties()
         }
@@ -279,7 +280,7 @@ final class JSInterpreter {
 
     func makeObject(prototype: JSObject?, kind: JSObject.Kind = .ordinary) -> JSObject {
         let object = JSObject(prototype: prototype, kind: kind, shapes: realm.shapes)
-        realm.register(object)
+        realm.add(object)
         return object
     }
 
@@ -292,7 +293,7 @@ final class JSInterpreter {
         _ slotClass: UInt8
     ) -> JSObject {
         let object = JSObject(prototype: objectPrototype, shape: shape, slots, slotClass)
-        realm.register(object)
+        realm.add(object)
         return object
     }
 
@@ -367,7 +368,7 @@ final class JSInterpreter {
     func registerScope(_ scope: JSScope) {
         var current: JSScope? = scope
         while let candidate = current, !candidate.registeredInRealm {
-            realm.register(candidate)
+            realm.add(candidate)
             current = candidate.parent
         }
     }
@@ -387,7 +388,9 @@ final class JSInterpreter {
     }
 
     /// Breaks every reference cycle in the realm. The context cannot evaluate code afterwards, and
-    /// values obtained from it lose their properties.
+    /// objects obtained from it lose their properties. One that never held another object, and so was
+    /// never registered, can keep its primitive values. A function that a script defines keeps its
+    /// syntax and a scope that is empty.
     func releaseObjectGraph() {
         realm.prototypeBases = nil
         realm.releaseReferences()
@@ -1951,7 +1954,7 @@ final class JSInterpreter {
             prototype: functionPrototype(for: node),
             shapes: realm.shapes
         )
-        realm.register(function)
+        realm.add(function)
         if node.bindsOwnName, let name = node.name {
             closure.bindings[name] = JSScope.Binding(
                 value: .object(function),

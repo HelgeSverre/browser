@@ -17,7 +17,7 @@ extension JSInterpreter {
             prototype: functionPrototype,
             shapes: realm.shapes
         )
-        realm.register(function)
+        realm.add(function)
         return function
     }
 
@@ -34,7 +34,7 @@ extension JSInterpreter {
             prototype: prototype,
             shapes: realm.shapes
         )
-        realm.register(function)
+        realm.add(function)
         return function
     }
 
