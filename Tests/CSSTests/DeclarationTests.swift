@@ -795,4 +795,36 @@ struct DeclarationTests {
         #expect(motion.value(for: "animation-name") == "k")
         #expect(motion.cssText == "transition: 1s; animation: 1s infinite k;")
     }
+
+    @Test func intrinsicSizeKeywordsValidateAcrossSizingProperties() {
+        let keywords = [
+            "min-content", "max-content", "fit-content", "fit-content(120px)", "fit-content(50%)",
+            "fit-content(calc(10px + 20%))", "stretch",
+            "-webkit-fill-available", "-webkit-fit-content", "-webkit-min-content", "-webkit-max-content",
+            "-moz-fit-content", "-moz-available", "-moz-min-content", "-moz-max-content",
+        ]
+        for property in [
+            "width", "min-width", "max-width", "height", "min-height", "max-height",
+            "inline-size", "min-inline-size", "max-inline-size", "block-size", "min-block-size",
+            "max-block-size",
+        ] {
+            for keyword in keywords {
+                #expect(StyleSheet.supports("\(property): \(keyword)"), "\(property): \(keyword)")
+            }
+        }
+        // Invalid fit-content() arguments and non-sizing properties must be rejected.
+        for invalid in [
+            "width: fit-content()",
+            "width: fit-content(-10px)",
+            "width: fit-content(auto)",
+            "width: fit-content(10px 20px)",
+            "width: fit-content(120)",
+            "width: fit-content(10px) extra",
+            "margin-top: min-content",
+            "padding-left: -webkit-fill-available",
+            "top: fit-content",
+        ] {
+            #expect(!StyleSheet.supports(invalid), "\(invalid)")
+        }
+    }
 }

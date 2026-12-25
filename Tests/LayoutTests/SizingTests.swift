@@ -821,4 +821,85 @@ import Testing
         // fit-content inside the 40px anchor clamps to max(min-content, 40) < max-content.
         #expect(blockFit.width >= 40 && blockFit.width < blockMax.width)
     }
+
+    @Test func intrinsicSizeKeywordsInMinMaxWidthHeightAndPrefixedAliases() throws {
+        let document = HTMLParser.parse(
+            """
+            <div class="cb">
+              <div id="w-fit-mid" class="sample">Alpha beta gamma delta</div>
+              <div id="w-fit-low" class="sample">Alpha beta gamma delta</div>
+              <div id="w-fit-high" class="sample">Alpha beta gamma delta</div>
+              <div id="w-fit-bb" class="sample">Alpha beta gamma delta</div>
+              <div id="w-min-kw" class="sample">Alpha beta gamma delta</div>
+              <div id="w-max-kw" class="sample">Alpha beta gamma delta</div>
+              <div id="w-max-fit" class="sample">Alpha beta gamma delta</div>
+              <div id="w-min-wins" class="sample">Alpha beta gamma delta</div>
+              <div id="w-webkit-fill"></div>
+              <div id="w-moz-fit" class="sample">Alpha beta gamma delta</div>
+              <div id="w-webkit-min" class="sample">Alpha beta gamma delta</div>
+              <div id="w-moz-max" class="sample">Alpha beta gamma delta</div>
+              <div id="w-abs-max">Alpha beta gamma delta</div>
+              <div id="h-min"><span class="tall"></span></div>
+              <div id="h-max"><span class="tall"></span></div>
+              <div id="h-fit"><span class="tall"></span><span class="pct"></span></div>
+              <div id="h-webkit-fill"></div>
+              <div id="h-moz-min"><span class="tall"></span></div>
+              <div id="h-webkit-max"><span class="tall"></span></div>
+            </div>
+            """
+        )
+        let css = """
+            body { margin: 0; font: 12px Menlo, monospace; }
+            .cb { position: relative; width: 240px; height: 200px; }
+            .tall { display: block; height: 60px; }
+            .pct { display: block; height: 50%; }
+            #w-fit-mid { width: fit-content(120px); }
+            #w-fit-low { width: fit-content(10px); }
+            #w-fit-high { width: fit-content(400px); }
+            #w-fit-bb { box-sizing: border-box; padding: 10px; width: fit-content(120px); }
+            #w-min-kw { width: 10px; min-width: min-content; }
+            #w-max-kw { width: 400px; max-width: max-content; }
+            #w-max-fit { width: 400px; max-width: fit-content(120px); }
+            #w-min-wins { width: 10px; min-width: max-content; max-width: 80px; }
+            #w-webkit-fill { margin: 0 20px; width: -webkit-fill-available; }
+            #w-moz-fit { width: -moz-fit-content; }
+            #w-webkit-min { width: -webkit-min-content; }
+            #w-moz-max { width: -moz-max-content; }
+            #w-abs-max { position: absolute; width: 400px; max-width: max-content; }
+            #h-min { height: 20px; min-height: min-content; }
+            #h-max { height: 150px; max-height: max-content; }
+            #h-fit { height: fit-content; }
+            #h-webkit-fill { margin: 10px 0; height: -webkit-fill-available; }
+            #h-moz-min { height: 20px; min-height: -moz-min-content; }
+            #h-webkit-max { height: 150px; max-height: -webkit-max-content; }
+            """
+        let result = LayoutEngine.render(document, css: css, viewport: CGSize(width: 480, height: 300))
+        func size(_ id: String) throws -> CGSize {
+            let node = try #require(document.descendants.first { $0["id"] == id })
+            return try #require(result.frames[ObjectIdentifier(node)]?.size)
+        }
+
+        let minW = try size("w-webkit-min").width
+        let maxW = try size("w-moz-max").width
+        #expect(minW > 0 && maxW > minW * 2)
+        #expect(try size("w-fit-mid").width == 120)
+        #expect(try size("w-fit-low").width == minW)
+        #expect(try size("w-fit-high").width == maxW)
+        #expect(try size("w-fit-bb").width == 120)
+        #expect(try size("w-min-kw").width == minW)
+        #expect(try size("w-max-kw").width == maxW)
+        #expect(try size("w-max-fit").width == 120)
+        #expect(try size("w-min-wins").width == maxW)
+        #expect(try size("w-webkit-fill").width == 200)
+        #expect(try size("w-moz-fit").width == min(maxW, max(minW, 240)))
+        #expect(try size("w-abs-max").width == maxW)
+
+        #expect(try size("h-min").height == 60)
+        #expect(try size("h-max").height == 60)
+        // height: fit-content is indefinite, so its 50% child resolves to auto (0).
+        #expect(try size("h-fit").height == 60)
+        #expect(try size("h-webkit-fill").height == 180)
+        #expect(try size("h-moz-min").height == 60)
+        #expect(try size("h-webkit-max").height == 60)
+    }
 }

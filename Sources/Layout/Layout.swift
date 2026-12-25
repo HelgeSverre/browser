@@ -1105,8 +1105,16 @@ final class Box {
     /// Border-box limits. An indefinite containing block gives a percentage
     /// maximum no upper bound, whereas a definite zero resolves it to zero.
     func heightLimits(in height: Double?) -> ClosedRange<Double> {
-        let minimum = dimension("min-height", height ?? 0, percentagesAreAuto: height == nil) ?? extras.height
-        let maximum = dimension("max-height", height ?? 0, percentagesAreAuto: height == nil) ?? .infinity
+        let minimum =
+            dimension("min-height", height ?? 0, percentagesAreAuto: height == nil)
+            ?? (IntrinsicSizeKeyword(self["min-height"]) == .stretch
+                ? height.map { max(extras.height, $0 - margin.vertical) } : nil)
+            ?? extras.height
+        let maximum =
+            dimension("max-height", height ?? 0, percentagesAreAuto: height == nil)
+            ?? (IntrinsicSizeKeyword(self["max-height"]) == .stretch
+                ? height.map { max(extras.height, $0 - margin.vertical) } : nil)
+            ?? .infinity
         return minimum...max(minimum, maximum)
     }
 
@@ -2521,7 +2529,8 @@ final class Engine {
         width: Double,
         height: Double?,
         percentagesAreAuto: Bool,
-        maxContent: Bool
+        maxContent: Bool,
+        clampOwnLimits: Bool = true
     ) -> Double {
         if box.isPercentageColumnBarrier { percentageColumnBarriers += 1 }
         defer { if box.isPercentageColumnBarrier { percentageColumnBarriers -= 1 } }
@@ -2550,7 +2559,8 @@ final class Engine {
             preferred = embeddedViewportSize.width
         } else if box.isTable {
             preferred = measureTable(box, basis: avail).maximum(
-                allowsPercentages: percentageColumnBarriers == 0 && box["width"].lowercased() != "max-content"
+                allowsPercentages: percentageColumnBarriers == 0
+                    && IntrinsicSizeKeyword(box["width"]) != .maxContent
             )
         } else if box.isGrid {
             preferred = preferredGridWidth(of: box, width: width, height: height, constraint: .maxContent)
@@ -2569,8 +2579,10 @@ final class Engine {
                 constraint: maxContent ? .maxContent : .available
             )
         }
+        let outer = preferred + box.extras.width
+        guard clampOwnLimits else { return outer }
         return box.clampWidth(
-            preferred + box.extras.width,
+            outer,
             through: ratio,
             in: width,
             height: height,
@@ -2653,7 +2665,12 @@ final class Engine {
         return result
     }
 
-    private func measureMinimumContentWidth(of box: Box, width: Double, height: Double?) -> Double {
+    private func measureMinimumContentWidth(
+        of box: Box,
+        width: Double,
+        height: Double?,
+        clampOwnLimits: Bool = true
+    ) -> Double {
         let ratio = box.preferredRatio
         if ratio != nil, box.usesPercentageHeight { definiteHeight.isUsed = true }
         var content = 0.0
@@ -2665,8 +2682,10 @@ final class Engine {
         } else {
             content = minimumContent(of: box, width: width, height: height)
         }
+        let outer = content + box.extras.width
+        guard clampOwnLimits else { return outer }
         return box.clampWidth(
-            content + box.extras.width,
+            outer,
             through: ratio,
             in: width,
             height: height,
@@ -2752,17 +2771,62 @@ final class Engine {
     }
 
     func intrinsicKeywordWidth(of box: Box, width: Double, available: Double) -> Double? {
-        switch box["width"].lowercased() {
-        case "max-content":
-            return box.widthFromRatio(filling: available, height: definiteHeight.value)
-                ?? intrinsicContentWidth(of: box, width: width, percentagesAreAuto: false, maxContent: true)
-        case "min-content":
-            return box.widthFromRatio(filling: available, height: definiteHeight.value)
-                ?? minimumContentWidth(of: box, width: width)
-        case "fit-content":
-            return shrinkToFit(box, width: width, available: available, percentagesAreAuto: true)
-        default:
-            return nil
+        guard let keyword = IntrinsicSizeKeyword(box["width"]) else { return nil }
+        return resolveWidthKeyword(keyword, of: box, width: width, available: available, forLimit: false)
+    }
+
+    func resolveWidthKeyword(
+        _ keyword: IntrinsicSizeKeyword,
+        of box: Box,
+        width: Double,
+        available: Double,
+        fittedWidth: Double? = nil,
+        forLimit: Bool
+    ) -> Double? {
+        func unclampedMaxContent(percentagesAreAuto: Bool) -> Double {
+            measuring(box) { height in
+                measureContentWidth(
+                    of: box,
+                    width: width,
+                    height: height,
+                    percentagesAreAuto: percentagesAreAuto,
+                    maxContent: true,
+                    clampOwnLimits: false
+                )
+            }.width
+        }
+        func unclampedMinContent() -> Double {
+            measuring(box) { height in
+                measureMinimumContentWidth(of: box, width: width, height: height, clampOwnLimits: false)
+            }.width
+        }
+        switch keyword {
+        case .maxContent:
+            if !forLimit, let filled = box.widthFromRatio(filling: available, height: definiteHeight.value) {
+                return filled
+            }
+            return forLimit
+                ? unclampedMaxContent(percentagesAreAuto: false)
+                : intrinsicContentWidth(of: box, width: width, percentagesAreAuto: false, maxContent: true)
+        case .minContent:
+            if !forLimit, let filled = box.widthFromRatio(filling: available, height: definiteHeight.value) {
+                return filled
+            }
+            return forLimit ? unclampedMinContent() : minimumContentWidth(of: box, width: width)
+        case .fitContent:
+            return fittedWidth
+                ?? shrinkToFit(box, width: width, available: available, percentagesAreAuto: true)
+        case .fitContentLimit(let argument):
+            let maxWidth = unclampedMaxContent(percentagesAreAuto: true)
+            let minWidth = unclampedMinContent()
+            guard let raw = box.length(argument, width) else {
+                return fittedWidth
+                    ?? shrinkToFit(box, width: width, available: available, percentagesAreAuto: true)
+            }
+            let limit = box.borderBoxLength(max(0, raw), extra: box.extras.width)
+            return min(maxWidth, max(minWidth, limit))
+        case .stretch:
+            return available
         }
     }
 
@@ -2803,13 +2867,18 @@ final class Engine {
         let stretchHeight = stretch.height ? height.map { max(0, $0 - box.margin.vertical) } : nil
         // The row reads a cell's own height, and it never limits the content (CSS 2.2 §17.5.3).
         let isCell = box.isTableCell
+        let heightKeyword = IntrinsicSizeKeyword(box["height"])
         let ownHeight: Double? =
             if isCell {
                 nil
             } else if box.ignoresContentHeight {
                 extra.height
+            } else if let dim = box.dimension("height", height ?? 0, percentagesAreAuto: height == nil) {
+                dim
+            } else if heightKeyword == .stretch {
+                height.map { max(extra.height, $0 - box.margin.vertical) }
             } else {
-                box.dimension("height", height ?? 0, percentagesAreAuto: height == nil)
+                nil
             }
         let specifiedHeight = forcedHeight ?? ownHeight ?? stretchHeight
         let definiteWidth = forcedWidth ?? box.dimension("width", width) ?? (stretch.width ? available : nil)
@@ -2840,15 +2909,34 @@ final class Engine {
             outer = available
         }
         if forcedWidth == nil {
-            if box.style["max-width"] == "fit-content" {
-                outer = min(outer, fittedWidth)
+            let keywordMax = IntrinsicSizeKeyword(box["max-width"]).flatMap {
+                resolveWidthKeyword(
+                    $0,
+                    of: box,
+                    width: width,
+                    available: available,
+                    fittedWidth: fittedWidth,
+                    forLimit: true
+                )
+            }
+            let keywordMin = IntrinsicSizeKeyword(box["min-width"]).flatMap {
+                resolveWidthKeyword(
+                    $0,
+                    of: box,
+                    width: width,
+                    available: available,
+                    fittedWidth: fittedWidth,
+                    forLimit: true
+                )
             }
             outer = box.clampWidth(
                 outer,
                 through: definiteWidth == nil ? ratio : nil,
                 in: width,
-                height: height
+                height: height,
+                defaultMax: keywordMax ?? .infinity
             )
+            if let keywordMin { outer = max(outer, keywordMin) }
         }
         if box.isTable { outer = max(outer, minimumTableWidth(of: box, width: available)) }
         let w = max(0, outer - extra.width)
@@ -2869,7 +2957,9 @@ final class Engine {
             ?? (isCell ? extra.height ... .infinity : box.heightLimits(in: height))
         let minimum = limits.lowerBound - extra.height
         let maximum = limits.upperBound - extra.height
-        let fixed = specifiedHeight ?? ratio?.height(forWidth: outer)
+        let fixed =
+            specifiedHeight
+            ?? (heightKeyword == nil || heightKeyword == .stretch ? ratio?.height(forWidth: outer) : nil)
         let h = forcedHeightIsDefinite ? fixed.map { max(minimum, min($0 - extra.height, maximum)) } : nil
         let empty = box.containment == .both ? emptyHeight(of: box) : nil
         if box.isQueryContainer {
@@ -2914,6 +3004,12 @@ final class Engine {
             }
         }
         let contentHeight = empty ?? natural
+        let minHeightKeyword = IntrinsicSizeKeyword(box["min-height"])
+        let maxHeightKeyword = IntrinsicSizeKeyword(box["max-height"])
+        let keywordMinHeight = minHeightKeyword.flatMap { $0 == .stretch ? nil : natural }
+        let keywordMaxHeight = maxHeightKeyword.flatMap { $0 == .stretch ? nil : natural }
+        let effectiveMinimum = max(minimum, keywordMinHeight ?? 0)
+        let effectiveMaximum = min(maximum, keywordMaxHeight ?? .infinity)
         var used = h ?? contentHeight
         if specifiedHeight == nil, ratio != nil, !box.isReplaced,
             box["min-height"].isEmpty || box["min-height"] == "auto",
@@ -2921,7 +3017,8 @@ final class Engine {
         {
             used = max(used, contentHeight)
         }
-        used = box.isTable ? natural : max(minimum, min(used, maximum))
+        used =
+            box.isTable ? natural : max(effectiveMinimum, min(used, max(effectiveMinimum, effectiveMaximum)))
         box.frame.size = CGSize(width: w + extra.width, height: used + extra.height)
         // HTML buttons center their anonymous flow box when it fits. Flex and
         // grid buttons distribute the available space in their own layout.

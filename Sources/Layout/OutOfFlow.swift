@@ -118,11 +118,19 @@ extension Engine {
             width
             ?? (hasBothSides && !box.isTable
                 ? available : shrinkToFit(box, width: area.width, available: available))
+        let keywordMax = IntrinsicSizeKeyword(box["max-width"]).flatMap {
+            resolveWidthKeyword($0, of: box, width: area.width, available: max(0, available), forLimit: true)
+        }
+        let keywordMin = IntrinsicSizeKeyword(box["min-width"]).flatMap {
+            resolveWidthKeyword($0, of: box, width: area.width, available: max(0, available), forLimit: true)
+        }
+        var clamped = box.clampWidth(used, in: area.width, defaultMax: keywordMax ?? used)
+        if let keywordMin { clamped = max(clamped, keywordMin) }
         layout(
             box,
             width: area.width,
             height: area.height,
-            forcedWidth: box.clampWidth(used, in: area.width, defaultMax: used),
+            forcedWidth: clamped,
             forcedHeight: height
         )
     }
