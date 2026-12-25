@@ -189,6 +189,14 @@ enum CSSPropertyValue {
         }
         guard !input.utf8.contains(where: { $0 < 9 || $0 == 11 || (14...31).contains($0) || $0 == 127 })
         else { return nil }
+        if name != "font-width", CSSMathReduction.containsMathFunction(input) {
+            // The plain value has to match the grammar, but script reads the specified calculation.
+            let lengths = CSSMathContext().lengths
+            guard let plain = CSSMathReduction.reduce(input, for: name, lengths: lengths)?.text else {
+                return nil
+            }
+            if plain != input { return normalized(plain, for: name) == nil ? nil : input }
+        }
 
         switch name {
         case "animation-duration", "animation-delay", "animation-iteration-count", "animation-name",
@@ -294,7 +302,8 @@ enum CSSPropertyValue {
                 return lower
             }
             if name == "caret-color", lower == "auto" { return lower }
-            return serializedCSSColor(input)
+            // A color that depends on the element keeps its specified form.
+            return serializedCSSColor(input) ?? (isCSSColor(input) ? input : nil)
         case "clip-path":
             if input.asciiLowercased == "none" { return "none" }
             return CSSInsetClipPath(input) == nil ? nil : input
@@ -329,7 +338,7 @@ enum CSSPropertyValue {
         case "counter-reset", "counter-increment", "counter-set":
             return CounterChange.normalized(input, for: name)
         default:
-            return normalizedSVG(input, for: name)
+            return containsInvalidColor(input) ? nil : normalizedSVG(input, for: name)
         }
     }
 
@@ -379,10 +388,7 @@ enum CSSPropertyValue {
         return serialize(number)
     }
 
-    private static let mathFunctionNames: Set<String> = [
-        "calc", "min", "max", "clamp", "round", "mod", "rem", "abs", "sign", "hypot", "pow", "sqrt",
-        "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "log", "exp", "env",
-    ]
+    private static let mathFunctionNames = CSSMathReduction.mathFunctions.union(["env"])
 
     static func mathFunction(_ input: String) -> String? {
         guard let open = input.utf8.firstIndex(of: 0x28), input.utf8.last == 0x29,

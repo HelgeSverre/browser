@@ -115,7 +115,8 @@ struct KeyframesRule: Sendable {
 
     func propertyStops(
         resolver: inout CustomPropertyResolver,
-        parentStyle: ComputedStyle
+        parentStyle: ComputedStyle,
+        element: CSSElementContext
     ) -> [String: [CSSKeyframeStop]] {
         var result: [String: [CSSKeyframeStop]] = [:]
         for (offset, frame) in frames {
@@ -139,7 +140,12 @@ struct KeyframesRule: Sendable {
                     rawValue = resolver.substituting(decl.value)
                 }
                 guard let substituted = rawValue else { continue }
-                let resolved = Self.resolveValue(substituted, for: prop, parentStyle: parentStyle)
+                let resolved = Self.resolveValue(
+                    substituted,
+                    for: prop,
+                    parentStyle: parentStyle,
+                    element: element
+                )
                 guard let resolved else { continue }
                 result[prop, default: []].append(
                     CSSKeyframeStop(offset: offset, value: resolved, timing: timing)
@@ -177,7 +183,8 @@ struct KeyframesRule: Sendable {
     private static func resolveValue(
         _ value: String,
         for property: String,
-        parentStyle: ComputedStyle
+        parentStyle: ComputedStyle,
+        element: CSSElementContext
     ) -> String? {
         let trimmed = value.trimmingCharacters(in: .cssWhitespace)
         let lower = trimmed.lowercased()
@@ -194,7 +201,10 @@ struct KeyframesRule: Sendable {
         case "revert", "revert-layer", "revert-rule":
             return nil
         default:
-            return CSSPropertyValue.normalized(trimmed, for: property)
+            guard let normalized = CSSPropertyValue.normalized(trimmed, for: property),
+                let value = CSSCascadedValue(normalized, for: property)
+            else { return nil }
+            return value.needsElement ? element.computed(value.text, for: property) : value.text
         }
     }
 }
@@ -368,14 +378,19 @@ extension StyleSheet {
         style: ComputedStyle,
         parentStyle: ComputedStyle,
         rules: [String: KeyframesRule],
-        registrations: [String: PropertyRegistration]
+        registrations: [String: PropertyRegistration],
+        element: CSSElementContext
     ) -> [CSSAnimationEffect] {
         let lists = MotionLists(style, shorthand: .animation)
         var resolver = CustomPropertyResolver(values: style.customProperties, registrations: registrations)
         let names = lists.values["animation-name"] ?? []
         return names.enumerated().compactMap { index, token in
             guard let name = keyframesName(token), let rule = rules[name] else { return nil }
-            let stops = rule.propertyStops(resolver: &resolver, parentStyle: parentStyle)
+            let stops = rule.propertyStops(
+                resolver: &resolver,
+                parentStyle: parentStyle,
+                element: element
+            )
             return CSSAnimationEffect(
                 name: name,
                 properties: stops,

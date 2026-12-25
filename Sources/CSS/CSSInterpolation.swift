@@ -564,7 +564,7 @@ package enum CSSInterpolation {
     private static let nonLinearMathFunctions: [String] = [
         "min(", "max(", "clamp(", "round(", "mod(", "rem(", "abs(", "sign(",
         "sin(", "cos(", "tan(", "asin(", "acos(", "atan(", "atan2(",
-        "sqrt(", "pow(", "hypot(", "log(", "exp(",
+        "sqrt(", "pow(", "hypot(", "log(", "exp(", "progress(",
     ]
 
     private static func containsNonLinearMathFunction(_ lower: String) -> Bool {
@@ -695,10 +695,7 @@ package enum CSSInterpolation {
 
     private static func resolveColor(_ raw: String, context: CSSInterpolationContext) -> SIMD4<Float>? {
         let trimmed = raw.trimmingCharacters(in: .cssWhitespace)
-        if trimmed.lowercased() == "currentcolor" {
-            return context.currentColor ?? SIMD4<Float>(0, 0, 0, 1)
-        }
-        return parseColor(trimmed)
+        return parseColor(trimmed, currentColor: context.currentColor ?? SIMD4<Float>(0, 0, 0, 1))
     }
 
     // MARK: - Filters (CSS Filter Effects 1 §9)

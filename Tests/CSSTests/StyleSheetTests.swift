@@ -684,6 +684,37 @@ struct StyleSheetTests {
         #expect(invalidStyle["color"] == "red")
     }
 
+    @Test("registered properties compute calculations and hand on the color of the declaring element")
+    func registeredCalculations() {
+        let sheet = StyleSheet(
+            """
+            @property --turn { syntax: "<angle>"; inherits: true; initial-value: calc(1turn / 4); }
+            @property --wait { syntax: "<time>"; inherits: true; initial-value: 0s; }
+            @property --count { syntax: "<integer>"; inherits: true; initial-value: 0; }
+            @property --share { syntax: "<percentage>+"; inherits: true; initial-value: 0%; }
+            @property --tone { syntax: "<color>"; inherits: true; initial-value: black; }
+            @property --raw { syntax: "*"; inherits: true; }
+            section { --wait: calc(1s * 2 + 500ms); --count: calc(5 / 2); --share: calc(5% * 2) 1%;
+                --ink: light-dark(red, lime); --tone: var(--ink); --raw: light-dark(red, lime);
+                rotate: var(--turn) }
+            div { color-scheme: dark; background-color: var(--tone); color: var(--raw) }
+            p { --wait: calc(1px * 2); --tone: light-dark(red, lime); color-scheme: dark }
+            """,
+            viewportWidth: 320
+        )
+        let section = sheet.style(for: Node(tag: "section"))
+        #expect(section["rotate"] == "90deg")
+        #expect(section["--wait"] == "2.5s")
+        #expect(section["--count"] == "3")
+        #expect(section["--share"] == "10% 1%")
+        let div = sheet.style(for: Node(tag: "div"), inheriting: section)
+        #expect(div["background-color"] == "red")
+        #expect(div["color"] == "lime")
+        let p = sheet.style(for: Node(tag: "p"), inheriting: section)
+        #expect(p["--wait"] == "2.5s")
+        #expect(p["--tone"] == "lime")
+    }
+
     @Test("invalid and initial-less registrations leave normal variables usable")
     func invalidAndMissingRegisteredProperties() {
         let parent = Node(tag: "section", attributes: ["class": "parent"])

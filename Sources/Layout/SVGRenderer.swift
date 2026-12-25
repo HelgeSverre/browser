@@ -310,9 +310,11 @@ struct SVGRenderer {
 
     private func color(_ text: String, style: ComputedStyle) -> SVGBrush {
         switch CSSPaintValue(text) {
-        case .color(let color): .color(color)
-        case .currentColor: .color(style["color"].flatMap(parseColor) ?? resources.currentColor)
-        default: .none
+        case .color(let color): return .color(color)
+        case .dependentColor(let text):
+            let ink = style["color"].flatMap(parseColor) ?? resources.currentColor
+            return .color(parseColor(text, currentColor: ink) ?? ink)
+        default: return .none
         }
     }
 

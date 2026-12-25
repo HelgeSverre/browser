@@ -18,8 +18,17 @@ extension CSSParser {
         into output: inout [Declaration]
     ) {
         if checkUnitless, rejectsNonzeroUnitlessLength(property: name, value: value) { return }
+        var value = value
+        var needsElement = false
+        if value.utf8.contains(UInt8(ascii: "(")) || name == "color", !containsSubstitutionFunction(value) {
+            guard let cascaded = CSSCascadedValue(value, for: name) else { return }
+            value = cascaded.text
+            needsElement = cascaded.needsElement
+        }
         func declaration(_ name: String, _ value: String) -> Declaration {
-            Declaration(name: name, value: value, important: important)
+            var declaration = Declaration(name: name, value: value, important: important)
+            declaration.needsElement = needsElement
+            return declaration
         }
         func quad(_ prefix: String, values: [String]) -> [Declaration] {
             guard !values.isEmpty else { return [] }
@@ -539,9 +548,7 @@ private func lineShorthand(
         if lineStyles.contains(lower) || (allowAutoStyle && lower == "auto") {
             output.append(make("\(prefix)-style", value))
             hasStyle = true
-        } else if lineWidthKeywords.contains(lower)
-            || lengthComponent(value).map({ $0.number >= 0 && $0.unit != "%" }) == true
-        {
+        } else if lineWidthKeywords.contains(lower) || isLineWidth(value) {
             output.append(make("\(prefix)-width", value))
             hasWidth = true
         } else {
@@ -556,6 +563,11 @@ private func lineShorthand(
     if !hasStyle { output.append(make("\(prefix)-style", "none")) }
     if !hasColor { output.append(make("\(prefix)-color", "currentcolor")) }
     return output
+}
+
+private func isLineWidth(_ value: String) -> Bool {
+    if let length = lengthComponent(value) { return length.number >= 0 && length.unit != "%" }
+    return value.utf8.last == UInt8(ascii: ")") && CSSLength.acceptsCalculation(value)
 }
 
 private func border(prefix: String, values: [String], make: (String, String) -> Declaration)

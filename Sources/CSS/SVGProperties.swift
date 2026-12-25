@@ -31,9 +31,12 @@ func svgPresentation(_ node: Node) -> [Declaration] {
         let name = attribute.name.localName
         guard attribute.name.namespace == nil,
             svgPresentationProperties.contains(name) || geometry?.contains(name) == true,
-            let value = svgPresentationValue(attribute.value, for: name)
+            let value = svgPresentationValue(attribute.value, for: name),
+            let cascaded = CSSCascadedValue(value, for: name)
         else { return nil }
-        return Declaration(name: name, value: value, important: false)
+        var declaration = Declaration(name: name, value: cascaded.text, important: false)
+        declaration.needsElement = cascaded.needsElement
+        return declaration
     }
 }
 
@@ -100,7 +103,7 @@ extension CSSPropertyValue {
             guard case .url(_, let fallback) = paint else { return paint == nil ? nil : input }
             return fallback == nil || CSSPaintValue(fallback!) != nil ? input : nil
         case .color:
-            return input.asciiLowercased == "currentcolor" || parseColor(input) != nil ? input : nil
+            return isCSSColor(input) ? input : nil
         case .opacity:
             if input.utf8.contains(0x28) { return mathFunction(input) }
             guard let value = primitive(input), value.unit.isEmpty || value.unit == "%" else { return nil }
@@ -146,8 +149,9 @@ package func svgLengthList(_ text: String) -> [String]? {
 /// SVG 2 §13.1. The value of `fill` or `stroke`.
 package enum CSSPaintValue {
     case none
-    case currentColor
     case color(SIMD4<Float>)
+    /// The text of a color that refers to `currentcolor`.
+    case dependentColor(String)
     /// A paint server, and the text of what replaces it when the reference is not valid.
     case url(String, fallback: String?)
 
@@ -169,10 +173,12 @@ package enum CSSPaintValue {
             self = .color(color)
             return
         }
-        switch text.asciiLowercased {
-        case "none": self = .none
-        case "currentcolor": self = .currentColor
-        default: return nil
+        if text.asciiLowercased == "none" {
+            self = .none
+        } else if isCSSColor(text) {
+            self = .dependentColor(text)
+        } else {
+            return nil
         }
     }
 }

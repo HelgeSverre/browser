@@ -163,7 +163,11 @@ package struct CSSResolvedStyle {
             return value == "normal" ? "400" : value == "bold" ? "700" : value
         default: break
         }
-        return absolute(value, zero: Self.acceptsLength(initial, property))
+        return absolute(
+            value,
+            zero: Self.acceptsLength(initial, property),
+            minimum: CSSTypedValue.minimum(for: property)
+        )
     }
 
     private func usedValue(_ property: String) -> String? {
@@ -195,7 +199,9 @@ package struct CSSResolvedStyle {
             let server = "url(\(serializedCSSString(url)))"
             return fallback.map { "\(server) \(color($0, for: property))" } ?? server
         }
-        return serializedCSSColor(value) ?? value
+        if let absolute = serializedCSSColor(value) { return absolute }
+        let ink = style["color"].flatMap(parseColor) ?? SIMD4(0, 0, 0, 1)
+        return parseColor(value, currentColor: ink).map(serializedCSSColor) ?? value
     }
 
     /// SVG 2 §8.9. A number in an SVG property is a length in user units.
@@ -208,7 +214,7 @@ package struct CSSResolvedStyle {
         case "thin": "1px"
         case "medium": "3px"
         case "thick": "5px"
-        default: absolute(value, zero: true)
+        default: absolute(value, zero: true, minimum: 0)
         }
     }
 
@@ -240,7 +246,8 @@ package struct CSSResolvedStyle {
                 if token.asciiLowercased == "inset" {
                     inset = true
                 } else if isLengthOrPercentage(token) {
-                    sizes.append(absolute(token, zero: true))
+                    // The third length is the radius of the blur.
+                    sizes.append(absolute(token, zero: true, minimum: sizes.count == 2 ? 0 : -.infinity))
                 } else {
                     ink = token
                 }
@@ -275,10 +282,10 @@ package struct CSSResolvedStyle {
     }
 
     /// Makes the lengths of a value absolute and gives URLs their quoted form.
-    private func absolute(_ value: String, zero: Bool) -> String {
+    private func absolute(_ value: String, zero: Bool, minimum: Double = -.infinity) -> String {
         let layers = splitTopLevel(value, separator: ",")
         guard layers.count == 1 else {
-            return layers.map { absolute($0, zero: zero) }.joined(separator: ", ")
+            return layers.map { absolute($0, zero: zero, minimum: minimum) }.joined(separator: ", ")
         }
         return splitWhitespace(value).map { token in
             if token.first == "\"" || token.first == "'" { return token }
@@ -295,7 +302,7 @@ package struct CSSResolvedStyle {
             guard !token.asciiLowercased.contains("cq"), let length = lengths.resolve(token, basis: 0) else {
                 return token
             }
-            return Self.pixels(length)
+            return Self.pixels(max(minimum, length))
         }.joined(separator: " ")
     }
 

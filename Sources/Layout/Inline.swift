@@ -2553,16 +2553,10 @@ extension Box {
             for token in splitWhitespace(entry) {
                 if let size = length(token, 0) {
                     guard !closed, sizes.count < 3 else { return nil }
-                    sizes.append(size)
+                    sizes.append(sizes.count == 2 ? nonNegative(size, from: token) : size)
                 } else {
-                    guard ink == nil else { return nil }
-                    if token.lowercased() == "currentcolor" {
-                        ink = color
-                    } else if let parsed = parseColor(token) {
-                        ink = parsed
-                    } else {
-                        return nil
-                    }
+                    guard ink == nil, let parsed = parseColor(token, currentColor: color) else { return nil }
+                    ink = parsed
                     closed = !sizes.isEmpty
                 }
             }
@@ -2581,9 +2575,14 @@ extension Box {
 extension Box {
     /// Compatibility §5.3.2: glyphs use the fill color, which follows `color` initially.
     var textInk: Color {
+        let ink = visitedInk ?? color
         let value = self["-webkit-text-fill-color"]
-        if !value.isEmpty, value.lowercased() != "currentcolor", let fill = parseColor(value) { return fill }
-        return visitedInk ?? color
+        return value.isEmpty ? ink : parseColor(value, currentColor: ink) ?? ink
+    }
+
+    /// CSS Values 4 §10.12 clamps a negative calculation. Another negative size is invalid.
+    func nonNegative(_ size: Double, from token: String) -> Double {
+        token.last == ")" ? max(0, size) : size
     }
 }
 

@@ -50,7 +50,9 @@ final class SVGPaintServer {
             var color = Color(0, 0, 0, 1)
             switch style["stop-color"].flatMap(CSSPaintValue.init) {
             case .color(let value): color = value
-            case .currentColor: color = style["color"].flatMap(parseColor) ?? currentColor
+            case .dependentColor(let value):
+                let ink = style["color"].flatMap(parseColor) ?? currentColor
+                color = parseColor(value, currentColor: ink) ?? ink
             default: break
             }
             color.w *= svgOpacity(style["stop-opacity"])

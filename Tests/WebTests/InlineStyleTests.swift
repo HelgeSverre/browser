@@ -277,6 +277,9 @@ import Web
         ("place-items: center", "place-items", "center"),
         ("color: red; text-shadow: 1px 2px", "text-shadow", "rgb(255, 0, 0) 1px 2px 0px"),
         ("background: linear-gradient(red, blue) no-repeat", "background-repeat", "no-repeat"),
+        ("padding-left: calc(-5px)", "padding-left", "0px"),
+        ("max-width: calc(1px - 1em)", "max-width", "0px"),
+        ("text-shadow: calc(-1px) 2px calc(-3px) red", "text-shadow", "rgb(255, 0, 0) -1px 2px 0px"),
     ])
     func computedShorthandsCombineTheirLonghands(css: String, property: String, value: String) async throws {
         let page = Page(

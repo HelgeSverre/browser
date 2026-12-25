@@ -1252,7 +1252,7 @@ final class ScriptAnimations {
             if isShorthandOrAlias(canonical) {
                 shorthands.append((canonical, normalized))
             } else {
-                longhands.append((canonical, normalized))
+                longhands.append((canonical, StyleSheet.cascadedValue(normalized, for: canonical)))
             }
         }
         var result: [(name: String, value: String)] = []

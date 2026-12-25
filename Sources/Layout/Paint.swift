@@ -1074,12 +1074,17 @@ private final class PaintPass {
             interactions.textOrigin = origin
         }
         guard target.bounds.intersects(target.viewport) else { return }
-        var hint = Color(0.33, 0.33, 0.33, 1)
+        var hint = box.color
         if field.showsPlaceholder {
             let rules = engine.sheet.match(box.node, pseudoElement: "placeholder")
-            let style = engine.sheet.style(for: rules, inheriting: [:])
-            if let color = style["color"] { hint = parseColor(color) ?? box.color }
-            if let opacity = Double(style["opacity"] ?? "") { hint.w *= Float(opacity) }
+            let style = engine.sheet.style(
+                for: rules,
+                inheriting: box.style,
+                containers: box.childContainers,
+                rootFontSize: box.rootFontSize
+            )
+            hint = style["color"].flatMap(parseColor) ?? Color(0, 0, 0, 1)
+            if let opacity = normalizedComponent(style["opacity"] ?? "") { hint.w *= Float(opacity) }
         }
         let highlight = engine.sheet.selectionStyle(for: box.node, originatingStyle: box.style)
             .colors(currentColor: box.color)
@@ -1379,9 +1384,13 @@ extension Box {
         return splitTopLevel(value, separator: ",").reversed().compactMap { entry in
             let tokens = splitWhitespace(entry)
             let inset = tokens.contains("inset")
-            let sizes = tokens.compactMap { length($0, rect.width) }
+            var sizes: [Double] = []
+            for token in tokens {
+                guard let size = length(token, rect.width) else { continue }
+                sizes.append(sizes.count == 2 ? nonNegative(size, from: token) : size)
+            }
             guard (2...4).contains(sizes.count), sizes.count == 2 || sizes[2] >= 0 else { return nil }
-            let ink = tokens.compactMap(parseColor).first ?? color
+            let ink = tokens.compactMap { parseColor($0, currentColor: color) }.first ?? color
             let box = inset ? rect.inset(by: border) : rect
             return BoxShadow(
                 box,

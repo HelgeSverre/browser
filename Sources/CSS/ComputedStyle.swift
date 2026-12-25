@@ -5,6 +5,10 @@
 public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral {
     package private(set) var properties: [String: String] = [:]
     package private(set) var customProperties: [String: String] = [:]
+    /// The `color` declaration if the value depends on the color of the parent.
+    var dependentColor: String?
+    /// Whether a number comes from a calculation with a unit of the viewport.
+    package internal(set) var hasViewportNumbers = false
 
     public init() {}
 
@@ -32,6 +36,13 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
             // Setting a value that is already there would end the sharing.
             if customProperties[name] != newValue { customProperties[name] = newValue }
         }
+    }
+
+    package var hasDependentColor: Bool { dependentColor != nil }
+
+    /// The value of `color` below a parent of another color, which an animation can give it.
+    package func color(inheriting parent: String?) -> String? {
+        dependentColor.map { CSSElementContext.color($0, inheriting: parent) } ?? parent
     }
 
     /// The names whose values differ, including those that only one style has.

@@ -1014,8 +1014,7 @@ final class Box {
     func resolvedColor(_ property: String, fallback: Color? = nil) -> Color? {
         let raw = self[property]
         guard !raw.isEmpty else { return fallback }
-        if raw.lowercased() == "currentcolor" { return color }
-        return parseColor(raw) ?? fallback
+        return parseColor(raw, currentColor: color) ?? fallback
     }
     var lengths: CSSLength {
         CSSLength(
@@ -1068,7 +1067,7 @@ final class Box {
         guard !raw.isEmpty, raw != "normal" else { return 0 }
         let parts = splitWhitespace(raw)
         let token = vertical ? (parts.first ?? raw) : (parts.dropFirst().first ?? parts.first ?? raw)
-        return length(token, basis) ?? 0
+        return max(0, length(token, basis) ?? 0)
     }
 
     func borderBoxLength(_ size: Double, extra: Double) -> Double {
@@ -1284,7 +1283,7 @@ final class Box {
     }
 
     func inheritsAnimatedProperty(_ key: String, from parent: Box, sheet: StyleSheet?) -> Bool {
-        if node.tag == "#text" { return true }
+        if node.tag == "#text" || key == "color" && cascadedStyle.hasDependentColor { return true }
         guard cascadedStyle[key] == parent.cascadedStyle[key] else { return false }
         guard let sheet, cascadedStyle[key] != nil else { return true }
         let source = isGenerated ? (node.parent ?? node) : node
@@ -1299,6 +1298,11 @@ final class Box {
             return own[key] != alt[key]
         }
         return own[key] == nil
+    }
+
+    /// The value of a property that `inheritsAnimatedProperty` allows.
+    func inheritedValue(of key: String, from parent: Box) -> String? {
+        key == "color" ? cascadedStyle.color(inheriting: parent.style[key]) : parent.style[key]
     }
 
     /// Apply main-thread animated style overrides without mutating `cascadedStyle`.
@@ -1323,8 +1327,9 @@ final class Box {
                 inheritsAnimatedProperty(key, from: parent, sheet: sheet)
             {
                 inheritedAnimatedBaseStyle.updateValue(original, forKey: key)
-                if style[key] != parent.style[key] {
-                    style[key] = parent.style[key]
+                let value = inheritedValue(of: key, from: parent)
+                if style[key] != value {
+                    style[key] = value
                     changedKeys.insert(key)
                 }
                 propagateKeys.insert(key)
@@ -1418,8 +1423,9 @@ final class Box {
                     if isNew {
                         child.inheritedAnimatedBaseStyle.updateValue(child.style[key], forKey: key)
                     }
-                    if child.style[key] != style[key] {
-                        child.style[key] = style[key]
+                    let value = child.inheritedValue(of: key, from: self)
+                    if child.style[key] != value {
+                        child.style[key] = value
                         childChanged.insert(key)
                     }
                     if isNew || childChanged.contains(key) {
@@ -1873,15 +1879,12 @@ final class Engine {
         if box.isLegacyFlexbox { wrapInlineChildren(of: box) }
     }
 
+    /// Whether a new viewport changes values that a box keeps. The cascade also computes the numbers.
     func hasViewportTypography(_ cascaded: ComputedStyle) -> Bool {
-        ["font-size", "line-height", "letter-spacing", "word-spacing", "text-indent"].contains { key in
-            guard let value = cascaded[key]?.lowercased() else { return false }
-            // Skip substring searches for absolute and font-relative lengths.
-            guard value.utf8.contains(where: { $0 == UInt8(ascii: "v") || $0 == UInt8(ascii: "q") })
-            else { return false }
-            return ["vw", "vh", "vi", "vb", "vmin", "vmax", "cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax"]
-                .contains { value.contains($0) }
-        }
+        cascaded.hasViewportNumbers
+            || ["font-size", "line-height", "letter-spacing", "word-spacing", "text-indent"].contains { key in
+                cascaded[key].map(CSSLength.dependsOnViewport) ?? false
+            }
     }
 
     private func buildBackdrop(for node: Node, parent: Box) -> Box? {
@@ -2012,7 +2015,8 @@ final class Engine {
             )
             .resolve(size, basis: parent?.fontSize ?? 16)
         {
-            style["font-size"] = "\(pixels)px"
+            // Only a calculation can be negative.
+            style["font-size"] = "\(max(0, pixels))px"
         }
         return style
     }
@@ -2142,6 +2146,7 @@ final class Engine {
                     )
                 }
                 box.cascadedStyle = updated
+                if updated.hasViewportNumbers { box.hasViewportTypography = true }
                 for property in changed {
                     if box.animatedBaseStyle[property] != nil {
                         box.animatedBaseStyle.updateValue(updated[property], forKey: property)
@@ -2151,7 +2156,7 @@ final class Engine {
                         box.inheritsAnimatedProperty(property, from: parent, sheet: sheet)
                     {
                         box.inheritedAnimatedBaseStyle.updateValue(updated[property], forKey: property)
-                        box.style[property] = parent.style[property]
+                        box.style[property] = box.inheritedValue(of: property, from: parent)
                     } else {
                         box.inheritedAnimatedBaseStyle.removeValue(forKey: property)
                         box.style[property] = updated[property]
@@ -2305,11 +2310,13 @@ final class Engine {
             box.padding = Edges()
         } else {
             let paddingFallback = box.value("padding", width) ?? 0
+            // Only a calculation can be negative. CSS Values 4 §10.12 clamps it.
+            func padding(_ side: String) -> Double { max(0, box.value(side, width) ?? paddingFallback) }
             box.padding = Edges(
-                top: box.value("padding-top", width) ?? paddingFallback,
-                right: box.value("padding-right", width) ?? paddingFallback,
-                bottom: box.value("padding-bottom", width) ?? paddingFallback,
-                left: box.value("padding-left", width) ?? paddingFallback
+                top: padding("padding-top"),
+                right: padding("padding-right"),
+                bottom: padding("padding-bottom"),
+                left: padding("padding-left")
             )
         }
         box.select?.addInsets(to: &box.padding)
