@@ -1003,22 +1003,24 @@ final class GPUCompositor {
                 }
             case .gradient(let gradient, let rect):
                 let gradientOrigin = gradient.origin * scale
+                let isConic = gradient.conicStartAngle != nil
                 let axis = gradient.direction ?? .zero
                 var stops = [gradient.pattern?.deviceGeometry(scale: scale) ?? .zero]
                 for stop in gradient.stops {
-                    stops.append(SIMD4(Float(stop.offset * scale), 0, 0, 0))
+                    let offset = isConic ? Float(stop.offset) : Float(stop.offset * scale)
+                    stops.append(SIMD4(offset, 0, 0, 0))
                     stops.append(stop.color)
                 }
                 let geometry = SIMD4<Float>(
                     Float(gradientOrigin.x),
                     Float(gradientOrigin.y),
-                    Float(axis.x),
-                    Float(axis.y)
+                    isConic ? Float(gradient.conicStartAngle ?? 0) : Float(axis.x),
+                    isConic ? 0 : Float(axis.y)
                 )
                 try encodeItem(
                     pixelRect(rect, scale: scale),
                     color: geometry,
-                    kind: .gradient,
+                    kind: isConic ? .conicGradient : .gradient,
                     parameterCount: gradient.stops.count,
                     lineWidth: gradient.repeating ? 1 : 0,
                     aspectRatio: Float(gradient.aspectRatio),

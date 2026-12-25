@@ -174,8 +174,11 @@ func normalizedBackgroundImage(_ token: String) -> String? {
             if !ColorMixSpace.extractFromGradientHeader(words).valid { return nil }
         }
         return token
+    case "conic-gradient", "repeating-conic-gradient":
+        guard token.last == ")" else { return nil }
+        let body = String(token[token.index(after: start)..<token.index(before: token.endIndex)])
+        return isValidConicGradient(body) ? token : nil
     case "image", "cross-fade", "element", "paint",
-        "conic-gradient", "repeating-conic-gradient",
         "-webkit-linear-gradient", "-webkit-repeating-linear-gradient",
         "-webkit-radial-gradient", "-webkit-repeating-radial-gradient",
         "-webkit-gradient":
@@ -183,6 +186,108 @@ func normalizedBackgroundImage(_ token: String) -> String? {
     default:
         return nil
     }
+}
+
+/// Parsed prelude of a CSS `conic-gradient()` or `repeating-conic-gradient()`.
+/// Grammar: `[ [ [ from <angle> ]? [ at <position> ]? ] || <color-interpolation-method> ]?`
+package struct ConicGradientHeader {
+    /// Start angle in turns (`0` = north / 12 o'clock, increasing clockwise).
+    package let startAngle: Double
+    package let position: CSSPosition?
+    package let colorSpace: ColorMixSpace?
+
+    /// Parses a comma-delimited gradient prelude if it starts with `from`, `at`, or `in`.
+    /// Returns `.some(header)` for a valid header, `.none` when the text is a color stop
+    /// (does not start with a prelude keyword), or throws nothing via the tuple flag.
+    package static func parse(_ prelude: String) -> (
+        header: ConicGradientHeader?, isHeader: Bool, valid: Bool
+    ) {
+        let words = splitWhitespace(prelude.lowercased())
+        guard let first = words.first else { return (nil, false, false) }
+        let hasPreludeKeyword = first == "from" || first == "at" || first == "in"
+        let hasIn = words.contains("in")
+        guard hasPreludeKeyword || hasIn else { return (nil, false, true) }
+
+        // Per CSS Images 4 §3.3.1, `in <color-interpolation-method>` cannot split `from` and `at`.
+        if let inIndex = words.firstIndex(of: "in"),
+            let fromIndex = words.firstIndex(of: "from"),
+            let atIndex = words.firstIndex(of: "at"),
+            fromIndex < inIndex && inIndex < atIndex
+        {
+            return (nil, true, false)
+        }
+
+        let extracted = ColorMixSpace.extractFromGradientHeader(words)
+        guard extracted.valid else { return (nil, true, false) }
+
+        var startAngle = 0.0
+        var position: CSSPosition?
+        var rest = extracted.remaining[...]
+        if rest.first == "from" {
+            rest.removeFirst()
+            guard let angleToken = rest.popFirst(),
+                let degrees = cssRawAngle(angleToken)
+            else { return (nil, true, false) }
+            startAngle = degrees / 360.0
+        }
+        if rest.first == "at" {
+            rest.removeFirst()
+            guard !rest.isEmpty, let parsed = CSSPosition(Array(rest), background: true) else {
+                return (nil, true, false)
+            }
+            position = parsed
+            rest.removeAll()
+        }
+        guard rest.isEmpty else { return (nil, true, false) }
+        return (
+            ConicGradientHeader(startAngle: startAngle, position: position, colorSpace: extracted.space),
+            true,
+            true
+        )
+    }
+}
+
+/// Parses an `<angle-percentage>` stop offset for conic gradients into turns (`100%` = `360deg` = `1`).
+package func conicStopOffset(_ token: String) -> Double? {
+    let lower = token.trimmingASCIIWhitespace().asciiLowercased
+    if lower.hasSuffix("%") {
+        guard let value = cssNumber(String(lower.dropLast())) else { return nil }
+        let turns = value / 100.0
+        return turns.isFinite ? turns : nil
+    }
+    guard let degrees = cssRawAngle(lower) else { return nil }
+    let turns = degrees / 360.0
+    return turns.isFinite ? turns : nil
+}
+
+private func isValidConicGradient(_ body: String) -> Bool {
+    guard !body.trimmingASCIIWhitespace().hasSuffix(",") else { return false }
+    var parts = splitTopLevel(body, separator: ",")
+    guard !parts.isEmpty else { return false }
+    let parsedHeader = ConicGradientHeader.parse(parts[0])
+    guard parsedHeader.valid else { return false }
+    if parsedHeader.isHeader {
+        parts.removeFirst()
+    }
+    var stopCount = 0
+    var previousWasHint = false
+    for part in parts {
+        let tokens = splitWhitespace(part)
+        guard let first = tokens.first else { return false }
+        let lowerFirst = first.lowercased()
+        if isColorToken(lowerFirst) {
+            guard tokens.count <= 3,
+                tokens.dropFirst().allSatisfy({ conicStopOffset($0) != nil })
+            else { return false }
+            stopCount += 1
+            previousWasHint = false
+        } else if tokens.count == 1, stopCount > 0, !previousWasHint, conicStopOffset(first) != nil {
+            previousWasHint = true
+        } else {
+            return false
+        }
+    }
+    return stopCount >= 2 && !previousWasHint
 }
 
 private func isBackgroundSizeToken(_ token: String) -> Bool {

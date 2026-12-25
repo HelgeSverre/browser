@@ -1255,6 +1255,163 @@ final class RendererTests: XCTestCase {
         XCTAssertEqual(rgbaBytes(metal), rgbaBytes(software))
     }
 
+    func testConicAndRepeatingConicGradientsMatchInBothRenderers() throws {
+        let document = HTMLParser.parse(
+            """
+            <!doctype html>
+            <body>
+              <div id="basic"></div>
+              <div id="rotated"></div>
+              <div id="shifted"></div>
+              <div id="hard"></div>
+              <div id="repeat"></div>
+              <div id="degen"></div>
+              <div id="polar"></div>
+              <div id="fade"></div>
+            </body>
+            """
+        )
+        let list = LayoutEngine.render(
+            document,
+            css: """
+                body { margin: 0; background: white; display: flex; flex-wrap: wrap; width: 164px; }
+                div { width: 41px; height: 41px; }
+                #basic { background-image: conic-gradient(red 0deg, lime 90deg, blue 180deg, yellow 270deg); }
+                #rotated { background-image: conic-gradient(from 90deg, red 0deg, lime 90deg, blue 180deg, yellow 270deg); }
+                #shifted { background-image: conic-gradient(at 25% 25%, red 0% 25%, blue 25% 50%, lime 50% 75%, yellow 75% 100%); }
+                #hard { background-image: conic-gradient(red 0% 25%, blue 25% 50%, lime 50% 100%); }
+                #repeat { background-image: repeating-conic-gradient(red 0deg 45deg, blue 45deg 90deg); }
+                #degen { background-image: repeating-conic-gradient(red 45deg, blue 45deg); }
+                #polar { background-image: conic-gradient(in hsl longer hue, red, blue); }
+                #fade { background-image: conic-gradient(transparent, red); }
+                """,
+            viewport: CGSize(width: 164, height: 82)
+        ).displayList
+
+        func check(_ image: CGImage) {
+            func sample(_ col: Int, _ row: Int, _ x: Int, _ y: Int) -> [UInt8] {
+                pixel(image, x: col * 41 + x, y: row * 41 + y)
+            }
+            // #basic: 0deg = north (red), 90deg = east (lime), 180deg = south (blue), 270deg = west (yellow).
+            XCTAssertEqual(sample(0, 0, 20, 4), [255, 0, 0, 255])
+            XCTAssertEqual(sample(0, 0, 36, 20), [0, 255, 0, 255])
+            XCTAssertEqual(sample(0, 0, 20, 36), [0, 0, 255, 255])
+            XCTAssertEqual(sample(0, 0, 4, 20), [255, 255, 0, 255])
+
+            // #rotated: from 90deg shifts start clockwise to east.
+            XCTAssertEqual(sample(1, 0, 36, 20), [255, 0, 0, 255])
+            XCTAssertEqual(sample(1, 0, 20, 36), [0, 255, 0, 255])
+            XCTAssertEqual(sample(1, 0, 4, 20), [0, 0, 255, 255])
+            XCTAssertEqual(sample(1, 0, 20, 4), [255, 255, 0, 255])
+
+            // #shifted: origin at 25% 25% (~10.25, 10.25).
+            XCTAssertEqual(sample(2, 0, 30, 2), [255, 0, 0, 255])
+            XCTAssertEqual(sample(2, 0, 30, 30), [0, 0, 255, 255])
+            XCTAssertEqual(sample(2, 0, 2, 30), [0, 255, 0, 255])
+            XCTAssertEqual(sample(2, 0, 2, 2), [255, 255, 0, 255])
+
+            // #hard: sharp quadrant fills.
+            XCTAssertEqual(sample(3, 0, 30, 10), [255, 0, 0, 255])
+            XCTAssertEqual(sample(3, 0, 30, 30), [0, 0, 255, 255])
+            XCTAssertEqual(sample(3, 0, 10, 30), [0, 255, 0, 255])
+            XCTAssertEqual(sample(3, 0, 10, 10), [0, 255, 0, 255])
+
+            // #repeat: 8 alternating 45deg wedges.
+            for (x, y, expected): (Int, Int, [UInt8]) in [
+                (26, 7, [255, 0, 0, 255]),
+                (34, 15, [0, 0, 255, 255]),
+                (34, 26, [255, 0, 0, 255]),
+                (26, 34, [0, 0, 255, 255]),
+                (15, 34, [255, 0, 0, 255]),
+                (7, 26, [0, 0, 255, 255]),
+                (7, 15, [255, 0, 0, 255]),
+                (15, 7, [0, 0, 255, 255]),
+            ] {
+                XCTAssertEqual(sample(0, 1, x, y), expected, "wedge at (\(x), \(y))")
+            }
+
+            // #degen: zero-period repeating conic renders solid average color (purple).
+            let degen = sample(1, 1, 10, 10)
+            XCTAssertEqual(degen[0], 128, accuracy: 1)
+            XCTAssertEqual(degen[1], 0)
+            XCTAssertEqual(degen[2], 128, accuracy: 1)
+            XCTAssertEqual(degen[3], 255)
+
+            // #polar: `in hsl longer hue` from red to blue passes through green at 180deg (south).
+            let polarMid = sample(2, 1, 20, 36)
+            XCTAssertLessThan(polarMid[0], 30)
+            XCTAssertGreaterThan(polarMid[1], 220)
+            XCTAssertLessThan(polarMid[2], 30)
+
+            // #fade: premultiplied alpha interpolation over white at 180deg has no dark fringe.
+            let fadeMid = sample(3, 1, 20, 36)
+            XCTAssertGreaterThan(fadeMid[0], 240)
+            XCTAssertGreaterThan(fadeMid[1], 110)
+            XCTAssertGreaterThan(fadeMid[2], 110)
+        }
+
+        let software = try SoftwareRenderer.render(list)
+        check(software)
+        try requireMetal()
+        let metal = try MetalRenderer().render(list)
+        check(metal)
+        let swBytes = rgbaBytes(software)
+        let mtBytes = rgbaBytes(metal)
+        XCTAssertEqual(mtBytes.count, swBytes.count)
+        var maxDiff = 0
+        var firstDiff = ""
+        for i in stride(from: 0, to: swBytes.count, by: 4) {
+            for c in 0..<4 {
+                let diff = abs(Int(mtBytes[i + c]) - Int(swBytes[i + c]))
+                if diff > maxDiff {
+                    maxDiff = diff
+                    if diff > 1 {
+                        let px = (i / 4) % software.width
+                        let py = (i / 4) / software.width
+                        firstDiff =
+                            "px=(\(px),\(py)) sw=\(Array(swBytes[i..<i+4])) mt=\(Array(mtBytes[i..<i+4]))"
+                    }
+                }
+            }
+        }
+        XCTAssertLessThanOrEqual(maxDiff, 1, firstDiff)
+
+        // Verify scale invariance (stop angles must not be multiplied by device scale).
+        let software2x = try SoftwareRenderer.render(list, scale: 2)
+        let metal2x = try MetalRenderer().render(list, scale: 2)
+        // #basic at 2x: 0deg=north (red), 90deg=east (lime), 180deg=south (blue), 270deg=west (yellow).
+        // Pixel center (40.5, 8.5) is 0.5px left of exact north (41.0), so allow slight stop blending.
+        func sample2x(_ col: Int, _ row: Int, _ x: Int, _ y: Int, in image: CGImage) -> [UInt8] {
+            pixel(image, x: (col * 41 + x) * 2, y: (row * 41 + y) * 2)
+        }
+        for image in [software2x, metal2x] {
+            let n = sample2x(0, 0, 20, 4, in: image)
+            let e = sample2x(0, 0, 36, 20, in: image)
+            let s = sample2x(0, 0, 20, 36, in: image)
+            let w = sample2x(0, 0, 4, 20, in: image)
+            XCTAssertGreaterThan(n[0], 240)
+            XCTAssertLessThan(n[2], 10)
+            XCTAssertGreaterThan(e[1], 240)
+            XCTAssertLessThan(e[0], 10)
+            XCTAssertGreaterThan(s[2], 240)
+            XCTAssertLessThan(s[1], 10)
+            XCTAssertGreaterThan(w[0], 240)
+            XCTAssertGreaterThan(w[1], 240)
+            // Hard stops and repeating 8-wedge pinwheel stay exact at 2x.
+            XCTAssertEqual(sample2x(3, 0, 30, 10, in: image), [255, 0, 0, 255])
+            XCTAssertEqual(sample2x(3, 0, 30, 30, in: image), [0, 0, 255, 255])
+            XCTAssertEqual(sample2x(0, 1, 26, 7, in: image), [255, 0, 0, 255])
+            XCTAssertEqual(sample2x(0, 1, 34, 15, in: image), [0, 0, 255, 255])
+            XCTAssertEqual(sample2x(0, 1, 34, 26, in: image), [255, 0, 0, 255])
+            XCTAssertEqual(sample2x(0, 1, 26, 34, in: image), [0, 0, 255, 255])
+        }
+        let sw2Bytes = rgbaBytes(software2x)
+        let mt2Bytes = rgbaBytes(metal2x)
+        XCTAssertEqual(mt2Bytes.count, sw2Bytes.count)
+        let maxDiff2x = zip(mt2Bytes, sw2Bytes).map { abs(Int($0) - Int($1)) }.max() ?? 0
+        XCTAssertLessThanOrEqual(maxDiff2x, 1)
+    }
+
     func testPropagatedBackgroundCanPaintBeyondAnEmptyPositioningBox() throws {
         let document = HTMLParser.parse("<body><div></div></body>")
         let red: [UInt8] = [255, 0, 0, 255]

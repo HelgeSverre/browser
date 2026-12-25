@@ -1023,6 +1023,8 @@ public struct Gradient: Sendable {
     /// Background tiling is independent of repetition within a gradient.
     public let pattern: TilePattern?
     public let stops: [(offset: Double, color: Color)]
+    /// Start angle in turns (`0` = north / 12 o'clock, clockwise) for conic gradients; `nil` otherwise.
+    public let conicStartAngle: Double?
 
     public init?(
         origin: SIMD2<Double>,
@@ -1030,10 +1032,13 @@ public struct Gradient: Sendable {
         repeating: Bool,
         stops: [(Double, Color)],
         aspectRatio: Double = 1,
-        pattern: TilePattern? = nil
+        pattern: TilePattern? = nil,
+        conicStartAngle: Double? = nil
     ) {
         guard pattern?.isValid != false, aspectRatio.isFinite && aspectRatio > 0,
             stops.count >= 2, origin.x.isFinite, origin.y.isFinite,
+            conicStartAngle?.isFinite != false,
+            conicStartAngle == nil || direction == nil,
             stops.allSatisfy({ $0.0.isFinite })
         else { return nil }
         self.origin = origin
@@ -1042,5 +1047,6 @@ public struct Gradient: Sendable {
         self.aspectRatio = aspectRatio
         self.pattern = pattern
         self.stops = stops
+        self.conicStartAngle = conicStartAngle
     }
 }
