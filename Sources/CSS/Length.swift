@@ -149,7 +149,7 @@ package struct CSSLength {
         return result
     }
 
-    fileprivate func dimension(_ value: Double, unit: String, percentageBasis: Double) -> Value? {
+    func dimension(_ value: Double, unit: String, percentageBasis: Double) -> Value? {
         switch unit.lowercased() {
         case "": return .number(value)
         case "px": return .length(value)
