@@ -1,3 +1,4 @@
+import CSS
 import CoreText
 import DOM
 import Foundation
@@ -131,5 +132,63 @@ struct GeneratedContentTests {
         )
         #expect(document.descendants.filter { $0.tag == "#generated" }.isEmpty)
         #expect(try #require(wide.frames[ObjectIdentifier(paragraph)]?.height) == paragraphFrame.height + 6)
+    }
+
+    @Test func quotesPropertyAndQuoteKeywordsTrackNestingDepth() throws {
+        for valid in ["auto", "none", #""[" "]""#, #""«" "»" "‹" "›""#, #"'"' '"'"#] {
+            #expect(StyleSheet.supports("quotes: \(valid)"))
+        }
+        for invalid in [#""only-one""#, #""a" "b" "c""#, "", "123", "bogus"] {
+            #expect(!StyleSheet.supports("quotes: \(invalid)"))
+        }
+        let sheet = StyleSheet(#"p { quotes: "[" "]"; quotes: "odd"; }"#, viewportWidth: 400)
+        #expect(sheet.style(for: Node(tag: "p"))["quotes"] == #""[" "]""#)
+
+        func renderedTexts(_ html: String, css: String = "") -> [String] {
+            LayoutEngine.render(
+                HTMLParser.parse(html),
+                css: "body { margin:0; font:16px Times } " + css,
+                viewport: CGSize(width: 300, height: 100)
+            ).displayList.commands.compactMap { command in
+                if case .text(let value, _, _, _, _) = command { return value }
+                return nil
+            }
+        }
+
+        // Default <q> quotes alternate typographic marks.
+        #expect(renderedTexts("<p><q>a<q>b</q>c</q></p>").joined() == "\u{201C}a\u{2018}b\u{2019}c\u{201D}")
+
+        // Custom quote pairs clamp to the last pair when nested deeper.
+        #expect(
+            renderedTexts(
+                "<p><q>a<q>b<q>c</q></q></q></p>",
+                css: #"p { quotes: "[" "]" "<" ">" }"#
+            ).joined() == "[a<b<c>>]"
+        )
+
+        // no-open-quote / no-close-quote advance depth without emitting marks.
+        #expect(
+            renderedTexts(
+                "<p><i>x</i></p>",
+                css: """
+                    p { quotes: "[" "]" "<" ">" }
+                    p::before { content: no-open-quote }
+                    i::before { content: open-quote }
+                    i::after { content: close-quote }
+                    p::after { content: no-close-quote }
+                    """
+            ).joined() == "<x>"
+        )
+
+        // quotes: none suppresses marks while still advancing quote depth for descendants.
+        #expect(
+            renderedTexts(
+                "<p><q class='outer'><q class='inner'>mid</q></q></p>",
+                css: """
+                    .outer { quotes: none }
+                    .inner { quotes: "{" "}" "(" ")" }
+                    """
+            ).joined() == "(mid)"
+        )
     }
 }
