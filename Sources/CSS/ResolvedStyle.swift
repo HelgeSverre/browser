@@ -136,6 +136,11 @@ package struct CSSResolvedStyle {
             let line = longhand(property.replacing("-width", with: "-style"), initial: "none").asciiLowercased
             return line == "none" || line == "hidden" ? "0px" : lineWidth(value)
         case "outline-width", "column-rule-width", "-webkit-text-stroke-width": return lineWidth(value)
+        case "stroke-width", "stroke-dashoffset", "cx", "cy", "r", "rx", "ry", "x", "y", "baseline-shift":
+            return userUnits(value)
+        case "stroke-dasharray":
+            guard value != "none", let dashes = svgLengthList(value) else { return value }
+            return dashes.map(userUnits).joined(separator: ", ")
         case "line-height" where box != nil:
             // CSS 2 §10.8.1: the used value of a number or percentage depends on the font size.
             if let number = CSSPropertyValue.primitive(value) {
@@ -184,7 +189,18 @@ package struct CSSResolvedStyle {
         let keyword = value.asciiLowercased
         let usesInk = keyword == "currentcolor" || (property == "caret-color" && keyword == "auto")
         if usesInk, property != "color" { return color(style["color"] ?? "black", for: "color") }
+        if property == "fill" || property == "stroke",
+            case .url(let url, let fallback)? = CSSPaintValue(value)
+        {
+            let server = "url(\(serializedCSSString(url)))"
+            return fallback.map { "\(server) \(color($0, for: property))" } ?? server
+        }
         return serializedCSSColor(value) ?? value
+    }
+
+    /// SVG 2 §8.9. A number in an SVG property is a length in user units.
+    private func userUnits(_ value: String) -> String {
+        cssNumber(value).map(Self.pixels) ?? absolute(value, zero: true)
     }
 
     private func lineWidth(_ value: String) -> String {
@@ -688,7 +704,8 @@ extension CSSResolvedStyle {
             ("justify-items", "legacy"),
             ("list-style-position", "outside"), ("list-style-type", "disc"),
             ("mask-composite", "add"), ("mask-mode", "match-source"), ("mask-type", "luminance"),
-            ("object-fit", "fill"), ("position", "static"), ("stroke-linecap", "butt"),
+            ("object-fit", "fill"), ("paint-order", "normal"), ("position", "static"),
+            ("stroke-linecap", "butt"),
             ("stroke-linejoin", "miter"), ("stroke-miterlimit", "4"), ("stroke-width", "1px"),
             ("tab-size", "8"), ("text-align-last", "auto"), ("text-decoration-style", "solid"),
             ("-webkit-line-clamp", "none"), ("-webkit-box-orient", "horizontal"),

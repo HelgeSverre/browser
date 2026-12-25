@@ -295,10 +295,12 @@ public struct StyleSheet: Sendable {
         )
     }
 
+    /// SVG `image` elements and every image a declaration can show.
     /// Include images in media and interaction rules which can become active
     /// without another document load. Font requests depend on shaped text.
     package func referencedImages(in nodes: [Node]) -> Set<String> {
         var imageValues: [String: Set<String>] = [:]
+        var svgImages = Set<String>()
         var pending: [RuleBucketKey: [(selector: Selector, declaration: Declaration)]] = [:]
 
         func collect(_ declarations: [Declaration], for selector: Selector? = nil) {
@@ -329,6 +331,7 @@ public struct StyleSheet: Sendable {
         }
         for node in nodes where node.isElement {
             if let style = node.attributeList["style"] { collect(CSSParser.declarations(style)) }
+            if let source = node.svgImageSource { svgImages.insert(source) }
             guard !pending.isEmpty else { continue }
             func drain(_ key: RuleBucketKey) {
                 guard pending[key] != nil else { return }
@@ -355,7 +358,7 @@ public struct StyleSheet: Sendable {
 
         // A URL in a custom property only becomes a potential image through
         // substitution. Consume each property once, even for cyclic definitions.
-        var images = Set<String>()
+        var images = svgImages
         var needed = imageProperties
         while let name = needed.popLast() {
             guard let values = imageValues.removeValue(forKey: name) else { continue }
@@ -1667,17 +1670,6 @@ package struct UserActionMatcher {
     }
 }
 
-private let svgPaintProperties: Set<String> = [
-    "fill", "fill-opacity", "fill-rule", "stroke", "stroke-opacity", "stroke-width",
-    "stroke-linecap", "stroke-linejoin", "stroke-miterlimit",
-]
-private let svgPresentationProperties = svgPaintProperties.union([
-    "color", "display", "visibility", "opacity",
-    "font-family", "font-size", "font-style", "font-weight", "text-anchor",
-    "letter-spacing", "word-spacing", "direction",
-])
-private let svgViewportProperties = svgPresentationProperties.union(["width", "height"])
-
 private let imageProperties = ["background-image", "mask-image", "list-style-image"]
 
 private func presentationDeclarations(_ node: Node) -> [Declaration] {
@@ -1686,30 +1678,6 @@ private func presentationDeclarations(_ node: Node) -> [Declaration] {
     case .svg: svgPresentation(node)
     default: []
     }
-}
-
-private func svgPresentation(_ node: Node) -> [Declaration] {
-    let properties = node.tag == "svg" ? svgViewportProperties : svgPresentationProperties
-    return properties.compactMap { name in
-        guard let raw = node[name], let value = svgPresentationValue(raw, for: name) else { return nil }
-        return Declaration(name: name, value: value, important: false)
-    }
-}
-
-/// SVG 2 §4. Unitless presentation lengths use user units, equivalent to
-/// CSS pixels in the outer viewport. CSS declarations still require units.
-package func svgPresentationValue(_ raw: String, for name: String) -> String? {
-    let text = CSSComponentScanner.strippingComments(raw[...]).trimmingASCIIWhitespaceSlice()
-    guard let value = CSSComponentScanner.declarationValue(text, custom: false), !value.important else {
-        return nil
-    }
-    if ["width", "height", "font-size"].contains(name), let number = cssNumber(value.text) {
-        return number >= 0 ? value.text + "px" : nil
-    }
-    if ["letter-spacing", "word-spacing"].contains(name), cssNumber(value.text) != nil {
-        return value.text + "px"
-    }
-    return CSSPropertyValue.normalized(value.text, for: name)
 }
 
 let inheritedProperties = svgPaintProperties.union([
@@ -1723,7 +1691,7 @@ let inheritedProperties = svgPaintProperties.union([
     "text-underline-offset", "text-underline-position",
     "word-spacing", "word-break", "overflow-wrap", "line-break", "hyphens", "hyphenate-character",
     "list-style", "list-style-image", "list-style-position", "list-style-type", "quotes",
-    "image-rendering", "text-anchor",
+    "image-rendering", "text-anchor", "dominant-baseline",
 ])
 
 enum CSSWideKeyword: UInt8, Sendable {

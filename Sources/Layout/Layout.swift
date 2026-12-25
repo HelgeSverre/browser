@@ -398,20 +398,29 @@ public final class LayoutEngine {
             var changedIDs = Set<ObjectIdentifier>()
             var ancestorIDs = Set<ObjectIdentifier>()
             var invalidatedSVG = Set<ObjectIdentifier>()
-            for node in changed {
-                let id = ObjectIdentifier(node)
-                changedIDs.insert(id)
+            func addAncestors(of node: Node) {
                 var current = node.flatTreeParent
                 while let ancestor = current {
                     let ancestorID = ObjectIdentifier(ancestor)
                     if !ancestorIDs.insert(ancestorID).inserted { break }
                     current = ancestor.flatTreeParent
                 }
+            }
+            for node in changed {
+                changedIDs.insert(ObjectIdentifier(node))
+                addAncestors(of: node)
                 // SVG descendants have no boxes of their own. Repaint the enclosing image.
                 if node.namespace == .svg,
                     let svg = node.elementAncestors.last(where: { $0.tag == "svg" })
                 {
                     invalidatedSVG.insert(ObjectIdentifier(svg))
+                }
+            }
+            if !invalidatedSVG.isEmpty, engine.sharesSVGElements {
+                root.visitStyleTree { box in
+                    guard box.dependsOnOtherSVG else { return }
+                    invalidatedSVG.insert(ObjectIdentifier(box.node))
+                    addAncestors(of: box.node)
                 }
             }
             update = Engine.PaintStyleUpdate(changedIDs: changedIDs, ancestorIDs: ancestorIDs)
@@ -846,12 +855,20 @@ final class Box {
     var color: Color
     private(set) var visitedInk: Color?
     var image: DecodedImage?
+    /// Whether the bitmap of an `svg` element shows other images, which can still arrive.
+    var dependsOnSVGImages = false
+    /// Whether the bitmap of an `svg` element has lengths in units of the viewport.
+    var dependsOnViewport = false
+    /// Whether that bitmap shows elements of another `svg` element.
+    var dependsOnOtherSVG = false
+    /// The border-box height that a flex container with a definite height stretches the item to.
+    var stretchedHeight: Double?
     // A flex automatic minimum can depend on image content even when
     // both of the element's dimensions are definite.
     var measuredIntrinsicWidth = false
     var select: SelectControl?
     private(set) var canvasSize: CGSize?
-    private let autoSizes: Bool
+    let autoSizes: Bool
     var embedsDocument: Bool {
         node.tag == "iframe" || node.objectRepresentation == .document
     }
@@ -870,9 +887,14 @@ final class Box {
         // A video is replaced even before metadata and its first frame arrive.
         // Its fallback object size reserves a stable surface for the player.
         if node.tag == "video", image == nil { return (CGSize(width: 300, height: 150), nil) }
-        if node.tag == "svg" { return SVGImage.inlineDimensions(node, lengths: lengths) }
+        if node.tag == "svg" {
+            let natural = SVGNaturalSize(node, lengths: lengths)
+            return (natural.size, natural.ratio)
+        }
         guard let size = canvasSize ?? image?.naturalSize else { return nil }
-        let ratio: Double? = size.width > 0 && size.height > 0 ? size.width / size.height : nil
+        let hasRatio =
+            size.width > 0 && size.height > 0 && (canvasSize != nil || image?.hasNaturalRatio == true)
+        let ratio: Double? = hasRatio ? size.width / size.height : nil
         return (size, ratio)
     }
 
@@ -1531,11 +1553,13 @@ final class Engine {
         let width: Double
         let percentagesAreAuto: Bool
         let maxContent: Bool
+        var height: Double?
     }
 
     struct MinimumWidthKey: Hashable {
         let box: ObjectIdentifier
         let width: Double
+        var height: Double?
     }
 
     var fonts: FontBook
@@ -1545,6 +1569,9 @@ final class Engine {
     var columnMinimums: [ObjectIdentifier: (width: Double, height: Double)] = [:]
     var intrinsicWidths: [IntrinsicWidthKey: Double] = [:]
     var minimumWidths: [MinimumWidthKey: Double] = [:]
+    var definiteHeight = DefiniteHeight()
+    /// Whether any `svg` box has shown elements of another one.
+    var sharesSVGElements = false
     private var prepareGeneration: UInt64 = 0
     /// Counts the changes that can leave the unused contents of a query container out of date.
     private var cascadeGeneration: UInt64 = 0
@@ -1601,6 +1628,7 @@ final class Engine {
             return build(box.node, parent: parent)
         }
         if parent == nil { topLayerBoxes.removeAll(keepingCapacity: true) }
+        if box.dependsOnViewport, box.viewport != viewport { box.image = nil }
         box.viewport = viewport
         box.frame = .zero
         box.ellipsized = nil
@@ -2305,28 +2333,52 @@ final class Engine {
         box.measuredIntrinsicWidth = true
         // The unwrapped advance of a text node has no containing-block dependencies.
         let isText = box.node.tag == "#text"
-        let key = IntrinsicWidthKey(
-            box: ObjectIdentifier(box),
+        let id = ObjectIdentifier(box)
+        var key = IntrinsicWidthKey(
+            box: id,
             width: isText ? 0 : width,
             percentagesAreAuto: isText || percentagesAreAuto,
-            maxContent: !isText && maxContent
+            maxContent: !isText && maxContent,
+            height: definiteHeight.key(for: id)
         )
         if let cached = intrinsicWidths[key] { return cached }
-        let result: Double
         if isText {
-            result = preferredInlineWidth(of: box, width: width, percentagesAreAuto: percentagesAreAuto)
+            let result = preferredInlineWidth(of: box, width: width, percentagesAreAuto: percentagesAreAuto)
             intrinsicWidths[key] = result
             return result
         }
+        let (result, usesHeight) = measuring(box) { height in
+            measureContentWidth(
+                of: box,
+                width: width,
+                height: height,
+                percentagesAreAuto: percentagesAreAuto,
+                maxContent: maxContent
+            )
+        }
+        if usesHeight { key.height = definiteHeight.value }
+        intrinsicWidths[key] = result
+        return result
+    }
+
+    private func measureContentWidth(
+        of box: Box,
+        width: Double,
+        height: Double?,
+        percentagesAreAuto: Bool,
+        maxContent: Bool
+    ) -> Double {
         let avail = max(0, width - box.extras.width)
         var preferred = 0.0
+        let ratio = box.preferredRatio
+        if ratio != nil, box.usesPercentageHeight { definiteHeight.isUsed = true }
         if box.isQueryContainer {
             // CSS Containment 3 §2.1: inline-size / size query containers apply
             // inline-axis size containment, so descendants do not contribute to
             // their intrinsic inline size.
             preferred = 0
-        } else if let ratio = box.preferredRatio,
-            let height = box.dimension("height", 0, percentagesAreAuto: true)
+        } else if let ratio,
+            let height = box.dimension("height", height ?? 0, percentagesAreAuto: height == nil)
         {
             preferred = max(0, ratio.width(forHeight: height) - box.extras.width)
         } else if let control = box.select {
@@ -2335,6 +2387,8 @@ final class Engine {
             preferred = box.textControlWidth
         } else if let size = box.nativeControlSize {
             preferred = size.width
+        } else if let width = box.widthFromRatio(filling: 0, height: height) {
+            preferred = width - box.extras.width
         } else if let size = box.naturalDimensions?.size {
             preferred = size.width
         } else if let embeddedViewportSize = box.embeddedViewportSize {
@@ -2358,13 +2412,11 @@ final class Engine {
                 constraint: maxContent ? .maxContent : .available
             )
         }
-        result = box.clampWidth(
+        return box.clampWidth(
             preferred + box.extras.width,
             in: width,
             defaultMax: maxContent ? .infinity : width
         )
-        intrinsicWidths[key] = result
-        return result
     }
 
     /// Fit a prepared box to its content. A fit-content maximum must measure
@@ -2375,6 +2427,7 @@ final class Engine {
         available: Double,
         percentagesAreAuto: Bool = false
     ) -> Double {
+        if let filled = box.widthFromRatio(filling: available, height: definiteHeight.value) { return filled }
         let maximum = intrinsicContentWidth(
             of: box,
             width: width,
@@ -2401,12 +2454,12 @@ final class Engine {
     func minimumContentWidth(of box: Box, width: Double) -> Double {
         box.measuredIntrinsicWidth = true
         let isText = box.node.tag == "#text"
-        let key = MinimumWidthKey(box: ObjectIdentifier(box), width: isText ? 0 : width)
+        let id = ObjectIdentifier(box)
+        var key = MinimumWidthKey(box: id, width: isText ? 0 : width, height: definiteHeight.key(for: id))
         if let cached = minimumWidths[key] { return cached }
-        let result: Double
         if isText {
             var start = TextIndent.LineStart.first
-            result = minimumTextWidth(box, indent: TextIndent(box, basis: 0), start: &start)
+            let result = minimumTextWidth(box, indent: TextIndent(box, basis: 0), start: &start)
             minimumWidths[key] = result
             return result
         }
@@ -2422,13 +2475,17 @@ final class Engine {
             // contribution, so `max-width: 100%` lets its container shrink.
             if box.isReplaced, box["width"].contains("%") || box["max-width"].contains("%") {
                 let compressed = box["width"].contains("%") ? box.dimension("width", 0) ?? natural : natural
-                result = box.clampWidth(compressed, in: 0)
-            } else {
-                result = natural
+                return box.clampWidth(compressed, in: 0)
             }
-            minimumWidths[key] = result
-            return result
+            return natural
         }
+        let (result, usesHeight) = measuring(box) { _ in measureMinimumContentWidth(of: box, width: width) }
+        if usesHeight { key.height = definiteHeight.value }
+        minimumWidths[key] = result
+        return result
+    }
+
+    private func measureMinimumContentWidth(of box: Box, width: Double) -> Double {
         let available = max(0, width - box.extras.width)
         var content = 0.0
         if box.isQueryContainer {
@@ -2459,9 +2516,7 @@ final class Engine {
                 content = max(content, childWidth + child.margin.horizontal)
             }
         }
-        result = box.clampWidth(content + box.extras.width, in: width)
-        minimumWidths[key] = result
-        return result
+        return box.clampWidth(content + box.extras.width, in: width)
     }
 
     func layoutDocument(_ root: Box) {
@@ -2478,6 +2533,7 @@ final class Engine {
         columnMinimums.removeAll(keepingCapacity: true)
         intrinsicWidths.removeAll(keepingCapacity: true)
         minimumWidths.removeAll(keepingCapacity: true)
+        definiteHeight.dependents.removeAll(keepingCapacity: true)
         if capitalizesText { markWordStarts(in: root) }
         layout(root, width: viewport.width, height: viewport.height)
         if hasAbsoluteBoxes || hasFixedBoxes { positionOutOfFlowBoxes(in: root) }
@@ -2485,23 +2541,29 @@ final class Engine {
         columnMinimums.removeAll(keepingCapacity: true)
         intrinsicWidths.removeAll(keepingCapacity: true)
         minimumWidths.removeAll(keepingCapacity: true)
+        definiteHeight.dependents.removeAll(keepingCapacity: true)
         // Flex and grid can measure an item several times. Clamp positions only
         // against the final geometry, never against a speculative measurement.
         root.propagateOverflowToViewport(offsets: scrollOffsets)
         root.resolveOverflow(offsets: scrollOffsets)
         timeline?.updateReferenceBoxes(root)
-        if !fonts.demand.sources.isEmpty {
-            requestFonts?(fonts.demand.sources)
-            fonts.demand.sources.removeAll(keepingCapacity: true)
-        }
+        requestPendingFonts()
+    }
+
+    func requestPendingFonts() {
+        guard !fonts.demand.sources.isEmpty else { return }
+        requestFonts?(fonts.demand.sources)
+        fonts.demand.sources.removeAll(keepingCapacity: true)
     }
 
     private func intrinsicKeywordWidth(of box: Box, width: Double, available: Double) -> Double? {
         switch box["width"].lowercased() {
         case "max-content":
-            return intrinsicContentWidth(of: box, width: width, percentagesAreAuto: false, maxContent: true)
+            return box.widthFromRatio(filling: available, height: definiteHeight.value)
+                ?? intrinsicContentWidth(of: box, width: width, percentagesAreAuto: false, maxContent: true)
         case "min-content":
-            return minimumContentWidth(of: box, width: width)
+            return box.widthFromRatio(filling: available, height: definiteHeight.value)
+                ?? minimumContentWidth(of: box, width: width)
         case "fit-content":
             return shrinkToFit(box, width: width, available: available, percentagesAreAuto: true)
         default:
@@ -2521,6 +2583,9 @@ final class Engine {
         parent: BlockParent? = nil
     ) {
         guard NativeStackLimit().hasSpace else { return }
+        let outerHeight = definiteHeight.value
+        defer { definiteHeight.value = outerHeight }
+        definiteHeight.value = height
         prepare(box, width: width)
         box.overflowExtent = .zero
         box.startOverflow = 0
@@ -2548,6 +2613,8 @@ final class Engine {
         var outer: Double
         if let resolved = specifiedWidth ?? transferredWidth {
             outer = resolved
+        } else if let filled = box.widthFromRatio(filling: available, height: height) {
+            outer = filled
         } else if fitContentWidth {
             outer = fittedWidth
         } else if box.isTable || box.display.hasPrefix("inline-") || box.isReplaced
@@ -2590,6 +2657,10 @@ final class Engine {
             resizeContainer(box, to: (width: w, height: actualHeight))
         }
         let flowButton = box.isFlowButton
+        // CSS 2 §10.1 & §10.5: the root element's containing block is the
+        // initial containing block, whose dimensions match the viewport.
+        let childHeight = box.node.tag == "#document" ? height : h
+        definiteHeight.value = box.isGrid || box.isTable ? nil : childHeight
         var natural = 0.0
         if box.node.tag == "#text" {
             natural = inline([.box(box, nil)], in: box, y: 0, width: w)
@@ -2608,9 +2679,6 @@ final class Engine {
         } else if box.isTable {
             natural = table(box, width: w)
         } else {
-            // CSS 2 §10.1 & §10.5: the root element's containing block is the
-            // initial containing block, whose dimensions match the viewport.
-            let childHeight = box.node.tag == "#document" ? height : h
             natural = blockWithFloats(box, width: w, height: childHeight, parent: flowButton ? nil : parent)
             if box.select != nil || box.node.isButtonInput, box.children.isEmpty {
                 natural = box.lineHeight
@@ -2674,6 +2742,8 @@ final class Engine {
         let fixed = child.positioning == .fixed
         let w = area.width
         let h = area.height
+        definiteHeight.value = h
+        defer { definiteHeight.value = nil }
         prepare(child, width: w)
         let margin = child.margin
         var left = child.value("left", w)
@@ -2692,12 +2762,14 @@ final class Engine {
         let width =
             intrinsicKeywordWidth(of: child, width: w, available: availableWidth)
             ?? child.dimension("width", w)
-            ?? (left != nil && right != nil && autoWidth
+            // CSS 2 §10.3.8 & §10.6.5: a replaced element keeps its own size between two offsets.
+            ?? (left != nil && right != nil && autoWidth && !child.isReplaced
                 ? w - (left ?? 0) - (right ?? 0) - margin.horizontal
                 : shrinkToFit(child, width: w, available: w - (left ?? 0) - (right ?? 0) - margin.horizontal))
         let autoHeight = child["height"].isEmpty || child["height"] == "auto"
         let height =
-            top != nil && bottom != nil && autoHeight ? h - (top ?? 0) - (bottom ?? 0) - margin.vertical : nil
+            top != nil && bottom != nil && autoHeight && !child.isReplaced
+            ? h - (top ?? 0) - (bottom ?? 0) - margin.vertical : nil
         let constrained = child.clampWidth(width, in: w, defaultMax: width)
         layout(child, width: w, height: h, forcedWidth: constrained, forcedHeight: height)
         var resolvedMargin = margin

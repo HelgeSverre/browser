@@ -1235,10 +1235,10 @@ private struct InlineLineAccumulator {
         endsParagraph: Bool = false
     ) {
         guard resume(at: item) else { return }
-        if case .atomic(let box, _, _) = item, box.frame.size == .zero {
+        if case .atomic(let box, _, _) = item, box.frame.size == .zero || box.usesPercentageHeight {
             // Atomic inline boxes establish their own formatting context. Text
             // nodes never reach this path, which prevents recursive text layout.
-            engine.layout(box, width: width)
+            engine.layout(box, width: width, height: engine.definiteHeight.value)
         }
         let itemWidth = measure(item)
         let kern = item.text == nil ? 0 : engine.kerning(from: precedingText, to: item.text)

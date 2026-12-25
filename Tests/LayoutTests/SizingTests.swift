@@ -1,3 +1,4 @@
+import CSS
 import CoreGraphics
 import DOM
 import Graphics
@@ -141,6 +142,95 @@ import Testing
             viewport: CGSize(width: 400, height: 200)
         )
         #expect(result.frames[ObjectIdentifier(svg)]?.size == CGSize(width: width, height: height))
+    }
+
+    /// The container is 200 wide and the natural ratio is 4.
+    @Test(
+        "An SVG with only a ratio fills the available width",
+        arguments: [
+            ("", "", 200, 50),
+            ("", "display:block", 200, 50),
+            ("", "display:block; padding:10px", 200, 65),
+            ("", "width:50%", 100, 25),
+            ("", "max-width:100px", 100, 25),
+            ("", "height:20px", 80, 20),
+            ("", "max-height:20px", 80, 20),
+            ("", "min-height:60px", 240, 60),
+            ("", "float:left", 200, 50),
+            ("position:relative", "position:absolute; left:10px; right:30px", 160, 40),
+            ("display:flex; align-items:start", "", 200, 50),
+            ("display:grid", "", 200, 50),
+            // The width of these containers depends on the image, which contributes nothing.
+            ("float:left; width:auto", "", 0, 0),
+            // A definite height decides the width through the ratio.
+            ("height:20px", "height:100%", 80, 20),
+            ("height:20px", "max-height:100%", 80, 20),
+            ("height:20px", "display:block; height:50%", 40, 10),
+            ("display:inline-block; width:auto; height:20px", "height:100%", 80, 20),
+            ("position:relative; height:20px", "position:absolute; height:100%", 80, 20),
+            ("position:relative; height:20px", "position:absolute; inset:0", 200, 50),
+            ("display:flex; height:20px", "", 80, 20),
+            ("display:flex; height:20px", "flex-shrink:0; margin:5px 0", 40, 10),
+            ("display:flex; height:20px; align-items:center", "", 200, 50),
+            ("display:flex; height:20px; align-items:center", "height:100%", 80, 20),
+            ("display:inline-flex; width:auto; height:20px", "", 80, 20),
+            ("display:inline-flex; width:auto; height:20px; align-items:center", "height:100%", 80, 20),
+            // An item with hidden overflow can shrink below the 320 of its ratio.
+            ("display:flex; height:80px", "", 200, 80),
+            ("display:flex; height:80px", "overflow:visible", 320, 80),
+            ("display:flex; align-items:start", "overflow:visible; flex:0 0 0px; width:24px", 24, 6),
+            ("display:flex; align-items:start", "overflow:visible; flex:0 0 0px", 200, 50),
+        ]
+    )
+    func ratioOnlySVG(container: String, style: String, width: Double, height: Double) throws {
+        let document = HTMLParser.parse(
+            "<div style='width:200px; \(container)'><svg viewBox='0 0 40 10' style='\(style)'></svg></div>"
+        )
+        let svg = try #require(document.descendants.first { $0.tag == "svg" })
+        let result = LayoutEngine.render(
+            document,
+            css: "body { margin:0 }",
+            viewport: CGSize(width: 400, height: 200)
+        )
+        #expect(result.frames[ObjectIdentifier(svg)]?.size == CGSize(width: width, height: height))
+    }
+
+    @Test func imageWithOnlyARatioFillsTheAvailableWidth() throws {
+        let document = HTMLParser.parse("<img src='a'><img src='a' style='width:60px'>")
+        let context = try #require(
+            CGContext(
+                data: nil,
+                width: 4,
+                height: 1,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )
+        )
+        var image = DecodedImage(
+            bitmap: try #require(context.makeImage()),
+            naturalSize: CGSize(width: 300, height: 75)
+        )
+        image.hasIntrinsicDimensions = false
+        let result = LayoutEngine(
+            document,
+            sheet: StyleSheet(
+                author: "body { margin:0 } img { display:block }",
+                userAgent: "",
+                viewportWidth: 400
+            ),
+            viewport: CGSize(width: 400, height: 200),
+            images: ["a": image],
+            fontSources: [],
+            scale: 1,
+            scrollbarStyle: .overlay
+        )
+        .paint(scroll: 0)
+        let sizes = document.descendants.filter { $0.tag == "img" }.compactMap {
+            result.frames[ObjectIdentifier($0)]?.size
+        }
+        #expect(sizes == [CGSize(width: 400, height: 100), CGSize(width: 60, height: 15)])
     }
 
     @Test func replacedElementPrefersItsNaturalRatioOnlyWithAuto() throws {

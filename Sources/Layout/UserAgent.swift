@@ -43,6 +43,7 @@ let userAgentCSS = """
     strong,b,th,h1,h2,h3,h4,h5,h6 { font-weight:bold }
     i,em,address { font-style:italic }
     a[href] { color:#0000ee; text-decoration:underline }
+    svg a[href] { color:inherit; text-decoration:none }
     u,ins { text-decoration:underline }
     s,strike,del { text-decoration:line-through }
     pre,code,kbd,samp { font-family:monospace }

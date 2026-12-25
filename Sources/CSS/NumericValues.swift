@@ -329,7 +329,7 @@ enum CSSPropertyValue {
         case "counter-reset", "counter-increment", "counter-set":
             return CounterChange.normalized(input, for: name)
         default:
-            return input
+            return normalizedSVG(input, for: name)
         }
     }
 

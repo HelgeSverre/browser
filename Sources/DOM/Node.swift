@@ -211,6 +211,8 @@ public final class Node: DOMEventTarget {
     package var measureDispatch: ((DOMEvent, Node) -> (() -> Void)?)?
     package var compilePattern: ((DOMString) -> ((DOMString) -> Bool)?)?
     package var isAbsoluteURL: ((String) -> Bool)?
+    /// The fragment of a URL reference that resolves to this document, or nil for any other.
+    package var sameDocumentFragment: ((String) -> String?)?
     private var customElementDefined = false
 
     /// DOM #concept-element-defined. Built-in elements are defined, while autonomous
@@ -428,6 +430,19 @@ public final class Node: DOMEventTarget {
             default: nil
             }
         return source?.isEmpty == false ? source : nil
+    }
+
+    /// SVG 2 §16.1.6. The deprecated attribute applies only without the current one.
+    package var svgReference: String? {
+        self["href"] ?? attributeList[QualifiedName("href", namespace: QualifiedName.xlink)]
+    }
+
+    /// The image that an SVG `image` element shows.
+    package var svgImageSource: String? {
+        guard namespace == .svg, tag == "image", let source = svgReference, !source.isEmpty else {
+            return nil
+        }
+        return source
     }
 
     // Network-backed objects resolve their representation from the response.

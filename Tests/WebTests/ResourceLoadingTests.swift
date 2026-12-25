@@ -1608,6 +1608,41 @@ struct ResourceLoadingTests {
         #expect(!DynamicCSSImageProtocol.paths.contains("/denied.svg"))
     }
 
+    @Test("SVG content requests its fonts and images, and paints an image that arrives later")
+    func svgContentResources() async throws {
+        DynamicCSSImageProtocol.reset()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [DynamicCSSImageProtocol.self]
+        let session = BrowserSession(configuration: configuration)
+        let page = Page(
+            html: """
+                <style>@font-face { font-family: Face; src:url(/face.ttf) } svg { font-family: Face }</style>
+                <svg width="20" height="20"><text y="20">A</text><image href="/first.svg"/></svg>
+                <script>setTimeout(() => document.querySelector('image').setAttribute('href', '/later.svg'), 0)</script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        let viewport = LayoutViewport(size: CGSize(width: 120, height: 120))
+        try await page.prepare(session: session, viewport: viewport)
+        #expect(DynamicCSSImageProtocol.paths.sorted() == ["/face.ttf", "/first.svg"])
+
+        var layout: LayoutEngine? = page.makeLayout(viewport: viewport.size)
+        _ = layout?.paint(scroll: 0)
+        try await drainImports(on: page, session: session) { _ = $0.applyLayout(to: &layout) }
+        #expect(DynamicCSSImageProtocol.paths.contains("/later.svg"))
+        let list = (layout ?? page.makeLayout(viewport: viewport.size)).paint(scroll: 0).displayList
+        let bitmap = try #require(
+            list.commands.compactMap { command -> CGImage? in
+                guard case .image(let bitmap, _, _) = command else { return nil }
+                return bitmap
+            }.first
+        )
+        let bytes = try #require(bitmap.dataProvider?.data) as Data
+        let start = 5 * bitmap.bytesPerRow + 5 * 4
+        #expect(Array(bytes[start..<start + 4]) == [0, 170, 0, 255])
+    }
+
     @Test("Font preloads fetch independently of layout and feed late matching rules")
     func fontPreload() async throws {
         ResourceSelectionProtocol.reset()

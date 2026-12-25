@@ -376,6 +376,47 @@ struct FlexTests {
         #expect(frames[2].width == frames[1].width + 7 + 10)
     }
 
+    /// The row is 40 high and the ratio is 2.
+    @Test(
+        "A row with a definite height transfers it through the ratio of a stretched item",
+        arguments: [
+            ("", "", 80, 40), ("width:50px", "", 80, 40), ("", "max-height:30px", 60, 30),
+            ("", "margin:5px 0", 60, 30), ("", "max-width:50px", 50, 40), ("", "width:10px", 10, 40),
+            ("align-items:start", "", 0, 0), ("flex-wrap:wrap", "", 0, 40), ("", "margin:auto 0", 0, 0),
+            ("height:auto", "", 0, 0),
+        ]
+    )
+    func stretchedRatio(row: String, item: String, width: Double, height: Double) throws {
+        let document = HTMLParser.parse("<main style='\(row)'><i style='\(item)'></i></main>")
+        let element = try #require(document.descendants.first { $0.tag == "i" })
+        let result = LayoutEngine.render(
+            document,
+            css: "main { display:flex; width:200px; height:40px } i { aspect-ratio:2 }",
+            viewport: CGSize(width: 400, height: 200)
+        )
+        #expect(result.frames[ObjectIdentifier(element)]?.size == CGSize(width: width, height: height))
+    }
+
+    @Test("Stretched items give their contents a definite height for measurement", arguments: [20, 60])
+    func stretchedContents(height: Int) throws {
+        let document = HTMLParser.parse("<main><div><p><i></i></p></div><section><i></i></section></main>")
+        let engine = LayoutEngine(
+            document,
+            css: """
+                main { display:flex; height:\(height)px } section { display:flex } p { height:50%; margin:0 }
+                i { display:inline-block; aspect-ratio:2 } p i { height:100% }
+                """,
+            viewport: CGSize(width: 400, height: 200),
+            images: [:],
+            fonts: [:]
+        )
+        let frames = engine.paint(scroll: 0).frames
+        let widths = ["div", "section"].compactMap { tag in
+            document.descendants.first { $0.tag == tag }.flatMap { frames[ObjectIdentifier($0)]?.width }
+        }
+        #expect(widths == [CGFloat(height), CGFloat(height * 2)])
+    }
+
     @Test("Non-stretched flex column items fit their contents", arguments: [280, 460])
     func columnCrossSize(width: Int) throws {
         let document = HTMLParser.parse(

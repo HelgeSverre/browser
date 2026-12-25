@@ -1161,14 +1161,7 @@ private final class PaintPass {
             // A scale change rebuilds the box. During reflow distinct
             // CSS viewport sizes can share the same bitmap dimensions.
             if box.image?.naturalSize != content.size {
-                box.image = SVGImage.rasterize(
-                    box.node,
-                    size: content.size,
-                    scale: scale,
-                    currentColor: box.color,
-                    sheet: engine.sheet,
-                    rootStyle: box.style
-                ).map { DecodedImage(bitmap: $0, naturalSize: content.size) }
+                engine.rasterizeSVG(box, size: content.size, scale: scale)
             }
             if let bitmap = box.image?.bitmap {
                 // Draw one bitmap pixel per backing pixel. Clip excess
