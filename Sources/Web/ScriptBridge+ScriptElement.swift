@@ -125,7 +125,7 @@ extension ScriptBridge {
         guard
             parent.tag == "script"
                 || inserted.contains(where: { node in
-                    node.tag == "script" || node.tag == "video" || node.shadowRoot != nil
+                    ["script", "video", "dialog"].contains(node.tag) || node.shadowRoot != nil
                         || node.children.contains(where: { $0.isElement })
                 })
         else { return }
@@ -133,6 +133,7 @@ extension ScriptBridge {
         prepareInsertedScript(parent)
         Node.forEachShadowIncluding(inserted) { node in
             if node.tag == "video", node.namespace == .html { _ = video.element(for: node) }
+            if node.isHTMLDialog, node["open"] != nil { node.recordDialogOpening() }
             prepareInsertedScript(node)
         }
     }

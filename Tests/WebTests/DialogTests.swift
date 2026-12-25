@@ -822,8 +822,8 @@ import Testing
         let page = Page(
             html: """
                 <dialog id=a closedby=any open></dialog><dialog id=b closedby=any></dialog>
-                <dialog id=c closedby=any></dialog><dialog id=d></dialog>
-                <script>c.show(); b.show()</script>
+                <dialog id=c closedby=any></dialog><dialog id=d></dialog><div id=e></div>
+                <script>c.show(); b.show(); e.innerHTML = '<dialog id=f closedby=any open></dialog>'; e.append(a)</script>
                 """,
             url: origin
         )
@@ -838,7 +838,7 @@ import Testing
                 .joined()
         }
         var states = [open()]
-        for _ in 0..<3 {
+        for _ in 0..<4 {
             for phase in [DocumentInput.PointerPhase.down, .up] {
                 let input = DocumentInput(
                     documentID: ObjectIdentifier(page.document),
@@ -848,7 +848,8 @@ import Testing
             }
             states.append(open())
         }
-        #expect(states == ["abc", "ac", "a", ""])
+        // The one that a script inserts last closes first.
+        #expect(states == ["bcfa", "bcf", "bc", "c", ""])
     }
 
     @Test func modalDialogExcludesBackgroundTextFromFindAndSelection() async throws {

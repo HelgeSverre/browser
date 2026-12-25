@@ -77,7 +77,8 @@ extension Node {
         nodeDocument?.removeModalDialog(self)
     }
 
-    func recordDialogOpening() {
+    /// HTML §4.11.4 "dialog setup steps". An open dialog that a script inserts becomes the topmost one.
+    package func recordDialogOpening() {
         guard let document = nodeDocument else { return }
         document.dialogOpenings += 1
         if dialogState == nil { dialogState = DialogState() }
