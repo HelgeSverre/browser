@@ -204,6 +204,89 @@ import Testing
         }
     }
 
+    @Test("CSS Color 4 lab(), lch(), and all nine color() spaces convert, validate, and reject bad inputs")
+    func convertsLabLchAndPredefinedColorSpaces() throws {
+        // lab() and lch() against CSS Color 4 reference values.
+        #expect(color(parseColor("lab(0 0 0)"), is: Color(0, 0, 0, 1)))
+        #expect(color(parseColor("lab(100% 0 0 / 25%)"), is: Color(1, 1, 1, 0.25)))
+        #expect(color(parseColor("lab(54.2917 80.8125 69.8851)"), is: Color(1, 0, 0, 1), accuracy: 0.003))
+        #expect(
+            color(parseColor("lch(54.2917 106.839 40.8526deg)"), is: Color(1, 0, 0, 1), accuracy: 0.003)
+        )
+        #expect(parseColor("lch(60% 40 90)") == parseColor("lch(60% 40 0.25turn)"))
+        #expect(parseColor("lab(120% 0 0)") == parseColor("lab(100% 0 0)"))
+        #expect(parseColor("lch(50% -10 20deg)") == parseColor("lch(50% 0 20deg)"))
+        #expect(parseColor("lab(50% none none / none)") == parseColor("lab(50% 0 0 / 0)"))
+        #expect(parseColor("lab(50% 100% -100%)") != nil)
+        #expect(parseColor("lch(50% 50% 180deg)") != nil)
+
+        // All 9 color() spaces converting sRGB red/white/mid-gray references.
+        #expect(color(parseColor("color(srgb 1 0 0)"), is: Color(1, 0, 0, 1)))
+        #expect(
+            color(
+                parseColor("color(srgb-linear 0.21404114 0.21404114 0.21404114)"),
+                is: Color(0.5, 0.5, 0.5, 1),
+                accuracy: 0.001
+            )
+        )
+        #expect(
+            color(
+                parseColor("color(display-p3 0.917488 0.200287 0.138561)"),
+                is: Color(1, 0, 0, 1),
+                accuracy: 0.002
+            )
+        )
+        #expect(
+            color(parseColor("color(a98-rgb 0.858594 0 0)"), is: Color(1, 0, 0, 1), accuracy: 0.002)
+        )
+        #expect(
+            color(
+                parseColor("color(prophoto-rgb 0.702241 0.275743 0.103563)"),
+                is: Color(1, 0, 0, 1),
+                accuracy: 0.003
+            )
+        )
+        #expect(
+            color(
+                parseColor("color(rec2020 0.791977 0.230976 0.073761)"),
+                is: Color(1, 0, 0, 1),
+                accuracy: 0.003
+            )
+        )
+        #expect(color(parseColor("color(xyz 0.950456 1 1.089058)"), is: Color(1, 1, 1, 1), accuracy: 0.002))
+        #expect(
+            color(
+                parseColor("color(xyz-d65 0.412391 0.212639 0.019331)"),
+                is: Color(1, 0, 0, 1),
+                accuracy: 0.002
+            )
+        )
+        #expect(
+            color(
+                parseColor("color(xyz-d50 0.436066 0.222493 0.013924)"),
+                is: Color(1, 0, 0, 1),
+                accuracy: 0.002
+            )
+        )
+        #expect(parseColor("color(display-p3 1 none 0 / none)") == parseColor("color(display-p3 1 0 0 / 0)"))
+
+        // CSS.supports & invalid rejection.
+        for valid in [
+            "lab(50% 40 -20)", "lch(50% 40 120deg / 50%)", "color(display-p3 1 0.5 0)",
+            "color(xyz-d50 0.5 0.5 0.5)",
+        ] {
+            #expect(StyleSheet.supports("color: \(valid)"))
+        }
+        for invalid in [
+            "lab(50% 10)", "lab(50%, 10, 20)", "lab(50% 10 20 / 0.5 0.2)", "lab(nan 0 0)",
+            "lch(50% 10 20px)", "lch(50% 10)", "color(unknown 1 0 0)", "color(srgb 1 0)",
+            "color(srgb, 1, 0, 0)",
+        ] {
+            #expect(parseColor(invalid) == nil)
+            #expect(!StyleSheet.supports("color: \(invalid)"))
+        }
+    }
+
     private func color(_ actual: Color?, is expected: Color, accuracy: Float = 0.0001) -> Bool {
         guard let actual else { return false }
         return zip(
