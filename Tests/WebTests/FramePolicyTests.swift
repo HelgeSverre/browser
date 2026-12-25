@@ -1781,6 +1781,208 @@ struct FramePolicyTests {
         #expect(FramePolicyProtocol.requests.withLock { $0 } == ["embedder.example.test/final"])
     }
 
+    @Test("Reloading a network frame reloads its current document and keeps its window")
+    func reloadsNetworkFrame() async throws {
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let page = Page(
+            html: """
+                <title>parent</title>
+                <iframe name="widget" src="/reload-start"></iframe>
+                <script>
+                  const frame = document.querySelector('iframe');
+                  const original = frame.contentWindow;
+                  frame.setAttribute('name', 'renamed-attr');
+                  let loads = 0, savedLocation;
+                  frame.addEventListener('load', () => {
+                    loads++;
+                    const w = frame.contentWindow;
+                    if (loads === 1) {
+                      w.marker = 'old';
+                      w.eval('location.reload()');
+                    } else if (loads === 2) {
+                      const selfReload = [
+                        w === original,
+                        w.name,
+                        w.document.title,
+                        w.marker === undefined,
+                      ].join('/');
+                      savedLocation = w.location;
+                      frames[0].location.reload();
+                      document.title = selfReload;
+                    } else if (loads === 3) {
+                      let staleError = 'none';
+                      try { savedLocation.reload(); }
+                      catch (e) { staleError = e.name; }
+                      document.title += '|' + [
+                        w === original,
+                        w.name,
+                        w.document.title,
+                        staleError,
+                      ].join('/');
+                    }
+                  });
+                </script>
+                """,
+            url: embedder
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        try await drainImports(on: page, session: session)
+        #expect(page.title == "true/widget/visit 2/true|true/widget/visit 3/SecurityError")
+        #expect(page.url == embedder)
+        #expect(
+            FramePolicyProtocol.requests.withLock { $0 } == [
+                "embedder.example.test/reload-start",
+                "embedder.example.test/reload-current",
+                "embedder.example.test/reload-current",
+                "embedder.example.test/reload-current",
+            ]
+        )
+    }
+
+    @Test("Reloading a srcdoc frame resets its document and keeps its window")
+    func reloadsSrcdocFrame() async throws {
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let page = Page(
+            html: """
+                <title>parent</title>
+                <iframe id="srcdoc" name="doc" srcdoc="<p>fresh</p><script>
+                  onmessage = () => {
+                    parent.selfReloads = (parent.selfReloads || 0) + 1;
+                    location.reload();
+                  };
+                </script>"></iframe>
+                <script>
+                  const docFrame = document.getElementById('srcdoc');
+                  const originalDoc = docFrame.contentWindow;
+                  let docLoads = 0;
+                  let firstCheck = '';
+                  docFrame.addEventListener('load', () => {
+                    docLoads++;
+                    const w = docFrame.contentWindow;
+                    if (docLoads === 1) {
+                      w.marker = 'dirty';
+                      w.document.querySelector('p').textContent = 'dirty';
+                      w.postMessage('reload', '*');
+                    } else if (docLoads === 2) {
+                      firstCheck = [
+                        w === originalDoc,
+                        w.name,
+                        w.location.href,
+                        w.document.querySelector('p').textContent,
+                        w.marker === undefined,
+                        parent.selfReloads,
+                      ].join('/');
+                      w.marker = 'dirty2';
+                      w.document.querySelector('p').textContent = 'dirty2';
+                      frames[0].location.reload();
+                    } else if (docLoads === 3) {
+                      document.title = firstCheck + '|' + [
+                        w === originalDoc,
+                        w.name,
+                        w.location.href,
+                        w.document.querySelector('p').textContent,
+                        w.marker === undefined,
+                      ].join('/');
+                    }
+                  });
+                </script>
+                """,
+            url: embedder
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        try await drainImports(on: page, session: session)
+        #expect(
+            page.title
+                == "true/doc/about:srcdoc/fresh/true/1|true/doc/about:srcdoc/fresh/true"
+        )
+        #expect(page.url == embedder)
+    }
+
+    @Test("Reloading an about:blank frame resets its document and keeps its window")
+    func reloadsBlankFrame() async throws {
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let page = Page(
+            html: """
+                <title>parent</title>
+                <iframe id="blank" name="empty"></iframe>
+                <script>
+                  const blankFrame = document.getElementById('blank');
+                  const originalBlank = blankFrame.contentWindow;
+                  let blankLoads = 0;
+                  blankFrame.addEventListener('load', () => {
+                    blankLoads++;
+                    const w = blankFrame.contentWindow;
+                    if (blankLoads === 1) {
+                      w.marker = 'dirty';
+                      w.document.body.textContent = 'dirty';
+                      w.eval('location.reload()');
+                    } else if (blankLoads === 2) {
+                      w.document.body.textContent = 'again';
+                      frames[0].location.reload();
+                    } else if (blankLoads === 3) {
+                      document.title = [
+                        w === originalBlank,
+                        w.name,
+                        w.location.href,
+                        w.document.body.textContent,
+                        w.marker === undefined,
+                      ].join('/');
+                    }
+                  });
+                  blankFrame.contentWindow.marker = 'initial';
+                  blankFrame.contentDocument.body.textContent = 'initial';
+                  blankFrame.contentWindow.eval('location.reload()');
+                </script>
+                """,
+            url: embedder
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        try await drainImports(on: page, session: session)
+        #expect(page.title == "true/empty/about:blank//true")
+        #expect(page.url == embedder)
+    }
+
+    @Test("Cross-origin frame location reload throws SecurityError")
+    func crossOriginFrameReloadThrowsSecurityError() async throws {
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let page = Page(
+            html: """
+                <title>parent</title>
+                <iframe src="/one"></iframe>
+                <script>
+                  const frame = document.querySelector('iframe');
+                  let saved, loads = 0;
+                  frame.addEventListener('load', () => {
+                    loads++;
+                    if (loads === 1) {
+                      saved = frames[0].location;
+                      frame.src = 'https://child.example.test/next';
+                    } else if (loads === 2) {
+                      let direct = 'none', stale = 'none';
+                      try { frames[0].location.reload(); }
+                      catch (e) { direct = e.name; }
+                      try { saved.reload(); }
+                      catch (e) { stale = e.name; }
+                      document.title = direct + '/' + stale;
+                    }
+                  });
+                </script>
+                """,
+            url: embedder
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        try await drainImports(on: page, session: session)
+        #expect(page.title == "SecurityError/SecurityError")
+    }
+
     @Test("A direct POST navigates the named frame without validation or a submit event")
     func directSubmissionTargetsTheFrame() async throws {
         FramePolicyProtocol.reset()
@@ -2024,6 +2226,7 @@ private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
     static let headers = Mutex<[String: String]>([:])
     static let destinations = Mutex<[String: String]>([:])
     static let cancelled = Mutex(false)
+    static let reloadCount = Mutex(0)
     static let paused = Mutex<(@Sendable () -> Void)?>(nil)
 
     func finishScript() {
@@ -2044,6 +2247,7 @@ private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
         headers.withLock { $0.removeAll() }
         destinations.withLock { $0.removeAll() }
         cancelled.withLock { $0 = false }
+        reloadCount.withLock { $0 = 0 }
     }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -2389,6 +2593,22 @@ private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
                 </script>
                 """
             client?.urlProtocol(self, didLoad: Data(html.utf8))
+        }
+        if url.path == "/reload-start" {
+            client?.urlProtocol(
+                self,
+                didLoad: Data("<script>location.href = '/reload-current';</script>".utf8)
+            )
+        }
+        if url.path == "/reload-current" {
+            let visit = Self.reloadCount.withLock {
+                $0 += 1
+                return $0
+            }
+            client?.urlProtocol(
+                self,
+                didLoad: Data("<title>visit \(visit)</title><p>visit \(visit)</p>".utf8)
+            )
         }
         if url.path == "/document" {
             client?.urlProtocol(
