@@ -747,7 +747,7 @@ extension CSSResolvedStyle {
             ("font-synthesis-small-caps", "auto"), ("font-synthesis-style", "auto"),
             ("font-synthesis-weight", "auto"), ("font-weight", "400"),
             ("font-width", "100%"), ("line-break", "auto"), ("hyphens", "manual"),
-            ("justify-items", "legacy"),
+            ("justify-items", "legacy"), ("image-orientation", "from-image"),
             ("list-style-position", "outside"), ("list-style-type", "disc"),
             ("mask-composite", "add"), ("mask-mode", "match-source"), ("mask-type", "luminance"),
             ("object-fit", "fill"), ("paint-order", "normal"), ("position", "static"),

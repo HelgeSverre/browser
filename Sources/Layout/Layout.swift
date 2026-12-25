@@ -1320,7 +1320,8 @@ final class Box {
             visitedInk = ink
         }
         autoSizes = node.allowsAutoSizes
-        image = source?.image ?? node.imageSource.flatMap { engine.images[$0] }
+        image = (source?.image ?? node.imageSource.flatMap { engine.images[$0] })?
+            .oriented(ignoringEXIF: self["image-orientation"] == "none")
         if node.tag == "canvas", node.namespace == .html, let canvas = engine.canvasProvider?(node) {
             canvasSize = canvas.size
             image = canvas.bitmap.map(DecodedImage.init)

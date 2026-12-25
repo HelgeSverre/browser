@@ -795,4 +795,30 @@ struct DeclarationTests {
         #expect(motion.value(for: "animation-name") == "k")
         #expect(motion.cssText == "transition: 1s; animation: 1s infinite k;")
     }
+
+    @Test func imageOrientationValidationAndInheritance() {
+        #expect(StyleSheet.supports("image-orientation: from-image"))
+        #expect(StyleSheet.supports("image-orientation: none"))
+        #expect(!StyleSheet.supports("image-orientation: 90deg"))
+
+        let sheet = StyleSheet(
+            """
+            .parent { image-orientation: none; }
+            .override { image-orientation: from-image; }
+            .invalid { image-orientation: 90deg; }
+            """,
+            viewportWidth: 800
+        )
+        let parentStyle = sheet.style(for: Node(tag: "div", attributes: ["class": "parent"]))
+        #expect(parentStyle["image-orientation"] == "none")
+        let childStyle = sheet.style(for: Node(tag: "img"), inheriting: parentStyle)
+        #expect(childStyle["image-orientation"] == "none")
+        let overrideStyle = sheet.style(
+            for: Node(tag: "img", attributes: ["class": "override"]),
+            inheriting: parentStyle
+        )
+        #expect(overrideStyle["image-orientation"] == "from-image")
+        let invalidStyle = sheet.style(for: Node(tag: "img", attributes: ["class": "invalid"]))
+        #expect(invalidStyle["image-orientation"] == nil)
+    }
 }

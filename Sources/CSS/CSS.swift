@@ -1935,7 +1935,7 @@ let inheritedProperties = svgPaintProperties.union([
     "text-underline-offset", "text-underline-position",
     "word-spacing", "word-break", "overflow-wrap", "line-break", "hyphens", "hyphenate-character",
     "list-style", "list-style-image", "list-style-position", "list-style-type", "quotes",
-    "image-rendering", "text-anchor", "dominant-baseline",
+    "image-rendering", "image-orientation", "text-anchor", "dominant-baseline",
 ]).union(CSSFontProperties.details)
 
 enum CSSWideKeyword: UInt8, Sendable {
