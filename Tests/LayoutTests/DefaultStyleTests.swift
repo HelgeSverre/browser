@@ -117,6 +117,160 @@ struct DefaultStyleTests {
         #expect(styled.spacing.letter == 2)
     }
 
+    @Test func tableBodyAndImagePresentationalAttributes() throws {
+        let document = HTMLParser.parse(
+            """
+            <!doctype html>
+            <body bgcolor="#eef" text="#123" marginwidth="12" marginheight="14">
+              <table id="t0" border="0" cellpadding="0" bgcolor="#f6f6ef" width="0">
+                <tr id="r0" bgcolor="#112233">
+                  <td id="c0" bgcolor="#cc1010" align="right" nowrap>a</td>
+                  <td id="c0b">
+                    <table id="inner"><tr><td id="inner-cell">nested</td></tr></table>
+                  </td>
+                </tr>
+              </table>
+              <table id="t3" border="3" cellpadding="9" align="center" style="border-top-width:5px">
+                <tr><td id="c3">b</td></tr>
+              </table>
+              <table id="te" border="" align="left"><tr><td id="ce">c</td></tr></table>
+              <table id="tr" align="right"><tr><td>d</td></tr></table>
+              <img id="i1" align="left" hspace="4" vspace="6" border="2">
+              <img id="i2" align="absmiddle" border="0">
+            </body>
+            """
+        )
+        let layout = LayoutEngine(
+            document,
+            css: "",
+            viewport: CGSize(width: 400, height: 300),
+            images: [:],
+            fonts: [:]
+        )
+        var byID: [String: Box] = [:]
+        var bodyBox: Box?
+        func visit(_ box: Box) {
+            if box.node.tag == "body" { bodyBox = box }
+            if let id = box.node["id"] { byID[id] = box }
+            box.children.forEach(visit)
+        }
+        visit(layout.root)
+
+        #expect(bodyBox?["background-color"] == "rgb(238, 238, 255)")
+        #expect(bodyBox?["color"] == "rgb(17, 34, 51)")
+        #expect(bodyBox?["margin-left"] == "12px")
+        #expect(bodyBox?["margin-right"] == "12px")
+        #expect(bodyBox?["margin-top"] == "14px")
+        #expect(bodyBox?["margin-bottom"] == "14px")
+
+        let t0 = try #require(byID["t0"])
+        #expect(t0["background-color"] == "rgb(246, 246, 239)")
+        #expect(t0["border-top-width"].isEmpty)
+        #expect(t0["width"].isEmpty)
+        #expect(byID["r0"]?["background-color"] == "rgb(17, 34, 51)")
+
+        let c0 = try #require(byID["c0"])
+        #expect(c0["background-color"] == "rgb(204, 16, 16)")
+        #expect(c0["padding-top"] == "0px")
+        #expect(c0["text-align"] == "-webkit-right")
+        #expect(c0["text-wrap-mode"] == "nowrap")
+        #expect(c0["border-top-width"].isEmpty)
+
+        // Nested table does not inherit outer table's cellpadding or border.
+        let innerCell = try #require(byID["inner-cell"])
+        #expect(innerCell["padding-top"] == "1px")
+        #expect(innerCell["border-top-width"].isEmpty)
+
+        // Author CSS overrides presentational border width.
+        let t3 = try #require(byID["t3"])
+        #expect(t3["border-top-width"] == "5px")
+        #expect(t3["border-left-width"] == "3px")
+        #expect(t3["border-top-style"] == "outset")
+        #expect(t3["margin-left"] == "auto" && t3["margin-right"] == "auto")
+
+        let c3 = try #require(byID["c3"])
+        #expect(c3["padding-top"] == "9px")
+        #expect(c3["border-top-width"] == "1px")
+        #expect(c3["border-top-style"] == "inset")
+
+        let te = try #require(byID["te"])
+        #expect(te["border-top-width"] == "1px")
+        #expect(te["border-top-style"] == "outset")
+        #expect(te["float"] == "left")
+        #expect(byID["ce"]?["border-top-width"] == "1px")
+        #expect(byID["ce"]?["border-top-style"] == "inset")
+        #expect(byID["tr"]?["float"] == "right")
+
+        let i1 = try #require(byID["i1"])
+        #expect(i1["float"] == "left")
+        #expect(i1["margin-left"] == "4px" && i1["margin-right"] == "4px")
+        #expect(i1["margin-top"] == "6px" && i1["margin-bottom"] == "6px")
+        #expect(i1["border-top-width"] == "2px" && i1["border-top-style"] == "solid")
+
+        let i2 = try #require(byID["i2"])
+        #expect(i2["vertical-align"] == "middle")
+        #expect(i2["border-top-width"] == "0px")
+        #expect(i2["border-top-style"].isEmpty)
+    }
+
+    @Test func tableInheritanceResetsInQuirksAndStandardsModes() throws {
+        func styles(doctype: String, containerStyle: String, tableStyle: String = "") -> (
+            table: Box, cell: Box
+        )? {
+            let document = HTMLParser.parse(
+                "\(doctype)<div style=\"\(containerStyle)\"><table id=\"t\" style=\"\(tableStyle)\"><tr><td id=\"d\">x</td></tr></table></div>"
+            )
+            let layout = LayoutEngine(
+                document,
+                css: "",
+                viewport: CGSize(width: 400, height: 300),
+                images: [:],
+                fonts: [:]
+            )
+            var found: [String: Box] = [:]
+            func visit(_ box: Box) {
+                if let id = box.node["id"] { found[id] = box }
+                box.children.forEach(visit)
+            }
+            visit(layout.root)
+            guard let t = found["t"], let d = found["d"] else { return nil }
+            return (t, d)
+        }
+
+        let inherited =
+            "font-size:24px;font-weight:bold;font-style:italic;line-height:40px;white-space:nowrap;text-align:right"
+        let quirks = try #require(styles(doctype: "", containerStyle: inherited))
+        #expect(quirks.table.fontSize == 16)
+        #expect(quirks.table["font-weight"] == "400" || quirks.table["font-weight"].isEmpty)
+        #expect(quirks.table["font-style"].isEmpty || quirks.table["font-style"] == "normal")
+        #expect(quirks.table["line-height"].isEmpty || quirks.table["line-height"] == "normal")
+        #expect(quirks.table["text-wrap-mode"].isEmpty || quirks.table["text-wrap-mode"] == "wrap")
+        #expect(quirks.table["text-align"].isEmpty || quirks.table["text-align"] == "start")
+        #expect(quirks.cell.fontSize == 16)
+
+        // Author CSS on a quirks-mode table overrides the UA reset.
+        let quirksAuthor = try #require(
+            styles(doctype: "", containerStyle: inherited, tableStyle: "font-size:12px;text-align:center")
+        )
+        #expect(quirksAuthor.table.fontSize == 12)
+        #expect(quirksAuthor.table["text-align"] == "center")
+
+        // Standards-mode tables keep inherited typography and normal text-align.
+        let standards = try #require(styles(doctype: "<!doctype html>", containerStyle: inherited))
+        #expect(standards.table.fontSize == 24)
+        #expect(standards.table["font-weight"] == "700")
+        #expect(standards.table["font-style"] == "italic")
+        #expect(standards.table["text-wrap-mode"] == "nowrap")
+        #expect(standards.table["text-align"] == "right")
+
+        // Both modes reset inherited legacy -webkit-* alignment on table to start.
+        let legacyCenter = try #require(
+            styles(doctype: "<!doctype html>", containerStyle: "text-align:-webkit-center")
+        )
+        #expect(legacyCenter.table["text-align"] == "start")
+        #expect(legacyCenter.cell["text-align"] == "start")
+    }
+
     @Test("HTML align, <center>, <font>, and -webkit-center align block children per HTML §15.3")
     func presentationalTextAndBlockAlignment() throws {
         let document = HTMLParser.parse(

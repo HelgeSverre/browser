@@ -3,6 +3,8 @@ import DOM
 /// The attributes of HTML elements that map to CSS (HTML §15.3).
 func htmlPresentation(_ node: Node) -> [Declaration] {
     switch node.tag {
+    case "body": bodyPresentation(node)
+    case "img": imagePresentation(node)
     case "ol", "ul", "li": listPresentation(node)
     case "br": breakPresentation(node)
     case "hr": rulePresentation(node)
@@ -51,17 +53,185 @@ private func rulePresentation(_ node: Node) -> [Declaration] {
     return result
 }
 
+/// HTML §15.3.2.
+private func bodyPresentation(_ node: Node) -> [Declaration] {
+    guard !node.attributeList.entries.isEmpty else { return [] }
+    var result: [Declaration] = []
+    if let color = node["bgcolor"].flatMap(legacyHTMLColor) {
+        result.append(hint("background-color", color))
+    }
+    if let color = node["text"].flatMap(legacyHTMLColor) {
+        result.append(hint("color", color))
+    }
+    func margin(_ primary: String, fallback: String) -> Int? {
+        if let value = node.htmlInteger(primary), value >= 0 { return value }
+        if let value = node.htmlInteger(fallback), value >= 0 { return value }
+        return nil
+    }
+    if let left = margin("leftmargin", fallback: "marginwidth") {
+        result.append(hint("margin-left", "\(left)px"))
+    }
+    if let right = margin("rightmargin", fallback: "marginwidth") {
+        result.append(hint("margin-right", "\(right)px"))
+    }
+    if let top = margin("topmargin", fallback: "marginheight") {
+        result.append(hint("margin-top", "\(top)px"))
+    }
+    if let bottom = margin("bottommargin", fallback: "marginheight") {
+        result.append(hint("margin-bottom", "\(bottom)px"))
+    }
+    return result
+}
+
+/// HTML §15.4.1.
+private func imagePresentation(_ node: Node) -> [Declaration] {
+    guard !node.attributeList.entries.isEmpty else { return [] }
+    var result: [Declaration] = []
+    switch node["align"]?.asciiLowercased {
+    case "left": result.append(hint("float", "left"))
+    case "right": result.append(hint("float", "right"))
+    case "top", "middle", "bottom", "baseline":
+        result.append(hint("vertical-align", node["align"]!.asciiLowercased))
+    case "texttop": result.append(hint("vertical-align", "text-top"))
+    case "absmiddle", "abscenter": result.append(hint("vertical-align", "middle"))
+    case "absbottom": result.append(hint("vertical-align", "bottom"))
+    default: break
+    }
+    if let hspace = nonNegativeDimension(node["hspace"]) {
+        result.append(hint("margin-left", hspace))
+        result.append(hint("margin-right", hspace))
+    }
+    if let vspace = nonNegativeDimension(node["vspace"]) {
+        result.append(hint("margin-top", vspace))
+        result.append(hint("margin-bottom", vspace))
+    }
+    if let border = node.htmlInteger("border"), border >= 0 {
+        for side in ["top", "right", "bottom", "left"] {
+            result.append(hint("border-\(side)-width", "\(border)px"))
+            if border > 0 { result.append(hint("border-\(side)-style", "solid")) }
+        }
+    }
+    return result
+}
+
 /// HTML §15.3.10.
 private func tablePresentation(_ node: Node) -> [Declaration] {
-    guard let spacing = node.htmlInteger("cellspacing"), spacing >= 0 else { return [] }
-    return [hint("border-spacing", "\(spacing)px")]
+    guard !node.attributeList.entries.isEmpty else { return [] }
+    var result: [Declaration] = []
+    if let spacing = node.htmlInteger("cellspacing"), spacing >= 0 {
+        result.append(hint("border-spacing", "\(spacing)px"))
+    }
+    if let color = node["bgcolor"].flatMap(legacyHTMLColor) {
+        result.append(hint("background-color", color))
+    }
+    if let width = tableDimension(node["width"]) {
+        result.append(hint("width", width))
+    }
+    if let height = tableDimension(node["height"]) {
+        result.append(hint("height", height))
+    }
+    if let border = tableBorderWidth(node) {
+        for side in ["top", "right", "bottom", "left"] {
+            result.append(hint("border-\(side)-width", "\(border)px"))
+            result.append(hint("border-\(side)-style", "outset"))
+        }
+    }
+    switch node["align"]?.asciiLowercased {
+    case "left": result.append(hint("float", "left"))
+    case "right": result.append(hint("float", "right"))
+    case "center", "abscenter", "absmiddle", "middle":
+        result += [hint("margin-left", "auto"), hint("margin-right", "auto")]
+    default: break
+    }
+    return result
 }
 
 private func tablePartPresentation(_ node: Node) -> [Declaration] {
-    guard let alignment = node["valign"]?.asciiLowercased,
+    var result: [Declaration] = []
+    if let alignment = node["valign"]?.asciiLowercased,
         ["top", "middle", "bottom", "baseline"].contains(alignment)
-    else { return [] }
-    return [hint("vertical-align", alignment)]
+    {
+        result.append(hint("vertical-align", alignment))
+    }
+    if let color = node["bgcolor"].flatMap(legacyHTMLColor) {
+        result.append(hint("background-color", color))
+    }
+    switch node["align"]?.asciiLowercased {
+    case "left": result.append(hint("text-align", "-webkit-left"))
+    case "right": result.append(hint("text-align", "-webkit-right"))
+    case "center", "middle": result.append(hint("text-align", "-webkit-center"))
+    case "justify": result.append(hint("text-align", "justify"))
+    default: break
+    }
+    let isCell = node.tag == "td" || node.tag == "th"
+    if node.tag == "tr" || isCell {
+        if let height = tableDimension(node["height"]) {
+            result.append(hint("height", height))
+        }
+    }
+    guard isCell else { return result }
+    if let width = tableDimension(node["width"]) {
+        result.append(hint("width", width))
+    }
+    if node["nowrap"] != nil {
+        result += [
+            hint("white-space-collapse", "collapse"),
+            hint("text-wrap-mode", "nowrap"),
+            hint("white-space-trim", "none"),
+        ]
+    }
+    if let table = owningTable(of: node) {
+        if let padding = table.htmlInteger("cellpadding"), padding >= 0 {
+            let value = "\(padding)px"
+            for side in ["top", "right", "bottom", "left"] {
+                result.append(hint("padding-\(side)", value))
+            }
+        }
+        if tableBorderWidth(table) != nil {
+            for side in ["top", "right", "bottom", "left"] {
+                result.append(hint("border-\(side)-width", "1px"))
+                result.append(hint("border-\(side)-style", "inset"))
+            }
+        }
+    }
+    return result
+}
+
+private func owningTable(of cell: Node) -> Node? {
+    var current = cell.parent
+    while let node = current {
+        switch node.tag {
+        case "table": return node
+        case "tr", "thead", "tbody", "tfoot": current = node.parent
+        default: return nil
+        }
+    }
+    return nil
+}
+
+private func tableBorderWidth(_ table: Node) -> Int? {
+    guard let raw = table["border"] else { return nil }
+    if raw.isEmpty { return 1 }
+    guard let width = table.htmlInteger("border"), width > 0 else { return nil }
+    return width
+}
+
+private func nonNegativeDimension(_ raw: String?) -> String? {
+    guard let raw else { return nil }
+    switch DimensionHint(html: raw) {
+    case .length(let value)?: return CSSPropertyValue.serialize(value) + "px"
+    case .percentage(let value)?: return CSSPropertyValue.serialize(value) + "%"
+    case nil: return nil
+    }
+}
+
+private func tableDimension(_ raw: String?) -> String? {
+    guard let raw, !raw.hasSuffix("*") else { return nil }
+    switch DimensionHint(html: raw) {
+    case .length(let value)? where value > 0: return CSSPropertyValue.serialize(value) + "px"
+    case .percentage(let value)? where value > 0: return CSSPropertyValue.serialize(value) + "%"
+    default: return nil
+    }
 }
 
 /// HTML §15.3.4. `align` on text blocks maps to `text-align`.
