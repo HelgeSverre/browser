@@ -173,6 +173,18 @@ final class WindowProxy {
                 }
             )
         }
+        object["reload"] = .object(
+            context.makeHostFunction("reload", length: 0) { [weak self, weak document] _ in
+                guard let self, let document, accessibleDocument === document else {
+                    throw JSHostException("SecurityError", "Inactive window location")
+                }
+                guard destination != nil else { return .undefined }
+                if let targetPage = page(showing: document) {
+                    targetPage.location.pending = .reload
+                }
+                return .undefined
+            }
+        )
         locationDocument = document
         location = object
         return object
