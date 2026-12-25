@@ -549,7 +549,7 @@ private final class PaintPass {
         defer { if enteredFixed { recording?.inFixedLayer = false } }
         let bounds = space.snapped(local)
         let port =
-            box.isScrollContainer && box.overflowExtent != .zero
+            box.isScrollContainer && box.scrollableExtent != .zero
             ? ScrollPort(box: box, bounds: rect.inset(by: box.border), parent: enclosingPort)
             : enclosingPort
         if !box.isGenerated {
@@ -629,14 +629,17 @@ private final class PaintPass {
         let fixedClip =
             clipPath.map { fixedBase.intersecting(space.map($0.rect), radii: $0.radii) } ?? fixedBase
         let radii = box.cornerRadii(in: rect.size)
-        if !box.isGenerated && !ownPlaneHidden {
+        // CSSOM View §5. A hit resolves to the element associated with the box. For the box of
+        // a pseudo-element that is the element it originates from.
+        if let hitTarget = box.isGenerated ? box.node.parent : box.node, !ownPlaneHidden {
             interactions.recordHit(
-                box.node,
+                hitTarget,
                 bounds: rect,
                 clippingTo: hitClip,
                 radii: radii,
                 cursor: cursor,
-                pointerEvents: pointerEvents
+                pointerEvents: pointerEvents,
+                pseudoElement: box.pseudoElement
             )
         }
         let start = result.displayList.commands.count
@@ -1017,6 +1020,9 @@ private final class PaintPass {
         if let type = box.nativeCheckable {
             box.paintCheckable(type, in: bounds, commands: &result.displayList.commands)
         }
+        if case .shape(let shape) = box.markerContent {
+            box.paintMarker(shape, in: bounds, commands: &result.displayList.commands)
+        }
     }
 
     private func paintBoxContents(
@@ -1160,14 +1166,7 @@ private final class PaintPass {
             // A scale change rebuilds the box. During reflow distinct
             // CSS viewport sizes can share the same bitmap dimensions.
             if box.image?.naturalSize != content.size {
-                box.image = SVGImage.rasterize(
-                    box.node,
-                    size: content.size,
-                    scale: scale,
-                    currentColor: box.color,
-                    sheet: engine.sheet,
-                    rootStyle: box.style
-                ).map { DecodedImage(bitmap: $0, naturalSize: content.size) }
+                engine.rasterizeSVG(box, size: content.size, scale: scale)
             }
             if let bitmap = box.image?.bitmap {
                 // Draw one bitmap pixel per backing pixel. Clip excess

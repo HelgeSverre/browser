@@ -105,6 +105,19 @@ struct HTMLParserTests {
         #expect(textarea.textContent == "<ok>")
     }
 
+    @Test(
+        "ignores a line break directly after a pre, listing or textarea start tag",
+        arguments: [
+            ("<textarea>\n</textarea>", ""), ("<textarea>\r\n\nx</textarea>", "\nx"),
+            ("<listing>&#10;x</listing>", "x"), ("<pre>\n<b>x</b>\n</pre>", "x\n"),
+            ("<pre><b></b>\nx</pre>", "\nx"), ("<div>\nx</div>", "\nx"), ("<xmp>\nx</xmp>", "\nx"),
+        ]
+    )
+    func ignoresLeadingLineBreak(markup: String, text: String) {
+        #expect(HTMLParser.parse("<body>" + markup).textContent == text)
+        #expect(HTMLParser.parseInert(markup, fragmentContext: Node(tag: "div")).textContent == text)
+    }
+
     @Test("matches raw-text end tags using ASCII case-insensitivity")
     func matchesRawTextEndTagsUsingASCIICaseInsensitivity() throws {
         let document = HTMLParser.parse("<script>one</sKript>two</script>")

@@ -220,11 +220,16 @@ package enum CSSInterpolation {
             return "auto"
         case "transform", "translate", "rotate", "scale", "filter", "backdrop-filter",
             "box-shadow", "text-shadow", "clip-path", "max-width", "max-height", "perspective",
-            "background-image", "stroke", "border-top-style", "border-right-style",
+            "background-image", "list-style-image", "counter-reset", "counter-increment", "counter-set",
+            "stroke", "border-top-style", "border-right-style",
             "border-bottom-style", "border-left-style", "outline-style", "text-decoration-line":
             return "none"
         case "vertical-align":
             return "baseline"
+        case "list-style-type":
+            return "disc"
+        case "list-style-position":
+            return "outside"
         default:
             return "initial"
         }

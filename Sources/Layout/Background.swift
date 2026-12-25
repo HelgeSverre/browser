@@ -9,9 +9,11 @@ extension Color {
 }
 
 extension DecodedImage {
-    /// CSS Images §4.3. Auto sizing uses contain when a vector supplies only an aspect ratio.
+    /// CSS Images §4.3. Auto sizing uses contain when a vector supplies only an aspect ratio,
+    /// and the whole area without one.
     func tileSize(in area: CGSize) -> CGSize {
-        hasIntrinsicDimensions ? naturalSize : naturalSize.fittedImageSize(in: area, fit: "contain")
+        if hasIntrinsicDimensions { return naturalSize }
+        return hasNaturalRatio ? naturalSize.fittedImageSize(in: area, fit: "contain") : area
     }
 }
 

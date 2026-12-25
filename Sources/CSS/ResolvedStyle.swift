@@ -96,7 +96,7 @@ package struct CSSResolvedStyle {
             "min-block-size": "min-height", "max-block-size": "max-height",
             "overflow-inline": "overflow-x", "overflow-block": "overflow-y",
             "grid-row-gap": "row-gap", "grid-column-gap": "column-gap", "grid-gap": "gap",
-            "word-wrap": "overflow-wrap", "-webkit-appearance": "appearance",
+            "-webkit-appearance": "appearance",
             "-webkit-user-select": "user-select", "-webkit-box-decoration-break": "box-decoration-break",
         ]
         for (logical, side) in [
@@ -136,6 +136,11 @@ package struct CSSResolvedStyle {
             let line = longhand(property.replacing("-width", with: "-style"), initial: "none").asciiLowercased
             return line == "none" || line == "hidden" ? "0px" : lineWidth(value)
         case "outline-width", "column-rule-width", "-webkit-text-stroke-width": return lineWidth(value)
+        case "stroke-width", "stroke-dashoffset", "cx", "cy", "r", "rx", "ry", "x", "y", "baseline-shift":
+            return userUnits(value)
+        case "stroke-dasharray":
+            guard value != "none", let dashes = svgLengthList(value) else { return value }
+            return dashes.map(userUnits).joined(separator: ", ")
         case "line-height" where box != nil:
             // CSS 2 §10.8.1: the used value of a number or percentage depends on the font size.
             if let number = CSSPropertyValue.primitive(value) {
@@ -188,9 +193,20 @@ package struct CSSResolvedStyle {
         let keyword = value.asciiLowercased
         let usesInk = keyword == "currentcolor" || (property == "caret-color" && keyword == "auto")
         if usesInk, property != "color" { return color(style["color"] ?? "black", for: "color") }
+        if property == "fill" || property == "stroke",
+            case .url(let url, let fallback)? = CSSPaintValue(value)
+        {
+            let server = "url(\(serializedCSSString(url)))"
+            return fallback.map { "\(server) \(color($0, for: property))" } ?? server
+        }
         if let absolute = serializedCSSColor(value) { return absolute }
         let ink = style["color"].flatMap(parseColor) ?? SIMD4(0, 0, 0, 1)
         return parseColor(value, currentColor: ink).map(serializedCSSColor) ?? value
+    }
+
+    /// SVG 2 §8.9. A number in an SVG property is a length in user units.
+    private func userUnits(_ value: String) -> String {
+        cssNumber(value).map(Self.pixels) ?? absolute(value, zero: true)
     }
 
     private func lineWidth(_ value: String) -> String {
@@ -320,44 +336,6 @@ package struct CSSResolvedStyle {
             return declared("flex").flatMap { value in
                 CSSParser.flexLonghands(value).first { $0.name == property }?.value
             }
-        case "align-content", "justify-content", "align-items", "justify-items", "align-self", "justify-self":
-            guard let value = declared("place-" + property.drop { $0 != "-" }.dropFirst()) else { return nil }
-            let parts = splitWhitespace(value)
-            return property.hasPrefix("align") ? parts.first : parts.last
-        case "text-decoration-line", "text-decoration-style", "text-decoration-color",
-            "text-decoration-thickness":
-            guard let value = declared("text-decoration") else { return nil }
-            var parts: [String: [String]] = [:]
-            for token in splitWhitespace(value) {
-                let lower = token.asciiLowercased
-                let part =
-                    switch lower {
-                    case "none", "underline", "overline", "line-through", "blink": "line"
-                    case "solid", "double", "dotted", "dashed", "wavy": "style"
-                    case "auto", "from-font": "thickness"
-                    default: isLengthOrPercentage(token) ? "thickness" : "color"
-                    }
-                parts["text-decoration-" + part, default: []].append(part == "color" ? token : lower)
-            }
-            return parts[property]?.joined(separator: " ")
-        case "list-style-type", "list-style-position", "list-style-image":
-            guard let value = declared("list-style") else { return nil }
-            var type: String?
-            var place: String?
-            var image: String?
-            var nones = 0
-            for token in splitWhitespace(value) {
-                switch token.asciiLowercased {
-                case "none": nones += 1
-                case "inside", "outside": place = token.asciiLowercased
-                case let lower where lower.contains("(") && !lower.hasPrefix("symbols("): image = token
-                default: type = token
-                }
-            }
-            // One `none` applies to whichever of the type and image has no other value.
-            if nones > 0, type == nil { type = "none" }
-            return property == "list-style-type"
-                ? type : property == "list-style-position" ? place : image
         case "column-width", "column-count":
             guard let value = declared("columns") else { return nil }
             let count = splitWhitespace(value).first { Int($0) != nil }
@@ -502,14 +480,7 @@ package struct CSSResolvedStyle {
         case "grid-area", "grid-row", "grid-column":
             return gridLines(name)
         case "grid", "grid-template":
-            if name == "grid" {
-                let implicit = values(["grid-auto-flow", "grid-auto-rows", "grid-auto-columns"])
-                guard implicit == ["row", "auto", "auto"] else { return "" }
-            }
-            let rows = value(for: "grid-template-rows")
-            let columns = value(for: "grid-template-columns")
-            guard value(for: "grid-template-areas") == "none" else { return "" }
-            return rows == "none" && columns == "none" ? "none" : rows + " / " + columns
+            return serializedGridShorthand(name, values(gridShorthandLonghands[name, default: []]))
         case "background", "mask": return layered(name)
         case "animation":
             return motion(
@@ -649,6 +620,7 @@ extension CSSResolvedStyle {
             table-layout text-decoration-skip-ink text-decoration-thickness text-rendering
             text-underline-offset text-underline-position text-wrap-style top touch-action user-select
             width will-change z-index background-size font-kerning font-optical-sizing
+            hyphenate-character
             """
         )
         add(
@@ -670,7 +642,7 @@ extension CSSResolvedStyle {
             align-content align-items animation-direction background-blend-mode column-gap content
             font-feature-settings font-style font-variant font-variation-settings font-variant-caps
             font-variant-east-asian font-variant-ligatures font-variant-numeric font-variant-position
-            justify-content letter-spacing line-break line-height mix-blend-mode overflow-wrap row-gap
+            justify-content letter-spacing line-height mix-blend-mode overflow-wrap row-gap
             scroll-snap-stop transition-behavior unicode-bidi word-break color-scheme container-type
             """
         )
@@ -724,13 +696,18 @@ extension CSSResolvedStyle {
             ("display", "inline"), ("dominant-baseline", "auto"), ("empty-cells", "show"),
             ("flex-wrap", "nowrap"), ("font-family", "serif"), ("font-size", "16px"),
             ("font-synthesis-style", "auto"), ("font-synthesis-weight", "auto"), ("font-weight", "400"),
-            ("font-width", "100%"), ("hyphens", "manual"), ("justify-items", "legacy"),
+            ("font-width", "100%"), ("line-break", "auto"), ("hyphens", "manual"),
+            ("justify-items", "legacy"),
             ("list-style-position", "outside"), ("list-style-type", "disc"),
             ("mask-composite", "add"), ("mask-mode", "match-source"), ("mask-type", "luminance"),
-            ("object-fit", "fill"), ("position", "static"), ("stroke-linecap", "butt"),
+            ("object-fit", "fill"), ("paint-order", "normal"), ("position", "static"),
+            ("stroke-linecap", "butt"),
             ("stroke-linejoin", "miter"), ("stroke-miterlimit", "4"), ("stroke-width", "1px"),
             ("tab-size", "8"), ("text-align-last", "auto"), ("text-decoration-style", "solid"),
-            ("text-justify", "auto"), ("text-orientation", "mixed"), ("text-overflow", "clip"),
+            ("-webkit-line-clamp", "none"), ("-webkit-box-orient", "horizontal"),
+            ("-webkit-box-pack", "start"), ("-webkit-box-align", "stretch"), ("-webkit-box-flex", "0"),
+            ("-webkit-box-ordinal-group", "1"), ("text-justify", "auto"), ("text-orientation", "mixed"),
+            ("text-overflow", "clip"),
             ("text-wrap-mode", "wrap"), ("transform-box", "view-box"), ("transform-style", "flat"),
             ("transition-property", "all"), ("vertical-align", "baseline"), ("vector-effect", "none"),
             ("white-space-collapse", "collapse"), ("writing-mode", "horizontal-tb"), ("zoom", "1"),

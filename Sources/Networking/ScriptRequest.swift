@@ -106,6 +106,7 @@ struct ScriptRequest {
     let fetchMode: ScriptFetchMode?
     private var noCORS: Bool { fetchMode == .noCORS }
     var isOpaque: Bool { noCORS && originHeader != nil }
+    private let forcesPreflight: Bool
     private let topLevel: URL
     private var previous: HTTPOrigin?
     private(set) var originHeader: String?
@@ -118,12 +119,14 @@ struct ScriptRequest {
         cacheMode: FetchCacheMode = .default,
         fetchMode: ScriptFetchMode? = nil,
         method: FetchMethod = .get,
-        headers: AuthorRequestHeaders = .init()
+        headers: AuthorRequestHeaders = .init(),
+        forcesPreflight: Bool = false
     ) throws {
         guard fetchMode != .noCORS || (Self.isSafelisted(method.name) && headers.isCORSSafelisted) else {
             throw BrowserSessionError.policyRejected
         }
         self.fetchMode = fetchMode
+        self.forcesPreflight = forcesPreflight
         self.topLevel = topLevel ?? documentURL
         self.method = method
         self.headers = headers
@@ -152,7 +155,7 @@ struct ScriptRequest {
 
         guard !noCORS, let originHeader else { return nil }
         let names = headers.corsUnsafeNames
-        guard !names.isEmpty || !Self.isSafelisted(method.name) else { return nil }
+        guard forcesPreflight || !names.isEmpty || !Self.isSafelisted(method.name) else { return nil }
         return CORSPreflight(
             key: .init(
                 topLevelSite: schemefulSite(topLevel),
@@ -162,7 +165,8 @@ struct ScriptRequest {
             ),
             method: method.name,
             headers: names,
-            includeCredentials: credentials == .include
+            includeCredentials: credentials == .include,
+            isForced: forcesPreflight
         )
     }
 

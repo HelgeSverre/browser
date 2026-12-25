@@ -1,3 +1,4 @@
+import CoreGraphics
 import DOM
 import Foundation
 import Graphics
@@ -82,6 +83,29 @@ import Testing
         for (width, size) in [(300, 60), (100, 40), (300, 60)] as [(CGFloat, CGFloat)] {
             engine.resize(to: CGSize(width: width, height: 80))
             #expect(engine.paint(scroll: 0).frames[ObjectIdentifier(item)]?.width == size)
+        }
+    }
+
+    @Test(
+        "SVG contents in viewport units repaint",
+        arguments: ["<rect width='25vw'", "<rect style='width:25vw'"]
+    )
+    func svgContentsFollowTheViewport(shape: String) throws {
+        let engine = LayoutEngine(
+            HTMLParser.parse("<svg width='100' height='10'>\(shape) height='10'/></svg>"),
+            css: "",
+            viewport: CGSize(width: 200, height: 80),
+            images: [:],
+            fonts: [:]
+        )
+        for width in [200, 400] {
+            engine.resize(to: CGSize(width: width, height: 80))
+            let images = engine.paint(scroll: 0).displayList.commands.compactMap { command -> CGImage? in
+                guard case .image(let bitmap, _, _) = command else { return nil }
+                return bitmap
+            }
+            let bytes = try #require(images.first?.dataProvider?.data) as Data
+            #expect(bytes[75 * 4 + 3] == (width == 400 ? 255 : 0))
         }
     }
 

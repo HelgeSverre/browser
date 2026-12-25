@@ -305,16 +305,18 @@ public struct StyleSheet: Sendable {
         )
     }
 
+    /// SVG `image` elements and every image a declaration can show.
     /// Include images in media and interaction rules which can become active
     /// without another document load. Font requests depend on shaped text.
     package func referencedImages(in nodes: [Node]) -> Set<String> {
         var imageValues: [String: Set<String>] = [:]
+        var svgImages = Set<String>()
         var pending: [RuleBucketKey: [(selector: Selector, declaration: Declaration)]] = [:]
 
         func collect(_ declarations: [Declaration], for selector: Selector? = nil) {
             for declaration in declarations {
                 let name = declaration.name
-                if name == "background-image" || name == "mask-image" || name.hasPrefix("--") {
+                if imageProperties.contains(name) || name.hasPrefix("--") {
                     let value = declaration.value
                     guard value.utf8.contains(0x28) else { continue }
                     guard declaration.hasSubstitution || value.asciiLowercased.contains("url(") else {
@@ -339,6 +341,7 @@ public struct StyleSheet: Sendable {
         }
         for node in nodes where node.isElement {
             if let style = node.attributeList["style"] { collect(CSSParser.declarations(style)) }
+            if let source = node.svgImageSource { svgImages.insert(source) }
             guard !pending.isEmpty else { continue }
             func drain(_ key: RuleBucketKey) {
                 guard pending[key] != nil else { return }
@@ -365,8 +368,8 @@ public struct StyleSheet: Sendable {
 
         // A URL in a custom property only becomes a potential image through
         // substitution. Consume each property once, even for cyclic definitions.
-        var images = Set<String>()
-        var needed = ["background-image", "mask-image"]
+        var images = svgImages
+        var needed = imageProperties
         while let name = needed.popLast() {
             guard let values = imageValues.removeValue(forKey: name) else { continue }
             for value in values {
@@ -483,7 +486,7 @@ public struct StyleSheet: Sendable {
             case "":
                 if let nested = supportsCondition(inner) { return nested }
                 return firstTopLevelColon(inner) != nil && supportsDeclaration(inner)
-            case "selector": return ElementSelector(validating: inner) != nil
+            case "selector": return ElementSelector(validating: inner)?.isSupported == true
             default: return false
             }
         }
@@ -697,7 +700,7 @@ public struct StyleSheet: Sendable {
             scope: local == nil ? nil : scope,
             rules: ownRules,
             inline: pseudoElement == nil ? node.attributeList["style"].map(CSSParser.declarations) ?? [] : [],
-            presentation: node.namespace == .svg && pseudoElement == nil ? svgPresentation(node) : []
+            presentation: pseudoElement == nil ? presentationDeclarations(node) : []
         )
         if !node.hidingReasons.isEmpty {
             result.isHidden = pseudoElement == nil
@@ -1216,12 +1219,13 @@ public struct StyleSheet: Sendable {
         }
         var result: ComputedStyle
         var needingElement: [String] = []
-        let (winners, hasAll) = cascadeWinners(
+        let cascade = cascadeWinners(
             for: matched,
             containers: containers,
             rootFontSize: rootFontSize
         )
-        if hasAll {
+        var winners = cascade.winners
+        if cascade.hasAll {
             var candidates = cascadeCandidates(
                 for: matched,
                 containers: containers,
@@ -1231,6 +1235,9 @@ public struct StyleSheet: Sendable {
                 applyAll(resets, to: &candidates, inheriting: parent)
             }
             result = cascadedValues(candidates, inheriting: parent, needingElement: &needingElement)
+            for name in ["padding-left", "padding-right"] {
+                winners[name] = Candidate.winner(candidates[name] ?? [])
+            }
         } else {
             result = cascadedValues(
                 winners: winners,
@@ -1256,6 +1263,17 @@ public struct StyleSheet: Sendable {
             result["font-weight"],
             inheriting: parent["font-weight"]
         )
+        if result["text-align"] == "match-parent" {
+            // CSS Text 3 §6.1. The direction of the parent decides the side.
+            let inherited = parent["text-align"] ?? "start"
+            let rtl = parent["direction"] == "rtl"
+            result["text-align"] =
+                switch inherited {
+                case "start": rtl ? "right" : "left"
+                case "end": rtl ? "left" : "right"
+                default: inherited
+                }
+        }
         if result["overflow-x"] != nil || result["overflow-y"] != nil {
             // CSS Overflow §3. A scrollable axis prevents visible or clip on its opposite axis.
             let x = result["overflow-x"] ?? "visible"
@@ -1270,6 +1288,14 @@ public struct StyleSheet: Sendable {
             }
             result["overflow-x"] = computed(x, opposite: y)
             result["overflow-y"] = computed(y, opposite: x)
+        }
+        // HTML §15.3.8 pads a list at its inline start. The cascade stores that side as the left one, so
+        // the default moves when the list is right to left, unless the page sets the right side.
+        if result["direction"]?.asciiLowercased == "rtl", let start = winners["padding-left"],
+            start.origin == .userAgent, start.declaration.isInlineStart
+        {
+            result["padding-left"] = nil
+            if winners["padding-right"] == nil { result["padding-right"] = start.declaration.value }
         }
         return resolvingFloat(in: result)
     }
@@ -1377,6 +1403,8 @@ public struct StyleSheet: Sendable {
     private func storesNormalizedSubstitution(_ name: String) -> Bool {
         name == "image-rendering" || name == "overflow-x" || name == "overflow-y" || name == "text-overflow"
             || name.hasPrefix("animation-") || name.hasPrefix("transition-")
+            || CSSPropertyValue.lineProperties.contains(name)
+            || name.hasPrefix("counter-") || name.hasPrefix("list-style-")
     }
 
     private func resolvingFloat(in style: ComputedStyle) -> ComputedStyle {
@@ -1500,7 +1528,7 @@ public struct StyleSheet: Sendable {
         var sourceOrder = 0
         for (styleRule, rule) in parsed.enumerated() {
             if !rule.containers.isEmpty { result.hasContainerQueries = true }
-            for selector in rule.selectors {
+            for selector in rule.selectors where !selector.isUnsupported {
                 actions.formUnion(selector.userActions)
                 sourceOrder += 1
                 let selectorRule = SelectorRule(
@@ -1724,43 +1752,14 @@ package struct UserActionMatcher {
     }
 }
 
-private let svgPaintProperties: Set<String> = [
-    "fill", "fill-opacity", "fill-rule", "stroke", "stroke-opacity", "stroke-width",
-    "stroke-linecap", "stroke-linejoin", "stroke-miterlimit",
-]
-private let svgPresentationProperties = svgPaintProperties.union([
-    "color", "display", "visibility", "opacity",
-    "font-family", "font-size", "font-style", "font-weight", "text-anchor",
-    "letter-spacing", "word-spacing", "direction",
-])
-private let svgViewportProperties = svgPresentationProperties.union(["width", "height"])
+private let imageProperties = ["background-image", "mask-image", "list-style-image"]
 
-private func svgPresentation(_ node: Node) -> [Declaration] {
-    let properties = node.tag == "svg" ? svgViewportProperties : svgPresentationProperties
-    return properties.compactMap { name in
-        guard let raw = node[name], let value = svgPresentationValue(raw, for: name),
-            let cascaded = CSSCascadedValue(value, for: name)
-        else { return nil }
-        var declaration = Declaration(name: name, value: cascaded.text, important: false)
-        declaration.needsElement = cascaded.needsElement
-        return declaration
+private func presentationDeclarations(_ node: Node) -> [Declaration] {
+    switch node.namespace {
+    case .html: listPresentation(node)
+    case .svg: svgPresentation(node)
+    default: []
     }
-}
-
-/// SVG 2 §4. Unitless presentation lengths use user units, equivalent to
-/// CSS pixels in the outer viewport. CSS declarations still require units.
-package func svgPresentationValue(_ raw: String, for name: String) -> String? {
-    let text = CSSComponentScanner.strippingComments(raw[...]).trimmingASCIIWhitespaceSlice()
-    guard let value = CSSComponentScanner.declarationValue(text, custom: false), !value.important else {
-        return nil
-    }
-    if ["width", "height", "font-size"].contains(name), let number = cssNumber(value.text) {
-        return number >= 0 ? value.text + "px" : nil
-    }
-    if ["letter-spacing", "word-spacing"].contains(name), cssNumber(value.text) != nil {
-        return value.text + "px"
-    }
-    return CSSPropertyValue.normalized(value.text, for: name)
 }
 
 let inheritedProperties = svgPaintProperties.union([
@@ -1769,11 +1768,12 @@ let inheritedProperties = svgPaintProperties.union([
     "font-size", "font-style",
     "font-variant",
     "font-weight", "font-width", "letter-spacing", "line-height", "text-align", "text-indent", "text-shadow",
-    "text-transform", "visibility", "white-space-collapse", "text-wrap-mode", "text-wrap-style",
+    "text-align-last", "text-justify", "text-transform", "visibility", "white-space-collapse",
+    "text-wrap-mode", "text-wrap-style",
     "text-underline-offset", "text-underline-position",
-    "word-spacing", "word-break", "overflow-wrap",
+    "word-spacing", "word-break", "overflow-wrap", "line-break", "hyphens", "hyphenate-character",
     "list-style", "list-style-image", "list-style-position", "list-style-type", "quotes",
-    "image-rendering", "text-anchor",
+    "image-rendering", "text-anchor", "dominant-baseline",
 ])
 
 enum CSSWideKeyword: UInt8, Sendable {
@@ -1819,6 +1819,8 @@ struct Declaration: Sendable {
     let value: String
     let important: Bool
     var pendingShorthand: String?
+    /// Whether a declaration of the left side names the inline start.
+    var isInlineStart = false
     let hasSubstitution: Bool
     let wideKeyword: CSSWideKeyword?
     /// Whether `CSSElementContext` has to compute the value.

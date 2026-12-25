@@ -1,6 +1,7 @@
 /// Initial HTML presentation. Author declarations can override these rules.
 let userAgentCSS = """
-    html,body,article,aside,section,main,nav,header,footer,div,figure,figcaption,hgroup,address,pre,blockquote,form,fieldset,p,hr,h1,h2,h3,h4,h5,h6,ol,ul,li,dl,dt,dd,details,summary,center { display:block }
+    html,body,article,aside,section,main,nav,header,footer,div,figure,figcaption,hgroup,address,pre,blockquote,form,fieldset,p,hr,h1,h2,h3,h4,h5,h6,dir,menu,ol,ul,dl,dt,dd,details,summary,center { display:block }
+    li { display:list-item }
     base,head,link,meta,script,style,template,title { display:none }
     body { margin:8px }
     dialog { display:block; position:absolute; inset-inline-start:0; inset-inline-end:0; width:fit-content; height:fit-content; margin:auto; border:solid; padding:1em; background-color:white; color:black }
@@ -15,15 +16,23 @@ let userAgentCSS = """
     [popover]:not(:popover-open):not(dialog[open]) { display:none }
     dialog:popover-open { display:block }
     [popover] { position:fixed; inset:0; width:fit-content; height:fit-content; margin:auto; border:solid; padding:.25em; overflow:auto; background-color:white; color:black }
-    :popover-open:not(:modal):not(:fullscreen)::backdrop { background-color:transparent; pointer-events:none }
+    :popover-open:not(:modal):not(:fullscreen)::backdrop { background-color:transparent; pointer-events:none !important }
     [hidden]:not(embed) { display:none }
     input[type=hidden i] { display:none !important }
     slot { display:contents }
     [dir=ltr i] { direction:ltr }
     [dir=rtl i] { direction:rtl }
     center { text-align:center }
-    p,ol,ul,dl,pre,blockquote { margin-top:1em; margin-bottom:1em }
-    ul,ol { padding-left:40px }
+    p,dir,menu,ol,ul,dl,pre,blockquote,figure { margin-top:1em; margin-bottom:1em }
+    :is(dir,dl,menu,ol,ul) dir,:is(dir,dl,menu,ol,ul) dl,:is(dir,dl,menu,ol,ul) menu,:is(dir,dl,menu,ol,ul) ol,:is(dir,dl,menu,ol,ul) ul { margin-top:0; margin-bottom:0 }
+    blockquote,figure { margin-left:40px; margin-right:40px }
+    dir,menu,ol,ul { padding-inline-start:40px; counter-reset:list-item }
+    ol { list-style-type:decimal }
+    dir,menu,ul { list-style-type:disc }
+    :is(dir,menu,ol,ul) dir,:is(dir,menu,ol,ul) menu,:is(dir,menu,ol,ul) ul { list-style-type:circle }
+    :is(dir,menu,ol,ul) :is(dir,menu,ol,ul) dir,:is(dir,menu,ol,ul) :is(dir,menu,ol,ul) menu,:is(dir,menu,ol,ul) :is(dir,menu,ol,ul) ul { list-style-type:square }
+    details > summary:first-of-type { display:list-item; counter-increment:list-item 0; list-style:disclosure-closed inside }
+    details[open] > summary:first-of-type { list-style-type:disclosure-open }
     dd { margin-left:40px }
     h1 { font-size:2em; margin-top:.67em; margin-bottom:.67em }
     h2 { font-size:1.5em; margin-top:.83em; margin-bottom:.83em }
@@ -34,9 +43,13 @@ let userAgentCSS = """
     strong,b,th,h1,h2,h3,h4,h5,h6 { font-weight:bold }
     i,em,address { font-style:italic }
     a[href] { color:#0000ee; text-decoration:underline }
+    svg a[href] { color:inherit; text-decoration:none }
+    u,ins { text-decoration:underline }
+    s,strike,del { text-decoration:line-through }
     pre,code,kbd,samp { font-family:monospace }
     pre { white-space:pre }
-    table { display:table; box-sizing:border-box }
+    nobr { white-space:nowrap }
+    table { display:table; box-sizing:border-box; text-indent:0 }
     td,th { display:table-cell }
     tbody { display:table-row-group }
     thead { display:table-header-group }
@@ -47,7 +60,7 @@ let userAgentCSS = """
     caption { display:table-caption }
     iframe { border:2px inset }
     button,input[type=submit i],input[type=reset i],input[type=button i],meter,progress,select { user-select:none }
-    button,input,select,textarea { display:inline-block; box-sizing:border-box; font:13.3333px Arial; color:black; background-color:#efefef; border:2px solid #767676; padding:1px 6px; text-align:center }
+    button,input,select,textarea { display:inline-block; box-sizing:border-box; font:13.3333px Arial; color:black; background-color:#efefef; border:2px solid #767676; padding:1px 6px; text-align:center; text-indent:0 }
     input:not(:is([type=hidden i],[type=date i],[type=month i],[type=week i],[type=time i],[type=datetime-local i],[type=number i],[type=range i],[type=color i],[type=checkbox i],[type=radio i],[type=file i],[type=submit i],[type=image i],[type=reset i],[type=button i])),textarea { box-sizing:content-box; background-color:white; padding:1px 2px; text-align:start; cursor:text }
     ::placeholder { color:#545454 }
     textarea { font-family:monospace; border-width:1px; padding:2px; white-space:pre-wrap }
