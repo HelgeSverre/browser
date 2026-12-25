@@ -44,6 +44,14 @@ struct SVGNaturalSize {
 }
 
 extension Box {
+    /// Flexbox §4.5. Whether an automatic minimum size in a flex container is zero. The user agent
+    /// style sheet of SVG 2 hides the overflow of an `svg` element.
+    var hasNoAutomaticMinimum: Bool {
+        overflow.scrollable
+            || (node.tag == "svg" && node.namespace == .svg && style["overflow-x"] == nil
+                && node["overflow"] != "visible")
+    }
+
     private var hasOnlyNaturalRatio: Bool {
         guard isReplaced, !autoSizes else { return false }
         if node.tag == "svg" {
@@ -56,8 +64,9 @@ extension Box {
 
     /// CSS 2 §10.3.2. A replaced element with a natural ratio but no natural size fills the
     /// available width. Limits of its height apply through the ratio. Returns a border-box
-    /// width, or nil for every other box and for one with a definite height.
-    func widthFromRatio(filling available: Double, height: Double? = nil) -> Double? {
+    /// width, or nil for every other box and for one with a definite height. `height` is that of
+    /// the containing block, if it is definite.
+    func widthFromRatio(filling available: Double, height: Double?) -> Double? {
         guard hasOnlyNaturalRatio, let ratio = preferredRatio,
             dimension("height", height ?? 0, percentagesAreAuto: height == nil) == nil
         else { return nil }

@@ -21,14 +21,27 @@ extension Engine {
         // line at min-content, so no inter-item gaps contribute to its width.
         let takeLargest = isColumn || (constraint == .minContent && flexWraps(box["flex-wrap"].lowercased()))
         let items = box.flow
+        let stretches = !isColumn && !flexWraps(box["flex-wrap"].lowercased())
+        let alignment = box["align-items"].lowercased()
         let gap = takeLargest ? 0 : box.gap(vertical: false, basis: width)
         var preferred = gap * Double(max(0, items.count - 1))
         for item in items {
+            prepare(item, width: width)
+            let stretched = widthFromStretch(
+                of: item,
+                stretches: stretches && flexItemStretches(item, default: alignment),
+                height: definiteHeight.value,
+                width: width,
+                percentagesAreAuto: cyclic
+            )
             var itemWidth: Double
-            if constraint == .minContent {
+            if let stretched {
+                // CSS Sizing 3 §5.2.2: a percentage maximum compresses the minimum contribution.
+                let compresses = constraint == .minContent && item["max-width"].contains("%")
+                itemWidth = item.clampWidth(stretched, in: compresses ? 0 : width)
+            } else if constraint == .minContent {
                 itemWidth = minimumIntrinsicWidth(of: item, width: width)
             } else {
-                prepare(item, width: width)
                 itemWidth =
                     flexWidth(
                         of: item,
@@ -74,6 +87,7 @@ extension Engine {
 
         let defaultAlignment = box["align-items"].lowercased()
         var items = box.flow.sorted { $0.order < $1.order }.map { FlexItem(box: $0) }
+        let wrap = box["flex-wrap"].lowercased()
 
         for index in items.indices {
             prepare(items[index].box, width: width)
@@ -107,6 +121,12 @@ extension Engine {
             let extra = isColumn ? item.extras.height : item.extras.width
             let properties = flexProperties(of: item)
             items[index].grow = properties.grow
+            let stretched = widthFromStretch(
+                of: item,
+                stretches: !isColumn && !flexWraps(wrap) && !items[index].fitsCrossContent,
+                height: height,
+                width: width
+            )
             let basis = definiteFlexBasis(
                 item,
                 properties.basis,
@@ -120,7 +140,9 @@ extension Engine {
                 isColumn: isColumn,
                 mainIsDefinite: mainIsDefinite,
                 availableMain: availableMain,
-                cross: availableCross
+                cross: availableCross,
+                height: height,
+                stretched: stretched
             )
             items[index].base = base.size
             // Flexbox §9.7 scales shrink by the inner base size.
@@ -133,7 +155,7 @@ extension Engine {
                 // A definite flex basis does not replace the content-based
                 // minimum of an auto-height item (Flexbox §4.5).
                 if item["min-height"].isEmpty || item["min-height"] == "auto",
-                    !item.overflow.scrollable,
+                    !item.hasNoAutomaticMinimum,
                     item.dimension("height", availableMain, percentagesAreAuto: !mainIsDefinite) == nil
                 {
                     let content = base.definite ? columnMinimum(of: items[index], width: width) : base.size
@@ -141,7 +163,7 @@ extension Engine {
                 }
             } else {
                 let limits = item.widthLimits(in: width)
-                items[index].minimum = flexRowMinimum(of: item, width: width)
+                items[index].minimum = flexRowMinimum(of: item, width: width, measured: stretched)
                 items[index].maximum = limits.upperBound
             }
             items[index].hypothetical = min(
@@ -150,7 +172,6 @@ extension Engine {
             )
         }
 
-        let wrap = box["flex-wrap"].lowercased()
         let shouldWrap = mainIsDefinite && flexWraps(wrap)
         var lines = makeFlexLines(items, availableMain: availableMain, gap: gap, shouldWrap: shouldWrap)
         // An auto-height column can run out of space at its max-height.
@@ -215,6 +236,13 @@ extension Engine {
     private func flexAlignment(of item: Box, default alignment: String) -> String {
         let own = item["align-self"].lowercased()
         return own.isEmpty || own == "auto" ? alignment : own
+    }
+
+    private func flexItemStretches(_ item: Box, default alignment: String) -> Bool {
+        let own = flexAlignment(of: item, default: alignment)
+        return (own.isEmpty || own == "normal" || own == "stretch")
+            && !flexAutoMargin(item, isColumn: true, start: true)
+            && !flexAutoMargin(item, isColumn: true, start: false)
     }
 
     // Flexbox §4.1. The static position treats the child's margin box as
@@ -297,9 +325,9 @@ extension Engine {
         var alignment = "stretch"
         var baseline: Double?
 
-        // Flexbox §9.2 and §9.4: a column item's auto width fits its
+        // Flexbox §9.2 and §9.4: an item's automatic cross size fits its
         // contents unless it stretches. Auto cross margins prevent stretch.
-        var usesFitContentWidth: Bool {
+        var fitsCrossContent: Bool {
             alignment != "stretch" || crossStartAutoMargin || crossEndAutoMargin
         }
 
@@ -370,11 +398,19 @@ extension Engine {
         measured: Double? = nil
     ) -> Double {
         if let minimum = item.dimension("min-width", width) { return minimum }
-        if item.overflow.scrollable { return 0 }
+        if item.hasNoAutomaticMinimum { return 0 }
+        // A ratio alone fills the row, but contributes nothing while the row itself is measured.
+        let filled =
+            percentagesAreAuto
+            ? nil
+            : item.widthFromRatio(
+                filling: max(0, width - item.margin.horizontal),
+                height: definiteHeight.value
+            )
         if let specified = item.dimension("width", width, percentagesAreAuto: percentagesAreAuto) {
-            return min(specified, minimumContentWidth(of: item, width: width))
+            return min(specified, filled ?? minimumContentWidth(of: item, width: width))
         }
-        let content = measured ?? minimumContentWidth(of: item, width: width)
+        let content = measured ?? filled ?? minimumContentWidth(of: item, width: width)
         return content.layoutUnit(.up, scale: scale)
     }
 
@@ -398,17 +434,20 @@ extension Engine {
         isColumn: Bool,
         mainIsDefinite: Bool,
         availableMain: Double,
-        cross: Double
+        cross: Double,
+        height: Double?,
+        stretched: Double?
     ) -> (size: Double, definite: Bool) {
         let box = item.box
         if let basis { return (basis, true) }
         if !isColumn {
             // Shrink factors scale by the full inner base, even when one
             // item alone would overflow the row (Flexbox §9.2 and §9.7).
-            if let filled = box.widthFromRatio(filling: availableMain - box.margin.horizontal),
-                box.dimension("width", availableMain, percentagesAreAuto: !mainIsDefinite) == nil,
-                box.dimension("height", cross, percentagesAreAuto: true) == nil
-            {
+            if let stretched { return (stretched, false) }
+            if let filled = box.widthFromRatio(
+                filling: availableMain - box.margin.horizontal,
+                height: height
+            ), box.dimension("width", availableMain, percentagesAreAuto: !mainIsDefinite) == nil {
                 return (filled, false)
             }
             return flexWidth(
@@ -424,7 +463,7 @@ extension Engine {
         // Measure the content without supplying a percentage height basis.
         // The post-flexing main size is definite only if the container is
         // definite or we resolved a definite basis above (Flexbox §9.8).
-        layout(box, width: cross, fitContentWidth: item.usesFitContentWidth)
+        layout(box, width: cross, fitContentWidth: item.fitsCrossContent)
         return (max(0, Double(box.frame.height)), false)
     }
 
@@ -433,7 +472,7 @@ extension Engine {
     private func columnMinimum(of item: FlexItem, width: Double) -> Double {
         let id = ObjectIdentifier(item.box)
         if let cached = columnMinimums[id], cached.width == width { return cached.height }
-        layout(item.box, width: width, fitContentWidth: item.usesFitContentWidth)
+        layout(item.box, width: width, fitContentWidth: item.fitsCrossContent)
         let height = Double(item.box.frame.height)
         columnMinimums[id] = (width, height)
         return height
@@ -586,7 +625,7 @@ extension Engine {
                     layout(
                         item.box,
                         width: containerWidth,
-                        fitContentWidth: item.usesFitContentWidth,
+                        fitContentWidth: item.fitsCrossContent,
                         forcedHeight: item.target,
                         forcedHeightIsDefinite: item.mainIsDefinite
                     )

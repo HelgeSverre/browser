@@ -162,6 +162,24 @@ import Testing
             ("display:grid", "", 200, 50),
             // The width of these containers depends on the image, which contributes nothing.
             ("float:left; width:auto", "", 0, 0),
+            // A definite height decides the width through the ratio.
+            ("height:20px", "height:100%", 80, 20),
+            ("height:20px", "max-height:100%", 80, 20),
+            ("height:20px", "display:block; height:50%", 40, 10),
+            ("display:inline-block; width:auto; height:20px", "height:100%", 80, 20),
+            ("position:relative; height:20px", "position:absolute; height:100%", 80, 20),
+            ("position:relative; height:20px", "position:absolute; inset:0", 200, 50),
+            ("display:flex; height:20px", "", 80, 20),
+            ("display:flex; height:20px", "flex-shrink:0; margin:5px 0", 40, 10),
+            ("display:flex; height:20px; align-items:center", "", 200, 50),
+            ("display:flex; height:20px; align-items:center", "height:100%", 80, 20),
+            ("display:inline-flex; width:auto; height:20px", "", 80, 20),
+            ("display:inline-flex; width:auto; height:20px; align-items:center", "height:100%", 80, 20),
+            // An item with hidden overflow can shrink below the 320 of its ratio.
+            ("display:flex; height:80px", "", 200, 80),
+            ("display:flex; height:80px", "overflow:visible", 320, 80),
+            ("display:flex; align-items:start", "overflow:visible; flex:0 0 0px; width:24px", 24, 6),
+            ("display:flex; align-items:start", "overflow:visible; flex:0 0 0px", 200, 50),
         ]
     )
     func ratioOnlySVG(container: String, style: String, width: Double, height: Double) throws {
