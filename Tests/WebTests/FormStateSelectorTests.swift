@@ -1,6 +1,7 @@
 import CSS
 import DOM
 import Foundation
+import Graphics
 import HTML
 import Layout
 import Networking
@@ -116,6 +117,66 @@ import Testing
             _ = try await send(.focus(nil), to: page)
             #expect(matches(":user-valid, :user-invalid", in: page) == expected)
         }
+    }
+
+    @Test(arguments: ["font: inherit", "caret-color: red"])
+    func typingKeepsInheritanceThroughAnonymousTableBoxes(style: String) async throws {
+        let page = try await page(
+            """
+            <style>
+            div { display: table; font: 30px monospace; --fill: #00f } div > * { display: table-cell }
+            input { background: var(--fill); \(style) } input:placeholder-shown { opacity: 0.5 }
+            </style>
+            <div><b>a</b><input placeholder=p></div>
+            """
+        )
+        defer { page.close() }
+        let viewport = CGSize(width: 600, height: 200)
+        let field = try #require(page.document.descendants.first { $0.tag == "input" })
+        var layout: LayoutEngine? = page.makeLayout(viewport: viewport)
+        let retained = layout
+        _ = try await send(.focus(ObjectIdentifier(field)), to: page)?.applyLayout(to: &layout)
+        for key in ["a", "Home", "Delete"] {
+            _ = try #require(try await type(key, into: page)).applyLayout(to: &layout)
+            #expect(layout === retained)
+            let result = try #require(layout).paint(scroll: 0)
+            let fresh = page.makeLayout(viewport: viewport).paint(scroll: 0)
+            #expect(result.frames[ObjectIdentifier(field)] == fresh.frames[ObjectIdentifier(field)])
+            #expect(result.displayList.commands.contains(where: Self.paintsBlue))
+        }
+    }
+
+    private static func paintsBlue(_ command: DrawCommand) -> Bool {
+        switch command {
+        case .fill(_, let color, _): color == Color(0, 0, 1, 1)
+        case .group(_, _, let children): children.contains(where: paintsBlue)
+        default: false
+        }
+    }
+
+    @Test func attributeChangesUpdateFormStates() async throws {
+        let page = try await page(
+            """
+            <style>
+            p { height: 10px } :required ~ p { height: 20px } :placeholder-shown ~ p { width: 30px }
+            :out-of-range ~ p { padding-top: 5px }
+            </style>
+            <input id=text><input id=number type=number value=3 min=1><p></p>
+            <button onclick="text.required = true; text.placeholder = 'p'; number.min = 4"></button>
+            """
+        )
+        defer { page.close() }
+        let viewport = CGSize(width: 300, height: 200)
+        let paragraph = ObjectIdentifier(try #require(page.document.descendants.first { $0.tag == "p" }))
+        let button = ObjectIdentifier(try #require(page.document.descendants.first { $0.tag == "button" }))
+        var layout: LayoutEngine? = page.makeLayout(viewport: viewport)
+        #expect(layout?.paint(scroll: 0).frames[paragraph]?.height == 10)
+        for phase in [DocumentInput.PointerPhase.down, .up] {
+            let update = try await send(.pointer(phase, target: button, focus: nil, mouse: .init()), to: page)
+            _ = update?.applyLayout(to: &layout)
+        }
+        let current = layout ?? page.makeLayout(viewport: viewport)
+        #expect(current.paint(scroll: 0).frames[paragraph]?.size == CGSize(width: 30, height: 25))
     }
 
     @Test func typingKeepsTheCascadeAndRestylesOnlyDependentElements() async throws {

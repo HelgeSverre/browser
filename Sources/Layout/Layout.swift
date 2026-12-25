@@ -1590,7 +1590,11 @@ final class Engine {
             box.childrenBeforeFlattening = nil
         }
         for index in box.children.indices {
-            box.children[index] = reflow(box.children[index], parent: box, rebuilding: elements)
+            box.children[index] = reflow(
+                box.children[index],
+                parent: box.isAnonymousTableBox ? parent : box,
+                rebuilding: elements
+            )
         }
         if flattened { prepareFormattingChildren(of: box) }
         return box
@@ -1976,12 +1980,11 @@ final class Engine {
         let shouldRecascade: Bool
         let isAncestor: Bool
         if let changedIDs = update.changedIDs, let ancestorIDs = update.ancestorIDs {
-            let isAnonymous = box.node.tag == "#anonymous-table-box"
             let isGeneratedChanged =
                 box.isGenerated
                 && box.node.parent.map { changedIDs.contains(ObjectIdentifier($0)) } == true
             let isSelfChanged = changedIDs.contains(nodeID) || isGeneratedChanged
-            isAncestor = ancestorIDs.contains(nodeID) || isAnonymous
+            isAncestor = ancestorIDs.contains(nodeID) || box.isAnonymousTableBox
             if parent != nil, !parentInheritedChanged, !isSelfChanged, !isSVGInvalidated, !isAncestor {
                 return true
             }
@@ -1999,6 +2002,18 @@ final class Engine {
             return false
         }
         if box.backdrop != nil, shouldRecascade { return false }
+        if box.isAnonymousTableBox {
+            for child in box.styleChildren
+            where !updatePaintStyles(
+                child,
+                parent: parent,
+                parentInheritedChanged: parentInheritedChanged,
+                update: &update
+            ) {
+                return false
+            }
+            return true
+        }
 
         var styleChanged = false
         if shouldRecascade {
