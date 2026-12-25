@@ -264,6 +264,14 @@ import Web
         ("outline: 2px solid red", "outline", "rgb(255, 0, 0) solid 2px"),
         ("flex: 2", "flex", "2 1 0%"),
         ("font: italic bold 20px/1.5 serif", "font", "italic 700 20px / 30px serif"),
+        ("font: oblique 18deg small-caps 20px serif", "font", "oblique 18deg small-caps 20px serif"),
+        ("font: 20px serif; font-kerning: none", "font", ""),
+        ("font-variant: super ordinal small-caps", "font-variant", "small-caps ordinal super"),
+        ("font-synthesis: small-caps weight", "font-synthesis", "weight small-caps"),
+        (
+            "font-feature-settings: 'tnum', 'liga' 0, 'tnum' 2", "font-feature-settings",
+            #""liga" 0, "tnum" 2"#
+        ),
         ("overflow: hidden scroll", "overflow", "hidden scroll"),
         ("transition: opacity 0s 1s", "transition", "opacity 0s 1s"),
         ("animation: none", "animation", "none"),

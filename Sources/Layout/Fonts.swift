@@ -1,20 +1,12 @@
-import AppKit
 import CSS
 import CoreText
 import Foundation
+import Graphics
 
 /// Resolves a CSS font request against the same system-family and face-matching
 /// rules used by layout. Page `@font-face` data remains owned by its FontBook.
-package func resolvedSystemFont(
-    family: String,
-    size: Double,
-    weight: Double,
-    width: Double,
-    italic: Bool
-) -> CTFont {
-    FontBook(sources: [], viewportWidth: 0)
-        .cascade(family: family, size: size, weight: weight, width: width, italic: italic)
-        .primary
+package func systemFontCascade(for request: FontRequest) -> FontCascade {
+    FontBook(sources: [], viewportWidth: 0).cascade(for: request)
 }
 
 /// The font resolver used by layout. It keeps page fonts private to the page's
@@ -27,35 +19,7 @@ package func resolvedSystemFont(
 final class FontBook {
     private static let systemCache = SystemFontCache()
     private static let minimumPointSize = 0.1
-    private static let weightAxisTag: UInt32 = 0x7767_6874  // OpenType 'wght'
-    private static let widthAxisTag: UInt32 = 0x7764_7468  // OpenType 'wdth'
-    private static let italicMismatchPenalty: CGFloat = 100
-    fileprivate static let systemFamilies: Set<String> = [
-        "system-ui", "-apple-system", "blinkmacsystemfont", "ui-sans-serif",
-    ]
-    fileprivate static let genericFamilies: [String: String] = [
-        "serif": "Times",
-        "ui-serif": "Times",
-        "sans-serif": "Helvetica",
-        "monospace": "Menlo",
-        "ui-monospace": "Menlo",
-        "cursive": "Apple Chancery",
-        "fantasy": "Papyrus",
-        "emoji": "Apple Color Emoji",
-    ]
-    private static let weightStops: [(Double, CGFloat)] = [
-        (100, -0.6), (200, -0.4), (300, -0.23), (400, 0),
-        (500, 0.2), (600, 0.3), (700, 0.4), (800, 0.6), (900, 0.8),
-    ]
-
-    private struct FontKey: Hashable {
-        let family: String
-        let size: Double
-        let weight: Double
-        let width: Double
-        let italic: Bool
-    }
-    private var resolved: [FontKey: FontCascade] = [:]
+    private var resolved: [FontRequest: FontCascade] = [:]
     let demand = FontDemand()
     private var pageFaces: [String: [FontSource]] = [:]
     // Page faces retain their descriptors. Rules sharing a file can reuse its
@@ -111,29 +75,23 @@ final class FontBook {
     }
 
     func font(family: String, size: Double, weight: Double, italic: Bool) -> CTFont {
-        cascade(family: family, size: size, weight: weight, italic: italic).primary
+        cascade(
+            for: FontRequest(family: family, size: size, weight: weight, style: italic ? .italic : .normal)
+        ).primary
     }
 
-    func cascade(
-        family: String,
-        size: Double,
-        weight: Double,
-        width: Double = CSSFontWidth.normal,
-        italic: Bool
-    ) -> FontCascade {
-        let key = FontKey(family: family, size: size, weight: weight, width: width, italic: italic)
-        if let fonts = resolved[key] { return fonts }
-        let fonts = resolve(family: family, size: size, weight: weight, width: width, italic: italic)
-        resolved[key] = fonts
+    func cascade(for request: FontRequest) -> FontCascade {
+        if let fonts = resolved[request] { return fonts }
+        let fonts = resolve(request)
+        resolved[request] = fonts
         return fonts
     }
 
-    private func resolve(family: String, size: Double, weight: Double, width: Double, italic: Bool)
-        -> FontCascade
-    {
-        let pointSize = CGFloat(max(Self.minimumPointSize, size))
+    private func resolve(_ original: FontRequest) -> FontCascade {
+        var request = original
+        request.size = max(Self.minimumPointSize, request.size)
         var faces: [FontCascade.Face] = []
-        for requested in cssFontFamilies(family) {
+        for requested in cssFontFamilies(request.family) {
             let key = Self.normalized(requested)
             if let entries = pageFaces[key] {
                 // Tied descriptors form a composite face, in reverse rule order.
@@ -142,294 +100,140 @@ final class FontBook {
                         ?? true
                 }
                 if !active.isEmpty {
-                    let matched = CSSFontWidth.match(width, in: active.compactMap { $0.rule?.matchingWidth })
+                    let matched = CSSFontWidth.match(
+                        request.width,
+                        in: active.compactMap { $0.rule?.matchingWidth }
+                    )
                     let ranked = active.filter { $0.rule?.matchingWidth.contains(matched) ?? true }.sorted {
-                        Self.rank($0.rule, weight: weight, italic: italic)
-                            < Self.rank($1.rule, weight: weight, italic: italic)
+                        Self.rank($0.rule, for: request) < Self.rank($1.rule, for: request)
                     }
-                    for entry in ranked {
-                        guard let descriptors = entry.file?.descriptors else {
-                            if let rule = entry.rule {
-                                faces.append(
-                                    .init(source: .pending(rule.source, demand), ranges: rule.unicodeRange)
-                                )
-                            }
-                            continue
-                        }
-                        let font = pageFont(
-                            descriptors,
-                            size: CGFloat(
-                                max(
-                                    Self.minimumPointSize,
-                                    Double(pointSize) * (entry.rule?.sizeAdjust ?? 100) / 100
-                                )
-                            ),
-                            weight: entry.rule?.weight.map { min($0.upperBound, max($0.lowerBound, weight)) }
-                                ?? weight,
-                            width: entry.rule?.width == nil ? width : matched,
-                            italic: italic
-                        )
-                        faces.append(
-                            .init(
-                                source: .loaded(font, CTFontCopyCharacterSet(font) as CharacterSet),
-                                ranges: entry.rule?.unicodeRange,
-                                metrics: entry.rule?.metrics ?? FontMetricOverrides()
-                            )
-                        )
-                    }
+                    faces += ranked.compactMap { face($0, for: request, matchedWidth: matched) }
                     continue
                 }
             }
-            if let systemFont = Self.systemCache.font(
-                named: key,
-                size: pointSize,
-                weight: weight,
-                width: width,
-                italic: italic
-            ) {
+            if let systemFont = Self.systemCache.font(named: key, for: request) {
                 return FontCascade(faces: faces, fallback: systemFont)
             }
         }
-
         let fallback =
-            Self.systemCache.font(
-                named: "Helvetica",
-                size: pointSize,
-                weight: weight,
-                width: width,
-                italic: italic
-            )
-            ?? Self.systemCache.systemUI(size: pointSize, weight: weight, width: width, italic: italic)
+            Self.systemCache.font(named: "Helvetica", for: request) ?? Self.systemCache.systemUI(for: request)
         return FontCascade(faces: faces, fallback: fallback)
     }
 
-    /// CSS Fonts §5.2 searches toward 500 first for requests between 400 and 500.
-    private static func rank(_ rule: FontFaceRule?, weight: Double, italic: Bool) -> (Int, Int, Double) {
-        guard let rule else { return (0, 0, 0) }
-        let style = rule.italic == italic ? 0 : 1
+    private static func rank(_ rule: FontFaceRule?, for request: FontRequest) -> (Int, Double, Int, Double) {
+        guard let rule else { return (0, 0, 0, 0) }
+        let style = rule.style.rank(for: request.style)
         let matched =
-            rule.weight.map { min($0.upperBound, max($0.lowerBound, weight)) } ?? CSSFontWeight.normal
-        if matched == weight { return (style, 0, 0) }
-        if (400...500).contains(weight) {
-            if matched > 500 { return (style, 3, matched) }
-            return matched > weight ? (style, 1, matched) : (style, 2, -matched)
+            rule.weight.map { min($0.upperBound, max($0.lowerBound, request.weight)) } ?? CSSFontWeight.normal
+        let weight = CSSFontWeight.rank(matched, for: request.weight)
+        return (style.0, style.1, weight.0, weight.1)
+    }
+
+    private func face(_ source: FontSource, for request: FontRequest, matchedWidth: Double)
+        -> FontCascade.Face?
+    {
+        guard let descriptors = source.file?.descriptors else {
+            return source.pending.map {
+                .init(source: .pending($0, demand), ranges: source.rule?.unicodeRange)
+            }
         }
-        let preferred = weight < 400 ? matched < weight : matched > weight
-        return (style, preferred ? 1 : 2, abs(matched - weight))
+        let font = pageFont(descriptors, rule: source.rule, for: request, matchedWidth: matchedWidth)
+        return .init(
+            source: .loaded(font, CTFontCopyCharacterSet(font.font) as CharacterSet),
+            ranges: source.rule?.unicodeRange,
+            metrics: source.rule?.metrics ?? FontMetricOverrides()
+        )
     }
 
     private func pageFont(
         _ descriptors: [CTFontDescriptor],
-        size: CGFloat,
-        weight: Double,
-        width: Double,
-        italic: Bool
-    ) -> CTFont {
+        rule: FontFaceRule?,
+        for request: FontRequest,
+        matchedWidth: Double
+    ) -> StyledFont {
+        let size = CGFloat(max(Self.minimumPointSize, request.size * (rule?.sizeAdjust ?? 100) / 100))
         let first = descriptors[0]
         let key = ObjectIdentifier(first)
+        var base: CTFont?
         let axes: [VariationAxis]
         if let cached = pageAxes[key] {
             axes = cached
         } else {
-            let base = CTFontCreateWithFontDescriptor(first, size, nil)
-            axes = Self.variationAxes(base)
+            let font = CTFontCreateWithFontDescriptor(first, size, nil)
+            axes = VariationAxis.all(of: font)
             pageAxes[key] = axes
-            if axes.isEmpty && descriptors.count == 1 { return base }
+            if axes.isEmpty && descriptors.count == 1 { base = font }
         }
-        if let variable = Self.variableFont(first, axes: axes, size: size, width: width, weight: weight) {
-            return variable
-        }
-        let desiredWeight = Self.coreTextWeight(weight)
-        let descriptor = descriptors.min {
-            Self.faceDistance($0, desiredWeight: desiredWeight, italic: italic)
-                < Self.faceDistance($1, desiredWeight: desiredWeight, italic: italic)
-        }!
-        return CTFontCreateWithFontDescriptor(descriptor, size, nil)
-    }
-
-    fileprivate static func systemUI(size: CGFloat, weight: Double, italic: Bool) -> CTFont {
-        let font = NSFont.systemFont(ofSize: size, weight: systemWeight(weight))
-        guard italic else { return font as CTFont }
-        return NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask) as CTFont
-    }
-
-    fileprivate static func coreTextWeight(_ cssWeight: Double) -> CGFloat {
-        // These values correspond to conventional CoreText static face traits.
-        // Variable fonts skip this lossy conversion and receive their native
-        // OpenType `wght` axis coordinate directly.
-        let stops = Self.weightStops
-        let bounded = min(900, max(100, cssWeight))
-        if let exact = stops.first(where: { $0.0 == bounded }) { return exact.1 }
-        let upper = stops.first(where: { $0.0 > bounded }) ?? stops[stops.count - 1]
-        let lower = stops.last(where: { $0.0 < bounded }) ?? stops[0]
-        let progress = CGFloat((bounded - lower.0) / (upper.0 - lower.0))
-        return lower.1 + (upper.1 - lower.1) * progress
-    }
-
-    private static func systemWeight(_ cssWeight: Double) -> NSFont.Weight {
-        switch Int(cssWeight.rounded()) {
-        case ...100: return .ultraLight
-        case 101...200: return .thin
-        case 201...300: return .light
-        case 301...400: return .regular
-        case 401...500: return .medium
-        case 501...600: return .semibold
-        case 601...700: return .bold
-        case 701...800: return .heavy
-        default: return .black
-        }
-    }
-
-    fileprivate static func systemFace(_ font: CTFont, width: Double) -> CTFont {
-        guard width != CSSFontWidth.normal else { return font }
-        return variableFont(
-            CTFontCopyFontDescriptor(font),
-            axes: variationAxes(font),
-            size: CTFontGetSize(font),
-            width: width,
-            weight: nil
-        ) ?? font
-    }
-
-    private struct VariationAxis {
-        let identifier: NSNumber
-        let minimum: Double
-        let maximum: Double
-    }
-
-    private static func variationAxes(_ font: CTFont) -> [VariationAxis] {
-        guard let axes = CTFontCopyVariationAxes(font) as? [[CFString: Any]] else { return [] }
-        return axes.compactMap { axis in
-            guard let identifier = axis[kCTFontVariationAxisIdentifierKey] as? NSNumber,
-                identifier.uint32Value == Self.widthAxisTag || identifier.uint32Value == Self.weightAxisTag,
-                let minimum = axis[kCTFontVariationAxisMinimumValueKey] as? NSNumber,
-                let maximum = axis[kCTFontVariationAxisMaximumValueKey] as? NSNumber
-            else { return nil }
-            return VariationAxis(
-                identifier: identifier,
-                minimum: minimum.doubleValue,
-                maximum: maximum.doubleValue
-            )
-        }
-    }
-
-    /// A file's first named instance can be condensed even when CSS requests
-    /// normal. Start from the original file descriptor: copying the instantiated
-    /// font's descriptor can retain named-instance advances at default coordinates.
-    private static func variableFont(
-        _ descriptor: CTFontDescriptor,
-        axes: [VariationAxis],
-        size: CGFloat,
-        width: Double,
-        weight: Double?
-    ) -> CTFont? {
-        var coordinates: [NSNumber: Double] = [:]
-        for axis in axes {
-            let value: Double
-            switch axis.identifier.uint32Value {
-            case Self.widthAxisTag: value = width
-            case Self.weightAxisTag:
-                guard let weight else { continue }
-                value = weight
-            default: continue
+        let details = request.details
+        // An omitted descriptor does not constrain the axes of a variable font.
+        let weight = rule?.weight.map { min($0.upperBound, max($0.lowerBound, request.weight)) }
+        var variations = FontVariations()
+        variations.set("wght", to: weight ?? request.weight)
+        variations.set("wdth", to: rule?.width == nil ? request.width : matchedWidth)
+        var isSlanted = false
+        switch rule?.style {
+        case .italic?:
+            isSlanted = true
+            variations.set("ital", to: 1)
+            if !axes.contains(where: { $0.tag == "ital" }) {
+                variations.set("slnt", to: -CSSFontStyle.defaultAngle)
             }
-            coordinates[axis.identifier] = min(axis.maximum, max(axis.minimum, value))
+        case .oblique(let range)?:
+            let angle = min(range.upperBound, max(range.lowerBound, request.style.angle))
+            isSlanted = angle != 0
+            // The axis measures counterclockwise angles.
+            variations.set("slnt", to: -angle)
+        case .normal?, nil: break
         }
-        guard !coordinates.isEmpty else { return nil }
-        let adjusted = CTFontDescriptorCreateCopyWithAttributes(
-            descriptor,
-            [kCTFontVariationAttribute: coordinates] as CFDictionary
+        // Synthesis depends on the matched face. Settings that move it do not make the family lack a style.
+        let axisWeight = variations.value("wght", in: axes)
+        variations.set(rule?.variations ?? [])
+        variations.set(details?.variations ?? [])
+        // A file's first named instance can be condensed even when CSS requests
+        // normal. Start from the original file descriptor: copying the instantiated
+        // font's descriptor can retain named-instance advances at default coordinates.
+        if let variable = variations.font(
+            first,
+            axes: axes,
+            size: size,
+            hasOpticalSizing: details?.hasOpticalSizing ?? true
+        ) {
+            base = variable
+        }
+        let descriptor = base == nil ? Self.nearestFace(descriptors, to: request) : first
+        let font = base ?? CTFontCreateWithFontDescriptor(descriptor, size, nil)
+        var faceWeight = weight ?? axisWeight ?? CSSFontWeight.normal
+        if request.weight >= FontSynthesis.boldWeight || request.style != .normal {
+            let face = SystemFace(descriptor)
+            if axisWeight == nil, rule == nil || CTFontGetSymbolicTraits(font).contains(.traitBold) {
+                faceWeight = max(faceWeight, face.weight)
+            }
+            isSlanted = isSlanted || face.isItalic
+        }
+        return StyledFont(
+            font,
+            details: details,
+            ruleFeatures: rule?.features ?? [],
+            synthesis: FontSynthesis(for: request, size: size, faceWeight: faceWeight, isSlanted: isSlanted)
         )
-        return CTFontCreateWithFontDescriptor(adjusted, size, nil)
     }
 
-    private static func faceDistance(_ descriptor: CTFontDescriptor, desiredWeight: CGFloat, italic: Bool)
-        -> CGFloat
+    /// The face of a font collection with the requested style, or else the requested weight.
+    private static func nearestFace(_ descriptors: [CTFontDescriptor], to request: FontRequest)
+        -> CTFontDescriptor
     {
-        let traits = CTFontDescriptorCopyAttribute(descriptor, kCTFontTraitsAttribute) as? [CFString: Any]
-        let actualWeight = (traits?[kCTFontWeightTrait] as? NSNumber)?.doubleValue ?? 0
-        let symbolic = (traits?[kCTFontSymbolicTrait] as? NSNumber)?.uint32Value ?? 0
-        let isItalic = CTFontSymbolicTraits(rawValue: symbolic).contains(.traitItalic)
-        let stylePenalty: CGFloat = isItalic == italic ? 0 : Self.italicMismatchPenalty
-        return stylePenalty + abs(CGFloat(actualWeight) - desiredWeight)
+        guard descriptors.count > 1 else { return descriptors[0] }
+        let isItalic = request.style.prefersItalic
+        return descriptors.map(SystemFace.init).min {
+            let first = CSSFontWeight.rank($0.weight, for: request.weight)
+            let second = CSSFontWeight.rank($1.weight, for: request.weight)
+            return ($0.isItalic == isItalic ? 0 : 1, first.0, first.1)
+                < ($1.isItalic == isItalic ? 0 : 1, second.0, second.1)
+        }!.descriptor
     }
 
     private static func normalized(_ family: String) -> String {
         family.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    }
-}
-
-/// Process-global cache for immutable macOS system fonts and descriptor matches.
-/// Page `@font-face` faces are never stored here; each `FontBook` evaluates its
-/// private page faces before querying this cache.
-private final class SystemFontCache: @unchecked Sendable {
-    private struct DescriptorKey: Hashable {
-        let family: String
-        let coreTextWeight: CGFloat
-        let italic: Bool
-    }
-
-    private struct FontKey: Hashable {
-        let family: String
-        let size: CGFloat
-        let weight: Double
-        let width: Double
-        let italic: Bool
-    }
-
-    // Concurrent cold descriptor matches can block every layout thread in
-    // the system font service. Page fonts and cached faces never take this lock.
-    private let lock = NSLock()
-    private var descriptors: [DescriptorKey: CTFontDescriptor?] = [:]
-    private var fonts: [FontKey: CTFont] = [:]
-
-    func font(named family: String, size: CGFloat, weight: Double, width: Double, italic: Bool) -> CTFont? {
-        if FontBook.systemFamilies.contains(family) {
-            return systemUI(size: size, weight: weight, width: width, italic: italic)
-        }
-        let resolved = FontBook.genericFamilies[family] ?? family
-        let fontKey = FontKey(family: resolved, size: size, weight: weight, width: width, italic: italic)
-        let ctWeight = FontBook.coreTextWeight(weight)
-        let descriptorKey = DescriptorKey(family: resolved, coreTextWeight: ctWeight, italic: italic)
-        return lock.withLock {
-            if let cached = fonts[fontKey] { return cached }
-            let matched: CTFontDescriptor?
-            if let cachedDescriptor = descriptors[descriptorKey] {
-                matched = cachedDescriptor
-            } else {
-                let traits: [CFString: Any] = [
-                    kCTFontWeightTrait: ctWeight,
-                    kCTFontSymbolicTrait: italic ? CTFontSymbolicTraits.traitItalic.rawValue : 0,
-                ]
-                let attributes: [CFString: Any] = [
-                    kCTFontFamilyNameAttribute: resolved,
-                    kCTFontTraitsAttribute: traits,
-                ]
-                let descriptor = CTFontDescriptorCreateWithAttributes(attributes as CFDictionary)
-                // An unconstrained descriptor can silently substitute another family,
-                // preempting every subsequent choice in the CSS font list.
-                let required = NSSet(object: kCTFontFamilyNameAttribute) as CFSet
-                let found = CTFontDescriptorCreateMatchingFontDescriptor(descriptor, required)
-                descriptors[descriptorKey] = found
-                matched = found
-            }
-            guard let matched else { return nil }
-            let base = CTFontCreateWithFontDescriptor(matched, size, nil)
-            let finalFont = FontBook.systemFace(base, width: width)
-            fonts[fontKey] = finalFont
-            return finalFont
-        }
-    }
-
-    func systemUI(size: CGFloat, weight: Double, width: Double, italic: Bool) -> CTFont {
-        let fontKey = FontKey(family: "system-ui", size: size, weight: weight, width: width, italic: italic)
-        return lock.withLock {
-            if let cached = fonts[fontKey] { return cached }
-            let base = FontBook.systemUI(size: size, weight: weight, italic: italic)
-            let finalFont = FontBook.systemFace(base, width: width)
-            fonts[fontKey] = finalFont
-            return finalFont
-        }
     }
 }
 

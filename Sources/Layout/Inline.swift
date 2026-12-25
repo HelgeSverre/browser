@@ -299,7 +299,7 @@ extension Engine {
         var other = right.box.font
         left.box.fontCascade.forEachRun(in: lhs) { font = $1 }
         right.box.fontCascade.forEachRun(in: rhs) { other = $1 }
-        guard font == other else { return 0 }
+        guard haveEqualShapes(font, other) else { return 0 }
         let pair = lhs + rhs
         let key = TextMeasurementKey(text: pair, font: font, spacing: TextSpacing(), isKerning: true)
         return measurement(key) { pairKerning(pair, font: font) }
@@ -1997,7 +1997,7 @@ private struct InlineLineAccumulator {
                         origin: origin,
                         spacing: spacing
                     )
-                    let ascent = CTFontGetAscent(font)
+                    let (ascent, descent) = lineExtent(of: font)
                     // Selection backgrounds meet at the logical edge even
                     // when the glyphs overlap it. Only adjust the outer runs.
                     let start = remaining == string.utf8.count && leading != 0 ? x : origin.x
@@ -2014,7 +2014,7 @@ private struct InlineLineAccumulator {
                                 x: start,
                                 y: origin.y - ascent,
                                 width: end - start,
-                                height: ascent + CTFontGetDescent(font)
+                                height: ascent + descent
                             ),
                             separator: separator,
                             selectable: visible && !generated && !isHyphen && box.usedUserSelect != .none,

@@ -1403,6 +1403,7 @@ public struct StyleSheet: Sendable {
     private func storesNormalizedSubstitution(_ name: String) -> Bool {
         name == "image-rendering" || name == "overflow-x" || name == "overflow-y" || name == "text-overflow"
             || name.hasPrefix("animation-") || name.hasPrefix("transition-")
+            || CSSFontProperties.validates(name)
             || CSSPropertyValue.lineProperties.contains(name)
             || name.hasPrefix("counter-") || name.hasPrefix("list-style-")
     }
@@ -1766,7 +1767,6 @@ let inheritedProperties = svgPaintProperties.union([
     "-webkit-text-fill-color",
     "accent-color", "color", "color-scheme", "cursor", "pointer-events", "direction", "font-family",
     "font-size", "font-style",
-    "font-variant",
     "font-weight", "font-width", "letter-spacing", "line-height", "text-align", "text-indent", "text-shadow",
     "text-align-last", "text-justify", "text-transform", "visibility", "white-space-collapse",
     "text-wrap-mode", "text-wrap-style",
@@ -1774,7 +1774,7 @@ let inheritedProperties = svgPaintProperties.union([
     "word-spacing", "word-break", "overflow-wrap", "line-break", "hyphens", "hyphenate-character",
     "list-style", "list-style-image", "list-style-position", "list-style-type", "quotes",
     "image-rendering", "text-anchor", "dominant-baseline",
-])
+]).union(CSSFontProperties.details)
 
 enum CSSWideKeyword: UInt8, Sendable {
     case inherit
@@ -1822,9 +1822,16 @@ struct Declaration: Sendable {
     /// Whether a declaration of the left side names the inline start.
     var isInlineStart = false
     let hasSubstitution: Bool
-    let wideKeyword: CSSWideKeyword?
+    private(set) var wideKeyword: CSSWideKeyword?
     /// Whether `CSSElementContext` has to compute the value.
     var needsElement = false
+
+    /// The same declaration for a value that is the initial one. Computed styles do not store it.
+    var resettingToInitial: Declaration {
+        var result = self
+        result.wideKeyword = .initial
+        return result
+    }
 
     init(name: String, value: String, important: Bool, pendingShorthand: String? = nil) {
         self.name = name
@@ -1937,7 +1944,10 @@ package struct ParsedAuthorStyleSheet: Sendable {
         var result = parsed
         for index in result.fontFaces.indices {
             let face = parsed.fontFaces[index]
-            result.fontFaces[index].source = resolve(face.source, face.importedSheet)
+            result.fontFaces[index].sources = face.sources.map { source in
+                guard case .url(let url) = source else { return source }
+                return .url(resolve(url, face.importedSheet))
+            }
         }
         return Self(parsed: result, layers: layers, usesDisplayMode: usesDisplayMode)
     }

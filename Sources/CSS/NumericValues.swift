@@ -338,6 +338,9 @@ enum CSSPropertyValue {
         case "counter-reset", "counter-increment", "counter-set":
             return CounterChange.normalized(input, for: name)
         default:
+            if name.hasPrefix("font-"), CSSFontProperties.validates(name) {
+                return CSSFontProperties.normalized(input, for: name)
+            }
             return containsInvalidColor(input) ? nil : normalizedSVG(input, for: name)
         }
     }

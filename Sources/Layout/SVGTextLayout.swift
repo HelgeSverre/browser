@@ -204,7 +204,7 @@ package struct SVGTextLayout {
             let cascade = Box.cascade(style: run.style, size: size, fonts: fragment.fonts)
             let gaps = TextSpacing(letter: spacing("letter-spacing"), word: spacing("word-spacing"))
             cascade.forEachRun(in: text(of: run)) { text, font in
-                attributed.append(attributedText(text, font: font, spacing: gaps))
+                attributed.append(attributedText(text, font: font, spacing: gaps, keepsLength: true))
             }
             let baseline = SVGBaseline(run.style["dominant-baseline"]).offset(in: cascade)
             let metrics = cascade.metrics(scale: 1)
@@ -235,7 +235,7 @@ package struct SVGTextLayout {
             var indices = [CFIndex](repeating: 0, count: count)
             var ids = [CGGlyph](repeating: 0, count: count)
             CTRunGetGlyphs(run, CFRange(), &ids)
-            let font = (CTRunGetAttributes(run) as NSDictionary)[kCTFontAttributeName] as! CTFont
+            let font = drawingFont(of: run)
             CTRunGetPositions(run, CFRange(), &positions)
             CTRunGetStringIndices(run, CFRange(), &indices)
             let isRightToLeft = CTRunGetStatus(run).contains(.rightToLeft)

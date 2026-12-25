@@ -1482,6 +1482,51 @@ final class RendererTests: XCTestCase {
         }
     }
 
+    func testSyntheticStylesSlantAndThickenGlyphsInBothRenderers() throws {
+        func font(_ change: (inout FontSynthesis) -> Void) -> CTFont {
+            var synthesis = FontSynthesis()
+            change(&synthesis)
+            return attach(synthesis, to: CTFontCreateWithName("Arial" as CFString, 40, nil))
+        }
+        let renderer = MTLCreateSystemDefaultDevice() == nil ? nil : try MetalRenderer()
+        /// The horizontal extent of the ink in one row of pixels.
+        func ink(_ text: String, _ font: CTFont, row: Int, alpha: Float = 1) throws -> ClosedRange<Int> {
+            let list = DisplayList(
+                size: CGSize(width: 80, height: 60),
+                commands: [
+                    .text(
+                        text,
+                        font,
+                        SIMD4(0, 0, 0, alpha),
+                        origin: CGPoint(x: 20, y: 50),
+                        spacing: TextSpacing()
+                    )
+                ]
+            )
+            let bytes = rgbaBytes(try SoftwareRenderer.render(list))
+            if let renderer { XCTAssertTrue(bytes == rgbaBytes(try renderer.render(list)), text) }
+            let columns = (0..<80).filter { bytes[(row * 80 + $0) * 4 + 3] > UInt8(100 * alpha) }
+            return try XCTUnwrap(columns.first)...XCTUnwrap(columns.last)
+        }
+        // The stem of this letter is a vertical bar.
+        let plain = try ink("l", font { _ in }, row: 30)
+        let slanted = font { $0.slant = 0.5 }
+        // Ten rows apart, a slant of one half moves the stem by five pixels.
+        XCTAssertEqual(try ink("l", slanted, row: 30).lowerBound - ink("l", slanted, row: 40).lowerBound, 5)
+        XCTAssertEqual(try ink("l", slanted, row: 30).lowerBound, plain.lowerBound + 10)
+        for alpha: Float in [1, 0.6] {
+            let bold = try ink("l", font { $0.boldness = 4 }, row: 30, alpha: alpha)
+            XCTAssertEqual(bold.lowerBound, plain.lowerBound - 2)
+            XCTAssertEqual(bold.upperBound, plain.upperBound + 2)
+        }
+        // Core Text takes this character from another font.
+        let bar = "\u{4E28}"
+        let upright = try ink(bar, font { _ in }, row: 35)
+        let substituted = font { $0.fallbackSlant = 0.5 }
+        XCTAssertEqual(try ink("l", substituted, row: 30), plain)
+        XCTAssertGreaterThan(try ink(bar, substituted, row: 35).lowerBound, upright.lowerBound + 5)
+    }
+
     func testOpaqueTextColorsUseTheGlyphMaskOverColoredBackgrounds() throws {
         let font = CTFontCreateWithName("Verdana" as CFString, 17, nil)
         let size = CGSize(width: 48, height: 24)

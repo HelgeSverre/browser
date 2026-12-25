@@ -80,6 +80,8 @@ extension Box {
 final class TextControlGeometry {
     private struct Line {
         let paragraph: NSString
+        /// The paragraph as shaped, with synthetic capitals at the offsets of their letters.
+        let glyphText: NSString
         let shaped: CTLine
         let paragraphOffset: Int
         let localRange: Range<Int>
@@ -133,8 +135,8 @@ final class TextControlGeometry {
                 let run = raw as! CTRun
                 guard CTRunGetGlyphCount(run) > 0 else { continue }
                 let range = CTRunGetStringRange(run)
-                let text = paragraph.substring(with: NSRange(location: range.location, length: range.length))
-                let font = (CTRunGetAttributes(run) as NSDictionary)[kCTFontAttributeName] as! CTFont
+                let text = glyphText.substring(with: NSRange(location: range.location, length: range.length))
+                let font = drawingFont(of: run)
                 var position = CGPoint.zero
                 CTRunGetPositions(run, CFRange(location: 0, length: 1), &position)
                 commands.append(
@@ -198,7 +200,9 @@ final class TextControlGeometry {
             let contents = string as NSString
             let attributed = NSMutableAttributedString(string: "")
             box.fontCascade.forEachRun(in: string) { text, font in
-                attributed.append(attributedText(text, font: font, spacing: box.spacing))
+                attributed.append(
+                    attributedText(text, font: font, spacing: box.spacing, keepsLength: true)
+                )
             }
             // Resolve paragraph direction once, before wrapping.
             var direction: CTWritingDirection = rtl ? .rightToLeft : .leftToRight
@@ -240,6 +244,7 @@ final class TextControlGeometry {
                 lines.append(
                     Line(
                         paragraph: contents,
+                        glyphText: attributed.string as NSString,
                         shaped: line,
                         paragraphOffset: offset,
                         localRange: start..<end,

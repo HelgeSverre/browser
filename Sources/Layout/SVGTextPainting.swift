@@ -74,17 +74,14 @@ extension SVGRenderer {
         context.setShouldSubpixelQuantizeFonts(false)
         context.setShouldSmoothFonts(false)
         context.setFillColor(color.cgColor)
-        // Glyph outlines point up.
-        context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
+        context.textMatrix = .identity
 
         func show(_ font: CTFont, _ ids: [CGGlyph], _ positions: [CGPoint]) {
-            guard font.hasColorGlyphs else {
-                CTFontDrawGlyphs(font, ids, positions, ids.count, context)
-                return
-            }
             context.saveGState()
-            context.setAlpha(CGFloat(color.w))
-            CTFontDrawGlyphs(font, ids, positions, ids.count, context)
+            // Glyph outlines point up.
+            context.scaleBy(x: 1, y: -1)
+            if font.hasColorGlyphs { context.setAlpha(CGFloat(color.w)) }
+            GlyphStyle(font).draw(ids, of: font, at: positions, color: color.cgColor, in: context)
             context.restoreGState()
         }
 
@@ -163,7 +160,7 @@ extension SVGTextLayout {
         let path = CGMutablePath()
         for glyph in glyphs {
             let character = characters[glyph.character]
-            var transform = CGAffineTransform(
+            let transform = CGAffineTransform(
                 a: 1,
                 b: 0,
                 c: 0,
@@ -173,8 +170,8 @@ extension SVGTextLayout {
             )
             .concatenating(CGAffineTransform(scaleX: character.stretch, y: 1))
             .concatenating(character.space)
-            if let outline = CTFontCreatePathForGlyph(glyph.font, glyph.id, &transform) {
-                path.addPath(outline)
+            if let outline = GlyphStyle(glyph.font).outline(of: glyph.id, in: glyph.font) {
+                path.addPath(outline, transform: transform)
             }
         }
         return path
