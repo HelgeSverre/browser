@@ -286,7 +286,16 @@ private final class JSNameAnalysis {
             isComplete = false
             return
         }
-        let evaluated = evaluated || expression.staysEvaluated
+        var evaluated = evaluated
+        var next = Optional(expression)
+        while let expression = next {
+            evaluated = evaluated || expression.staysEvaluated
+            next = visitParts(of: expression, evaluated: evaluated)
+        }
+    }
+
+    /// Visits an expression except for the operand that it returns. Long chains of operators nest there.
+    private func visitParts(of expression: JSExpression, evaluated: Bool) -> JSExpression? {
         switch expression {
         case .literal, .importMeta, .newTarget, .regExp: break
         case .identifier(let identifier): reference(identifier.name, captured: evaluated)
@@ -313,13 +322,14 @@ private final class JSNameAnalysis {
         case .conditional(let condition, let consequent, let alternative):
             visit(condition, evaluated: evaluated)
             visit(consequent, evaluated: evaluated)
-            visit(alternative, evaluated: evaluated)
+            return alternative
         case .function(let node): visit(nested: node)
         case .class(let node): visit(node)
         case .superMember(let operand):
             names.capturesThis = true
             visit(operand, evaluated: evaluated)
-        case .unary(_, let operand), .await(let operand), .yieldStar(let operand), .spread(let operand),
+        case .unary(_, let operand): return operand
+        case .await(let operand), .yieldStar(let operand), .spread(let operand),
             .optionalChain(let operand), .privateMember(let operand, _),
             .optionalPrivateMember(let operand, _), .privateIn(_, let operand):
             visit(operand, evaluated: evaluated)
@@ -328,11 +338,11 @@ private final class JSNameAnalysis {
             visit(specifier, evaluated: evaluated)
             if let options { visit(options, evaluated: evaluated) }
         case .binary(let left, _, let right):
-            visit(left, evaluated: evaluated)
             visit(right, evaluated: evaluated)
+            return left
         case .assignment(let target, _, let value):
             visit(target, evaluated: evaluated)
-            visit(value, evaluated: evaluated)
+            return value
         case .member(let object, let key, _), .optionalMember(let object, let key):
             visit(object, evaluated: evaluated)
             visit(key, evaluated: evaluated)
@@ -347,6 +357,7 @@ private final class JSNameAnalysis {
             visit(source, evaluated: evaluated)
             visit(pattern, evaluated: evaluated)
         }
+        return nil
     }
 
     private func visitCall(_ callee: JSExpression, _ arguments: [JSExpression], _ evaluated: Bool) {

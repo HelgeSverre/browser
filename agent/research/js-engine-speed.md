@@ -503,6 +503,9 @@ Step 4:
 | `toInt32` | The `fjcvtzs` instruction on arm64 | It does the whole conversion of the specification. |
 | Conditions of loops | Compiled twice, in front of the loop and at its end | One jump for each iteration. |
 | `++` and `--` with a result | `postIncrement` and `postDecrement` are opcodes | Three instructions otherwise. |
+| Plain values | A register that holds a number, a Boolean, null or undefined is overwritten in the loop. `JSValueWords.isPlain` tests all four with one addition | Names and temporaries start as undefined, so the first store into each one was a call. |
+| Chains | `||`, `&&`, `??`, `?:`, unary operators, assignments and conditions compile in loops, as `+` does, and so does the walk that finds the names. Settled operands of equal operators in a row jump straight to the end of the row | Generated code has chains of thousands, and one native frame per link ran out of stack. |
+| Charges | The charge of a call and of a loop clear the frames of an older error when they leave the loop, as every other slow path does | The error of a step limit named functions that had returned. |
 
 The release assembly of `execute` has one jump table without a range check, no `swift_retain` or `swift_release`, and a native frame of 96 bytes. The debug build needs 9.3 KB, which matters until calls stop recursing in step 7. Common opcodes take 15 to 31 machine instructions on numbers, 6 of them for the dispatch: `add` 28, `addNumber` 24, `bitwiseAnd` 31, `move` 22, `increment` 16, `jumpIfNotLessNumber` 18, `loop` 15.
 

@@ -85,10 +85,18 @@ extension JSInterpreter {
         }
     }
 
+    /// The charge of a call that reaches the next poll or the end of the budget.
+    @inline(never)
+    func chargeEntry(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        _ = begin(frame, pc)
+        let code = unsafeDowncast(frame.pointee.code.takeUnretainedValue(), to: JSBytecode.self)
+        try step(count: code.entrySteps)
+    }
+
     /// The charge of a loop that reaches the next poll or the end of the budget.
     @inline(never)
     func chargeLoop(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
-        frame.pointee.instruction = pc
+        _ = begin(frame, pc)
         try step(count: Int(pc[2]))
     }
 

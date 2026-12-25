@@ -17,8 +17,12 @@ extension JSInterpreter {
             let code = unsafeDowncast(code, to: JSBytecode.self)
             return (UnsafeRawPointer(code.constants), UnsafePointer(code.words), code.entrySteps)
         }
-        frame.pointee.instruction = pc
-        try charge(entrySteps)
+        let remaining = state.pointee.stepsRemaining
+        if remaining & 63 >= entrySteps {
+            state.pointee.stepsRemaining = remaining &- entrySteps
+        } else {
+            try chargeEntry(frame, pc)
+        }
         while true {
             // `JSBytecode.defect` accepts no other byte, and the operands of each case are the ones that
             // `JSOpcode.format` lists.
@@ -28,10 +32,10 @@ extension JSInterpreter {
                 try pc.register(1, registers).copy(pc.constant(2, constants))
                 pc += 3
             case .loadUndefined:
-                try pc.register(1, registers).replaceWithUndefined()
+                try pc.register(1, registers).storeUndefined()
                 pc += 2
             case .loadNull:
-                try pc.register(1, registers).replaceWithNull()
+                try pc.register(1, registers).storeNull()
                 pc += 2
             case .loadTrue:
                 try pc.register(1, registers).storeBoolean(true)
@@ -217,8 +221,8 @@ extension JSInterpreter {
             case .jump: pc += Int(pc[1])
             case .jumpIfTrue: pc += try pc.register(1, registers).isTruthy ? Int(pc[2]) : 3
             case .jumpIfFalse: pc += try pc.register(1, registers).isTruthy ? 3 : Int(pc[2])
-            case .jumpIfNullish: pc += try pc.register(1, registers).isNullish ? Int(pc[2]) : 3
-            case .jumpIfNotNullish: pc += try pc.register(1, registers).isNullish ? 3 : Int(pc[2])
+            case .jumpIfNullish: pc += pc.register(1, registers).isNullish ? Int(pc[2]) : 3
+            case .jumpIfNotNullish: pc += pc.register(1, registers).isNullish ? 3 : Int(pc[2])
             case .jumpIfLess: pc += try compare(.less, pc, 1, registers, frame) ? Int(pc[3]) : 4
             case .jumpIfNotLess: pc += try compare(.less, pc, 1, registers, frame) ? 4 : Int(pc[3])
             case .jumpIfGreater: pc += try compare(.greater, pc, 1, registers, frame) ? Int(pc[3]) : 4
@@ -374,6 +378,11 @@ extension UnsafePointer<JSValue> {
 
     @_transparent
     fileprivate var isNumberOrBoolean: Bool { words.pointee.tag < JSValueWords.otherTags }
+
+    /// Whether the value holds no reference, so that it can be overwritten without releasing it and
+    /// copied part by part.
+    @_transparent
+    fileprivate var isPlain: Bool { words.pointee.isPlain }
 }
 
 extension UnsafeMutablePointer<JSValue> {
@@ -392,8 +401,11 @@ extension UnsafeMutablePointer<JSValue> {
     fileprivate var isNumberOrBoolean: Bool { UnsafePointer(self).isNumberOrBoolean }
 
     @_transparent
+    fileprivate var isPlain: Bool { UnsafePointer(self).isPlain }
+
+    @_transparent
     fileprivate func storeNumber(_ number: Double) throws {
-        if isNumberOrBoolean {
+        if isPlain {
             words.pointee.payload = number
             words.pointee.tag = JSValueWords.numberTag
         } else {
@@ -403,12 +415,22 @@ extension UnsafeMutablePointer<JSValue> {
 
     @_transparent
     fileprivate func storeBoolean(_ value: Bool) throws {
-        if isNumberOrBoolean {
+        if isPlain {
             words.pointee.payload = Double(bitPattern: value ? 1 : 0)
             words.pointee.tag = JSValueWords.booleanTag
         } else {
             try replace(withBoolean: value)
         }
+    }
+
+    @_transparent
+    fileprivate func storeUndefined() throws {
+        if isPlain { initialize(to: .undefined) } else { try replaceWithUndefined() }
+    }
+
+    @_transparent
+    fileprivate func storeNull() throws {
+        if isPlain { initialize(to: .null) } else { try replaceWithNull() }
     }
 
     // The functions that follow never throw. They are declared to, because the loop would otherwise
@@ -422,10 +444,10 @@ extension UnsafeMutablePointer<JSValue> {
     private func replace(withBoolean value: Bool) throws { store(.boolean(value)) }
 
     @inline(never)
-    fileprivate func replaceWithUndefined() throws { store(.undefined) }
+    private func replaceWithUndefined() throws { store(.undefined) }
 
     @inline(never)
-    fileprivate func replaceWithNull() throws { store(.null) }
+    private func replaceWithNull() throws { store(.null) }
 
     @inline(never)
     private func replace(withCopyOf source: UnsafePointer<JSValue>) throws { store(source.pointee) }
@@ -433,7 +455,7 @@ extension UnsafeMutablePointer<JSValue> {
     /// Copies a register or constant, which can be this one.
     @_transparent
     fileprivate func copy(_ source: UnsafePointer<JSValue>) throws {
-        if source.isNumberOrBoolean, isNumberOrBoolean {
+        if source.isPlain, isPlain {
             words.pointee = source.words.pointee
         } else {
             try replace(withCopyOf: source)
@@ -452,22 +474,7 @@ extension UnsafeMutablePointer<JSValue> {
     private var isTruthyValue: Bool { get throws { JSInterpreter.toBoolean(pointee) } }
 
     @_transparent
-    fileprivate var isNullish: Bool {
-        get throws {
-            if isNumberOrBoolean { return false }
-            return try isNullishValue
-        }
-    }
-
-    @inline(never)
-    private var isNullishValue: Bool {
-        get throws {
-            switch pointee {
-            case .undefined, .null: return true
-            default: return false
-            }
-        }
-    }
+    fileprivate var isNullish: Bool { isPlain && !isNumberOrBoolean }
 
     @_transparent
     fileprivate func isStrictlyEqual(_ other: UnsafePointer<JSValue>) throws -> Bool {

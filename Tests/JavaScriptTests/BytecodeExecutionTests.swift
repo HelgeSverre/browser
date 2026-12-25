@@ -34,6 +34,18 @@ struct BytecodeExecutionTests {
                 "return (a && b) + ':' + (0 || b) + ':' + (null ?? a) + ':' + !(a > b || b != 3);",
                 "3:3:2:true"
             ),
+            ("return (0 || a && null || b) + (null ?? (0 || b)) + (a || (a = 9)) + (a = 0 || a || b);", "10"),
+            ("let c = 1; c = c && (c = 0, b) && a; return c + ':' + (c && 0 || b);", "2:3"),
+            (
+                "let r = ''; if (!(a > 9 || !(b && a) || b < 1) && !!b) r += 1; if (a && !b || !a || a > 1 && b) r += 2; if (!!!a) r += 3; return r;",
+                "12"
+            ),
+            (
+                "return (a < 0 ? 1 : a < 1 ? 2 : a < 3 ? 'x' : 4) + !!!b + - -a + ~~2.5 + typeof typeof a;",
+                "xfalse22string"
+            ),
+            ("let c, d; c = d = a = b = 7; return c + d + a + b;", "28"),
+            ("let c; const d = 1; c = d = a = 5;", "TypeError"),
             ("a &&= b; b ||= 9; let c = null; c ??= a = 7; return a + ',' + b + ',' + c;", "7,3,7"),
             (
                 "return (a << 33) + (-1 >>> 28) + (-9 >> 1) + (2 ** 5 ^ 3) + (~a | 4) + (4294967297.5 & 3);",
@@ -119,6 +131,23 @@ struct BytecodeExecutionTests {
         }
     }
 
+    @Test("The error of the step limit does not have the frames of an error that a script caught")
+    func limitAfterCaughtError() throws {
+        let context = JSContext(limits: .init(maximumSteps: 1000))
+        context.enableSourceTracking()
+        #expect(throws: JSError.budgetExceeded("maximumSteps reached")) {
+            try context.evaluate(
+                """
+                function quiet() { try { throw new Error('old'); } catch {} }
+                const value = { valueOf() { quiet(); return 0; } };
+                function spin(value) { let sum = +value; for (;;) sum = sum + 1; }
+                spin(value);
+                """
+            )
+        }
+        #expect(context.takeExceptionDetails()?.frames.compactMap(\.functionName) == ["spin"])
+    }
+
     @Test("Registers release what a call stored in them")
     func references() throws {
         let context = JSContext()
@@ -139,7 +168,7 @@ struct BytecodeExecutionTests {
     }
 
     @Test("Numbers and Booleans have the parts in memory that the interpreter loop reads and writes")
-    func layout() {
+    func layout() throws {
         #expect(MemoryLayout<JSValueWords>.size == MemoryLayout<JSValue>.size)
         func words(_ value: JSValue) -> JSValueWords {
             withUnsafeBytes(of: value) { $0.loadUnaligned(as: JSValueWords.self) }
@@ -153,6 +182,15 @@ struct BytecodeExecutionTests {
         #expect(words(.boolean(true)).tag == JSValueWords.booleanTag)
         for value: JSValue in [.undefined, .null, .string("a"), .object(JSObject())] {
             #expect(words(value).tag >= JSValueWords.otherTags)
+        }
+        for value: JSValue in [.undefined, .null, .number(2), .boolean(true)] {
+            #expect(words(value).isPlain)
+        }
+        for value: JSValue in [
+            .string("a"), .string("a longer text that has its own storage"), .object(JSObject()),
+            .symbol(JSSymbol(nil)), .bigInt(try JSBigInt(1)),
+        ] {
+            #expect(!words(value).isPlain)
         }
     }
 }

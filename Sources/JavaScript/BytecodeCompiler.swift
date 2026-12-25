@@ -363,21 +363,24 @@ struct JSBytecodeCompiler {
 
     /// Whether running the expression can assign the name in a register.
     private func assigns(_ expression: JSExpression, _ register: Int) -> Bool {
-        guard stackLimit.hasSpace else { return true }
-        switch expression {
-        case .literal, .identifier, .this: return false
-        case .unary(_, let operand): return assigns(operand, register)
-        case .binary(let left, _, let right): return assigns(left, register) || assigns(right, register)
-        case .conditional(let condition, let consequent, let alternative):
-            return assigns(condition, register) || assigns(consequent, register)
-                || assigns(alternative, register)
-        case .sequence(let items): return items.contains { assigns($0, register) }
-        case .assignment(.identifier(let identifier), _, let value):
-            return (try? resolve(identifier).register) == register || assigns(value, register)
-        case .update(.identifier(let identifier), _, _):
-            return (try? resolve(identifier).register) == register
-        default: return true
+        var rest = [expression]
+        while let expression = rest.popLast() {
+            switch expression {
+            case .literal, .identifier, .this: break
+            case .unary(_, let operand): rest.append(operand)
+            case .binary(let left, _, let right): rest += [left, right]
+            case .conditional(let condition, let consequent, let alternative):
+                rest += [condition, consequent, alternative]
+            case .sequence(let items): rest += items
+            case .assignment(.identifier(let identifier), _, let value):
+                if (try? resolve(identifier).register) == register { return true }
+                rest.append(value)
+            case .update(.identifier(let identifier), _, _):
+                if (try? resolve(identifier).register) == register { return true }
+            default: return true
+            }
         }
+        return false
     }
 
     private mutating func value(_ expression: JSExpression, into result: Destination) throws {
@@ -397,23 +400,14 @@ struct JSBytecodeCompiler {
             move(try operand(expression), into: result.register)
         case .update(.identifier(let identifier), let delta, _):
             try postUpdate(identifier.name, by: delta, into: result.register)
-        case .conditional(let condition, let consequent, let alternative):
-            let other = assembler.makeLabel()
-            let end = assembler.makeLabel()
-            try jump(to: other, if: condition, is: false)
-            try value(consequent, into: result)
-            assembler.emit(.jump, .label(end))
-            assembler.bind(other)
-            try value(alternative, into: result)
-            assembler.bind(end)
-        case .unary(let operation, let operand): try unary(operation, operand, into: result)
-        case .binary(let left, .logicalAnd, let right):
-            try logical(left, .jumpIfFalse, right, into: result)
-        case .binary(let left, .logicalOr, let right):
-            try logical(left, .jumpIfTrue, right, into: result)
-        case .binary(let left, .nullishCoalescing, let right):
-            try logical(left, .jumpIfNotNullish, right, into: result)
-        case .binary: try binary(expression, into: result)
+        case .conditional: try conditional(expression) { try $0.value($1, into: result) }
+        case .unary: try unary(expression, into: result)
+        case .binary(_, let operation, _):
+            if operation.settlingJump == nil {
+                try binary(expression, into: result)
+            } else {
+                try logical(expression, into: result)
+            }
         case .sequence(let items):
             guard let last = items.last else { return load(.undefined, into: result.register) }
             for item in items.dropLast() { try effect(item) }
@@ -431,16 +425,14 @@ struct JSBytecodeCompiler {
         case .literal: break
         case .update(.identifier(let identifier), let delta, _):
             _ = try update(identifier.name, by: delta)
-        case .unary(.void, let operand), .unary(.logicalNot, let operand): try effect(operand)
-        case .conditional(let condition, let consequent, let alternative):
-            let other = assembler.makeLabel()
-            let end = assembler.makeLabel()
-            try jump(to: other, if: condition, is: false)
-            try effect(consequent)
-            assembler.emit(.jump, .label(end))
-            assembler.bind(other)
-            try effect(alternative)
-            assembler.bind(end)
+        case .unary(.void, var operand), .unary(.logicalNot, var operand):
+            while case .unary(let operation, let inner) = operand,
+                operation == .void || operation == .logicalNot
+            {
+                operand = inner
+            }
+            try effect(operand)
+        case .conditional: try conditional(expression) { try $0.effect($1) }
         case .binary(let left, .logicalAnd, let right), .binary(let left, .logicalOr, let right):
             let end = assembler.makeLabel()
             guard case .binary(_, let operation, _) = expression else { return }
@@ -465,51 +457,109 @@ struct JSBytecodeCompiler {
         if source != register { assembler.emit(.move, .register(register), .register(source)) }
     }
 
-    /// `opcode` jumps when the left operand is the result.
-    private mutating func logical(
-        _ left: JSExpression,
-        _ opcode: JSOpcode,
-        _ right: JSExpression,
-        into result: Destination
+    /// Compiles the branches of `?:` with `branch`. The length of a chain, which goes on in the last
+    /// branch, does not add to the nesting.
+    private mutating func conditional(
+        _ expression: JSExpression,
+        _ branch: (inout JSBytecodeCompiler, JSExpression) throws -> Void
     ) throws {
-        let settled = assembler.makeLabel()
         let end = assembler.makeLabel()
-        let first = try operand(left, scratch: result)
-        assembler.emit(opcode, .register(first), .label(settled))
-        try value(right, into: result)
-        if first == result.register {
-            assembler.bind(settled)
-        } else {
+        var current = expression
+        while case .conditional(let condition, let consequent, let alternative) = current {
+            let other = assembler.makeLabel()
+            try jump(to: other, if: condition, is: false)
+            try branch(&self, consequent)
             assembler.emit(.jump, .label(end))
-            assembler.bind(settled)
-            move(first, into: result.register)
+            assembler.bind(other)
+            current = alternative
         }
+        try branch(&self, current)
         assembler.bind(end)
     }
 
-    private mutating func unary(
-        _ operation: JSUnaryOperator,
-        _ operand: JSExpression,
-        into result: Destination
-    ) throws {
-        if let number = JSExpression.unary(operation, operand).knownNumber {
-            return load(.number(number), into: result.register)
+    /// The operators of a chain such as `a || b || c` do not add to the nesting.
+    private mutating func logical(_ expression: JSExpression, into result: Destination) throws {
+        var links: [(opcode: JSOpcode, right: JSExpression)] = []
+        var first = expression
+        while case .binary(let left, let operation, let right) = first, let opcode = operation.settlingJump {
+            links.append((opcode, right))
+            first = left
         }
-        let opcode: JSOpcode
-        switch (operation, operand) {
-        case (.delete, .member), (.delete, .identifier), (.delete, .superMember):
-            throw Failure.unsupportedSyntax
-        case (.delete, _), (.void, _):
-            try effect(operand)
-            return load(operation == .delete ? .boolean(true) : .undefined, into: result.register)
-        case (.typeof, _): opcode = .typeOf
-        case (.plus, _): opcode = .toNumber
-        case (.minus, _): opcode = .negate
-        case (.bitwiseNot, _): opcode = .bitwiseNot
-        case (.logicalNot, _): opcode = .not
+        links.reverse()
+        // The values in between can use the result only if it is a scratch register.
+        let partial = result.isScratch ? result : temporary()
+        var value = try operand(first, scratch: partial)
+        var next = 0
+        while next < links.count {
+            // An operand that settles one of several equal operators in a row settles all of them.
+            let opcode = links[next].opcode
+            let first = next
+            while next < links.count, links[next].opcode == opcode { next += 1 }
+            let destination = next == links.count ? result : partial
+            let end = assembler.makeLabel()
+            // A value in another register has to move to the destination.
+            var moves: [(source: Int, start: JSBytecodeAssembler.Label)] = []
+            for index in first..<next {
+                if value == destination.register {
+                    assembler.emit(opcode, .register(value), .label(end))
+                } else {
+                    let known = moves.first { $0.source == value }
+                    let start = known?.start ?? assembler.makeLabel()
+                    if known == nil { moves.append((value, start)) }
+                    assembler.emit(opcode, .register(value), .label(start))
+                }
+                if index < next - 1 { value = try operand(links[index].right, scratch: partial) }
+            }
+            try self.value(links[next - 1].right, into: destination)
+            for move in moves {
+                assembler.emit(.jump, .label(end))
+                assembler.bind(move.start)
+                self.move(move.source, into: destination.register)
+            }
+            assembler.bind(end)
+            value = destination.register
         }
-        let source = try self.operand(operand, scratch: result)
-        assembler.emit(opcode, .register(result.register), .register(source))
+    }
+
+    /// Repeated operators do not add to the nesting.
+    private mutating func unary(_ expression: JSExpression, into result: Destination) throws {
+        var opcodes: [JSOpcode] = []
+        var operand = expression
+        loop: while case .unary(let operation, let inner) = operand, operand.knownNumber == nil {
+            switch operation {
+            case .delete, .void: break loop
+            case .typeof: opcodes.append(.typeOf)
+            case .plus: opcodes.append(.toNumber)
+            case .minus: opcodes.append(.negate)
+            case .bitwiseNot: opcodes.append(.bitwiseNot)
+            // Three are the same as one.
+            case .logicalNot:
+                if opcodes.suffix(2) == [.not, .not] { opcodes.removeLast() } else { opcodes.append(.not) }
+            }
+            operand = inner
+        }
+        guard !opcodes.isEmpty else { return try innerUnary(operand, into: result) }
+        let partial = result.isScratch || opcodes.count == 1 ? result : temporary()
+        var source = try self.operand(operand, scratch: partial)
+        for (index, opcode) in opcodes.reversed().enumerated() {
+            let destination = index == opcodes.count - 1 ? result : partial
+            assembler.emit(opcode, .register(destination.register), .register(source))
+            source = destination.register
+        }
+    }
+
+    /// A signed number, `void` or `delete`.
+    private mutating func innerUnary(_ expression: JSExpression, into result: Destination) throws {
+        if let number = expression.knownNumber { return load(.number(number), into: result.register) }
+        guard case .unary(let operation, let operand) = expression else { return }
+        if operation == .delete {
+            switch operand {
+            case .member, .identifier, .superMember: throw Failure.unsupportedSyntax
+            default: break
+            }
+        }
+        try effect(operand)
+        load(operation == .delete ? .boolean(true) : .undefined, into: result.register)
     }
 
     /// The operators of a chain such as `a + b - c` do not add to the nesting.
@@ -551,7 +601,10 @@ struct JSBytecodeCompiler {
 
     // MARK: Conditions
 
-    /// Jumps if the truth of a condition is `expected`, and otherwise goes on.
+    private typealias Jump = (label: JSBytecodeAssembler.Label, expected: Bool)
+
+    /// Jumps if the truth of a condition is `expected`, and otherwise goes on. The length of a chain of
+    /// logical operators does not add to the nesting.
     private mutating func jump(
         to label: JSBytecodeAssembler.Label,
         if condition: JSExpression,
@@ -560,14 +613,49 @@ struct JSBytecodeCompiler {
         try checkStack()
         let firstTemporary = nextRegister
         defer { nextRegister = firstTemporary }
+        /// The right operands that are still to be compiled, the innermost one last. An operator whose
+        /// left operand can skip the right one has a label behind it.
+        var pending: [(right: JSExpression, target: Jump, end: JSBytecodeAssembler.Label?)] = []
+        var current = condition
+        var target: Jump = (label, expected)
+        while true {
+            if case .unary(.logicalNot, let operand) = current {
+                current = operand
+                target.expected.toggle()
+            } else if case .binary(let left, let operation, let right) = current,
+                operation == .logicalAnd || operation == .logicalOr
+            {
+                // Whether the jump needs both operands to have the expected truth.
+                if target.expected == (operation == .logicalAnd) {
+                    let end = assembler.makeLabel()
+                    pending.append((right, target, end))
+                    target = (end, !target.expected)
+                } else {
+                    pending.append((right, target, nil))
+                }
+                current = left
+            } else {
+                break
+            }
+        }
+        try jump(to: target.label, ifSimple: current, is: target.expected)
+        while let (right, target, end) = pending.popLast() {
+            try jump(to: target.label, if: right, is: target.expected)
+            if let end { assembler.bind(end) }
+        }
+    }
+
+    /// The same for a condition that is no logical operator.
+    private mutating func jump(
+        to label: JSBytecodeAssembler.Label,
+        ifSimple condition: JSExpression,
+        is expected: Bool
+    ) throws {
+        let firstTemporary = nextRegister
+        defer { nextRegister = firstTemporary }
         switch condition {
         case .literal(let value):
             if JSInterpreter.toBoolean(value) == expected { assembler.emit(.jump, .label(label)) }
-        case .unary(.logicalNot, let operand): try jump(to: label, if: operand, is: !expected)
-        case .binary(let left, .logicalAnd, let right):
-            try jump(to: label, if: left, and: right, areBoth: true, is: expected)
-        case .binary(let left, .logicalOr, let right):
-            try jump(to: label, if: left, and: right, areBoth: false, is: expected)
         case .binary(let left, let operation, let right):
             // A number on the left of a comparison can change sides, because reading it does nothing.
             if let number = left.knownNumber, let mirrored = operation.mirrored,
@@ -603,25 +691,6 @@ struct JSBytecodeCompiler {
         assembler.emit(expected ? .jumpIfTrue : .jumpIfFalse, .register(value), .label(label))
     }
 
-    /// Jumps if the truth of `left && right`, or of `left || right`, is `expected`.
-    private mutating func jump(
-        to label: JSBytecodeAssembler.Label,
-        if left: JSExpression,
-        and right: JSExpression,
-        areBoth: Bool,
-        is expected: Bool
-    ) throws {
-        if expected == areBoth {
-            let end = assembler.makeLabel()
-            try jump(to: end, if: left, is: !expected)
-            try jump(to: label, if: right, is: expected)
-            assembler.bind(end)
-        } else {
-            try jump(to: label, if: left, is: expected)
-            try jump(to: label, if: right, is: expected)
-        }
-    }
-
     // MARK: Assignments
 
     /// Assigns a value to a name and returns the register that has it.
@@ -632,6 +701,26 @@ struct JSBytecodeCompiler {
     ) throws -> Int {
         let name = try resolve(identifier)
         if operation == .assign {
+            // The length of a chain such as `a = b = c` does not add to the nesting.
+            if case .assignment(.identifier, .assign, _) = value {
+                var identifiers = [identifier]
+                var last = value
+                while case .assignment(.identifier(let next), .assign, let value) = last {
+                    identifiers.append(next.name)
+                    last = value
+                }
+                var source = try assign(last, to: identifiers.removeLast())
+                for identifier in identifiers.reversed() {
+                    let name = try resolve(identifier)
+                    if name.isInitialized, !name.isConstant {
+                        move(source, into: name.register)
+                    } else {
+                        reject(name, identifier)
+                    }
+                    source = name.register
+                }
+                return source
+            }
             if name.isInitialized, !name.isConstant {
                 try self.value(value, into: Destination(register: name.register, isScratch: false))
             } else {
@@ -717,6 +806,17 @@ extension JSExpression {
 }
 
 extension JSBinaryOperator {
+    /// The instruction that jumps if the left operand of a logical operator is its result, or nil for
+    /// any other operator.
+    fileprivate var settlingJump: JSOpcode? {
+        switch self {
+        case .logicalAnd: .jumpIfFalse
+        case .logicalOr: .jumpIfTrue
+        case .nullishCoalescing: .jumpIfNotNullish
+        default: nil
+        }
+    }
+
     /// The operator that gives the same result when the operands change sides.
     fileprivate var mirrored: JSBinaryOperator? {
         switch self {

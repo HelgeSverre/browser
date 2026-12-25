@@ -736,6 +736,20 @@ struct JavaScriptTests {
         #expect(try evaluate(source, stackSize: 2 * 1024 * 1024) == "7,42")
     }
 
+    @Test(
+        "the length of a chain of logical operators does not add to the nesting",
+        .enabled(if: JSBytecodeCompiler.isEnabled)
+    )
+    func longLogicalChains() throws {
+        let source = """
+            ['b || ', 'a && ', 'c ?? ', 'b || a && '].map(link => {
+                const chain = link.repeat(2000) + '7';
+                return new Function('a', 'b', 'c', `if (!(${chain})) return 0; return ${chain};`)(1, 0);
+            }).join();
+            """
+        #expect(try evaluate(source, stackSize: 2 * 1024 * 1024) == "7,7,7,7")
+    }
+
     private func evaluate(_ source: String, stackSize: Int) throws -> String {
         let result = Mutex<Result<String, Error>?>(nil)
         let done = DispatchSemaphore(value: 0)

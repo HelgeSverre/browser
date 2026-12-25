@@ -572,7 +572,11 @@ final class JSInterpreter {
     @inline(__always) func charge(_ steps: Int) throws {
         let remaining = executionState.pointee.stepsRemaining
         // Otherwise the group reaches the next poll or the end of the budget.
-        guard remaining & 63 >= steps else { return try step(count: steps) }
+        guard remaining & 63 >= steps else {
+            // An error that a function caught in the meantime is over.
+            if executionState.pointee.hasUnwinding { sourceStack?.unwinding = nil }
+            return try step(count: steps)
+        }
         executionState.pointee.stepsRemaining = remaining &- steps
     }
 
