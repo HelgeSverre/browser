@@ -13,7 +13,8 @@ import Testing
     private static let controls = """
         <form id=form><input id=text required placeholder=""><input id=filled value=x placeholder=p>
         <input id=slider type=range required><input id=fixed readonly placeholder=p>
-        <textarea id=area placeholder=p></textarea><select id=list required><option id=first>
+        <textarea id=area placeholder=p>
+        </textarea><select id=list required><option id=first>
         <option id=chosen selected></select><fieldset disabled><input id=off placeholder=p>
         <button id=early></button></fieldset><input id=box type=checkbox checked>
         <input id=date type=date placeholder=p><button id=late></button></form>
