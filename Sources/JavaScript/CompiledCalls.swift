@@ -422,7 +422,7 @@ extension JSInterpreter {
     ) throws -> JSValue {
         let state = executionState
         let count = code.registerCount
-        let registers = state.pointee.registerStack.reserve(count)
+        let registers = try state.pointee.frameStack.reserve(count)
         do {
             for index in 0..<arguments.operands.count {
                 let value = try arguments.value(index, self, frame)
@@ -438,10 +438,10 @@ extension JSInterpreter {
                 arguments: nil,
                 newTarget: nil
             )
-            state.pointee.registerStack.release(registers, count: count)
+            state.pointee.frameStack.release(registers, count: count)
             return result
         } catch {
-            state.pointee.registerStack.release(registers, count: count)
+            state.pointee.frameStack.release(registers, count: count)
             throw error
         }
     }
@@ -522,8 +522,8 @@ extension JSInterpreter {
         try target.code._withUnsafeGuaranteedRef { code in
             let state = executionState
             let count = code.registerCount
-            let registers = state.pointee.registerStack.reserve(count)
-            defer { state.pointee.registerStack.release(registers, count: count) }
+            let registers = try state.pointee.frameStack.reserve(count)
+            defer { state.pointee.frameStack.release(registers, count: count) }
             let this = try fill(registers, code.parameterCount)
             return try target.node._withUnsafeGuaranteedRef { node in
                 try target.closure._withUnsafeGuaranteedRef { closure in

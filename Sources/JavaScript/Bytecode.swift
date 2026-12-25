@@ -183,7 +183,7 @@ extension JSOpcode {
 /// An instruction is a word with the opcode in its low byte, and one word for each operand. The rest
 /// of the first word is zero. All of it is plain memory at a fixed address, so running code counts no
 /// references for it.
-final class JSBytecode {
+final class JSBytecode: JSCode {
     let words: UnsafeMutablePointer<Int32>
     let wordCount: Int
     /// Primitive values. An object would escape the collection of cycles here.
@@ -198,7 +198,15 @@ final class JSBytecode {
     static let thisRegister = -1
     static let functionRegister = -2
 
-    init(words: [Int32], constants: [JSValue], registerCount: Int, parameterCount: Int) {
+    init(
+        name: String?,
+        strict: Bool,
+        referrer: JSDynamicImportReferrer?,
+        words: [Int32],
+        constants: [JSValue],
+        registerCount: Int,
+        parameterCount: Int
+    ) {
         wordCount = words.count
         self.words = .allocate(capacity: max(words.count, 1))
         for index in words.indices { (self.words + index).initialize(to: words[index]) }
@@ -207,6 +215,7 @@ final class JSBytecode {
         for index in constants.indices { (self.constants + index).initialize(to: constants[index]) }
         self.registerCount = registerCount
         self.parameterCount = parameterCount
+        super.init(name: name, strict: strict, referrer: referrer)
     }
 
     deinit {

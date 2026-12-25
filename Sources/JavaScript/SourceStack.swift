@@ -28,9 +28,9 @@ package struct JSSourcePosition: Sendable {
 extension JSFrame {
     var sourceFrame: JSSourceFrame {
         JSSourceFrame(
-            functionName: function.takeUnretainedValue().name,
+            functionName: code.takeUnretainedValue().name,
             position: site?.takeUnretainedValue().position,
-            function: ObjectIdentifier(function.takeUnretainedValue())
+            function: ObjectIdentifier(code.takeUnretainedValue())
         )
     }
 }

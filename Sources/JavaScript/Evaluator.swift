@@ -1403,8 +1403,8 @@ extension JSInterpreter {
         _ arguments: [JSExpression],
         in scope: JSScope
     ) throws -> JSValue {
-        let registers = executionState.pointee.registerStack.reserve(code.registerCount)
-        defer { executionState.pointee.registerStack.release(registers, count: code.registerCount) }
+        let registers = try executionState.pointee.frameStack.reserve(code.registerCount)
+        defer { executionState.pointee.frameStack.release(registers, count: code.registerCount) }
         for index in 0..<arguments.count {
             let value = try evaluate(arguments[index], in: scope)
             if index < code.parameterCount { registers[index] = value }

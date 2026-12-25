@@ -73,12 +73,21 @@ struct JSBytecodeAssembler {
         return index
     }
 
-    consuming func finish(registerCount: Int, parameterCount: Int) -> JSBytecode {
+    consuming func finish(
+        name: String?,
+        strict: Bool,
+        referrer: JSDynamicImportReferrer?,
+        registerCount: Int,
+        parameterCount: Int
+    ) -> JSBytecode {
         for jump in jumps {
             guard let target = labels[jump.label] else { preconditionFailure("a jump has no target") }
             words[jump.operand] = Int32(target - jump.instruction)
         }
         let code = JSBytecode(
+            name: name,
+            strict: strict,
+            referrer: referrer,
             words: words,
             constants: constants,
             registerCount: registerCount,

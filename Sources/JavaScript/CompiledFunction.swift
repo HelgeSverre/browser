@@ -3,11 +3,7 @@
 /// A name that no closure can reach lives in a register of the call's frame. Every other
 /// name stays in a `JSScope`, where closures and the syntax-tree evaluator find it by name,
 /// so compiled and evaluated functions can call and enclose each other freely.
-final class JSCompiledFunction {
-    let name: String?
-    let strict: Bool
-    /// The script or module that defined the function.
-    let referrer: JSDynamicImportReferrer?
+final class JSCompiledFunction: JSCode {
     /// The register of a `return` value.
     let resultRegister: Int
     let isArrow: Bool
@@ -47,9 +43,6 @@ final class JSCompiledFunction {
         result: JSCompiledExpression?,
         caches: JSPropertyCaches
     ) {
-        self.name = name
-        self.strict = strict
-        self.referrer = referrer
         self.resultRegister = resultRegister
         self.isArrow = isArrow
         self.needsReceiver = needsReceiver
@@ -67,6 +60,7 @@ final class JSCompiledFunction {
         self.body = body
         self.result = result
         self.caches = caches
+        super.init(name: name, strict: strict, referrer: referrer)
     }
 }
 
@@ -125,32 +119,6 @@ final class JSEnvironmentLayout {
         if !addsNames { bindings.fix() }
     }
 }
-
-/// The state of one running compiled function. Every field is plain memory, so entering and
-/// leaving a function counts no references for the frame itself.
-struct JSFrame {
-    let registers: UnsafeMutablePointer<JSValue>
-    /// The innermost environment record, from `JSScope.reference`. A block that creates a record
-    /// holds it while this points to it.
-    var scope: UnsafeMutableRawPointer
-    /// The source site being evaluated, for traces.
-    var site: Unmanaged<JSSourceSite>?
-    /// The target of a labeled completion.
-    var label: Int32 = -1
-    /// Every argument, for a parameter list that needs them.
-    let arguments: UnsafePointer<[JSValue]>?
-    /// The register that receives the value of a `return` completion.
-    let result: UnsafeMutablePointer<JSValue>
-    let function: Unmanaged<JSCompiledFunction>
-    /// The next compiled function on the stack.
-    let caller: JSFramePointer?
-    /// The number of evaluated functions below this one.
-    let sourceDepth: Int
-
-    @inline(__always) var environment: JSScope { JSScope.record(of: scope) }
-}
-
-typealias JSFramePointer = UnsafeMutablePointer<JSFrame>
 
 /// How a statement completed. A frame holds the value of a return and the target of a label.
 enum JSFlow {
@@ -250,52 +218,6 @@ extension JSNodeList<JSCompiledExpression> {
     }
 }
 
-/// Registers for compiled frames. A frame that does not fit gets its own allocation,
-/// so the size of a function or the depth of its calls has no separate limit.
-struct JSRegisterStack {
-    private static let capacity = 32_768
-    private var base: UnsafeMutablePointer<JSValue>?
-    private var top: UnsafeMutablePointer<JSValue>?
-    private var end: UnsafeMutablePointer<JSValue>?
-
-    @inline(__always)
-    mutating func reserve(_ count: Int) -> UnsafeMutablePointer<JSValue> {
-        if let start = top, let end, start + count <= end {
-            top = start + count
-            start.initialize(repeating: .undefined, count: count)
-            return start
-        }
-        return reserveSlowly(count)
-    }
-
-    @inline(never)
-    private mutating func reserveSlowly(_ count: Int) -> UnsafeMutablePointer<JSValue> {
-        if base == nil {
-            let storage = UnsafeMutablePointer<JSValue>.allocate(capacity: Self.capacity)
-            base = storage
-            top = storage
-            end = storage + Self.capacity
-            if count <= Self.capacity { return reserve(count) }
-        }
-        let separate = UnsafeMutablePointer<JSValue>.allocate(capacity: count)
-        separate.initialize(repeating: .undefined, count: count)
-        return separate
-    }
-
-    /// Frames end in the reverse order of their creation.
-    @inline(__always)
-    mutating func release(_ registers: UnsafeMutablePointer<JSValue>, count: Int) {
-        registers.deinitializeRegisters(count: count)
-        if let base, let end, registers >= base, registers < end {
-            top = registers
-        } else {
-            registers.deallocate()
-        }
-    }
-
-    func deallocate() { base?.deallocate() }
-}
-
 extension JSInterpreter {
     /// Splits a value for `JSCompiledExpression.number`.
     @inline(__always)
@@ -329,49 +251,49 @@ extension JSInterpreter {
         newTarget: JSObject?
     ) throws -> JSValue {
         let state = executionState
-        var frame = JSFrame(
-            registers: registers,
-            scope: closure.reference,
-            arguments: arguments,
-            result: registers + code.resultRegister,
-            function: Unmanaged.passUnretained(code),
-            caller: state.pointee.frame,
-            sourceDepth: state.pointee.sourceDepth
+        // The frame is not on the native stack, but the code that runs the function is.
+        try checkStack()
+        let savedDepth = state.pointee.callDepth
+        guard savedDepth < limits.maximumCallDepth else {
+            throw JSError.range("maximumCallDepth reached")
+        }
+        let frame = try state.pointee.frameStack.push()
+        frame.initialize(
+            to: JSFrame(
+                registers: registers,
+                scope: closure.reference,
+                arguments: arguments,
+                result: registers + code.resultRegister,
+                code: Unmanaged.passUnretained(code),
+                caller: state.pointee.frame,
+                sourceDepth: state.pointee.sourceDepth
+            )
         )
-        return try withUnsafeMutablePointer(to: &frame) { frame in
-            // The frame is the newest value on the native stack.
-            guard UInt(bitPattern: frame) > state.pointee.stackLimit.lowerBound else {
-                throw JSError.range("native stack nesting is too deep")
-            }
-            let savedDepth = state.pointee.callDepth
-            guard savedDepth < limits.maximumCallDepth else {
-                throw JSError.range("maximumCallDepth reached")
-            }
-            let savedStrict = state.pointee.strict
-            state.pointee.callDepth = savedDepth + 1
-            state.pointee.strict = code.strict
-            state.pointee.frame = frame
-            defer {
-                state.pointee.frame = frame.pointee.caller
-                state.pointee.callDepth = savedDepth
-                state.pointee.strict = savedStrict
-            }
-            do {
-                if code.entersPlainly { return try runBody(code, frame) }
-                return try run(
-                    code,
-                    node: node,
-                    frame,
-                    closure: closure,
-                    function: function,
-                    this: this,
-                    arguments: arguments,
-                    newTarget: newTarget
-                )
-            } catch {
-                snapshotUnwinding()
-                throw error
-            }
+        let savedStrict = state.pointee.strict
+        state.pointee.callDepth = savedDepth + 1
+        state.pointee.strict = code.strict
+        state.pointee.frame = frame
+        defer {
+            state.pointee.frame = frame.pointee.caller
+            state.pointee.callDepth = savedDepth
+            state.pointee.strict = savedStrict
+            state.pointee.frameStack.pop(frame)
+        }
+        do {
+            if code.entersPlainly { return try runBody(code, frame) }
+            return try run(
+                code,
+                node: node,
+                frame,
+                closure: closure,
+                function: function,
+                this: this,
+                arguments: arguments,
+                newTarget: newTarget
+            )
+        } catch {
+            snapshotUnwinding()
+            throw error
         }
     }
 
@@ -492,8 +414,8 @@ extension JSInterpreter {
         _ arguments: [JSValue],
         newTarget: JSObject?
     ) throws -> JSValue {
-        let registers = executionState.pointee.registerStack.reserve(code.registerCount)
-        defer { executionState.pointee.registerStack.release(registers, count: code.registerCount) }
+        let registers = try executionState.pointee.frameStack.reserve(code.registerCount)
+        defer { executionState.pointee.frameStack.release(registers, count: code.registerCount) }
         for index in 0..<min(arguments.count, code.parameterCount) {
             (registers + index).initialize(to: arguments[index])
         }

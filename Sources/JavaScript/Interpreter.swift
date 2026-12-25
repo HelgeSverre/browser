@@ -80,7 +80,7 @@ final class JSInterpreter {
         /// Where the prototypes of arrays and of array iterators have the methods that iterate arrays.
         var arrayIterator = JSRememberedSlot()
         var arrayIteratorNext = JSRememberedSlot()
-        var registerStack = JSRegisterStack()
+        var frameStack = JSFrameStack()
         /// An operand that is not a number, between its evaluation and its use.
         var operand = JSValue.undefined
         var bindingEpoch: UInt64 = 0
@@ -272,7 +272,7 @@ final class JSInterpreter {
     deinit {
         realm.prototypeBases = nil
         lookupCache.deallocate()
-        executionState.pointee.registerStack.deallocate()
+        executionState.pointee.frameStack.deallocate()
         executionState.deinitialize(count: 1)
         executionState.deallocate()
     }
@@ -514,6 +514,7 @@ final class JSInterpreter {
     private func endActivation() {
         activations -= 1
         if activations == 0 {
+            executionState.pointee.frameStack.trim()
             realm.finishRegistration()
             if pendingJobCount == 0 { clearKeptObjects() }
         }

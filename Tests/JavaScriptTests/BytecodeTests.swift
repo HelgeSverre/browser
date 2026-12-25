@@ -4,6 +4,28 @@ import Testing
 
 @Suite("Bytecode")
 struct BytecodeTests {
+    private func finish(_ assembler: JSBytecodeAssembler, registerCount: Int) -> JSBytecode {
+        assembler.finish(
+            name: nil,
+            strict: true,
+            referrer: nil,
+            registerCount: registerCount,
+            parameterCount: 0
+        )
+    }
+
+    private func code(_ words: [Int32], _ constants: [JSValue], registerCount: Int) -> JSBytecode {
+        JSBytecode(
+            name: nil,
+            strict: true,
+            referrer: nil,
+            words: words,
+            constants: constants,
+            registerCount: registerCount,
+            parameterCount: 0
+        )
+    }
+
     @Test("The disassembly shows registers, constants and the targets of jumps")
     func disassembly() {
         var assembler = JSBytecodeAssembler()
@@ -18,7 +40,7 @@ struct BytecodeTests {
         assembler.bind(end)
         assembler.emit(.strictlyEqual, .register(1), .register(-1), .register(-2))
         assembler.emit(.throwUninitialized, .constant(.string("name")))
-        let code = assembler.finish(registerCount: 2, parameterCount: 1)
+        let code = finish(assembler, registerCount: 2)
         #expect(
             code.disassembly == """
                 0: loadConstant r1, 0
@@ -42,7 +64,7 @@ struct BytecodeTests {
             assembler.emit(.loadConstant, .register(0), .constant(value))
         }
         assembler.emit(.return, .register(0))
-        #expect(assembler.finish(registerCount: 1, parameterCount: 0).constantCount == 6)
+        #expect(finish(assembler, registerCount: 1).constantCount == 6)
     }
 
     @Test("Every instruction can be written, checked and read back", arguments: JSOpcode.allCases)
@@ -59,11 +81,10 @@ struct BytecodeTests {
             case .cost: 1
             }
         }
-        let code = JSBytecode(
-            words: load + [Int32(opcode.rawValue)] + operands + [Int32(JSOpcode.return.rawValue), 0],
-            constants: [.number(1)],
-            registerCount: 1,
-            parameterCount: 0
+        let code = code(
+            load + [Int32(opcode.rawValue)] + operands + [Int32(JSOpcode.return.rawValue), 0],
+            [.number(1)],
+            registerCount: 1
         )
         #expect(code.defect == nil)
         let instruction = try #require(code.instruction(at: 2))
@@ -134,12 +155,7 @@ struct BytecodeTests {
         ]
     )
     func defects(_ defect: Defect) {
-        let code = JSBytecode(
-            words: defect.words,
-            constants: defect.constants,
-            registerCount: 2,
-            parameterCount: 0
-        )
+        let code = code(defect.words, defect.constants, registerCount: 2)
         #expect(code.defect == defect.message)
     }
 }
