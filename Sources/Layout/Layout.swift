@@ -1909,8 +1909,11 @@ final class Engine {
             topLayerBoxes[ObjectIdentifier(node)] = box
             box.backdrop = buildBackdrop(for: node, parent: box)
         }
-        if box.display == "inline", box["outline-style"].lowercased() == "solid" {
-            inlineOutlines.insert(ObjectIdentifier(node))
+        if box.display == "inline" {
+            let outlineStyle = box["outline-style"].lowercased()
+            if !outlineStyle.isEmpty, outlineStyle != "none", outlineStyle != "hidden" {
+                inlineOutlines.insert(ObjectIdentifier(node))
+            }
         }
         box.hasViewportTypography = responsiveFont
         box.counterChanges = CounterChanges(style: style, isListItem: box.isListItem)

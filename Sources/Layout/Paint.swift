@@ -1407,11 +1407,16 @@ private final class PaintPass {
         result.displayList.commands.append(.clip(edges, radii: radii.fitted(to: edges.size)))
     }
 
+    private static let supportedOutlineStyles: Set<String> = [
+        "none", "solid", "dotted", "dashed", "double", "groove", "ridge", "inset", "outset", "auto",
+    ]
+
     private func paintOutline(of box: Box, bounds: CGRect, viewport: CGRect) {
-        guard let style = box.style["outline-style"]?.lowercased(), style == "solid" || style == "none"
+        guard let style = box.style["outline-style"]?.lowercased(),
+            Self.supportedOutlineStyles.contains(style)
         else { return }
         result.overridesNativeFocus.insert(ObjectIdentifier(box.node))
-        guard style == "solid" else { return }
+        guard style != "none" else { return }
         box.paintOutline(
             in: interactions.outlineRects(for: box, bounds: bounds),
             scale: scale,
