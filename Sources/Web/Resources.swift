@@ -408,6 +408,7 @@ struct Resources: Sendable {
                 referrerPolicy: referrer?.policy ?? .strictOriginWhenCrossOrigin,
                 destination: destination,
                 inspector: inspector,
+                opaqueInitiator: opaqueOrigin && credentialless,
                 clientHints: hints,
                 timingForDocument: collectTiming,
                 credentialless: credentialless
