@@ -1324,7 +1324,12 @@ final class Box {
         rootFontSize = node.tag == "html" ? fontSize : parent?.rootFontSize ?? 16
         rootBox = node.tag == "html" ? nil : inheritedRoot
         scale = engine.scale
-        fontCascade = Self.cascade(style: style, size: fontSize, fonts: engine.fonts)
+        fontCascade = Self.cascade(
+            style: style,
+            size: fontSize,
+            fonts: engine.fonts,
+            language: node.elementAncestors.first.flatMap(contentLanguage)
+        )
         // CSS Values 4 §6.1.1: `lh` in `line-height` resolves against the parent's line-height,
         // and `rlh` on the root element uses the initial fallback rather than itself.
         let root = node.tag == "html" ? nil : rootBox
@@ -1448,14 +1453,22 @@ final class Box {
         }
     }
 
-    static func cascade(style: ComputedStyle, size fontSize: Double, fonts: FontBook)
-        -> FontCascade
-    {
-        fonts.cascade(for: FontRequest(style: style, size: fontSize))
+    static func cascade(
+        style: ComputedStyle,
+        size fontSize: Double,
+        fonts: FontBook,
+        language: String? = nil
+    ) -> FontCascade {
+        fonts.cascade(for: FontRequest(style: style, size: fontSize, language: language))
     }
 
     func refreshFonts(using fonts: FontBook) {
-        fontCascade = Self.cascade(style: style, size: fontSize, fonts: fonts)
+        fontCascade = Self.cascade(
+            style: style,
+            size: fontSize,
+            fonts: fonts,
+            language: node.elementAncestors.first.flatMap(contentLanguage)
+        )
     }
 
     private static let typographyProperties = Set([
@@ -1697,7 +1710,12 @@ final class Box {
         let parentSize = parent?.fontSize ?? 16
         fontSize = max(resolvedFontSize(style["font-size"] ?? "", parent: parent) ?? parentSize, 0)
         if let fonts {
-            fontCascade = Self.cascade(style: style, size: fontSize, fonts: fonts)
+            fontCascade = Self.cascade(
+                style: style,
+                size: fontSize,
+                fonts: fonts,
+                language: node.elementAncestors.first.flatMap(contentLanguage)
+            )
         }
         let root = node.tag == "html" ? nil : rootBox
         let lineLengths = CSSLength(

@@ -372,4 +372,92 @@ struct FontsTests {
         let fsEx = Double((try frame("fs-ex")).width)
         #expect(abs(fsEx - 2 * menloEx) < 0.1, "fsEx=\(fsEx), expected=\(2 * menloEx)")
     }
+
+    @Test("CJK language tags select distinct system fallback fonts without fragmenting non-CJK caches")
+    func cjkLanguageFallbackSelection() throws {
+        func fallbackFamily(_ text: String, font: CTFont) throws -> String {
+            let line = CTLineCreateWithAttributedString(
+                NSAttributedString(
+                    string: text,
+                    attributes: [kCTFontAttributeName as NSAttributedString.Key: font]
+                )
+            )
+            let runs = CTLineGetGlyphRuns(line) as NSArray
+            let run = try #require(runs.firstObject as! CTRun?)
+            let used = try #require(
+                (CTRunGetAttributes(run) as NSDictionary)[kCTFontAttributeName] as! CTFont?
+            )
+            return CTFontCopyFamilyName(used) as String
+        }
+
+        // Cache bucket normalization keeps non-CJK tags collapsed to nil.
+        #expect(FontRequest.cjkLanguageBucket(nil) == nil)
+        #expect(FontRequest.cjkLanguageBucket("en-US") == nil)
+        #expect(FontRequest.cjkLanguageBucket("fr") == nil)
+        #expect(FontRequest.cjkLanguageBucket("ja-JP") == "ja")
+        #expect(FontRequest.cjkLanguageBucket("ko-KR") == "ko")
+        #expect(FontRequest.cjkLanguageBucket("zh") == "zh-Hans")
+        #expect(FontRequest.cjkLanguageBucket("zh-CN") == "zh-Hans")
+        #expect(FontRequest.cjkLanguageBucket("zh-SG") == "zh-Hans")
+        #expect(FontRequest.cjkLanguageBucket("zh-Hans-HK") == "zh-Hans")
+        #expect(FontRequest.cjkLanguageBucket("zh-TW") == "zh-Hant")
+        #expect(FontRequest.cjkLanguageBucket("zh-Hant") == "zh-Hant")
+        #expect(FontRequest.cjkLanguageBucket("zh-HK") == "zh-HK")
+        #expect(FontRequest.cjkLanguageBucket("zh-MO") == "zh-HK")
+
+        let book = FontBook(fonts: [:])
+        let plain = book.cascade(for: FontRequest(family: "sans-serif", size: 16)).primary
+        let english = book.cascade(for: FontRequest(family: "sans-serif", size: 16, language: "en-US"))
+            .primary
+        #expect(plain === english)
+
+        let hans = book.cascade(for: FontRequest(family: "sans-serif", size: 16, language: "zh-Hans")).primary
+        let cn = book.cascade(for: FontRequest(family: "sans-serif", size: 16, language: "zh-CN")).primary
+        #expect(hans === cn)
+
+        let sample = "直骨海"
+        let sansFamilies = try ["ja", "zh-Hans", "zh-Hant", "ko"].map { lang in
+            try fallbackFamily(
+                sample,
+                font: book.cascade(for: FontRequest(family: "sans-serif", size: 16, language: lang)).primary
+            )
+        }
+        #expect(Set(sansFamilies).count == 4, "sans-serif CJK fallbacks: \(sansFamilies)")
+
+        let serifFamilies = try ["ja", "zh-Hans", "zh-Hant", "ko"].map { lang in
+            try fallbackFamily(
+                sample,
+                font: book.cascade(for: FontRequest(family: "serif", size: 16, language: lang)).primary
+            )
+        }
+        #expect(Set(serifFamilies).count == 4, "serif CJK fallbacks: \(serifFamilies)")
+
+        let uiFamilies = try ["ja", "zh-Hans", "zh-Hant", "ko"].map { lang in
+            try fallbackFamily(
+                sample,
+                font: book.cascade(for: FontRequest(family: "system-ui", size: 16, language: lang)).primary
+            )
+        }
+        #expect(Set(uiFamilies).count == 4, "system-ui CJK fallbacks: \(uiFamilies)")
+
+        // End-to-end layout passes element lang into font cascade resolution.
+        let document = HTMLParser.parse(
+            """
+            <p lang="ja">\(sample)</p>
+            <p lang="zh-Hans">\(sample)</p>
+            <p lang="zh-Hant">\(sample)</p>
+            <p lang="ko">\(sample)</p>
+            """
+        )
+        let rendered = LayoutEngine.render(
+            document,
+            css: "body, p { margin: 0; font: 16px sans-serif }",
+            viewport: CGSize(width: 200, height: 200)
+        )
+        let renderedFamilies = try rendered.displayList.commands.compactMap { command -> String? in
+            guard case .text(let text, let font, _, _, _) = command else { return nil }
+            return try fallbackFamily(text, font: font)
+        }
+        #expect(renderedFamilies == sansFamilies)
+    }
 }

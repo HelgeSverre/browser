@@ -201,7 +201,10 @@ final class FontBook {
             base = variable
         }
         let descriptor = base == nil ? Self.nearestFace(descriptors, to: request) : first
-        let font = base ?? CTFontCreateWithFontDescriptor(descriptor, size, nil)
+        let font = SystemFontCache.applyingCascadeList(
+            to: base ?? CTFontCreateWithFontDescriptor(descriptor, size, nil),
+            language: request.language
+        )
         var faceWeight = weight ?? axisWeight ?? CSSFontWeight.normal
         if request.weight >= FontSynthesis.boldWeight || request.style != .normal {
             let face = SystemFace(descriptor)
