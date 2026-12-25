@@ -27,6 +27,67 @@ struct FontPropertyTests {
         #expect(CSSParser.normalizedValue(input, for: name) == expected)
     }
 
+    /// Browsers agree on 9, 10, 13, 16, 18, 24, 32 and 48px for the keywords, on a factor of 1.2 between
+    /// `larger` and its parent, and on 13px for a lone `monospace` whose size derives from the default.
+    @Test(arguments: [
+        ("", "font-size:xx-small", 9), ("", "font-size:X-Small", 10), ("", "font-size:small", 13),
+        ("font-size:20px", "font-size:medium", 16), ("", "font-size:large", 18),
+        ("", "font-size:x-large", 24), ("", "font-size:xx-large", 32), ("", "font-size:xxx-large", 48),
+        ("font-size:24px", "font-size:smaller", 20), ("font-size:20px", "font-size:larger", 24),
+        ("font-size:large", "font-size:2em", 36), ("", "font:small serif", 13),
+        ("--size:small", "font-size:var(--size)", 13), ("font-size:small", "font-size:initial", 16),
+        ("", "font-family:monospace", 13), ("", "font-family:monospace, serif", 16),
+        ("", "font-family:\"monospace\"", 16), ("font-size:small", "font-family:monospace", 12),
+        ("font-size:200%", "font-family:monospace", 26), ("", "font:1.5em monospace", 19.5),
+        ("font-family:monospace", "font-size:2em; font-family:serif", 32),
+        ("font-family:monospace", "font-family:serif", 16), ("font-size:20px", "font-family:monospace", 20),
+        ("font-size:20px", "font:2em monospace", 40), ("", "font:1rem monospace", 16),
+        ("font-size:32px", "font-family:monospace; all:unset", 32),
+        // A size from a substitution is a size of its own, even if it is the one of the parent.
+        ("--size:16px", "font:var(--size) monospace", 16),
+        ("--size:16px; font-size:medium", "font-size:var(--size); font-family:monospace", 16),
+        ("", "font-size:var(--none); font-family:monospace", 13),
+        ("font-size:small", "font-size:var(--none, initial); font-family:monospace", 13),
+    ])
+    func fontSizeKeywordsBecomeLengths(parent: String, child: String, expected: Double) throws {
+        let sheet = StyleSheet("p { \(parent) } i { \(child) }", viewportWidth: 320)
+        var style: ComputedStyle = [:]
+        for tag in ["p", "i", "span"] {
+            let parentSize = style["font-size"]
+            style = sheet.style(for: Node(tag: tag), inheriting: style)
+            absolutizeInheritedLengths(
+                in: &style,
+                parentFontSize: parentSize,
+                rootFontSize: nil,
+                viewport: .zero
+            )
+        }
+        let size = try #require(CSSPropertyValue.primitive(style["font-size"] ?? "16px"))
+        #expect(size.unit == "px")
+        #expect(abs(size.number - expected) < 1e-9)
+    }
+
+    /// 75% of 20px / 1.2 is 12.5px. A metric of that size is 12px in other engines.
+    @Test(arguments: [(20.0, 12.0), (28, 17), (36, 22), (44, 27)])
+    func smallerDoesNotRoundMetricsUp(parent: Double, expected: Double) throws {
+        let style = StyleSheet("i { font-size:smaller }", viewportWidth: 320).style(for: Node(tag: "i"))
+        let lengths = CSSLength(fontSize: parent, viewport: .zero)
+        let size = try #require(lengths.resolve(style["font-size"] ?? "", basis: 0))
+        #expect((size * 0.75).rounded() == expected)
+        #expect(abs(size - parent / 1.2) < 1e-9)
+    }
+
+    @Test(arguments: [
+        ("red", "red"), (" RED ", "red"), ("#f80", "rgb(255, 136, 0)"), ("#123456", "rgb(18, 52, 86)"),
+        // Missing digits and other characters are zeros.
+        ("f00", "rgb(15, 0, 0)"), ("12345", "rgb(18, 52, 80)"), ("#g1h2i3", "rgb(1, 2, 3)"),
+        // Each third drops its first digits down to eight, and then the zeros that all of them share.
+        ("012034056", "rgb(18, 52, 86)"), ("", nil), ("transparent", nil),
+    ])
+    func legacyColorsAcceptAlmostAnyText(input: String, expected: String?) {
+        #expect(legacyHTMLColor(input) == expected)
+    }
+
     @Test func variationSettingsInterpolateOnlyBetweenTheSameAxes() {
         func middle(_ from: String, _ to: String) -> (String, Bool) {
             let name = "font-variation-settings"

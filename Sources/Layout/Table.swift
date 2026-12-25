@@ -307,7 +307,7 @@ extension Engine {
             // The cell's own height is a minimum for the row, not for its content.
             let height = cell.frame.height
             cellHeights[index] = height
-            if tableVerticalAlignment(of: cell) == "baseline", let baseline = cell.firstBaseline {
+            if cell.alignsTableBaseline, let baseline = cell.firstBaseline {
                 cellBaselines[index] = baseline
                 rowBaselines[slot.row] = max(rowBaselines[slot.row], baseline)
                 if slot.rowSpan == 1 { descents[slot.row] = max(descents[slot.row], height - baseline) }
@@ -381,9 +381,9 @@ extension Engine {
             }
             cell.frame.origin = CGPoint(x: columnOrigins[slot.column], y: 0)
             cell.frame.size.height = height
-            switch tableVerticalAlignment(of: cell) {
+            switch cell["vertical-align"].asciiLowercased {
             case "top": cell.flowOffsetY = 0
-            case "middle", "center": cell.flowOffsetY = free / 2
+            case "middle": cell.flowOffsetY = free / 2
             case "bottom": cell.flowOffsetY = free
             default: cell.flowOffsetY = cellBaselines[index].map { rowBaselines[slot.row] - $0 } ?? 0
             }
@@ -686,27 +686,18 @@ private struct TableRow {
 extension Engine {
     func tableSpacing(_ table: Box, basis: Double) -> TableSpacing {
         if table.hasCollapsedBorders { return TableSpacing(horizontal: 0, vertical: 0) }
-        // HTML presentational hints follow the element, independent of its CSS display.
-        let node = table.node
-        let hint = node.namespace == .html && node.tag == "table" ? node["cellspacing"] : nil
-        let legacy = max(0, Double(hint ?? "") ?? 0)
-        let value = table["border-spacing"].trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !value.isEmpty else { return TableSpacing(horizontal: legacy, vertical: legacy) }
-        let values = value.split(whereSeparator: \.isWhitespace)
-        let horizontal = table.length(String(values.first ?? "0"), basis) ?? legacy
-        let vertical =
-            table.length(String(values.dropFirst().first ?? values.first ?? "0"), basis) ?? horizontal
+        let values = table["border-spacing"].split(whereSeparator: \.isWhitespace)
+        guard let first = values.first else { return TableSpacing(horizontal: 0, vertical: 0) }
+        let horizontal = table.length(String(first), basis) ?? 0
+        let vertical = values.dropFirst().first.flatMap { table.length(String($0), basis) } ?? horizontal
         return TableSpacing(horizontal: max(0, horizontal), vertical: max(0, vertical))
     }
+}
 
-    fileprivate func tableVerticalAlignment(of cell: Box) -> String {
-        var value = cell["vertical-align"]
-        if value.isEmpty {
-            let node = cell.node
-            guard node.namespace == .html, node.tag == "td" || node.tag == "th" else { return "baseline" }
-            value = node["valign"] ?? "baseline"
-        }
-        return value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+extension Box {
+    /// CSS 2.2 §17.5.4. A cell with any other value than these aligns its baseline with the row.
+    fileprivate var alignsTableBaseline: Bool {
+        !["top", "middle", "bottom"].contains(self["vertical-align"].asciiLowercased)
     }
 }
 

@@ -645,12 +645,25 @@ struct InlineTests {
         let shifted = try inlineImage("<span><svg style='vertical-align:2px' width=8 height=6></svg></span>")
         #expect(shifted.image.maxY == 12)  // Parent baseline at 14 px, raised once.
 
+        // Browsers move a subscript down by a fifth of the parent's font size and one pixel, and a
+        // superscript up by a third and one pixel. Lengths have 64 steps in a pixel.
+        for (alignment, shift) in [("sub", 13.0 / 5 + 1), ("super", -13.0 / 3 - 1)] {
+            let image = try inlineImage(
+                "<span style='font-size:30px;line-height:0;vertical-align:\(alignment)'>"
+                    + "<svg width=8 height=6></svg></span><b style='display:inline-block;height:6px'></b>"
+            )
+            #expect(abs(image.image.maxY - image.baseline - shift) <= 1.0 / 64)
+        }
+
         let edge = try inlineImage("<span style='vertical-align:top'><svg width=8 height=30></svg></span>")
         #expect(edge.image.minY == 0)
         #expect(edge.line.height == 35.5)  // The span descends 5.5 px below the image.
     }
 
-    private func inlineImage(_ body: String, width: Int = 85) throws -> (line: CGRect, image: CGRect) {
+    /// The baseline is the bottom of an empty `b` box, if there is one.
+    private func inlineImage(_ body: String, width: Int = 85) throws -> (
+        line: CGRect, image: CGRect, baseline: CGFloat
+    ) {
         let document = HTMLParser.parse("<!doctype html><div>\(body)</div>")
         let line = try #require(document.descendants.first { $0.tag == "div" })
         let image = try #require(document.descendants.first { $0.tag == "svg" })
@@ -661,7 +674,9 @@ struct InlineTests {
         )
         return (
             try #require(result.frames[ObjectIdentifier(line)]),
-            try #require(result.frames[ObjectIdentifier(image)])
+            try #require(result.frames[ObjectIdentifier(image)]),
+            document.descendants.first { $0.tag == "b" }.flatMap { result.frames[ObjectIdentifier($0)]?.maxY }
+                ?? 0
         )
     }
 

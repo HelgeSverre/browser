@@ -35,9 +35,19 @@ package func absolutizeInheritedLengths(
         else { continue }
         style[property] = CSSPropertyValue.serialize(length) + "px"
     }
+    if let spacing = style["border-spacing"], pixels(spacing) == nil, !isContainerRelative(spacing) {
+        style["border-spacing"] = context.computedLengths(spacing)
+    }
 }
 
 extension CSSLength {
+    /// One or more lengths in pixels.
+    package func computedLengths(_ value: String) -> String {
+        splitWhitespace(value).map { token in
+            resolve(token, basis: 0).map { CSSPropertyValue.serialize($0) + "px" } ?? token
+        }.joined(separator: " ")
+    }
+
     /// The length of `text-indent` in pixels, followed by its keywords. Layout resolves percentages,
     /// so an expression that contains them stays, with every other length in pixels.
     package func computedTextIndent(_ value: String) -> String {

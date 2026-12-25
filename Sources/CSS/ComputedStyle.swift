@@ -9,6 +9,10 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
     var dependentColor: String?
     /// Whether a number comes from a calculation with a unit of the viewport.
     package internal(set) var hasViewportNumbers = false
+    /// Decides whether the size of the font changes with its family.
+    package var fontSizeBasis = CSSFontSizeBasis.keyword(CSSFontSize.mediumIndex)
+    /// The length that the element declares for `font-size`. Absent if it inherits the size.
+    package internal(set) var declaredFontSize: String?
 
     public init() {}
 

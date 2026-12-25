@@ -620,6 +620,11 @@ extension Box {
             || self["word-break"] == "break-word"
     }
 
+    /// CSS 2.2 §10.8.1 leaves the shift of `sub` and `super` to the browser. Other engines use these
+    /// fractions of the parent's font size.
+    fileprivate var subscriptDrop: Double { (fontSize.layoutUnit() / 5).layoutUnit() + 1 }
+    fileprivate var superscriptRise: Double { (fontSize.layoutUnit() / 3).layoutUnit() + 1 }
+
     fileprivate var changesBaseline: Bool {
         let alignment = self["vertical-align"].lowercased()
         return !alignment.isEmpty && alignment != "baseline"
@@ -2430,6 +2435,10 @@ private struct InlineLineAccumulator {
                 top = parentPosition.baseline - parent.fontMetrics.ascent
             case "text-bottom":
                 top = parentPosition.baseline + parent.fontMetrics.descent - height
+            case "sub":
+                top = parentPosition.baseline - baseline + parent.subscriptDrop
+            case "super":
+                top = parentPosition.baseline - baseline - parent.superscriptRise
             case "top", "bottom":
                 group = AlignedSubtree(alignment == "top" ? .top : .bottom)
                 edges.append(group)

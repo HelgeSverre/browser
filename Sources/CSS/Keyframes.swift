@@ -190,7 +190,8 @@ struct KeyframesRule: Sendable {
         let lower = trimmed.lowercased()
         switch lower {
         case "initial":
-            return CSSInterpolation.initialValue(for: property)
+            return property == "font-size"
+                ? CSSFontSize.initial : CSSInterpolation.initialValue(for: property)
         case "inherit":
             return parentStyle[property] ?? CSSInterpolation.initialValue(for: property)
         case "unset":

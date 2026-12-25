@@ -451,6 +451,8 @@ import Web
                   };
                   const defaults = [ctx.font, ctx.textAlign, ctx.textBaseline].join("|");
                   ctx.save();
+                  const width = font => { ctx.font = font; return ctx.measureText("Wide").width; };
+                  const keyword = width("x-large serif") === width("24px serif");
                   ctx.font = "bold italic 16px/20px serif, sans-serif";
                   const font = ctx.font;
                   ctx.textAlign = "right";
@@ -470,7 +472,7 @@ import Web
                   ctx.strokeText("A", 62, 0, -1);
                   const zeroMaximumWidth = alpha();
                   ctx.restore();
-                  document.title = [defaults, accepted, aligned, stroked > filled,
+                  document.title = [defaults, accepted, keyword, aligned, stroked > filled,
                     zeroMaximumWidth === stroked, ctx.textAlign, ctx.textBaseline].join("|");
                 </script>
                 """,
@@ -480,7 +482,7 @@ import Web
         #expect(page.diagnostics.isEmpty)
         #expect(
             page.title
-                == "10px sans-serif|start|alphabetic|true|right|top|true|true|true|start|alphabetic"
+                == "10px sans-serif|start|alphabetic|true|right|top|true|true|true|true|start|alphabetic"
         )
     }
 

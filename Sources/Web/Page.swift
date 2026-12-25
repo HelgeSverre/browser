@@ -353,6 +353,13 @@ public final class Page {
                 for: sheet.match(node, pseudoElement: pseudoElement),
                 inheriting: pseudoElement == "marker" ? styleInheritedByMarker(from: origin) : origin
             )
+            let root = node.flatTreeElementAncestors.last.map { computedStyle(for: $0) }
+            absolutizeInheritedLengths(
+                in: &inherited,
+                parentFontSize: origin["font-size"],
+                rootFontSize: root?["font-size"],
+                viewport: clientGeometry?.viewport?.size ?? .zero
+            )
             if pseudoElement == "before" || pseudoElement == "after" {
                 let parent = origin["display"] ?? "inline"
                 let position = inherited["position"] ?? "static"
