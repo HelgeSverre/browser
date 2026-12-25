@@ -1591,6 +1591,15 @@ private final class PaintPass {
         if box.usesNativeRange, !target.isHidden, target.bounds.intersects(target.viewport) {
             box.paintRange(in: target.space.snapped(target.content), commands: &result.displayList.commands)
         }
+        if box.usesNativeProgress, !target.isHidden, target.bounds.intersects(target.viewport) {
+            box.paintProgress(
+                in: target.space.snapped(target.content),
+                commands: &result.displayList.commands
+            )
+        }
+        if box.usesNativeMeter, !target.isHidden, target.bounds.intersects(target.viewport) {
+            box.paintMeter(in: target.space.snapped(target.content), commands: &result.displayList.commands)
+        }
         if let field = box.textGeometry, !target.isHidden {
             paintTextControl(field, in: target)
         }
