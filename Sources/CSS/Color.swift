@@ -27,6 +27,17 @@ package func parseColor(_ source: String, currentColor: SIMD4<Float>) -> SIMD4<F
         .color(source.trimmingCharacters(in: .cssWhitespace).lowercased())
 }
 
+/// Parses a CSS color for gradient stop interpolation while preserving which
+/// sRGB-analogous channels or alpha were explicitly specified as `none` (bits 0..3).
+package func parseColorStop(_ source: String, currentColor: SIMD4<Float>) -> (
+    color: SIMD4<Float>, missing: UInt8
+)? {
+    let input = source.trimmingCharacters(in: .cssWhitespace).lowercased()
+    let parser = ColorParser(currentColor: currentColor, isDark: false)
+    guard let rgba = parser.color(input) else { return nil }
+    return (rgba, parser.missingChannels(input))
+}
+
 /// Whether the text is a color, also one that needs an element.
 func isCSSColor(_ source: String) -> Bool {
     ColorParser.standalone.color(source.trimmingCharacters(in: .cssWhitespace).lowercased()) != nil
@@ -87,6 +98,39 @@ struct ColorParser {
             return nil
         }
         return isDark ? dark : light
+    }
+
+    /// Returns a bitmask of channels written as `none` (bits 0..2 = color, bit 3 = alpha).
+    /// Non-RGB color models only preserve missing alpha because their channels are not sRGB.
+    func missingChannels(_ input: String) -> UInt8 {
+        guard let open = input.firstIndex(of: "("), input.last == ")" else { return 0 }
+        let function = String(input[..<open])
+        let body = String(input[input.index(after: open)..<input.index(before: input.endIndex)])
+        func mask(_ arguments: ColorArguments?, includeRGB: Bool) -> UInt8 {
+            guard let arguments, !arguments.isLegacy else { return 0 }
+            var bits: UInt8 = 0
+            if includeRGB {
+                for index in 0..<3 where arguments.isNone(index) { bits |= 1 << index }
+            }
+            if arguments.isNone(3) { bits |= 1 << 3 }
+            return bits
+        }
+        switch function {
+        case "rgb", "rgba":
+            return mask(ColorArguments(body, self), includeRGB: true)
+        case "color":
+            let text = body.trimmingCharacters(in: .cssWhitespace)
+            guard let spaceEnd = text.firstIndex(where: isCSSWhitespace) else { return 0 }
+            return mask(ColorArguments(String(text[spaceEnd...]), self), includeRGB: true)
+        case "hsl", "hsla", "hwb", "oklab", "oklch":
+            return mask(ColorArguments(body, self), includeRGB: false)
+        case "light-dark" where NativeStackLimit().hasSpace:
+            let sides = CSSComponentScanner.splitTopLevel(body, separator: ",", keepEmptyLast: true)
+            guard let isDark, sides.count == 2 else { return 0 }
+            return missingChannels(isDark ? sides[1] : sides[0])
+        default:
+            return 0
+        }
     }
 }
 
