@@ -1,3 +1,4 @@
+import CSS
 import CoreText
 import Foundation
 import Graphics
@@ -114,6 +115,78 @@ struct DefaultStyleTests {
             boxes("<div><\(tag)>a b</\(tag)></div>", css: css + tag + " { letter-spacing:2px }")[tag]
         )
         #expect(styled.spacing.letter == 2)
+    }
+
+    @Test("HTML align, <center>, <font>, and -webkit-center align block children per HTML §15.3")
+    func presentationalTextAndBlockAlignment() throws {
+        let document = HTMLParser.parse(
+            """
+            <center><div id="cbox"></div><table id="ctbl"><tr><td>a</td></tr></table></center>
+            <div align="center"><p id="dcenter"></p></div>
+            <div align="center" style="text-align:left"><p id="override"></p></div>
+            <div style="text-align:center"><p id="stdcenter"></p></div>
+            <div style="text-align:-webkit-center"><p id="autoleft"></p></div>
+            <p align="right" id="pright">x</p>
+            <h1 align="center" id="hcenter">x</h1>
+            <div id="wright" style="text-align:-webkit-right"><p id="rbox"></p></div>
+            <font id="f1" size="5" color="#f00" face="monospace">a</font>
+            <font id="f2" size="+2">b</font>
+            <font id="f3" size="-1">c</font>
+            <font id="f4" size="99">d</font>
+            <font id="f5" size="0">e</font>
+            """
+        )
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body, p, h1 { margin:0 }
+                #cbox, #dcenter, #override, #stdcenter, #autoleft, #rbox { width:100px; height:10px }
+                #ctbl { width:100px; border-collapse:collapse }
+                #autoleft { margin-left:0; margin-right:auto }
+                """,
+            viewport: CGSize(width: 400, height: 400)
+        )
+        func frame(_ id: String) throws -> CGRect {
+            let node = try #require(document.descendants.first { $0["id"] == id })
+            return try #require(result.frames[ObjectIdentifier(node)])
+        }
+
+        // <center>, <div align="center">, and <table width="100"> center inside 400px.
+        #expect(try frame("cbox").minX == 150)
+        #expect(try frame("ctbl").minX == 150)
+        #expect(try frame("dcenter").minX == 150)
+        // Author CSS text-align:left overrides presentational align="center".
+        #expect(try frame("override").minX == 0)
+        // Standard text-align:center does not center block boxes.
+        #expect(try frame("stdcenter").minX == 0)
+        // Auto margin overrides -webkit-center.
+        #expect(try frame("autoleft").minX == 0)
+        // -webkit-right shifts non-auto-margin block box to right edge.
+        #expect(try frame("rbox").minX == 300)
+
+        let fontBoxes = boxes(
+            """
+            <p align="right" id="pright">x</p>
+            <h1 align="center" id="hcenter">x</h1>
+            <font id="f1" size="5" color="#f00" face="monospace">a</font>
+            <font id="f2" size="+2">b</font>
+            <font id="f3" size="-1">c</font>
+            <font id="f4" size="99">d</font>
+            <font id="f5" size="0">e</font>
+            """
+        )
+        #expect(fontBoxes["p"]?["text-align"] == "-webkit-right")
+        #expect(fontBoxes["h1"]?["text-align"] == "-webkit-center")
+        let fonts = document.descendants.filter { $0.tag == "font" }
+        try #require(fonts.count == 5)
+        let sheet = StyleSheet("", viewportWidth: 400)
+        #expect(sheet.style(for: fonts[0])["font-size"] == "20px")
+        #expect(sheet.style(for: fonts[0])["color"] == "rgb(255, 0, 0)")
+        #expect(sheet.style(for: fonts[0])["font-family"] == "monospace")
+        #expect(sheet.style(for: fonts[1])["font-size"] == "24px")
+        #expect(sheet.style(for: fonts[2])["font-size"] == "13px")
+        #expect(sheet.style(for: fonts[3])["font-size"] == "48px")
+        #expect(sheet.style(for: fonts[4])["font-size"] == "10px")
     }
 
     @Test func textControlAppliesTextTransformIndentAndEllipsis() throws {

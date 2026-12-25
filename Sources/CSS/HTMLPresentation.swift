@@ -8,6 +8,8 @@ func htmlPresentation(_ node: Node) -> [Declaration] {
     case "hr": rulePresentation(node)
     case "table": tablePresentation(node)
     case "thead", "tbody", "tfoot", "tr", "td", "th": tablePartPresentation(node)
+    case "p", "div", "h1", "h2", "h3", "h4", "h5", "h6": textBlockPresentation(node)
+    case "font": fontPresentation(node)
     default: []
     }
 }
@@ -60,6 +62,55 @@ private func tablePartPresentation(_ node: Node) -> [Declaration] {
         ["top", "middle", "bottom", "baseline"].contains(alignment)
     else { return [] }
     return [hint("vertical-align", alignment)]
+}
+
+/// HTML §15.3.4. `align` on text blocks maps to `text-align`.
+private func textBlockPresentation(_ node: Node) -> [Declaration] {
+    guard let alignment = node["align"]?.asciiLowercased else { return [] }
+    switch alignment {
+    case "left": return [hint("text-align", "-webkit-left")]
+    case "right": return [hint("text-align", "-webkit-right")]
+    case "center", "middle": return [hint("text-align", "-webkit-center")]
+    case "justify": return [hint("text-align", "justify")]
+    default: return []
+    }
+}
+
+/// HTML §15.3.4. Legacy `<font color face size>` attributes.
+private func fontPresentation(_ node: Node) -> [Declaration] {
+    guard !node.attributeList.entries.isEmpty else { return [] }
+    var result: [Declaration] = []
+    if let color = node["color"].flatMap(legacyHTMLColor) { result.append(hint("color", color)) }
+    if let face = node["face"].flatMap(CSSFontProperties.normalizedFontFamily) {
+        result.append(hint("font-family", face))
+    }
+    if let size = node["size"].flatMap(legacyFontSize) { result.append(hint("font-size", size)) }
+    return result
+}
+
+/// HTML §15.3.4 / §2.4.4. Legacy font sizes `1..7` and relative `±n` (from 3), clamped to `1..7`.
+private func legacyFontSize(_ raw: String) -> String? {
+    let trimmed = raw.trimmingCSSWhitespace()
+    guard !trimmed.isEmpty else { return nil }
+    var index = trimmed.startIndex
+    var relative = 0
+    if trimmed[index] == "+" {
+        relative = 1
+        index = trimmed.index(after: index)
+    } else if trimmed[index] == "-" {
+        relative = -1
+        index = trimmed.index(after: index)
+    }
+    let digitsStart = index
+    while index < trimmed.endIndex, trimmed[index].isASCII, trimmed[index].isNumber {
+        index = trimmed.index(after: index)
+    }
+    guard index > digitsStart, let number = Int(trimmed[digitsStart..<index]) else { return nil }
+    let value = relative == 0 ? number : 3 + relative * number
+    let clamped = min(7, max(1, value))
+    return [
+        "x-small", "small", "medium", "large", "x-large", "xx-large", "xxx-large",
+    ][clamped - 1]
 }
 
 /// HTML §2.4.6. The rules for parsing a legacy color value give almost any text a color.
