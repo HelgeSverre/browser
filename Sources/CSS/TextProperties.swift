@@ -28,6 +28,18 @@ extension CSSPropertyValue {
             return keyword(input, in: ["auto", "none", "inter-word", "inter-character", "distribute"])
         case "text-transform":
             return keyword(input, in: ["none", "capitalize", "uppercase", "lowercase"])
+        case "-webkit-line-clamp":
+            return tokens == ["none"] ? "none" : positiveInteger(input)
+        case "-webkit-box-orient":
+            return keyword(input, in: ["horizontal", "vertical", "inline-axis", "block-axis"])
+        case "-webkit-box-pack":
+            return keyword(input, in: ["start", "center", "end", "justify"])
+        case "-webkit-box-align":
+            return keyword(input, in: ["stretch", "start", "center", "end", "baseline"])
+        case "-webkit-box-flex":
+            return normalized(input, for: "flex-grow")
+        case "-webkit-box-ordinal-group":
+            return positiveInteger(input)
         case "text-indent":
             let keywords = ["hanging", "each-line"].filter(tokens.contains)
             let lengths = splitWhitespace(input).filter { !keywords.contains($0.asciiLowercased) }
@@ -38,6 +50,13 @@ extension CSSPropertyValue {
         default:
             return input
         }
+    }
+
+    private static func positiveInteger(_ input: String) -> String? {
+        guard let value = normalized(input, for: "order"), value != "0", !value.hasPrefix("-") else {
+            return nil
+        }
+        return value
     }
 
     private static func lengthOrPercentage(_ input: String) -> String? {
@@ -87,3 +106,13 @@ extension CSSPropertyValue {
 let textDecorationLonghands = [
     "text-decoration-line", "text-decoration-style", "text-decoration-color", "text-decoration-thickness",
 ]
+
+extension ComputedStyle {
+    /// The style of an anonymous box, which has only inherited values.
+    package var inherited: ComputedStyle {
+        ComputedStyle(
+            properties: properties.filter { inheritedProperties.contains($0.key) },
+            customProperties: customProperties
+        )
+    }
+}

@@ -140,7 +140,12 @@ extension Box {
 extension Engine {
     func blockWithFloats(_ box: Box, width: Double, height: Double?, parent: BlockParent?) -> Double {
         let inherited = parent?.context(for: box, width: width)
-        let context = inherited ?? FloatContext(width: width)
+        let ownClamp = inherited == nil ? LegacyFlexbox(box.style)?.lineClamp.map(LineClamp.init) : nil
+        let context = inherited ?? FloatContext(width: width, clamp: ownClamp)
+        let clamp = context.clamp
+        /// Where the last line that shows ends, and where the lines after it do.
+        var clamped: Double?
+        var contentBottom = 0.0
         var y = 0.0
         var adjoining = AdjoiningMargins()
         var inlineRun: [InlineContent] = []
@@ -156,19 +161,26 @@ extension Engine {
         func flushInlineRun() {
             guard !inlineRun.isEmpty else { return }
             let top = y + adjoining.value
+            let passedClamp = clamp?.isReached != false
             let lineHeight = inline(
                 inlineRun,
                 in: box,
                 y: top,
                 width: width,
                 floats: hasInlineFloat || context.bottom > top ? context : nil,
-                startsBlock: isFirstLine
+                startsBlock: isFirstLine,
+                clamp: clamp
             )
             if lineHeight > 0 {
                 isFirstLine = false
                 hasInFlowBox = true
                 endsWithClearance = false
                 y = top + lineHeight
+                if let clamp, !passedClamp, clamp.isReached {
+                    contentBottom = y
+                    y = clamp.bottom
+                    clamped = y
+                }
                 adjoining = AdjoiningMargins()
             }
             inlineRun.removeAll(keepingCapacity: true)
@@ -206,6 +218,8 @@ extension Engine {
             }
             flushInlineRun()
             isFirstLine = false
+            clamp?.startBlock()
+            let passedClamp = clamp?.isReached != false
 
             let margin = preparedMargin(of: child, available: width)
             adjoining.include(margin.top)
@@ -235,12 +249,18 @@ extension Engine {
                 y = top + child.frame.height
                 adjoining = AdjoiningMargins()
             }
+            if !passedClamp, clamp?.isReached == true { clamped = y }
             adjoining.include(placement.end)
             adjoining.include(margin.bottom)
         }
         for child in box.children where !child.outOfFlow { visit(child) }
         flushInlineRun()
 
+        ownClamp?.finish()
+        if let clamped, clamp?.hasMore == true {
+            box.overflowExtent.height = max(contentBottom, y)
+            return clamped
+        }
         if !hasInFlowBox, inherited != nil, box.extras.height == 0, box.display == "block",
             height == nil || height == 0
         {
@@ -325,6 +345,9 @@ extension Engine {
         private final class Storage {
             var records: [FloatRecord] = []
             var bottom = -Double.infinity
+            let clamp: LineClamp?
+
+            init(clamp: LineClamp?) { self.clamp = clamp }
         }
 
         let width: Double
@@ -336,12 +359,14 @@ extension Engine {
         private let storage: Storage
         var count: Int { storage.records.count }
         var bottom: Double { storage.bottom - origin.y }
+        /// The limit on the lines of the whole formatting context.
+        var clamp: LineClamp? { storage.clamp }
 
-        init(width: Double) {
+        init(width: Double, clamp: LineClamp? = nil) {
             self.width = width
             offset = .zero
             edge = nil
-            storage = Storage()
+            storage = Storage(clamp: clamp)
         }
 
         private init(width: Double, offset: CGPoint, edge: BlockParent, storage: Storage) {

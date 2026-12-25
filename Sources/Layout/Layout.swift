@@ -772,6 +772,7 @@ final class Box {
     var backdrop: Box?
     private(set) lazy var isFlex = display.contains("flex")
     private(set) lazy var isGrid = display.contains("grid")
+    private(set) lazy var isLegacyFlexbox = isFlex && LegacyFlexbox(style) != nil
     var hasBorderRadius: Bool {
         style["border-top-left-radius"] != nil || style["border-top-right-radius"] != nil
             || style["border-bottom-right-radius"] != nil || style["border-bottom-left-radius"] != nil
@@ -1072,7 +1073,7 @@ final class Box {
         ancestorContainers = containers
         ancestorContainerWidth = containers.first(where: { $0.width != nil })?.width
         ancestorContainerHeight = containers.first(where: { $0.height != nil })?.height
-        display = style["display"] ?? "inline"
+        display = LegacyFlexbox.usedDisplay(style)
         let resolvedPositioning: Positioning
         switch style["position"] {
         case nil, "", "static": resolvedPositioning = .static
@@ -1151,6 +1152,8 @@ final class Box {
             computed[property] = "\(pixels)px"
             return pixels
         }
+        LegacyFlexbox(style)?.apply(to: &computed)
+        if parent?.isLegacyFlexbox == true { LegacyFlexbox.applyItem(to: &computed) }
         if let indent = style["text-indent"] {
             computed["text-indent"] = TextIndent.computed(indent, lengths: lengths)
         }
@@ -1301,7 +1304,7 @@ final class Box {
         }
 
         if changedKeys.contains("display") || changedKeys.contains("position") {
-            display = style["display"] ?? "inline"
+            display = LegacyFlexbox.usedDisplay(style)
             return (true, true, true)
         }
 
@@ -1788,6 +1791,7 @@ final class Engine {
             box.children = box.children.flatMap { $0.display == "contents" ? $0.children : [$0] }
         }
         if box.display != "contents" { fixupTableChildren(of: box) }
+        if box.isLegacyFlexbox { wrapInlineChildren(of: box) }
     }
 
     private func hasViewportTypography(_ cascaded: ComputedStyle) -> Bool {
@@ -1992,7 +1996,7 @@ final class Engine {
         let shouldRecascade: Bool
         let isAncestor: Bool
         if let changedIDs = update.changedIDs, let ancestorIDs = update.ancestorIDs {
-            let isAnonymous = box.node.tag == "#anonymous-table-box"
+            let isAnonymous = box.node.tag == "#anonymous-box"
             let isGeneratedChanged =
                 box.isGenerated
                 && box.node.parent.map { changedIDs.contains(ObjectIdentifier($0)) } == true
@@ -2581,7 +2585,9 @@ final class Engine {
         // HTML buttons center their anonymous flow box when it fits. Flex and
         // grid buttons distribute the available space in their own layout.
         if flowButton { box.flowOffsetY = max(0, (used - natural) / 2) }
-        box.overflowExtent.height = box.select != nil && box.node.isListBox ? 0 : max(0, natural - used)
+        // A block that clamps its lines has reported where the rest of them end.
+        let bottom = max(natural, box.overflowExtent.height)
+        box.overflowExtent.height = box.select != nil && box.node.isListBox ? 0 : max(0, bottom - used)
         if box.overflow.scrollable { hasScrollContainers = true }
     }
 

@@ -343,7 +343,8 @@ extension Engine {
         y: Double,
         width: Double,
         floats: FloatContext? = nil,
-        startsBlock: Bool = true
+        startsBlock: Bool = true,
+        clamp: LineClamp? = nil
     ) -> Double {
         var output = InlineLineAccumulator(
             engine: self,
@@ -351,7 +352,8 @@ extension Engine {
             y: y,
             width: max(0, width),
             floats: floats,
-            start: startsBlock ? .first : .soft
+            start: startsBlock ? .first : .soft,
+            clamp: clamp
         )
         var collapsingSpace = true
 
@@ -1058,6 +1060,7 @@ private struct InlineLineAccumulator {
     /// The advance of the spaces that hang from the line being painted.
     private var hanging = 0.0
     let alignment: LineAlignment
+    private let clamp: LineClamp?
     /// Whether the line being painted is the last one before a forced break or the end.
     private var endsParagraph = false
     /// The last item that lets the line end before it or inside it.
@@ -1081,9 +1084,11 @@ private struct InlineLineAccumulator {
         y: Double,
         width: Double,
         floats: Engine.FloatContext?,
-        start: TextIndent.LineStart
+        start: TextIndent.LineStart,
+        clamp: LineClamp?
     ) {
         self.engine = engine
+        self.clamp = clamp
         self.container = container
         self.containerOwner = Self.interactionOwner(for: container.node)
         self.cursor = y
@@ -1822,13 +1827,16 @@ private struct InlineLineAccumulator {
         justifyLine()
         let (positions, height, rootBaseline) = alignLine()
         decorationSpans.removeAll(keepingCapacity: true)
-        let elide =
+        let overflows =
             used - hanging > limit && container.overflow.clipsX && container["text-overflow"] == "ellipsis"
+        let clamps = clamp?.isAtLastLine == true
+        let elide = overflows || clamps
         if elide { transition(to: []) }
         let lineStart = container.lines.count
         // Text that starts at the right edge has its indent there.
         let indented = alignment.isRightToLeft ? left : left + indentation
         var x = indented + alignment.offset(of: available - (used - hanging), isLast: endsParagraph)
+        let lineLeft = x
         let lineEnd = x + used
         // Find the closing edges before emitting backgrounds. A continued
         // inline has no opening edge on this line, so reopen its ancestors
@@ -2044,18 +2052,26 @@ private struct InlineLineAccumulator {
                 paintShift = 0
             }
         }
+        var restore: (() -> Void)?
         if elide {
             transition(to: [])
+            if !overflows {
+                restore = { [container, original = container.ellipsized] in
+                    container.ellipsized = original
+                    container.ellipsized?.lines.append(contentsOf: container.lines[lineStart...])
+                }
+            }
             if container.ellipsized == nil {
                 container.ellipsized = EllipsizedContent(lines: Array(container.lines[..<lineStart]))
             }
-            appendEllipsizedLine(from: lineStart, baseline: rootBaseline)
+            appendEllipsizedLine(from: lineStart, at: lineLeft, baseline: rootBaseline, clamps: clamps)
         } else if container.ellipsized != nil {
             transition(to: [])
             container.ellipsized?.lines.append(contentsOf: container.lines[lineStart...])
         }
         maxLineEnd = max(maxLineEnd, x - hanging)
         cursor += height
+        clamp?.endLine(at: cursor, restore: restore)
         items.removeAll(keepingCapacity: true)
         used = 0
     }
@@ -2115,12 +2131,13 @@ private struct InlineLineAccumulator {
 
     // CSS Overflow 3 §6.1. The block supplies the marker's font, color and
     // baseline, even when the last visible glyph belongs to a styled span.
-    private func appendEllipsizedLine(from start: Int, baseline: Double) {
+    private func appendEllipsizedLine(from start: Int, at line: Double, baseline: Double, clamps: Bool) {
         var markerFont = container.font
         let markerWidth = engine.textWidth("…", box: container) { _, font, _, _ in markerFont = font }
         let rtl = container["direction"] == "rtl" && !items.contains(where: \.isAtomic)
-        let line = alignment.isRightToLeft ? left : left + indentation
-        let edge = rtl ? line + available : line
+        // A line that overflows does so at its left edge.
+        let edge = rtl ? line + min(used, available) : line
+        let shift = rtl ? edge - line - used : 0
         let limit = available - markerWidth
         var retained = 0.0
         var firstText = items.first?.isAtomic != true
@@ -2135,11 +2152,11 @@ private struct InlineLineAccumulator {
         }
 
         func reversed(_ rect: CGRect) -> CGRect {
-            let start = max(rect.minX + available - used, edge - limit)
+            let start = max(rect.minX + shift, edge - limit)
             return CGRect(
                 x: start,
                 y: rect.minY,
-                width: rect.maxX + available - used - start,
+                width: rect.maxX + shift - start,
                 height: rect.height
             )
         }
@@ -2193,11 +2210,14 @@ private struct InlineLineAccumulator {
             if rtl { visible.reverse() }
             return visible
         }
-        var visible = truncate(container.lines[start...])
+        // A line that leaves room for the marker keeps all of its text.
+        let fits = clamps && used - hanging <= limit
+        if fits { retained = used - hanging }
+        var visible = fits ? Array(container.lines[start...]) : truncate(container.lines[start...])
         // Decorations end with the last visible text.
-        if !rtl { visible = visible.compactMap { $0.clippingFills(to: edge + retained) } }
+        if !rtl, !fits { visible = visible.compactMap { $0.clippingFills(to: edge + retained) } }
         container.ellipsized?.lines.append(contentsOf: visible)
-        guard retained < available else { return }
+        guard clamps || retained < available else { return }
         let x = rtl ? edge - retained - markerWidth : edge + retained
         container.ellipsized?.lines.append(
             .text(
@@ -2362,7 +2382,11 @@ private struct InlineLineAccumulator {
             return box.margin.top + first
         }
         if box.display == "inline-block", !box.overflow.clipsY {
-            if let baseline = box.lines.textBaseline(last: true) {
+            // Lines that a clamp hides do not align the box.
+            let clamps = LegacyFlexbox(box.style)?.lineClamp != nil
+            let content = clamps ? height - box.extras.height : .infinity
+            let lines = clamps ? box.lines.filter { [$0].textBaseline() ?? 0 <= content } : box.lines
+            if let baseline = lines.textBaseline(last: true) {
                 return box.margin.top + box.padding.top + box.border.top + box.flowOffsetY + baseline
             }
         }

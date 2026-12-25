@@ -222,6 +222,21 @@ struct StyleSheetTests {
         #expect(StyleSheet.supports("\(property): \(value)") == !expected.isEmpty)
     }
 
+    @Test(arguments: [
+        ("-webkit-line-clamp", "3", "3"), ("-webkit-line-clamp", "NONE", "none"),
+        ("-webkit-line-clamp", "0", nil), ("-webkit-line-clamp", "1.5", nil),
+        ("-webkit-box-orient", "Vertical", "vertical"), ("-webkit-box-orient", "column", nil),
+        ("-webkit-box-pack", "justify", "justify"), ("-webkit-box-pack", "stretch", nil),
+        ("-webkit-box-align", "baseline", "baseline"), ("-webkit-box-align", "flex-end", nil),
+        ("-webkit-box-flex", "1.5", "1.5"), ("-webkit-box-flex", "-1", nil),
+        ("-webkit-box-ordinal-group", "2", "2"), ("-webkit-box-ordinal-group", "0", nil),
+    ])
+    func legacyBoxPropertiesAcceptValidValues(property: String, value: String, expected: String?) {
+        let style = StyleSheet("p { \(property): \(value) }", viewportWidth: 100).style(for: Node(tag: "p"))
+        #expect(style[property] == expected)
+        #expect(StyleSheet.supports("\(property): \(value)") == (expected != nil))
+    }
+
     /// CSS Text Decoration 4 §2.6: the components come in any order, and an omitted one resets.
     @Test(arguments: [
         ("underline wavy red 2px", ["underline", "wavy", "red", "2px"]),

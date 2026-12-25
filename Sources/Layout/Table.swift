@@ -89,7 +89,7 @@ extension Engine {
                 style[property] = parent.style[property]
             }
             let wrapper = Box(
-                node: Node(tag: "#anonymous-table-box"),
+                node: Node(tag: "#anonymous-box"),
                 style: style,
                 parent: parent,
                 engine: self
