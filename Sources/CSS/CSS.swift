@@ -351,7 +351,11 @@ public struct StyleSheet: Sendable {
                 if imageProperties.contains(name) || name.hasPrefix("--") {
                     let value = declaration.value
                     guard value.utf8.contains(0x28) else { continue }
-                    guard declaration.hasSubstitution || value.asciiLowercased.contains("url(") else {
+                    let lowerValue = value.asciiLowercased
+                    guard
+                        declaration.hasSubstitution || lowerValue.contains("url(")
+                            || lowerValue.contains("image-set(")
+                    else {
                         continue
                     }
                     if let selector {
@@ -405,7 +409,7 @@ public struct StyleSheet: Sendable {
         while let name = needed.popLast() {
             guard let values = imageValues.removeValue(forKey: name) else { continue }
             for value in values {
-                images.formUnion(cssResourceURLs(in: value).map(\.value))
+                images.formUnion(cssImageResourceURLs(in: value).map(\.value))
                 needed.append(contentsOf: value.referencedCustomProperties)
             }
         }

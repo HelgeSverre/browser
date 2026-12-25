@@ -7,6 +7,20 @@ package struct CSSResourceURL {
     package let value: String
     /// Whether the URL names the sheet of an `@import`.
     package let isImport: Bool
+    /// Whether the URL came from a bare quoted string candidate inside `image-set()`.
+    package let isQuotedBareString: Bool
+
+    init(
+        range: Range<String.Index>,
+        value: String,
+        isImport: Bool,
+        isQuotedBareString: Bool = false
+    ) {
+        self.range = range
+        self.value = value
+        self.isImport = isImport
+        self.isQuotedBareString = isQuotedBareString
+    }
 }
 
 /// Finds URL values in CSS component input. The scan has its own token state so
@@ -32,6 +46,113 @@ package func cssResourceURLs(in css: String) -> [CSSResourceURL] {
         }
     }
     return result
+}
+
+/// Finds both standard `url()` references and bare quoted-string URL candidates
+/// inside `image-set()` / `-webkit-image-set()` functions.
+package func cssImageResourceURLs(in css: String) -> [CSSResourceURL] {
+    var result: [CSSResourceURL] = []
+    var index = css.startIndex
+
+    while index < css.endIndex {
+        if css[index] == "/", let end = css.cssCommentEnd(startingAt: index) {
+            index = end < css.endIndex ? css.index(after: end) : end
+        } else if css[index] == "\"" || css[index] == "'" {
+            index = quotedString(in: css, from: index)?.end ?? css.endIndex
+        } else if let open = imageSetOpenParen(in: css, at: index),
+            let close = matchingParen(in: css, from: open)
+        {
+            collectImageSetURLs(in: css, from: css.index(after: open), to: close, into: &result)
+            index = css.index(after: close)
+        } else if let url = parseURLFunction(css, from: index) {
+            if !url.value.isEmpty, !url.value.hasPrefix("#") {
+                let keyword = css[..<index].reversed().drop(while: isCSSWhitespace).prefix(7)
+                let isImport = String(keyword.reversed()).asciiLowercased == "@import"
+                result.append(CSSResourceURL(range: index..<url.end, value: url.value, isImport: isImport))
+            }
+            index = url.end
+        } else {
+            index = css.index(after: index)
+        }
+    }
+    return result
+}
+
+private func imageSetOpenParen(in css: String, at index: String.Index) -> String.Index? {
+    guard index == css.startIndex || !isCSSIdentifier(css[css.index(before: index)]) else { return nil }
+    let remaining = css[index...]
+    for prefix in ["-webkit-image-set(", "image-set("] {
+        guard remaining.count >= prefix.count else { continue }
+        let after = css.index(index, offsetBy: prefix.count)
+        if String(css[index..<after]).asciiLowercased == prefix {
+            return css.index(before: after)
+        }
+    }
+    return nil
+}
+
+private func collectImageSetURLs(
+    in css: String,
+    from start: String.Index,
+    to end: String.Index,
+    into result: inout [CSSResourceURL]
+) {
+    var cursor = start
+    while cursor < end {
+        skipCSSWhitespace(css, &cursor)
+        guard cursor < end else { break }
+        if css[cursor] == "\"" || css[cursor] == "'" {
+            if let string = quotedString(in: css, from: cursor) {
+                if !string.value.isEmpty, !string.value.hasPrefix("#") {
+                    result.append(
+                        CSSResourceURL(
+                            range: cursor..<string.end,
+                            value: string.value,
+                            isImport: false,
+                            isQuotedBareString: true
+                        )
+                    )
+                }
+                cursor = string.end
+            } else {
+                break
+            }
+        } else if let url = parseURLFunction(css, from: cursor) {
+            if !url.value.isEmpty, !url.value.hasPrefix("#") {
+                result.append(
+                    CSSResourceURL(
+                        range: cursor..<url.end,
+                        value: url.value,
+                        isImport: false,
+                        isQuotedBareString: false
+                    )
+                )
+            }
+            cursor = url.end
+        }
+        // Advance to the next top-level comma separating candidates (skipping `type("...")` and nested parens).
+        var depth = 0
+        while cursor < end {
+            let ch = css[cursor]
+            if ch == "\"" || ch == "'" {
+                cursor = quotedString(in: css, from: cursor)?.end ?? end
+                continue
+            }
+            if ch == "/", let commentEnd = css.cssCommentEnd(startingAt: cursor) {
+                cursor = commentEnd < end ? css.index(after: commentEnd) : end
+                continue
+            }
+            if ch == "(" {
+                depth += 1
+            } else if ch == ")" {
+                depth = max(0, depth - 1)
+            } else if ch == ",", depth == 0 {
+                cursor = css.index(after: cursor)
+                break
+            }
+            cursor = css.index(after: cursor)
+        }
+    }
 }
 
 /// CSSOM serializes a specified URL as a quoted URL function. This parser

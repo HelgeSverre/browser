@@ -58,6 +58,17 @@ struct DeclarationTests {
         #expect(!StyleSheet.supports("color: env(, red)"))
     }
 
+    @Test func imageSetValidationInSupports() {
+        #expect(StyleSheet.supports(#"background-image: image-set("a.png" 1x, url(b.png) 2x)"#))
+        #expect(
+            StyleSheet.supports(#"background-image: -webkit-image-set("a.png" type("image/png") 96dpi)"#)
+        )
+        #expect(StyleSheet.supports("background-image: image-set(linear-gradient(red, blue) 1x)"))
+        #expect(!StyleSheet.supports("background-image: image-set()"))
+        #expect(!StyleSheet.supports(#"background-image: image-set("a.png" -2x)"#))
+        #expect(!StyleSheet.supports(#"background-image: image-set("a.png" 1x,)"#))
+    }
+
     @Test func colorMixRespectsFallbacksAndCustomProperties() {
         let sheet = StyleSheet(
             """

@@ -2273,6 +2273,88 @@ final class RendererTests: XCTestCase {
         }
     }
 
+    func testImageSetSelectsByResolutionTypeGradientAndScalesIntrinsicSize() throws {
+        func solidImage(width: Int, height: Int, r: UInt8, g: UInt8, b: UInt8) throws -> CGImage {
+            var pixels = [UInt8](repeating: 0, count: width * height * 4)
+            for i in stride(from: 0, to: pixels.count, by: 4) {
+                pixels[i] = r
+                pixels[i + 1] = g
+                pixels[i + 2] = b
+                pixels[i + 3] = 255
+            }
+            let data = Data(pixels)
+            let provider = try XCTUnwrap(CGDataProvider(data: data as CFData))
+            return try XCTUnwrap(
+                CGImage(
+                    width: width,
+                    height: height,
+                    bitsPerComponent: 8,
+                    bitsPerPixel: 32,
+                    bytesPerRow: width * 4,
+                    space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                    provider: provider,
+                    decode: nil,
+                    shouldInterpolate: false,
+                    intent: .defaultIntent
+                )
+            )
+        }
+
+        let red16 = try solidImage(width: 16, height: 16, r: 255, g: 0, b: 0)
+        let blue32 = try solidImage(width: 32, height: 32, r: 0, g: 0, b: 255)
+        let green32 = try solidImage(width: 32, height: 32, r: 0, g: 255, b: 0)
+        let images = ["low.png": red16, "high.png": blue32, "skip.jxl": green32]
+        let doc = HTMLParser.parse("<div></div>")
+        let viewport = CGSize(width: 40, height: 40)
+
+        let css = """
+            body { margin: 0 }
+            div { width: 40px; height: 40px; background-repeat: no-repeat;
+                  background-image: image-set("low.png" 1x, "skip.jxl" 2x type("image/jxl"), url(high.png) 2x type("image/png")) }
+            """
+        // At 1x, selects low.png (red, 16x16 CSS px).
+        let list1x = LayoutEngine.render(doc, css: css, viewport: viewport, images: images, scale: 1)
+            .displayList
+        // At 2x, skips unsupported image/jxl and selects high.png (blue, 32x32 bitmap -> 16x16 CSS px).
+        let list2x = LayoutEngine.render(doc, css: css, viewport: viewport, images: images, scale: 2)
+            .displayList
+
+        for (list, expected, scale) in [
+            (list1x, [UInt8(255), 0, 0, 255], 1.0),
+            (list2x, [UInt8(0), 0, 255, 255], 2.0),
+        ] {
+            func check(_ image: CGImage) {
+                XCTAssertEqual(pixel(image, x: Int(8 * scale), y: Int(8 * scale)), expected)
+                // Outside the 16x16 CSS px scaled image remains white.
+                XCTAssertEqual(pixel(image, x: Int(24 * scale), y: Int(8 * scale)), [255, 255, 255, 255])
+            }
+            check(try SoftwareRenderer.render(list, scale: scale))
+            if MTLCreateSystemDefaultDevice() != nil {
+                check(try MetalRenderer().render(list, scale: scale))
+            }
+        }
+
+        // Gradient candidate inside image-set().
+        let gradCSS = """
+            body { margin: 0 }
+            div { width: 20px; height: 20px;
+                  background-image: image-set(linear-gradient(#ff0000, #ff0000) 1x, linear-gradient(#0000ff, #0000ff) 2x) }
+            """
+        let grad1x = LayoutEngine.render(doc, css: gradCSS, viewport: CGSize(width: 20, height: 20), scale: 1)
+            .displayList
+        let grad2x = LayoutEngine.render(doc, css: gradCSS, viewport: CGSize(width: 20, height: 20), scale: 2)
+            .displayList
+        XCTAssertEqual(pixel(try SoftwareRenderer.render(grad1x, scale: 1), x: 10, y: 10), [255, 0, 0, 255])
+        XCTAssertEqual(pixel(try SoftwareRenderer.render(grad2x, scale: 2), x: 20, y: 20), [0, 0, 255, 255])
+        if MTLCreateSystemDefaultDevice() != nil {
+            XCTAssertEqual(
+                pixel(try MetalRenderer().render(grad2x, scale: 2), x: 20, y: 20),
+                [0, 0, 255, 255]
+            )
+        }
+    }
+
     private func requireMetal() throws {
         try XCTSkipIf(MTLCreateSystemDefaultDevice() == nil, "This macOS host has no Metal device.")
     }

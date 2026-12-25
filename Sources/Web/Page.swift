@@ -3946,13 +3946,16 @@ public final class Page {
     static func rebaseStyleSheet(_ css: String, at base: URL) -> String {
         var result = ""
         var cursor = css.startIndex
-        for reference in cssResourceURLs(in: css) {
+        for reference in cssImageResourceURLs(in: css) {
             // An import keeps the URL that CSSOM exposes. Its loader knows the base.
             guard !reference.isImport, let target = Resources.resolve(reference.value, relativeTo: base),
                 target.absoluteString != reference.value
             else { continue }
             result += css[cursor..<reference.range.lowerBound]
-            result += "url(\"\(target.absoluteString)\")"
+            result +=
+                reference.isQuotedBareString
+                ? serializedCSSString(target.absoluteString)
+                : "url(\"\(target.absoluteString)\")"
             cursor = reference.range.upperBound
         }
         if cursor == css.startIndex { return css }
