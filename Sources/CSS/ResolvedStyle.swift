@@ -95,6 +95,8 @@ package struct CSSResolvedStyle {
             "min-inline-size": "min-width", "max-inline-size": "max-width",
             "min-block-size": "min-height", "max-block-size": "max-height",
             "overflow-inline": "overflow-x", "overflow-block": "overflow-y",
+            "overscroll-behavior-inline": "overscroll-behavior-x",
+            "overscroll-behavior-block": "overscroll-behavior-y",
             "grid-row-gap": "row-gap", "grid-column-gap": "column-gap", "grid-gap": "gap",
             "word-wrap": "overflow-wrap", "-webkit-appearance": "appearance",
             "-webkit-user-select": "user-select", "-webkit-box-decoration-break": "box-decoration-break",
@@ -377,10 +379,6 @@ package struct CSSResolvedStyle {
                 if property.hasSuffix(part) { return token }
             }
             return nil
-        case "overscroll-behavior-x", "overscroll-behavior-y":
-            guard let value = declared("overscroll-behavior") else { return nil }
-            let parts = splitWhitespace(value)
-            return property.hasSuffix("x") ? parts.first : parts.last
         default: return nil
         }
     }

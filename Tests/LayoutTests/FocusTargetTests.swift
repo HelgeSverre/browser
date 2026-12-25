@@ -273,6 +273,50 @@ struct FocusTargetTests {
         #expect(engine.reveal(link.id, rect: target.bounds).maxX == 64)
     }
 
+    @Test(
+        "Overscroll behavior keeps the rest of a wheel movement from the outer scroll containers",
+        arguments: [
+            ("auto", CGVector(dx: 30, dy: 30)), ("contain", .zero), ("none", .zero),
+            ("none auto", CGVector(dx: 0, dy: 30)), ("auto contain", CGVector(dx: 30, dy: 0)),
+        ]
+    )
+    func overscroll(value: String, rest: CGVector) throws {
+        let document = parse("<section><div><i></i></div></section>")
+        let engine = LayoutEngine(
+            document,
+            css: """
+                body { margin:0 } div { width:60px; height:60px } i { display:block; width:40px; height:40px }
+                section { overflow:auto; width:40px; height:40px; overscroll-behavior:\(value) }
+                """,
+            viewport: CGSize(width: 200, height: 100),
+            images: [:],
+            fonts: [:]
+        )
+        let target = ObjectIdentifier(try #require(document.descendants.first { $0.tag == "i" }))
+        let wheel = CGVector(dx: 30, dy: 30)
+        _ = engine.paint(scroll: 0)
+        // The first movement stops at the end of the contents.
+        #expect(engine.scroll(at: target, by: CGVector(dx: 60, dy: 60)) == .zero)
+        _ = engine.paint(scroll: 0)
+        #expect(engine.scroll(at: target, by: wheel) == rest)
+    }
+
+    @Test("Overscroll behavior applies to a scroll container without overflow")
+    func overscrollWithoutOverflow() throws {
+        let document = parse("<section><i></i></section>")
+        let engine = LayoutEngine(
+            document,
+            css: "section { overflow:auto; overscroll-behavior:contain } i { display:block; height:40px }",
+            viewport: CGSize(width: 200, height: 100),
+            images: [:],
+            fonts: [:]
+        )
+        let result = engine.paint(scroll: 0)
+        let target = ObjectIdentifier(try #require(document.descendants.first { $0.tag == "i" }))
+        #expect(engine.scroll(at: target, by: CGVector(dx: 0, dy: 30)) == .zero)
+        #expect(result.hitRegions.last { $0.contains(CGPoint(x: 20, y: 20)) }?.hasWheelTarget == true)
+    }
+
     @Test(arguments: [("hidden", 20.0), ("clip", 0.0), ("scroll", 20.0)])
     func wheelChainingAndFocusRespectOverflow(_ overflow: String, _ movement: Double) throws {
         let document = parse("<section><div><i></i><a href='/go'></a></div><b></b></section>")

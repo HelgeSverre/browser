@@ -19,6 +19,13 @@ extension Box {
         Edges(top: value("top"), right: value("right"), bottom: value("bottom"), left: value("left"))
     }
 
+    /// The axes on which scrolling stops at this container.
+    /// CSS Overscroll Behavior 1 §4 includes containers without overflow.
+    var containsOverscroll: (x: Bool, y: Bool) {
+        func contains(_ value: String) -> Bool { value == "contain" || value == "none" }
+        return (contains(self["overscroll-behavior-x"]), contains(self["overscroll-behavior-y"]))
+    }
+
     fileprivate func descendant(for id: ObjectIdentifier) -> Box? {
         var pending = [self]
         while let box = pending.popLast() {
@@ -91,6 +98,11 @@ extension LayoutEngine {
         let bounds = CGRect(origin: .zero, size: viewport)
         guard let rootElement else { return bounds }
         return bounds.inset(by: rootElement.scrollPadding(in: viewport))
+    }
+
+    /// The axes on which the document's viewport passes no scrolling on.
+    package var containsOverscroll: (x: Bool, y: Bool) {
+        rootElement?.containsOverscroll ?? (x: false, y: false)
     }
 
     private var rootElement: Box? {

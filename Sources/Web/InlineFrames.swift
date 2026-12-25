@@ -832,6 +832,9 @@ extension Page {
                 layout: frame.layout
             ) {
                 if remaining.dy != 0, frame.scroll(by: remaining.dy) { remaining.dy = 0 }
+                let contains = frame.layout?.containsOverscroll ?? (x: false, y: false)
+                if contains.x { remaining.dx = 0 }
+                if contains.y { remaining.dy = 0 }
                 return layout?.scroll(at: id, by: remaining) ?? remaining
             }
         }

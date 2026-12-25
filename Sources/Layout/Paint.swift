@@ -549,7 +549,7 @@ private final class PaintPass {
         defer { if enteredFixed { recording?.inFixedLayer = false } }
         let bounds = space.snapped(local)
         let port =
-            box.isScrollContainer && box.overflowExtent != .zero
+            box.isScrollContainer && (box.overflowExtent != .zero || box.containsOverscroll != (false, false))
             ? ScrollPort(box: box, bounds: rect.inset(by: box.border), parent: enclosingPort)
             : enclosingPort
         if !box.isGenerated {

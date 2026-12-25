@@ -444,6 +444,8 @@ public final class LayoutEngine {
             )
             if movement.dx != 0 { remaining.dx = 0 }
             if movement.dy != 0 { remaining.dy = 0 }
+            if current.containsOverscroll.x { remaining.dx = 0 }
+            if current.containsOverscroll.y { remaining.dy = 0 }
             port = current.parent
         }
         return remaining

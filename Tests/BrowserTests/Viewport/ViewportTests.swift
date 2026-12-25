@@ -1937,20 +1937,6 @@ struct ViewportTests {
             </script>
             """
         ) { viewport, _, _ in
-            func makeWheelEvent(deltaY: Int32) throws -> NSEvent {
-                let cg = try #require(
-                    CGEvent(
-                        scrollWheelEvent2Source: nil,
-                        units: .pixel,
-                        wheelCount: 1,
-                        wheel1: deltaY,
-                        wheel2: 0,
-                        wheel3: 0
-                    )
-                )
-                return try #require(NSEvent(cgEvent: cg))
-            }
-
             let initial = try #require(viewport.frameData)
             #expect(!initial.hasWheelListeners)
             #expect(!initial.hasNonPassiveWheelListeners)
@@ -1990,6 +1976,54 @@ struct ViewportTests {
             viewport.scroll(at: CGPoint(x: 20, y: 20), by: CGVector(dx: 0, dy: 25), event: wheelDown)
             await viewport.drawing?.value
             #expect(viewport.frameData?.request.scroll == 95)
+        }
+    }
+
+    private func makeWheelEvent(deltaY: Int32) throws -> NSEvent {
+        let cg = try #require(
+            CGEvent(
+                scrollWheelEvent2Source: nil,
+                units: .pixel,
+                wheelCount: 1,
+                wheel1: deltaY,
+                wheel2: 0,
+                wheel3: 0
+            )
+        )
+        return try #require(NSEvent(cgEvent: cg))
+    }
+
+    @Test(arguments: [("auto", 30.0), ("contain", 0), ("none", 0)])
+    func wheelAtTheEndOfAScrollerFollowsItsOverscrollBehavior(behavior: String, scroll: Double) async throws {
+        try await withSelectionPage(
+            """
+            <style>
+              body { margin:0 } div { height:60px; overflow:auto; overscroll-behavior:\(behavior) }
+              p { margin:0; height:80px } section { height:900px }
+            </style>
+            <div><p></p></div><section></section>
+            <script>
+              let count = 0;
+              document.querySelector("div").addEventListener("wheel", () => {
+                document.title = "wheel " + ++count;
+              }, { passive: true });
+            </script>
+            """
+        ) { viewport, _, _ in
+            let event = try makeWheelEvent(deltaY: -30)
+            var latestTitle = ""
+            viewport.onDocumentUpdate = { if let title = $0.title { latestTitle = title } }
+            // The inner contents move by 20, and the rest of the first movement ends there.
+            for (count, expected) in [(1, 0), (2, scroll)] {
+                viewport.scroll(at: CGPoint(x: 20, y: 20), by: CGVector(dx: 0, dy: 30), event: event)
+                try await waitFor { latestTitle == "wheel \(count)" }
+                await viewport.drawing?.value
+                #expect(viewport.frameData?.request.scroll == expected)
+            }
+            // The page itself scrolls outside the container.
+            viewport.scroll(at: CGPoint(x: 20, y: 90), by: CGVector(dx: 0, dy: 25), event: event)
+            await viewport.drawing?.value
+            #expect(viewport.frameData?.request.scroll == scroll + 25)
         }
     }
 

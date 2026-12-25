@@ -1,9 +1,15 @@
-/// CSS Scroll Snap 1 §4 and §5. The logical properties map to the
+/// CSS Scroll Snap 1 §4 and §5, and CSS Overscroll Behavior 1 §4. The logical properties map to the
 /// sides of a horizontal line, like the other logical properties.
 enum ScrollProperty {
     /// The physical longhands that each property sets, in the order of its values.
     static let longhands: [String: [String]] = {
-        var result: [String: [String]] = [:]
+        var result = [
+            "overscroll-behavior": ["overscroll-behavior-x", "overscroll-behavior-y"],
+            "overscroll-behavior-inline": ["overscroll-behavior-x"],
+            "overscroll-behavior-block": ["overscroll-behavior-y"],
+            "overscroll-behavior-x": ["overscroll-behavior-x"],
+            "overscroll-behavior-y": ["overscroll-behavior-y"],
+        ]
         for prefix in ["scroll-margin", "scroll-padding"] {
             result[prefix] = ["top", "right", "bottom", "left"].map { "\(prefix)-\($0)" }
             for (axis, start, end) in [("inline", "left", "right"), ("block", "top", "bottom")] {
@@ -20,7 +26,7 @@ enum ScrollProperty {
     static let shorthands = longhands.filter { $0.value != [$0.key] }
 
     static func applies(to name: String) -> Bool {
-        name.hasPrefix("scroll-")
+        name.hasPrefix("scroll-") || name.hasPrefix("overscroll-")
     }
 
     /// Returns the specified text of a valid value. Other scrolling properties keep theirs.
@@ -45,6 +51,9 @@ enum ScrollProperty {
 
     private static func component(_ token: String, of name: String) -> String? {
         let keyword = token.asciiLowercased
+        if name.hasPrefix("overscroll-") {
+            return ["auto", "contain", "none", "chain"].contains(keyword) ? keyword : nil
+        }
         let isMargin = name.hasPrefix("scroll-margin")
         if keyword == "auto" { return isMargin ? nil : keyword }
         guard isLengthOrPercentage(token, allowNegative: isMargin), !isMargin || !token.contains("%") else {
