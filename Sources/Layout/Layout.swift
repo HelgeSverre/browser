@@ -688,7 +688,7 @@ public final class LayoutEngine {
                     top -= scroll(box, to: next).dy
                 }
             }
-            if box.positioning == .fixed { fixed = true }
+            if box.isViewportFixed { fixed = true }
             return true
         }
         guard align(root), !fixed else { return current }
@@ -784,6 +784,9 @@ final class Box {
     var backdrop: Box?
     private(set) lazy var isFlex = display.contains("flex")
     private(set) lazy var isGrid = display.contains("grid")
+    private(set) lazy var hasLayoutContainment = style.hasLayoutContainment
+    /// Whether a hint or containment makes this box a containing block for fixed descendants.
+    private(set) lazy var fixedContainingBlockHint = style.fixedContainingBlockHint
     private(set) lazy var isLegacyFlexbox = isFlex && LegacyFlexbox(style) != nil
     var hasBorderRadius: Bool {
         style["border-top-left-radius"] != nil || style["border-top-right-radius"] != nil
@@ -926,6 +929,18 @@ final class Box {
         }
     }
     var frame = CGRect.zero
+    /// The place of an out-of-flow box in its parent's flow.
+    var staticPosition = StaticPosition()
+    /// CSS Position 3 §2.1. An ancestor can contain a fixed box in place of the viewport.
+    var isCapturedFixed = false
+    /// The scroll containers between this box and its containing block, which do not scroll it.
+    var bypassedScrollers: [ScrollerReference] = []
+    /// The first and last border box of an inline containing block, without relative offsets.
+    var inlineFragments: (first: CGRect, last: CGRect)?
+    /// The relative offset of a box that its container's lines flatten.
+    var inlineOffset = CGPoint.zero
+    /// The unshifted baselines of the first and last text, when relative offsets move any of it.
+    var unshiftedBaselines: (first: Double, last: Double)?
     var tableBackgrounds: [TableBackground] = []
     var flowOffsetY = 0.0
     let overflow: Overflow
@@ -954,7 +969,7 @@ final class Box {
         if let firstFlexBaseline { return firstFlexBaseline }
         if let textControlBaseline { return textControlBaseline }
         let top = border.top + padding.top + flowOffsetY
-        if let baseline = lines.textBaseline() { return top + baseline }
+        if let baseline = textBaseline() { return top + baseline }
         for child in children where !child.outOfFlow {
             if let baseline = child.firstBaseline { return top + child.frame.minY + baseline }
         }
@@ -1556,7 +1571,7 @@ final class Engine {
     fileprivate(set) var hasQueryContainers = false
     fileprivate(set) var capitalizesText = false
     fileprivate(set) var hasFixedBoxes = false
-    fileprivate var hasAbsoluteBoxes = false
+    fileprivate(set) var hasAbsoluteBoxes = false
     fileprivate var hasPositionedBoxes = false
     fileprivate(set) var positionedOrder: PositionedOrder?
     var scrollGeometry: ScrollGeometry?
@@ -1596,6 +1611,7 @@ final class Engine {
     var columnMinimums: [ObjectIdentifier: (width: Double, height: Double)] = [:]
     var intrinsicWidths: [IntrinsicWidthKey: Double] = [:]
     var minimumWidths: [MinimumWidthKey: Double] = [:]
+    var besideFloatsSizes: [BesideFloatsKey: CGSize] = [:]
     var definiteHeight = DefiniteHeight()
     /// Whether any `svg` box has shown elements of another one.
     var sharesSVGElements = false
@@ -1664,6 +1680,7 @@ final class Engine {
         box.textSources.removeAll(keepingCapacity: true)
         box.interactionFragments.removeAll(keepingCapacity: true)
         box.decoratedInlines.removeAll(keepingCapacity: true)
+        box.unshiftedBaselines = nil
         if box.isTopLayer && box.display != "none" {
             topLayerBoxes[ObjectIdentifier(box.node)] = box
             if let backdrop = box.backdrop {
@@ -1689,7 +1706,11 @@ final class Engine {
                 rebuilding: elements
             )
         }
-        if flattened { prepareFormattingChildren(of: box) }
+        if flattened {
+            prepareFormattingChildren(of: box)
+        } else {
+            blockifyItems(of: box)
+        }
         if parent == nil { resolveCounters(in: box) }
         return box
     }
@@ -1884,6 +1905,16 @@ final class Engine {
         }
         if box.display != "contents" { fixupTableChildren(of: box) }
         if box.isLegacyFlexbox { wrapInlineChildren(of: box) }
+        blockifyItems(of: box)
+    }
+
+    /// CSS Display 3 §2.7. The items of a flex or grid container are block-level. The other
+    /// inline-level values only differ from their block-level counterparts on a line.
+    private func blockifyItems(of box: Box) {
+        guard box.isFlex || box.isGrid else { return }
+        for item in box.children where item.display == "inline" && !item.outOfFlow {
+            if item.node.tag != "#text", item.node.tag != "br" { item.display = "block" }
+        }
     }
 
     /// Whether a new viewport changes values that a box keeps. The cascade also computes the numbers.
@@ -1935,7 +1966,9 @@ final class Engine {
         box.hasViewportTypography = hasViewportTypography(cascaded)
         box.counterChanges = CounterChanges(style: style, isListItem: box.isListItem)
         addText(content, to: box)
-        if box.isListItem, !box.isReplaced, let marker = buildMarker(for: box) { box.children.insert(marker, at: 0) }
+        if box.isListItem, !box.isReplaced, let marker = buildMarker(for: box) {
+            box.children.insert(marker, at: 0)
+        }
         return box.display == "none" ? nil : box
     }
 
@@ -2127,7 +2160,13 @@ final class Engine {
                 let changed = updated.changedNames(from: box.cascadedStyle)
                 guard changed.allSatisfy({ Self.paintOnlyProperties.contains($0) }) else { return false }
                 // Adding or removing a filter can change the containing block.
-                if changed.contains("filter"), hasAbsoluteBoxes || update.attributesChanged { return false }
+                if changed.contains("filter") {
+                    if hasAbsoluteBoxes || update.attributesChanged { return false }
+                    let previous = box.cascadedStyle["filter"] ?? "none"
+                    if hasFixedBoxes, (previous == "none") != ((updated["filter"] ?? "none") == "none") {
+                        return false
+                    }
+                }
                 if update.attributesChanged, changed.contains("background-image") { return false }
                 // Inline groups, fragment decorations and text visibility are baked into line commands.
                 if box.isInlineContainer || box.node.tag == "#text" {
@@ -2451,7 +2490,7 @@ final class Engine {
 
     /// Fit a prepared box to its content. A fit-content maximum must measure
     /// the content independently of the preferred width it will constrain.
-    private func shrinkToFit(
+    func shrinkToFit(
         _ box: Box,
         width: Double,
         available: Double,
@@ -2594,18 +2633,20 @@ final class Engine {
         columnMinimums.removeAll(keepingCapacity: true)
         intrinsicWidths.removeAll(keepingCapacity: true)
         minimumWidths.removeAll(keepingCapacity: true)
+        besideFloatsSizes.removeAll(keepingCapacity: true)
         definiteHeight.dependents.removeAll(keepingCapacity: true)
         if capitalizesText { markWordStarts(in: root) }
         layout(root, width: viewport.width, height: viewport.height)
+        root.propagateOverflowToViewport(offsets: scrollOffsets)
         if hasAbsoluteBoxes || hasFixedBoxes { positionOutOfFlowBoxes(in: root) }
         positionedOrder = hasPositionedBoxes ? PositionedOrder(root: root) : nil
         columnMinimums.removeAll(keepingCapacity: true)
         intrinsicWidths.removeAll(keepingCapacity: true)
         minimumWidths.removeAll(keepingCapacity: true)
+        besideFloatsSizes.removeAll(keepingCapacity: true)
         definiteHeight.dependents.removeAll(keepingCapacity: true)
         // Flex and grid can measure an item several times. Clamp positions only
         // against the final geometry, never against a speculative measurement.
-        root.propagateOverflowToViewport(offsets: scrollOffsets)
         root.resolveOverflow(offsets: scrollOffsets)
         timeline?.updateReferenceBoxes(root)
         requestPendingFonts()
@@ -2617,7 +2658,7 @@ final class Engine {
         fonts.demand.sources.removeAll(keepingCapacity: true)
     }
 
-    private func intrinsicKeywordWidth(of box: Box, width: Double, available: Double) -> Double? {
+    func intrinsicKeywordWidth(of box: Box, width: Double, available: Double) -> Double? {
         switch box["width"].lowercased() {
         case "max-content":
             return box.widthFromRatio(filling: available, height: definiteHeight.value)
@@ -2641,6 +2682,7 @@ final class Engine {
         forcedWidth: Double? = nil,
         forcedHeight: Double? = nil,
         forcedHeightIsDefinite: Bool = true,
+        availableWidth: Double? = nil,
         parent: BlockParent? = nil
     ) {
         guard NativeStackLimit().hasSpace else { return }
@@ -2657,8 +2699,9 @@ final class Engine {
         box.textSources.removeAll(keepingCapacity: true)
         box.interactionFragments.removeAll(keepingCapacity: true)
         box.decoratedInlines.removeAll(keepingCapacity: true)
+        box.unshiftedBaselines = nil
         let extra = box.extras
-        let available = max(0, width - box.margin.horizontal)
+        let available = availableWidth ?? max(0, width - box.margin.horizontal)
         let preferred = intrinsicKeywordWidth(of: box, width: width, available: available)
         let ratio = box.preferredRatio
         // Stretch fills the margin box when no preferred size resolves. Keep
@@ -2733,7 +2776,8 @@ final class Engine {
         definiteHeight.value = box.isGrid || box.isTable ? nil : childHeight
         var natural = 0.0
         if box.node.tag == "#text" {
-            natural = inline([.box(box, nil)], in: box, y: 0, width: w)
+            var lines: InlineLines?
+            natural = inline([.box(box, nil)], in: box, y: 0, width: w, lines: &lines)
         } else if box.isReplaced {
             natural = h ?? box.embeddedViewportSize?.height ?? box.naturalDimensions?.size.height ?? 0
         } else if let size = box.nativeControlSize {
@@ -2773,44 +2817,8 @@ final class Engine {
         if box.overflow.scrollable { hasScrollContainers = true }
     }
 
-    // CSS Position §2.1. Walk after normal flow so all intervening boxes have
-    // final origins. Carry the nearest containing block in unscrolled coordinates.
-    private func positionOutOfFlowBoxes(in root: Box) {
-        let initial = CGRect(origin: .zero, size: viewport)
-        var pending = [(root, root.frame, initial)]
-        while let (box, frame, inherited) = pending.popLast() {
-            let content = box.flowContent(in: frame)
-            let containingBlock =
-                box.positioning != .static || box.establishesFixedContainingBlock
-                ? frame.inset(by: box.border) : inherited
-            for child in box.children {
-                let topLayer = child.isTopLayer
-                let fixed = child.positioning == .fixed || topLayer
-                if child.outOfFlow, !child.isOutsideMarker {
-                    // Painting and hit testing still walk the original parent chain,
-                    // except top-layer elements which use the initial containing block.
-                    let area =
-                        fixed ? initial : containingBlock.offsetBy(dx: -content.minX, dy: -content.minY)
-                    position(
-                        child,
-                        in: area,
-                        parent: topLayer ? root : box,
-                        content: topLayer ? initial : content
-                    )
-                }
-                if topLayer, let backdrop = child.backdrop {
-                    position(backdrop, in: initial, parent: root, content: initial)
-                }
-                guard !child.children.isEmpty else { continue }
-                let local =
-                    fixed ? child.frame : child.positionedFrame(at: content.origin, parentSize: frame.size)
-                pending.append((child, local, topLayer ? initial : containingBlock))
-            }
-        }
-    }
-
-    private func position(_ child: Box, in area: CGRect, parent: Box, content: CGRect) {
-        let fixed = child.positioning == .fixed
+    func position(_ child: Box, in area: CGRect, parent: Box, content: CGRect) {
+        let fixed = child.isViewportFixed
         let w = area.width
         let h = area.height
         definiteHeight.value = h
@@ -2819,30 +2827,19 @@ final class Engine {
         let margin = child.margin
         var left = child.value("left", w)
         var right = child.value("right", w)
-        if fixed, !parent.isFlex, left == nil, right == nil {
-            if parent["direction"] == "rtl" {
-                right = w - content.maxX
-            } else {
-                left = content.minX
-            }
-        }
-        let top = child.value("top", h)
+        var top = child.value("top", h)
         let bottom = child.value("bottom", h)
-        let autoWidth = child["width"].isEmpty || child["width"] == "auto"
-        let availableWidth = max(0, w - (left ?? 0) - (right ?? 0) - margin.horizontal)
-        let width =
-            intrinsicKeywordWidth(of: child, width: w, available: availableWidth)
-            ?? child.dimension("width", w)
-            // CSS 2 §10.3.8 & §10.6.5: a replaced element keeps its own size between two offsets.
-            ?? (left != nil && right != nil && autoWidth && !child.isReplaced
-                ? w - (left ?? 0) - (right ?? 0) - margin.horizontal
-                : shrinkToFit(child, width: w, available: w - (left ?? 0) - (right ?? 0) - margin.horizontal))
-        let autoHeight = child["height"].isEmpty || child["height"] == "auto"
-        let height =
-            top != nil && bottom != nil && autoHeight && !child.isReplaced
-            ? h - (top ?? 0) - (bottom ?? 0) - margin.vertical : nil
-        let constrained = child.clampWidth(width, in: w, defaultMax: width)
-        layout(child, width: w, height: h, forcedWidth: constrained, forcedHeight: height)
+        let isStatic = (x: left == nil && right == nil, y: top == nil && bottom == nil)
+        if !parent.isFlex {
+            let place = child.staticPosition(in: parent, content: content)
+            let origin = fixed ? CGPoint(x: content.minX, y: content.minY) : .zero
+            if isStatic.x {
+                let x = origin.x + place.point.x - area.minX
+                if place.startsAtRight { right = w - x } else { left = x }
+            }
+            if isStatic.y { top = origin.y + place.point.y - area.minY }
+        }
+        layoutOutOfFlow(child, in: area.size, insets: (left, right, top, bottom))
         var resolvedMargin = margin
         if let left, let right {
             let remaining = w - left - right - child.frame.width
@@ -2882,7 +2879,7 @@ final class Engine {
         child.margin = resolvedMargin
         child.preparedState = nil
         var staticOrigin = CGPoint.zero
-        if parent.isFlex, (left == nil && right == nil) || (top == nil && bottom == nil) {
+        if parent.isFlex, isStatic.x || isStatic.y {
             staticOrigin = staticFlexOffset(of: child, in: parent, size: content.size)
             if fixed {
                 staticOrigin.x += content.minX
@@ -2898,5 +2895,10 @@ final class Engine {
             ?? bottom.map { area.maxY - $0 - child.frame.height - resolvedMargin.bottom }
             ?? (staticOrigin.y + resolvedMargin.top)
         child.frame.origin = CGPoint(x: x, y: y)
+        if parent.isGrid, !child.isTopLayer {
+            let shift = staticGridOffset(of: child, in: parent, size: content.size)
+            if isStatic.x { child.frame.origin.x += shift.x }
+            if isStatic.y { child.frame.origin.y += shift.y }
+        }
     }
 }

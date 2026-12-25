@@ -151,6 +151,8 @@ extension Engine {
         var adjoining = AdjoiningMargins()
         var inlineRun: [InlineContent] = []
         var hasInlineFloat = false
+        var hasInlineContent = false
+        var needsInlinePositions = false
         var hasInFlowBox = false
         var isFirstLine = true
         let collapseStart = inherited != nil && box.border.top == 0 && box.padding.top == 0
@@ -163,15 +165,35 @@ extension Engine {
             guard !inlineRun.isEmpty else { return }
             let top = y + adjoining.value
             let passedClamp = clamp?.isReached != false
-            let lineHeight = inline(
-                inlineRun,
-                in: box,
-                y: top,
-                width: width,
-                floats: hasInlineFloat || context.bottom > top ? context : nil,
-                startsBlock: isFirstLine,
-                clamp: clamp
-            )
+            var lines = needsInlinePositions ? InlineLines() : nil
+            let firstSource = box.textSources.count
+            let firstFloat = context.count
+            let floats = hasInlineFloat || context.bottom > top ? context : nil
+            let lineHeight =
+                hasInlineContent
+                ? inline(
+                    inlineRun,
+                    in: box,
+                    y: top,
+                    width: width,
+                    floats: floats,
+                    startsBlock: isFirstLine,
+                    clamp: clamp,
+                    lines: &lines
+                ) : 0
+            if let lines {
+                placeStaticBoxes(
+                    in: inlineRun,
+                    of: box,
+                    lines: lines,
+                    sources: box.textSources[firstSource...],
+                    // The margins of a box without content collapse through its start edge.
+                    end: lineHeight == 0 && collapseStart && !hasInFlowBox ? y : top + lineHeight,
+                    width: width,
+                    floats: floats,
+                    earlierFloats: firstFloat
+                )
+            }
             if lineHeight > 0 {
                 isFirstLine = false
                 hasInFlowBox = true
@@ -186,9 +208,17 @@ extension Engine {
             }
             inlineRun.removeAll(keepingCapacity: true)
             hasInlineFloat = false
+            hasInlineContent = false
+            needsInlinePositions = false
         }
 
         func visit(_ child: Box, inlineContext: InlineContext? = nil) {
+            if child.isOutsideMarker { return }
+            if child.outOfFlow {
+                inlineRun.append(.outOfFlow(child, inlineContext))
+                needsInlinePositions = true
+                return
+            }
             if floatSide(of: child) != nil {
                 blockifyFloat(child)
                 // CSS 2 §10.3.5 sizes a float against the containing block.
@@ -196,6 +226,7 @@ extension Engine {
                 layout(child, width: width, height: height, fitContentWidth: true)
                 inlineRun.append(.float(child))
                 hasInlineFloat = true
+                hasInlineContent = true
                 return
             }
             // CSS 2 §9.2.1.1: an in-flow block splits the surrounding inline
@@ -207,14 +238,29 @@ extension Engine {
             }
             if child.isInlineContainer {
                 prepare(child, width: width)
-                let inlineParent = InlineContext(child, parent: inlineContext)
-                if inlineParent.decorated { inlineRun.append(.edge(.start, inlineParent)) }
-                for item in child.children where !item.outOfFlow { visit(item, inlineContext: inlineParent) }
-                if inlineParent.decorated { inlineRun.append(.edge(.end, inlineParent)) }
+                child.resolveInlineOffset(in: width, height: height)
+                child.inlineFragments = nil
+                let isContainingBlock = containsPositioned(in: child)
+                let inlineParent = InlineContext(
+                    child,
+                    parent: inlineContext,
+                    isContainingBlock: isContainingBlock
+                )
+                if isContainingBlock { needsInlinePositions = true }
+                if inlineParent.decorated {
+                    inlineRun.append(.edge(.start, inlineParent))
+                    hasInlineContent = true
+                }
+                for item in child.children { visit(item, inlineContext: inlineParent) }
+                if inlineParent.decorated {
+                    inlineRun.append(.edge(.end, inlineParent))
+                    hasInlineContent = true
+                }
                 return
             }
             if child.display.hasPrefix("inline") || child.node.tag == "#text" {
                 inlineRun.append(.box(child, inlineContext))
+                hasInlineContent = true
                 return
             }
             flushInlineRun()
@@ -233,13 +279,19 @@ extension Engine {
                 clearance: clearance,
                 joining: joinsStart ? parent : nil
             )
-            layout(child, width: width, height: height, parent: placement)
-            let top = placement.top
+            let origin: CGPoint
+            if context.bottom > placement.top, child.establishesFormattingContext {
+                origin = layoutBesideFloats(child, in: context, height: height, parent: placement)
+            } else {
+                layout(child, width: width, height: height, parent: placement)
+                origin = CGPoint(x: child.margin.left, y: placement.top)
+            }
+            let top = origin.y
             adjoining = joinsStart ? AdjoiningMargins() : placement.start
             let hasClearance = top > y + adjoining.value
-            child.frame.origin = CGPoint(x: child.margin.left, y: top)
+            child.frame.origin = origin
             if !hasClearance, child.frame.height == 0, child.display == "block",
-                child.lines.isEmpty, !child.isReplaced
+                child.lines.isEmpty, !child.establishesFormattingContext
             {
                 // No border, padding, line or clearance separates the margins.
                 // Preserve both signed extrema until a real box ends the chain.
@@ -254,7 +306,7 @@ extension Engine {
             adjoining.include(placement.end)
             adjoining.include(margin.bottom)
         }
-        for child in box.children where !child.outOfFlow { visit(child) }
+        for child in box.children { visit(child) }
         flushInlineRun()
         if box.isListItem, let marker = box.markerBox, marker.isOutsideMarker {
             let bottom = placeOutsideMarker(
@@ -342,9 +394,7 @@ extension Engine {
         }
 
         func context(for box: Box, width: Double) -> FloatContext? {
-            guard box.display == "block", box.node.tag != "html",
-                !box.overflow.scrollable
-            else { return nil }
+            guard box.node.tag != "html", !box.establishesFormattingContext else { return nil }
             let offset = CGPoint(
                 x: box.margin.left + box.border.left + box.padding.left,
                 y: box.border.top + box.padding.top
@@ -359,6 +409,7 @@ extension Engine {
         private final class Storage {
             var records: [FloatRecord] = []
             var bottom = -Double.infinity
+            var latestTop = -Double.infinity
             let clamp: LineClamp?
 
             init(clamp: LineClamp?) { self.clamp = clamp }
@@ -373,6 +424,8 @@ extension Engine {
         private let storage: Storage
         var count: Int { storage.records.count }
         var bottom: Double { storage.bottom - origin.y }
+        /// CSS 2 §9.5.1 rule 5: no later float starts above this position.
+        var latestTop: Double { storage.latestTop - origin.y }
         /// The limit on the lines of the whole formatting context.
         var clamp: LineClamp? { storage.clamp }
 
@@ -397,11 +450,11 @@ extension Engine {
         }
 
         /// The space between the floats at a line, or only between those before the given index.
-        func span(at y: Double, lineHeight: Double, before end: Int? = nil) -> FloatSpan {
+        func span(at y: Double, lineHeight: Double, before end: Int = .max) -> FloatSpan {
             let probe = CGRect(x: origin.x, y: y + origin.y, width: width, height: max(1 / 64, lineHeight))
             var left = 0.0
             var right = width
-            for record in storage.records.prefix(end ?? count) where record.marginBox.intersects(probe) {
+            for record in storage.records.prefix(end) where record.marginBox.intersects(probe) {
                 switch record.side {
                 case .left: left = max(left, record.marginBox.maxX - origin.x)
                 case .right: right = min(right, record.marginBox.minX - origin.x)
@@ -430,6 +483,7 @@ extension Engine {
             let bounds = record.marginBox.offsetBy(dx: origin.x, dy: origin.y)
             storage.records.append(FloatRecord(side: record.side, marginBox: bounds))
             storage.bottom = max(storage.bottom, bounds.maxY)
+            storage.latestTop = max(storage.latestTop, bounds.minY)
         }
 
         // A float may precede the first in-flow child. Its local frame stays
@@ -440,6 +494,7 @@ extension Engine {
                 storage.records[index].marginBox.origin.y += delta
             }
             storage.bottom = storage.records.map { $0.marginBox.maxY }.max() ?? -.infinity
+            storage.latestTop = storage.records.map { $0.marginBox.minY }.max() ?? -.infinity
         }
     }
 }
@@ -449,7 +504,7 @@ extension Engine {
         guard let side = floatSide(of: child) else { return }
         let margin = child.margin
         let outerWidth = child.frame.width + margin.horizontal
-        var y = context.cleared(initialY, by: clearMode(of: child))
+        var y = context.cleared(max(initialY, context.latestTop), by: clearMode(of: child))
 
         var span = context.span(at: y, lineHeight: child.lineHeight)
         while outerWidth > span.width, span.width < context.width, let next = context.nextBottom(after: y) {

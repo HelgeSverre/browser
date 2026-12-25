@@ -314,10 +314,56 @@ private final class PaintPass {
         let absolute: HitClip
         let overflowCommands: [DrawCommand]
         let absoluteCommands: [DrawCommand]
+        let fixedCommands: [DrawCommand]
 
         static func root(canvas: CGRect) -> Self {
             let clip = HitClip(bounds: canvas)
-            return Self(hit: clip, fixed: clip, absolute: clip, overflowCommands: [], absoluteCommands: [])
+            return Self(
+                hit: clip,
+                fixed: clip,
+                absolute: clip,
+                overflowCommands: [],
+                absoluteCommands: [],
+                fixedCommands: []
+            )
+        }
+
+        /// The clips of the in-flow children of a box. CSS 2.1 §11.1.1: overflow clips a positioned
+        /// descendant only when its containing block is at or inside the clipping box.
+        func inside(
+            _ box: Box,
+            containsFixed: Bool,
+            content: HitClip,
+            commands: [DrawCommand],
+            path: (bounds: CGRect, radii: CornerRadii)?,
+            restartsOrder: Bool
+        ) -> Self {
+            let containsAbsolute = containsFixed || box.positioning != .static
+            return Self(
+                hit: content,
+                fixed: containsFixed
+                    ? content : path.map { fixed.intersecting($0.bounds, radii: $0.radii) } ?? fixed,
+                absolute: containsAbsolute ? content : absolute,
+                overflowCommands: commands,
+                absoluteCommands: containsAbsolute ? commands : restartsOrder ? [] : absoluteCommands,
+                fixedCommands: containsFixed ? commands : restartsOrder ? [] : fixedCommands
+            )
+        }
+
+        /// The clips of a child, which belong to its containing block.
+        func applying(to child: Box) -> Self {
+            guard child.outOfFlow else { return self }
+            let isFixed = child.positioning == .fixed
+            let clip = isFixed ? fixed : absolute
+            let commands = isFixed ? fixedCommands : absoluteCommands
+            return Self(
+                hit: clip,
+                fixed: fixed,
+                absolute: clip,
+                overflowCommands: commands,
+                absoluteCommands: commands,
+                fixedCommands: fixedCommands
+            )
         }
     }
 
@@ -523,10 +569,6 @@ private final class PaintPass {
         context: VisitContext
     ) {
         let inheritedClip = context.clips.hit
-        let inheritedFixedClip = context.clips.fixed
-        let inheritedAbsoluteClip = context.clips.absolute
-        let overflowClips = context.clips.overflowCommands
-        let inheritedAbsoluteClips = context.clips.absoluteCommands
         let observationParent = context.observationParent
         let enclosingPort = context.enclosingPort
         let inheritedVisibility = context.inheritedVisibility
@@ -544,7 +586,7 @@ private final class PaintPass {
         )
         let rect = space.map(local)
         if let recording, !recording.accepts(box, rect: rect) { return }
-        let enteredFixed = (box.positioning == .fixed || box.isTopLayer) && recording?.inFixedLayer == false
+        let enteredFixed = (box.isViewportFixed || box.isTopLayer) && recording?.inFixedLayer == false
         if enteredFixed { recording?.inFixedLayer = true }
         defer { if enteredFixed { recording?.inFixedLayer = false } }
         let bounds = space.snapped(local)
@@ -624,10 +666,6 @@ private final class PaintPass {
 
         let hitClip =
             clipPath.map { ownHitBase.intersecting(space.map($0.rect), radii: $0.radii) } ?? ownHitBase
-        let fixedBase =
-            box.establishesFixedContainingBlock && !boxTransform.isIdentity ? ownHitBase : inheritedFixedClip
-        let fixedClip =
-            clipPath.map { fixedBase.intersecting(space.map($0.rect), radii: $0.radii) } ?? fixedBase
         let radii = box.cornerRadii(in: rect.size)
         // CSSOM View §5. A hit resolves to the element associated with the box. For the box of
         // a pseudo-element that is the element it originates from.
@@ -771,8 +809,7 @@ private final class PaintPass {
         var contentClip = hitClip
         let positioned = order?.contexts[ObjectIdentifier(box)]
         let flow = positioned == nil ? inheritedFlow : nil
-        var clips = positioned == nil ? overflowClips : []
-        let absBaseClips = positioned == nil ? inheritedAbsoluteClips : []
+        var clips = positioned == nil ? context.clips.overflowCommands : []
         if clip {
             let area = box.isReplaced ? content : box.overflow.clip(local.inset(by: box.border))
             let innerRadii =
@@ -791,11 +828,15 @@ private final class PaintPass {
             contentClip = hitClip.intersecting(rect, radii: innerRadii)
             if observe { result.ancestorClips.recordOverflow(box, bounds: rect, frame: space.map(local)) }
         }
-        // CSS 2.1 §11.1.1: overflow clips an absolutely positioned descendant
-        // only when its containing block is at or inside the clipping box.
-        let isAbsoluteContainingBlock = box.positioning != .static || box.establishesFixedContainingBlock
-        let nextAbsoluteClip = isAbsoluteContainingBlock ? contentClip : inheritedAbsoluteClip
-        let nextAbsoluteClips = isAbsoluteContainingBlock ? clips : absBaseClips
+        let innerClips = context.clips.inside(
+            box,
+            containsFixed: (engine.hasAbsoluteBoxes || engine.hasFixedBoxes)
+                && box.establishesFixedContainingBlock,
+            content: contentClip,
+            commands: clips,
+            path: clipPath.map { (space.map($0.rect), $0.radii) },
+            restartsOrder: positioned != nil
+        )
         let contentStart = result.displayList.commands.count
         let childParent = observe ? ObjectIdentifier(box.node) : observationParent
         let target = BoxPaintTarget(
@@ -826,24 +867,19 @@ private final class PaintPass {
         }
         func paintChild(_ child: Box, flow: FlowPaint? = nil, bandChecked: Bool = false) {
             if child.isTopLayer { return }
-            let fixed = child.positioning == .fixed
-            let absolute = child.positioning == .absolute
+            let fixed = child.isViewportFixed
             let id = ObjectIdentifier(child)
             if !childInTransform, !bandChecked, retained?.bands[id]?.misses(visible) == true { return }
             let delayed = order?.deferred.contains(id) == true
-            let replayClips = fixed ? [] : (absolute ? nextAbsoluteClips : clips)
-            let childClips = ClipState(
-                hit: fixed ? fixedClip : (absolute ? nextAbsoluteClip : contentClip),
-                fixed: fixedClip,
-                absolute: fixed ? fixedClip : nextAbsoluteClip,
-                overflowCommands: replayClips,
-                absoluteCommands: fixed ? [] : nextAbsoluteClips
-            )
+            let childClips = innerClips.applying(to: child)
+            let replayClips = childClips.overflowCommands
+            var childPort = fixed ? nil : port
+            while let scroller = childPort, child.bypasses(scroller.box) { childPort = scroller.parent }
             let childContext = VisitContext(
                 clips: childClips,
                 transform3D: fixed ? .root : childTransform3D,
                 observationParent: childParent,
-                enclosingPort: fixed ? nil : port,
+                enclosingPort: childPort,
                 inheritedVisibility: visibility,
                 ancestorTextVisible: textVisible,
                 flow: delayed ? nil : flow
@@ -851,7 +887,7 @@ private final class PaintPass {
             func paint() {
                 visit(
                     child,
-                    at: fixed ? .zero : scrolled.origin,
+                    at: fixed ? .zero : child.attachmentOrigin(scrolled.origin),
                     in: fixed ? viewportSpace : space,
                     context: childContext
                 )

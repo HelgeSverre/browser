@@ -41,6 +41,28 @@ struct UserActionInvalidationTests {
         )
     }
 
+    @Test func aFilterFromAnActionMovesFixedDescendants() throws {
+        let document = HTMLParser.parse("<section><i></i></section>")
+        let section = try #require(document.descendants.first { $0.tag == "section" })
+        let engine = LayoutEngine(
+            document,
+            css: """
+                body { margin:0 }
+                section { margin-left:30px; height:40px }
+                section:hover { filter:brightness(.5) }
+                i { position:fixed; left:4px; width:8px; height:8px }
+                """,
+            viewport: CGSize(width: 120, height: 80),
+            images: [:],
+            fonts: [:]
+        )
+        let fixed = ObjectIdentifier(try #require(document.descendants.first { $0.tag == "i" }))
+        #expect(engine.paint(scroll: 0).frames[fixed]?.minX == 4)
+        section.userActionState.insert(.hover)
+        #expect(engine.updateUserActions(.hover))
+        #expect(engine.paint(scroll: 0).frames[fixed]?.minX == 34)
+    }
+
     @Test func cachedTextCommandsRefreshWhenAnActionChangesColor() throws {
         let document = HTMLParser.parse("<button>control</button>")
         let control = try #require(document.descendants.first { $0.tag == "button" })

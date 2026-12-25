@@ -1,0 +1,453 @@
+import CSS
+import Foundation
+import Graphics
+
+extension Engine {
+    /// A containing block in page coordinates, before scrolling.
+    private struct ContainingBlock {
+        let area: CGRect
+        var isViewport = false
+        /// The scroll containers inside this block that enclose the current box.
+        var scrollers: [ScrollerReference] = []
+
+        mutating func enter(_ box: Box) {
+            if !isViewport, box.isScrollContainer { scrollers.append(ScrollerReference(box: box)) }
+        }
+
+        /// The descendants of a box that some of the containers do not scroll stay with that box.
+        func inside(_ box: Box) -> Self {
+            guard box.outOfFlow, !box.bypassedScrollers.isEmpty else { return self }
+            var block = self
+            block.scrollers.removeAll { $0.box.map(box.bypasses) == true }
+            return block
+        }
+    }
+
+    // CSS Position 3 §2.1. Walk after normal flow so all intervening boxes have
+    // final origins. Carry the nearest containing blocks in unscrolled coordinates.
+    func positionOutOfFlowBoxes(in root: Box) {
+        let initial = CGRect(origin: .zero, size: viewport)
+        let page = ContainingBlock(area: initial)
+        let screen = ContainingBlock(area: initial, isViewport: true)
+        var pending = [(root, root.frame, page, screen)]
+        while let (box, frame, outerAbsolute, outerFixed) = pending.popLast() {
+            let content = box.formattingContent(in: frame)
+            var absolute = outerAbsolute
+            var fixed = outerFixed
+            absolute.enter(box)
+            fixed.enter(box)
+            let establishesFixed = box.establishesFixedContainingBlock
+            if box.positioning != .static || establishesFixed {
+                absolute = ContainingBlock(area: box.containingPaddingBox(in: frame))
+            }
+            if establishesFixed { fixed = absolute }
+            for child in box.children {
+                let topLayer = child.isTopLayer
+                let block = topLayer ? screen : child.positioning == .fixed ? fixed : absolute
+                if child.outOfFlow, !child.isOutsideMarker {
+                    child.isCapturedFixed = child.positioning == .fixed && !block.isViewport
+                    child.bypassedScrollers = block.scrollers
+                    // Painting and hit testing still walk the original parent chain,
+                    // except top-layer elements which use the initial containing block.
+                    position(
+                        child,
+                        in: block.isViewport
+                            ? initial : block.area.offsetBy(dx: -content.minX, dy: -content.minY),
+                        parent: topLayer ? root : box,
+                        content: topLayer ? initial : content
+                    )
+                }
+                if topLayer, let backdrop = child.backdrop {
+                    position(backdrop, in: initial, parent: root, content: initial)
+                }
+                guard !child.children.isEmpty else { continue }
+                let local =
+                    topLayer || child.isViewportFixed
+                    ? child.frame : child.positionedFrame(at: content.origin, parentSize: frame.size)
+                if topLayer {
+                    pending.append((child, local, page, screen))
+                } else {
+                    pending.append((child, local, absolute.inside(child), fixed.inside(child)))
+                }
+            }
+        }
+    }
+
+    /// CSS Position 3 §4.4 and §4.5, except for the position and the automatic margins.
+    func layoutOutOfFlow(
+        _ box: Box,
+        in area: CGSize,
+        insets: (left: Double?, right: Double?, top: Double?, bottom: Double?)
+    ) {
+        func isAutomatic(_ property: String) -> Bool { box[property].isEmpty || box[property] == "auto" }
+        let margin = box.margin
+        let available = area.width - (insets.left ?? 0) - (insets.right ?? 0) - margin.horizontal
+        // Insets position a replaced element without stretching it.
+        if box.isReplaced {
+            layout(
+                box,
+                width: area.width,
+                height: area.height,
+                forcedWidth: replacedWidth(of: box, in: area, available: max(0, available))
+            )
+            return
+        }
+        var height: Double?
+        if let top = insets.top, let bottom = insets.bottom, isAutomatic("height"), !box.isTable {
+            let limits = box.heightLimits(in: area.height)
+            let stretched = area.height - top - bottom - margin.vertical
+            height = max(limits.lowerBound, min(stretched, limits.upperBound))
+        }
+        let hasBothSides = insets.left != nil && insets.right != nil
+        var width =
+            intrinsicKeywordWidth(of: box, width: area.width, available: max(0, available))
+            ?? box.dimension("width", area.width)
+        if let ratio = box.preferredRatio {
+            let specified = box.dimension("height", area.height)
+            if width == nil, let basis = specified ?? (hasBothSides ? nil : height) {
+                width = ratio.width(forHeight: basis)
+                // The automatic minimum keeps the content inside the box.
+                if isAutomatic("min-width"), !box.overflow.scrollable {
+                    width = max(width!, minimumContentWidth(of: box, width: area.width))
+                }
+            }
+            // The ratio, the limits and the content set an automatic height.
+            height = nil
+        }
+        let used =
+            width
+            ?? (hasBothSides && !box.isTable
+                ? available : shrinkToFit(box, width: area.width, available: available))
+        layout(
+            box,
+            width: area.width,
+            height: area.height,
+            forcedWidth: box.clampWidth(used, in: area.width, defaultMax: used),
+            forcedHeight: height
+        )
+    }
+}
+
+extension Engine {
+    /// CSS 2 §10.3.8 and §10.4. An automatic width is the natural width, however little space there
+    /// is, and the limits of the height apply through the ratio. Nil if a specified size sets it.
+    private func replacedWidth(of box: Box, in area: CGSize, available: Double) -> Double? {
+        guard intrinsicKeywordWidth(of: box, width: area.width, available: available) == nil,
+            box.dimension("width", area.width) == nil
+        else { return nil }
+        let ratio = box.preferredRatio
+        let hasHeight = box.dimension("height", area.height) != nil
+        if ratio != nil, hasHeight { return nil }
+        let natural = box.naturalDimensions?.size.width ?? box.embeddedViewportSize?.width ?? 0
+        let width = box.fillsAvailableWidth ? available : natural + box.extras.width
+        let limits = box.widthLimits(in: area.width)
+        guard let ratio, !hasHeight else {
+            return max(limits.lowerBound, min(width, limits.upperBound))
+        }
+        let heights = box.heightLimits(in: area.height)
+        let minimum = max(
+            limits.lowerBound,
+            min(ratio.width(forHeight: heights.lowerBound), limits.upperBound)
+        )
+        let maximum = min(
+            limits.upperBound,
+            max(ratio.width(forHeight: heights.upperBound), limits.lowerBound)
+        )
+        return max(minimum, min(width, maximum))
+    }
+}
+
+extension Box {
+    /// CSS 2 §10.3.2. A replaced element with a natural ratio but no natural size, such as an SVG
+    /// image that only has a `viewBox`.
+    var fillsAvailableWidth: Bool {
+        guard isReplaced, naturalDimensions?.ratio != nil else { return false }
+        if node.tag == "svg" {
+            let natural = SVGNaturalSize(node, lengths: lengths)
+            return natural.width == nil && natural.height == nil
+        }
+        guard canvasSize == nil, let image else { return false }
+        return !image.hasIntrinsicDimensions && image.hasNaturalRatio
+    }
+}
+
+/// CSS Position 3 §3.5.1. Where the margin box would start with `position: static`, relative to
+/// the content box of the block container.
+struct StaticPosition {
+    var point = CGPoint.zero
+    /// In a right-to-left container the point is the top right corner.
+    var startsAtRight = false
+}
+
+/// The line boxes of one inline formatting context and the inline-level boxes on each of them.
+struct InlineLines {
+    private(set) var edges: [(top: Double, bottom: Double)] = []
+    private(set) var spans: [ObjectIdentifier: ClosedRange<Int>] = [:]
+
+    mutating func append(top: Double, height: Double, boxes: some Sequence<Box>) {
+        let line = edges.count
+        edges.append((top, top + height))
+        for box in boxes {
+            let id = ObjectIdentifier(box)
+            spans[id] = (spans[id]?.lowerBound ?? line)...line
+        }
+    }
+}
+
+extension Engine {
+    /// Whether an inline box is the containing block of an out-of-flow descendant.
+    func containsPositioned(in box: Box) -> Bool {
+        guard hasAbsoluteBoxes || hasFixedBoxes,
+            box.positioning != .static || box.establishesFixedContainingBlock
+        else { return false }
+        func search(_ box: Box) -> Bool {
+            box.children.contains { $0.outOfFlow && !$0.isOutsideMarker || search($0) }
+        }
+        return search(box)
+    }
+
+    /// Give each out-of-flow box in a run its place between the surrounding content. An inline
+    /// containing block without a line box of its own starts at such a place too.
+    func placeStaticBoxes(
+        in run: [InlineContent],
+        of container: Box,
+        lines: InlineLines,
+        sources: ArraySlice<TextSource>,
+        end: Double,
+        width: Double,
+        floats: FloatContext?,
+        earlierFloats: Int
+    ) {
+        let rtl = container["direction"] == "rtl"
+        var text: [ObjectIdentifier: (start: Double, end: Double)] = [:]
+        for source in sources {
+            guard let box = source.styleSource else { continue }
+            let id = ObjectIdentifier(box)
+            text[id] = (text[id]?.start ?? source.bounds.minX, source.bounds.maxX)
+        }
+
+        /// The horizontal extent of a box in the first and last line it reaches.
+        func extent(_ box: Box, in context: InlineContext?) -> (start: Double, end: Double)? {
+            if box.node.tag != "#text" {
+                return (box.frame.minX - box.margin.left, box.frame.maxX + box.margin.right)
+            }
+            let shift = context?.offset.x ?? 0
+            return text[ObjectIdentifier(box)].map { ($0.start - shift, $0.end - shift) }
+        }
+
+        // Content that follows directly on the same line, for boxes at the start of a line.
+        var following: [Int: (line: Int, x: Double)] = [:]
+        var next: (line: Int, x: Double)?
+        for index in run.indices.reversed() {
+            switch run[index] {
+            case .float, .wordBreak: break
+            case .outOfFlow: following[index] = next
+            case .edge(let edge, let context):
+                next?.x -= edge.advance(in: context.box)
+                if edge == .start, context.isContainingBlock { following[index] = next }
+            case .box(let box, let context):
+                if box.node.tag == "br" {
+                    next = nil
+                } else if let span = lines.spans[ObjectIdentifier(box)] {
+                    next = extent(box, in: context).map { (span.lowerBound, $0.start) }
+                }
+            }
+        }
+
+        var line = 0
+        /// The floats that come before this place in the source.
+        var floatCount = earlierFloats
+        /// The end of the preceding content on this line.
+        var preceding: Double?
+        /// The edges since then, or since the start of the line.
+        var advance = 0.0
+
+        func startX(at index: Int) -> Double {
+            if let preceding { return preceding + advance }
+            if let next = following[index], next.line == line { return next.x }
+            let top = line < lines.edges.count ? lines.edges[line].top : end
+            let span = floats?.span(at: top, lineHeight: container.lineHeight, before: floatCount)
+            let left = span?.left ?? 0
+            let free = span?.width ?? width
+            switch container["text-align"].lowercased() {
+            case "center": return left + free / 2 + advance
+            case "right", "end": return left + free + advance
+            case "left": return left + advance
+            default: return (rtl ? left + free : left) + advance
+            }
+        }
+
+        for (index, item) in run.enumerated() {
+            let edges = line < lines.edges.count ? lines.edges[line] : (top: end, bottom: end)
+            switch item {
+            case .float: floatCount += 1
+            case .wordBreak: break
+            case .outOfFlow(let box, _):
+                let point: CGPoint
+                if box.display.hasPrefix("inline") {
+                    point = CGPoint(x: startX(at: index), y: edges.top)
+                } else {
+                    // A block-level box would end the line that it follows.
+                    point = CGPoint(x: rtl ? width : 0, y: preceding == nil ? edges.top : edges.bottom)
+                }
+                box.staticPosition = StaticPosition(point: point, startsAtRight: rtl)
+            case .edge(let edge, let context):
+                advance += edge.advance(in: context.box)
+                if edge == .start, context.isContainingBlock, context.box.inlineFragments == nil {
+                    let origin = CGPoint(x: startX(at: index), y: edges.top)
+                    context.box.includeInlineFragment(CGRect(origin: origin, size: .zero))
+                }
+            case .box(let box, let context):
+                if box.node.tag == "br" {
+                    line += 1
+                    preceding = nil
+                    advance = 0
+                    continue
+                }
+                if let span = lines.spans[ObjectIdentifier(box)] {
+                    line = span.upperBound
+                    if let extent = extent(box, in: context) {
+                        preceding = extent.end
+                        advance = 0
+                    }
+                }
+                guard box.node.tag == "#text", box.node.data.hasSuffix("\n"), box.preservesLineBreaks
+                else { continue }
+                // Preserved breaks after the last word make lines without content.
+                line += box.node.data.reversed().prefix { $0 == "\n" }.count
+                preceding = nil
+                advance = 0
+            }
+        }
+    }
+}
+
+/// Weak because a scroll container owns the boxes that refer to it.
+struct ScrollerReference {
+    weak var box: Box?
+}
+
+extension ComputedStyle {
+    /// CSS Will Change 1 §2 with the properties that make a containing block for fixed boxes, and
+    /// CSS Containment 2 §3. A transform or containment does not apply to an inline box.
+    var fixedContainingBlockHint: (inline: Bool, block: Bool) {
+        var block = hasLayoutContainment || self["transform-style"]?.lowercased() == "preserve-3d"
+        if let value = self["will-change"], value != "auto" {
+            for name in splitTopLevel(value.lowercased(), separator: ",") {
+                switch name.trimmingCharacters(in: .whitespacesAndNewlines) {
+                case "filter", "-webkit-filter", "backdrop-filter", "-webkit-backdrop-filter":
+                    return (true, true)
+                case "transform", "translate", "rotate", "scale", "perspective", "transform-style",
+                    "-webkit-transform", "-webkit-perspective", "-webkit-transform-style",
+                    "offset-path", "contain":
+                    block = true
+                default: break
+                }
+            }
+        }
+        return (false, block)
+    }
+}
+
+extension Box {
+    /// Whether the viewport positions this box, so that the page scrolls beneath it.
+    var isViewportFixed: Bool { positioning == .fixed && !isCapturedFixed }
+
+    var establishesFixedContainingBlock: Bool {
+        if !isInlineContainer {
+            if transformEffect != nil { return true }
+            for name in ["translate", "transform", "rotate", "scale", "perspective"] {
+                if let value = style[name], value != "none" { return true }
+            }
+        }
+        if isInlineContainer ? fixedContainingBlockHint.inline : fixedContainingBlockHint.block {
+            return true
+        }
+        for name in ["filter", "backdrop-filter"] {
+            // CSS Filter Effects 1 §5. The root element's filter covers the whole canvas.
+            if let value = style[name], value != "none" { return node.parent?.tag != "#document" }
+        }
+        return false
+    }
+
+    /// The content origin for the frames of the children, before scrolling.
+    func formattingContent(in frame: CGRect) -> CGRect {
+        isInlineContainer && frame.size == .zero ? frame : flowContent(in: frame)
+    }
+
+    /// The place in a block container, or the start corner of any other container.
+    func staticPosition(in parent: Box, content: CGRect) -> StaticPosition {
+        if isTopLayer { return StaticPosition() }
+        guard parent.isGrid || parent.isTable, parent["direction"] == "rtl" else { return staticPosition }
+        return StaticPosition(point: CGPoint(x: content.width, y: 0), startsAtRight: true)
+    }
+
+    func bypasses(_ scroller: Box) -> Bool {
+        bypassedScrollers.contains { $0.box === scroller }
+    }
+
+    /// The origin for this box in a parent whose content has scrolled to `origin`.
+    func attachmentOrigin(_ origin: CGPoint) -> CGPoint {
+        var origin = origin
+        for reference in bypassedScrollers {
+            guard let scroller = reference.box else { continue }
+            let scroll = scroller.contentScroll
+            origin.x += scroll.x
+            origin.y += scroll.y
+        }
+        return origin
+    }
+
+    /// CSS Position 3 §3.4 with percentages of the containing block. A percentage of an
+    /// automatic height leaves the box in place.
+    func relativeOffset(width: Double, height: Double?) -> CGPoint {
+        func inset(_ property: String) -> Double? {
+            if height == nil, self[property].contains("%") { return nil }
+            return value(property, height ?? 0)
+        }
+        return CGPoint(
+            x: value("left", width) ?? -(value("right", width) ?? 0),
+            y: inset("top") ?? -(inset("bottom") ?? 0)
+        )
+    }
+
+    func resolveInlineOffset(in width: Double, height: Double?) {
+        inlineOffset = positioning == .relative ? relativeOffset(width: width, height: height) : .zero
+    }
+
+    func includeInlineFragment(_ fragment: CGRect) {
+        inlineFragments = (inlineFragments?.first ?? fragment, fragment)
+    }
+
+    /// The baseline of the first or last line, which relative offsets do not move.
+    func textBaseline(last: Bool = false) -> Double? {
+        if let unshiftedBaselines { return last ? unshiftedBaselines.last : unshiftedBaselines.first }
+        return lines.textBaseline(last: last)
+    }
+
+    /// Move the text painted since these indices by its relative offset.
+    func finishText(baseline: Double, offset: CGPoint, lines start: Int, sources sourceStart: Int) {
+        guard offset != .zero || unshiftedBaselines != nil else { return }
+        let first = unshiftedBaselines?.first ?? lines[..<start].textBaseline() ?? baseline
+        unshiftedBaselines = (first, baseline)
+        guard offset != .zero else { return }
+        for index in start..<lines.count { lines[index] = lines[index].offset(offset) }
+        for index in sourceStart..<textSources.count { textSources[index].offset(offset) }
+    }
+
+    /// CSS 2 §10.1. The padding box that contains absolutely positioned descendants. For an
+    /// inline box it runs from the start of the first fragment to the end of the last one.
+    func containingPaddingBox(in frame: CGRect) -> CGRect {
+        guard let (first, last) = inlineFragments else { return frame.inset(by: border) }
+        let origin = CGPoint(x: first.minX + border.left, y: first.minY + border.top)
+        let size = CGSize(
+            width: max(0, last.maxX - border.right - origin.x),
+            height: max(0, last.maxY - border.bottom - origin.y)
+        )
+        return CGRect(origin: origin, size: size).offsetBy(dx: frame.minX, dy: frame.minY)
+    }
+}
+
+extension ArraySlice where Element == DrawCommand {
+    fileprivate func textBaseline() -> Double? { Array(self).textBaseline() }
+}

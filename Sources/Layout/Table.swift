@@ -534,7 +534,13 @@ extension Engine {
         default: return
         }
         guard offset > 0 else { return }
-        for child in cell.children { child.frame.origin.y += offset }
+        for child in cell.children {
+            child.frame.origin.y += offset
+            child.staticPosition.point.y += offset
+        }
+        if let baselines = cell.unshiftedBaselines {
+            cell.unshiftedBaselines = (baselines.first + offset, baselines.last + offset)
+        }
         let shift = CGPoint(x: 0, y: offset)
         cell.lines = cell.lines.map { $0.offset(shift) }
         cell.textStrokes = cell.textStrokes.map { $0.offset(shift) }

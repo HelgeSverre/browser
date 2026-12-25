@@ -19,11 +19,14 @@ extension LayoutEngine {
         var regions: [ContentRegion] = []
         func area(_ rect: CGRect) -> Double { rect.isEmpty ? 0 : rect.width * rect.height }
 
+        /// The clip around each scroll container, for the descendants that it does not contain.
+        var outerClips: [ObjectIdentifier: CGRect] = [:]
+
         func visit(_ box: Box, clip: CGRect) {
             guard !box.isGenerated, let frame = result.frames[ObjectIdentifier(box.node)],
                 box.groupEffects?.isAlwaysTransparent != true
             else { return }
-            var clip = box.positioning == .fixed ? screen : clip
+            var clip = box.isViewportFixed ? screen : clip
             if let shape = box.insetClip(in: frame) { clip = clip.intersection(shape.rect) }
             if let image = box.image, let source = box.node.imageSource, !box.isHidden {
                 let content = box.contentBox(in: frame)
@@ -36,6 +39,7 @@ extension LayoutEngine {
                     regions.append(ContentRegion(node: box.node, area: visible * scale, imageSource: source))
                 }
             }
+            if box.isScrollContainer { outerClips[ObjectIdentifier(box)] = clip }
             if box.clipsContents { clip = clip.intersection(box.overflow.clip(frame.inset(by: box.border))) }
             let content = box.scrolledContent(in: frame)
             let text = box.textSources.reduce(CGRect.null) { bounds, source in
@@ -48,7 +52,10 @@ extension LayoutEngine {
             if visible > 0, let element = box.node.elementAncestors.first {
                 regions.append(ContentRegion(node: element, area: visible, imageSource: nil))
             }
-            for child in box.children { visit(child, clip: clip) }
+            for child in box.children {
+                let scroller = child.bypassedScrollers.first?.box
+                visit(child, clip: scroller.flatMap { outerClips[ObjectIdentifier($0)] } ?? clip)
+            }
         }
         visit(root, clip: screen.offsetBy(dx: 0, dy: scroll))
         return regions
