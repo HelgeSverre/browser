@@ -423,4 +423,105 @@ private final class StubAudioOutput: AudioOutput, @unchecked Sendable {
         #expect(page.diagnostics.isEmpty)
         #expect(page.title == "true|true|true|true|true|true|true|true")
     }
+
+    @Test func mediaPseudoClassesTrackVideoStateAndStyles() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <style>
+                  video { color: rgb(0, 0, 0); }
+                  video:paused { color: rgb(1, 0, 0); }
+                  video:playing { color: rgb(0, 1, 0); }
+                  video:muted { background-color: rgb(2, 3, 4); }
+                  video:seeking { outline-color: rgb(5, 6, 7); }
+                  video:buffering { border-top-color: rgb(8, 9, 10); }
+                  video:stalled { border-right-color: rgb(11, 12, 13); }
+                  video:volume-locked { border-bottom-color: rgb(14, 15, 16); }
+                </style>
+                <video id="v"></video><div id="d"></div>
+                <script>
+                  const v = document.getElementById("v");
+                  const d = document.getElementById("d");
+                  const names = [":playing", ":paused", ":seeking", ":buffering", ":stalled", ":muted", ":volume-locked"];
+                  const supported = names.every(p => CSS.supports("selector(" + p + ")"));
+                  const divMatchesNone = names.every(p => !d.matches(p));
+                  const initial = v.matches(":paused") && !v.matches(":playing") && !v.matches(":muted") &&
+                    getComputedStyle(v).color === "rgb(1, 0, 0)";
+                  v.muted = true;
+                  const afterMute = v.matches(":muted") &&
+                    getComputedStyle(v).backgroundColor === "rgb(2, 3, 4)";
+                  v.muted = false;
+                  v.setAttribute("muted", "");
+                  const defaultAttrDoesNotOverrideLive = !v.matches(":muted");
+                  document.title = [supported, divMatchesNone, initial, afterMute, defaultAttrDoesNotOverrideLive].join("|");
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true|true|true|true|true")
+
+        guard let scripts = page.scripts,
+            let videoNode = page.document.descendants.first(where: { $0.tag == "video" })
+        else {
+            Issue.record("Missing video element")
+            return
+        }
+        let el = scripts.video.element(for: videoNode)
+        el.paused = false
+        el.readyState = 2
+        el.seeking = true
+        el.stalled = true
+        el.volumeLocked = true
+        el.muted = true
+        _ = try await page.evaluateConsole(
+            """
+            document.title = (() => {
+              const v = document.getElementById("v");
+              const s = getComputedStyle(v);
+              return [
+                v.matches(":playing"), !v.matches(":paused"), v.matches(":buffering"),
+                v.matches(":seeking"), v.matches(":stalled"), v.matches(":muted"),
+                v.matches(":volume-locked"),
+                s.color === "rgb(0, 1, 0)",
+                s.outlineColor === "rgb(5, 6, 7)",
+                s.borderTopColor === "rgb(8, 9, 10)",
+                s.borderRightColor === "rgb(11, 12, 13)",
+                s.borderBottomColor === "rgb(14, 15, 16)",
+              ].every(Boolean);
+            })();
+            """,
+            in: page.console,
+            session: session
+        )
+        #expect(page.title == "true")
+
+        el.readyState = 4
+        el.seeking = false
+        el.stalled = false
+        el.volumeLocked = false
+        _ = try await page.evaluateConsole(
+            """
+            document.title = (() => {
+              const v = document.getElementById("v");
+              return v.matches(":playing") && !v.matches(":buffering") &&
+                !v.matches(":seeking") && !v.matches(":stalled") && !v.matches(":volume-locked");
+            })();
+            """,
+            in: page.console,
+            session: session
+        )
+        #expect(page.title == "true")
+
+        el.ended = true
+        el.paused = true
+        _ = try await page.evaluateConsole(
+            "document.title = document.getElementById('v').matches(':paused') && !document.getElementById('v').matches(':playing');",
+            in: page.console,
+            session: session
+        )
+        #expect(page.title == "true")
+    }
 }

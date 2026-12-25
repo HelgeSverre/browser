@@ -1200,4 +1200,58 @@ import Testing
         #expect(standardsStyle["border-bottom-color"] == nil)
         #expect(sheet.style(for: standards.mixedASCII)["border-left-color"] == nil)
     }
+
+    @Test func mediaPseudoClassesMatchHTMLMediaElementsAndDefaults() throws {
+        let document = Node.htmlDocument(title: nil)
+        let body = try #require(document.descendants.first { $0.tag == "body" })
+        let video = Node(tag: "video")
+        let mutedAudio = Node(tag: "audio", attributes: ["muted": ""])
+        let div = Node(tag: "div", attributes: ["muted": ""])
+        let svgVideo = Node(tag: "video", namespace: .svg, attributes: ["muted": ""])
+        for node in [video, mutedAudio, div, svgVideo] { body.append(node) }
+
+        let cases: [(String, MediaPlaybackPseudoState)] = [
+            (":playing", .playing), (":paused", .paused), (":seeking", .seeking),
+            (":buffering", .buffering), (":stalled", .stalled), (":muted", .muted),
+            (":volume-locked", .volumeLocked),
+        ]
+
+        // All 7 parse, serialize, carry pseudo-class specificity, and pass selector support checks.
+        for (pseudo, _) in cases {
+            #expect(ElementSelector.serialized(pseudo) == pseudo)
+            #expect(ElementSelector.supports(pseudo))
+            #expect(Selector(pseudo).specificity == 100)
+            #expect(!ElementSelector(pseudo).matches(div))
+            #expect(!ElementSelector(pseudo).matches(svgVideo))
+        }
+
+        // Unsynced HTML media elements default to :paused and mirror the muted content attribute.
+        #expect(ElementSelector(":paused").matches(video))
+        #expect(!ElementSelector(":playing").matches(video))
+        #expect(!ElementSelector(":muted").matches(video))
+        #expect(ElementSelector(":paused").matches(mutedAudio))
+        #expect(ElementSelector(":muted").matches(mutedAudio))
+
+        // Synced state drives each pseudo-class bit independently on both <video> and <audio>.
+        let sheet = StyleSheet(
+            "video:playing { color: rgb(1, 2, 3) } video:paused { color: rgb(4, 5, 6) }",
+            viewportWidth: 800
+        )
+        #expect(sheet.style(for: video)["color"] == "rgb(4, 5, 6)")
+        for (pseudo, bit) in cases {
+            video.mediaPlaybackState = bit
+            mutedAudio.mediaPlaybackState = bit
+            for (otherPseudo, otherBit) in cases {
+                #expect(ElementSelector(otherPseudo).matches(video) == (otherBit == bit))
+                #expect(ElementSelector(otherPseudo).matches(mutedAudio) == (otherBit == bit))
+            }
+            #expect(!ElementSelector(pseudo).matches(div))
+            #expect(!ElementSelector(pseudo).matches(svgVideo))
+        }
+        video.mediaPlaybackState = [.playing, .buffering]
+        #expect(ElementSelector(":playing").matches(video))
+        #expect(ElementSelector(":buffering").matches(video))
+        #expect(!ElementSelector(":paused").matches(video))
+        #expect(sheet.style(for: video)["color"] == "rgb(1, 2, 3)")
+    }
 }

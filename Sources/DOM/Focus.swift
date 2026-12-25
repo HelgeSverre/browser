@@ -19,6 +19,23 @@ package struct UserActionState: OptionSet, Sendable {
     package static let target = Self(rawValue: 1 << 9)
     /// The user edited a field and has not committed the edit. No selector depends on it.
     package static let edited = Self(rawValue: 1 << 10)
+    /// Only a dependency: playback and audio state live on HTML media elements.
+    package static let mediaState = Self(rawValue: 1 << 11)
+}
+
+/// Playback and audio pseudo-class state mirrored from HTML media elements.
+package struct MediaPlaybackPseudoState: OptionSet, Sendable {
+    package let rawValue: UInt8
+
+    package init(rawValue: UInt8) { self.rawValue = rawValue }
+
+    package static let playing = Self(rawValue: 1 << 0)
+    package static let paused = Self(rawValue: 1 << 1)
+    package static let seeking = Self(rawValue: 1 << 2)
+    package static let buffering = Self(rawValue: 1 << 3)
+    package static let stalled = Self(rawValue: 1 << 4)
+    package static let muted = Self(rawValue: 1 << 5)
+    package static let volumeLocked = Self(rawValue: 1 << 6)
 }
 
 extension Node {
