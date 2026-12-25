@@ -50,6 +50,7 @@ extension Engine {
         var runStart = 0.0
         var pendingSpace: Double?
         var previous: InlineText?
+        var followsMarkerSpace = false
         // Decoration of the open inline boxes that repeat it on every line.
         var cloned = (start: 0.0, end: 0.0)
         var reopensClones = false
@@ -94,6 +95,7 @@ extension Engine {
             if startsTextFragment(previous, text) { startRun() }
             line += advance + kerning(from: previous, to: text)
             previous = text
+            followsMarkerSpace = text?.box.isMarkerPart == true && text?.text.last == " "
         }
         func visit(_ item: Box, baselineRoot: Box? = nil) {
             if item.node.tag == "#text" {
@@ -101,7 +103,7 @@ extension Engine {
                     switch piece {
                     case .break: finishLine(isForced: true)
                     case .space(let left, let right):
-                        if line > 0, pendingSpace == nil {
+                        if line > 0, pendingSpace == nil, !followsMarkerSpace {
                             if previous?.box !== item { startRun() }
                             let spacing = spaceSpacing(in: item, left: left, right: right)
                             let space = (" ", item, baselineRoot)
@@ -165,6 +167,7 @@ extension Engine {
                     }
                 } else if item.display.hasPrefix("inline") {
                     append(advance)
+                    followsMarkerSpace = item.isMarkerPart
                 } else {
                     finishLine()
                     maximum = max(maximum, advance)
@@ -438,13 +441,15 @@ extension Engine {
             case .box(let item, let context):
                 if item.node.tag == "#text" {
                     addText(item, context: context, before: children[(index + 1)...])
+                    if item.isMarkerPart, item.node.data.last == " " { collapsingSpace = true }
                 } else if item.node.tag == "br" {
                     output.forceBreak(in: context)
                     collapsingSpace = true
                 } else {
                     let breakBefore = output.allowsBreak(before: nil, in: context)
                     output.add(.atomic(item, breakBefore: breakBefore, context: context))
-                    collapsingSpace = false
+                    // The space beside a marker replaces collapsible space before the contents.
+                    collapsingSpace = item.isMarkerPart
                 }
             }
         }
@@ -1725,6 +1730,7 @@ private struct InlineLineAccumulator {
 
     private mutating func paintCurrentLine() {
         let (positions, height, baseline) = alignLine()
+        if container.firstLineBaseline == nil { container.firstLineBaseline = baseline }
         let elide =
             used - hanging > limit && container.overflow.clipsX && container["text-overflow"] == "ellipsis"
         if elide { transition(to: []) }
@@ -1910,7 +1916,10 @@ private struct InlineLineAccumulator {
             case .atomic(let box, _, _):
                 separator = .block
                 let itemWidth = measure(item)
-                let outerTop = position.group.offset + position.top
+                var outerTop = position.group.offset + position.top
+                if box.isShapeMarker {
+                    outerTop += position.baseline - position.top - box.frame.height - box.margin.vertical
+                }
                 box.frame.origin = CGPoint(x: x + box.margin.left, y: outerTop + box.margin.top)
                 var ancestor = clipsBackgroundsToText ? item.contextBefore : nil
                 while let inline = ancestor {
@@ -2208,7 +2217,7 @@ private struct InlineLineAccumulator {
             if case .edge(_, let context, _) = item {
                 _ = place(context.box, context: context.parent, atomic: false)
             } else {
-                _ = place(item.box, context: item.context, atomic: item.isAtomic)
+                _ = place(item.box, context: item.context, atomic: item.isAtomic && !item.box.isShapeMarker)
             }
         }
         var height = root.height

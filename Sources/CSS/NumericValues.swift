@@ -318,6 +318,10 @@ enum CSSPropertyValue {
             return normalizedBackgroundImages(input)
         case "transform":
             return normalizedTransform(input)
+        case "list-style-type", "list-style-position", "list-style-image":
+            return normalizedListStyle(input, for: name)
+        case "counter-reset", "counter-increment", "counter-set":
+            return CounterChange.normalized(input, for: name)
         default:
             return input
         }
@@ -344,7 +348,7 @@ enum CSSPropertyValue {
         "vb", "vh", "vi", "vmax", "vmin", "vw",
     ]
 
-    private static func isASCIIInteger(_ input: String) -> Bool {
+    static func isASCIIInteger(_ input: String) -> Bool {
         let bytes = input.utf8
         var i = bytes.startIndex
         let end = bytes.endIndex

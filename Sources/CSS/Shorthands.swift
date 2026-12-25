@@ -88,7 +88,8 @@ extension CSSParser {
             output.append(declaration("overflow-y", axes[axes.count - 1]))
         case "overflow-x", "overflow-y", "text-overflow", "float", "image-rendering", "object-position",
             "object-fit", "box-decoration-break", "overflow-wrap", "word-break", "line-break", "hyphens",
-            "hyphenate-character":
+            "hyphenate-character", "list-style-type", "list-style-position", "list-style-image", "counter-reset",
+            "counter-increment", "counter-set":
             guard let value = CSSPropertyValue.normalized(value, for: name) else { return }
             output.append(declaration(name, value))
         case "filter", "aspect-ratio":
@@ -99,6 +100,10 @@ extension CSSParser {
                     || (name == "filter" ? CSSColorFilter.parse(value) != nil : CSSAspectRatio(value) != nil)
             else { return }
             output.append(declaration(name, value))
+        case "list-style":
+            if expandPendingOrWide(longhands: listStyleLonghands) { return }
+            guard let values = listStyleValues(value) else { return }
+            output.append(contentsOf: zip(listStyleLonghands, values).map(declaration))
         case "outline":
             if expandPendingOrWide(longhands: ["outline-width", "outline-style", "outline-color"]) { return }
             output.append(contentsOf: outline(values: splitWhitespace(value), make: declaration))
@@ -186,7 +191,10 @@ extension CSSParser {
                     make: declaration
                 )
             )
-        case "padding-inline-start": output.append(declaration("padding-left", value))
+        case "padding-inline-start":
+            var start = declaration("padding-left", value)
+            start.isInlineStart = true
+            output.append(start)
         case "padding-inline-end": output.append(declaration("padding-right", value))
         case "padding-block-start": output.append(declaration("padding-top", value))
         case "padding-block-end": output.append(declaration("padding-bottom", value))
