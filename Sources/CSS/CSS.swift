@@ -662,6 +662,8 @@ public struct StyleSheet: Sendable {
         fileprivate var scopedRules: [ScopedRules] = []
         fileprivate let inline: [Declaration]
         fileprivate let presentation: [Declaration]
+        fileprivate let isHTMLTable: Bool
+        fileprivate let quirksMode: Bool
         /// The element is collapsed, or the shared index hides it. Rules of the index have no number
         /// among those of the sheet.
         fileprivate var isHidden = false
@@ -672,7 +674,8 @@ public struct StyleSheet: Sendable {
         /// Source order uniquely identifies a selector within one indexed sheet.
         /// Element-specific declarations and additional scopes need their own cascade.
         package func matchesSameRules(as other: MatchedRules) -> Bool {
-            scope == other.scope && isHidden == other.isHidden && scopedRules.isEmpty
+            scope == other.scope && isHidden == other.isHidden && isHTMLTable == other.isHTMLTable
+                && quirksMode == other.quirksMode && scopedRules.isEmpty
                 && other.scopedRules.isEmpty
                 && inline.isEmpty && other.inline.isEmpty
                 && presentation.isEmpty && other.presentation.isEmpty
@@ -749,7 +752,9 @@ public struct StyleSheet: Sendable {
             scope: local == nil ? nil : scope,
             rules: ownRules,
             inline: pseudoElement == nil ? node.attributeList["style"].map(CSSParser.declarations) ?? [] : [],
-            presentation: pseudoElement == nil ? presentationDeclarations(node) : []
+            presentation: pseudoElement == nil ? presentationDeclarations(node) : [],
+            isHTMLTable: pseudoElement == nil && node.namespace == .html && node.tag == "table",
+            quirksMode: node.nodeDocument?.quirksMode == true
         )
         if !node.hidingReasons.isEmpty {
             result.isHidden = pseudoElement == nil
@@ -1068,6 +1073,21 @@ public struct StyleSheet: Sendable {
         if matched.isHidden, includes(Candidate.hiding.declaration) {
             candidates["display"] = [.hiding]
         }
+        // HTML §15.3.10: quirks-mode tables reset inherited typography and alignment.
+        if matched.isHTMLTable && matched.quirksMode {
+            for declaration in tableQuirksResetDeclarations where includes(declaration) {
+                candidates[declaration.name, default: []].append(
+                    Candidate(
+                        declaration: declaration,
+                        layer: .unlayered,
+                        inline: false,
+                        origin: .userAgent,
+                        specificity: 0,
+                        order: 0
+                    )
+                )
+            }
+        }
         // SVG 2 §6.6. Presentation attributes precede every author rule, including layered rules.
         for declaration in matched.presentation where includes(declaration) {
             candidates[declaration.name, default: []].append(
@@ -1192,6 +1212,21 @@ public struct StyleSheet: Sendable {
         }
 
         if matched.isHidden { record(.hiding) }
+        // HTML §15.3.10: quirks-mode tables reset inherited typography and alignment.
+        if matched.isHTMLTable && matched.quirksMode {
+            for declaration in tableQuirksResetDeclarations {
+                record(
+                    Candidate(
+                        declaration: declaration,
+                        layer: .unlayered,
+                        inline: false,
+                        origin: .userAgent,
+                        specificity: 0,
+                        order: 0
+                    )
+                )
+            }
+        }
         // SVG 2 §6.6. Presentation attributes precede every author rule, including layered rules.
         for declaration in matched.presentation {
             record(
@@ -1414,6 +1449,12 @@ public struct StyleSheet: Sendable {
             result["font-weight"],
             inheriting: parent["font-weight"]
         )
+        if matched.isHTMLTable, winners["text-align"] == nil,
+            let inherited = result["text-align"],
+            inherited == "-webkit-left" || inherited == "-webkit-right" || inherited == "-webkit-center"
+        {
+            result["text-align"] = "start"
+        }
         if result["text-align"] == "match-parent" {
             // CSS Text 3 §6.1. The direction of the parent decides the side.
             let inherited = parent["text-align"] ?? "start"
@@ -1912,6 +1953,12 @@ package struct UserActionMatcher {
         return changed
     }
 }
+
+private let tableQuirksResetDeclarations: [Declaration] =
+    ([
+        "font-weight", "font-style", "font-size", "line-height",
+        "white-space-collapse", "text-wrap-mode", "text-wrap-style", "text-align",
+    ] + CSSFontVariant.longhands).map { Declaration(name: $0, value: "initial", important: false) }
 
 private let imageProperties = ["background-image", "mask-image", "list-style-image"]
 

@@ -2104,18 +2104,6 @@ final class Engine {
             style["overflow-x"] = "hidden"
             style["overflow-y"] = "auto"
         }
-        if ["td", "th"].contains(source.tag) {
-            var ancestor = source.parent
-            while let current = ancestor, current.tag != "table" { ancestor = current.parent }
-            let padding = Double(ancestor?["cellpadding"] ?? "") ?? 1
-            for key in ["padding-left", "padding-top", "padding-right", "padding-bottom"] {
-                style[key] = style[key] ?? "\(padding)px"
-            }
-        }
-        if source.tag == "table", source["align"] == "center" {
-            style["margin-left"] = style["margin-left"] ?? "auto"
-            style["margin-right"] = style["margin-right"] ?? "auto"
-        }
         return style
     }
 
