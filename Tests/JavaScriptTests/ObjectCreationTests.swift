@@ -168,6 +168,41 @@ struct ObjectCreationTests {
         #expect(result.description == "1,3,4,0,1,6,8,9,2,6,41,43,44,2,41,2,4,5,2,2")
     }
 
+    @Test(
+        "a small object does not keep the room that a larger one of its constructor used",
+        arguments: [
+            "function (count) { add(this, count); }",
+            "class { constructor(count) { add(this, count); } }",
+            "class extends Base {}",
+            "class extends Base { constructor(count) { super(count); } }",
+            "function (count) { this.x = this.y = 0; delete this.x; delete this.y; add(this, count); }",
+        ]
+    )
+    func roomOfSmallInstances(constructor: String) throws {
+        let additions = (0..<40).map { "if (count > \($0)) object.n\($0) = \($0);" }.joined(separator: " ")
+        let context = JSContext()
+        let small = try context.evaluate(
+            """
+            function add(object, count) { \(additions) }
+            class Base { constructor(count) { add(this, count); } }
+            const Make = \(constructor), large = new Make(40), small = new Make(1);
+            small;
+            """
+        )
+        guard case .object(let small) = small else {
+            Issue.record("the constructor makes no object")
+            return
+        }
+        #expect(JSSlotBuffer.capacity(of: small.slotClass) <= 4)
+        let result = try context.evaluate(
+            """
+            small.a = 'a'; small.b = 'b'; small.c = 'c'; small.d = 'd';
+            Object.values(small).join() + '|' + Object.values(large).join();
+            """
+        )
+        #expect(result.description == "0,a,b,c,d|" + (0..<40).map(String.init).joined(separator: ","))
+    }
+
     @Test("results of iterators from scripts and from the engine have one shape")
     func iteratorResults() throws {
         let context = JSContext()

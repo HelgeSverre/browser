@@ -172,10 +172,12 @@ final class JSFunctionNode {
 
     var isOrdinaryConstructor: Bool { !isArrow && !isMethod && !isGenerator && !isAsync }
 
-    /// Learns from an object that `new` returns for this constructor. One that is used like a map says
-    /// nothing about the next.
+    /// Learns from an object that `new` returns for this constructor, and takes back room that it did
+    /// not need. An object that is used like a map says nothing about the next.
     func noteInstance(_ value: JSValue) {
-        guard case .object(let object) = value, !object.shape.isDictionary else { return }
+        guard case .object(let object) = value else { return }
+        object.trimSlots()
+        guard !object.shape.isDictionary else { return }
         let count = UInt8(clamping: object.shape.slotCount)
         if count != instanceSlots { instanceSlots = count }
     }

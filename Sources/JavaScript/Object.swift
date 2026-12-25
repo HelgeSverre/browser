@@ -357,7 +357,7 @@ public final class JSObject: CustomStringConvertible {
     private var slots: UnsafeMutablePointer<JSValue>?
     /// The identity of `shape`, or 0 while a cache must not remember where this object has a property.
     private(set) var shapeID: UInt32 = 0
-    private var slotClass: UInt8 = 0
+    private(set) var slotClass: UInt8 = 0
     /// Private fields, methods and accessors. Methods are data properties that are not writable.
     var privateElements = [JSPrivateName: JSProperty]()
     /// The time value of a `Date`.
@@ -1880,6 +1880,13 @@ extension JSObject {
     func reserveSlots(_ count: Int) {
         let used = Int(shape.slotCount)
         growSlots(from: used, toHold: used + count)
+    }
+
+    /// Gives back reserved room if the object uses less than half of it.
+    func trimSlots() {
+        var (buffer, sizeClass) = (slots, slotClass)
+        JSSlotBuffer.trim(&buffer, &sizeClass, slotCount: Int(shape.slotCount))
+        if sizeClass != slotClass { (slots, slotClass) = (buffer, sizeClass) }
     }
 
     /// Gives an object that has stored nothing the shape `next`, which has one slot for each value.

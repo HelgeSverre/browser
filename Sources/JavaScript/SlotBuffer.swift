@@ -66,6 +66,25 @@ enum JSSlotBuffer {
         sizeClass = larger
     }
 
+    /// Moves the first `count` values to the smallest buffer that holds them if less than half of a
+    /// larger one is in use.
+    static func trim(
+        _ slots: inout UnsafeMutablePointer<JSValue>?,
+        _ sizeClass: inout UInt8,
+        slotCount count: Int
+    ) {
+        guard let old = slots, capacity(of: sizeClass) > max(2 * count, 4) else { return }
+        let smaller = Self.sizeClass(for: count)
+        slots = nil
+        if smaller != 0 {
+            let buffer = allocate(smaller)
+            buffer.moveInitialize(from: old, count: count)
+            slots = buffer
+        }
+        free(old, sizeClass)
+        sizeClass = smaller
+    }
+
     /// Releases the first `count` values and frees the buffer.
     static func destroy(_ slots: UnsafeMutablePointer<JSValue>, _ sizeClass: UInt8, initialized count: Int) {
         slots.deinitialize(count: count)
