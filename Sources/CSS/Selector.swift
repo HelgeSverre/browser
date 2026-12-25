@@ -16,8 +16,8 @@ public struct ElementSelector: Sendable {
         guard source.first == ":" else { return nil }
         let doubleColon = source.hasPrefix("::")
         let identifier = String(source.dropFirst(doubleColon ? 2 : 1))
-        guard let name = cssUnescapeIdentifier(identifier)?.asciiLowercased,
-            pseudoElements.contains(name),
+        guard let written = cssUnescapeIdentifier(identifier)?.asciiLowercased,
+            case let name = pseudoElementAliases[written] ?? written, pseudoElements.contains(name),
             doubleColon || legacyPseudoElements.contains(name)
         else { return nil }
         return name
@@ -30,6 +30,10 @@ public struct ElementSelector: Sendable {
         guard !selectors.isEmpty else { return nil }
         self.selectors = selectors
     }
+
+    /// Whether the engine knows every part of the selectors. A list stays valid with an unknown
+    /// `::-webkit-` pseudo-element, but `@supports selector()` must not promise one.
+    var isSupported: Bool { !selectors.contains(where: \.isUnsupported) }
 
     /// Validates a selector list and serializes the syntax that CSSOM exposes.
     /// This is deliberately independent of matching, because callers can keep
@@ -368,6 +372,8 @@ struct Selector: Sendable {
     let attributeNames: Set<String>
     /// Whether the match depends on the scope or on the visited link as well as on the document.
     fileprivate let isContextual: Bool
+    /// A `::-webkit-` pseudo-element without a box here, which keeps the selector valid but unmatched.
+    let isUnsupported: Bool
     /// Names that ancestors of a matching element have. A rule can need more than these.
     let ancestorKeys: [AncestorFilter.Key]
     var isSlotted: Bool { slottedCompound != nil }
@@ -450,6 +456,7 @@ struct Selector: Sendable {
         userActions = parser.userActions
         attributeNames = parser.attributeNames
         isContextual = parser.isContextual
+        isUnsupported = parser.isUnsupported
         bucketKey = parser.slottedCompound?.bucketKey ?? parts.last?.bucketKey ?? .universal
         specificity = parts.reduce(0) { addingSpecificity($0, $1.specificity) }
         ancestorKeys = Self.ancestorKeys(of: parts)
@@ -951,6 +958,7 @@ private struct SelectorParser {
     var userActions: UserActionState = []
     var attributeNames = Set<String>()
     var isContextual = false
+    var isUnsupported = false
     var next: Character? { index < input.count ? input[index] : nil }
     var serialized: String?
 
@@ -1037,14 +1045,25 @@ private struct SelectorParser {
                 case ":":
                     let colon = index - 1
                     let pseudoElement = take(":")
-                    guard let name = identifier()?.lowercased() else { return [] }
+                    guard let written = identifier()?.lowercased() else { return [] }
+                    let aliases = pseudoElement ? pseudoElementAliases : pseudoClassAliases
+                    let name = aliases[written] ?? written
                     if pseudoElement && (name == "slotted" || name == "part") {
                         guard
                             parseShadowPseudoElement(name, from: colon, after: &verbatim, into: &part)
                         else { return [] }
+                    } else if pseudoElement, name.hasPrefix("-webkit-"), !pseudoElements.contains(name) {
+                        guard parseUnsupportedPseudoElement(name, from: colon, after: verbatim) else {
+                            return []
+                        }
+                        verbatim = index
+                        part.addSpecificity(1)
                     } else if pseudoElement || legacyPseudoElements.contains(name) {
                         guard depth == 0, pseudoElements.contains(name), next != "("
                         else { return [] }
+                        guard !written.hasPrefix("-webkit-") || parsePseudoElementState(of: name) else {
+                            return []
+                        }
                         self.pseudoElement = name
                         part.addSpecificity(1)
                     } else if slottedCompound != nil {
@@ -1070,6 +1089,8 @@ private struct SelectorParser {
                             if name != "where" {
                                 part.addSpecificity(list.lazy.map(\.specificity).max() ?? 0)
                             }
+                        } else if name == "-webkit-any" {
+                            guard parseWebkitAny(argument, into: &part) else { return [] }
                         } else if name == "host" || name == "host-context" {
                             guard parseHost(name, argument, into: &part) else { return [] }
                         } else if name == "has" {
@@ -1508,6 +1529,34 @@ private struct SelectorParser {
         return text.map { "\(pattern.serialized) of \($0)" }
     }
 
+    /// Compatibility §4.3. The class-like specificity does not depend on the argument.
+    private mutating func parseWebkitAny(_ argument: String, into part: inout Compound) -> Bool {
+        let list = Selector.list(argument, depth: depth + 1, allowsHas: allowsHas, parents: parents)
+        guard !list.isEmpty, list.allSatisfy({ $0.components.count == 1 }) else { return false }
+        includeDependencies(of: list)
+        part.conditions.append(.alternatives(list, negated: false))
+        part.addSpecificity(100)
+        return true
+    }
+
+    /// Selectors §3.6.4: an unknown `::-webkit-` name is valid, except as a function or in a list
+    /// that takes no pseudo-elements.
+    private mutating func parseUnsupportedPseudoElement(
+        _ name: String,
+        from colon: Int,
+        after verbatim: Int
+    ) -> Bool {
+        guard depth == 0, slottedCompound == nil, next != "(" else { return false }
+        isUnsupported = true
+        pseudoElement = name
+        serialized?.append(contentsOf: input[verbatim..<colon])
+        serialized?.append(contentsOf: String(input[colon..<index]).lowercased())
+        let states = index
+        guard parsePseudoElementState(of: name) else { return false }
+        serialized?.append(contentsOf: input[states..<index])
+        return true
+    }
+
     private mutating func includeState(of pseudoClass: String) {
         if ["scope", "link", "visited"].contains(pseudoClass) { isContextual = true }
     }
@@ -1523,7 +1572,49 @@ private struct SelectorParser {
         }
         return nil
     }
+
+    /// The states that may follow a `::-webkit-` pseudo-element. None of its parts tracks them, so
+    /// such a selector stays valid without a match.
+    private mutating func parsePseudoElementState(of pseudoElement: String) -> Bool {
+        guard NativeStackLimit().hasSpace else { return false }
+        while take(":") {
+            guard let name = identifier()?.asciiLowercased else { return false }
+            if name == "not", take("(") {
+                guard let argument = argument() else { return false }
+                for state in Selector.components(of: argument) {
+                    var nested = SelectorParser(input: Array(state), depth: depth + 1, allowsHas: false)
+                    guard nested.next == ":", nested.parsePseudoElementState(of: pseudoElement),
+                        nested.next == nil
+                    else { return false }
+                }
+            } else if pseudoElement.hasPrefix("-webkit-scrollbar") {
+                guard scrollbarStates.contains(name) else { return false }
+            } else {
+                guard userActionClasses[name] != nil else { return false }
+            }
+            isUnsupported = true
+        }
+        return true
+    }
 }
+
+/// Compatibility §4.4 and the names that pages still use next to their standard forms.
+private let pseudoElementAliases = [
+    "-webkit-file-upload-button": "file-selector-button",
+    "-webkit-input-placeholder": "placeholder",
+]
+
+private let pseudoClassAliases = [
+    "-webkit-any-link": "any-link",
+    "-webkit-autofill": "autofill",
+    "-webkit-full-screen": "fullscreen",
+]
+
+private let scrollbarStates: Set<String> = [
+    "active", "corner-present", "decrement", "disabled", "double-button", "enabled", "end",
+    "horizontal", "hover", "increment", "no-button", "single-button", "start", "vertical",
+    "window-inactive",
+]
 
 private let xmlLangAttribute = QualifiedName("lang", namespace: QualifiedName.xml, prefix: "xml")
 

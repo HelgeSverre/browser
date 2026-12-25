@@ -448,6 +448,39 @@ import Testing
         #expect(ElementSelector(validating: ":nth-of-type(2 of .a)") == nil)
     }
 
+    @Test func webkitNamesKeepTheirSelectorListValid() {
+        let field = Node(tag: "input", attributes: ["href": ""])
+        let link = Node(tag: "a", attributes: ["href": "/", "class": "x"])
+        for name in [
+            "::-webkit-slider-thumb", "::-webkit-foo:hover", "::-webkit-foo:not(:hover)",
+            "::-webkit-scrollbar-thumb:horizontal", "::part(x)::-webkit-foo", ":-webkit-autofill",
+            ":-webkit-full-screen", "::-webkit-input-placeholder", "::-webkit-file-upload-button",
+        ] {
+            let sheet = StyleSheet("input, \(name) { color: red }", viewportWidth: 100)
+            #expect(sheet.style(for: field)["color"] == "red", "\(name)")
+        }
+        for name in [
+            "::-moz-foo", "::-ms-clear", "::unknown", ":-webkit-slider-thumb", ":-moz-any-link",
+            "::-webkit-foo.x", "::-webkit-foo:checked", "::-webkit-foo(a)", "::slotted(a)::-webkit-foo",
+            "::-webkit-scrollbar:focus", "::placeholder:hover", ":-webkit-any()", ":-webkit-any(a b)",
+        ] {
+            #expect(ElementSelector(validating: "input, \(name)") == nil, "\(name)")
+        }
+        #expect(ElementSelector(":-webkit-any(a, b).x").matches(link))
+        #expect(ElementSelector(":-webkit-any-link").matches(link))
+        #expect(ElementSelector.serialized("a::-webkit-FOO") == "a::-webkit-foo")
+        #expect(StyleSheet.supportsCondition("selector(::-webkit-foo)") == false)
+        #expect(StyleSheet.supportsCondition("selector(::-webkit-input-placeholder)") == true)
+
+        let sheet = StyleSheet(
+            "::-webkit-input-placeholder { color: red } ::-webkit-input-placeholder:hover { color: blue }",
+            viewportWidth: 100
+        )
+        let placeholder = sheet.match(field, pseudoElement: "placeholder")
+        #expect(sheet.style(for: placeholder, inheriting: [:])["color"] == "red")
+        #expect(sheet.style(for: field)["color"] == nil)
+    }
+
     @Test func structuralSelectorsCountLiveElementSiblingsByNamespaceAndType() {
         let parent = Node(tag: "div")
         let first = Node(tag: "a")
