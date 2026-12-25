@@ -108,7 +108,7 @@ final class JSShape {
     var quietLookups: UInt8                           // uncached lookups since the last change, stops at 255
     let parent: JSShape?                              // strong
     let transition: JSTransition?
-    fileprivate var childCount: UInt32                // only for the 64-children threshold
+    fileprivate var childCount: UInt32                // all; children with origin .data are also counted alone
     fileprivate var lastChild: Unmanaged<JSShape>?
     fileprivate var children: JSShapeChildren?        // allocated for the second child
     func index(of key: JSShapeKey) -> Int?            // one probe, then `index < count`
@@ -213,7 +213,7 @@ struct JSLiteralPlan {                                // fixed, distinct, non-in
 - **Dictionary mode** starts in any of these cases:
   - another key is deleted
   - the 129th named key, or an index key at 16 or more entries
-  - a key of origin `.data` at 32 or more, or added to a shape that has 64 or more children and none for this key
+  - a key of origin `.data` at 32 or more, or added to a shape that has 64 or more children made for `.data` keys and none for this key. Children from source code do not count. A refused key counts towards the next prune
   - depth above 256
   - the object has no realm, or the realm's table is closed
   - `useDictionaryProperties()` is called: permanent objects, `makeConstructor`, host interface prototypes, objects with lazy schemas, the global object

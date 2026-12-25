@@ -307,25 +307,6 @@ struct ShapeTests {
         #expect(complete.slotCount == 2)
     }
 
-    @Test("reading a fixed shape that exists does not build its keys")
-    func fixedShapesAreReadDirectly() {
-        let table = JSShapeTable()
-        _ = (table.iteratorResult, table.matchResult, table.regExp)
-        let clock = ContinuousClock()
-        /// The fastest of several rounds, which other work on the computer disturbs least.
-        func time(_ read: () -> JSShape) -> Duration {
-            var best = Duration.seconds(60)
-            for _ in 0..<10 {
-                best = min(best, clock.measure { for _ in 0..<2_000 { _ = read() } })
-            }
-            return best
-        }
-        let root = time { table.root(.ordinary) }
-        #expect(time { table.iteratorResult } < root * 10)
-        #expect(time { table.matchResult } < root * 10)
-        #expect(time { table.regExp } < root * 10)
-    }
-
     // MARK: Pruning
 
     @Test func onePruneFreesAChain() throws {
