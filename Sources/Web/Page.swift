@@ -1541,8 +1541,8 @@ public final class Page {
         var sheets: [ObjectIdentifier: StyleSheetLoader.Loaded] = [:]
         for ((node, text), loaded) in zip(sheetNodes, loadedSheets) {
             sheets[ObjectIdentifier(node)] = loaded
-            if let text, let imports = loaded.imports {
-                authorSheets.setImports(imports, graph: loaded.graph, of: node, source: text)
+            if let text {
+                authorSheets.setImports(loaded.imports, graph: loaded.graph, of: node, source: text)
             }
         }
         let bridge = needsScripts ? try installScripts(policy: policy, session: session) : nil
@@ -2729,9 +2729,7 @@ public final class Page {
                             try executeInsertedScript(node, delivery: delivery, using: bridge)
                             return
                         }
-                        if node.tag == "link" {
-                            try finishStyleSheet(node, result: result, using: bridge)
-                        } else if node.tag == "img" {
+                        if node.tag == "img" {
                             refreshedLayout = finishImage(
                                 node,
                                 result: result,
@@ -2740,6 +2738,8 @@ public final class Page {
                         } else {
                             try executeInsertedScript(node, delivery: delivery, using: bridge)
                         }
+                    } styleSheet: { node, result in
+                        try self.finishStyleSheet(node, result: result, using: bridge)
                     }
                 }
             }
@@ -3222,23 +3222,57 @@ public final class Page {
 
     private func finishStyleSheet(
         _ node: Node,
-        result: Result<Response, Error>,
+        result: Result<DocumentLoader.LoadedStyleSheet, Error>,
         using bridge: ScriptBridge
     ) throws {
-        guard scripts === bridge, authorSheets.hasCurrentRequest(for: node) else { return }
-        if case .success(let response) = result, response.isStyleSheet {
-            recordElementTiming(response, initiator: "link")
-            let external = ExternalStyleSheet(response, client: (url, sandboxedOrigin))
-            activateStyleSheet(node, externalSheet: .init(node: node, external: external))
+        guard scripts === bridge else { return }
+        switch result {
+        case .success(.link(let loaded)):
+            guard authorSheets.hasCurrentRequest(for: node) else { return }
+            for transfer in loaded.transfers {
+                recordElementTiming(transfer.response, initiator: transfer.isImport ? "css" : "link")
+            }
+            guard let external = loaded.sheet else {
+                record(.resourceLoadFailure)
+                try node.dispatchEvent(DOMEvent(type: "error"))
+                return
+            }
+            if loaded.failed { record(.resourceLoadFailure) }
+            activateStyleSheet(
+                node,
+                externalSheet: .init(
+                    node: node,
+                    external: external,
+                    imports: loaded.imports,
+                    graph: loaded.graph
+                )
+            )
             bridge.needsLayout = true
             try node.dispatchEvent(DOMEvent(type: "load"))
-            return
+        case .success(.style(let source, let loaded)):
+            guard authorSheets.hasCurrentStyleRequest(for: node, source: source) else { return }
+            for transfer in loaded.transfers {
+                recordElementTiming(transfer.response, initiator: "css")
+            }
+            if loaded.failed { record(.resourceLoadFailure) }
+            if let imports = loaded.imports {
+                authorSheets.setImports(imports, graph: loaded.graph, of: node, source: source)
+                authorSheets.invalidate()
+                if !authorSheets.hasRuleEdit(for: node) {
+                    bridge.styleSheetObjects[ObjectIdentifier(node)] = nil
+                }
+                bridge.needsLayout = true
+            }
+        case .failure(let error):
+            if node.tag == "link" {
+                guard authorSheets.hasCurrentRequest(for: node) else { return }
+                if let statusError = error as? HTTPStatusError {
+                    recordElementTiming(statusError.response, initiator: "link")
+                }
+                record(.resourceLoadFailure)
+                try node.dispatchEvent(DOMEvent(type: "error"))
+            }
         }
-        if case .failure(let error as HTTPStatusError) = result {
-            recordElementTiming(error.response, initiator: "link")
-        }
-        record(.resourceLoadFailure)
-        try node.dispatchEvent(DOMEvent(type: "error"))
     }
 
     private func executeInsertedScript(
@@ -3329,6 +3363,7 @@ public final class Page {
         switch node.tag {
         case "style":
             activateStyleSheet(node)
+            bridge.needsLayout = true
         case "meta":
             bridge.policy.applyParserPolicy(node)
         case "script":
