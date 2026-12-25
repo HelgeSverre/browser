@@ -48,14 +48,33 @@ package final class PreparedLayout {
                 SVGBounds(box, in: nil, engine: engine).requestFonts()
                 return
             }
-            guard box.fontCascade.hasPendingFaces else { return }
             let text: String
-            if box.node.tag == "#text", !box.isCollapsibleWhitespace {
-                text = box.textTransform.apply(to: box.node.data)
-            } else if box.usesTextControl {
-                text = box.textControlContent.text
+            if box.usesTextControl {
+                let content = box.textControlContent
+                if content.placeholder {
+                    let placeholder = TextControlPlaceholderStyle(
+                        box: box,
+                        sheet: engine.sheet,
+                        viewport: engine.viewport,
+                        fonts: engine.fonts,
+                        scale: engine.scale
+                    )
+                    if placeholder.fontCascade.hasPendingFaces {
+                        placeholder.fontCascade.requestFonts(
+                            in: placeholder.textTransform.apply(to: content.text)
+                        )
+                    }
+                    return
+                }
+                guard box.fontCascade.hasPendingFaces else { return }
+                text = content.text
             } else {
-                return
+                guard box.fontCascade.hasPendingFaces else { return }
+                if box.node.tag == "#text", !box.isCollapsibleWhitespace {
+                    text = box.textTransform.apply(to: box.node.data)
+                } else {
+                    return
+                }
             }
             box.fontCascade.requestFonts(in: text)
         }

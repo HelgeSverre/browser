@@ -815,6 +815,90 @@ extension ScriptBridge {
                 return .string(serializedCSSIdentifier(identifier))
             }
         )
+        css["registerProperty"] = .object(
+            context.makeHostFunction("registerProperty", length: 1) { [weak self] arguments in
+                guard let self else { throw JSError.host("Context closed") }
+                guard let definition = arguments.first, case .object = definition else {
+                    throw JSError.type("CSS.registerProperty requires a PropertyDefinition object")
+                }
+                let rawInherits = try self.context.property("inherits", of: definition)
+                if case .undefined = rawInherits {
+                    throw JSError.type("PropertyDefinition.inherits is required")
+                }
+                let inherits = rawInherits.isTruthy
+
+                let rawInitial = try self.context.property("initialValue", of: definition)
+                let initialValue: String?
+                if case .undefined = rawInitial {
+                    initialValue = nil
+                } else {
+                    initialValue = try self.context.string(rawInitial)
+                }
+
+                let rawName = try self.context.property("name", of: definition)
+                if case .undefined = rawName {
+                    throw JSError.type("PropertyDefinition.name is required")
+                }
+                let name = try self.context.string(rawName)
+
+                let rawSyntax = try self.context.property("syntax", of: definition)
+                let syntaxString: String
+                if case .undefined = rawSyntax {
+                    syntaxString = "*"
+                } else {
+                    syntaxString = try self.context.string(rawSyntax)
+                }
+
+                guard PropertyRegistration.isValidCustomPropertyName(name) else {
+                    throw JSHostException(
+                        "SyntaxError",
+                        "'\(name)' is not a valid custom property name"
+                    )
+                }
+                guard self.registeredProperties[name] == nil else {
+                    throw JSHostException(
+                        "InvalidModificationError",
+                        "The custom property '\(name)' is already registered"
+                    )
+                }
+                guard let syntax = PropertySyntax(unquoted: syntaxString) else {
+                    throw JSHostException(
+                        "SyntaxError",
+                        "'\(syntaxString)' is not a valid syntax definition"
+                    )
+                }
+                if syntax == .universal {
+                    if let initialValue, !PropertyRegistration.hasValidUniversalValue(initialValue) {
+                        throw JSHostException(
+                            "SyntaxError",
+                            "'\(initialValue)' is not a valid initialValue for universal syntax"
+                        )
+                    }
+                } else {
+                    guard initialValue != nil else {
+                        throw JSHostException(
+                            "SyntaxError",
+                            "initialValue is required for non-universal syntax '\(syntaxString)'"
+                        )
+                    }
+                }
+                guard
+                    let registration = PropertyRegistration(
+                        unquotedSyntax: syntaxString,
+                        inherits: inherits,
+                        initialValue: initialValue
+                    )
+                else {
+                    throw JSHostException(
+                        "SyntaxError",
+                        "Invalid initialValue for syntax '\(syntaxString)'"
+                    )
+                }
+                self.registeredProperties[name] = registration
+                self.registeredPropertiesDidChange?()
+                return .undefined
+            }
+        )
         typedOM.installFactories(on: css)
 
         let base = context.installHostInterface("StyleSheet") { interface in

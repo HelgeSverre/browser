@@ -26,6 +26,34 @@ extension Node {
     }
 }
 
+/// Intrinsic sizing keywords accepted across width/height and min/max properties.
+enum IntrinsicSizeKeyword: Equatable {
+    case minContent
+    case maxContent
+    case fitContent
+    case fitContentLimit(String)
+    case stretch
+
+    init?(_ raw: String) {
+        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch value {
+        case "min-content", "-webkit-min-content", "-moz-min-content":
+            self = .minContent
+        case "max-content", "-webkit-max-content", "-moz-max-content":
+            self = .maxContent
+        case "fit-content", "-webkit-fit-content", "-moz-fit-content":
+            self = .fitContent
+        case "stretch", "-webkit-fill-available", "-moz-available":
+            self = .stretch
+        default:
+            guard value.hasPrefix("fit-content("), value.hasSuffix(")") else { return nil }
+            let inner = String(value.dropFirst(12).dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !inner.isEmpty else { return nil }
+            self = .fitContentLimit(inner)
+        }
+    }
+}
+
 extension Box {
     /// Whether neither the style nor an attribute sets the size of the box along an axis.
     func isAutomatic(_ axis: String) -> Bool {

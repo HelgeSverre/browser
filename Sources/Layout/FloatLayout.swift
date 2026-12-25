@@ -73,7 +73,11 @@ extension Box {
         // and passes a definite height basis to each in-flow item.
         for child in children where !child.outOfFlow {
             let basis = child["flex-basis"]
-            if !basis.isEmpty, basis != "auto", basis != "content" { return true }
+            if !basis.isEmpty, basis != "auto", basis != "content",
+                basis != "min-content", basis != "max-content", basis != "fit-content"
+            {
+                return true
+            }
             let grow = child["flex-grow"]
             if !grow.isEmpty, grow != "0" { return true }
             let shorthand = child["flex"]
@@ -85,12 +89,21 @@ extension Box {
         return false
     }
 
+    private var hasNonStartAlignContent: Bool {
+        let raw = self["align-content"].trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return false }
+        switch BoxAlignment(raw).position {
+        case "normal", "stretch", "start", "flex-start", "baseline", "first baseline": return false
+        default: return true
+        }
+    }
+
     private var canReuseAtCurrentHeight: Bool {
         guard !isReplaced, preferredRatio == nil, containment != .both,
             select == nil, !usesTextControl, nativeControlSize == nil
         else { return false }
         if display == "block" {
-            return !isFlowButton && hasNoPercentageHeightInFlowDescendants()
+            return !isFlowButton && !hasNonStartAlignContent && hasNoPercentageHeightInFlowDescendants()
         }
         if isGrid {
             guard hasDefaultMinHeight, overflowExtent.height == 0, !gridRowsDependOnDefiniteHeight else {
@@ -122,7 +135,9 @@ extension Box {
         else { return false }
 
         if display == "block" {
-            guard !isFlowButton, hasNoPercentageHeightInFlowDescendants() else { return false }
+            guard !isFlowButton, !hasNonStartAlignContent, hasNoPercentageHeightInFlowDescendants() else {
+                return false
+            }
             if frame.height == targetHeight { return true }
             guard targetHeight > frame.height, overflowExtent.height == 0,
                 hasAutoHeight, hasNoMaxHeight
@@ -287,7 +302,12 @@ extension Engine {
                 origin = layoutBesideFloats(child, in: context, height: height, parent: placement)
             } else {
                 layout(child, width: width, height: height, parent: placement)
-                origin = CGPoint(x: child.margin.left, y: placement.top)
+                let x = Self.blockHorizontalOffset(
+                    for: child,
+                    textAlign: box["text-align"],
+                    availableWidth: width
+                )
+                origin = CGPoint(x: x, y: placement.top)
             }
             let top = origin.y
             adjoining = joinsStart ? AdjoiningMargins() : placement.start
@@ -543,12 +563,29 @@ extension Engine {
         }
     }
 
-    fileprivate func clearMode(of box: Box) -> ClearMode {
+    func clearMode(of box: Box) -> ClearMode {
         switch box["clear"].lowercased() {
         case "left", "inline-start": return .left
         case "right", "inline-end": return .right
         case "both": return .both
         default: return .none
+        }
+    }
+
+    /// HTML §15.3.4: `-webkit-center` and `-webkit-right` align non-auto-margin block children.
+    fileprivate static func blockHorizontalOffset(
+        for child: Box,
+        textAlign: String,
+        availableWidth: Double
+    ) -> Double {
+        let leftAuto = child["margin-left"] == "auto"
+        let rightAuto = child["margin-right"] == "auto"
+        guard !leftAuto, !rightAuto else { return child.margin.left }
+        let free = max(0, availableWidth - child.frame.width - child.margin.horizontal)
+        switch textAlign.lowercased() {
+        case "-webkit-center": return child.margin.left + (free / 2).layoutUnit()
+        case "-webkit-right": return child.margin.left + free
+        default: return child.margin.left
         }
     }
 }

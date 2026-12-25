@@ -42,6 +42,8 @@ extension Engine {
         guard
             let outer = box.stretchedHeight
                 ?? box.dimension("height", height ?? 0, percentagesAreAuto: height == nil)
+                ?? (IntrinsicSizeKeyword(box["height"]) == .stretch
+                    ? height.map { max(box.extras.height, $0 - box.margin.vertical) } : nil)
         else { return nil }
         let limits = box.heightLimits(in: height)
         return max(limits.lowerBound, min(outer, limits.upperBound)) - box.extras.height

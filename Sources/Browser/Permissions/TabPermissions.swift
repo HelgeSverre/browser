@@ -80,6 +80,7 @@ final class TabPermissions: @unchecked Sendable {
 
     private let lock = NSLock()
     private var answers = Answers()
+    private var observers: [UUID: @Sendable () -> Void] = [:]
     private let ledger: PermissionLedger
     private let automation: AutomationPermissions
     @MainActor private(set) var pending: [Request] = []
@@ -93,7 +94,7 @@ final class TabPermissions: @unchecked Sendable {
     ) {
         self.automation = automation
         ledger = PermissionLedger(remembered)
-        ledger.onChange = { [weak self] in self?.onChange?() }
+        ledger.onChange = { [weak self] in self?.notifyMainActorChange() }
     }
 
     // MARK: - Asked from a page, on any thread
@@ -199,27 +200,44 @@ final class TabPermissions: @unchecked Sendable {
 
     /// A capture ended. An answer given for one visit covers camera and microphone only while they run.
     func ended(_ capability: SiteCapability, origin: String) {
-        lock.withLock {
-            guard let count = answers.live[origin]?[capability] else { return }
+        let cleared = lock.withLock { () -> Bool? in
+            guard let count = answers.live[origin]?[capability] else { return nil }
             if count > 1 {
                 answers.live[origin]?[capability] = count - 1
-                return
+                return false
             }
             answers.live[origin]?[capability] = nil
             if answers.live[origin]?.isEmpty == true { answers.live[origin] = nil }
             if capability == .camera || capability == .microphone {
+                let hadVisitAnswer = answers.visit[origin]?[capability] != nil
                 answers.visit[origin]?[capability] = nil
+                return hadVisitAnswer
             }
+            return false
         }
-        notify()
+        guard let cleared else { return }
+        if cleared {
+            notifyStateChange()
+        } else {
+            notify()
+        }
     }
 
     /// Withdraws an answer given during this visit, for instance when macOS refuses the device.
     func withdraw(_ capabilities: [SiteCapability], origin: String) {
-        lock.withLock {
-            for capability in capabilities { answers.visit[origin]?[capability] = nil }
+        let cleared = lock.withLock { () -> Bool in
+            var removed = false
+            for capability in capabilities {
+                if answers.visit[origin]?[capability] != nil { removed = true }
+                answers.visit[origin]?[capability] = nil
+            }
+            return removed
         }
-        notify()
+        if cleared {
+            notifyStateChange()
+        } else {
+            notify()
+        }
     }
 
     /// The unique identifier of the device the user picked in a prompt.
@@ -281,7 +299,7 @@ final class TabPermissions: @unchecked Sendable {
         }
         for completion in request.answers { completion(allow ? .granted : .denied) }
         settleDecided()
-        onChange?()
+        notifyMainActorChange()
     }
 
     /// Completes a choice request with the option at `index`.
@@ -309,13 +327,13 @@ final class TabPermissions: @unchecked Sendable {
             answers.refused[origin]?.remove(capability)
         }
         if let stored = capability.stored { ledger.set(answer, for: stored, site: origin) }
-        onChange?()
+        notifyMainActorChange()
     }
 
     /// An automation client changed its answers. Requests it now decides stop waiting.
     @MainActor func automationChanged() {
         settleDecided()
-        onChange?()
+        notifyMainActorChange()
     }
 
     /// Completes the waiting requests that no longer need the user.
@@ -346,7 +364,7 @@ final class TabPermissions: @unchecked Sendable {
         let stale = pending.filter { $0.epoch < epoch }
         pending.removeAll { $0.epoch < epoch }
         stale.forEach(finish)
-        onChange?()
+        notifyMainActorChange()
     }
 
     /// The tab shows no document any more. Every answer for the visit and every waiting request ends.
@@ -361,7 +379,7 @@ final class TabPermissions: @unchecked Sendable {
         let waiting = pending
         pending.removeAll()
         waiting.forEach(finish)
-        onChange?()
+        notifyMainActorChange()
     }
 
     @MainActor private func enqueue(_ request: Request) {
@@ -380,6 +398,31 @@ final class TabPermissions: @unchecked Sendable {
     @MainActor private func finish(_ request: Request) {
         for completion in request.answers { completion(.prompt) }
         request.choice?(nil)
+    }
+
+    func addObserver(_ handler: @escaping @Sendable () -> Void) -> UUID {
+        let token = UUID()
+        lock.withLock { observers[token] = handler }
+        return token
+    }
+
+    func removeObserver(_ token: UUID) {
+        lock.withLock { _ = observers.removeValue(forKey: token) }
+    }
+
+    private func notifyObservers() {
+        let snapshot = lock.withLock { Array(observers.values) }
+        for handler in snapshot { handler() }
+    }
+
+    private func notifyStateChange() {
+        notifyObservers()
+        notify()
+    }
+
+    @MainActor private func notifyMainActorChange() {
+        notifyObservers()
+        onChange?()
     }
 
     private func notify() {

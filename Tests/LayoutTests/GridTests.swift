@@ -1512,6 +1512,164 @@ struct GridTests {
         #expect(measure("minmax(max-content, min-content)", constraint: .maxContent) == 80)
     }
 
+    @Test(
+        "Named grid lines handle multi-name brackets, repeat(), occurrences, spans, and implicit area edges"
+    )
+    func namedGridLinesAndSpans() {
+        let engine = makeEngine()
+        let grid = box(
+            "div",
+            style: [
+                "display": "grid",
+                "grid-template-columns": "[outer main-start] 20px repeat(2, [mid nav] 30px [end]) [main-end]",
+                "grid-template-rows": "[top] 15px [bottom]",
+            ],
+            engine: engine
+        )
+        let a = box(
+            "div",
+            style: ["grid-column": "main-start / main-end", "grid-row": "top / bottom"],
+            engine: engine,
+            parent: grid
+        )
+        let b = box(
+            "div",
+            style: ["grid-column": "nav 2 / end 2", "grid-row": "1"],
+            engine: engine,
+            parent: grid
+        )
+        let c = box(
+            "div",
+            style: ["grid-column": "1 / span 2 nav", "grid-row": "1"],
+            engine: engine,
+            parent: grid
+        )
+        let d = box("div", style: ["grid-column": "main", "grid-row": "1"], engine: engine, parent: grid)
+        let e = box(
+            "div",
+            style: ["grid-column": "-1 mid / main-end", "grid-row": "1"],
+            engine: engine,
+            parent: grid
+        )
+        let f = box(
+            "div",
+            style: ["grid-column": "span nav / -1", "grid-row": "1"],
+            engine: engine,
+            parent: grid
+        )
+        grid.children = [a, b, c, d, e, f]
+        _ = engine.grid(grid, width: 200, height: nil)
+
+        // Tracks: col 0 = 20px [outer main-start], col 1 = 30px [mid nav], col 2 = 30px [end mid nav], end line = [end main-end]
+        #expect(a.frame.minX == 0 && a.frame.width == 80 && a.frame.height == 15)
+        #expect(b.frame.minX == 50 && b.frame.width == 30)
+        #expect(c.frame.minX == 0 && c.frame.width == 50)
+        #expect(d.frame.minX == 0 && d.frame.width == 80)
+        #expect(e.frame.minX == 50 && e.frame.width == 30)
+        #expect(f.frame.minX == 50 && f.frame.width == 30)
+    }
+
+    @Test("Multi-track grid-auto-columns and grid-auto-rows cycle in both positive and negative indices")
+    func multiTrackImplicitGrids() {
+        let engine = makeEngine()
+        let grid = box(
+            "div",
+            style: [
+                "display": "grid",
+                "grid-template-columns": "50px",
+                "grid-auto-columns": "10px 20px 30px",
+                "grid-auto-rows": "12px 24px",
+            ],
+            engine: engine
+        )
+        // Explicit col 0 (line 1..2) = 50px; negative implicit cols cycle backward from 30px:
+        // line -1 = 1, -2 = 0 (50px), -3 = -1 (30px), -4 = -2 (20px), -5 = -3 (10px).
+        let neg1 = box(
+            "div",
+            style: ["grid-column": "-2 / -1", "grid-row": "1"],
+            engine: engine,
+            parent: grid
+        )
+        let neg2 = box(
+            "div",
+            style: ["grid-column": "-3 / -2", "grid-row": "1"],
+            engine: engine,
+            parent: grid
+        )
+        let neg3 = box(
+            "div",
+            style: ["grid-column": "-4 / -3", "grid-row": "1"],
+            engine: engine,
+            parent: grid
+        )
+        let neg4 = box(
+            "div",
+            style: ["grid-column": "-5 / -4", "grid-row": "1"],
+            engine: engine,
+            parent: grid
+        )
+        let exp = box("div", style: ["grid-column": "1 / 2", "grid-row": "1"], engine: engine, parent: grid)
+        let pos1 = box("div", style: ["grid-column": "2 / 3", "grid-row": "2"], engine: engine, parent: grid)
+        let pos2 = box("div", style: ["grid-column": "3 / 4", "grid-row": "3"], engine: engine, parent: grid)
+        let pos3 = box("div", style: ["grid-column": "4 / 5", "grid-row": "4"], engine: engine, parent: grid)
+        grid.children = [neg1, neg2, neg3, neg4, exp, pos1, pos2, pos3]
+        _ = engine.grid(grid, width: 400, height: nil)
+
+        #expect(neg1.frame.width == 50)
+        #expect(neg2.frame.width == 30)
+        #expect(neg3.frame.width == 20)
+        #expect(neg4.frame.width == 10)
+        #expect(exp.frame.width == 50)
+        #expect(pos1.frame.width == 10 && pos1.frame.height == 24)
+        #expect(pos2.frame.width == 20 && pos2.frame.height == 12)
+        #expect(pos3.frame.width == 30 && pos3.frame.height == 24)
+    }
+
+    @Test func gridAutoMarginsAbsorbFreeSpaceAndSuppressStretch() throws {
+        let document = HTMLParser.parse(
+            """
+            <!DOCTYPE html>
+            <html><body>
+              <div id="grid">
+                <div id="center"></div>
+                <div id="end-x"></div>
+                <div id="end-y"></div>
+                <div id="auto-size">hi</div>
+                <div id="overflow"></div>
+              </div>
+            </body></html>
+            """
+        )
+        let css = """
+            body { margin: 0; }
+            #grid { display: grid; grid-template-columns: repeat(5, 100px); grid-auto-rows: 80px; }
+            #center { width: 40px; height: 20px; margin: auto; justify-self: start; align-self: start; }
+            #end-x { width: 40px; height: 20px; margin-left: auto; margin-right: 10px; justify-self: start; }
+            #end-y { width: 40px; height: 20px; margin-top: auto; margin-bottom: 5px; align-self: start; }
+            #auto-size { margin: auto; }
+            #overflow { width: 130px; height: 90px; margin: auto; }
+            """
+        let result = LayoutEngine.render(document, css: css, viewport: CGSize(width: 600, height: 200))
+        func frame(_ id: String) throws -> CGRect {
+            let node = try #require(document.descendants.first { $0["id"] == id })
+            return try #require(result.frames[ObjectIdentifier(node)])
+        }
+
+        // Dual-axis auto margins center inside (0, 0, 100, 80), beating justify-self/align-self: start.
+        #expect(try frame("center") == CGRect(x: 30, y: 30, width: 40, height: 20))
+        // Single-side margin-left: auto pushes against margin-right: 10px in cell (100, 0, 100, 80).
+        #expect(try frame("end-x") == CGRect(x: 150, y: 0, width: 40, height: 20))
+        // Single-side margin-top: auto pushes against margin-bottom: 5px in cell (200, 0, 100, 80).
+        #expect(try frame("end-y") == CGRect(x: 200, y: 55, width: 40, height: 20))
+        // Auto margins suppress stretch on both axes when width/height are auto.
+        let autoSized = try frame("auto-size")
+        #expect(autoSized.width < 100 && autoSized.height < 80)
+        #expect(abs((autoSized.minX - 300) - (400 - autoSized.maxX)) <= 1)
+        #expect(abs(autoSized.minY - (80 - autoSized.maxY)) <= 1)
+        // Negative free space collapses auto margins to 0 without shifting negative.
+        #expect(try frame("overflow") == CGRect(x: 400, y: 0, width: 130, height: 90))
+    }
+
     private func makeEngine() -> Engine {
         Engine(
             viewport: CGSize(width: 400, height: 300),

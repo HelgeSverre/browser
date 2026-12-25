@@ -101,7 +101,9 @@ extension Box {
     var usesFixedTableLayout: Bool {
         guard self["table-layout"].lowercased() == "fixed" else { return false }
         let width = self["width"].lowercased()
-        return width.isEmpty ? tableSize("width", basis: 0) != nil : width != "auto" && width != "max-content"
+        return width.isEmpty
+            ? tableSize("width", basis: 0) != nil
+            : width != "auto" && IntrinsicSizeKeyword(width) != .maxContent
     }
 
     /// The length or percentage that sizes a part of a table. Without a declaration, the HTML

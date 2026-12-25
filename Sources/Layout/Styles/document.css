@@ -38,7 +38,11 @@ slot {
     direction: rtl;
 }
 
-center, caption {
+center {
+    text-align: -webkit-center;
+}
+
+caption {
     text-align: center;
 }
 
