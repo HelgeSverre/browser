@@ -137,7 +137,8 @@ public final class Page {
     /// What the content blocker hides here. Known before the first paint, so that nothing moves later.
     private var userStyles: UserStyles?
     private var proceduralHiding: ProceduralHiding?
-    private var composedSheet: (inputs: [SheetCacheKey], sheet: StyleSheet)?
+    private var composedSheet:
+        (inputs: [SheetCacheKey], registered: [String: PropertyRegistration], sheet: StyleSheet)?
     private var shadowSheets: [[StyleSheetContent]: StyleSheet] = [:]
     package private(set) var authorSheetParseCount = 0
     private(set) var screenMetrics = ScreenMetrics(size: .zero)
@@ -218,7 +219,9 @@ public final class Page {
             scopes[id] = sheet
         }
         shadowSheets = active
+        let registered = scripts?.registeredProperties ?? [:]
         return (scopes.isEmpty ? main : main.withShadowSheets(scopes))
+            .registering(registered)
             .preferring(dark: mediaPreferences.dark)
     }
 
@@ -292,7 +295,8 @@ public final class Page {
         linkedSheetPreparation = nil
         parsedAuthorSheets = parsedAuthorSheets.filter { active.contains($0.key) }
 
-        if let composedSheet, composedSheet.inputs == inputs {
+        let registered = scripts?.registeredProperties ?? [:]
+        if let composedSheet, composedSheet.inputs == inputs, composedSheet.registered == registered {
             return resizedToViewport(composedSheet.sheet)
         }
         documentFonts?.referrers.removeAll(keepingCapacity: true)
@@ -315,8 +319,8 @@ public final class Page {
             scriptingEnabled: scriptingEnabled,
             viewportWidth: viewportWidth,
             viewportHeight: viewportHeight
-        )
-        composedSheet = (inputs, sheet)
+        ).registering(registered)
+        composedSheet = (inputs, registered, sheet)
         return sheet
     }
 
@@ -1927,6 +1931,9 @@ public final class Page {
         bridge.animations.syncAnimations = { [weak self] scope in
             self?.syncAnimations(for: scope)
         }
+        bridge.registeredPropertiesDidChange = { [weak self] in
+            self?.invalidateRegisteredProperties()
+        }
         requestedHidden = visibility.hidden
         bridge.documentHidden = requestedHidden
         bridge.performance.recordVisibility(hidden: requestedHidden, at: 0)
@@ -2209,6 +2216,15 @@ public final class Page {
         while let parent = root.embeddingFrame?.parent { root = parent }
         guard root.fullscreenDisplayMode != root.isFullscreen else { return }
         root.updateFullscreenDisplayMode(root.isFullscreen)
+    }
+
+    private func invalidateRegisteredProperties() {
+        composedSheet = nil
+        shadowSheets.removeAll()
+        computedStyles.removeAll()
+        hiddenStyleRoots.removeAll()
+        preparedLayout = nil
+        clientGeometry?.invalidate(reason: "registerProperty")
     }
 
     private func invalidateMediaPreferences(

@@ -252,6 +252,9 @@ final class ScriptBridge {
     lazy var ruleInterfaces = RuleInterfaces(self)
     lazy var styleDeclarationPrototype = installStyleDeclarationPrototype()
     lazy var sheetPrototype = installStyleSheets()
+    /// Script-registered custom properties from `CSS.registerProperty()`.
+    var registeredProperties: [String: PropertyRegistration] = [:]
+    var registeredPropertiesDidChange: (() -> Void)?
     /// The `document.fonts` of the document that this window shows, once a script has read it.
     weak var documentFontFaces: ScriptFontFaceSet?
     lazy var typedOM = TypedOMInterfaces(self)
@@ -1027,6 +1030,7 @@ final class ScriptBridge {
         closeStorage()
         clipboardChanges.removeAll { _ in true }
         deliverClipboardChange = nil
+        registeredPropertiesDidChange = nil
         fetches.cancelAll()
         rtcConnections.discard()
         for queue in mediaRequests { queue.cancelAll() }

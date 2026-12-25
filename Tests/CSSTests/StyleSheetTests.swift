@@ -1899,6 +1899,28 @@ struct StyleSheetTests {
         // Inside `.hole`, the `.inner` donut excludes `excluded`, so `.outer` wins over unscoped `p`.
         #expect(sheet.style(for: excluded)["color"] == "red")
     }
+
+    @Test func scriptPropertyRegistrationsOverrideAtPropertyAndSurviveResize() throws {
+        let base = StyleSheet(
+            """
+            @property --gap { syntax: "<length>"; inherits: true; initial-value: 4px; }
+            .parent { --gap: 12px; }
+            """,
+            viewportWidth: 400
+        )
+        let parent = Node(tag: "div", attributes: ["class": "parent"])
+        let child = Node(tag: "div")
+        let parentStyle = base.style(for: parent)
+        #expect(base.style(for: child, inheriting: parentStyle)["--gap"] == "12px")
+
+        let override = try #require(
+            PropertyRegistration(unquotedSyntax: "<length>", inherits: false, initialValue: "8px")
+        )
+        let updated = base.registering(["--gap": override]).resized(to: 800)
+        let updatedParent = updated.style(for: parent)
+        #expect(updatedParent["--gap"] == "12px")
+        #expect(updated.style(for: child, inheriting: updatedParent)["--gap"] == "8px")
+    }
 }
 
 @Test func zeroWeightAndScopeOfWhere() {
