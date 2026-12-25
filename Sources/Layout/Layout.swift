@@ -745,6 +745,8 @@ extension Box {
         used.borderSize = frame.size
         used.margin = (margin.top, margin.right, margin.bottom, margin.left)
         used.padding = (padding.top, padding.right, padding.bottom, padding.left)
+        used.gridTemplateColumns = resolvedGridColumns
+        used.gridTemplateRows = resolvedGridRows
         return used
     }
 }
@@ -813,6 +815,8 @@ final class Box {
     var backdrop: Box?
     private(set) lazy var isFlex = display.contains("flex")
     private(set) lazy var isGrid = display.contains("grid")
+    var resolvedGridColumns: String?
+    var resolvedGridRows: String?
     private(set) lazy var hasLayoutContainment = style.hasLayoutContainment
     /// Whether a hint or containment makes this box a containing block for fixed descendants.
     private(set) lazy var fixedContainingBlockHint = style.fixedContainingBlockHint

@@ -552,7 +552,25 @@ extension Engine {
                     ) + item.margin.top
             )
         }
+        box.resolvedGridColumns = serializeGridTracks(columnSizes, axis: columnAxis)
+        box.resolvedGridRows = serializeGridTracks(rowSizes, axis: rowAxis)
         return contentHeight
+    }
+
+    private func serializeGridTracks(_ sizes: [Double], axis: GridTrackList) -> String {
+        guard axis.hasDeclaredOrGeneratedTracks, !sizes.isEmpty else { return "none" }
+        var parts: [String] = []
+        parts.reserveCapacity(sizes.count * 2 + 1)
+        func appendNames(_ index: Int) {
+            guard axis.lineNames.indices.contains(index), !axis.lineNames[index].isEmpty else { return }
+            parts.append("[\(axis.lineNames[index].joined(separator: " "))]")
+        }
+        for (index, size) in sizes.enumerated() {
+            appendNames(index)
+            parts.append("\(cssOMNumber(size == 0 ? 0 : size))px")
+        }
+        appendNames(sizes.count)
+        return parts.joined(separator: " ")
     }
 }
 
@@ -601,10 +619,12 @@ extension Engine {
 
     fileprivate struct GridTrackList {
         var tracks: [GridTrack]
+        var lineNames: [[String]]
         let implicit: GridTrack
         let autoFit: Range<Int>?
         let offset: Int
         let placements: [GridAxisPlacement]
+        let hasDeclaredOrGeneratedTracks: Bool
 
         var visibleTrackCount: Int { autoFit == nil ? tracks.count : tracks.count { $0 != .collapsed } }
 
@@ -634,7 +654,10 @@ extension Engine {
         }
 
         mutating func extend(to end: Int) {
-            while tracks.count < end { tracks.append(implicit) }
+            while tracks.count < end {
+                tracks.append(implicit)
+                while lineNames.count < tracks.count + 1 { lineNames.append([]) }
+            }
         }
     }
 
@@ -711,6 +734,29 @@ extension Engine {
         }
     }
 
+    private func gridLineNames(from token: String) -> [String]? {
+        guard token.hasPrefix("["), token.hasSuffix("]") else { return nil }
+        return splitWhitespace(String(token.dropFirst().dropLast()))
+    }
+
+    private func parseTrackSegment(
+        _ tokens: [String],
+        basis: Double,
+        lengths: CSSLength
+    ) -> (tracks: [GridTrack], lineNames: [[String]]) {
+        var tracks: [GridTrack] = []
+        var lineNames: [[String]] = [[]]
+        for token in tokens {
+            if let names = gridLineNames(from: token) {
+                lineNames[tracks.count].append(contentsOf: names)
+            } else {
+                tracks.append(gridTrack(token, basis: basis, lengths: lengths))
+                lineNames.append([])
+            }
+        }
+        return (tracks, lineNames)
+    }
+
     fileprivate func gridTracks(
         _ template: String,
         basis: Double,
@@ -718,51 +764,99 @@ extension Engine {
         limits: ClosedRange<Double>,
         gap: Double,
         lengths: CSSLength
-    ) -> (tracks: [GridTrack], autoFit: Range<Int>?) {
-        guard !template.isEmpty, template != "none" else { return ([], nil) }
-        var tracks: [GridTrack] = []
-        var autoRepeat: (range: Range<Int>, fit: Bool)?
-        for token in splitWhitespace(template) where !token.hasPrefix("[") {
-            if token.hasPrefix("repeat(") && token.hasSuffix(")") {
+    ) -> (tracks: [GridTrack], lineNames: [[String]], autoFit: Range<Int>?) {
+        guard !template.isEmpty, template != "none" else { return ([], [[]], nil) }
+        enum Entry {
+            case names([String])
+            case track(GridTrack)
+            case autoRepeat(group: [GridTrack], lineNames: [[String]], fit: Bool)
+        }
+        var entries: [Entry] = []
+        var fixedTracks: [GridTrack] = []
+        var autoGroup: (group: [GridTrack], fit: Bool)?
+        for token in splitWhitespace(template) {
+            if let names = gridLineNames(from: token) {
+                entries.append(.names(names))
+            } else if token.hasPrefix("repeat(") && token.hasSuffix(")") {
                 let pieces = splitTopLevel(String(token.dropFirst(7).dropLast()), separator: ",")
                 guard pieces.count == 2 else { continue }
                 // Grid §7.2.3.1 does not allow repeat() inside another repeat().
-                let tokens = splitWhitespace(pieces[1]).filter { !$0.hasPrefix("[") }
-                guard !tokens.contains(where: { $0.hasPrefix("repeat(") }) else { continue }
-                let group = tokens.map { gridTrack($0, basis: basis, lengths: lengths) }
-                guard !group.isEmpty else { continue }
-                let start = tracks.count
+                let bodyTokens = splitWhitespace(pieces[1])
+                guard !bodyTokens.contains(where: { $0.hasPrefix("repeat(") }) else { continue }
+                let segment = parseTrackSegment(bodyTokens, basis: basis, lengths: lengths)
+                guard !segment.tracks.isEmpty else { continue }
                 let automatic = pieces[0] == "auto-fill" || pieces[0] == "auto-fit"
-                let times = automatic ? 1 : max(0, Int(pieces[0]) ?? 0)
-                let room = max(0, Self.gridExpansionRange - tracks.count)
-                let repetitions = min(times, max(1, room / group.count))
-                for _ in 0..<repetitions { tracks.append(contentsOf: group) }
-                if automatic, autoRepeat == nil {
-                    autoRepeat = (start..<tracks.count, pieces[0] == "auto-fit")
+                if automatic, autoGroup == nil {
+                    autoGroup = (segment.tracks, pieces[0] == "auto-fit")
+                    entries.append(
+                        .autoRepeat(
+                            group: segment.tracks,
+                            lineNames: segment.lineNames,
+                            fit: pieces[0] == "auto-fit"
+                        )
+                    )
+                } else {
+                    let times = automatic ? 1 : max(0, Int(pieces[0]) ?? 0)
+                    let room = max(0, Self.gridExpansionRange - fixedTracks.count)
+                    let repetitions = min(times, max(1, room / segment.tracks.count))
+                    for _ in 0..<repetitions {
+                        fixedTracks.append(contentsOf: segment.tracks)
+                        for (index, track) in segment.tracks.enumerated() {
+                            if !segment.lineNames[index].isEmpty {
+                                entries.append(.names(segment.lineNames[index]))
+                            }
+                            entries.append(.track(track))
+                        }
+                        if let trailing = segment.lineNames.last, !trailing.isEmpty {
+                            entries.append(.names(trailing))
+                        }
+                    }
                 }
             } else {
-                tracks.append(gridTrack(token, basis: basis, lengths: lengths))
+                let track = gridTrack(token, basis: basis, lengths: lengths)
+                fixedTracks.append(track)
+                entries.append(.track(track))
             }
         }
-        guard let autoRepeat else { return (tracks, nil) }
-
-        let group = Array(tracks[autoRepeat.range])
-        let maxExtra = max(0, Self.gridExpansionRange - tracks.count) / group.count
-        var surrounding = tracks
-        surrounding.removeSubrange(autoRepeat.range)
-        let times = gridAutoRepeatCount(
-            group,
-            surrounding: surrounding,
-            available: available,
-            limits: limits,
-            gap: gap,
-            limit: maxExtra + 1
-        )
-        let end = autoRepeat.range.upperBound
-        let extra = (1..<times).flatMap { _ in group }
-        tracks.insert(contentsOf: extra, at: end)
-        let fit = autoRepeat.fit ? autoRepeat.range.lowerBound..<(end + extra.count) : nil
-        return (tracks, fit)
+        let repeatCount: Int
+        if let autoGroup {
+            let maxExtra =
+                max(0, Self.gridExpansionRange - fixedTracks.count - autoGroup.group.count)
+                / autoGroup.group.count
+            repeatCount = gridAutoRepeatCount(
+                autoGroup.group,
+                surrounding: fixedTracks,
+                available: available,
+                limits: limits,
+                gap: gap,
+                limit: maxExtra + 1
+            )
+        } else {
+            repeatCount = 0
+        }
+        var tracks: [GridTrack] = []
+        var lineNames: [[String]] = [[]]
+        var autoFit: Range<Int>?
+        for entry in entries {
+            switch entry {
+            case .names(let names):
+                lineNames[tracks.count].append(contentsOf: names)
+            case .track(let track):
+                tracks.append(track)
+                lineNames.append([])
+            case .autoRepeat(let group, let groupLines, let fit):
+                let start = tracks.count
+                for _ in 0..<repeatCount {
+                    lineNames[tracks.count].append(contentsOf: groupLines[0])
+                    for (index, track) in group.enumerated() {
+                        tracks.append(track)
+                        lineNames.append(index + 1 < groupLines.count ? groupLines[index + 1] : [])
+                    }
+                }
+                if fit { autoFit = start..<tracks.count }
+            }
+        }
+        return (tracks, lineNames, autoFit)
     }
 
     /// CSS Grid 2 §7.2.3.2. The tracks fit into the size of the container or its largest size, or else
@@ -1208,7 +1302,12 @@ extension Engine {
             lengths: lengths
         )
         var tracks = template.tracks
-        while tracks.count < minimum { tracks.append(implicit) }
+        var lineNames = template.lineNames
+        let hasDeclaredOrGeneratedTracks = !template.tracks.isEmpty || !items.isEmpty || minimum > 0
+        while tracks.count < minimum {
+            tracks.append(implicit)
+            while lineNames.count < tracks.count + 1 { lineNames.append([]) }
+        }
 
         // Resolve all lines against the explicit grid before growing it in either direction.
         // The cascade expands the placement shorthands; styles assigned
@@ -1253,14 +1352,22 @@ extension Engine {
         }
         let first = placements.compactMap { $0.range?.lowerBound }.min() ?? 0
         let offset = max(0, -first)
-        if offset > 0 { tracks.insert(contentsOf: repeatElement(implicit, count: offset), at: 0) }
-        if tracks.isEmpty { tracks.append(implicit) }
+        if offset > 0 {
+            tracks.insert(contentsOf: repeatElement(implicit, count: offset), at: 0)
+            lineNames.insert(contentsOf: repeatElement([], count: offset), at: 0)
+        }
+        if tracks.isEmpty {
+            tracks.append(implicit)
+            while lineNames.count < 2 { lineNames.append([]) }
+        }
         return GridTrackList(
             tracks: tracks,
+            lineNames: lineNames,
             implicit: implicit,
             autoFit: template.autoFit.map { ($0.lowerBound + offset)..<($0.upperBound + offset) },
             offset: offset,
-            placements: placements
+            placements: placements,
+            hasDeclaredOrGeneratedTracks: hasDeclaredOrGeneratedTracks
         )
     }
 
