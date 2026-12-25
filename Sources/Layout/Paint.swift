@@ -592,17 +592,15 @@ private final class PaintPass {
         // Enter every parent before its ordinary and deferred descendants.
         if collecting, !box.children.isEmpty { parents.append(box) }
         if !isHidden { recordListBox(box, rect: rect) }
-        let effects = engine.groupEffects(
-            for: box,
-            rect: local,
-            space: space,
+        let effects = groupEffects(
+            of: box,
+            local: local,
+            bounds: bounds,
+            in: space,
             parentPerspective: parentPerspective,
             clipPath: pageClip,
-            isolates: order?.isolated.contains(ObjectIdentifier(box)) == true,
-            backdrop: isHidden ? nil : box.backdropFilter(at: bounds, in: local, space: space),
-            recording: recording
+            isHidden: isHidden
         )
-        if effects?.backdrop != nil { readsBackdrop = true }
         let boxTransform = effects?.currentTransform ?? .identity
         let childPerspective = box.childPerspective(in: rect)
         let step = context.transform3D.entering(
@@ -771,28 +769,18 @@ private final class PaintPass {
             )
         }
         if box === canvasGroup { paintCanvasBackground() }
-        let grid = box.tableGridFrame(in: local)
-        let gridRadii = grid.map { box.cornerRadii(in: $0.size) } ?? radii
-        if !rect.isEmpty, !isHidden,
-            box.collapsedBorder == nil || !cellsBelowBorders.contains(ObjectIdentifier(box))
-        {
-            paintDecorations(
+        if !isHidden {
+            paintBoxDecorations(
                 box,
-                local: grid ?? local,
-                bounds: grid.map(space.snapped) ?? bounds,
-                radii: gridRadii,
+                local: local,
+                bounds: bounds,
+                radii: radii,
                 in: space,
-                viewport: paintViewport,
-                // The borders of the table are below this cell and must stay visible around it.
-                insideBorders: box.isTableCell && box.collapsedBorder != nil
+                viewport: paintViewport
             )
         }
         let content = box.contentBox(in: local)
-        if box.embedsDocument, !box.isGenerated, !isHidden {
-            let id = ObjectIdentifier(box.node)
-            result.embeddedViewports[id] = space.map(content)
-            result.embeddedViewportOrder.append(id)
-        }
+        if !isHidden { recordEmbeddedViewport(box, rect: space.map(content)) }
         let scrolled = box.scrolledContent(in: local)
         let origin = space.map(scrolled).origin
         let clip =
@@ -807,7 +795,7 @@ private final class PaintPass {
                 of: box,
                 local: local,
                 content: content,
-                radii: gridRadii,
+                radii: radii,
                 space: space,
                 port: port,
                 hitClip: hitClip,
@@ -863,27 +851,22 @@ private final class PaintPass {
             let id = ObjectIdentifier(child)
             if !childInTransform, !bandChecked, retained?.bands[id]?.misses(visible) == true { return }
             let delayed = order?.deferred.contains(id) == true
-            let parentClips =
-                clip && child.escapesTableClip
-                ? context.clips.inside(
-                    box,
-                    containsFixed: containsFixed,
-                    content: hitClip,
-                    commands: Array(clips.dropLast()),
-                    path: pageClip,
-                    restartsOrder: positioned != nil
-                ) : innerClips
-            let childClips = parentClips.applying(to: child)
-            let replayClips = childClips.overflowCommands
-            var childPort = fixed ? nil : port
-            while let scroller = childPort, child.bypasses(scroller.box) { childPort = scroller.parent }
-            let childContext = VisitContext(
-                clips: childClips,
-                transform3D: fixed ? .root : childTransform3D,
+            let childContext = self.childContext(
+                for: child,
+                in: clip && child.escapesTableClip
+                    ? context.clips.inside(
+                        box,
+                        containsFixed: containsFixed,
+                        content: hitClip,
+                        commands: Array(clips.dropLast()),
+                        path: pageClip,
+                        restartsOrder: positioned != nil
+                    ) : innerClips,
+                transform3D: childTransform3D,
                 observationParent: childParent,
-                enclosingPort: childPort,
-                inheritedVisibility: visibility,
-                ancestorTextVisible: textVisible,
+                port: port,
+                visibility: visibility,
+                textVisible: textVisible,
                 flow: delayed ? nil : flow
             )
             func paint() {
@@ -897,6 +880,7 @@ private final class PaintPass {
             if delayed {
                 // Overflow clips have been restored by the positioned phase.
                 // Replay only clips that enclose the descendant's containing block.
+                let replayClips = childContext.clips.overflowCommands
                 deferred[id] = {
                     if !replayClips.isEmpty {
                         self.result.displayList.commands.append(contentsOf: replayClips)
@@ -924,8 +908,8 @@ private final class PaintPass {
             }
             result.displayList.commands.append(clipCommand)
         }
-        if !isHidden, let borders = box.tableState?.borders {
-            paintCellBackgrounds(
+        if !isHidden {
+            paintTableBorders(
                 of: box,
                 at: scrolled.origin,
                 in: space,
@@ -933,29 +917,14 @@ private final class PaintPass {
                 visibility: visibility,
                 inTransform: childInTransform
             )
-            borders.paint(
-                at: scrolled.origin,
-                in: space,
-                viewport: paintViewport,
-                scale: scale,
-                table: box,
-                commands: &result.displayList.commands
-            )
         }
         let contentStart = result.displayList.commands.count
 
         // Flex and grid items ignore float. In normal flow, let ordinary
         // blocks share the queues, keeping clips and effects self-contained.
-        let layers =
-            flow
-            ?? (!(box.isFlex || box.isGrid)
-                && box.children.contains { engine.floatSide(of: $0) != nil && !$0.outOfFlow }
-                ? FlowPaint() : nil)
+        let layers = flow ?? flowPaint(of: box)
         if let layers {
-            if !box.lines.isEmpty || !box.interactionFragments.isEmpty || box.isReplaced
-                || box.select != nil || box.usesNativeRange
-                || inlineLayers[ObjectIdentifier(box.node)] != nil
-            {
+            if hasInlineContent(box) {
                 layers.inline.append(paintContents)
             }
             visitChildren { child, bandChecked in
@@ -1002,6 +971,126 @@ private final class PaintPass {
     // These steps do not recurse. Their temporary values stay out of the stack frame of `visit`,
     // which limits how deep boxes and embedded documents can nest.
 
+    private func groupEffects(
+        of box: Box,
+        local: CGRect,
+        bounds: CGRect,
+        in space: PaintSpace,
+        parentPerspective: Transform3D?,
+        clipPath: BoxClip?,
+        isHidden: Bool
+    ) -> GroupEffects? {
+        let effects = engine.groupEffects(
+            for: box,
+            rect: local,
+            space: space,
+            parentPerspective: parentPerspective,
+            clipPath: clipPath,
+            isolates: order?.isolated.contains(ObjectIdentifier(box)) == true,
+            backdrop: isHidden ? nil : box.backdropFilter(at: bounds, in: local, space: space),
+            recording: recording
+        )
+        if effects?.backdrop != nil { readsBackdrop = true }
+        return effects
+    }
+
+    /// New queues for a box that contains floats, unless its items ignore them.
+    private func flowPaint(of box: Box) -> FlowPaint? {
+        guard !box.isFlex, !box.isGrid,
+            box.children.contains(where: { engine.floatSide(of: $0) != nil && !$0.outOfFlow })
+        else { return nil }
+        return FlowPaint()
+    }
+
+    private func hasInlineContent(_ box: Box) -> Bool {
+        !box.lines.isEmpty || !box.interactionFragments.isEmpty || box.isReplaced || box.select != nil
+            || box.usesNativeRange || inlineLayers[ObjectIdentifier(box.node)] != nil
+    }
+
+    private func childContext(
+        for child: Box,
+        in clips: ClipState,
+        transform3D: Transform3DState,
+        observationParent: ObjectIdentifier?,
+        port: ScrollPort?,
+        visibility: String,
+        textVisible: Bool,
+        flow: FlowPaint?
+    ) -> VisitContext {
+        let fixed = child.isViewportFixed
+        var port = fixed ? nil : port
+        while let scroller = port, child.bypasses(scroller.box) { port = scroller.parent }
+        return VisitContext(
+            clips: clips.applying(to: child),
+            transform3D: fixed ? .root : transform3D,
+            observationParent: observationParent,
+            enclosingPort: port,
+            inheritedVisibility: visibility,
+            ancestorTextVisible: textVisible,
+            flow: flow
+        )
+    }
+
+    /// The background, borders and shadows, unless they are below the collapsed borders of the table.
+    private func paintBoxDecorations(
+        _ box: Box,
+        local: CGRect,
+        bounds: CGRect,
+        radii: CornerRadii,
+        in space: PaintSpace,
+        viewport: CGRect
+    ) {
+        guard !space.map(local).isEmpty,
+            box.collapsedBorder == nil || !cellsBelowBorders.contains(ObjectIdentifier(box))
+        else { return }
+        let grid = box.tableGridFrame(in: local)
+        paintDecorations(
+            box,
+            local: grid ?? local,
+            bounds: grid.map(space.snapped) ?? bounds,
+            radii: grid.map { box.cornerRadii(in: $0.size) } ?? radii,
+            in: space,
+            viewport: viewport,
+            // The borders of the table are below this cell and must stay visible around it.
+            insideBorders: box.isTableCell && box.collapsedBorder != nil
+        )
+    }
+
+    private func recordEmbeddedViewport(_ box: Box, rect: CGRect) {
+        guard box.embedsDocument, !box.isGenerated else { return }
+        let id = ObjectIdentifier(box.node)
+        result.embeddedViewports[id] = rect
+        result.embeddedViewportOrder.append(id)
+    }
+
+    /// The collapsed borders of a table, above the backgrounds of its cells.
+    private func paintTableBorders(
+        of box: Box,
+        at point: CGPoint,
+        in space: PaintSpace,
+        viewport: CGRect,
+        visibility: String,
+        inTransform: Bool
+    ) {
+        guard let borders = box.tableState?.borders else { return }
+        paintCellBackgrounds(
+            of: box,
+            at: point,
+            in: space,
+            viewport: viewport,
+            visibility: visibility,
+            inTransform: inTransform
+        )
+        borders.paint(
+            at: point,
+            in: space,
+            viewport: viewport,
+            scale: scale,
+            table: box,
+            commands: &result.displayList.commands
+        )
+    }
+
     private func recordListBox(_ box: Box, rect: CGRect) {
         guard box.select != nil, box.node.isListBox else { return }
         result.listBoxes.append(ListBoxSnapshot(box, rect: rect))
@@ -1029,7 +1118,9 @@ private final class PaintPass {
         clips: inout [DrawCommand],
         scrollLayer: inout CGRect?
     ) -> HitClip {
-        let grid = box.tableGridFrame(in: local) ?? local
+        let tableGrid = box.tableGridFrame(in: local)
+        let grid = tableGrid ?? local
+        let radii = tableGrid.map { box.cornerRadii(in: $0.size) } ?? radii
         let area = box.isReplaced ? content : box.overflowClip(in: local)
         let innerRadii =
             box.overflow.clipsX == box.overflow.clipsY

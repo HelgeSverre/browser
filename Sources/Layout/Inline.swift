@@ -2646,7 +2646,12 @@ extension Box {
     /// Compatibility §5.3.2: glyphs use the fill color, which follows `color` initially.
     var textInk: Color {
         // A hidden run keeps its place among the runs of the line.
-        if isHidden { return Color(0, 0, 0, 0) }
+        isHidden ? Color(0, 0, 0, 0) : textFill
+    }
+
+    /// The color of glyphs whether or not this box is visible, as its decorations need it on
+    /// visible descendants.
+    var textFill: Color {
         let ink = visitedInk ?? color
         let value = self["-webkit-text-fill-color"]
         return value.isEmpty ? ink : parseColor(value, currentColor: ink) ?? ink

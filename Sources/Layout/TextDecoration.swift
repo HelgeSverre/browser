@@ -32,7 +32,7 @@ struct TextDecoration {
     /// `root` is the block that holds the line. It places the lines of a box around it.
     init?(origin: Box, isInline: Bool, root: Box, scale: Double) {
         let lines = splitWhitespace(origin["text-decoration-line"])
-        let ink = origin.textInk
+        let ink = origin.textFill
         let color = parseColor(origin["text-decoration-color"], currentColor: ink) ?? ink
         guard lines.contains(where: { $0 != "none" && $0 != "blink" }) else { return nil }
         let reference = isInline ? origin : root
