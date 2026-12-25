@@ -313,6 +313,8 @@ private let transitionShorthandMap: [String: [String]] = [
     "flex": ["flex-grow", "flex-shrink", "flex-basis"],
     "overflow": ["overflow-x", "overflow-y"],
     "outline": ["outline-width", "outline-style", "outline-color"],
+    "columns": ["column-width", "column-count"],
+    "column-rule": ["column-rule-width", "column-rule-style", "column-rule-color"],
     "border-radius": [
         "border-top-left-radius", "border-top-right-radius",
         "border-bottom-right-radius", "border-bottom-left-radius",

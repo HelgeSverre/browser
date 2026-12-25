@@ -286,6 +286,27 @@ enum CSSPropertyValue {
                 return nil
             }
             return count
+        case "column-width":
+            if input.asciiLowercased == "auto" { return "auto" }
+            if input.utf8.contains(0x28) { return mathFunction(input) }
+            guard let value = primitive(input), value.number >= 0 else { return nil }
+            if value.number == 0 && value.unit.isEmpty { return "0px" }
+            guard lengthUnits.contains(value.unit) else { return nil }
+            return serialize(value.number) + value.unit
+        case "column-fill":
+            return keyword(input, in: ["auto", "balance", "balance-all"])
+        case "column-span":
+            return keyword(input, in: ["none", "all"])
+        case "break-inside":
+            return keyword(input, in: ["auto", "avoid", "avoid-page", "avoid-column"])
+        case "break-before", "break-after":
+            return keyword(
+                input,
+                in: [
+                    "auto", "avoid", "always", "all", "avoid-page", "page",
+                    "left", "right", "recto", "verso", "avoid-column", "column",
+                ]
+            )
         case "font-family":
             return CSSFontProperties.normalizedFontFamily(input)
         case "font-size":
@@ -362,7 +383,7 @@ enum CSSPropertyValue {
         case "border-top-width", "border-right-width", "border-bottom-width", "border-left-width",
             "border-inline-start-width", "border-inline-end-width",
             "border-block-start-width", "border-block-end-width",
-            "outline-width":
+            "outline-width", "column-rule-width":
             let lower = input.asciiLowercased
             if ["thin", "medium", "thick"].contains(lower) { return lower }
             if input.utf8.contains(0x28) { return mathFunction(input) }
@@ -373,7 +394,7 @@ enum CSSPropertyValue {
         case "border-top-style", "border-right-style", "border-bottom-style", "border-left-style",
             "border-inline-start-style", "border-inline-end-style",
             "border-block-start-style", "border-block-end-style",
-            "outline-style":
+            "outline-style", "column-rule-style":
             let lower = input.asciiLowercased
             let valid: Set<String> = [
                 "none", "hidden", "dotted", "dashed", "solid", "double", "groove", "ridge", "inset", "outset",
@@ -408,7 +429,7 @@ enum CSSPropertyValue {
         case "color", "background-color", "border-top-color", "border-left-color", "border-right-color",
             "border-bottom-color", "border-inline-start-color", "border-inline-end-color",
             "border-block-start-color", "border-block-end-color",
-            "outline-color", "caret-color":
+            "outline-color", "column-rule-color", "caret-color":
             let lower = input.asciiLowercased
             if name == "caret-color", lower == "auto" { return lower }
             return serializedSpecifiedCSSColor(input)

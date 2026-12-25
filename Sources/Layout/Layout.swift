@@ -1013,6 +1013,8 @@ final class Box {
     var margin = Edges(), padding = Edges(), border = Edges()
     var preparedState: (width: Double, scale: Double, generation: UInt64)?
     var lines: [DrawCommand] = []
+    var columnRules: [ColumnRuleSegment] = []
+    var columnFragments: [ColumnFragmentSlice]?
     var ellipsized: EllipsizedContent?
     /// Opaque underlines and strikethroughs, which `lines` holds among other fills.
     var textStrokes: [DrawCommand] = []
@@ -1855,6 +1857,8 @@ final class Engine {
         box.viewport = viewport
         box.frame = .zero
         box.ellipsized = nil
+        box.columnRules.removeAll(keepingCapacity: true)
+        box.columnFragments = nil
         box.lines.removeAll(keepingCapacity: true)
         box.textStrokes.removeAll(keepingCapacity: true)
         box.textSources.removeAll(keepingCapacity: true)
@@ -2665,6 +2669,8 @@ final class Engine {
                 allowsPercentages: percentageColumnBarriers == 0
                     && IntrinsicSizeKeyword(box["width"]) != .maxContent
             )
+        } else if box.isMultiColumn {
+            preferred = measureMultiColumnWidth(of: box, width: avail, maxContent: true)
         } else if box.isGrid {
             preferred = preferredGridWidth(of: box, width: width, height: height, constraint: .maxContent)
         } else if box.isFlex {
@@ -2804,6 +2810,8 @@ final class Engine {
         var content = 0.0
         if box.isTable {
             content = measureTable(box, basis: available).minimum
+        } else if box.isMultiColumn {
+            content = measureMultiColumnWidth(of: box, width: available, maxContent: false)
         } else if box.isGrid {
             content = preferredGridWidth(of: box, width: width, height: height, constraint: .minContent)
         } else if box.isFlex {
@@ -2955,6 +2963,8 @@ final class Engine {
         box.startOverflow = 0
         box.flowOffsetY = 0
         box.ellipsized = nil
+        box.columnRules.removeAll(keepingCapacity: true)
+        box.columnFragments = nil
         box.firstLineBaseline = nil
         box.lines.removeAll(keepingCapacity: true)
         box.textStrokes.removeAll(keepingCapacity: true)
@@ -3102,6 +3112,8 @@ final class Engine {
                 heightLimits: minimum...maximum,
                 heightCoversCaptions: forcedHeight != nil || ownHeight == nil && stretchHeight != nil
             )
+        } else if box.isMultiColumn {
+            natural = multiColumn(box, width: w, height: h)
         } else {
             natural = blockWithFloats(box, width: w, height: childHeight, parent: flowButton ? nil : parent)
             if box.select != nil || box.node.isButtonInput, box.children.isEmpty {

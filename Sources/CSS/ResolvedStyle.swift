@@ -140,11 +140,12 @@ package struct CSSResolvedStyle {
             return color(value, for: property)
         }
         switch property {
-        case "border-top-width", "border-right-width", "border-bottom-width", "border-left-width":
-            // CSS Backgrounds 3 §4.3: a side without a style has no width.
+        case "border-top-width", "border-right-width", "border-bottom-width", "border-left-width",
+            "column-rule-width":
+            // CSS Backgrounds 3 §4.3 / CSS Multicol 1 §4.1: a side without a style has no width.
             let line = longhand(property.replacing("-width", with: "-style"), initial: "none").asciiLowercased
             return line == "none" || line == "hidden" ? "0px" : lineWidth(value)
-        case "outline-width", "column-rule-width", "-webkit-text-stroke-width": return lineWidth(value)
+        case "outline-width", "-webkit-text-stroke-width": return lineWidth(value)
         case "stroke-width", "stroke-dashoffset", "cx", "cy", "r", "rx", "ry", "x", "y", "baseline-shift":
             return userUnits(value)
         case "stroke-dasharray":
