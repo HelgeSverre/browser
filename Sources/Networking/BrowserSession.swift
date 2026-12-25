@@ -841,6 +841,7 @@ public actor BrowserSession {
                 maxBytes: options.maxBytes,
                 inspector: options.inspector,
                 clientHints: options.clientHints,
+                timingForDocument: !options.opaqueImport,
                 bodyProgress: options.bodyProgress
             )
         )
@@ -1175,7 +1176,33 @@ public actor BrowserSession {
                         // Hand off only after policy and cookie processing. The collector
                         // owns the inspector hop until the body finishes or is cancelled.
                         try Task.checkCancellation()
-                        try collector.accept(received ?? response, pending: result.pending)
+                        let makeTiming: (@Sendable (ResponseCollector.Received) -> NavigationFetchTiming)? =
+                            if collectTiming && script != nil && !opaqueImport {
+                                {
+                                    [
+                                        restartTime,
+                                        redirectStart = crossedOrigin ? nil : redirectStart,
+                                        redirectEnd = crossedOrigin ? nil : redirectEnd,
+                                        redirectCount = crossedOrigin ? 0 : redirects,
+                                        fetchStart
+                                    ] final in
+                                    NavigationFetchTiming(
+                                        restart: restartTime,
+                                        redirectStart: redirectStart,
+                                        redirectEnd: redirectEnd,
+                                        redirectCount: redirectCount,
+                                        fetchStart: fetchStart,
+                                        result: final
+                                    )
+                                }
+                            } else {
+                                nil
+                            }
+                        try collector.accept(
+                            received ?? response,
+                            pending: result.pending,
+                            makeTiming: makeTiming
+                        )
                         handedOff = true
                         response.download = result.pending?.download
                     } else {
