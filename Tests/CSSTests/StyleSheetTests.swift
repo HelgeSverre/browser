@@ -928,6 +928,67 @@ struct StyleSheetTests {
         #expect(!StyleSheet.supports("(display: grid) and (color: red) or (float: left)"))
     }
 
+    @Test("supports font-format(), font-tech(), and at-rule() evaluate honestly")
+    func supportsLevel5Functions() {
+        for format in ["truetype", "opentype", "collection", "woff", "woff2", "WOFF2", "/*c*/ woff2"] {
+            #expect(StyleSheet.supports("font-format(\(format))"), "\(format)")
+        }
+        for format in [
+            "embedded-opentype", "svg", "woff2-variations", "unknown", "'woff2'", "\"opentype\"",
+            "woff2, opentype", "woff2 extra", "wo/*c*/ff2", "",
+        ] {
+            #expect(!StyleSheet.supports("font-format(\(format))"), "\(format)")
+        }
+
+        for tech in [
+            "features-opentype", "features-aat", "variations", "color-colrv0", "color-COLRv0",
+            "color-sbix", "color-svg",
+        ] {
+            #expect(StyleSheet.supports("font-tech(\(tech))"), "\(tech)")
+        }
+        for tech in [
+            "color-colrv1", "features-graphite", "palettes", "incremental", "unknown",
+            "'variations'", "variations, features-opentype", "",
+        ] {
+            #expect(!StyleSheet.supports("font-tech(\(tech))"), "\(tech)")
+        }
+
+        for rule in [
+            "@import", "@namespace", "@layer", "@media", "@MEDIA", "@container", "@supports",
+            "@scope", "@font-face", "@keyframes", "@-webkit-keyframes", "@property",
+        ] {
+            #expect(StyleSheet.supports("at-rule(\(rule))"), "\(rule)")
+        }
+        for rule in [
+            "@charset", "@page", "@starting-style", "@position-try", "@unknown",
+            "media", "@ media", "@media; foo: bar", "@", "\"@media\"", "",
+        ] {
+            #expect(!StyleSheet.supports("at-rule(\(rule))"), "\(rule)")
+        }
+
+        #expect(StyleSheet.supports("font-format(woff2) and font-tech(variations) and at-rule(@layer)"))
+        #expect(StyleSheet.supports("font-format(svg) or at-rule(@container)"))
+        #expect(StyleSheet.supports("not (font-format('woff2'))"))
+        #expect(StyleSheet.supports("not at-rule(@starting-style)"))
+        #expect(!StyleSheet.supports("font-format(woff2) and at-rule(@page)"))
+
+        let sheet = StyleSheet(
+            """
+            p { color: red; background-color: white; border-top-style: none; }
+            @supports font-format(woff2) and font-tech(variations) { p { color: green; } }
+            @supports at-rule(@container) and (not font-tech(palettes)) { p { background-color: blue; } }
+            @supports at-rule(@starting-style) or font-format(embedded-opentype) {
+                p { border-top-style: solid; }
+            }
+            """,
+            viewportWidth: 640
+        )
+        let style = sheet.style(for: Node(tag: "p"))
+        #expect(style["color"] == "green")
+        #expect(style["background-color"] == "blue")
+        #expect(style["border-top-style"] == "none")
+    }
+
     @Test("grid placement shorthands cascade as line longhands")
     func gridPlacementShorthands() {
         let sheet = StyleSheet(
