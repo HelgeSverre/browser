@@ -2905,7 +2905,7 @@ public final class Page {
         if file.mimeType == "image/svg+xml"
             || (file.mimeType == nil && file.url.pathExtension.lowercased() == "svg")
         {
-            guard let root = SVGImage.parse(file.data), let decoded = SVGImage.standalone(root) else {
+            guard let root = SVGImage.parse(file.data), let decoded = Self.vectorImage(root) else {
                 return nil
             }
             image = decoded
@@ -3584,6 +3584,17 @@ public final class Page {
 
     private func updateIcons(in elements: [Node]) {
         documentIcons?.update(in: elements, url: url, base: linkBaseURL, width: viewportWidth)
+    }
+
+    /// An SVG image can contain other images only as `data:` URLs.
+    static func vectorImage(_ root: Node) -> DecodedImage? {
+        SVGImage.standalone(root) { source in
+            guard let url = Resources.dataURL(source), let file = try? dataURLResponse(url) else {
+                return nil
+            }
+            guard file.mimeType == "image/svg+xml" else { return decode(file.data, keepCropSource: false) }
+            return SVGImage.parse(file.data).flatMap(vectorImage)
+        }
     }
 
     private static func decode(_ data: Data, keepCropSource: Bool) -> DecodedImage? {

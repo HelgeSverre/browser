@@ -770,12 +770,14 @@ final class RendererTests: XCTestCase {
     func testInlineSVGPaintVariablesFollowTheCascade() throws {
         let document = HTMLParser.parse(
             """
-            <svg width="24" height="8" fill="var(--base)">
+            <svg width="32" height="8" fill="var(--base)">
               <g style="--edge: lime" stroke-width="2">
                 <rect x="1" y="1" width="6" height="6" fill="var(--ink)" stroke="var(--missing, var(--edge))"/>
                 <rect x="9" y="1" width="6" height="6" fill="var(--missing)"/>
                 <rect x="17" y="1" width="6" height="6" fill="var(--ink)" stroke="var(--ink)" style="stroke:blue"/>
               </g>
+              <linearGradient id="g"><stop stop-color="lime"/></linearGradient>
+              <path d="M25 1h6v6h-6z" fill="url(#g)"/>
             </svg>
             """
         )
@@ -787,7 +789,7 @@ final class RendererTests: XCTestCase {
                 svg:hover g { --ink:blue }
                 rect:last-child { fill:var(--edge) }
                 """,
-            viewport: CGSize(width: 24, height: 8),
+            viewport: CGSize(width: 32, height: 8),
             images: [:],
             fonts: [:]
         )
@@ -799,6 +801,7 @@ final class RendererTests: XCTestCase {
         XCTAssertEqual(pixel(software, x: 12, y: 4), [0, 0, 255, 255])
         XCTAssertEqual(pixel(software, x: 20, y: 4), [0, 255, 0, 255])
         XCTAssertEqual(pixel(software, x: 17, y: 4), [0, 0, 255, 255])
+        XCTAssertEqual(pixel(software, x: 28, y: 4), [0, 255, 0, 255])
 
         let svg = try XCTUnwrap(document.descendants.first { $0.tag == "svg" })
         svg.userActionState.insert(.hover)

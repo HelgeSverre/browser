@@ -1,0 +1,539 @@
+import CSS
+import CoreGraphics
+import DOM
+import Foundation
+import Graphics
+import HTML
+import Testing
+
+@testable import Layout
+
+@Suite("SVG painting")
+struct SVGPaintingTests {
+    private struct Raster {
+        let image: CGImage
+        let bytes: [UInt8]
+
+        init(_ image: CGImage) {
+            self.image = image
+            bytes = Array(image.dataProvider!.data! as Data)
+        }
+
+        /// The premultiplied components of a pixel.
+        subscript(x: Int, y: Int) -> [Int] {
+            let start = y * image.bytesPerRow + x * 4
+            return bytes[start..<(start + 4)].map(Int.init)
+        }
+
+        func matches(_ x: Int, _ y: Int, _ color: [Int], tolerance: Int = 4) -> Bool {
+            zip(self[x, y], color).allSatisfy { abs($0 - $1) <= tolerance }
+        }
+
+        /// The bounds of the pixels that anything covers by at least half.
+        var ink: CGRect {
+            var bounds = CGRect.null
+            for y in 0..<image.height {
+                for x in 0..<image.width where self[x, y][3] >= 128 {
+                    bounds = bounds.union(CGRect(x: x, y: y, width: 1, height: 1))
+                }
+            }
+            return bounds
+        }
+    }
+
+    private static let red = [255, 0, 0, 255]
+    private static let blue = [0, 0, 255, 255]
+    private static let lime = [0, 255, 0, 255]
+    private static let clear = [0, 0, 0, 0]
+
+    private func raster(
+        _ contents: String,
+        size: CGSize = CGSize(width: 100, height: 20),
+        scale: Double = 1,
+        css: String = "",
+        images: [String: DecodedImage] = [:]
+    ) throws -> Raster {
+        let document = HTMLParser.parse("<svg>\(contents)</svg>")
+        let svg = try #require(document.descendants.first { $0.tag == "svg" })
+        let image = SVGImage.rasterize(
+            svg,
+            size: size,
+            scale: scale,
+            currentColor: Color(0, 0, 0, 1),
+            sheet: StyleSheet(css, viewportWidth: size.width),
+            image: { images[$0] }
+        )
+        return Raster(try #require(image))
+    }
+
+    private static let stops = "<stop stop-color='red'/><stop offset='1' stop-color='blue'/>"
+    private static let steps = """
+        <stop stop-color='red'/><stop offset='50%' stop-color='red'/>\
+        <stop offset='50%' style='stop-color:blue'/><stop offset='1' stop-color='blue'/>
+        """
+
+    /// The colors are at the pixels 10, 30, 60 and 90 of a rectangle that is 100 units wide.
+    @Test(
+        "gradients cover the shape in the units, order and repetition they declare",
+        arguments: [
+            ("<linearGradient id='g'>\(steps)</linearGradient>", [red, red, blue, blue]),
+            (
+                "<linearGradient id='g' gradientUnits='userSpaceOnUse' x1='50' x2='90'>\(steps)</linearGradient>",
+                [red, red, red, blue]
+            ),
+            (
+                "<linearGradient id='a' x2='.4'>\(steps)</linearGradient><linearGradient id='g' href='#a'/>",
+                [red, blue, blue, blue]
+            ),
+            (
+                """
+                <linearGradient id='a' x1='1' x2='0'>\(steps)</linearGradient>\
+                <linearGradient id='g' xlink:href='#a' x1='0' x2='1'/>
+                """,
+                [red, red, blue, blue]
+            ),
+            (
+                "<linearGradient id='g' x2='.4' spreadMethod='repeat'>\(steps)</linearGradient>",
+                [red, blue, blue, red]
+            ),
+            (
+                "<linearGradient id='g' x2='.4' spreadMethod='reflect'>\(steps)</linearGradient>",
+                [red, blue, red, red]
+            ),
+            (
+                "<linearGradient id='g' gradientTransform='translate(.5) scale(.2)'>\(steps)</linearGradient>",
+                [red, red, blue, blue]
+            ),
+            // The distance from the center at 50 is relative to the radius of 50 in both directions.
+            ("<radialGradient id='g'>\(steps)</radialGradient>", [blue, red, red, blue]),
+            (
+                "<radialGradient id='g' r='.2' spreadMethod='repeat'>\(steps)</radialGradient>",
+                [blue, blue, blue, red]
+            ),
+            ("<radialGradient id='g' fx='.1' fy='.5'>\(steps)</radialGradient>", [red, red, blue, blue]),
+            // A single stop fills the area. So does the last one of a gradient without a length.
+            ("<linearGradient id='g'><stop stop-color='lime'/></linearGradient>", [lime, lime, lime, lime]),
+            ("<linearGradient id='g' x2='0'>\(steps)</linearGradient>", [blue, blue, blue, blue]),
+            ("<linearGradient id='g'></linearGradient>", [clear, clear, clear, clear]),
+            // An offset below the one before it takes that value.
+            (
+                """
+                <linearGradient id='g'><stop offset='.5' stop-color='red'/>\
+                <stop offset='.2' stop-color='blue'/></linearGradient>
+                """,
+                [red, red, blue, blue]
+            ),
+        ]
+    )
+    private func gradients(server: String, colors: [[Int]]) throws {
+        let image = try raster(server + "<rect width='100' height='20' fill='url(#g)'/>")
+        for (x, color) in zip([10, 30, 60, 90], colors) {
+            #expect(image.matches(x, 10, color), "\(x): \(image[x, 10])")
+        }
+    }
+
+    @Test func gradientsBlendTheirStopsAndOpacities() throws {
+        let image = try raster(
+            """
+            <linearGradient id='g'>\(Self.stops)</linearGradient>
+            <linearGradient id='h' color='lime'><stop stop-color='currentColor' stop-opacity='.5'/></linearGradient>
+            <rect width='100' height='10' fill='url(#g)'/>
+            <rect y='10' width='50' height='10' fill='url(#h)' color='red'/>
+            <rect x='50' y='10' width='50' height='10' fill='url(#h)' fill-opacity='50%'/>
+            """
+        )
+        // The middle of pixel 24 is 24.5 percent along the gradient.
+        #expect(image.matches(24, 5, [193, 0, 62, 255]))
+        #expect(image.matches(74, 5, [65, 0, 190, 255]))
+        #expect(image.matches(25, 15, [0, 128, 0, 128]))
+        #expect(image.matches(75, 15, [0, 64, 0, 64]))
+    }
+
+    @Test(
+        "a reference that names no usable paint server uses its fallback color",
+        arguments: [
+            ("url(#none) lime", lime), ("url(#none)", clear), ("url(#none) none", clear),
+            ("url(#none) currentColor", blue), ("url(#shape) lime", lime), ("url(#hidden) lime", lime),
+            ("url(#flat) lime", lime), ("url('#good') lime", red),
+        ]
+    )
+    private func fallbacks(paint: String, color: [Int]) throws {
+        let image = try raster(
+            """
+            <linearGradient id='good'><stop stop-color='red'/></linearGradient>
+            <g display='none'><linearGradient id='hidden'><stop stop-color='red'/></linearGradient></g>
+            <pattern id='flat' width='0' height='1'><rect width='9' height='9'/></pattern>
+            <circle id='shape'/>
+            <rect width='100' height='20' fill="\(paint)" color='blue'/>
+            """
+        )
+        #expect(image.matches(50, 10, color))
+    }
+
+    @Test func strokesAndLinesUseThePaintServersOfTheirBoundingBox() throws {
+        let image = try raster(
+            """
+            <linearGradient id='g'>\(Self.steps)</linearGradient>
+            <g stroke-width='4' fill='none' stroke='url(#g) lime'>
+              <rect x='10' y='2' width='80' height='6'/><path d='M10 15H90'/>
+            </g>
+            """
+        )
+        #expect(image.matches(20, 2, Self.red))
+        #expect(image.matches(80, 2, Self.blue))
+        #expect(image.matches(50, 5, Self.clear))
+        // A line has no area to which the gradient could be relative.
+        #expect(image.matches(20, 15, Self.lime))
+    }
+
+    /// The colors are at the pixels 2, 7, 12 and 97. More than a few tiles repeat a bitmap.
+    @Test(
+        "patterns repeat their contents in tiles",
+        arguments: [
+            (
+                "<pattern id='p' width='10' height='20' patternUnits='userSpaceOnUse'>",
+                "<rect width='5' height='20' fill='red'/>", [red, clear, red, clear]
+            ),
+            (
+                "<pattern id='p' x='5' width='10' height='20' patternUnits='userSpaceOnUse'>",
+                "<rect width='5' height='20' fill='red'/>", [clear, red, clear, red]
+            ),
+            (
+                "<pattern id='p' width='.1' height='1' patternContentUnits='objectBoundingBox'>",
+                "<rect width='.05' height='1' fill='red'/>", [red, clear, red, clear]
+            ),
+            (
+                "<pattern id='p' width='.1' height='1' viewBox='0 0 2 4'>",
+                "<path d='M0 0H1V4H0Z' fill='red'/><path d='M1 0H9V4H1Z' fill='blue'/>",
+                [red, blue, red, blue]
+            ),
+            (
+                """
+                <pattern id='p' width='5' height='20' patternUnits='userSpaceOnUse' patternTransform='scale(2)'>
+                """,
+                "<rect width='2.5' height='20' fill='red'/>", [red, clear, red, clear]
+            ),
+            (
+                "<pattern id='p' width='50' height='20' patternUnits='userSpaceOnUse'>",
+                "<rect width='5' height='20' fill='red'/>", [red, clear, clear, clear]
+            ),
+            // The contents of a pattern cannot use that pattern.
+            (
+                "<pattern id='p' width='10' height='20' patternUnits='userSpaceOnUse'>",
+                "<rect width='5' height='20' fill='red'/><rect x='5' width='5' height='20' fill='url(#p) blue'/>",
+                [red, clear, red, clear]
+            ),
+        ]
+    )
+    private func patterns(start: String, contents: String, colors: [[Int]]) throws {
+        let image = try raster("\(start)\(contents)</pattern><rect width='100' height='20' fill='url(#p)'/>")
+        for (x, color) in zip([2, 7, 12, 97], colors) {
+            #expect(image.matches(x, 10, color), "\(x): \(image[x, 10])")
+        }
+    }
+
+    /// The pixels 5, 15, 25, 35 and 95 of a line from 0 to 100.
+    @Test(
+        "dash patterns repeat along the outline",
+        arguments: [
+            ("stroke-dasharray='10'", "10100"), ("stroke-dasharray='10,20'", "10011"),
+            ("stroke-dasharray='10 10 20'", "10110"), ("stroke-dasharray='1em 1em' font-size='10'", "10100"),
+            ("stroke-dasharray='10' stroke-dashoffset='10'", "01011"),
+            ("stroke-dasharray='10' stroke-dashoffset='-10'", "01011"),
+            ("stroke-dasharray='.1' pathLength='1'", "10100"),
+            ("stroke-dasharray='.3 .7' stroke-dashoffset='-.2' pathLength='1'", "00110"),
+            ("stroke-dasharray='0'", "11111"), ("stroke-dasharray='none'", "11111"),
+            ("stroke-dasharray='5 -1'", "11111"), ("style='stroke-dasharray:calc(5px + 5px), 10px'", "10100"),
+        ]
+    )
+    func dashes(attributes: String, pixels: String) throws {
+        let image = try raster("<path d='M0 10H100' stroke='red' stroke-width='10' \(attributes)/>")
+        let covered = [5, 15, 25, 35, 95].map { image[$0, 10][3] > 128 ? "1" : "0" }.joined()
+        #expect(covered == pixels)
+    }
+
+    @Test(
+        "stroke widths resolve against the font and the viewport",
+        // The diagonal of 100 by 20 is 72.11 after normalization.
+        arguments: [
+            ("stroke-width='4'", 4), ("stroke-width='1em' font-size='6'", 6),
+            ("style='stroke-width:calc(2px + 4px)'", 6), ("stroke-width='13.87%'", 10),
+            ("transform='scale(2)' stroke-width='2'", 4),
+            ("transform='scale(2)' stroke-width='2' vector-effect='non-scaling-stroke'", 2),
+        ]
+    )
+    func strokeWidths(attributes: String, height: Int) throws {
+        let y = attributes.contains("scale") ? 5 : 10
+        let image = try raster("<path d='M0 \(y)H100' stroke='red' \(attributes)/>")
+        #expect(image.ink == CGRect(x: 0, y: 10 - height / 2, width: 100, height: height))
+    }
+
+    @Test func paintOrderCanPutTheStrokeBelowTheFill() throws {
+        let image = try raster(
+            """
+            <g fill='red' stroke='blue' stroke-width='8'><path d='M10 5H30V15H10Z'/>
+            <path paint-order='stroke' d='M50 5H70V15H50Z'/></g>
+            """
+        )
+        #expect(image.matches(12, 10, Self.blue))
+        #expect(image.matches(52, 10, Self.red))
+        #expect(image.matches(48, 10, Self.blue))
+    }
+
+    @Test(
+        "shapes take their geometry from attributes and style sheets in any unit",
+        arguments: [
+            ("<rect width='calc(20px + 10px)' height='50%'/>", CGRect(x: 0, y: 0, width: 30, height: 10)),
+            (
+                "<rect x='1em' font-size='10' width='25%' height='1in'/>",
+                CGRect(x: 10, y: 0, width: 25, height: 20)
+            ),
+            ("<rect class='sized' x='3' width='5' height='5'/>", CGRect(x: 40, y: 5, width: 20, height: 10)),
+            (
+                "<line x1='10%' x2='30%' y1='50%' y2='50%' stroke='red' stroke-width='2'/>",
+                CGRect(x: 10, y: 9, width: 20, height: 2)
+            ),
+            ("<path class='drawn' d='M0 0H9V9H0Z'/>", CGRect(x: 20, y: 0, width: 10, height: 10)),
+        ]
+    )
+    func geometry(markup: String, area: CGRect) throws {
+        let css = """
+            .sized { x:40px; y:25%; width:20px; height:calc(5px * 2) }
+            .drawn { d:path("M20 0H30V10H20Z") }
+            """
+        #expect(try raster(markup, css: css).ink == area)
+    }
+
+    @Test func circlesAndEllipsesFollowStyleSheets() throws {
+        let image = try raster(
+            "<circle r='1'/><ellipse cx='80' cy='10' ry='5'/>",
+            css: "circle { cx:20px; cy:50%; r:10px }"
+        )
+        #expect(image.matches(20, 1, [0, 0, 0, 255]))
+        #expect(image.matches(28, 10, [0, 0, 0, 255]))
+        #expect(image.matches(32, 10, Self.clear))
+        // An automatic radius equals the other one.
+        #expect(image.matches(76, 10, [0, 0, 0, 255]))
+        #expect(image.matches(72, 10, Self.clear))
+    }
+
+    @Test(
+        "use elements show a copy of their target",
+        arguments: [
+            ("<use href='#sized' x='10'/>", CGRect(x: 15, y: 5, width: 10, height: 10)),
+            ("<use href='#box' x='20' y='5'/>", CGRect(x: 20, y: 5, width: 10, height: 10)),
+            ("<use xlink:href='#box' transform='scale(2)'/>", CGRect(x: 0, y: 0, width: 20, height: 20)),
+            // A symbol fits its viewBox into the size of the use element.
+            (
+                "<use href='#symbol' x='40' width='20' height='20'/>",
+                CGRect(x: 40, y: 0, width: 10, height: 20)
+            ),
+            (
+                "<use href='#symbol' width='10' height='50%'/>",
+                CGRect(x: 0, y: 0, width: 5, height: 10)
+            ),
+            (
+                "<g id='group'><rect x='7' width='3' height='3'/><use href='#group' x='50'/></g>",
+                CGRect(x: 7, y: 0, width: 3, height: 3)
+            ),
+            (
+                "<use id='own' href='#own'/><rect width='2' height='2'/>",
+                CGRect(x: 0, y: 0, width: 2, height: 2)
+            ),
+            ("<use href='#none'/><rect width='2' height='2'/>", CGRect(x: 0, y: 0, width: 2, height: 2)),
+        ]
+    )
+    func uses(markup: String, area: CGRect) throws {
+        let image = try raster(
+            """
+            <defs><rect id='box' width='10' height='10'/>
+              <symbol id='symbol' viewBox='0 0 4 4'><rect width='2' height='9'/></symbol>
+              <symbol id='sized' x='5' y='5' width='10' height='10'><rect width='99' height='99'/></symbol></defs>
+            \(markup)
+            """
+        )
+        #expect(image.ink == area)
+    }
+
+    @Test func usedElementsInheritFromTheUseElementAndMatchOnlyInsideTheCopy() throws {
+        let image = try raster(
+            """
+            <g class='outer'><g id='shape'><rect width='10' height='20'/></g></g>
+            <use href='#shape' x='20' fill='red'/>
+            <use href='#shape' x='40'/>
+            """,
+            css: ".outer rect { fill:blue } #shape rect { stroke:none }"
+        )
+        #expect(image.matches(5, 10, Self.blue))
+        #expect(image.matches(25, 10, Self.red))
+        #expect(image.matches(45, 10, [0, 0, 0, 255]))
+    }
+
+    @Test func nestedViewportsScaleAndClipTheirContents() throws {
+        let image = try raster(
+            """
+            <svg x='10' y='5' width='20' height='10' viewBox='0 0 2 1'><rect width='9' height='9' fill='red'/></svg>
+            <svg class='all' x='50' width='10' height='10' overflow='visible'><rect width='50%' height='20' fill='blue'/></svg>
+            """,
+            css: ".all { width:100px; height:20px }"
+        )
+        #expect(image.matches(10, 5, Self.red) && image.matches(29, 14, Self.red))
+        #expect(image.matches(31, 10, Self.clear) && image.matches(20, 16, Self.clear))
+        #expect(image.matches(52, 18, Self.blue) && image.matches(56, 5, Self.clear))
+    }
+
+    @Test(
+        "image elements fit their picture into the frame",
+        arguments: [
+            ("x='10' y='2' width='20' height='10'", CGRect(x: 10, y: 2, width: 20, height: 10)),
+            ("width='20' height='20'", CGRect(x: 0, y: 5, width: 20, height: 10)),
+            ("width='20' height='20' preserveAspectRatio='none'", CGRect(x: 0, y: 0, width: 20, height: 20)),
+            (
+                "width='20' height='20' preserveAspectRatio='xMinYMin slice'",
+                CGRect(x: 0, y: 0, width: 20, height: 20)
+            ),
+            ("height='4'", CGRect(x: 0, y: 0, width: 8, height: 4)),
+            ("x='30'", CGRect(x: 30, y: 0, width: 4, height: 2)),
+        ]
+    )
+    func images(attributes: String, area: CGRect) throws {
+        // The top half of the picture is red.
+        let picture = try raster(
+            "<rect width='4' height='2' fill='blue'/><rect width='4' height='1' fill='red'/>",
+            size: CGSize(width: 4, height: 2)
+        )
+        let image = try raster("<image href='a' \(attributes)/>", images: ["a": DecodedImage(picture.image)])
+        #expect(image.ink == area)
+        #expect(image.matches(Int(area.minX) + 1, Int(area.minY), Self.red, tolerance: 60))
+        #expect(image.matches(Int(area.minX) + 1, Int(area.maxY) - 1, Self.blue, tolerance: 60))
+    }
+
+    @Test func switchElementsRenderTheFirstChildThatPasses() throws {
+        let image = try raster(
+            """
+            <switch><rect requiredExtensions='urn:none' width='9' height='9'/>
+            <rect x='20' width='5' height='5'/><rect x='40' width='5' height='5'/></switch>
+            """
+        )
+        #expect(image.ink == CGRect(x: 20, y: 0, width: 5, height: 5))
+    }
+
+    /// The letter I has a stem from the baseline to the cap height, in the middle of its cell.
+    private static func text(_ attributes: String, _ contents: String) -> String {
+        "<text font-family='Helvetica' font-size='20' \(attributes)>\(contents)</text>"
+    }
+
+    private func layout(_ markup: String) throws -> SVGTextLayout {
+        let document = HTMLParser.parse("<svg width='100' height='100'>\(markup)</svg>")
+        let engine = LayoutEngine(
+            document,
+            css: "",
+            viewport: CGSize(width: 200, height: 200),
+            images: [:],
+            fonts: [:]
+        )
+        let text = try #require(document.descendants.first { $0.tag == "text" })
+        return try #require(engine.svgTextLayout(of: text))
+    }
+
+    @Test(
+        "text is painted at the positions that its layout reports",
+        arguments: [
+            text("x='10' y='40'", "I"), text("x='50' y='40' text-anchor='middle'", "I"),
+            text("x='90' y='40' text-anchor='end'", "I"),
+            text("x='10' y='40'", "<tspan dx='30' dy='20'>I</tspan>"),
+            text("x='20' y='30' dominant-baseline='hanging'", "I"),
+            text("x='20' y='30'", "<tspan baseline-shift='super'>I</tspan>"),
+            text("x='20' y='60' textLength='12' lengthAdjust='spacingAndGlyphs'", "I"),
+            text("x='20' y='60' rotate='90'", "I"),
+            "<path id='down' d='M30 10V90' fill='none'/>"
+                + text("", "<textPath href='#down' startOffset='50%'>I</textPath>"),
+        ]
+    )
+    private func textPositions(markup: String) throws {
+        let ink = try raster(markup, size: CGSize(width: 100, height: 100), scale: 4).ink
+            .applying(CGAffineTransform(scaleX: 0.25, y: 0.25))
+        let character = try #require(try layout(markup).characters.first)
+        let cell = character.extent
+        #expect(cell.insetBy(dx: -0.5, dy: -0.5).contains(ink), "\(ink) \(cell)")
+        // A rotated stem lies along the horizontal axis.
+        if character.rotation == 0 {
+            #expect(abs(ink.midX - cell.midX) < 0.5)
+            #expect(ink.height > ink.width)
+        } else {
+            #expect(abs(ink.midY - cell.midY) < 0.5)
+            #expect(ink.width > ink.height)
+        }
+    }
+
+    @Test func textTakesPaintServersStrokesAndDecorations() throws {
+        let image = try raster(
+            """
+            <linearGradient id='g' gradientUnits='userSpaceOnUse' x2='100'>\(Self.steps)</linearGradient>
+            <g font-family='Helvetica' font-size='60'>
+              <text y='45' fill='url(#g)'>I<tspan x='80'>I</tspan></text>
+              <text x='40' y='45' fill='none' stroke='lime' stroke-width='2'>I</text>
+            </g>
+            <text y='70' font-size='20' fill='blue' text-decoration='underline'><tspan fill='red'>I</tspan></text>
+            """,
+            size: CGSize(width: 100, height: 100)
+        )
+        // Half of an advance of 0.278 em is the middle of the stem.
+        #expect(image.matches(8, 25, Self.red))
+        #expect(image.matches(88, 25, Self.blue))
+        #expect(image.matches(48, 25, Self.clear))
+        #expect((42..<48).contains { image.matches($0, 25, Self.lime, tolerance: 40) })
+        // The element that declares the line also colors it.
+        #expect((70..<76).contains { image.matches(1, $0, Self.blue) })
+    }
+
+    @Test func filesUseTheirOwnStyleSheets() throws {
+        let document = HTMLParser.parse(
+            """
+            <svg viewBox='0 0 4 2'><style>.dot { fill:url(#g) }</style>
+            <linearGradient id='g'>\(Self.steps)</linearGradient><rect class='dot' width='4' height='2'/></svg>
+            """
+        )
+        let svg = try #require(document.descendants.first { $0.tag == "svg" })
+        let image = try #require(SVGImage.standalone(svg))
+        #expect(image.naturalSize == CGSize(width: 300, height: 150))
+        #expect(!image.hasIntrinsicDimensions && image.hasNaturalRatio)
+        let bitmap = Raster(image.bitmap(for: CGSize(width: 40, height: 20), scale: 2))
+        #expect(bitmap.image.width == 80)
+        #expect(bitmap.matches(10, 10, Self.red) && bitmap.matches(70, 10, Self.blue))
+    }
+
+    @Test func filesWithoutAViewBoxStretchLikeBitmaps() throws {
+        let document = HTMLParser.parse(
+            "<svg width='2' height='2'><rect width='1' height='2' fill='red'/></svg>"
+        )
+        let svg = try #require(document.descendants.first { $0.tag == "svg" })
+        let image = try #require(SVGImage.standalone(svg))
+        let bitmap = Raster(image.bitmap(for: CGSize(width: 40, height: 10), scale: 1))
+        #expect(bitmap.ink == CGRect(x: 0, y: 0, width: 20, height: 10))
+    }
+
+    @Test func boundingBoxesFollowStylesReferencesAndConditions() throws {
+        let document = HTMLParser.parse(
+            """
+            <svg width='100' height='100'>
+              <rect id='a' width='50%' height='1' />
+              <g id='b'><use href='#c' x='10' width='20' height='20' transform='translate(0 5)'/></g>
+              <symbol id='c' viewBox='0 0 1 1'><rect width='1' height='1'/></symbol>
+            </svg>
+            """
+        )
+        let engine = LayoutEngine(
+            document,
+            css: "#a { x:3px; height:calc(2px * 2) }",
+            viewport: CGSize(width: 200, height: 200),
+            images: [:],
+            fonts: [:]
+        )
+        func box(_ id: String) -> CGRect? {
+            document.elementByID(.unicode(id)).flatMap(engine.svgBoundingBox)
+        }
+        #expect(box("a") == CGRect(x: 3, y: 0, width: 50, height: 4))
+        #expect(box("b") == CGRect(x: 10, y: 5, width: 20, height: 20))
+    }
+}

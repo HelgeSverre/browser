@@ -825,6 +825,8 @@ final class Box {
     var color: Color
     private(set) var visitedInk: Color?
     var image: DecodedImage?
+    /// Whether the bitmap of an `svg` element shows other images, which can still arrive.
+    var dependsOnSVGImages = false
     // A flex automatic minimum can depend on image content even when
     // both of the element's dimensions are definite.
     var measuredIntrinsicWidth = false
@@ -849,9 +851,14 @@ final class Box {
         // A video is replaced even before metadata and its first frame arrive.
         // Its fallback object size reserves a stable surface for the player.
         if node.tag == "video", image == nil { return (CGSize(width: 300, height: 150), nil) }
-        if node.tag == "svg" { return SVGImage.inlineDimensions(node, lengths: lengths) }
+        if node.tag == "svg" {
+            let natural = SVGNaturalSize(node, lengths: lengths)
+            return (natural.size, natural.ratio)
+        }
         guard let size = canvasSize ?? image?.naturalSize else { return nil }
-        let ratio: Double? = size.width > 0 && size.height > 0 ? size.width / size.height : nil
+        let hasRatio =
+            size.width > 0 && size.height > 0 && (canvasSize != nil || image?.hasNaturalRatio == true)
+        let ratio: Double? = hasRatio ? size.width / size.height : nil
         return (size, ratio)
     }
 
@@ -2417,10 +2424,13 @@ final class Engine {
         root.propagateOverflowToViewport(offsets: scrollOffsets)
         root.resolveOverflow(offsets: scrollOffsets)
         timeline?.updateReferenceBoxes(root)
-        if !fonts.demand.sources.isEmpty {
-            requestFonts?(fonts.demand.sources)
-            fonts.demand.sources.removeAll(keepingCapacity: true)
-        }
+        requestPendingFonts()
+    }
+
+    func requestPendingFonts() {
+        guard !fonts.demand.sources.isEmpty else { return }
+        requestFonts?(fonts.demand.sources)
+        fonts.demand.sources.removeAll(keepingCapacity: true)
     }
 
     private func intrinsicKeywordWidth(of box: Box, width: Double, available: Double) -> Double? {

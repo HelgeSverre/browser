@@ -102,9 +102,14 @@ struct SVGInterfaceTests {
               <line x1="10" y1="50" x2="50" y2="50" stroke-width="6"/>
               <line id="cap" x1="10" y1="50" x2="50" y2="50" stroke-width="6" stroke-linecap="square"/>
               <circle cx="50%" cy="50%" r="10%"/>
+              <path id="dashed" d="M10 80H50" stroke-width="6" stroke-dasharray="5" stroke-dashoffset="-5"/>
+              <rect id="styled" style="x: 60px; y: 70px; width: 10px; height: 10px" width="1" height="1"/>
             </svg>
             """,
             """
+            same("dashes", [12, 17, 22].map(x => find("#dashed").isPointInStroke({ x, y: 80 })), "false,true,false");
+            const styled = find("#styled");
+            same("styled", [styled.isPointInFill({ x: 65, y: 75 }), styled.getTotalLength()], "true,40");
             const ring = find("#ring"), solid = find("#solid"), line = find("line"), circle = find("circle");
             const point = find("svg").createSVGPoint();
             point.x = 5; point.y = 5;
@@ -157,6 +162,8 @@ struct SVGInterfaceTests {
             """
             <svg width="300" height="200">
               <text id="plain" x="10" y="20" font-size="10">a <tspan>bc</tspan></text>
+              <text y="20" font-size="10"><tspan id="raised" baseline-shift="4">a</tspan>
+                <tspan id="lowered" baseline-shift="-50%">a</tspan></text>
               <text id="spaced" x="10" y="20" font-size="10" letter-spacing="5">a bc</text>
               <text id="placed" x="10 50" y="20" dy="0 4" rotate="0 90" font-size="10">abc</text>
               <text id="middle" x="100" y="20" text-anchor="middle" font-size="10">abc</text>
@@ -179,6 +186,8 @@ struct SVGInterfaceTests {
             near("child index", xy(tspan.getStartPositionOfChar(0)), xy(plain.getStartPositionOfChar(2)));
             const extent = plain.getExtentOfChar(0);
             near("extent", [extent.x, extent.width], [10, plain.getSubStringLength(0, 1)]);
+            const [raised, lowered] = [find("#raised"), find("#lowered")].map(node => node.getStartPositionOfChar(0).y);
+            near("baseline shift", [raised, lowered], [16, 25]);
             check("extent spans the baseline", extent.y < 20 && extent.y + extent.height > 20);
             same("hit", [plain.getCharNumAtPosition({ x: 10 + length - 1, y: 18 }),
               tspan.getCharNumAtPosition({ x: 10 + length - 1, y: 18 }),
@@ -208,6 +217,31 @@ struct SVGInterfaceTests {
             throws("detached position", "InvalidStateError", () => detached.getStartPositionOfChar(0));
             plain.selectSubString(1, 2);
             same("selection", getSelection().toString(), " b");
+            """
+        )
+        #expect(result == "passed")
+    }
+
+    @Test func paintPropertiesParseAndSerialize() async throws {
+        let result = try await failures(
+            """
+            <svg><rect id="a" stroke-width="2" stroke-dasharray="1 2,3" stroke-dashoffset="-4"
+              paint-order="stroke" fill="url(#g) red" stroke="url(#g)" vector-effect="non-scaling-stroke"/>
+              <circle r="calc(2px + 4px)" stroke-width="-1"/></svg>
+            """,
+            """
+            const style = getComputedStyle(find("#a"));
+            same("dashes", style.strokeDasharray, "1px, 2px, 3px");
+            same("lengths", [style.strokeDashoffset, style.strokeWidth], "-4px,2px");
+            same("order", [style.paintOrder, style.vectorEffect], "stroke,non-scaling-stroke");
+            same("fill", style.fill, 'url("#g") rgb(255, 0, 0)');
+            const circle = getComputedStyle(find("circle"));
+            same("circle", [circle.r, circle.strokeWidth, circle.strokeDasharray, circle.paintOrder], "6px,1px,none,normal");
+            const supports = list => list.map(text => CSS.supports(text));
+            same("valid", supports(["r: 5", "stroke-width: 2", "stroke-dasharray: 1 2%", "rx: auto",
+              "fill: url(#a) none", "paint-order: markers"]), Array(6).fill(true));
+            same("invalid", supports(["stroke-width: -1", "stroke-dasharray: 1,,2", "r: -5px", "fill: none none",
+              "paint-order: stroke stroke", "vector-effect: other"]), Array(6).fill(false));
             """
         )
         #expect(result == "passed")

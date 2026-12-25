@@ -47,17 +47,19 @@ struct Resources: Sendable {
         self.session = session
     }
 
+    static func resolve(_ reference: String, relativeTo base: URL) -> URL? {
+        reference.prefix(5).lowercased() == "data:"
+            ? dataURL(reference) : URLRecord.resolve(reference, relativeTo: base)
+    }
+
     /// Foundation escapes '%' again if an opaque URL also contains a space.
     /// Preserve existing escapes so data bytes are decoded exactly once.
-    static func resolve(_ reference: String, relativeTo base: URL) -> URL? {
-        if reference.prefix(5).lowercased() == "data:" {
-            let allowed = CharacterSet.urlQueryAllowed.union(CharacterSet(charactersIn: "%#"))
-            guard let encoded = reference.addingPercentEncoding(withAllowedCharacters: allowed) else {
-                return nil
-            }
-            return URL(string: encoded, encodingInvalidCharacters: false)
+    static func dataURL(_ reference: String) -> URL? {
+        let allowed = CharacterSet.urlQueryAllowed.union(CharacterSet(charactersIn: "%#"))
+        guard let encoded = reference.addingPercentEncoding(withAllowedCharacters: allowed) else {
+            return nil
         }
-        return URLRecord.resolve(reference, relativeTo: base)
+        return URL(string: encoded, encodingInvalidCharacters: false)
     }
 
     func fetch(_ references: Set<String>, using request: @escaping @Sendable (URL) async throws -> Response)

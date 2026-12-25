@@ -23,7 +23,8 @@ package struct SVGLengthContext {
         let svg = node?.parent?.elementAncestors.first { $0.namespace == .svg && $0.tag == "svg" }
         viewport =
             svg.map { svg in
-                SVGViewBox(svg["viewBox"])?.size ?? SVGImage.intrinsicSize(svg)
+                SVGViewBox(svg["viewBox"])?.size
+                    ?? SVGNaturalSize(svg, lengths: CSSLength(fontSize: 16, viewport: .zero)).size
             } ?? .zero
         lengths = CSSLength(fontSize: 16, viewport: viewport)
     }
@@ -48,28 +49,52 @@ package struct SVGLengthContext {
     }
 }
 
+/// The value of a plain number or pixel length, which needs no context.
+func svgUserUnits(_ text: String) -> Double? {
+    guard let first = text.utf8.first, first < 0x3A, let last = text.utf8.last else { return nil }
+    // Every other number ends in a digit or a point, and so does no other length.
+    if last < 0x3A, last != 0x25, last != 0x29 { return cssNumber(text) }
+    return text.hasSuffix("px") ? cssNumber(String(text.dropLast(2))) : nil
+}
+
 extension SVGImage {
-    /// The path of a shape with its lengths resolved for the element. The path starts and
-    /// proceeds as SVG 2 §10 defines, which decides where a distance along it falls.
-    package static func measurablePath(
+    /// The outline of a shape. The computed value of a geometry property comes before its attribute.
+    static func path(
         for node: Node,
+        style: [String: String],
         lengths: @autoclosure () -> SVGLengthContext
     ) -> CGPath? {
+        if node.tag == "path", let data = style["d"] { return cssPathData(data).flatMap(svgPathData) }
         var context: SVGLengthContext?
-        func number(_ name: String, _ axis: SVGAxis) -> Double? {
-            guard let text = node[name] else { return nil }
-            if let (value, unit) = svgDimension(text), unit.isEmpty || unit == "px" { return value }
+        return path(for: node) { name, axis in
+            guard let text = style[name] ?? node[name] else { return nil }
+            if let value = svgUserUnits(text) { return value }
             let resolved = context ?? lengths()
             context = resolved
             return resolved.value(text, axis)
         }
-        guard node.tag == "rect" else { return path(for: node, number: number) }
-        guard let path = path(for: node, number: number) else { return nil }
+    }
+
+    /// The path of a shape with its lengths resolved for the element. The path starts and
+    /// proceeds as SVG 2 §10 defines, which decides where a distance along it falls.
+    package static func measurablePath(
+        for node: Node,
+        style: [String: String] = [:],
+        lengths: @autoclosure () -> SVGLengthContext
+    ) -> CGPath? {
+        guard let path = path(for: node, style: style, lengths: lengths()) else { return nil }
+        guard node.tag == "rect" else { return path }
         let bounds = path.boundingBoxOfPath
         guard !path.isRect(nil), !bounds.isEmpty else { return path }
         // Core Graphics starts a rounded rectangle elsewhere on its outline.
-        let rawX = number("rx", .horizontal).flatMap { $0 < 0 ? nil : $0 }
-        let rawY = number("ry", .vertical).flatMap { $0 < 0 ? nil : $0 }
+        func radius(_ name: String, _ axis: SVGAxis) -> Double? {
+            guard let text = style[name] ?? node[name],
+                let value = svgUserUnits(text) ?? lengths().value(text, axis), value >= 0
+            else { return nil }
+            return value
+        }
+        let rawX = radius("rx", .horizontal)
+        let rawY = radius("ry", .vertical)
         let rx = min(rawX ?? rawY ?? 0, bounds.width / 2)
         let ry = min(rawY ?? rawX ?? 0, bounds.height / 2)
         let outline = CGMutablePath()

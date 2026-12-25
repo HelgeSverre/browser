@@ -5,190 +5,80 @@ import Foundation
 import Graphics
 import Platform
 
-/// A small SVG image rasterizer for document inline icons and diagrams.
-/// It intentionally has no document side effects and never follows SVG links.
+/// Draws SVG fragments of a document and SVG images into bitmaps.
 package enum SVGImage {
     /// A standalone image has no enclosing document styles or resource loader.
     package static func rasterizeStandalone(_ node: Node, size: CGSize) -> CGImage? {
-        rasterize(
-            node,
-            size: size,
-            currentColor: Color(0, 0, 0, 1),
-            sheet: StyleSheet("", viewportWidth: size.width),
-            fallbackSize: CGSize(
-                width: svgNumber(node["width"]) ?? size.width,
-                height: svgNumber(node["height"]) ?? size.height
-            )
-        )
+        SVGFile(node).rasterize(size: size, scale: 1, stretches: false)
     }
 
-    package static func standalone(_ node: Node) -> DecodedImage? {
-        let size = intrinsicSize(node)
+    /// `resource` decodes the images that the file contains in `data:` URLs. A file can refer to
+    /// nothing else outside itself.
+    package static func standalone(
+        _ node: Node,
+        resource: (String) -> DecodedImage? = { _ in nil }
+    ) -> DecodedImage? {
+        let file = SVGFile(node, resource: resource)
+        let natural = file.natural
         // Use the CSS default object size for a preview of large vectors.
         // Paint requests the actual backing dimensions after layout.
-        let preview = size.fittedImageSize(in: CGSize(width: 300, height: 150), fit: "scale-down")
-        guard let bitmap = rasterizeStandalone(node, size: preview) else { return nil }
-        var image = DecodedImage(bitmap: bitmap, naturalSize: size)
-        image.hasIntrinsicDimensions = node["width"] != nil || node["height"] != nil
-        var cached: CGImage?
-        image.rasterize = { target in
-            if let cached, CGFloat(cached.width) == target.width, CGFloat(cached.height) == target.height {
-                return cached
-            }
-            cached = rasterizeStandalone(node, size: target)
-            return cached
+        let preview = natural.size.fittedImageSize(in: CGSize(width: 300, height: 150), fit: "scale-down")
+        // An image without an area still loads.
+        let visible = CGSize(width: max(1, preview.width), height: max(1, preview.height))
+        guard let bitmap = file.rasterize(size: visible, scale: 1) else { return nil }
+        var image = DecodedImage(bitmap: bitmap, naturalSize: natural.size)
+        image.hasIntrinsicDimensions = natural.hasDimensions
+        image.hasNaturalRatio = natural.ratio != nil
+        var cached: (size: CGSize, scale: Double, bitmap: CGImage)?
+        image.rasterize = { size, scale in
+            if let cached, cached.size == size, cached.scale == scale { return cached.bitmap }
+            let bitmap = file.rasterize(size: size, scale: scale)
+            cached = bitmap.map { (size, scale, $0) }
+            return bitmap
         }
         return image
     }
 
-    static func intrinsicSize(_ node: Node) -> CGSize {
-        let viewBox = SVGViewBox(node["viewBox"])
-        let width = svgNumber(node["width"]) ?? viewBox?.width ?? 300
-        let height = svgNumber(node["height"]) ?? viewBox?.height ?? 150
-        guard width.isFinite, height.isFinite, width > 0, height > 0 else {
-            return CGSize(width: 300, height: 150)
-        }
-        return CGSize(width: width, height: height)
-    }
-
-    /// SVG 2 §8.12. Two definite dimensions supply the natural ratio.
-    /// Percentages size the viewport but cannot supply intrinsic dimensions.
-    /// Default object dimensions fill missing axes without creating a ratio.
-    static func inlineDimensions(_ node: Node, lengths: CSSLength) -> (size: CGSize, ratio: Double?) {
-        func definite(_ axis: String) -> Double? {
-            guard let raw = node[axis], let text = svgPresentationValue(raw, for: axis),
-                !text.contains("%"), let value = lengths.resolve(text, basis: 0)
-            else { return nil }
-            return max(0, value)
-        }
-        let width = definite("width")
-        let height = definite("height")
-        if let width, let height, width > 0, height > 0 {
-            return (CGSize(width: width, height: height), width / height)
-        }
-        if let viewBox = SVGViewBox(node["viewBox"]) {
-            let ratio = viewBox.width / viewBox.height
-            let w = width ?? height.map { $0 * ratio } ?? viewBox.width
-            return (CGSize(width: w, height: height ?? w / ratio), ratio)
-        }
-        return (CGSize(width: width ?? 300, height: height ?? 150), nil)
-    }
-
+    /// Without a `viewBox` the contents are scaled from `contentSize`, or not at all. An image
+    /// element then stretches them, as it does with a bitmap.
     static func rasterize(
         _ node: Node,
-        size viewport: CGSize,
+        size: CGSize,
         scale: Double = 1,
         currentColor: Color,
         sheet: StyleSheet,
         rootStyle: [String: String]? = nil,
-        fallbackSize: CGSize? = nil
+        contentSize: CGSize? = nil,
+        stretches: Bool = false,
+        fonts: FontBook = FontBook(fonts: [:]),
+        image: @escaping (String) -> DecodedImage? = { _ in nil }
     ) -> CGImage? {
-        guard node.tag == "svg",
-            let width = Int(exactly: (viewport.width * scale).rounded(.up)), width > 0,
-            let height = Int(exactly: (viewport.height * scale).rounded(.up)), height > 0,
-            width <= Int.max / 4 / height,
-            let space = CGColorSpace(name: CGColorSpace.sRGB),
-            let context = CGContext(
-                data: nil,
-                width: width,
-                height: height,
-                bitsPerComponent: 8,
-                bytesPerRow: width * 4,
-                space: space,
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-            )
-        else { return nil }
-
-        // SVG 2 §8.4. The initial coordinate system uses CSS pixels. Only
-        // the bitmap allocation rounds up, never the viewport for viewBox.
-        context.translateBy(x: 0, y: CGFloat(height))
-        context.scaleBy(x: scale, y: -scale)
-        // Without a viewBox a standalone image is scaled from its declared dimensions.
-        let fallback = fallbackSize ?? viewport
-        let viewBox =
-            SVGViewBox(node["viewBox"])
-            ?? SVGViewBox(x: 0, y: 0, width: fallback.width, height: fallback.height)
-        guard viewBox.width > 0, viewBox.height > 0 else { return nil }
-        context.concatenate(
-            viewportTransform(viewBox, to: viewport, preserveAspectRatio: node["preserveAspectRatio"])
+        var style = rootStyle ?? sheet.style(for: node)
+        let lengths = CSSLength(fontSize: 16, viewport: size)
+        style["font-size"] = "\(lengths.resolve(style["font-size"] ?? "", basis: 16) ?? 16)px"
+        let fragment = SVGBounds(
+            node,
+            style: style,
+            size: size,
+            contentSize: contentSize ?? size,
+            sheet: sheet,
+            fonts: fonts,
+            viewport: size,
+            image: image
         )
-        var root = PaintStyle(currentColor: currentColor).applying(rootStyle ?? sheet.style(for: node))
-        // The enclosing layout box already composites its computed opacity.
-        if rootStyle != nil { root.opacity = 1 }
-        render(node, in: context, style: root, sheet: sheet, stack: NativeStackLimit())
-        return context.makeImage()
-    }
-
-    private static func render(
-        _ node: Node,
-        in context: CGContext,
-        style: PaintStyle,
-        sheet: StyleSheet,
-        stack: NativeStackLimit
-    ) {
-        guard stack.hasSpace, style.visible else { return }
-        context.saveGState()
-        defer { context.restoreGState() }
-        context.concatenate(transform(of: node))
-
-        if style.opacity < 1 {
-            context.setAlpha(CGFloat(style.opacity))
-            context.beginTransparencyLayer(auxiliaryInfo: nil)
-            drawContents(node, in: context, style: style, sheet: sheet, stack: stack)
-            context.endTransparencyLayer()
-        } else {
-            drawContents(node, in: context, style: style, sheet: sheet, stack: stack)
-        }
-    }
-
-    private static func drawContents(
-        _ node: Node,
-        in context: CGContext,
-        style: PaintStyle,
-        sheet: StyleSheet,
-        stack: NativeStackLimit
-    ) {
-        switch node.tag {
-        case "svg", "g", "a", "switch":
-            for child in node.children where child.tag != "#text" && child.tag != "#comment" {
-                let properties = sheet.style(for: child, inheriting: style.properties)
-                render(child, in: context, style: style.applying(properties), sheet: sheet, stack: stack)
-            }
-        case "defs", "title", "desc", "metadata", "style", "script", "symbol", "marker", "clipPath":
-            break
-        case "path", "rect", "circle", "ellipse", "line", "polyline", "polygon":
-            guard let path = path(for: node) else { return }
-            paint(path, style: style, in: context)
-        default:
-            break
-        }
-    }
-
-    private static func paint(_ path: CGPath, style: PaintStyle, in context: CGContext) {
-        let fill = style.fill
-        let stroke = style.stroke
-        if let fill {
-            context.addPath(path)
-            context.setFillColor(fill.with(alpha: fill.w * style.fillOpacity).cgColor)
-            context.drawPath(using: style.fillRule == .evenOdd ? .eoFill : .fill)
-        }
-        if let stroke, style.strokeWidth > 0 {
-            context.addPath(path)
-            context.setStrokeColor(stroke.with(alpha: stroke.w * style.strokeOpacity).cgColor)
-            context.setLineWidth(CGFloat(style.strokeWidth))
-            context.setLineCap(style.lineCap)
-            context.setLineJoin(style.lineJoin)
-            context.setMiterLimit(CGFloat(style.miterLimit))
-            context.strokePath()
-        }
+        return SVGRenderer.rasterize(
+            fragment,
+            scale: scale,
+            currentColor: currentColor,
+            contentSize: contentSize,
+            stretches: stretches,
+            // The enclosing layout box already composites its computed opacity.
+            appliesRootOpacity: rootStyle == nil
+        )?.bitmap
     }
 
     static func transform(of node: Node) -> CGAffineTransform {
         node["transform"].flatMap(SVGTransformFunction.parse).map(SVGTransformFunction.combined) ?? .identity
-    }
-
-    static func path(for node: Node) -> CGPath? {
-        path(for: node) { name, _ in svgNumber(node[name]) }
     }
 
     /// The equivalent path of a basic shape or path element, given its geometry in user units.
@@ -308,88 +198,46 @@ struct SVGViewBox {
     var size: CGSize { CGSize(width: width, height: height) }
 }
 
-private struct PaintStyle {
-    var properties: [String: String]
-    var currentColor: Color
-    var fill: Color?
-    var stroke: Color?
-    var opacity: Float
-    var fillOpacity: Float
-    var strokeOpacity: Float
-    var strokeWidth: Double
-    var fillRule: CGPathFillRule
-    var lineCap: CGLineCap
-    var lineJoin: CGLineJoin
-    var miterLimit: Double
-    var visible: Bool
+/// An SVG document used as an image. Its own style sheets apply.
+private final class SVGFile {
+    let natural: SVGNaturalSize
+    private let node: Node
+    private let sheet: StyleSheet
+    private var images: [String: DecodedImage] = [:]
+    private let fonts = FontBook(fonts: [:])
 
-    init(currentColor: Color) {
-        properties = [:]
-        self.currentColor = currentColor
-        fill = Color(0, 0, 0, 1)
-        stroke = nil
-        opacity = 1
-        fillOpacity = 1
-        strokeOpacity = 1
-        strokeWidth = 1
-        fillRule = .winding
-        lineCap = .butt
-        lineJoin = .miter
-        miterLimit = 4
-        visible = true
-    }
-
-    func applying(_ properties: [String: String]) -> PaintStyle {
-        var output = self
-        output.properties = properties
-        if let color = paintColor(properties["color"], currentColor: currentColor) {
-            output.currentColor = color
+    init(_ node: Node, resource: (String) -> DecodedImage? = { _ in nil }) {
+        self.node = node
+        natural = SVGNaturalSize(node, lengths: CSSLength(fontSize: 16, viewport: .zero))
+        var css = ""
+        for element in node.descendants where element.namespace == .svg {
+            if element.tag == "style", ["", "text/css"].contains(element["type"]?.lowercased() ?? "") {
+                css += element.children.map(\.data).joined() + "\n"
+            } else if let source = element.svgImageSource, source.prefix(5).lowercased() == "data:",
+                images[source] == nil
+            {
+                images[source] = resource(source)
+            }
         }
-        output.fill = paintColor(properties["fill"], currentColor: output.currentColor, fallback: output.fill)
-        output.stroke = paintColor(
-            properties["stroke"],
-            currentColor: output.currentColor,
-            fallback: output.stroke
-        )
-        output.opacity = svgOpacity(properties["opacity"], default: 1)
-        output.fillOpacity = svgOpacity(properties["fill-opacity"], default: output.fillOpacity)
-        output.strokeOpacity = svgOpacity(properties["stroke-opacity"], default: output.strokeOpacity)
-        output.strokeWidth = max(0, svgNumber(properties["stroke-width"]) ?? output.strokeWidth)
-        output.fillRule = properties["fill-rule"]?.lowercased() == "evenodd" ? .evenOdd : .winding
-        output.lineCap =
-            ["round": CGLineCap.round, "square": .square][properties["stroke-linecap"]?.lowercased() ?? ""]
-            ?? .butt
-        output.lineJoin =
-            ["round": CGLineJoin.round, "bevel": .bevel][properties["stroke-linejoin"]?.lowercased() ?? ""]
-            ?? .miter
-        output.miterLimit = max(1, svgNumber(properties["stroke-miterlimit"]) ?? output.miterLimit)
-        output.visible =
-            properties["display"]?.lowercased() != "none"
-            && properties["visibility"]?.lowercased() != "hidden"
-        return output
+        sheet = StyleSheet(css, viewportWidth: natural.size.width)
     }
-}
 
-private func paintColor(_ value: String?, currentColor: Color, fallback: Color? = nil) -> Color? {
-    guard let raw = value?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty || value != nil
-    else { return fallback }
-    if raw.lowercased() == "none" { return nil }
-    if raw.lowercased() == "currentcolor" { return currentColor }
-    if raw.lowercased() == "inherit" { return fallback }
-    return parseColor(raw) ?? fallback
-}
-
-private func svgOpacity(_ value: String?, default fallback: Float) -> Float {
-    value.flatMap(normalizedComponent).map(Float.init) ?? fallback
-}
-
-func svgNumber(_ value: String?) -> Double? {
-    guard let text = value, let value = SVGNumbers(text).values.first, value.isFinite else { return nil }
-    return value
-}
-
-extension SIMD4 where Scalar == Float {
-    fileprivate func with(alpha: Float) -> Color { Color(x, y, z, alpha) }
+    func rasterize(size: CGSize, scale: Double, stretches: Bool = true) -> CGImage? {
+        SVGImage.rasterize(
+            node,
+            size: size,
+            scale: scale,
+            currentColor: Color(0, 0, 0, 1),
+            sheet: sheet,
+            contentSize: CGSize(
+                width: natural.width ?? size.width,
+                height: natural.height ?? size.height
+            ),
+            stretches: stretches,
+            fonts: fonts,
+            image: { [images] in images[$0] }
+        )
+    }
 }
 
 /// SVG 2 §8.5. One function of a `transform` attribute.

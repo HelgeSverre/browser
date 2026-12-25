@@ -392,6 +392,19 @@ public final class Node: DOMEventTarget {
         return source?.isEmpty == false ? source : nil
     }
 
+    /// SVG 2 §16.1.6. The deprecated attribute applies only without the current one.
+    package var svgReference: String? {
+        self["href"] ?? attributeList[QualifiedName("href", namespace: QualifiedName.xlink)]
+    }
+
+    /// The image that an SVG `image` element shows.
+    package var svgImageSource: String? {
+        guard namespace == .svg, tag == "image", let source = svgReference, !source.isEmpty else {
+            return nil
+        }
+        return source
+    }
+
     // Network-backed objects resolve their representation from the response.
     // Local images continue through the ordinary image loader.
     package enum ObjectRepresentation { case local, pending, fallback, image, document }

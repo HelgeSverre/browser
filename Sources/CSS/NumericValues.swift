@@ -304,7 +304,7 @@ enum CSSPropertyValue {
         case "transform":
             return normalizedTransform(input)
         default:
-            return input
+            return normalizedSVG(input, for: name)
         }
     }
 
