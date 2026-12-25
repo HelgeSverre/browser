@@ -106,6 +106,32 @@ public final class LayoutEngine {
         root.resizeBoxes(for: targets, scale: engine.scale)
     }
 
+    /// Returns the query container snapshots that apply to `node` (or to its
+    /// generated pseudo-element when `pseudoElement` is non-nil).
+    package func containerSnapshots(for node: Node, pseudoElement: String? = nil) -> [ContainerSnapshot] {
+        let chain = node.flatTreeElementAncestors
+        let depth: [ObjectIdentifier: Int] = Dictionary(
+            uniqueKeysWithValues: chain.enumerated().map { (ObjectIdentifier($0.element), $0.offset) }
+        )
+        var bestDepth = Int.max
+        var best: Box?
+        var pending = [root]
+        while let box = pending.popLast() {
+            guard !box.isGenerated else { continue }
+            if let d = depth[ObjectIdentifier(box.node)], d < bestDepth {
+                bestDepth = d
+                best = box
+                if d == 0 { break }
+            }
+            pending.append(contentsOf: box.children)
+        }
+        guard let best else { return [] }
+        if bestDepth == 0 {
+            return pseudoElement != nil ? best.childContainers : best.ancestorContainers
+        }
+        return best.childContainers
+    }
+
     /// CSSOM resolves a generated box's physical dimensions before transforms.
     /// Its parent in the box tree can differ from its originating element.
     package func generatedBox(for node: Node, pseudoElement: String) -> CSSUsedBox? {
@@ -251,7 +277,7 @@ public final class LayoutEngine {
 
     private func reflowText(in elements: Set<ObjectIdentifier>) {
         textIndex = nil
-        engine.textMeasurements.removeAll(keepingCapacity: true)
+        engine.clearTextMeasurements()
         root = engine.reflow(root, rebuilding: elements)
         engine.layoutDocument(root)
     }
@@ -904,6 +930,7 @@ final class Box {
     private(set) var fontSize: Double
     private var specifiedLineHeight: Double?
     var lineHeight: Double { specifiedLineHeight ?? fontMetrics.normalHeight }
+    var usesNormalLineHeight: Bool { specifiedLineHeight == nil }
     private(set) var spacing: TextSpacing
     var inlineTextCache: InlineTextCache?
     /// Whether the text before this one ends inside a word.
@@ -1032,6 +1059,8 @@ final class Box {
     var ellipsized: EllipsizedContent?
     /// Opaque underlines and strikethroughs, which `lines` holds among other fills.
     var textStrokes: [DrawCommand] = []
+    /// Emphasis marks kept separate from `lines` so `.text` commands stay 1-to-1 with `textSources`.
+    var emphasisMarks: [DrawCommand] = []
     var textSources: [TextSource] = []
     /// The visible shapes of a hidden `svg` element at a content size.
     var visibleShapes: (size: CGSize, shapes: [(node: Node, path: CGPath)])?
@@ -1324,7 +1353,12 @@ final class Box {
         rootFontSize = node.tag == "html" ? fontSize : parent?.rootFontSize ?? 16
         rootBox = node.tag == "html" ? nil : inheritedRoot
         scale = engine.scale
-        fontCascade = Self.cascade(style: style, size: fontSize, fonts: engine.fonts)
+        fontCascade = Self.cascade(
+            style: style,
+            size: fontSize,
+            fonts: engine.fonts,
+            language: node.elementAncestors.first.flatMap(contentLanguage)
+        )
         // CSS Values 4 §6.1.1: `lh` in `line-height` resolves against the parent's line-height,
         // and `rlh` on the root element uses the initial fallback rather than itself.
         let root = node.tag == "html" ? nil : rootBox
@@ -1448,14 +1482,22 @@ final class Box {
         }
     }
 
-    static func cascade(style: ComputedStyle, size fontSize: Double, fonts: FontBook)
-        -> FontCascade
-    {
-        fonts.cascade(for: FontRequest(style: style, size: fontSize))
+    static func cascade(
+        style: ComputedStyle,
+        size fontSize: Double,
+        fonts: FontBook,
+        language: String? = nil
+    ) -> FontCascade {
+        fonts.cascade(for: FontRequest(style: style, size: fontSize, language: language))
     }
 
     func refreshFonts(using fonts: FontBook) {
-        fontCascade = Self.cascade(style: style, size: fontSize, fonts: fonts)
+        fontCascade = Self.cascade(
+            style: style,
+            size: fontSize,
+            fonts: fonts,
+            language: node.elementAncestors.first.flatMap(contentLanguage)
+        )
     }
 
     private static let typographyProperties = Set([
@@ -1697,7 +1739,12 @@ final class Box {
         let parentSize = parent?.fontSize ?? 16
         fontSize = max(resolvedFontSize(style["font-size"] ?? "", parent: parent) ?? parentSize, 0)
         if let fonts {
-            fontCascade = Self.cascade(style: style, size: fontSize, fonts: fonts)
+            fontCascade = Self.cascade(
+                style: style,
+                size: fontSize,
+                fonts: fonts,
+                language: node.elementAncestors.first.flatMap(contentLanguage)
+            )
         }
         let root = node.tag == "html" ? nil : rootBox
         let lineLengths = CSSLength(
@@ -1824,6 +1871,14 @@ final class Engine {
     var requestFonts: ((Set<String>) -> Void)?
     private var matched: [ObjectIdentifier: StyleSheet.MatchedRules] = [:]
     var textMeasurements: [TextMeasurementKey: Double] = [:]
+    var textFallbackFonts: [TextMeasurementKey: [CTFont]] = [:]
+    var asciiFontCoverage: [ObjectIdentifier: Bool] = [:]
+
+    func clearTextMeasurements() {
+        textMeasurements.removeAll(keepingCapacity: true)
+        textFallbackFonts.removeAll(keepingCapacity: true)
+        asciiFontCoverage.removeAll(keepingCapacity: true)
+    }
     var columnMinimums: [ObjectIdentifier: (width: Double, height: Double)] = [:]
     var intrinsicWidths: [IntrinsicWidthKey: Double] = [:]
     var minimumWidths: [MinimumWidthKey: Double] = [:]
@@ -1898,6 +1953,7 @@ final class Engine {
         box.legendLayout = nil
         box.lines.removeAll(keepingCapacity: true)
         box.textStrokes.removeAll(keepingCapacity: true)
+        box.emphasisMarks.removeAll(keepingCapacity: true)
         box.textSources.removeAll(keepingCapacity: true)
         box.interactionFragments.removeAll(keepingCapacity: true)
         box.decoratedInlines.removeAll(keepingCapacity: true)
@@ -2534,6 +2590,7 @@ final class Engine {
             "font-family", "font-size", "font-weight", "font-width", "font-style", "color", "letter-spacing",
             "word-spacing", "line-height", "white-space-collapse", "text-wrap-mode", "text-wrap-style",
             "text-transform", "text-shadow",
+            "text-emphasis-style", "text-emphasis-color", "text-emphasis-position",
             "-webkit-text-fill-color", "overflow-wrap", "word-break", "line-break", "hyphens",
             "hyphenate-character", "hyphenate-limit-chars",
             "cursor", "pointer-events", "visibility", "tab-size",
@@ -3006,6 +3063,7 @@ final class Engine {
         box.firstLineBaseline = nil
         box.lines.removeAll(keepingCapacity: true)
         box.textStrokes.removeAll(keepingCapacity: true)
+        box.emphasisMarks.removeAll(keepingCapacity: true)
         box.textSources.removeAll(keepingCapacity: true)
         box.interactionFragments.removeAll(keepingCapacity: true)
         box.decoratedInlines.removeAll(keepingCapacity: true)

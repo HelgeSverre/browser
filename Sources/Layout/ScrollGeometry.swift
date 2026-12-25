@@ -199,7 +199,7 @@ struct ScrollGeometry {
                     let outset = CTFontGetSize(font) * 2
                     top = min(top, y - outset)
                     bottom = max(bottom, y + outset)
-                case .fill(let rect, _, _), .tile(_, let rect, _):
+                case .fill(let rect, _, _), .tile(_, let rect, _, _):
                     include(rect, offset: offset)
                 case .group(_, let effects, let children)
                 where effects.inlineLayer != nil && effects.isTrivial:

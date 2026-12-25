@@ -2400,6 +2400,83 @@ struct StyleSheetTests {
         #expect(parentStyle["--raw"] == "2em")
         #expect(childStyle["--raw"] == "2em")
     }
+
+    @Test func counterStyleRulesAndSystems() {
+        let css = """
+            @counter-style cyc { system: cyclic; symbols: "ab" "cd"; }
+            @counter-style fix { system: fixed 3; symbols: "X" "Y"; prefix: "["; suffix: "] "; fallback: decimal; }
+            @counter-style sym { system: symbolic; symbols: "*" "+"; }
+            @counter-style alpha { system: alphabetic; symbols: "aa" "bb"; range: -5 5; negative: "(" ")"; }
+            @counter-style num { system: numeric; symbols: "0" "1"; pad: 3 "0"; }
+            @counter-style add { system: additive; additive-symbols: 5 "V", 1 "I", 0 "N"; }
+            @counter-style ext { system: extends ext-base; prefix: "<"; }
+            @counter-style ext-base { system: fixed; symbols: "p" "q"; suffix: "> "; }
+            @counter-style pad-neg { system: numeric; symbols: "0" "1" "2" "3" "4" "5" "6" "7" "8" "9"; pad: 4 "0"; negative: "(" ")"; }
+            @counter-style multi-range { system: fixed; symbols: "A" "B" "C" "D"; range: 1 1, 3 infinite; fallback: decimal; }
+            @counter-style loop-a { system: fixed; symbols: "a"; fallback: loop-b; }
+            @counter-style loop-b { system: fixed; symbols: "b"; fallback: loop-a; }
+            @counter-style ext-a { system: extends ext-b; }
+            @counter-style ext-b { system: extends ext-a; }
+            @counter-style none { system: cyclic; symbols: "!"; }
+            @counter-style bad-alpha { system: alphabetic; symbols: "only-one"; }
+            @counter-style bad-ext { system: extends ext-base; symbols: "x"; }
+            @counter-style bad-add { system: additive; additive-symbols: 1 "I", 5 "V"; }
+            @counter-style CaseTest { system: cyclic; symbols: "U"; }
+            @counter-style casetest { system: cyclic; symbols: "L"; }
+            @counter-style over { system: cyclic; symbols: "1"; }
+            @counter-style over { system: cyclic; symbols: "2"; }
+            @counter-style extreme-fix { system: fixed -9223372036854775808; symbols: "Z"; }
+            @media (min-width: 500px) { @counter-style wide-only { system: cyclic; symbols: "W"; } }
+            """
+        let sheet = StyleSheet(css, viewportWidth: 400)
+        let custom = sheet.counterStyles
+
+        // All 7 systems + multi-codepoint symbols.
+        #expect(CounterStyle.text(for: 1, in: "cyc", custom: custom) == "ab")
+        #expect(CounterStyle.text(for: 3, in: "cyc", custom: custom) == "ab")
+        #expect(CounterStyle.text(for: 0, in: "cyc", custom: custom) == "cd")
+        #expect(CounterStyle.text(for: 2, in: "fix", custom: custom) == "2")
+        #expect(CounterStyle.text(for: 3, in: "fix", custom: custom) == "X")
+        #expect(CounterStyle.text(for: 4, in: "fix", custom: custom) == "Y")
+        #expect(CounterStyle.text(for: 5, in: "fix", custom: custom) == "5")
+        #expect(CounterStyle.affixes(for: "fix", custom: custom) == ("[", "] "))
+        #expect(CounterStyle.text(for: 1, in: "sym", custom: custom) == "*")
+        #expect(CounterStyle.text(for: 2, in: "sym", custom: custom) == "+")
+        #expect(CounterStyle.text(for: 3, in: "sym", custom: custom) == "**")
+        #expect(CounterStyle.text(for: 4, in: "sym", custom: custom) == "++")
+        #expect(CounterStyle.text(for: 1, in: "alpha", custom: custom) == "aa")
+        #expect(CounterStyle.text(for: 3, in: "alpha", custom: custom) == "aaaa")
+        #expect(CounterStyle.text(for: -2, in: "alpha", custom: custom) == "(bb)")
+        #expect(CounterStyle.text(for: 6, in: "alpha", custom: custom) == "6")
+        #expect(CounterStyle.text(for: 0, in: "num", custom: custom) == "000")
+        #expect(CounterStyle.text(for: 5, in: "num", custom: custom) == "101")
+        #expect(CounterStyle.text(for: 0, in: "add", custom: custom) == "N")
+        #expect(CounterStyle.text(for: 6, in: "add", custom: custom) == "VI")
+        #expect(CounterStyle.text(for: 1, in: "ext", custom: custom) == "p")
+        #expect(CounterStyle.text(for: 2, in: "ext", custom: custom) == "q")
+        #expect(CounterStyle.affixes(for: "ext", custom: custom) == ("<", "> "))
+        #expect(CounterStyle.text(for: -1, in: "pad-neg", custom: custom) == "(01)")
+        #expect(CounterStyle.text(for: 1, in: "multi-range", custom: custom) == "A")
+        #expect(CounterStyle.text(for: 2, in: "multi-range", custom: custom) == "2")
+        #expect(CounterStyle.text(for: 3, in: "multi-range", custom: custom) == "C")
+
+        // Fallback and extends cycles terminate safely in decimal; extreme fixed offset does not trap.
+        #expect(CounterStyle.text(for: 5, in: "loop-a", custom: custom) == "5")
+        #expect(CounterStyle.text(for: 1, in: "ext-a", custom: custom) == "1")
+        #expect(CounterStyle.text(for: 1, in: "extreme-fix", custom: custom) == "1")
+
+        // Invalid rules rejected; case sensitivity, override order, media gating, and @supports.
+        #expect(custom["none"] == nil)
+        #expect(custom["bad-alpha"] == nil)
+        #expect(custom["bad-ext"] == nil)
+        #expect(custom["bad-add"] == nil)
+        #expect(CounterStyle.text(for: 1, in: "CaseTest", custom: custom) == "U")
+        #expect(CounterStyle.text(for: 1, in: "casetest", custom: custom) == "L")
+        #expect(CounterStyle.text(for: 1, in: "over", custom: custom) == "2")
+        #expect(custom["wide-only"] == nil)
+        #expect(sheet.resized(to: CGSize(width: 600, height: 400)).counterStyles["wide-only"] != nil)
+        #expect(StyleSheet.supportsCondition("at-rule(@counter-style)") == true)
+    }
 }
 
 @Test func zeroWeightAndScopeOfWhere() {

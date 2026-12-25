@@ -102,6 +102,7 @@ package struct CSSClipPath: Equatable, Sendable {
         case polygon([Point], evenOdd: Bool)
         case path(SVGPathSegments, evenOdd: Bool)
         case commands([Command], from: Point, evenOdd: Bool)
+        case url(String)
     }
 
     package let shape: Shape
@@ -140,6 +141,7 @@ package struct CSSClipPath: Equatable, Sendable {
         let body = String(function[function.index(after: open)...].dropLast())
         let name = String(function[..<open]).asciiLowercased
         if name == "path" { return path(body) }
+        if name == "url" { return url(body) }
         let arguments = body.asciiLowercased
         switch name {
         case "inset": return inset(arguments)
@@ -263,6 +265,25 @@ package struct CSSClipPath: Equatable, Sendable {
             string.end == parts[0].endIndex, let segments = SVGPathSegments(string.value)
         else { return nil }
         return .path(segments, evenOdd: rule ?? false)
+    }
+
+    private static func url(_ body: String) -> Shape? {
+        let trimmed = body.trimmingCharacters(in: .cssWhitespace)
+        guard !trimmed.isEmpty else { return nil }
+        let value: String
+        if let first = trimmed.first, first == "\"" || first == "'" {
+            guard let string = quotedString(in: trimmed, from: trimmed.startIndex),
+                string.end == trimmed.endIndex
+            else { return nil }
+            value = string.value
+        } else {
+            guard !trimmed.contains(where: { isCSSWhitespace($0) || $0 == "(" || $0 == ")" }) else {
+                return nil
+            }
+            value = trimmed
+        }
+        guard !value.isEmpty else { return nil }
+        return .url(value)
     }
 
     /// CSS Shapes 2 §3.4.
@@ -456,6 +477,8 @@ extension CSSClipPath {
             var result: [Part] = [.text(evenOdd ? "shape(evenodd from " : "shape(from "), .point(from)]
             for command in commands { result += [.text(", ")] + command.parts }
             return result + [.text(")")]
+        case .url(let value):
+            return [.text("url(\(value))")]
         }
     }
 
@@ -471,6 +494,8 @@ extension CSSClipPath {
         case .inset(let inset): return finished(inset.specified)
         case .path(let segments, let evenOdd):
             return finished((evenOdd ? "path(evenodd, \"" : "path(\"") + segments.text + "\")")
+        case .url(let value):
+            return finished("url(\(value))")
         default:
             return finished(
                 parts(omittingDefaults: true).map { part in
@@ -498,7 +523,7 @@ extension CSSClipPath {
             ) ?? value
         }
         switch shape {
-        case .box: return text
+        case .box, .url: return text
         case .inset(let inset):
             return finished(
                 Self.insetText(

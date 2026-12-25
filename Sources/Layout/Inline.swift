@@ -368,11 +368,67 @@ extension Engine {
     fileprivate func runWidth(_ text: String, font: CTFont, spacing: TextSpacing) -> Double {
         guard !text.isEmpty else { return 0 }
         let key = TextMeasurementKey(text: text, font: font, spacing: spacing)
-        return measurement(key) {
+        if let width = textMeasurements[key] { return width }
+        let attributed = attributedText(text, font: font, spacing: spacing)
+        let line = CTLineCreateWithAttributedString(attributed)
+        let width = CTLineGetTypographicBounds(line, nil, nil, nil)
+        textMeasurements[key] = width
+        if !text.utf8.allSatisfy({ (32...126).contains($0) }) {
+            textFallbackFonts[key] = Self.fallbackFonts(in: line, excluding: font)
+        }
+        return width
+    }
+
+    fileprivate func usedFonts(
+        in text: String,
+        font: CTFont,
+        primary: CTFont,
+        spacing: TextSpacing
+    ) -> [CTFont] {
+        guard !text.isEmpty else { return [] }
+        // Secondary cascade fonts are rare; inspect the shaped runs directly so
+        // only fonts that actually produced glyphs (and never primary) are returned.
+        if font !== primary && font != primary {
             let attributed = attributedText(text, font: font, spacing: spacing)
             let line = CTLineCreateWithAttributedString(attributed)
-            return CTLineGetTypographicBounds(line, nil, nil, nil)
+            return Self.fallbackFonts(in: line, excluding: primary)
         }
+        let key = TextMeasurementKey(text: text, font: font, spacing: spacing)
+        if let cached = textFallbackFonts[key] { return cached }
+        if text.utf8.allSatisfy({ (32...126).contains($0) }), fontCoversASCII(font) {
+            return []
+        }
+        let attributed = attributedText(text, font: font, spacing: spacing)
+        let line = CTLineCreateWithAttributedString(attributed)
+        let fallbacks = Self.fallbackFonts(in: line, excluding: font)
+        textFallbackFonts[key] = fallbacks
+        return fallbacks
+    }
+
+    private func fontCoversASCII(_ font: CTFont) -> Bool {
+        let id = ObjectIdentifier(font)
+        if let cached = asciiFontCoverage[id] { return cached }
+        var chars = (32...126).map { UniChar($0) }
+        var glyphs = [CGGlyph](repeating: 0, count: chars.count)
+        let covered = CTFontGetGlyphsForCharacters(font, &chars, &glyphs, chars.count)
+        asciiFontCoverage[id] = covered
+        return covered
+    }
+
+    private static func fallbackFonts(in line: CTLine, excluding base: CTFont) -> [CTFont] {
+        var result: [CTFont] = []
+        let runs = CTLineGetGlyphRuns(line) as NSArray
+        for index in 0..<runs.count {
+            let run = runs[index] as! CTRun
+            guard CTRunGetGlyphCount(run) > 0,
+                let value = (CTRunGetAttributes(run) as NSDictionary).object(forKey: kCTFontAttributeName)
+            else { continue }
+            let font = value as! CTFont
+            guard font !== base, font != base, !result.contains(where: { $0 === font || $0 == font })
+            else { continue }
+            result.append(font)
+        }
+        return result
     }
 
     private func measurement(_ key: TextMeasurementKey, compute: () -> Double) -> Double {
@@ -2240,6 +2296,15 @@ private struct InlineLineAccumulator {
                         )
                         if visible && !generated && !isHyphen { separator = .none }
                         container.lines.append(command)
+                        if visible && !isHyphen, let emphasis = TextEmphasis(box: box) {
+                            emphasis.paint(
+                                text: run,
+                                font: font,
+                                spacing: spacing,
+                                origin: origin,
+                                into: &container.emphasisMarks
+                            )
+                        }
                     }
                 }
                 container.finishText(
@@ -2673,11 +2738,44 @@ private struct InlineLineAccumulator {
             return position
         }
 
+        func includeFallbackFonts(of run: InlineTextRun, at position: InlinePosition) {
+            let box = run.box
+            let cascade = box.fontCascade
+            let scale = engine.scale
+            let primary = box.font
+            var seen: [ObjectIdentifier] = []
+            cascade.forEachRun(in: run.text) { piece, font in
+                let fonts = engine.usedFonts(
+                    in: piece,
+                    font: font,
+                    primary: primary,
+                    spacing: run.spacing
+                )
+                for used in fonts {
+                    let id = ObjectIdentifier(used)
+                    guard !seen.contains(id) else { continue }
+                    seen.append(id)
+                    let metrics = cascade.metrics(for: used, scale: scale)
+                    let above = metrics.baseline(lineHeight: metrics.normalHeight)
+                    position.group.include(top: position.baseline - above, height: metrics.normalHeight)
+                }
+            }
+        }
+
         for item in items {
             if case .edge(_, let context, _) = item {
                 _ = place(context.box, context: context.parent, atomic: false)
             } else {
-                _ = place(item.box, context: item.context, atomic: item.isAtomic && !item.box.isShapeMarker)
+                let position = place(
+                    item.box,
+                    context: item.context,
+                    atomic: item.isAtomic && !item.box.isShapeMarker
+                )
+                if case .text(let run) = item, run.box.usesNormalLineHeight,
+                    !(run.kind == .preservedSpace && run.text == "\t"), !run.text.isEmpty
+                {
+                    includeFallbackFonts(of: run, at: position)
+                }
             }
         }
         var height = root.height
@@ -2951,8 +3049,8 @@ extension DrawCommand {
         switch self {
         case .fill(let rect, let color, let radii):
             return clipped(rect).map { .fill($0, color, radii: radii) }
-        case .tile(let image, let rect, let pattern):
-            return clipped(rect).map { .tile(image, $0, pattern: pattern) }
+        case .tile(let image, let rect, let pattern, let sampling):
+            return clipped(rect).map { .tile(image, $0, pattern: pattern, sampling: sampling) }
         case .group(let bounds, let effects, let commands):
             return .group(
                 bounds: bounds,

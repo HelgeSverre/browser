@@ -1924,12 +1924,7 @@ private final class PaintPass {
             if let videoFrame = image.videoFrame {
                 sampling = .video(videoFrame)
             } else {
-                sampling =
-                    switch box["image-rendering"] {
-                    case "pixelated": .pixelated
-                    case "crisp-edges", "optimizespeed": .crispEdges
-                    default: .auto
-                    }
+                sampling = box.imageSampling
             }
             // Resolve the crop from the fitted image's CSS pixel edges.
             // Keep the visible area on the same backing grid as its box.
@@ -2008,6 +2003,16 @@ private final class PaintPass {
                         appendLine(command.offset(shifted, snappingFillYTo: scale), in: viewport)
                     }
                 }
+                for command in box.emphasisMarks {
+                    if let bounds = command.verticalBounds,
+                        bounds.maxY < fragment.sourceRect.minY || bounds.minY > fragment.sourceRect.maxY
+                    {
+                        continue
+                    }
+                    if isNear(command, at: shifted, viewport: viewport) {
+                        appendLine(command.offset(shifted, snappingFillYTo: scale), in: viewport)
+                    }
+                }
                 result.displayList.commands.append(.restore)
             }
             if clipLabel { result.displayList.commands.append(.restore) }
@@ -2040,6 +2045,9 @@ private final class PaintPass {
                 // Align decoration fills with the final glyph baseline, retaining fractional advances.
                 appendLine(command.offset(origin, snappingFillYTo: scale), in: viewport)
             }
+        }
+        for command in box.emphasisMarks where isNear(command, at: origin, viewport: viewport) {
+            appendLine(command.offset(origin, snappingFillYTo: scale), in: viewport)
         }
         if clipLabel { result.displayList.commands.append(.restore) }
     }
@@ -2314,4 +2322,14 @@ extension CGRect {
 
 extension GroupEffects {
     fileprivate var currentTransform: Transform3D { transformEffect?(.now).transform ?? transform }
+}
+
+extension Box {
+    var imageSampling: BitmapSampling {
+        switch self["image-rendering"] {
+        case "pixelated": .pixelated
+        case "crisp-edges", "optimizespeed": .crispEdges
+        default: .auto
+        }
+    }
 }

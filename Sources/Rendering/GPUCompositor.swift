@@ -1027,14 +1027,15 @@ final class GPUCompositor {
                 ) { encoder in
                     try bind(stops, to: encoder, at: 1)
                 }
-            case .tile(let image, let rect, let pattern):
+            case .tile(let image, let rect, let pattern, let sampling):
                 guard pattern.isValid else { continue }
                 let size = CGSize(width: pattern.size.width * scale, height: pattern.size.height * scale)
-                let texture = try imageTexture(image, size: size)
+                let plan = ImageSampling.plan(for: image, to: size, sampling: sampling)
+                let texture = try imageTexture(image, preparation: plan.preparation)
                 try encodeItem(
                     pixelRect(rect, scale: scale),
                     color: pattern.deviceGeometry(scale: scale),
-                    kind: .tile,
+                    kind: plan.filter == .nearest ? .nearestTile : .tile,
                     texture: texture,
                     clips: clips,
                     context: pass
@@ -2321,11 +2322,6 @@ final class GPUCompositor {
             vertexStart: 0,
             vertexCount: CompositorConstants.quadVertexCount
         )
-    }
-
-    private func imageTexture(_ image: CGImage, size: CGSize) throws -> any MTLTexture {
-        let plan = ImageSampling.plan(for: image, to: size, sampling: .auto)
-        return try imageTexture(image, preparation: plan.preparation)
     }
 
     private func imageTexture(_ image: CGImage, preparation: ImageSampling.Preparation) throws

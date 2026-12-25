@@ -414,6 +414,10 @@ final class CSSParser {
             if let face = FontFaceRule(body: String(body), media: media) {
                 parsed.fontFaces.append(face)
             }
+        } else if keyword == "@count",
+            let rule = CounterStyleRule.parse(prelude: prelude, body: body, media: media)
+        {
+            parsed.counterStyles.append(rule)
         } else if let rule = KeyframesRule(
             prelude,
             body: String(body),

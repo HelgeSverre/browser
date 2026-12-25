@@ -55,6 +55,8 @@ package struct CSSResolvedStyle {
     let style: ComputedStyle
     let viewport: CGSize
     let fontSize: Double
+    let containerWidth: Double?
+    let containerHeight: Double?
     /// Reads the root element's style, so only relative lengths ask for it.
     let rootFontSize: () -> Double
     /// Reads layout, so only the properties in `CSSUsedBox.properties` ask for it. Without it the
@@ -62,20 +64,30 @@ package struct CSSResolvedStyle {
     let box: (() -> CSSUsedBox?)?
 
     private var lengths: CSSLength {
-        CSSLength(fontSize: fontSize, viewport: viewport, rootFontSize: rootFontSize())
+        CSSLength(
+            fontSize: fontSize,
+            viewport: viewport,
+            rootFontSize: rootFontSize(),
+            containerWidth: containerWidth,
+            containerHeight: containerHeight
+        )
     }
 
     package init(
         style: ComputedStyle,
         viewport: CGSize,
         rootFontSize: @escaping () -> Double,
-        box: (() -> CSSUsedBox?)?
+        box: (() -> CSSUsedBox?)?,
+        containerWidth: Double? = nil,
+        containerHeight: Double? = nil
     ) {
         self.style = style
         self.viewport = viewport
         self.rootFontSize = rootFontSize
         fontSize = style["font-size"].flatMap(CSSPropertyValue.primitive).map(\.number) ?? 16
         self.box = box
+        self.containerWidth = containerWidth
+        self.containerHeight = containerHeight
     }
 
     /// Every longhand that a computed style lists, in the order of their names.
@@ -364,7 +376,9 @@ package struct CSSResolvedStyle {
                 return token
             }
             // The size of a container is known only to layout.
-            guard !token.asciiLowercased.contains("cq"), let length = lengths.resolve(token, basis: 0) else {
+            guard containerWidth != nil || containerHeight != nil || !isContainerRelative(token),
+                let length = lengths.resolve(token, basis: 0)
+            else {
                 return token
             }
             return Self.pixels(max(minimum, length))
@@ -792,7 +806,7 @@ extension CSSResolvedStyle {
             ("stroke-linecap", "butt"),
             ("stroke-linejoin", "miter"), ("stroke-miterlimit", "4"), ("stroke-width", "1px"),
             ("tab-size", "8"), ("text-align-last", "auto"), ("text-decoration-skip-ink", "auto"),
-            ("text-decoration-style", "solid"),
+            ("text-decoration-style", "solid"), ("text-emphasis-position", "over right"),
             ("-webkit-line-clamp", "none"), ("-webkit-box-orient", "horizontal"),
             ("-webkit-box-pack", "start"), ("-webkit-box-align", "stretch"), ("-webkit-box-flex", "0"),
             ("-webkit-box-ordinal-group", "1"), ("text-justify", "auto"), ("text-orientation", "mixed"),

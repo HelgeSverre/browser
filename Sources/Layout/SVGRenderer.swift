@@ -16,6 +16,8 @@ struct SVGRenderer {
         fileprivate var servers: [ObjectIdentifier: SVGPaintServer?] = [:]
         /// The patterns whose contents are being painted.
         fileprivate var patterns: [Node] = []
+        /// The masks whose contents are being rasterized, preventing reference cycles.
+        fileprivate var masks: Set<ObjectIdentifier> = []
 
         init(currentColor: Color) { self.currentColor = currentColor }
     }
@@ -68,6 +70,112 @@ struct SVGRenderer {
         if !appliesRootOpacity { style["opacity"] = nil }
         renderer.render(node, style: style)
         return context.makeImage().map { ($0, resources.hasImages) }
+    }
+
+    /// Rasterizes an inline SVG `<mask>` element into a mask bitmap whose alpha
+    /// channel carries luminance * alpha (or raw alpha for `mask-type: alpha` /
+    /// `mask-mode: alpha`).
+    static func rasterizeMask(
+        _ maskElement: Node,
+        box: Box,
+        area: CGRect,
+        clip: CGRect,
+        engine: Engine,
+        scale: Double,
+        usesAlphaMode: Bool? = nil
+    ) -> (bitmap: CGImage, rect: CGRect)? {
+        guard maskElement.tag.lowercased() == "mask", area.width > 0, area.height > 0 else { return nil }
+        let maskUnits = (svgAttribute(maskElement, "maskUnits") ?? "objectBoundingBox").lowercased()
+        let isUnitsObjectBBox = maskUnits == "objectboundingbox"
+        let unitsLengths = SVGLengthContext(
+            viewport: isUnitsObjectBBox ? CGSize(width: 1, height: 1) : area.size,
+            lengths: box.lengths
+        )
+        let rx = unitsLengths.value(maskElement["x"] ?? "-10%", .horizontal) ?? -0.1
+        let ry = unitsLengths.value(maskElement["y"] ?? "-10%", .vertical) ?? -0.1
+        let rw = unitsLengths.value(maskElement["width"] ?? "120%", .horizontal) ?? 1.2
+        let rh = unitsLengths.value(maskElement["height"] ?? "120%", .vertical) ?? 1.2
+        let maskRegion =
+            isUnitsObjectBBox
+            ? CGRect(
+                x: area.minX + rx * area.width,
+                y: area.minY + ry * area.height,
+                width: rw * area.width,
+                height: rh * area.height
+            )
+            : CGRect(x: area.minX + rx, y: area.minY + ry, width: rw, height: rh)
+        let targetRect = maskRegion.intersection(clip)
+        guard !targetRect.isNull, targetRect.width > 0, targetRect.height > 0,
+            let context = makeContext(targetRect.size, scaleX: scale, scaleY: scale)
+        else { return nil }
+
+        let contentUnits = (svgAttribute(maskElement, "maskContentUnits") ?? "userSpaceOnUse").lowercased()
+        let isContentObjectBBox = contentUnits == "objectboundingbox"
+        let contentViewport = isContentObjectBBox ? CGSize(width: 1, height: 1) : area.size
+        context.translateBy(x: area.minX - targetRect.minX, y: area.minY - targetRect.minY)
+        if isContentObjectBBox {
+            context.scaleBy(x: area.width, y: area.height)
+        }
+
+        let maskStyle = engine.sheet.style(for: maskElement, inheriting: box.style)
+        let fragment = SVGBounds(
+            maskElement,
+            style: maskStyle,
+            size: targetRect.size,
+            contentSize: contentViewport,
+            container: area.size,
+            sheet: engine.sheet,
+            fonts: engine.fonts,
+            viewport: engine.viewport,
+            rootFontSize: box.rootFontSize,
+            image: { engine.images[$0] }
+        )
+        let resources = Resources(currentColor: box.textFill)
+        resources.masks.insert(ObjectIdentifier(maskElement))
+        let renderer = SVGRenderer(
+            context: context,
+            resources: resources,
+            host: context.ctm,
+            fragment: fragment,
+            viewport: contentViewport
+        )
+        renderer.drawChildren(of: maskElement, style: maskStyle)
+
+        let maskType = (maskStyle["mask-type"] ?? svgAttribute(maskElement, "mask-type") ?? "luminance")
+            .lowercased()
+        let usesAlpha = usesAlphaMode ?? (maskType == "alpha")
+        if !usesAlpha, let data = context.data {
+            let bytes = data.assumingMemoryBound(to: UInt8.self)
+            func linearize(_ channel: Double) -> Double {
+                channel <= 0.04045 ? channel / 12.92 : pow((channel + 0.055) / 1.055, 2.4)
+            }
+            var rowOffset = 0
+            for _ in 0..<context.height {
+                var offset = rowOffset
+                for _ in 0..<context.width {
+                    let a = bytes[offset + 3]
+                    if a == 0 {
+                        bytes[offset] = 0
+                        bytes[offset + 1] = 0
+                        bytes[offset + 2] = 0
+                    } else {
+                        let alpha = Double(a)
+                        let r = linearize(Double(bytes[offset]) / alpha)
+                        let g = linearize(Double(bytes[offset + 1]) / alpha)
+                        let b = linearize(Double(bytes[offset + 2]) / alpha)
+                        let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
+                        let masked = UInt8(min(255, max(0, (luminance * alpha).rounded())))
+                        bytes[offset] = masked
+                        bytes[offset + 1] = masked
+                        bytes[offset + 2] = masked
+                        bytes[offset + 3] = masked
+                    }
+                    offset += 4
+                }
+                rowOffset += context.bytesPerRow
+            }
+        }
+        return context.makeImage().map { ($0, targetRect) }
     }
 
     /// SVG 2 §8.4. The initial coordinate system uses CSS pixels. Only
@@ -156,7 +264,8 @@ struct SVGRenderer {
     private func drawUse(_ node: Node, style: ComputedStyle) {
         let lengths = lengths(style)
         guard let shown = fragment.instance(of: node, style: style, lengths: lengths),
-            let target = shown.instance?.target
+            let target = shown.instance?.target,
+            !resources.masks.contains(ObjectIdentifier(target))
         else { return }
         context.concatenate(fragment.offset(style, lengths))
         var inner = self

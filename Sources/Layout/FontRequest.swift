@@ -10,6 +10,9 @@ package struct FontRequest: Hashable {
     package var style: CSSFontStyle
     /// The other font properties, or nil if none of them has an effect.
     package var details: FontDetails?
+    /// Normalized CJK fallback bucket (`ja`, `zh-Hans`, `zh-Hant`, `zh-HK`, `ko`),
+    /// or `nil` for non-CJK languages so font caches stay bounded.
+    package var language: String?
 
     package init(
         family: String,
@@ -17,7 +20,8 @@ package struct FontRequest: Hashable {
         weight: Double = CSSFontWeight.normal,
         width: Double = CSSFontWidth.normal,
         style: CSSFontStyle = .normal,
-        details: FontDetails? = nil
+        details: FontDetails? = nil,
+        language: String? = nil
     ) {
         self.family = family
         self.size = size
@@ -25,17 +29,40 @@ package struct FontRequest: Hashable {
         self.width = width
         self.style = style
         self.details = details == FontDetails() ? nil : details
+        self.language = Self.cjkLanguageBucket(language)
     }
 
-    init(style: ComputedStyle, size: Double) {
+    init(style: ComputedStyle, size: Double, language: String? = nil) {
         self.init(
             family: style["font-family"] ?? "Times",
             size: max(0.01, size),
             weight: style["font-weight"].flatMap(Double.init) ?? CSSFontWeight.normal,
             width: style["font-width"].flatMap { Double($0.dropLast()) } ?? CSSFontWidth.normal,
             style: style["font-style"].flatMap(CSSFontStyle.init) ?? .normal,
-            details: FontDetails(style: style)
+            details: FontDetails(style: style),
+            language: language
         )
+    }
+
+    static func cjkLanguageBucket(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let parts =
+            raw
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .split(separator: "-", omittingEmptySubsequences: true)
+        guard let primary = parts.first else { return nil }
+        switch primary {
+        case "ja": return "ja"
+        case "ko": return "ko"
+        case "zh":
+            let subtags = parts.dropFirst()
+            if subtags.contains("hans") { return "zh-Hans" }
+            if subtags.contains("hk") || subtags.contains("mo") { return "zh-HK" }
+            if subtags.contains("hant") || subtags.contains("tw") { return "zh-Hant" }
+            return "zh-Hans"
+        default: return nil
+        }
     }
 }
 

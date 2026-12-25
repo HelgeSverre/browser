@@ -303,6 +303,85 @@ final class RendererTests: XCTestCase {
         compare(try gpu.render(result.displayList), defaultImage: try gpu.render(reference))
     }
 
+    func testBackgroundImageRenderingMatchesAcrossSingleAndTiledLayers() throws {
+        let red: [UInt8] = [255, 0, 0, 255]
+        let blue: [UInt8] = [0, 0, 255, 255]
+        let source = try rgbaImage(width: 2, height: 1, pixels: red + blue)
+        let viewport = CGSize(width: 12, height: 18)
+        let result = LayoutEngine.render(
+            HTMLParser.parse(
+                """
+                <div class="single smooth"></div>
+                <div class="single crisp"></div>
+                <div class="single pixel"></div>
+                <div class="tiled smooth"></div>
+                <div class="tiled crisp"></div>
+                <div class="tiled pixel"></div>
+                """
+            ),
+            css: """
+                body { margin: 0 }
+                div { width: 12px; height: 3px; background-image: url(bitmap); background-size: 6px 3px }
+                .single { background-repeat: no-repeat }
+                .tiled { background-repeat: repeat }
+                .smooth { image-rendering: auto }
+                .crisp { image-rendering: crisp-edges }
+                .pixel { image-rendering: pixelated }
+                """,
+            viewport: viewport,
+            images: ["bitmap": source]
+        )
+
+        func check(_ rendered: CGImage) {
+            // Single upscaled background: auto blends around the midpoint (x = 2, 3),
+            // while crisp-edges and pixelated stay sharp red/blue steps.
+            XCTAssertNotEqual(pixel(rendered, x: 2, y: 1), red)
+            XCTAssertNotEqual(pixel(rendered, x: 3, y: 1), blue)
+            for x in 0..<6 {
+                XCTAssertEqual(pixel(rendered, x: x, y: 4), x < 3 ? red : blue)
+                XCTAssertEqual(pixel(rendered, x: x, y: 7), x < 3 ? red : blue)
+            }
+            // Tiled upscaled background: both tiles blend under auto and stay sharp under crisp/pixelated.
+            XCTAssertNotEqual(pixel(rendered, x: 2, y: 10), red)
+            XCTAssertNotEqual(pixel(rendered, x: 8, y: 10), red)
+            for x in 0..<12 {
+                let expected = (x % 6) < 3 ? red : blue
+                XCTAssertEqual(pixel(rendered, x: x, y: 13), expected)
+                XCTAssertEqual(pixel(rendered, x: x, y: 16), expected)
+            }
+        }
+
+        let software = try SoftwareRenderer.render(result.displayList)
+        check(software)
+        try requireMetal()
+        let metal = try MetalRenderer().render(result.displayList)
+        check(metal)
+
+        // Spaced tiling exercises the paintPattern fallback in Software and patternColor in Metal.
+        let spaced = LayoutEngine.render(
+            HTMLParser.parse("<div class='smooth'></div><div class='pixel'></div>"),
+            css: """
+                body { margin: 0 }
+                div { width: 14px; height: 2px; background: url(bitmap) 0 0 / 6px 2px space }
+                .smooth { image-rendering: auto }
+                .pixel { image-rendering: pixelated }
+                """,
+            viewport: CGSize(width: 14, height: 4),
+            images: ["bitmap": source]
+        ).displayList
+        func checkSpaced(_ rendered: CGImage) {
+            XCTAssertNotEqual(pixel(rendered, x: 2, y: 0), red)
+            XCTAssertNotEqual(pixel(rendered, x: 3, y: 0), blue)
+            XCTAssertNotEqual(pixel(rendered, x: 10, y: 0), red)
+            for x in 0..<6 {
+                XCTAssertEqual(pixel(rendered, x: x, y: 2), x < 3 ? red : blue)
+                XCTAssertEqual(pixel(rendered, x: x + 8, y: 2), x < 3 ? red : blue)
+            }
+        }
+        checkSpaced(try SoftwareRenderer.render(spaced))
+        checkSpaced(try MetalRenderer().render(spaced))
+    }
+
     func testObjectPositionUsesTheSpaceLeftByTheFittedImage() throws {
         let red: [UInt8] = [255, 0, 0, 255]
         let blue: [UInt8] = [0, 0, 255, 255]

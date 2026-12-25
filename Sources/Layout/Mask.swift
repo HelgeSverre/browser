@@ -14,16 +14,30 @@ extension Box {
     fileprivate var maskLayers: [String]? {
         guard hasImageMask else { return nil }
         let layers = splitTopLevel(self["mask-image"], separator: ",").map { layer in
-            // URLs are case-sensitive.
-            cssImageResourceURLs(in: layer).isEmpty ? layer.lowercased() : layer
+            // URLs (including fragment IDs) are case-sensitive.
+            !cssImageResourceURLs(in: layer).isEmpty || maskFragmentReference(in: layer) != nil
+                ? layer : layer.lowercased()
         }
         let isPainted = layers.allSatisfy { layer in
             layer == "none" || layer.contains("linear-gradient(") || layer.contains("radial-gradient(")
                 || CSSImageSet.isImageSetFunction(layer)
                 || !cssImageResourceURLs(in: layer).isEmpty
+                || maskFragmentReference(in: layer) != nil
         }
         return isPainted ? layers : nil
     }
+}
+
+private func maskFragmentReference(in layer: String) -> String? {
+    let trimmed = layer.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard trimmed.count > 5, trimmed.prefix(4).lowercased() == "url(", trimmed.last == ")" else {
+        return nil
+    }
+    var body = trimmed.dropFirst(4).dropLast().trimmingCharacters(in: .whitespacesAndNewlines)
+    if let first = body.first, first == "\"" || first == "'", body.last == first, body.count >= 2 {
+        body = String(body.dropFirst().dropLast())
+    }
+    return body.hasPrefix("#") && body.count > 1 ? body : nil
 }
 
 extension Engine {
@@ -52,6 +66,27 @@ extension Engine {
             let clip = space.snapped(box.backgroundBox(clips[index], in: area.whole))
                 .intersection(space.snapped(area.fragment))
             let origin = space.snapped(box.backgroundBox(origins[index], in: area.whole))
+            if let ref = maskFragmentReference(in: layer) {
+                guard let maskElement = svgFragmentElement(ref, tag: "mask", from: box.node) else {
+                    continue
+                }
+                let maskModes = BackgroundValues(box["mask-mode"], initial: "match-source")
+                let mode = maskModes[index].lowercased()
+                let usesAlphaMode: Bool? = mode == "alpha" ? true : (mode == "luminance" ? false : nil)
+                guard
+                    let raster = SVGRenderer.rasterizeMask(
+                        maskElement,
+                        box: box,
+                        area: origin,
+                        clip: clip,
+                        engine: self,
+                        scale: scale,
+                        usesAlphaMode: usesAlphaMode
+                    )
+                else { continue }
+                painted.append((.image(raster.bitmap, raster.rect), raster.rect, clip))
+                continue
+            }
             let resolved = resolveImageLayer(layer, box: box, images: images, scale: scale)
             if case .empty? = resolved { continue }
             let source: DecodedImage? =

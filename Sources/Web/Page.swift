@@ -348,14 +348,46 @@ public final class Page {
             hiddenStyleRoots.removeAll(keepingCapacity: true)
             computedStyleInputs = inputs
         }
+        let sheet = styleSheet
+        let hasQueries = sheet.hasContainerQueries
         let id = DocumentTimeline.Target(node, pseudo: pseudoElement)
-        if let cached = computedStyles[id] {
+        if !hasQueries, let cached = computedStyles[id] {
             return timeline.computedStyle(for: node, pseudo: pseudoElement, base: cached)
         }
+        var usesContainers = hasQueries
         var inherited: ComputedStyle = [:]
         var parentStyle: ComputedStyle?
-        let sheet = styleSheet
         var hiddenRoot: Node?
+        let viewportSize = clientGeometry?.viewport?.size ?? .zero
+        func resolveInheritedLengths(
+            for target: Node,
+            pseudo: String?,
+            parentFontSize: String?,
+            rootFontSize: String?,
+            containers existing: [ContainerSnapshot]?
+        ) {
+            let needsUnits = inherited.properties.values.contains(where: isContainerRelative)
+            let containers: [ContainerSnapshot]
+            if let existing {
+                containers = existing
+            } else if needsUnits {
+                usesContainers = true
+                containers = clientGeometry?.containerSnapshots(for: target, pseudoElement: pseudo) ?? []
+            } else {
+                containers = []
+            }
+            let width = containers.first(where: { $0.width != nil })?.width
+            let height = containers.first(where: { $0.height != nil })?.height
+            absolutizeInheritedLengths(
+                in: &inherited,
+                parentFontSize: parentFontSize,
+                rootFontSize: rootFontSize,
+                viewport: viewportSize,
+                containerWidth: width,
+                containerHeight: height,
+                resolveContainerUnits: clientGeometry?.viewport != nil && (existing != nil || needsUnits)
+            )
+        }
         if let pseudoElement {
             let origin = computedStyle(for: node)
             parentStyle = origin
@@ -369,17 +401,21 @@ public final class Page {
                 root?["font-size"].flatMap {
                     if case .length(let px)? = CSSLength.absoluteValue($0) { px } else { nil }
                 } ?? 16
+            let containers =
+                hasQueries
+                ? (clientGeometry?.containerSnapshots(for: node, pseudoElement: pseudoElement) ?? []) : []
             inherited = sheet.style(
                 for: sheet.match(node, pseudoElement: pseudoElement),
                 inheriting: pseudoElement == "marker" ? styleInheritedByMarker(from: origin) : origin,
-                containers: [],
+                containers: containers,
                 rootFontSize: rootPx
             )
-            absolutizeInheritedLengths(
-                in: &inherited,
+            resolveInheritedLengths(
+                for: node,
+                pseudo: pseudoElement,
                 parentFontSize: origin["font-size"],
                 rootFontSize: root?["font-size"],
-                viewport: clientGeometry?.viewport?.size ?? .zero
+                containers: hasQueries ? containers : nil
             )
             if pseudoElement == "before" || pseudoElement == "after" {
                 let parent = origin["display"] ?? "inline"
@@ -402,7 +438,7 @@ public final class Page {
                 parentStyle = inherited
                 // Reuse the base cascade of connected ancestors already read
                 // under these inputs. Animation overlays belong to the target.
-                if let cached = computedStyles[.init(ancestor, pseudo: nil)] {
+                if !hasQueries, let cached = computedStyles[.init(ancestor, pseudo: nil)] {
                     inherited = cached
                 } else {
                     let parentFontSize = inherited["font-size"]
@@ -410,17 +446,22 @@ public final class Page {
                         rootFontSize.flatMap {
                             if case .length(let px)? = CSSLength.absoluteValue($0) { px } else { nil }
                         } ?? 16
+                    let containers =
+                        hasQueries
+                        ? (clientGeometry?.containerSnapshots(for: ancestor, pseudoElement: nil) ?? [])
+                        : []
                     inherited = sheet.style(
                         for: ancestor,
                         inheriting: inherited,
-                        containers: [],
+                        containers: containers,
                         rootFontSize: rootPx
                     )
-                    absolutizeInheritedLengths(
-                        in: &inherited,
+                    resolveInheritedLengths(
+                        for: ancestor,
+                        pseudo: nil,
                         parentFontSize: parentFontSize,
                         rootFontSize: rootFontSize,
-                        viewport: clientGeometry?.viewport?.size ?? .zero
+                        containers: hasQueries ? containers : nil
                     )
                 }
                 rootFontSize = rootFontSize ?? inherited["font-size"] ?? "16px"
@@ -431,7 +472,7 @@ public final class Page {
         }
         // Only the connected tree guarantees that removal invalidates the
         // identifier before another node can reuse it.
-        if node.root(composed: false) === document {
+        if !usesContainers, node.root(composed: false) === document {
             computedStyles[id] = inherited
         }
         guard node.root(composed: true) === document else { return inherited }

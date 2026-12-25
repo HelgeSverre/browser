@@ -269,7 +269,9 @@ enum CSSPropertyValue {
             else { return nil }
             return serializedCSSString(string.value)
         case "text-decoration", "text-decoration-line", "text-decoration-style",
-            "text-decoration-thickness", "text-decoration-skip-ink", "text-align", "text-align-last",
+            "text-decoration-thickness", "text-decoration-skip-ink",
+            "text-emphasis", "text-emphasis-style", "text-emphasis-position",
+            "text-align", "text-align-last",
             "text-justify", "text-indent", "text-transform",
             "-webkit-line-clamp", "-webkit-box-orient", "-webkit-box-pack", "-webkit-box-align",
             "-webkit-box-flex", "-webkit-box-ordinal-group":
@@ -433,7 +435,7 @@ enum CSSPropertyValue {
         case "color", "background-color", "border-top-color", "border-left-color", "border-right-color",
             "border-bottom-color", "border-inline-start-color", "border-inline-end-color",
             "border-block-start-color", "border-block-end-color",
-            "outline-color", "column-rule-color", "caret-color":
+            "outline-color", "column-rule-color", "caret-color", "text-emphasis-color":
             let lower = input.asciiLowercased
             if name == "caret-color", lower == "auto" { return lower }
             return serializedSpecifiedCSSColor(input)
@@ -454,7 +456,18 @@ enum CSSPropertyValue {
             return CSSPosition(splitWhitespace(input))?.text
         case "mix-blend-mode":
             let keyword = input.asciiLowercased
-            return blendModes.contains(keyword) ? keyword : nil
+            return mixBlendModes.contains(keyword) ? keyword : nil
+        case "background-blend-mode":
+            let items = CSSComponentScanner.splitTopLevel(input, separator: ",", keepEmptyLast: true)
+            guard !items.isEmpty else { return nil }
+            var normalized: [String] = []
+            normalized.reserveCapacity(items.count)
+            for item in items {
+                let keyword = item.asciiLowercased
+                guard blendModes.contains(keyword) else { return nil }
+                normalized.append(keyword)
+            }
+            return normalized.joined(separator: ", ")
         case "isolation":
             let keyword = input.asciiLowercased
             return ["auto", "isolate"].contains(keyword) ? keyword : nil
@@ -501,14 +514,16 @@ enum CSSPropertyValue {
     private static let blendModes: Set<String> = [
         "normal", "multiply", "screen", "overlay", "darken", "lighten", "color-dodge", "color-burn",
         "hard-light", "soft-light", "difference", "exclusion", "hue", "saturation", "color", "luminosity",
-        "plus-lighter",
     ]
+    private static let mixBlendModes: Set<String> = blendModes.union(["plus-lighter"])
 
     /// The properties that break, align or decorate lines, whose readers expect the canonical spelling.
     static let lineProperties: Set<String> = [
         "overflow-wrap", "word-break", "line-break", "hyphens", "hyphenate-character",
         "hyphenate-limit-chars",
-        "text-decoration-line", "text-decoration-style", "text-decoration-thickness", "text-align",
+        "text-decoration-line", "text-decoration-style", "text-decoration-thickness",
+        "text-emphasis-style", "text-emphasis-position",
+        "text-align",
         "text-align-last", "text-justify", "text-indent", "text-transform",
         "-webkit-line-clamp", "-webkit-box-orient", "-webkit-box-pack", "-webkit-box-align",
         "-webkit-box-flex", "-webkit-box-ordinal-group",
