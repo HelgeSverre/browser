@@ -65,10 +65,10 @@ extension ScriptBridge {
                 clientGeometry.ensureLayout()
                 style = computedStyle(node, pseudo)
             }
-            if let pseudo, pseudo == "before" || pseudo == "after" {
+            if let pseudo, ["before", "after", "marker"].contains(pseudo) {
                 if property == "content" {
                     guard let content = style[property], content.lowercased() != "normal" else {
-                        return "none"
+                        return pseudo == "marker" ? "normal" : "none"
                     }
                     return GeneratedContent.serialized(content) { node[$0] } ?? content
                 }
@@ -79,7 +79,7 @@ extension ScriptBridge {
             guard let self, let node else { return [] }
             // Loops over a style read the names once per index, so only the element's own are sorted.
             return CSSResolvedStyle.longhands
-                + computedStyle(node, pseudo).keys.filter { $0.hasPrefix("--") }.sorted()
+                + computedStyle(node, pseudo).customProperties.keys.sorted()
         }
         return ComputedStyleReader(names: names, value: read)
     }
@@ -103,7 +103,7 @@ extension ScriptBridge {
 
     /// CSS Display 3 §2.7: floats, absolutely positioned boxes, the root element and the items of a
     /// flex or grid container are block-level.
-    private func blockified(_ display: String, of node: Node, style: [String: String]) -> String {
+    private func blockified(_ display: String, of node: Node, style: ComputedStyle) -> String {
         guard display.hasPrefix("inline") else { return display }
         let position = style["position"] ?? "static"
         let isBlockLevel =
@@ -124,7 +124,7 @@ extension ScriptBridge {
         _ property: String,
         of node: Node,
         pseudo: String?,
-        style: [String: String],
+        style: ComputedStyle,
         usesLayout: Bool
     ) -> String {
         let box = { [weak self] in self?.clientGeometry?.usedBox(for: node, pseudoElement: pseudo) }
@@ -137,6 +137,10 @@ extension ScriptBridge {
         let value = resolved.value(for: property)
         switch property {
         case "display" where pseudo == nil: return blockified(value, of: node, style: style)
+        case "aspect-ratio" where pseudo == nil && style["aspect-ratio"] == nil:
+            // HTML §15.4.3. The dimension attributes map to the ratio that an `auto` box falls back to.
+            guard let ratio = node.dimensionRatio() else { return value }
+            return "auto \(cssOMNumber(ratio.width)) / \(cssOMNumber(ratio.height))"
         case "transform", "-webkit-transform":
             // CSSOM resolves a transform list to the matrix it computes to.
             guard value != "none", let matrix = try? DOMMatrixValue(css: value) else { return value }

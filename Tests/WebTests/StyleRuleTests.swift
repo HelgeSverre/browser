@@ -114,4 +114,193 @@ import Web
             ]
         )
     }
+
+    @Test func rulesOfRemovedElementsNoLongerApply() async throws {
+        let results = try await run(
+            """
+            <style>p { width: 1px }</style><p></p>
+            <script>
+              const element = document.querySelector("style"), { sheet } = element;
+              const style = getComputedStyle(document.querySelector("p"));
+              sheet.cssRules[0].style.width = "2px";
+              const values = [style.width];
+              const holder = document.createElement("div");
+              for (const parent of [null, holder]) {
+                parent ? parent.append(element) : element.remove();
+                sheet.cssRules[0].style.width = "3px";
+                values.push(String(element.sheet), style.width);
+              }
+              document.title = values.join(" | ");
+            </script>
+            """
+        )
+        #expect(results == ["2px", "null", "184px", "null", "184px"])
+    }
+
+    @Test func ruleEditsCostTheSameInAnyDocument() async throws {
+        func milliseconds(elements: Int) async throws -> Double {
+            let results = try await run(
+                """
+                <style>p { width: 1px }</style>\(String(repeating: "<i></i>", count: elements))
+                <script>
+                  const { style } = document.styleSheets[0].cssRules[0];
+                  let best = Infinity;
+                  for (let round = 0; round < 5; ++round) {
+                    const start = performance.now();
+                    for (let width = 0; width < 40; ++width) style.width = width + "px";
+                    best = Math.min(best, performance.now() - start);
+                  }
+                  document.title = best;
+                </script>
+                """
+            )
+            return try #require(Double(results[0]))
+        }
+        let small = try await milliseconds(elements: 10)
+        let large = try await milliseconds(elements: 20_000)
+        #expect(large < 5 * small + 5)
+    }
+
+    @Test func scopeAndNamespaceRulesHaveInterfacesPrototypeChecksAndOrdering() async throws {
+        let results = try await run(
+            """
+            <style>
+              @namespace "http://www.w3.org/1999/xhtml";
+              @namespace svg url("http://www.w3.org/2000/svg");
+              @scope (.card) to (.inner) { p { color: red } }
+              @scope (.card) { :scope { margin: 1px } }
+              @scope to (.inner) { p { top: 2px } }
+              @scope { p { left: 3px } }
+              svg|rect { width: 10px }
+            </style>
+            <script>
+              const sheet = document.styleSheets[0];
+              const rules = [...sheet.cssRules];
+              const [nsDefault, nsSvg, scopeBoth, scopeStartOnly, scopeEndOnly, scopeBare, svgRule] = rules;
+              const checkBrand = fn => {
+                try { fn(); return "ok"; } catch (e) { return e.name; }
+              };
+              const checkInsert = (target, text, index) => {
+                try { target.insertRule(text, index); return "ok"; } catch (e) { return e.name; }
+              };
+              const lines = [
+                CSSRule.NAMESPACE_RULE + " " + (nsDefault.constructor.name) + " " + nsDefault.type,
+                nsDefault.prefix + "|" + nsDefault.namespaceURI,
+                nsDefault.cssText,
+                nsSvg.prefix + "|" + nsSvg.namespaceURI,
+                nsSvg.cssText,
+                scopeBoth.constructor.name + " " + scopeBoth.type + " " + (scopeBoth instanceof CSSGroupingRule),
+                scopeBoth.start + "|" + scopeBoth.end + "|" + scopeBoth.cssRules.length,
+                String(scopeBoth.cssText === "@scope (.card) to (.inner) {\\n  p { color: red; }\\n}"),
+                scopeStartOnly.start + "|" + String(scopeStartOnly.end),
+                String(scopeEndOnly.start) + "|" + scopeEndOnly.end,
+                String(scopeBare.start) + "|" + String(scopeBare.end),
+                Object.hasOwn(CSSScopeRule.prototype, "start") + " " +
+                  Object.hasOwn(CSSScopeRule.prototype, "end") + " " +
+                  Object.hasOwn(CSSNamespaceRule.prototype, "namespaceURI") + " " +
+                  Object.hasOwn(CSSNamespaceRule.prototype, "prefix"),
+                checkBrand(() => Object.getOwnPropertyDescriptor(CSSScopeRule.prototype, "start").get.call(nsSvg)),
+                checkBrand(() => Object.getOwnPropertyDescriptor(CSSNamespaceRule.prototype, "prefix").get.call(scopeBoth)),
+                svgRule.selectorText,
+                // HierarchyRequestError ordering checks
+                checkInsert(scopeBoth, '@namespace x "http://example.test/";', 0),
+                checkInsert(sheet, '@namespace x "http://example.test/";', rules.length),
+                checkInsert(sheet, 'div { color: blue }', 0),
+                checkInsert(sheet, '@import url("other.css");', 2),
+              ];
+              document.title = lines.join(" | ");
+            </script>
+            """
+        )
+        #expect(
+            results == [
+                "10 CSSNamespaceRule 10",
+                "|http://www.w3.org/1999/xhtml",
+                "@namespace url(\"http://www.w3.org/1999/xhtml\");",
+                "svg|http://www.w3.org/2000/svg",
+                "@namespace svg url(\"http://www.w3.org/2000/svg\");",
+                "CSSScopeRule 0 true",
+                ".card|.inner|1",
+                "true",
+                ".card|null",
+                "null|.inner",
+                "null|null",
+                "true true true true",
+                "TypeError",
+                "TypeError",
+                "svg|rect",
+                "HierarchyRequestError",
+                "HierarchyRequestError",
+                "HierarchyRequestError",
+                "HierarchyRequestError",
+            ]
+        )
+    }
+
+    @Test func scopeDonutProximityAndImplicitStyleRootAffectCascade() async throws {
+        let results = try await run(
+            """
+            <style>
+              @scope (.inner) { p { width: 20px } }
+              @scope (.outer) { p { width: 10px; height: 30px } }
+              @scope (.card) to (.hole) {
+                :scope { margin-top: 4px }
+                > span { padding-top: 5px }
+                b { border-top-width: 6px; border-top-style: solid }
+              }
+            </style>
+            <div class="outer"><div class="inner"><p id="prox"></p></div></div>
+            <div class="card" id="card">
+              <span id="direct"></span>
+              <div><span id="nested"></span><b id="in-card"></b></div>
+              <div class="hole"><b id="in-hole"></b></div>
+            </div>
+            <div id="implicit-host">
+              <style>@scope { i { width: 42px } }</style>
+              <i id="inside-implicit"></i>
+            </div>
+            <i id="outside-implicit"></i>
+            <script>
+              const s = id => getComputedStyle(document.getElementById(id));
+              document.title = [
+                s("prox").width,
+                s("prox").height,
+                s("card").marginTop,
+                s("direct").paddingTop,
+                s("nested").paddingTop,
+                s("in-card").borderTopWidth,
+                s("in-hole").borderTopWidth,
+                s("inside-implicit").width,
+                s("outside-implicit").width,
+              ].join(" | ");
+            </script>
+            """
+        )
+        #expect(
+            results == ["20px", "30px", "4px", "5px", "0px", "6px", "0px", "42px", "auto"]
+        )
+    }
+
+    @Test func namespaceSelectorsMatchHTMLAndSVGWithoutDefaultOnAttributes() async throws {
+        let results = try await run(
+            """
+            <style>
+              @namespace "http://www.w3.org/2000/svg";
+              @namespace html "http://www.w3.org/1999/xhtml";
+              a { width: 11px }
+              html|a { width: 22px }
+              *|a[data-tag="both"] { height: 33px }
+              missing|a { width: 99px }
+            </style>
+            <a id="html-link" data-tag="both"></a>
+            <svg><a id="svg-link" data-tag="both"></a></svg>
+            <script>
+              const h = getComputedStyle(document.getElementById("html-link"));
+              const g = getComputedStyle(document.getElementById("svg-link"));
+              document.title = [h.width, h.height, g.width, g.height].join(" | ");
+            </script>
+            """
+        )
+        #expect(results == ["22px", "33px", "11px", "33px"])
+    }
 }

@@ -806,6 +806,50 @@ import Testing
         #expect(page.diagnostics.isEmpty)
         #expect(page.title == "0,255,0,255|255,0,0,255|true|true|true|0")
     }
+
+    @Test func webgl1GatesBlendMinMaxBehindExtBlendMinMax() async throws {
+        let page = Page(
+            html: """
+                <canvas id="c1" width="4" height="4"></canvas>
+                <canvas id="c2" width="4" height="4"></canvas>
+                <script>
+                  const gl1 = document.getElementById("c1").getContext("webgl");
+                  const supported = gl1.getSupportedExtensions();
+                  const listed = supported.includes("EXT_blend_minmax");
+                  gl1.blendEquation(0x8007);
+                  const beforeSingle = gl1.getError();
+                  gl1.blendEquationSeparate(0x8006, 0x8008);
+                  const beforeSeparate = gl1.getError();
+
+                  const ext = gl1.getExtension("EXT_blend_minmax");
+                  const constantsOk = ext !== null && ext.MIN_EXT === 0x8007 && ext.MAX_EXT === 0x8008;
+                  gl1.blendEquation(ext.MIN_EXT);
+                  const afterSingle = gl1.getError();
+                  gl1.blendEquationSeparate(ext.MAX_EXT, ext.MIN_EXT);
+                  const afterSeparate = gl1.getError();
+
+                  const gl2 = document.getElementById("c2").getContext("webgl2");
+                  gl2.blendEquation(gl2.MIN);
+                  const gl2Err = gl2.getError();
+
+                  document.title = [
+                    listed,
+                    beforeSingle === gl1.INVALID_ENUM,
+                    beforeSeparate === gl1.INVALID_ENUM,
+                    constantsOk,
+                    afterSingle === gl1.NO_ERROR,
+                    afterSeparate === gl1.NO_ERROR,
+                    gl2Err === gl2.NO_ERROR,
+                  ].join("|");
+                </script>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true|true|true|true|true|true|true")
+    }
 }
 
 private final class WebGLTestImageProtocol: URLProtocol, @unchecked Sendable {

@@ -1,3 +1,4 @@
+import CSS
 import DOM
 import Foundation
 
@@ -14,7 +15,7 @@ public struct AccessibilityTreeBuilder: Sendable {
         document: Node,
         frameId: String,
         registry: NodeRegistry,
-        computedStyle: ((Node) -> [String: String])? = nil,
+        computedStyle: ((Node) -> ComputedStyle)? = nil,
         focusedNode: Node? = nil,
         maxDepth: Int? = nil
     ) -> [AutomationAXNode] {
@@ -41,7 +42,7 @@ public struct AccessibilityTreeBuilder: Sendable {
         document: Node,
         frameId: String,
         registry: NodeRegistry,
-        computedStyle: ((Node) -> [String: String])? = nil,
+        computedStyle: ((Node) -> ComputedStyle)? = nil,
         focusedNode: Node? = nil,
         fetchRelatives: Bool = true
     ) -> [AutomationAXNode] {
@@ -112,7 +113,7 @@ public struct AccessibilityTreeBuilder: Sendable {
         registry: NodeRegistry,
         accessibleName: String?,
         role: String?,
-        computedStyle: ((Node) -> [String: String])? = nil,
+        computedStyle: ((Node) -> ComputedStyle)? = nil,
         focusedNode: Node? = nil
     ) -> [AutomationAXNode] {
         let full = buildFullTree(
@@ -160,14 +161,14 @@ public struct AccessibilityTreeBuilder: Sendable {
 // MARK: - Internal Tree Construction
 
 private final class StyleCache {
-    private let provider: ((Node) -> [String: String])?
-    private var cache: [ObjectIdentifier: [String: String]] = [:]
+    private let provider: ((Node) -> ComputedStyle)?
+    private var cache: [ObjectIdentifier: ComputedStyle] = [:]
 
-    init(computedStyle: ((Node) -> [String: String])?) {
+    init(computedStyle: ((Node) -> ComputedStyle)?) {
         self.provider = computedStyle
     }
 
-    func style(for node: Node) -> [String: String] {
+    func style(for node: Node) -> ComputedStyle {
         guard let provider, HTMLAAM.isElement(node) else { return [:] }
         let key = ObjectIdentifier(node)
         if let existing = cache[key] { return existing }
@@ -176,7 +177,7 @@ private final class StyleCache {
         return value
     }
 
-    var rawClosure: ((Node) -> [String: String])? {
+    var rawClosure: ((Node) -> ComputedStyle)? {
         guard provider != nil else { return nil }
         return { [weak self] node in
             self?.style(for: node) ?? [:]
@@ -412,7 +413,7 @@ private struct TreeBuilder {
         for node: Node,
         role: String,
         context: HTMLAAM.InheritedContext,
-        style: [String: String]
+        style: ComputedStyle
     ) -> [AutomationAXProperty] {
         var props: [AutomationAXProperty] = []
         let tag = HTMLAAM.asciiLowercased(node.tag)

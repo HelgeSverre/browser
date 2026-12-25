@@ -128,6 +128,61 @@ import Testing
         #expect(!word.matches(child))
     }
 
+    /// Selectors 4 §16. Each combinator reaches the ancestor or sibling that the rule names.
+    @Test(arguments: [
+        (".outer #middle > p a", true), ("SECTION a", true), ("p.missing a", false), ("#outer a", false),
+        ("i + a", true), (".outer i ~ a", true), (".missing i + a", false), ("i.outer + a", false),
+        (".café a", true), (".cafés a", false), ("foreignObject a", true), ("foreignobject a", false),
+        (":is(.outer) a", true), (":is(.missing) a", false), (":is(.missing, section) a", true),
+        (":not(.missing) a", true), (":is(.outer p) a", true), (":is(.missing p) a", false),
+        (":has(> i) a", true), ("[class~=outer] a", true), ("a a", false), ("a", true),
+    ])
+    func rulesFindTheirAncestors(selector: String, matches: Bool) throws {
+        let document = Node(tag: "#document")
+        let section = Node(tag: "section", attributes: ["class": "first\u{c}outer cafe\u{301}"])
+        let foreign = Node(tag: "foreignObject", namespace: .svg)
+        let middle = Node(tag: "div", attributes: ["id": "middle"])
+        let paragraph = Node(tag: "p")
+        let link = Node(tag: "a")
+        document.append(section)
+        section.append(foreign)
+        foreign.append(middle)
+        middle.append(paragraph)
+        paragraph.append(Node(tag: "i"))
+        paragraph.append(link)
+        let sheet = StyleSheet("\(selector) { color: red }", viewportWidth: 800)
+        #expect(sheet.style(for: link)["color"] == (matches ? "red" : nil))
+        #expect(try #require(ElementSelector(validating: selector)).matches(link) == matches)
+    }
+
+    /// The bound is far from both sides: walking the ancestors for each rule takes over 60 times longer.
+    @Test func rulesWithMissingAncestorsCostTheSameAtAnyDepth() {
+        func link(depth: Int) -> (root: Node, link: Node) {
+            let root = Node(tag: "div")
+            var parent = root
+            for _ in 1..<depth {
+                let child = Node(tag: "div")
+                parent.append(child)
+                parent = child
+            }
+            let link = Node(tag: "a")
+            parent.append(link)
+            return (root, link)
+        }
+        let css = (0..<2000).map { ".missing-\($0) a { color: red }" }.joined()
+        let sheet = StyleSheet(css, viewportWidth: 800)
+        func cost(depth: Int, _ work: (Node, Node) -> Void) -> Duration {
+            let tree = link(depth: depth)
+            return (0..<3).map { _ in ContinuousClock().measure { work(tree.root, tree.link) } }.min()!
+        }
+        func match(_ root: Node, _ link: Node) { _ = sheet.match(link) }
+        #expect(cost(depth: 400, match) < cost(depth: 4, match) * 20)
+
+        let hover = StyleSheet(css.replacing(" a {", with: " a:hover {"), viewportWidth: 800)
+        func index(_ root: Node, _ link: Node) { _ = hover.userActionMatcher(in: root) }
+        #expect(cost(depth: 400, index) < cost(depth: 4, index) * 20)
+    }
+
     @Test func hostSelectorsMatchOnlyFromTheirOwnShadowTree() throws {
         let document = Node(tag: "#document")
         let root = Node(tag: "html", attributes: ["class": "active"])
@@ -350,6 +405,80 @@ import Testing
         #expect(ElementSelector(":nth-child(2n + 1)").matches(first))
         #expect(!ElementSelector(":nth-child(2n + 1)").matches(second))
         #expect(ElementSelector(":nth-child(2n + 1)").matches(third))
+    }
+
+    @Test func filteredNthCountsOnlyMatchingSiblings() throws {
+        let document = Node(tag: "#document")
+        let list = Node(tag: "ul")
+        document.append(list)
+        for name in ["a", "b", "a", "a", "b"] {
+            list.append(Node(tag: "li", attributes: ["class": name]))
+        }
+        func matches(_ source: String) throws -> [Int] {
+            let selector = try #require(ElementSelector(validating: source))
+            return list.children.indices.filter { selector.matches(list.children[$0]) }
+        }
+        #expect(try matches(":nth-child(odd of .a)") == [0, 3])
+        #expect(try matches(":nth-last-child(1 OF .a)") == [3])
+        #expect(try matches(":nth-child(n+2 of .a, ul > .b)") == [1, 2, 3, 4])
+        #expect(try matches(".a:not(:nth-child(1 of .a))") == [2, 3])
+        #expect(try matches(":nth-child(1 of :nth-child(even of .a))") == [2])
+
+        list.children[0].setAttribute("class", value: "b")
+        #expect(try matches(":nth-child(odd of .a)") == [2])
+        list.append(list.children[2])
+        #expect(try matches(":nth-child(odd of .a)") == [2])
+        #expect(try matches(":nth-last-child(1 of .a)") == [4])
+
+        let sheet = StyleSheet(
+            ":nth-child(n of li, .b) { color: red } li.b { color: blue } li:first-child { color: green }",
+            viewportWidth: 100
+        )
+        #expect(sheet.style(for: list.children[0])["color"] == "red")
+        for (source, expected) in [
+            (":nth-child(odd of .a)", ":nth-child(2n+1 of .a)"),
+            (":nth-last-child(+3 of  *,b>i )", ":nth-last-child(3 of *, b > i)"),
+            (":nth-child(n of.a)", ":nth-child(n of .a)"),
+        ] {
+            #expect(ElementSelector.serialized(source) == expected)
+        }
+        for source in ["2 of", "2 of ,", "2of .a", "of .a", "2 of .a, :unknown", "2 of ::before"] {
+            #expect(ElementSelector(validating: ":nth-child(\(source))") == nil, "\(source)")
+        }
+        #expect(ElementSelector(validating: ":nth-of-type(2 of .a)") == nil)
+    }
+
+    @Test func webkitNamesKeepTheirSelectorListValid() {
+        let field = Node(tag: "input", attributes: ["href": ""])
+        let link = Node(tag: "a", attributes: ["href": "/", "class": "x"])
+        for name in [
+            "::-webkit-slider-thumb", "::-webkit-foo:hover", "::-webkit-foo:not(:hover)",
+            "::-webkit-scrollbar-thumb:horizontal", "::part(x)::-webkit-foo", ":-webkit-autofill",
+            ":-webkit-full-screen", "::-webkit-input-placeholder", "::-webkit-file-upload-button",
+        ] {
+            let sheet = StyleSheet("input, \(name) { color: red }", viewportWidth: 100)
+            #expect(sheet.style(for: field)["color"] == "red", "\(name)")
+        }
+        for name in [
+            "::-moz-foo", "::-ms-clear", "::unknown", ":-webkit-slider-thumb", ":-moz-any-link",
+            "::-webkit-foo.x", "::-webkit-foo:checked", "::-webkit-foo(a)", "::slotted(a)::-webkit-foo",
+            "::-webkit-scrollbar:focus", "::placeholder:hover", ":-webkit-any()", ":-webkit-any(a b)",
+        ] {
+            #expect(ElementSelector(validating: "input, \(name)") == nil, "\(name)")
+        }
+        #expect(ElementSelector(":-webkit-any(a, b).x").matches(link))
+        #expect(ElementSelector(":-webkit-any-link").matches(link))
+        #expect(ElementSelector.serialized("a::-webkit-FOO") == "a::-webkit-foo")
+        #expect(StyleSheet.supportsCondition("selector(::-webkit-foo)") == false)
+        #expect(StyleSheet.supportsCondition("selector(::-webkit-input-placeholder)") == true)
+
+        let sheet = StyleSheet(
+            "::-webkit-input-placeholder { color: red } ::-webkit-input-placeholder:hover { color: blue }",
+            viewportWidth: 100
+        )
+        let placeholder = sheet.match(field, pseudoElement: "placeholder")
+        #expect(sheet.style(for: placeholder, inheriting: [:])["color"] == "red")
+        #expect(sheet.style(for: field)["color"] == nil)
     }
 
     @Test func structuralSelectorsCountLiveElementSiblingsByNamespaceAndType() {
@@ -845,6 +974,22 @@ import Testing
         let dashSelector = ElementSelector("[class|=widget]")
         #expect(dashSelector.matches(dashDiv))
         #expect(!dashSelector.matches(upperDiv))
+    }
+
+    @Test(arguments: [
+        ("/* 1 */p/* 2 */.a/* 3 */", true), ("div/**/ > /**/p", true), ("div /**/ p", true),
+        (":not(/**/div/**/)", true), ("p/**//**/.a", true), ("[title='/**/']", true),
+        ("p:nth-child(2n/**/-1)", true), ("p:nth-child(odd/**/of/**/p)", true),
+        ("p:nth-child(1 of .a/**/b)", false), ("[class=A/**/i]", true), ("p:is(p/**/a)", false),
+        ("div/**/p", false), ("p /**/.a", false), ("#/**/x", false), (":not/**/(div)", false),
+    ])
+    func commentsSeparateTokensWithoutCombiningThem(selector: String, matches: Bool) {
+        let parent = Node(tag: "div")
+        let p = Node(tag: "p", attributes: ["class": "a", "id": "x", "title": "/**/"])
+        parent.append(p)
+        #expect(ElementSelector(selector).matches(p) == matches)
+        let sheet = StyleSheet("\(selector) { color: red }", viewportWidth: 800)
+        #expect((sheet.style(for: p)["color"] != nil) == matches)
     }
 
     @Test func emptyIgnoresCommentsProcessingInstructionsAndEmptyText() {

@@ -11,7 +11,7 @@ package struct SVGTextContent {
     struct Run {
         var range: Range<Int>
         let element: Node
-        let style: [String: String]
+        let style: ComputedStyle
     }
 
     package private(set) var units: [UInt16] = []
@@ -19,14 +19,14 @@ package struct SVGTextContent {
     package private(set) var sources: [(node: Node, offset: Int)] = []
     private(set) var runs: [Run] = []
     /// Elements after their descendants, each with the characters it contains.
-    private(set) var elements: [(element: Node, style: [String: String], range: Range<Int>)] = []
+    private(set) var elements: [(element: Node, style: ComputedStyle, range: Range<Int>)] = []
     private var endsWithCollapsibleSpace = true
 
     /// Without styles this assumes the initial value of every property.
     package init(
         _ text: Node,
-        style: [String: String] = [:],
-        childStyle: (Node, [String: String]) -> [String: String] = { _, _ in [:] }
+        style: ComputedStyle = [:],
+        childStyle: (Node, ComputedStyle) -> ComputedStyle = { _, _ in [:] }
     ) {
         collect(text, style: style, childStyle: childStyle)
         guard endsWithCollapsibleSpace, !units.isEmpty else { return }
@@ -45,14 +45,14 @@ package struct SVGTextContent {
     /// An element whose children are not all collected yet.
     private struct OpenElement {
         let element: Node
-        let style: [String: String]
+        let style: ComputedStyle
         /// Whether `xml:space`, which descendants inherit, preserves white space.
         let preservesByAttribute: Bool
         let preserves: Bool
         let start: Int
         var children: IndexingIterator<[Node]>
 
-        init(_ element: Node, style: [String: String], preserving inherited: Bool, start: Int) {
+        init(_ element: Node, style: ComputedStyle, preserving inherited: Bool, start: Int) {
             self.element = element
             self.style = style
             self.start = start
@@ -67,8 +67,8 @@ package struct SVGTextContent {
 
     private mutating func collect(
         _ text: Node,
-        style: [String: String],
-        childStyle: (Node, [String: String]) -> [String: String]
+        style: ComputedStyle,
+        childStyle: (Node, ComputedStyle) -> ComputedStyle
     ) {
         var open = [OpenElement(text, style: style, preserving: false, start: 0)]
         while let parent = open.last {
@@ -97,7 +97,7 @@ package struct SVGTextContent {
     private mutating func append(
         _ text: Node,
         of element: Node,
-        style: [String: String],
+        style: ComputedStyle,
         preserving: Bool
     ) {
         let start = units.count
@@ -132,13 +132,20 @@ package struct SVGTextLayout {
         fileprivate var isRightToLeft = false
         fileprivate var ascent = 0.0
         fileprivate var descent = 0.0
+        /// The distance from the position down to the alphabetic baseline of the glyphs.
+        fileprivate(set) var baseline = 0.0
+        /// How much `textLength` widens the glyphs.
+        fileprivate(set) var stretch = 1.0
 
-        private var space: CGAffineTransform {
+        /// Maps the character to user space, with its left edge at the origin.
+        var space: CGAffineTransform {
             CGAffineTransform(translationX: origin.x, y: origin.y).rotated(by: rotation * .pi / 180)
         }
         package var start: CGPoint { CGPoint(x: isRightToLeft ? advance : 0, y: 0).applying(space) }
         package var end: CGPoint { CGPoint(x: isRightToLeft ? 0 : advance, y: 0).applying(space) }
-        private var cell: CGRect { CGRect(x: 0, y: -ascent, width: advance, height: ascent + descent) }
+        private var cell: CGRect {
+            CGRect(x: 0, y: baseline - ascent, width: advance, height: ascent + descent)
+        }
         package var extent: CGRect {
             rotation == 0 ? cell.offsetBy(dx: origin.x, dy: origin.y) : cell.applying(space)
         }
@@ -148,10 +155,19 @@ package struct SVGTextLayout {
         }
     }
 
+    /// A glyph of the character that starts a cluster, placed relative to that character.
+    struct Glyph {
+        let id: CGGlyph
+        let font: CTFont
+        let character: Int
+        fileprivate(set) var offset: CGPoint
+    }
+
     package let content: SVGTextContent
     package private(set) var characters: [Character]
+    private(set) var glyphs: [Glyph] = []
 
-    init(_ text: Node, style: [String: String], in fragment: SVGBounds) {
+    init(_ text: Node, style: ComputedStyle, in fragment: SVGBounds) {
         content = SVGTextContent(text, style: style) { fragment.style(of: $0, inheriting: $1) }
         characters = Array(repeating: Character(), count: content.units.count)
         guard !characters.isEmpty else { return }
@@ -185,17 +201,17 @@ package struct SVGTextLayout {
             func spacing(_ name: String) -> Double {
                 run.style[name].flatMap { lengths.resolve($0, basis: size) } ?? 0
             }
-            let font = Box.cascade(style: run.style, size: size, fonts: fragment.fonts).primary
-            attributed.append(
-                attributedText(
-                    String(decoding: content.units[run.range], as: UTF16.self),
-                    font: font,
-                    spacing: TextSpacing(letter: spacing("letter-spacing"), word: spacing("word-spacing"))
-                )
-            )
+            let cascade = Box.cascade(style: run.style, size: size, fonts: fragment.fonts)
+            let gaps = TextSpacing(letter: spacing("letter-spacing"), word: spacing("word-spacing"))
+            cascade.forEachRun(in: text(of: run)) { text, font in
+                attributed.append(attributedText(text, font: font, spacing: gaps, keepsLength: true))
+            }
+            let baseline = SVGBaseline(run.style["dominant-baseline"]).offset(in: cascade)
+            let metrics = cascade.metrics(scale: 1)
             for index in run.range {
-                characters[index].ascent = CTFontGetAscent(font)
-                characters[index].descent = CTFontGetDescent(font)
+                characters[index].ascent = metrics.ascent
+                characters[index].descent = metrics.descent
+                characters[index].baseline = baseline
             }
         }
         var base: CTWritingDirection = direction == "rtl" ? .rightToLeft : .leftToRight
@@ -217,10 +233,15 @@ package struct SVGTextLayout {
             let count = CTRunGetGlyphCount(run)
             var positions = [CGPoint](repeating: .zero, count: count)
             var indices = [CFIndex](repeating: 0, count: count)
+            var ids = [CGGlyph](repeating: 0, count: count)
+            CTRunGetGlyphs(run, CFRange(), &ids)
+            let font = drawingFont(of: run)
             CTRunGetPositions(run, CFRange(), &positions)
             CTRunGetStringIndices(run, CFRange(), &indices)
             let isRightToLeft = CTRunGetStatus(run).contains(.rightToLeft)
-            for (index, position) in zip(indices, positions) where characters.indices.contains(index) {
+            for ((index, position), id) in zip(zip(indices, positions), ids)
+            where characters.indices.contains(index) {
+                glyphs.append(Glyph(id: id, font: font, character: index, offset: position))
                 let isFirst = !characters[index].startsCluster
                 characters[index].startsCluster = true
                 characters[index].isRightToLeft = isRightToLeft
@@ -230,6 +251,13 @@ package struct SVGTextLayout {
             }
         }
         characters[0].startsCluster = true
+        for index in glyphs.indices {
+            let glyph = glyphs[index]
+            glyphs[index].offset = CGPoint(
+                x: glyph.offset.x - characters[glyph.character].origin.x,
+                y: -glyph.offset.y
+            )
+        }
         let visual = clusters(in: characters.indices).sorted {
             (characters[$0].origin.x, $0) < (characters[$1].origin.x, $1)
         }
@@ -237,6 +265,22 @@ package struct SVGTextLayout {
         for (position, index) in visual.enumerated() {
             let next = position + 1 < visual.count ? characters[visual[position + 1]].origin.x : width
             characters[index].advance = max(0, next - characters[index].origin.x)
+        }
+    }
+
+    /// DOM methods count the characters of the source, so a transformation applies only to
+    /// characters that keep their length.
+    private func text(of run: SVGTextContent.Run) -> String {
+        let source = String(decoding: content.units[run.range], as: UTF16.self)
+        guard let style = run.style["text-transform"], style != "none" else { return source }
+        let transform = TextTransform(style, of: run.element)
+        let preceding = String(decoding: content.units[..<run.range.lowerBound], as: UTF16.self)
+        var insideWord = TextTransform.endsInsideWord(preceding)
+        return source.reduce(into: "") { result, character in
+            let original = String(character)
+            let changed = transform.apply(to: original, continuesWord: insideWord)
+            insideWord = TextTransform.endsInsideWord(original, after: insideWord)
+            result += changed.utf16.count == original.utf16.count ? changed : original
         }
     }
 
@@ -259,7 +303,7 @@ package struct SVGTextLayout {
         var y = x
         var dx = x
         var dy = x
-        var paths: [(range: Range<Int>, element: Node)] = []
+        var paths: [(range: Range<Int>, element: Node, style: ComputedStyle)] = []
         // Ancestors come first, so a descendant overrides their values.
         for (element, style, range) in content.elements.reversed() where !range.isEmpty {
             if ["textPath", "textpath"].contains(element.tag) {
@@ -269,7 +313,7 @@ package struct SVGTextLayout {
                 }
                 x[range.lowerBound] = 0
                 y[range.lowerBound] = 0
-                paths.append((range, element))
+                paths.append((range, element, style))
                 continue
             }
             guard element.tag != "a" else { continue }
@@ -307,14 +351,41 @@ package struct SVGTextLayout {
         for path in paths where path.range.upperBound < count {
             // Text after a path starts a new chunk where the path ends.
             let next = path.range.upperBound
-            guard let measure = path.element.svgTextPath(in: fragment)?.measure,
+            guard let measure = path.element.svgTextPath(in: fragment, style: path.style)?.measure,
                 let end = measure.point(at: measure.length)?.point
             else { continue }
             if x[next] == nil { x[next] = end.x }
             if y[next] == nil { y[next] = end.y }
         }
         moveChunks(x: x, y: y, dx: dx, dy: dy)
-        for path in paths { place(path.range, on: path.element.svgTextPath(in: fragment)) }
+        shiftBaselines(in: fragment)
+        for path in paths {
+            place(path.range, on: path.element.svgTextPath(in: fragment, style: path.style))
+        }
+    }
+
+    /// CSS Inline 3 §4. Elements inside the text can move away from its baseline.
+    private mutating func shiftBaselines(in fragment: SVGBounds) {
+        for (element, style, range) in content.elements where element.tag != "text" && !range.isEmpty {
+            var shift = 0.0
+            if let value = style["alignment-baseline"], value != "baseline", value != "auto" {
+                let cascade = Box.cascade(style: style, size: fragment.fontSize(style), fonts: fragment.fonts)
+                shift = SVGBaseline(value).offset(in: cascade)
+            }
+            if let value = style["baseline-shift"], value != "baseline" {
+                let size = fragment.fontSize(style)
+                let metrics = Box.cascade(style: style, size: size, fonts: fragment.fonts).metrics(scale: 1)
+                switch value {
+                case "sub": shift += (metrics.ascent + metrics.descent) / 2
+                case "super": shift -= (metrics.ascent + metrics.descent) / 2
+                default:
+                    let context = fragment.lengths(style, in: CGSize(width: size, height: size))
+                    shift -= context.value(value, .other) ?? 0
+                }
+            }
+            guard shift != 0 else { continue }
+            for index in range { characters[index].origin.y += shift }
+        }
     }
 
     /// SVG 2 §11.5.1 "resolve text length". Nested adjusted elements move as one unit.
@@ -334,6 +405,7 @@ package struct SVGTextLayout {
                 for index in range {
                     characters[index].origin.x = left + (characters[index].origin.x - left) * scale
                     characters[index].advance *= scale
+                    characters[index].stretch *= scale
                 }
             } else {
                 let units = clusters.filter { index in
@@ -410,6 +482,29 @@ package struct SVGTextLayout {
     }
 }
 
+/// CSS Inline 3 §4.2. The line of a font that is placed at the position of the text.
+private struct SVGBaseline {
+    let name: String
+
+    init(_ name: String?) { self.name = name ?? "auto" }
+
+    /// How far the alphabetic baseline lies below that line.
+    func offset(in cascade: FontCascade) -> Double {
+        if name == "auto" || name == "alphabetic" { return 0 }
+        let metrics = cascade.metrics(scale: 1)
+        switch name {
+        case "middle": return CTFontGetXHeight(cascade.primary) / 2
+        case "central": return (metrics.ascent - metrics.descent) / 2
+        // The font tables of hanging and mathematical baselines are rare. These are their usual heights.
+        case "hanging": return metrics.ascent * 0.8
+        case "mathematical": return metrics.ascent / 2
+        case "text-before-edge", "before-edge": return metrics.ascent
+        case "text-after-edge", "after-edge", "ideographic": return -metrics.descent
+        default: return 0
+        }
+    }
+}
+
 /// The entries of a list separated by white space or commas.
 package func svgListTokens(_ text: String?) -> [String] {
     text?.split { $0 == "," || $0.isWhitespace }.map(String.init) ?? []
@@ -417,15 +512,17 @@ package func svgListTokens(_ text: String?) -> [String] {
 
 extension Node {
     /// SVG 2 §11.8. The outline a `textPath` refers to and where its text starts along it.
-    fileprivate func svgTextPath(in fragment: SVGBounds) -> (measure: SVGPathMeasure, offset: Double)? {
-        let reference =
-            self["href"] ?? attributeList[QualifiedName("href", namespace: QualifiedName.xlink)] ?? ""
-        guard reference.hasPrefix("#"),
-            let shape = root(composed: false).elementByID(.unicode(String(reference.dropFirst()))),
-            shape.namespace == .svg,
+    fileprivate func svgTextPath(
+        in fragment: SVGBounds,
+        style: ComputedStyle
+    ) -> (measure: SVGPathMeasure, offset: Double)? {
+        guard let shape = fragment.element(svgReference), shape.namespace == .svg else { return nil }
+        let shapeStyle = fragment.styleOfReference(shape) ?? [:]
+        guard
             let outline = SVGImage.measurablePath(
                 for: shape,
-                lengths: fragment.lengths(of: shape, style: fragment.rootStyle)
+                style: shapeStyle,
+                lengths: fragment.lengths(of: shape, style: shapeStyle)
             )
         else { return nil }
         var transform = SVGImage.transform(of: shape)
@@ -434,7 +531,6 @@ extension Node {
         if let (number, unit) = svgDimension(start), unit == "%" {
             return (measure, measure.length * number / 100)
         }
-        let style = fragment.style(of: self) ?? fragment.rootStyle
         let offset = fragment.lengths(of: self, style: style).value(start, .horizontal) ?? 0
         // An author's path length rescales distances along the path.
         guard let declared = shape["pathLength"].flatMap(Double.init), declared > 0 else {

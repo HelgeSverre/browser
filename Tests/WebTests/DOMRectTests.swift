@@ -93,4 +93,121 @@ struct DOMRectTests {
         #expect(await worker.run("result") == .value("true,true,true,false,true,1,7,-2,true,2"))
         #expect(try sender.evaluate("rect.y").description == "9")
     }
+
+    @Test(arguments: [
+        ("link.href = '/next'", true),
+        ("link.style.width = '9px'", true),
+        ("link.classList.add('wide')", true),
+        ("link.className = 'wide'", true),
+        ("link.dataset.wide = ''", true),
+        ("link.firstChild.data = 'longer text'", true),
+        ("link.textContent = 'longer text'", true),
+        ("link.append(document.createElement('b'), 'more')", true),
+        ("link.innerHTML = '<b>more</b>'", true),
+        ("link.firstChild.remove()", true),
+        ("parsed.body.className = 'wide'", true),
+        ("shadow.firstChild.className = 'wide'", false),
+        ("box.className = 'wide'", false),
+        ("box.textContent = 'longer text'", false),
+        ("link.append(box)", false),
+        ("box.append(link)", false),
+    ])
+    func onlyChangesInTheDocumentDiscardItsMeasurements(change: String, keepsLayout: Bool) async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: "<style>.wide, [data-wide] { width: 23px }</style><div id=box>text</div><p id=host></p>",
+            url: URL(string: "https://example.org/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: session, viewport: .init(size: CGSize(width: 100, height: 100)))
+        let context = try #require(try page.scriptRealm(using: session)).context
+        _ = try context.evaluate(
+            """
+            const box = document.querySelector('#box'), link = document.createElement('a');
+            link.textContent = 'text';
+            const shadow = document.querySelector('#host').attachShadow({mode: 'open'});
+            shadow.innerHTML = '<div></div>';
+            const parsed = new DOMParser().parseFromString('<body>', 'text/html');
+            box.offsetWidth;
+            """
+        )
+        let geometry = try #require(page.clientGeometry)
+        #expect(geometry.hasCurrentLayout)
+        _ = try context.evaluate(change)
+        #expect(geometry.hasCurrentLayout == keepsLayout)
+        #expect(
+            try context.evaluate(
+                "link.className = 'wide'; link.style = 'display: block'; document.body.append(link); link.offsetWidth"
+            ).description == "23"
+        )
+    }
+
+    @Test func forcedLayoutTraceCountsRebuildsAndSkipsCacheHitsAndDetachedWrites() async throws {
+        let session = BrowserSession()
+        let trace = ForcedLayoutTrace()
+        let page = Page(
+            html: "<div id=box style='width:10px;height:10px'>hello</div>",
+            url: URL(string: "https://example.org/")!
+        )
+        page.forcedLayoutTrace = trace
+        defer { page.close() }
+        try await page.prepare(session: session, viewport: .init(size: CGSize(width: 200, height: 100)))
+        let context = try #require(try page.scriptRealm(using: session)).context
+
+        // Consecutive reads without intervening invalidation trigger only the initial rebuild.
+        _ = try context.evaluate(
+            """
+            const box = document.querySelector('#box');
+            box.offsetWidth + box.offsetHeight + box.clientWidth;
+            """
+        )
+        #expect(trace.count == 1)
+        #expect(trace.entries[0].reader == "box")
+        #expect(!trace.entries[0].inPlaceTextReflow)
+
+        // Detached mutations do not invalidate layout or record forced layouts.
+        _ = try context.evaluate(
+            """
+            const detached = document.createElement('div');
+            detached.style.width = '50px';
+            detached.textContent = 'ignored';
+            box.offsetWidth;
+            """
+        )
+        #expect(trace.count == 1)
+
+        // Alternating style writes and offsetWidth reads record one forced layout per cycle.
+        _ = try context.evaluate(
+            """
+            for (let i = 1; i <= 5; i++) {
+              box.style.width = (10 + i) + 'px';
+              box.offsetWidth;
+            }
+            """
+        )
+        #expect(trace.count == 6)
+        let styleEntries = trace.entries.dropFirst()
+        #expect(styleEntries.allSatisfy { $0.triggers == ["style-attribute"] && $0.reader == "box" })
+        #expect(styleEntries.allSatisfy { !$0.inPlaceTextReflow })
+
+        // In-place text reflow records a text-reflow entry rather than a full rebuild.
+        let boxNode = try #require(page.document.descendants.first { $0["id"] == "box" })
+        let previousChildren = boxNode.children
+        boxNode.domTextContent = "updated"
+        page.clientGeometry?.invalidate(
+            changingChildrenOf: boxNode,
+            previous: previousChildren,
+            reason: "child-list"
+        )
+        _ = try context.evaluate("box.offsetWidth;")
+        #expect(trace.count == 7)
+        #expect(trace.entries[6].inPlaceTextReflow)
+        #expect(trace.entries[6].triggers == ["child-list"])
+        let summary = trace.summary()
+        #expect(summary.contains("Forced layouts: 7 (6 full, 1 text-reflow"))
+        #expect(summary.contains("5x"))
+        #expect(summary.contains("style-attribute -> box"))
+        #expect(summary.contains("child-list -> box [text-reflow]"))
+        #expect(ForcedLayoutTrace().summary() == "Forced layouts: 0 (0.00 ms)")
+    }
 }

@@ -29,7 +29,7 @@ package final class HidingIndex: Sendable {
                 continue
             }
             let number = numbers.count
-            for selector in Selector.list(text) {
+            for selector in Selector.list(text) where !selector.isUnsupported {
                 numbers[text] = number
                 attributeNames.formUnion(selector.attributeNames)
                 userActions.formUnion(selector.userActions)

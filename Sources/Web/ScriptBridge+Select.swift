@@ -115,6 +115,18 @@ extension ScriptBridge {
             return .undefined
         }
         guard kind == .webHTMLSelectElement else { return }
+        prototype.method("showPicker", length: 0) { [weak self] receiver, _ in
+            guard let self else { return .undefined }
+            let select = try element(self, receiver)
+            guard !select.isDisabledFormControl else {
+                throw JSHostException("InvalidStateError", "Cannot show picker for a disabled select")
+            }
+            guard windowDocument.consumeActivation(at: timers.now()) else {
+                throw JSHostException("NotAllowedError", "showPicker() requires transient user activation")
+            }
+            openSelectPicker?(select)
+            return .undefined
+        }
         context.installArrayLikeIterator(on: prototype.prototype)
         boolean("multiple", attribute: "multiple")
         property(

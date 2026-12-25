@@ -7,11 +7,14 @@ package struct SelectionStyle: Sendable, Equatable {
     private enum Color: Sendable, Equatable {
         case currentColor
         case rgba(SIMD4<Float>)
+        /// A function of the current color.
+        case dependent(String)
 
         func resolved(currentColor: SIMD4<Float>) -> SIMD4<Float> {
             switch self {
             case .currentColor: currentColor
             case .rgba(let value): value
+            case .dependent(let source): parseColor(source, currentColor: currentColor) ?? currentColor
             }
         }
     }
@@ -31,10 +34,9 @@ package struct SelectionStyle: Sendable, Equatable {
     {
         guard foreground != nil || background != nil else { return nil }
         let foreground: SIMD4<Float>?
-        if case .rgba(let value) = self.foreground {
-            foreground = value
-        } else {
-            foreground = nil
+        switch self.foreground {
+        case nil, .currentColor: foreground = nil
+        case let color?: foreground = color.resolved(currentColor: currentColor)
         }
         return (
             foreground,
@@ -44,9 +46,10 @@ package struct SelectionStyle: Sendable, Equatable {
 
     init(
         declarations: [String: Declaration],
-        originatingStyle: [String: String],
+        originatingStyle: ComputedStyle,
         inheriting parent: SelectionStyle,
         registrations: [String: PropertyRegistration],
+        isDark: Bool,
         rollBack: @escaping (String, CSSWideKeyword) -> Declaration?
     ) {
         let color = declarations["color"]
@@ -60,7 +63,7 @@ package struct SelectionStyle: Sendable, Equatable {
         if [color, backgroundColor].contains(where: { $0?.hasSubstitution == true }) {
             // Highlights inherit custom properties from their originating
             // element, including registrations that opt out of inheritance.
-            var values = originatingStyle.filter { $0.key.hasPrefix("--") }
+            var values = originatingStyle.customProperties
             for (name, declaration) in declarations where name.hasPrefix("--") {
                 let keyword = declaration.value.lowercased()
                 if keyword == "initial" || (keyword == "unset" && registrations[name]?.inherits == false) {
@@ -71,7 +74,7 @@ package struct SelectionStyle: Sendable, Equatable {
             }
             resolver = CustomPropertyResolver(
                 values: values,
-                inherited: originatingStyle,
+                inherited: originatingStyle.customProperties,
                 registrations: registrations,
                 rollBack: rollBack
             )
@@ -83,7 +86,8 @@ package struct SelectionStyle: Sendable, Equatable {
             rollBack: rollBack,
             inherited: parent.foreground,
             rootInherited: .currentColor,
-            initial: .rgba(SIMD4(0, 0, 0, 1))
+            initial: .rgba(SIMD4(0, 0, 0, 1)),
+            isDark: isDark
         )
         background = Self.resolve(
             backgroundColor,
@@ -91,7 +95,8 @@ package struct SelectionStyle: Sendable, Equatable {
             rollBack: rollBack,
             inherited: parent.background,
             rootInherited: .rgba(.zero),
-            initial: .rgba(.zero)
+            initial: .rgba(.zero),
+            isDark: isDark
         )
     }
 
@@ -101,7 +106,8 @@ package struct SelectionStyle: Sendable, Equatable {
         rollBack: (String, CSSWideKeyword) -> Declaration?,
         inherited: Color?,
         rootInherited: Color,
-        initial: Color
+        initial: Color,
+        isDark: Bool
     ) -> Color? {
         guard var declaration else { return inherited }
         let inherited = inherited ?? rootInherited
@@ -124,15 +130,17 @@ package struct SelectionStyle: Sendable, Equatable {
                     let expanded = CSS.background(value) {
                         Declaration(name: $0, value: $1, important: declaration.important)
                     }
-                    return expanded.first { $0.name == declaration.name }.flatMap { color($0.value) }
-                        ?? inherited
+                    let longhand = expanded.first { $0.name == declaration.name }
+                    return longhand.flatMap { color($0.value, isDark: isDark) } ?? inherited
                 }
-                return color(value) ?? inherited
+                return color(value, isDark: isDark) ?? inherited
             }
         }
     }
 
-    private static func color(_ value: String) -> Color? {
-        value.lowercased() == "currentcolor" ? .currentColor : parseColor(value).map(Color.rgba)
+    private static func color(_ value: String, isDark: Bool) -> Color? {
+        let value = CSSElementContext.replacingLightDark(in: value, isDark: isDark)
+        if value.lowercased() == "currentcolor" { return .currentColor }
+        return parseColor(value).map(Color.rgba) ?? (isCSSColor(value) ? .dependent(value) : nil)
     }
 }

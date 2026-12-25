@@ -17,6 +17,7 @@ final class ScriptBridge {
     var dialogHandler: ((PageDialogRequest) -> PageDialogResponse)?
     var selectedFiles: ((Node) -> [SelectedFile])?
     var clearSelectedFiles: ((Node) -> Void)?
+    var openSelectPicker: ((Node) -> Void)?
     var cachedFileSnapshots: [ObjectIdentifier: [SelectedFile]] = [:]
     var emulatedMediaType: (() -> String?)?
     let loader: DocumentLoader
@@ -117,16 +118,30 @@ final class ScriptBridge {
         }
     }
 
-    func invalidateLayout(changingChildrenOf parent: Node? = nil, previous: [Node]? = nil) {
+    /// Media and resources of the changed nodes still have to be updated at the end of the task.
+    /// The current layout stays valid.
+    func changedOutsideDocument() {
         layoutRequired = true
-        clientGeometry?.invalidate(changingChildrenOf: parent, previous: previous)
+    }
+
+    func invalidateLayout(
+        changingChildrenOf parent: Node? = nil,
+        previous: [Node]? = nil,
+        reason: String? = nil
+    ) {
+        layoutRequired = true
+        clientGeometry?.invalidate(
+            changingChildrenOf: parent,
+            previous: previous,
+            reason: reason ?? (parent != nil ? "child-list" : "dom")
+        )
         cachedNames = nil
         authorSheets.invalidate()
     }
 
     var styleAttributesChanged = false {
         didSet {
-            if styleAttributesChanged { clientGeometry?.invalidate() }
+            if styleAttributesChanged { clientGeometry?.invalidate(reason: "style-attribute") }
         }
     }
     let clientGeometry: ClientGeometry?
@@ -135,7 +150,7 @@ final class ScriptBridge {
     var needsPaint = false
     var animatedStylesChanged = false {
         didSet {
-            if animatedStylesChanged { clientGeometry?.invalidate() }
+            if animatedStylesChanged { clientGeometry?.invalidate(reason: "animation") }
         }
     }
     var scrollWake: AsyncStream<Void>.Continuation?
@@ -209,6 +224,7 @@ final class ScriptBridge {
     var reportHandlerDiagnostic: (PageDiagnostic) -> Void = { _ in }
     enum FailureOrigin { case host, uncaught }
     var reportFailure: (Error, JSExceptionDetails?, FailureOrigin) -> Void = { _, _, _ in }
+    var onStop: (() -> Void)?
     private lazy var mutationObservers = MutationObserverInstaller(bridge: self)
     lazy var intersectionObservers = IntersectionObservers(bridge: self)
     lazy var resizeObservers = ResizeObservers(bridge: self)
@@ -242,6 +258,13 @@ final class ScriptBridge {
     lazy var stylePropertyMaps = installStylePropertyMaps()
     lazy var tokenListPrototype = installTokenListPrototype()
     private(set) lazy var timeRangesPrototype = ScriptTimeRanges.install(in: context)
+    private(set) lazy var mediaErrorPrototype = installMediaErrorPrototype()
+    private(set) lazy var videoPlaybackQualityPrototype = installVideoPlaybackQualityPrototype()
+    private(set) lazy var pipInterfaces = installPictureInPictureInterfaces()
+    let textTracks = ScriptTextTracks()
+    let videoFrames = ScriptVideoFrameCallbacks()
+    weak var pictureInPictureElement: Node?
+    var pipWindowObject: JSObject?
     lazy var locationPrototype = context.installHostInterface("Location")
     let textEncoding: TextEncodingInstaller
     let webAssembly: WebAssemblyHost
@@ -250,10 +273,11 @@ final class ScriptBridge {
 
     let location: DocumentLocation
     let history: ScriptHistory
+    let navigation: ScriptNavigation
     let focus: DocumentFocus
     let clipboard: ClipboardBackend
     var viewportWidth: Double { Double(clientGeometry?.viewport?.size.width ?? 0) }
-    let computedStyle: (Node, String?) -> [String: String]
+    let computedStyle: (Node, String?) -> ComputedStyle
     var cookies: CookieView? {
         didSet { if let cookies { latestCookies = cookies } }
     }
@@ -283,7 +307,7 @@ final class ScriptBridge {
         screen: ScreenMetrics = ScreenMetrics(size: .zero),
         windowMetrics: WindowMetrics = WindowMetrics(),
         timeline: DocumentTimeline? = nil,
-        computedStyle: @escaping (Node, String?) -> [String: String],
+        computedStyle: @escaping (Node, String?) -> ComputedStyle,
         workerScriptLoader: WorkerScriptLoader? = nil,
         navigatorOverrides: NavigatorOverrides? = nil
     ) {
@@ -352,6 +376,7 @@ final class ScriptBridge {
             timeline: timeline
         )
         history = ScriptHistory(location: location, context: context, events: events, now: now)
+        navigation = ScriptNavigation(location: location, context: context, events: events)
         let shared = WebGlobals.installShared(
             in: context,
             rectanglePrototype: rectangles.mutable,
@@ -382,7 +407,20 @@ final class ScriptBridge {
             guard let ref = self?.documentReferrer, !ref.isEmpty else { return nil }
             return ref
         }
-        loader.installModules(modules) { [weak self] in self?.policy.referrerPolicy ?? .noReferrer }
+        loader.installModules(
+            modules,
+            baseURL: { [weak self] in self?.documentBaseURL.flatMap { URL(string: $0.href) } },
+            referrerPolicy: { [weak self] in self?.policy.referrerPolicy ?? .noReferrer },
+            didReject: { [weak self] request, address in
+                guard let self else { return }
+                reportScriptViolation(
+                    of: request.url,
+                    at: address,
+                    options: request.referrer.options.descendant(integrity: request.integrity),
+                    under: self.policy
+                )
+            }
+        )
         fetches.reporting?.document = document
         if let timing = policy.network?.timing {
             performance.recordNavigation(timing)
@@ -392,8 +430,11 @@ final class ScriptBridge {
         events.scrollOffset = { [weak self] in
             CGPoint(x: 0, y: self?.clientGeometry?.viewport?.scroll ?? 0)
         }
-        events.targetOrigin = { [weak self] node in
-            self?.clientGeometry?.box(for: node)?.rects.first?.origin
+        events.targetOffset = { [weak self] node, point in
+            guard let box = self?.clientGeometry?.box(for: node), let origin = box.layoutRects.first?.origin
+            else { return nil }
+            let point = box.layoutPoint(point)
+            return CGPoint(x: point.x - origin.x, y: point.y - origin.y)
         }
         events.afterCallback = { [weak self] in self?.checkpoint() }
         events.reportException = { [weak self] in self?.reportException($0) }
@@ -464,12 +505,17 @@ final class ScriptBridge {
             in: context
         )
         history.install(in: self)
+        navigation.install(in: self)
         _ = styleDeclarationPrototype
         _ = ruleInterfaces
         _ = sheetPrototype
         _ = stylePropertyMaps
         _ = tokenListPrototype
         _ = timeRangesPrototype
+        _ = mediaErrorPrototype
+        _ = videoPlaybackQualityPrototype
+        _ = pipInterfaces
+        textTracks.install(in: self)
         window.hostState = windowTarget
         for type in Self.globalEventHandlerTypes {
             eventListeners.installHandler(type, on: window, target: windowTarget)
@@ -535,9 +581,19 @@ final class ScriptBridge {
         if pendingScrollEnds.count == 1 { scrollWake?.yield() }
     }
 
-    func evaluate(_ source: String, sourceName: String? = nil, sourceStart: JSSourcePosition? = nil) throws {
+    func evaluate(
+        _ source: String,
+        sourceName: String? = nil,
+        sourceStart: JSSourcePosition? = nil,
+        options: ScriptFetchOptions = .default
+    ) throws {
         _ = try context.reportingExceptions(to: events.reportThrownValue) {
-            try context.evaluate(source, sourceName: sourceName, sourceStart: sourceStart)
+            try context.evaluate(
+                source,
+                sourceName: sourceName,
+                sourceStart: sourceStart,
+                hostDefined: modules.hostDefined(for: options)
+            )
         }
     }
 
@@ -566,11 +622,11 @@ final class ScriptBridge {
 
     /// HTML report an exception. Save the original stack before a listener
     /// can throw. A nested failure goes to the console without another event.
-    private func reportThrownValue(_ value: JSValue) {
-        let details = context.takeExceptionDetails()
+    func reportThrownValue(_ value: JSValue, allowMuting: Bool = true) {
+        let details = allowMuting ? context.takeExceptionDetails() : nil
         let position = details?.frames.lazy.compactMap(\.position).first
         // An unlocated throw cannot safely be attributed to a public source.
-        let muted = position?.redactErrors ?? hasOpaqueScript
+        let muted = allowMuting && (position?.redactErrors ?? hasOpaqueScript)
         let info: ScriptErrorInfo =
             muted
             ? .muted
@@ -655,6 +711,7 @@ final class ScriptBridge {
         }
         if let frame = mediaPresentation.nextDeadline { deadline = min(deadline ?? frame, frame) }
         if let event = audio.nextDeadline { deadline = min(deadline ?? event, event) }
+        if let event = textTracks.nextDeadline { deadline = min(deadline ?? event, event) }
         if includingVideo {
             if let event = video.nextDeadline { deadline = min(deadline ?? event, event) }
             if let event = mediaSources.nextDeadline { deadline = min(deadline ?? event, event) }
@@ -679,8 +736,11 @@ final class ScriptBridge {
         nextTaskDeadline.map { $0 <= timers.now() } ?? false
     }
 
-    func runNextTask(session: BrowserSession, execute: (Node, Result<Response, Error>) throws -> Void) throws
-    {
+    func runNextTask(
+        session: BrowserSession,
+        execute: (Node, DocumentLoader.Delivery) throws -> Void,
+        styleSheet: ((Node, Result<DocumentLoader.LoadedStyleSheet, Error>) throws -> Void)? = nil
+    ) throws {
         let giveOthersTurn = lastTaskWasMedia
         lastTaskWasMedia = false
         // The checkpoint after this task runs them.
@@ -828,13 +888,20 @@ final class ScriptBridge {
                 return
             }
         }
-        if try loader.deliver(before: timers.nextDeadline, now: timers.now(), execute: execute) {
+        if try loader.deliver(
+            before: timers.nextDeadline,
+            now: timers.now(),
+            execute: execute,
+            styleSheet: styleSheet
+        ) {
             return
         }
         if let event = audio.nextDeadline, event <= timers.now(),
             event <= (timers.nextDeadline ?? event), event <= (fetches.nextDeadline ?? event)
         {
             try audio.deliver(in: self, session: session)
+        } else if let event = textTracks.nextDeadline, event <= timers.now() {
+            try textTracks.deliver(in: self, session: session)
         } else if try fetches.deliver(before: timers.nextDeadline, now: timers.now(), in: context) {
             preferDueTask = false
         } else {
@@ -877,6 +944,7 @@ final class ScriptBridge {
             if needsLayout { try audio.reconcile(in: context) }
             try video.reconcile(in: self)
             try mediaPresentation.reconcile(in: self)
+            textTracks.registerAllTracks(in: document, bridge: self)
             while true {
                 let result = try context.withExceptionCapture { take in
                     try context.performMicrotaskCheckpoint { error in
@@ -922,6 +990,10 @@ final class ScriptBridge {
         isClosed = true
         endAutomationWaits()
         video.close()
+        videoFrames.close()
+        textTracks.close()
+        pictureInPictureElement = nil
+        pipWindowObject = nil
         mediaSources.close()
         pendingScrolls.removeAll()
         scrollDeadline = nil
@@ -979,9 +1051,14 @@ final class ScriptBridge {
         {
             imageRequests.sourceDidChange(node)
         }
+        if node.tag == "track", node.namespace == .html {
+            textTracks.attributeDidChange(name, on: node, in: self)
+        }
         if name == "src", node["src"] != nil { prepareInsertedScript(node) }
         if node.hasOnlyStyleEffects(for: name) {
-            guard clientGeometry?.usesStyleAttribute(name) != false else { return }
+            guard isInRenderedDocument(node), clientGeometry?.usesStyleAttribute(name) != false else {
+                return
+            }
             styleAttributesChanged = true
         } else {
             invalidateLayout(rendering: node)

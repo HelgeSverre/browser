@@ -20,6 +20,9 @@ extension ScriptBridge {
     private func remove(_ child: Node, from parent: Node) throws {
         let reactions = customElements.removalReactions(child)
         guard parent.remove(child) else { throw JSHostException("NotFoundError", "Node is not a child") }
+        if child.namespace == .html, child.tag == "track" {
+            textTracks.trackDidDisconnect(child, from: parent)
+        }
         mediaPresentation.detach(in: child)
         invalidateLayout(rendering: parent)
         reactions?()
@@ -32,6 +35,9 @@ extension ScriptBridge {
                 let element = cachedWrapper(for: node)
             {
                 mediaPresentation.reconnect(node: node, element: element)
+            }
+            if node.namespace == .html, node.tag == "track", let parent = node.parent {
+                textTracks.trackDidConnect(node, to: parent, in: self)
             }
             pending.append(contentsOf: node.children)
         }
@@ -361,6 +367,7 @@ extension ScriptBridge {
             || children.contains { !$0.isDocumentFragment || !$0.children.isEmpty }
         // Moving a connected child can invalidate a second parent.
         let detached = children.allSatisfy { $0.parent == nil && !$0.isDocumentFragment }
+        let isRendered = isInRenderedDocument(parent) || children.contains(where: isInRenderedDocument)
         let reactions = customElements.insertionReactions(children, into: parent, removing: removed)
         do {
             let inserted = try parent.insertChildren(children, at: position)
@@ -372,7 +379,11 @@ extension ScriptBridge {
         } catch {
             throw error.exception
         }
-        if changed { invalidateLayout(changingChildrenOf: detached ? parent : nil) }
+        if changed, isRendered {
+            invalidateLayout(changingChildrenOf: detached ? parent : nil)
+        } else if changed {
+            changedOutsideDocument()
+        }
         reactions?()
     }
 
@@ -545,8 +556,7 @@ extension ScriptBridge {
             if clientGeometry?.scrollIntoView(
                 element,
                 block: block,
-                inline: inline,
-                computedStyle: computedStyle
+                inline: inline
             ) == true {
                 scrollChanged = true
             }

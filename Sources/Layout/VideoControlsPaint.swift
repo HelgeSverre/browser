@@ -14,6 +14,8 @@ package struct VideoControlsViewState: Sendable, Equatable {
     package var bufferedTime: Double
     package var canEnterFullscreen: Bool
     package var isFullscreen: Bool
+    package var showControls: Bool
+    package var captions: [String]
 
     package init(
         paused: Bool,
@@ -22,7 +24,9 @@ package struct VideoControlsViewState: Sendable, Equatable {
         duration: Double,
         bufferedTime: Double = 0,
         canEnterFullscreen: Bool = false,
-        isFullscreen: Bool = false
+        isFullscreen: Bool = false,
+        showControls: Bool = true,
+        captions: [String] = []
     ) {
         self.paused = paused
         self.muted = muted
@@ -31,6 +35,8 @@ package struct VideoControlsViewState: Sendable, Equatable {
         self.bufferedTime = bufferedTime
         self.canEnterFullscreen = canEnterFullscreen
         self.isFullscreen = isFullscreen
+        self.showControls = showControls
+        self.captions = captions
     }
 
     package static let unavailable = Self(
@@ -181,50 +187,93 @@ package func videoControlsCommands(
     content: CGRect,
     state: VideoControlsViewState
 ) -> [DrawCommand] {
-    guard let geometry = VideoControlsGeometry(content: content, state: state) else { return [] }
-    let bar = geometry.bar
+    var result: [DrawCommand] = []
     let foreground = Color(1, 1, 1, 1)
-    let commands: [DrawCommand] = [
-        .fill(bar, Color(0, 0, 0, 0.72), radius: 0),
-        .fill(geometry.track, Color(1, 1, 1, 0.35), radius: 2),
-        .fill(
-            CGRect(
-                x: geometry.track.minX,
-                y: geometry.track.minY,
-                width: geometry.track.width * geometry.state.bufferedFraction,
-                height: geometry.track.height
+    let geometry = state.showControls ? VideoControlsGeometry(content: content, state: state) : nil
+    if let geometry {
+        let bar = geometry.bar
+        result.append(contentsOf: [
+            .fill(bar, Color(0, 0, 0, 0.72), radius: 0),
+            .fill(geometry.track, Color(1, 1, 1, 0.35), radius: 2),
+            .fill(
+                CGRect(
+                    x: geometry.track.minX,
+                    y: geometry.track.minY,
+                    width: geometry.track.width * geometry.state.bufferedFraction,
+                    height: geometry.track.height
+                ),
+                Color(1, 1, 1, 0.55),
+                radius: 2
             ),
-            Color(1, 1, 1, 0.55),
-            radius: 2
-        ),
-        .fill(
-            CGRect(
-                x: geometry.track.minX,
-                y: geometry.track.minY,
-                width: geometry.track.width * geometry.state.playedFraction,
-                height: geometry.track.height
+            .fill(
+                CGRect(
+                    x: geometry.track.minX,
+                    y: geometry.track.minY,
+                    width: geometry.track.width * geometry.state.playedFraction,
+                    height: geometry.track.height
+                ),
+                Color(0.91, 0.12, 0.15, 1),
+                radius: 2
             ),
-            Color(0.91, 0.12, 0.15, 1),
-            radius: 2
-        ),
-    ]
-    var result = commands
-    appendPlaybackSymbol(to: &result, in: geometry.playButton, paused: state.paused, color: foreground)
-    appendSpeakerSymbol(to: &result, in: geometry.muteButton, muted: state.muted, color: foreground)
-    if let button = geometry.fullscreenButton {
-        appendFullscreenSymbol(to: &result, in: button, exiting: state.isFullscreen, color: foreground)
-    }
-    if let label = geometry.timeLabel {
-        let font = CTFontCreateWithName("Helvetica" as CFString, 10, nil)
-        result.append(
-            .text(
-                timeText(current: state.currentTime, duration: state.duration),
-                font,
-                foreground,
-                origin: CGPoint(x: label.minX, y: label.midY + 3.5),
-                spacing: .init()
+        ])
+        appendPlaybackSymbol(to: &result, in: geometry.playButton, paused: state.paused, color: foreground)
+        appendSpeakerSymbol(to: &result, in: geometry.muteButton, muted: state.muted, color: foreground)
+        if let button = geometry.fullscreenButton {
+            appendFullscreenSymbol(to: &result, in: button, exiting: state.isFullscreen, color: foreground)
+        }
+        if let label = geometry.timeLabel {
+            let font = CTFontCreateWithName("Helvetica" as CFString, 10, nil)
+            result.append(
+                .text(
+                    timeText(current: state.currentTime, duration: state.duration),
+                    font,
+                    foreground,
+                    origin: CGPoint(x: label.minX, y: label.midY + 3.5),
+                    spacing: .init()
+                )
             )
-        )
+        }
+    }
+    if !state.captions.isEmpty, content.width >= 32, content.height >= 20 {
+        let fontSize = max(11, min(18, (content.height * 0.05).rounded()))
+        let font = CTFontCreateWithName("Helvetica" as CFString, fontSize, nil)
+        let lineHeight = fontSize * 1.35
+        let padX: CGFloat = 8
+        let padY: CGFloat = 4
+        let bottomAnchor = geometry.map { $0.bar.minY - 8 } ?? (content.maxY - 8)
+        let lines = state.captions.flatMap { $0.split(separator: "\n", omittingEmptySubsequences: false) }
+            .map(String.init)
+            .filter { !$0.isEmpty }
+        for (offset, text) in lines.reversed().enumerated() {
+            let attr = CFAttributedStringCreate(
+                nil,
+                text as CFString,
+                [kCTFontAttributeName: font] as CFDictionary
+            )!
+            let ctLine = CTLineCreateWithAttributedString(attr)
+            let width = min(content.width - 16, CGFloat(CTLineGetTypographicBounds(ctLine, nil, nil, nil)))
+            let boxWidth = min(content.width - 8, width + padX * 2)
+            let boxHeight = lineHeight + padY
+            let boxY = bottomAnchor - CGFloat(offset + 1) * boxHeight - CGFloat(offset) * 2
+            guard boxY >= content.minY else { break }
+            let boxX = content.midX - boxWidth / 2
+            result.append(
+                .fill(
+                    CGRect(x: boxX, y: boxY, width: boxWidth, height: boxHeight),
+                    Color(0, 0, 0, 0.78),
+                    radius: 3
+                )
+            )
+            result.append(
+                .text(
+                    text,
+                    font,
+                    foreground,
+                    origin: CGPoint(x: boxX + padX, y: boxY + fontSize + (boxHeight - fontSize) / 2 - 2),
+                    spacing: .init()
+                )
+            )
+        }
     }
     return result
 }

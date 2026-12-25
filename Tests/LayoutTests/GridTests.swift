@@ -666,14 +666,14 @@ struct GridTests {
         #expect(constrained.frame.width == 320)
     }
 
-    @Test("place-items centers both axes when self alignment is automatic")
-    func honorsPlaceItems() {
+    @Test("Item alignment of the container applies when self alignment is automatic")
+    func honorsItemAlignment() {
         let engine = makeEngine()
         let grid = box(
             "div",
             style: [
                 "display": "grid", "grid-template-columns": "100px", "grid-template-rows": "100px",
-                "place-items": "center",
+                "align-items": "center", "justify-items": "center",
             ],
             engine: engine
         )
@@ -739,7 +739,7 @@ struct GridTests {
             ],
             engine: engine
         )
-        func item(_ style: [String: String], content: String = "49px") -> Box {
+        func item(_ style: ComputedStyle, content: String = "49px") -> Box {
             let item = box("div", style: style, engine: engine, parent: grid)
             item.children = [
                 box(
@@ -827,7 +827,11 @@ struct GridTests {
     @Test("normal content alignment stretches automatic tracks before percentages resolve")
     func stretchesAutomaticTrackForPercentageItem() {
         let engine = makeEngine()
-        let grid = box("div", style: ["display": "grid", "place-items": "center"], engine: engine)
+        let grid = box(
+            "div",
+            style: ["display": "grid", "align-items": "center", "justify-items": "center"],
+            engine: engine
+        )
         let child = box("div", style: ["width": "34%", "height": "20px"], engine: engine, parent: grid)
         grid.children = [child]
 
@@ -921,6 +925,280 @@ struct GridTests {
         #expect(try frame("weighted").height == 100)
         // 20px + 10px gap + (1fr + 10px gap + 2fr = 100px => fr = 30 => 30 + 10 + 60) = 130
         #expect(try frame("spanned").height == 130)
+    }
+
+    /// Every item needs 20.
+    @Test(
+        "Limits of the height bound the rows of a grid with an automatic height",
+        arguments: [
+            ("min-height:80px; grid-template-rows:auto 1fr auto", "", [0, 20, 60]),
+            (
+                "min-height:100px; box-sizing:border-box; padding:10px 0; grid-template-rows:auto 1fr auto",
+                "", [10, 30, 70]
+            ),
+            ("min-height:90px", "", [0, 30, 60]),
+            ("min-height:90px; align-items:center", "", [5, 35, 65]),
+            ("min-height:100px; align-content:center", "", [20, 40, 60]),
+            ("min-height:80px; align-content:space-between", "", [0, 30, 60]),
+            ("max-height:50px; grid-template-rows:20px minmax(0, 1fr) 20px", "", [0, 20, 30]),
+            (
+                "max-height:50px; grid-template-rows:20px 1fr 20px", "height:40px; overflow:hidden",
+                [0, 20, 60]
+            ),
+            ("max-height:40px; align-content:end", "", [-20, 0, 20]),
+            ("max-height:200px; grid-template-rows:20px 1fr 20px", "", [0, 20, 40]),
+            // The second row keeps the 60 that its item needs and leaves 20 to the third.
+            ("height:100px; grid-template-rows:20px 1fr 1fr", "height:60px", [0, 20, 80]),
+        ]
+    )
+    func heightLimitsBoundRows(style: String, second: String, expected: [Double]) throws {
+        let document = HTMLParser.parse(
+            "<main style='\(style)'><i></i><b style='\(second)'></b><i></i></main>"
+        )
+        let result = LayoutEngine.render(
+            document,
+            css: "body { margin:0 } main { display:grid; width:80px } main * { min-height:20px }",
+            viewport: CGSize(width: 200, height: 300)
+        )
+        let origins = document.descendants.filter { $0.tag == "i" || $0.tag == "b" }.compactMap {
+            result.frames[ObjectIdentifier($0)].map { Double($0.minY) }
+        }
+        #expect(origins == expected)
+    }
+
+    /// The grid is 120 wide and the first item has content that is 80 wide.
+    @Test(
+        "A flexible column is at least as wide as its items need",
+        arguments: [
+            ("1fr 1fr", "", 80, 40),
+            ("1fr 1fr", "width:90px", 90, 30),
+            ("1fr 1fr", "margin:0 5px", 90, 30),
+            ("1fr 1fr", "max-width:70px", 70, 50),
+            // Percentages of the item refer to the column, so they do not take part in its size.
+            ("1fr 1fr", "max-width:50%", 80, 40),
+            ("1fr 1fr", "padding:0 10%", 80, 40),
+            ("1fr 1fr", "margin:0 10%", 80, 40),
+            ("1fr 1fr", "min-width:90%", 60, 60),
+            ("1fr 1fr", "contain:inline-size", 60, 60),
+            ("1fr 1fr", "container-type:inline-size", 60, 60),
+            ("1fr 1fr", "contain:size; contain-intrinsic-width:70px", 70, 50),
+            ("1fr 1fr", "overflow:hidden", 60, 60),
+            ("1fr 1fr", "min-width:0", 60, 60),
+            ("minmax(0, 1fr) minmax(0, 1fr)", "", 60, 60),
+            // An item across flexible columns needs its own minimum but not its content.
+            ("1fr 3fr", "grid-column:1 / 3", 0, 30),
+            ("1fr 3fr", "grid-column:1 / 3; min-width:160px", 0, 40),
+            (".25fr .25fr", "grid-column:1 / 3; min-width:160px", 0, 80),
+        ]
+    )
+    func flexibleColumnMinimum(columns: String, style: String, x: Double, width: Double) throws {
+        let document = HTMLParser.parse("<main><p style='\(style)'><i></i></p><b></b></main>")
+        let second = try #require(document.descendants.first { $0.tag == "b" })
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body, p { margin:0 } i { display:inline-block; width:80px }
+                main { display:grid; width:120px; grid-template-columns:\(columns) }
+                """,
+            viewport: CGSize(width: 400, height: 200)
+        )
+        let frame = try #require(result.frames[ObjectIdentifier(second)])
+        #expect([frame.minX, frame.width] == [CGFloat(x), CGFloat(width)])
+    }
+
+    /// The grid is 120 wide, so columns that ignore the content are 60 wide.
+    @Test(
+        "Content that can be compressed does not widen a flexible column",
+        arguments: [
+            ("<input style='width:100%'>", 60),
+            ("<main style='display:flex; width:auto'><input style='width:100%; min-width:0'></main>", 60),
+            ("<textarea style='width:100%'></textarea>", 60),
+            ("<select style='width:100%'><option>incomprehensibilities</select>", 60),
+            ("<u style='min-width:100%'></u>", 60),
+            ("<u style='margin:0 40%'></u>", 60),
+            ("<u style='contain:strict'><i></i></u>", 60),
+            // These have no width that depends on the column.
+            ("<input style='width:80px; box-sizing:border-box'>", 80),
+            ("<button style='width:100%; padding:0; border:0'><i></i></button>", 80),
+            ("<table cellspacing=0 cellpadding=0><td><i></i> <i></i></table>", 80),
+        ]
+    )
+    func compressibleContentInFlexibleColumn(content: String, expected: Double) throws {
+        let document = HTMLParser.parse("<main><p></p><b></b></main>")
+        let item = try #require(document.descendants.first { $0.tag == "p" })
+        for node in HTMLParser.parse("<section>\(content)</section>").descendants where node.tag == "section"
+        {
+            item.append(node)
+        }
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body, p { margin:0 } u { display:block } i { display:inline-block; width:80px }
+                main { display:grid; width:120px; grid-template-columns:1fr 1fr }
+                """,
+            viewport: CGSize(width: 400, height: 200)
+        )
+        #expect(result.frames[ObjectIdentifier(item)]?.width == CGFloat(expected))
+    }
+
+    /// The grid is 100 high, its first row takes 20 and the item in the second one has 300 of content.
+    @Test(
+        "A flexible row ignores the contents of an item with size containment",
+        arguments: [
+            ("", 300, 300), ("contain:layout", 300, 300), ("contain:inline-size", 300, 300),
+            ("contain:size", 80, 300), ("contain:strict", 80, 300), ("container-type:size", 80, 40),
+            ("contain:size; contain-intrinsic-size:auto 5px 90px", 90, 300),
+        ]
+    )
+    func containedItemInFlexibleRow(style: String, item: Double, content: Double) throws {
+        let document = HTMLParser.parse("<main><i></i><p style='\(style)'><b></b></p></main>")
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body, p { margin:0 } main { display:grid; height:100px; grid-template-rows:20px 1fr }
+                b { display:block; height:300px } [style^=container] b { height:50cqh }
+                """,
+            viewport: CGSize(width: 200, height: 600)
+        )
+        func height(_ tag: String) -> CGFloat? {
+            document.descendants.first { $0.tag == tag }
+                .flatMap { result.frames[ObjectIdentifier($0)]?.height }
+        }
+        #expect(height("p") == CGFloat(item))
+        #expect(height("b") == CGFloat(content))
+    }
+
+    @Test(
+        "A box with size containment takes its height from the style",
+        arguments: [
+            ("contain:size", 0), ("contain:size; min-height:12px", 12), ("contain:size; height:14px", 14),
+            ("contain:size; contain-intrinsic-height:auto 25px", 25),
+            ("contain:size; contain-intrinsic-size:30px", 30),
+            ("contain-intrinsic-size:30px", 40),
+            ("contain:size; width:40px; aspect-ratio:2", 20),
+            ("contain:size; display:grid; grid-template-rows:10px 1fr minmax(5px, 9px); gap:2px", 23),
+            ("contain:size; display:grid; grid-auto-rows:30px", 0),
+        ]
+    )
+    func containedHeight(style: String, expected: Double) throws {
+        let document = HTMLParser.parse("<main style='\(style)'><i></i></main>")
+        let main = try #require(document.descendants.first { $0.tag == "main" })
+        let result = LayoutEngine.render(
+            document,
+            css: "body { margin:0 } i { display:block; height:40px }",
+            viewport: CGSize(width: 200, height: 200)
+        )
+        #expect(result.frames[ObjectIdentifier(main)]?.height == CGFloat(expected))
+    }
+
+    /// Five items fill rows of 20, so `rows` tells how many rows the template repeats.
+    @Test(
+        "Limits of the height count the repeated rows of a grid with an automatic height",
+        arguments: [
+            ("", 1), ("height:70px", 3), ("max-height:70px", 3), ("min-height:70px", 4),
+            ("min-height:60px", 3), ("min-height:90px; max-height:70px", 4), ("max-height:10px", 1),
+            ("max-height:70px; box-sizing:border-box; padding:10px 0", 2),
+            ("max-height:70px; row-gap:10px", 2), ("min-height:70px; row-gap:10px", 3),
+        ]
+    )
+    func heightLimitsCountRepeatedRows(style: String, rows: Int) {
+        let document = HTMLParser.parse("<main style='\(style)'><i></i><i></i><i></i><i></i><i></i></main>")
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body { margin:0 }
+                main { display:grid; grid-auto-flow:column; grid-template-rows:repeat(auto-fill, 20px) }
+                """,
+            viewport: CGSize(width: 200, height: 200)
+        )
+        let origins = document.descendants.filter { $0.tag == "i" }.compactMap {
+            result.frames[ObjectIdentifier($0)]?.minY
+        }
+        #expect(Set(origins).count == rows)
+    }
+
+    @Test(
+        "Alignment keywords for overflow and legacy keep the position they come with",
+        arguments: [
+            ("place-items:safe center", 20, 20, 20), ("place-items:unsafe end", 20, 40, 40),
+            ("justify-items:legacy center", 20, 20, 0), ("place-content:unsafe center", 20, 20, 20),
+            ("place-content:safe end", 20, 40, 40),
+            ("place-items:safe center", 100, 0, 0), ("place-items:unsafe center", 100, -20, -20),
+            ("place-items:center", 100, -20, -20), ("place-content:safe center", 100, 0, 0),
+            ("place-content:unsafe end", 100, -40, -40), ("place-content:space-around", 100, 0, 0),
+        ]
+    )
+    func overflowAlignment(style: String, size: Int, x: Double, y: Double) throws {
+        let tracks = style.contains("content") ? "auto" : "60px"
+        let document = HTMLParser.parse(
+            "<main style='\(style); grid-template:\(tracks) / \(tracks)'><i></i></main>"
+        )
+        let item = try #require(document.descendants.first { $0.tag == "i" })
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body { margin:0 } main { display:grid; width:60px; height:60px }
+                i { width:\(size)px; height:\(size)px }
+                """,
+            viewport: CGSize(width: 200, height: 200)
+        )
+        #expect(result.frames[ObjectIdentifier(item)]?.origin == CGPoint(x: x, y: y))
+    }
+
+    @Test(
+        "Shorthands lay out like their longhands",
+        arguments: [
+            (
+                "display:grid; grid:auto-flow 30px / 1fr 2fr",
+                "display:grid; grid-auto-rows:30px; grid-template-columns:1fr 2fr", [0, 30, 0]
+            ),
+            (
+                "display:grid; grid:40px 20px / auto-flow 50px",
+                "display:grid; grid-template-rows:40px 20px; grid-auto-flow:column; grid-auto-columns:50px",
+                [0, 0, 50]
+            ),
+            (
+                "display:grid; grid-template:'. a' 40px 'b b' / 30px 1fr",
+                """
+                display:grid; grid-template-areas:'. a' 'b b'; grid-template-rows:40px auto;
+                grid-template-columns:30px 1fr
+                """, [30, 0, 0]
+            ),
+            (
+                "display:grid; grid-template-columns:10px; place-content:center",
+                "display:grid; grid-template-columns:10px; align-content:center; justify-content:center",
+                [40, 40, 40]
+            ),
+            (
+                "display:flex; flex-wrap:wrap; place-content:center",
+                "display:flex; flex-wrap:wrap; justify-content:center; padding:45px 0", [30, 40, 50]
+            ),
+            (
+                "display:flex; place-content:end center; place-items:center",
+                "display:flex; align-content:end; justify-content:center; align-items:center", [30, 40, 50]
+            ),
+        ]
+    )
+    func shorthandLayout(shorthand: String, longhands: String, x: [Double]) throws {
+        func frames(_ style: String) -> [CGRect] {
+            let document = HTMLParser.parse(
+                "<main style=\"\(style)\"><i class=a></i><i class=b></i><i></i></main>"
+            )
+            let result = LayoutEngine.render(
+                document,
+                css: """
+                    body { margin:0 } i { width:10px; height:10px }
+                    main { width:90px; height:100px; box-sizing:border-box }
+                    [style*="'"] .a { grid-area:a } [style*="'"] .b { grid-area:b }
+                    """,
+                viewport: CGSize(width: 200, height: 200)
+            )
+            return document.descendants.filter { $0.tag == "i" }.compactMap {
+                result.frames[ObjectIdentifier($0)]
+            }
+        }
+        #expect(frames(shorthand) == frames(longhands))
+        #expect(frames(shorthand).map { Double($0.minX) } == x)
     }
 
     @Test("stretched grid and flex items reuse layout without altering constrained or dependent descendants")
@@ -1219,7 +1497,7 @@ struct GridTests {
                 ),
             ]
             grid.children = [item]
-            return engine.preferredGridWidth(of: grid, width: 200, constraint: constraint)
+            return engine.preferredGridWidth(of: grid, width: 200, height: nil, constraint: constraint)
         }
 
         #expect(measure("minmax(0, auto)", constraint: .minContent) == 0)
@@ -1243,8 +1521,7 @@ struct GridTests {
         )
     }
 
-    private func box(_ tag: String, style: [String: String] = [:], engine: Engine, parent: Box? = nil) -> Box
-    {
+    private func box(_ tag: String, style: ComputedStyle = [:], engine: Engine, parent: Box? = nil) -> Box {
         Box(node: Node(tag: tag), style: style, parent: parent, engine: engine)
     }
 }

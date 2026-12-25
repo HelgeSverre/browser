@@ -115,7 +115,8 @@ struct KeyframesRule: Sendable {
 
     func propertyStops(
         resolver: inout CustomPropertyResolver,
-        parentStyle: [String: String]
+        parentStyle: ComputedStyle,
+        element: CSSElementContext
     ) -> [String: [CSSKeyframeStop]] {
         var result: [String: [CSSKeyframeStop]] = [:]
         for (offset, frame) in frames {
@@ -139,7 +140,12 @@ struct KeyframesRule: Sendable {
                     rawValue = resolver.substituting(decl.value)
                 }
                 guard let substituted = rawValue else { continue }
-                let resolved = Self.resolveValue(substituted, for: prop, parentStyle: parentStyle)
+                let resolved = Self.resolveValue(
+                    substituted,
+                    for: prop,
+                    parentStyle: parentStyle,
+                    element: element
+                )
                 guard let resolved else { continue }
                 result[prop, default: []].append(
                     CSSKeyframeStop(offset: offset, value: resolved, timing: timing)
@@ -177,13 +183,15 @@ struct KeyframesRule: Sendable {
     private static func resolveValue(
         _ value: String,
         for property: String,
-        parentStyle: [String: String]
+        parentStyle: ComputedStyle,
+        element: CSSElementContext
     ) -> String? {
         let trimmed = value.trimmingCharacters(in: .cssWhitespace)
         let lower = trimmed.lowercased()
         switch lower {
         case "initial":
-            return CSSInterpolation.initialValue(for: property)
+            return property == "font-size"
+                ? CSSFontSize.initial : CSSInterpolation.initialValue(for: property)
         case "inherit":
             return parentStyle[property] ?? CSSInterpolation.initialValue(for: property)
         case "unset":
@@ -194,7 +202,10 @@ struct KeyframesRule: Sendable {
         case "revert", "revert-layer", "revert-rule":
             return nil
         default:
-            return CSSPropertyValue.normalized(trimmed, for: property)
+            guard let normalized = CSSPropertyValue.normalized(trimmed, for: property),
+                let value = CSSCascadedValue(normalized, for: property)
+            else { return nil }
+            return value.needsElement ? element.computed(value.text, for: property) : value.text
         }
     }
 }
@@ -265,7 +276,7 @@ extension CSSParser {
 private struct MotionLists {
     let values: [String: [String]]
 
-    init(_ style: [String: String], shorthand: MotionShorthand) {
+    init(_ style: ComputedStyle, shorthand: MotionShorthand) {
         var lists: [String: [String]] = [:]
         for name in shorthand.longhands {
             if let value = style[name] {
@@ -329,14 +340,11 @@ private let transitionShorthandMap: [String: [String]] = [
     ],
     "background": backgroundLonghands,
     "mask": maskLonghands,
-    "font": [
-        "font-style", "font-variant", "font-weight", "font-width",
-        "font-size", "line-height", "font-family",
-    ],
-    "text-decoration": [
-        "text-decoration-line", "text-decoration-style",
-        "text-decoration-color", "text-decoration-thickness",
-    ],
+    "font": fontLonghands,
+    "font-variant": CSSFontVariant.longhands,
+    "font-synthesis": CSSFontProperties.synthesis,
+    "text-decoration": textDecorationLonghands,
+    "list-style": listStyleLonghands,
     "scroll-margin": [
         "scroll-margin-top", "scroll-margin-right", "scroll-margin-bottom", "scroll-margin-left",
     ],
@@ -363,21 +371,26 @@ private let transitionShorthandMap: [String: [String]] = [
     "inset-block-end": ["bottom"],
     "grid-row-gap": ["row-gap"],
     "grid-column-gap": ["column-gap"],
-]
+].merging(ScrollProperty.shorthands) { current, _ in current }
 
 extension StyleSheet {
     static func cssAnimationEffects(
-        style: [String: String],
-        parentStyle: [String: String],
+        style: ComputedStyle,
+        parentStyle: ComputedStyle,
         rules: [String: KeyframesRule],
-        registrations: [String: PropertyRegistration]
+        registrations: [String: PropertyRegistration],
+        element: CSSElementContext
     ) -> [CSSAnimationEffect] {
         let lists = MotionLists(style, shorthand: .animation)
-        var resolver = CustomPropertyResolver(values: style, registrations: registrations)
+        var resolver = CustomPropertyResolver(values: style.customProperties, registrations: registrations)
         let names = lists.values["animation-name"] ?? []
         return names.enumerated().compactMap { index, token in
             guard let name = keyframesName(token), let rule = rules[name] else { return nil }
-            let stops = rule.propertyStops(resolver: &resolver, parentStyle: parentStyle)
+            let stops = rule.propertyStops(
+                resolver: &resolver,
+                parentStyle: parentStyle,
+                element: element
+            )
             return CSSAnimationEffect(
                 name: name,
                 properties: stops,
@@ -400,7 +413,7 @@ extension StyleSheet {
         transitionShorthandMap[canonicalCSSProperty(property)]
     }
 
-    package func cssTransition(for property: String, style: [String: String]) -> CSSTransition? {
+    package func cssTransition(for property: String, style: ComputedStyle) -> CSSTransition? {
         let isDisplayNone = style["display"]?.lowercased() == "none"
         let target = canonicalCSSProperty(property)
         if isDisplayNone && target != "display" { return nil }
@@ -422,7 +435,7 @@ extension StyleSheet {
 
     /// Evaluates `transition-property` once across a set of candidate longhand properties.
     package func cssTransitions(
-        style: [String: String],
+        style: ComputedStyle,
         properties candidates: Set<String>
     ) -> [String: CSSTransition] {
         guard !candidates.isEmpty else { return [:] }

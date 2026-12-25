@@ -22,6 +22,10 @@ package final class ResponseStream: Sendable {
         try await collector.next(task)
     }
 
+    package func completedTiming() -> NavigationFetchTiming? {
+        collector.completedTiming()
+    }
+
     package func cancel() { collector.cancel(task) }
 
     deinit { cancel() }
@@ -63,6 +67,8 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
         var preview = Data()
         var metrics: URLSessionTaskMetrics?
         var responseStart: ContinuousClock.Instant?
+        var timingBuilder: (@Sendable (Received) -> NavigationFetchTiming)?
+        var completedTiming: NavigationFetchTiming?
 
         mutating func read() -> Data {
             let size = min(body.count, chunkSize)
@@ -81,6 +87,7 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
     private let allowCaching: Bool
     private let networkHints: NetworkHints?
     private let timingForDocument: Bool
+    private let bodySent: (@Sendable (Int) -> Void)?
     private let transfer = Mutex(Transfer())
 
     init(
@@ -91,7 +98,8 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
         streaming: Bool,
         allowCaching: Bool = true,
         networkHints: NetworkHints? = nil,
-        timingForDocument: Bool = false
+        timingForDocument: Bool = false,
+        bodySent: (@Sendable (Int) -> Void)? = nil
     ) {
         self.downloadFolder = downloadFolder
         self.transfers = transfers
@@ -101,6 +109,7 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
         self.allowCaching = allowCaching
         self.networkHints = networkHints
         self.timingForDocument = timingForDocument
+        self.bodySent = bodySent
     }
 
     func load(_ task: URLSessionDataTask) async throws -> Received {
@@ -121,7 +130,11 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
 
     /// Only called for an allowed, final streaming response. The inspector
     /// gets the unfiltered metadata separately from the script-facing head.
-    func accept(_ response: Response, pending: PendingDownload?) throws {
+    func accept(
+        _ response: Response,
+        pending: PendingDownload?,
+        makeTiming: (@Sendable (Received) -> NavigationFetchTiming)? = nil
+    ) throws {
         let decision = try transfer.withLock { state -> Decision? in
             if let error = state.error { throw error }
             if let pending {
@@ -130,10 +143,15 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
                 state.writer = pending.writer
             }
             state.approved = response
+            state.timingBuilder = makeTiming
             defer { state.decision = nil }
             return state.decision
         }
         decision?(.allow)
+    }
+
+    func completedTiming() -> NavigationFetchTiming? {
+        transfer.withLock { $0.completedTiming }
     }
 
     func next(_ task: URLSessionDataTask) async throws -> Data? {
@@ -181,6 +199,16 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
 
     func urlSession(
         _ session: URLSession,
+        task: URLSessionTask,
+        didSendBodyData bytesSent: Int64,
+        totalBytesSent: Int64,
+        totalBytesExpectedToSend: Int64
+    ) {
+        bodySent?(Int(totalBytesSent))
+    }
+
+    func urlSession(
+        _ session: URLSession,
         dataTask: URLSessionDataTask,
         willCacheResponse proposedResponse: CachedURLResponse,
         completionHandler: @escaping @Sendable (CachedURLResponse?) -> Void
@@ -196,6 +224,9 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
         completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void
     ) {
         if timingForDocument { transfer.withLock { $0.responseStart = .now } }
+        // URLSession never says when it has sent an empty body. Only a response proves that it did: an
+        // earlier report would also announce the end of an upload whose connection then fails.
+        bodySent?(Int(dataTask.countOfBytesSent))
         var pending: PendingDownload?
         if let downloadFolder, let http = response as? HTTPURLResponse, http.isDownload {
             // Attachments stream to disk outside any caller's in-memory size limit.
@@ -307,6 +338,7 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
                 state.approved = nil
                 state.writer = nil
                 state.metrics = nil
+                state.timingBuilder = nil
             }
             return state
         }
@@ -327,9 +359,27 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
             writer.finish(error: completed.error)
             transfers.finish(task)
         }
+        let finalTiming: NavigationFetchTiming? =
+            if completed.error == nil,
+                let builder = completed.timingBuilder,
+                let http = task.response as? HTTPURLResponse
+            {
+                builder(
+                    Received(
+                        data: Data(),
+                        response: http,
+                        responseStart: completed.responseStart,
+                        responseEnd: end,
+                        transaction: timingForDocument ? completed.metrics?.transactionMetrics.last : nil
+                    )
+                )
+            } else {
+                nil
+            }
         // Publish EOF only after the corresponding inspector update. A read
         // racing that update waits here, without invoking observers under lock.
         let reader = transfer.withLock { state in
+            state.completedTiming = finalTiming
             state.finished = true
             defer { state.reader = nil }
             return state.reader

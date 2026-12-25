@@ -17,7 +17,7 @@ struct CanvasFontStyleSource {
     init() {}
 
     init(_ element: Node, in bridge: ScriptBridge) {
-        func pixels(_ style: [String: String]) -> Double? {
+        func pixels(_ style: ComputedStyle) -> Double? {
             style["font-size"].flatMap { cssNumber($0.replacingOccurrences(of: "px", with: "")) }
         }
         let style = bridge.computedStyle(element, nil)
@@ -32,6 +32,11 @@ struct CanvasFontStyleSource {
     func lengths(fontSize: Double) -> CSSLength {
         CSSLength(fontSize: fontSize, viewport: viewport, rootFontSize: rootFontSize)
     }
+}
+
+/// A color from script. The style of the canvas is computed only for a color that depends on it.
+func canvasColor(_ text: String, ink: @autoclosure () -> SIMD4<Float>) -> SIMD4<Float>? {
+    parseColor(text) ?? GradientColor(text).flatMap { _ in parseColor(text, currentColor: ink()) }
 }
 
 /// The value of the `filter` attribute. Setting it keeps the text as it was given.
@@ -122,11 +127,8 @@ extension CanvasRealm {
                 guard let realm else { return }
                 let target = try Context.from(receiver)
                 let text = try realm.context.string(value)
-                if let color = parseColor(text) {
+                if let color = canvasColor(text, ink: target.surface.fontStyleSource.color) {
                     target.state.shadowColor = color
-                } else if text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "currentcolor"
-                {
-                    target.state.shadowColor = target.surface.fontStyleSource.color
                 }
             }
         )

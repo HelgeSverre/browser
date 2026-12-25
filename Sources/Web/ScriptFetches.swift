@@ -23,9 +23,12 @@ final class ScriptFetches {
         let inspector: NetworkLog.Source?
         let notifyChunks: Bool
         let bodyByteCount: Int
+        var observesUpload = false
     }
 
     enum Update {
+        /// Only for a request that observes its upload. A server can answer before it has the whole body.
+        case sent(RequestBodyProgress)
         case headers(Response)
         case bytes(Data)
         case complete
@@ -89,6 +92,30 @@ final class ScriptFetches {
         }
     }
 
+    /// The transport counts a large body in many small steps. One outstanding
+    /// notification carries the newest count.
+    private final class Upload: Sendable {
+        private let latest = Mutex<RequestBodyProgress?>(nil)
+
+        func record(_ progress: RequestBodyProgress) -> Bool {
+            latest.withLock { latest in
+                guard latest != nil else {
+                    latest = progress
+                    return true
+                }
+                latest?.merge(progress)
+                return false
+            }
+        }
+
+        func take() -> RequestBodyProgress? {
+            latest.withLock { latest in
+                defer { latest = nil }
+                return latest
+            }
+        }
+    }
+
     struct Reader {
         let compilation: WebAssemblyHost.Compilation?
         let task: Task<Void, Never>
@@ -97,13 +124,15 @@ final class ScriptFetches {
     }
 
     private enum Delivery: Sendable {
+        case upload(Upload)
         case head(Response, Body?)
         case progress(Body)
         case finished(
             success: Bool,
             fatal: Bool = false,
             bodyByteCount: Int = 0,
-            endTime: ContinuousClock.Instant? = nil
+            endTime: ContinuousClock.Instant? = nil,
+            timing: NavigationFetchTiming? = nil
         )
         case read(Data?)
         case chunk(Data)
@@ -374,6 +403,7 @@ final class ScriptFetches {
         policy: ScriptPolicy,
         fetchMode: ScriptFetchMode = .cors,
         initiatorType: String? = nil,
+        observesUpload: Bool = false,
         context: JSContext
     ) -> Int {
         let position = PageConsole.position(in: context)
@@ -429,7 +459,8 @@ final class ScriptFetches {
                 clientHints: policy.network?.clientHints,
                 inspector: inspector,
                 notifyChunks: notifyChunks,
-                bodyByteCount: 0
+                bodyByteCount: 0,
+                observesUpload: observesUpload
             )
         )
         return nextID
@@ -561,6 +592,15 @@ final class ScriptFetches {
             if request.notifyChunks && deadlines.expired(request.id, at: now()) { continue }
             let transfer: @Sendable () async -> Void = { [inbox, deadlines] in
                 let body = Body(id: request.id, now: now)
+                var bodyProgress: (@Sendable (RequestBodyProgress) -> Void)?
+                if request.observesUpload {
+                    let upload = Upload()
+                    bodyProgress = { progress in
+                        if !deadlines.expired(request.id, at: now()), upload.record(progress) {
+                            inbox.post(Reply(id: request.id, delivery: .upload(upload)), at: now())
+                        }
+                    }
+                }
                 do {
                     try Task.checkCancellation()
                     let stream = try await session.fetchScriptStream(
@@ -575,7 +615,8 @@ final class ScriptFetches {
                         cacheMode: request.cacheMode,
                         fetchMode: request.fetchMode,
                         inspector: request.inspector,
-                        clientHints: request.clientHints
+                        clientHints: request.clientHints,
+                        bodyProgress: bodyProgress
                     )
                     try Task.checkCancellation()
                     let content = request.method == .head || stream.head.isOpaque ? nil : body
@@ -593,13 +634,15 @@ final class ScriptFetches {
                     }
                     body.finish()
                     let endTime = now()
+                    let completedTiming = stream.completedTiming()
                     inbox.post(
                         Reply(
                             id: request.id,
                             delivery: .finished(
                                 success: true,
                                 bodyByteCount: receivedBytes,
-                                endTime: endTime
+                                endTime: endTime,
+                                timing: completedTiming
                             )
                         ),
                         at: endTime
@@ -729,6 +772,10 @@ final class ScriptFetches {
                     blobPrototype: bodyPrototypes.blob
                 )
             }
+        case .upload(let upload):
+            if case .stream(let update) = consumers[reply.id], let progress = upload.take() {
+                try update(.sent(progress))
+            }
         case .head(let head, let body):
             if var record = resourceRecords[reply.id] {
                 if record.isLocal {
@@ -768,7 +815,7 @@ final class ScriptFetches {
             }
         case .progress(let body):
             if case .stream(let update) = consumers[reply.id] { try update(.bytes(body.take())) }
-        case .finished(let success, let fatal, let bodyByteCount, let endTime):
+        case .finished(let success, let fatal, let bodyByteCount, let endTime, let timing):
             aborts.removeValue(forKey: reply.id)?.remove()
             deadlines.remove(reply.id)
             active.removeValue(forKey: reply.id)
@@ -781,7 +828,8 @@ final class ScriptFetches {
                     initiatorType: record.initiatorType,
                     startTime: record.startTime,
                     endTime: endTime ?? now,
-                    decodedSize: bodyByteCount
+                    decodedSize: bodyByteCount,
+                    timing: timing
                 )
             }
             switch consumers.removeValue(forKey: reply.id) {

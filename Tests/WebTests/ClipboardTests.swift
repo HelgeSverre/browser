@@ -136,9 +136,11 @@ import Testing
         )
         defer { page.close() }
         let session = BrowserSession()
+        let now = ContinuousClock.now
         try await page.prepare(
             session: session,
-            viewport: LayoutViewport(size: CGSize(width: 300, height: 200))
+            viewport: LayoutViewport(size: CGSize(width: 300, height: 200)),
+            now: { now }
         )
         #expect(page.diagnostics.isEmpty)
         #expect(page.title == "gated:NotAllowedError")
@@ -190,9 +192,11 @@ import Testing
         page.clipboard.writeText("kept")
         defer { page.close() }
         let session = BrowserSession()
+        let now = ContinuousClock.now
         try await page.prepare(
             session: session,
-            viewport: LayoutViewport(size: CGSize(width: 300, height: 200))
+            viewport: LayoutViewport(size: CGSize(width: 300, height: 200)),
+            now: { now }
         )
         let readButton = try #require(page.document.descendants.first { $0["id"] == "read" })
         try await clickElement(readButton, on: page, session: session)
@@ -251,9 +255,11 @@ import Testing
         )
         defer { page.close() }
         let session = BrowserSession()
+        let now = ContinuousClock.now
         try await page.prepare(
             session: session,
-            viewport: LayoutViewport(size: CGSize(width: 300, height: 200))
+            viewport: LayoutViewport(size: CGSize(width: 300, height: 200)),
+            now: { now }
         )
         let runButton = try #require(page.document.descendants.first { $0["id"] == "run" })
         try await clickElement(runButton, on: page, session: session)
@@ -284,6 +290,7 @@ import Testing
         let session = BrowserSession()
         let network = DocumentNetwork(navigation: nil)
         network.clientHints.policy = ClientHintPolicy(url: url, permissionsPolicy: ["clipboard-write=()"])
+        let now = ContinuousClock.now
         try await page.prepare(
             response: Response(
                 data: Data(html.utf8),
@@ -296,7 +303,8 @@ import Testing
             viewport: LayoutViewport(size: CGSize(width: 300, height: 200)),
             screen: nil,
             network: network,
-            timeOrigin: .now
+            timeOrigin: now,
+            now: { now }
         )
         let button = try #require(page.document.descendants.first { $0["id"] == "go" })
         try await clickElement(button, on: page, session: session)

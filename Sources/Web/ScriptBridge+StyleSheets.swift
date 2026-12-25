@@ -19,6 +19,8 @@ struct RuleInterfaces {
     private let layerBlock: JSObject
     private let layerStatement: JSObject
     private let property: JSObject
+    private let scope: JSObject
+    private let namespace: JSObject
     let fontFaceDescriptors: JSObject
     let ruleList: JSObject
     let styleSheetList: JSObject
@@ -35,6 +37,7 @@ struct RuleInterfaces {
                 ("PAGE_RULE", .number(6)),
                 ("KEYFRAMES_RULE", .number(7)),
                 ("KEYFRAME_RULE", .number(8)),
+                ("NAMESPACE_RULE", .number(10)),
                 ("SUPPORTS_RULE", .number(12)),
             ])
             interface.getter("type") { .number(Double(try ruleState($0).kind.type)) }
@@ -94,6 +97,15 @@ struct RuleInterfaces {
                 .string(try RuleBinding.from($0, kind: .layerBlock).rule.selectorText)
             }
         }
+        scope = context.installHostInterface("CSSScopeRule", inheriting: group) { interface in
+            interface.getter("start") {
+                try RuleBinding.from($0, kind: .scope).rule.scopeStart.map(JSValue.string) ?? .null
+            }
+            interface.getter("end") {
+                try RuleBinding.from($0, kind: .scope).rule.scopeEnd.map(JSValue.string) ?? .null
+            }
+        }
+        namespace = Self.installNamespaceRule(in: context, rule: rule)
         layerStatement = Self.installLayerStatementRule(in: context, rule: rule)
         property = Self.installPropertyRule(in: context, rule: rule)
         mediaList = Self.installMediaList(in: context)
@@ -119,6 +131,20 @@ struct RuleInterfaces {
         keyframes = Self.installKeyframesRule(in: context, rule: rule)
         ruleList = Self.installList("CSSRuleList", in: context)
         styleSheetList = Self.installList("StyleSheetList", in: context)
+    }
+
+    /// CSS Namespaces 3 / CSSOM §6.4.8.
+    private static func installNamespaceRule(in context: JSContext, rule: JSObject) -> JSObject {
+        func value(_ receiver: JSValue) throws -> CSSNamespaceRuleValue {
+            guard let rule = try RuleBinding.from(receiver, kind: .namespace).rule.namespaceRule else {
+                throw JSError.type("Expected a CSSNamespaceRule")
+            }
+            return rule
+        }
+        return context.installHostInterface("CSSNamespaceRule", inheriting: rule) { interface in
+            interface.getter("namespaceURI") { .string(try value($0).namespaceURI) }
+            interface.getter("prefix") { .string(try value($0).prefix) }
+        }
     }
 
     /// CSS Cascade 5 §7.2.
@@ -380,6 +406,8 @@ struct RuleInterfaces {
         case .layerBlock: layerBlock
         case .layerStatement: layerStatement
         case .property: property
+        case .scope: scope
+        case .namespace: namespace
         }
     }
 }
@@ -1006,10 +1034,7 @@ extension ScriptBridge {
 
     private func styleSheet(for node: Node) -> JSValue {
         let identifier = ObjectIdentifier(node)
-        let root = node.root(composed: false)
-        guard root.tag == "#document" || root.shadowOptions != nil,
-            let sheet = authorSheets(for: root).snapshot(for: root).sheet(for: node)
-        else { return .null }
+        guard let sheet = authorSheets(for: node).sheet(of: node) else { return .null }
         let source = sheet.source
         let href = sheet.href?.absoluteString
         if let cached = styleSheetObjects[identifier], cached.source == source, cached.href == href,
@@ -1027,8 +1052,7 @@ extension ScriptBridge {
             guard let self, let node, let object, styleSheetObjects[identifier]?.object === object
             else { return }
             let sheets = authorSheets(for: node)
-            guard sheets.snapshot(for: node.root(composed: false)).sheet(for: node)?.source == source
-            else { return }
+            guard sheets.sheet(of: node)?.source == source else { return }
             sheets.replaceRules(in: node, source: source, with: use.css, imports: use.imports)
             invalidateLayout(rendering: node)
         }
@@ -1154,23 +1178,32 @@ extension ScriptBridge {
         guard (0...collection.rules.count).contains(index) else {
             throw JSHostException("IndexSizeError", "Rule index exceeds the stylesheet length")
         }
+        let isSheet = collection.parent == nil
+        var namespaces = NamespaceMap()
+        if isSheet {
+            for item in collection.rules {
+                if let ns = item.binding.rule.namespaceRule { namespaces.register(ns) }
+            }
+        }
         guard
             let rule = StyleSheet.cssRule(
                 text,
                 viewportWidth: viewportWidth,
-                nestingDepth: collection.depth
+                nestingDepth: collection.depth,
+                namespaces: namespaces,
+                inScope: collection.parent?.kind == .scope
             )
         else {
             throw JSHostException("SyntaxError", "Expected a single CSS rule")
         }
-        let isSheet = collection.parent == nil
         if rule.kind == .import, isSheet, collection.use == nil {
             throw JSHostException("SyntaxError", "A constructed stylesheet cannot import another")
         }
         var order = collection.rules.map(\.binding.rule)
         order.insert(rule, at: index)
-        guard isSheet ? CSSRule.canContainImports(order) : rule.kind != .import else {
-            throw JSHostException("HierarchyRequestError", "Imports precede all other rules")
+        guard isSheet ? CSSRule.hasValidRuleOrder(order) : (rule.kind != .import && rule.kind != .namespace)
+        else {
+            throw JSHostException("HierarchyRequestError", "Invalid rule position in stylesheet")
         }
         collection.rules.insert(makeRule(rule, in: collection), at: index)
         collection.changed()

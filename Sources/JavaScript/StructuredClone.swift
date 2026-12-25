@@ -661,7 +661,8 @@ struct JSStructuredCloneReconstructor {
                 for property in values {
                     objects[index].defineOwn(
                         .string(property.name),
-                        JSProperty(slot: .data(try value(property.value, objects: objects)))
+                        JSProperty(slot: .data(try value(property.value, objects: objects))),
+                        origin: .data
                     )
                 }
             case .map(let entries):

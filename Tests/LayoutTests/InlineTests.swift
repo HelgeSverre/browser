@@ -17,7 +17,7 @@ struct InlineTests {
             images: [:],
             fonts: FontBook(fonts: [:])
         )
-        func sample(_ style: [String: String]) -> Box {
+        func sample(_ style: ComputedStyle) -> Box {
             Box(node: Node(tag: "span"), style: style, parent: nil, engine: engine)
         }
         let plain = sample([:])
@@ -187,6 +187,131 @@ struct InlineTests {
             return [radii.x.x, radii.x.y, radii.x.z, radii.x.w]
         }
         #expect(radii == expected)
+    }
+
+    @Test(arguments: [
+        ("ltr", "slice", [(0.0, 160.0), (-60.0, 160.0)], [70.0]),
+        ("rtl", "slice", [(-100.0, 160.0), (0.0, 160.0)], [30.0]),
+        ("ltr", "clone", [(0.0, 60.0), (0.0, 100.0)], [30.0, 70.0]),
+        ("rtl", "clone", [(0.0, 60.0), (0.0, 100.0)], [30.0, 70.0]),
+    ])
+    func wrappedInlineBackgroundSlicesAcrossCombinedWidthInBothDirections(
+        direction: String,
+        mode: String,
+        expectedGradients: [(Double, Double)],
+        expectedImageX: [Double]
+    ) throws {
+        // Synthetic 30x10 raster swatch for positioned no-repeat image checks.
+        let context = try #require(
+            CGContext(
+                data: nil,
+                width: 30,
+                height: 10,
+                bitsPerComponent: 8,
+                bytesPerRow: 120,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )
+        )
+        let swatch = try #require(context.makeImage())
+
+        let gradientDocument = HTMLParser.parse(
+            "<div dir='\(direction)'><span><i class=a></i><br><i class=b></i></span></div>"
+        )
+        let gradientResult = LayoutEngine.render(
+            gradientDocument,
+            css: """
+                body { margin: 0 }
+                div { font: 16px/20px Menlo }
+                span { background: linear-gradient(90deg, #0000ff, #ff0000); box-decoration-break: \(mode) }
+                i { display: inline-block; height: 10px }
+                .a { width: 60px }
+                .b { width: 100px }
+                """,
+            viewport: CGSize(width: 240, height: 100)
+        )
+        let gradients = gradientResult.displayList.commands.compactMap { command -> (Double, Double)? in
+            guard case .gradient(_, let rect) = command else { return nil }
+            return (rect.minX, rect.width)
+        }
+        #expect(gradients.count == expectedGradients.count)
+        for (actual, expected) in zip(gradients, expectedGradients) {
+            #expect(actual.0 == expected.0)
+            #expect(actual.1 == expected.1)
+        }
+
+        let imageDocument = HTMLParser.parse(
+            "<div dir='\(direction)'><span><i class=a></i><br><i class=b></i></span></div>"
+        )
+        let imageLayout = LayoutEngine(
+            imageDocument,
+            css: """
+                body { margin: 0 }
+                div { font: 16px/20px Menlo }
+                span {
+                    background: url(swatch) no-repeat right top;
+                    box-decoration-break: \(mode);
+                }
+                i { display: inline-block; height: 10px }
+                .a { width: 60px }
+                .b { width: 100px }
+                """,
+            viewport: CGSize(width: 240, height: 100),
+            images: ["swatch": swatch],
+            fonts: [:]
+        )
+        let imagePositions = imageLayout.paint(scroll: 0).displayList.commands.compactMap {
+            command -> Double? in
+            guard case .image(_, let rect, _) = command else { return nil }
+            return rect.minX
+        }
+        #expect(imagePositions == expectedImageX)
+    }
+
+    @Test func slicedTextClippedBackgroundSpansWrappedFragmentsInsideGroups() throws {
+        let document = HTMLParser.parse(
+            "<div><b style='opacity:0.5'><span>aa<br>bbbb<br>cc</span></b></div>"
+        )
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body { margin: 0 }
+                div { font: 16px/24px Menlo }
+                span {
+                    background: linear-gradient(90deg, #0000ff, #ff0000);
+                    background-clip: text;
+                    color: transparent;
+                }
+                """,
+            viewport: CGSize(width: 240, height: 120)
+        )
+        func collectMaskedGradients(in commands: [DrawCommand]) -> [(rect: CGRect, masked: Bool)] {
+            var collected: [(CGRect, Bool)] = []
+            for command in commands {
+                if case .group(_, let effects, let children) = command {
+                    let hasMask = !(effects.mask?.commands.isEmpty ?? true)
+                    for child in children {
+                        if case .gradient(_, let rect) = child {
+                            collected.append((rect, hasMask))
+                        }
+                    }
+                    collected.append(contentsOf: collectMaskedGradients(in: children))
+                }
+            }
+            return collected
+        }
+        let fragments = collectMaskedGradients(in: result.displayList.commands)
+        #expect(fragments.count == 3)
+        #expect(fragments.map(\.masked) == [true, true, true])
+        let totalWidth = fragments[0].rect.width
+        #expect(totalWidth > 0)
+        // Each fragment samples the same combined-width gradient shifted left
+        // by the accumulated width of earlier fragments.
+        #expect(fragments[0].rect.minX == 0)
+        #expect(fragments[1].rect.width == totalWidth)
+        #expect(fragments[2].rect.width == totalWidth)
+        #expect(fragments[1].rect.minX < 0)
+        #expect(fragments[2].rect.minX < fragments[1].rect.minX)
     }
 
     @Test(arguments: [42, 160])
@@ -438,6 +563,12 @@ struct InlineTests {
             width: 50
         )
         #expect(atomic.runs.map(\.text).joined() == "a…")
+        let atStart = render(
+            "a<span style='display:inline-block;width:30px'>b</span>",
+            style: "\(style); overflow:hidden; direction:rtl",
+            width: 35
+        )
+        #expect(atStart.runs.map(\.text).joined() == "…b")
     }
 
     @Test func shapedTextAdvancesByItsMeasuredWidth() throws {
@@ -760,12 +891,25 @@ struct InlineTests {
         let shifted = try inlineImage("<span><svg style='vertical-align:2px' width=8 height=6></svg></span>")
         #expect(shifted.image.maxY == 12)  // Parent baseline at 14 px, raised once.
 
+        // Browsers move a subscript down by a fifth of the parent's font size and one pixel, and a
+        // superscript up by a third and one pixel. Lengths have 64 steps in a pixel.
+        for (alignment, shift) in [("sub", 13.0 / 5 + 1), ("super", -13.0 / 3 - 1)] {
+            let image = try inlineImage(
+                "<span style='font-size:30px;line-height:0;vertical-align:\(alignment)'>"
+                    + "<svg width=8 height=6></svg></span><b style='display:inline-block;height:6px'></b>"
+            )
+            #expect(abs(image.image.maxY - image.baseline - shift) <= 1.0 / 64)
+        }
+
         let edge = try inlineImage("<span style='vertical-align:top'><svg width=8 height=30></svg></span>")
         #expect(edge.image.minY == 0)
         #expect(edge.line.height == 35.5)  // The span descends 5.5 px below the image.
     }
 
-    private func inlineImage(_ body: String, width: Int = 85) throws -> (line: CGRect, image: CGRect) {
+    /// The baseline is the bottom of an empty `b` box, if there is one.
+    private func inlineImage(_ body: String, width: Int = 85) throws -> (
+        line: CGRect, image: CGRect, baseline: CGFloat
+    ) {
         let document = HTMLParser.parse("<!doctype html><div>\(body)</div>")
         let line = try #require(document.descendants.first { $0.tag == "div" })
         let image = try #require(document.descendants.first { $0.tag == "svg" })
@@ -776,7 +920,9 @@ struct InlineTests {
         )
         return (
             try #require(result.frames[ObjectIdentifier(line)]),
-            try #require(result.frames[ObjectIdentifier(image)])
+            try #require(result.frames[ObjectIdentifier(image)]),
+            document.descendants.first { $0.tag == "b" }.flatMap { result.frames[ObjectIdentifier($0)]?.maxY }
+                ?? 0
         )
     }
 
@@ -816,6 +962,20 @@ struct InlineTests {
         let offset = (-CTFontGetUnderlinePosition(run.font) * scale).rounded()
         #expect(ink.minY * scale == (run.origin.y * scale).rounded() + offset)
         #expect(ink.height * scale == max(1, (CTFontGetUnderlineThickness(run.font) * scale).rounded()))
+    }
+
+    // HTML §15.3.4.
+    @Test(arguments: [("u", true), ("ins", true), ("s", false), ("strike", false), ("del", false)])
+    func editElementsAreDecoratedUntilTheAuthorRemovesTheLine(tag: String, isUnder: Bool) throws {
+        func render(_ attributes: String) -> (runs: [Run], strokes: [CGRect]) {
+            let line = self.render("<\(tag) \(attributes)>word</\(tag)>")
+            return (line.runs, line.fills.filter { $0.height < 5 })
+        }
+        let line = render("")
+        let baseline = try #require(line.runs.first?.origin.y)
+        try #require(line.strokes.count == 1)
+        #expect((line.strokes[0].minY > baseline) == isUnder)
+        #expect(render("style='text-decoration:none'").strokes.isEmpty)
     }
 
     @Test(arguments: [36, 64])

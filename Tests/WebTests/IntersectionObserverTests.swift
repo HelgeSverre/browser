@@ -302,6 +302,139 @@ import Web
         #expect(page.title == "TypeError,true,0")
     }
 
+    @Test func elementScrollMethodsAndClientLeft() async throws {
+        let page = Page(
+            html: """
+                <!doctype html><style>
+                  body{margin:0;height:200px}
+                  section{overflow:auto;width:50px;height:40px;border-left:4px solid;border-top:2px solid}
+                  div{width:90px;height:120px}
+                </style><section><div></div></section><script>
+                  const box = document.querySelector("section");
+                  let scrollEvents = 0;
+                  box.addEventListener("scroll", event => {
+                    if (event.target === box) scrollEvents++;
+                  });
+                  const proto = [
+                    Element.prototype.hasOwnProperty("scroll"),
+                    Element.prototype.hasOwnProperty("scrollTo"),
+                    Element.prototype.hasOwnProperty("scrollBy"),
+                    Element.prototype.hasOwnProperty("clientLeft"),
+                    typeof Element.prototype.scroll,
+                    typeof Element.prototype.scrollTo,
+                    typeof Element.prototype.scrollBy,
+                    Element.prototype.scroll.length,
+                    Element.prototype.scrollTo.length,
+                    Element.prototype.scrollBy.length,
+                    box.clientLeft,
+                    document.createElement("div").clientLeft,
+                  ].join();
+                  const log = [];
+                  box.scrollTo(15, 25);
+                  log.push(box.scrollLeft, box.scrollTop);
+                  box.scroll({left: 20, top: 30, behavior: "instant"});
+                  log.push(box.scrollLeft, box.scrollTop);
+                  box.scrollBy(10, -12);
+                  log.push(box.scrollLeft, box.scrollTop);
+                  box.scrollBy({top: Infinity, left: -5});
+                  log.push(box.scrollLeft, box.scrollTop);
+                  box.scrollTo(500, 500);
+                  log.push(box.scrollLeft, box.scrollTop);
+                  box.scrollTo({top: Infinity});
+                  log.push(box.scrollLeft, box.scrollTop);
+                  box.scrollBy(-500, -500);
+                  log.push(box.scrollLeft, box.scrollTop);
+                  let invalid = "none", badReceiver = "none";
+                  try { box.scrollBy({behavior: "invalid", top: 10}); }
+                  catch (e) { invalid = e.name; }
+                  try { Element.prototype.scrollTo.call({}, 0, 10); }
+                  catch (e) { badReceiver = e.name; }
+                  document.createElement("div").scrollTo(10, 10);
+                  document.title = [proto, ...log, invalid, badReceiver].join("|");
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: session, viewport: .init(size: viewport))
+        #expect(page.diagnostics.isEmpty)
+        let expected =
+            "true,true,true,true,function,function,function,0,0,0,4,0|15|25|20|30|30|18|25|18|40|80|40|0|0|0|TypeError|TypeError"
+        #expect(page.title == expected)
+        _ = try await page.runDueTask(session: session)
+        _ = try await page.evaluateConsole(
+            "document.title = String(scrollEvents)",
+            in: page.console,
+            session: session
+        )
+        #expect(page.title == "1")
+    }
+
+    @Test func elementScrollByClampsAndFiresScrollInRTL() async throws {
+        let page = Page(
+            html: """
+                <!doctype html><style>
+                  body{margin:0}
+                  section{overflow:auto;width:50px;height:40px;direction:rtl}
+                  div{width:90px;height:100px}
+                </style><section><div></div></section><script>
+                  const box = document.querySelector("section");
+                  const log = [];
+                  box.addEventListener("scroll", () => document.title += "/s");
+                  box.scrollBy(-15, 20);
+                  log.push(box.scrollLeft, box.scrollTop);
+                  box.scrollBy(-100, 100);
+                  log.push(box.scrollLeft, box.scrollTop);
+                  box.scroll(0, 0);
+                  log.push(box.scrollLeft, box.scrollTop);
+                  document.title = log.join();
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: session, viewport: .init(size: viewport))
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "-15,20,-40,60,0,0")
+        _ = try await page.runDueTask(session: session)
+        #expect(page.title == "-15,20,-40,60,0,0/s")
+    }
+
+    @Test func windowScrollByCoordinatesAndOptions() async throws {
+        let page = Page(
+            html: """
+                <!doctype html><style>body{margin:0;height:180px}</style><body><script>
+                  const hasOwn = window.hasOwnProperty("scrollBy") && typeof scrollBy === "function" && scrollBy.length === 0;
+                  const log = [hasOwn];
+                  window.onscroll = () => document.title += "/event";
+                  scrollBy(0, "30");
+                  log.push(scrollY);
+                  scrollBy({behavior: "smooth", left: 5, top: 25});
+                  log.push(scrollY);
+                  scrollBy({top: Infinity});
+                  log.push(scrollY);
+                  scrollBy({left: 10});
+                  log.push(scrollY);
+                  const clamped = scrollBy(0, 500);
+                  log.push(scrollY);
+                  const bad = scrollBy({behavior: "invalid", top: 10}).catch(e => e.name);
+                  scrollBy(0, -1000);
+                  log.push(scrollY);
+                  document.scrollingElement.scrollBy(0, 20);
+                  log.push(scrollY);
+                  Promise.all([clamped, bad]).then(([result, err]) => {
+                    document.title = [...log, result.interrupted, err].join();
+                  });
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: session, viewport: .init(size: viewport))
+        #expect(page.diagnostics.isEmpty)
+        let expected = "true,30,55,55,55,80,0,20,false,TypeError"
+        #expect(page.title == expected)
+        _ = try await page.runDueTask(session: session)
+        #expect(page.title == expected + "/event")
+    }
+
     @Test(arguments: [false, true])
     func scrollWritesToTheViewportReachTheNextFrame(quirks: Bool) async throws {
         let page = Page(

@@ -157,7 +157,7 @@ extension ScriptBridge {
         }
         let previous = node.children
         node.domTextContent = text
-        invalidateLayout(changingChildrenOf: node, previous: previous)
+        if isInRenderedDocument(node) { invalidateLayout(changingChildrenOf: node, previous: previous) }
         invalidateLayout(rendering: node)
         if node.tag == "script" { prepareInsertedScript(node) }
     }

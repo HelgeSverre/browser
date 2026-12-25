@@ -1,3 +1,4 @@
+import ConformanceSupport
 import Foundation
 import Networking
 import Synchronization
@@ -476,6 +477,136 @@ import Testing
         try await drainImports(on: page, session: session)
         #expect(page.title == "taken:1:0|buf:true")
     }
+
+    @Test func failedSubresourcesRecordStatusBeforeErrorEvent() async throws {
+        let session = makeSession()
+        let page = Page(
+            html: """
+                <head>
+                  <link rel="stylesheet" href="/missing-init.css">
+                </head>
+                <body>
+                  <img src="/missing-init.png">
+                  <script>
+                    window.scriptErrorStatus = "unset";
+                    window.dynamicResults = {};
+                    const statusOf = path => {
+                      const entry = performance.getEntriesByName(location.origin + path, "resource")[0];
+                      return entry ? entry.initiatorType + ":" + entry.responseStatus : "none";
+                    };
+                  </script>
+                  <script src="/missing-init.js" onerror="window.scriptErrorStatus = statusOf('/missing-init.js')"></script>
+                  <script>
+                    const waitError = (el, path, key) => new Promise(resolve => {
+                      el.addEventListener("error", () => {
+                        window.dynamicResults[key] = statusOf(path);
+                        resolve();
+                      });
+                      el.addEventListener("load", () => {
+                        window.dynamicResults[key] = "loaded";
+                        resolve();
+                      });
+                    });
+                    window.onload = async () => {
+                      const img = new Image();
+                      const imgDone = waitError(img, "/missing-dyn.png", "img");
+                      img.src = "/missing-dyn.png";
+                      const link = document.createElement("link");
+                      link.rel = "stylesheet";
+                      const linkDone = waitError(link, "/missing-dyn.css", "link");
+                      link.href = "/missing-dyn.css";
+                      document.head.appendChild(link);
+                      const script = document.createElement("script");
+                      const scriptDone = waitError(script, "/missing-dyn.js", "script");
+                      script.src = "/missing-dyn.js";
+                      document.body.appendChild(script);
+                      await Promise.all([imgDone, linkDone, scriptDone]);
+                      document.title = [
+                        statusOf("/missing-init.css"),
+                        statusOf("/missing-init.png"),
+                        window.scriptErrorStatus,
+                        window.dynamicResults.img,
+                        window.dynamicResults.link,
+                        window.dynamicResults.script,
+                        window.missingScriptRan === undefined
+                      ].join("|");
+                    };
+                  </script>
+                </body>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        try await drainImports(on: page, session: session)
+        #expect(
+            page.title
+                == "link:404|img:404|script:404|img:404|link:404|script:404|true"
+        )
+    }
+
+    @Test func nextHopProtocolAgreesAcrossInitiators() async throws {
+        let html = """
+            <head><link rel="stylesheet" href="/p.css"></head>
+            <body>
+              <img src="/p.svg">
+              <script src="/p.js"></script>
+              <script>
+                window.onload = async () => {
+                  await (await fetch("/p.txt")).text();
+                  await new Promise(resolve => {
+                    const xhr = new XMLHttpRequest();
+                    xhr.open("GET", "/p-xhr.txt");
+                    xhr.onload = resolve;
+                    xhr.send();
+                  });
+                  const missing = new Image();
+                  await new Promise(resolve => {
+                    missing.onerror = () => {
+                      window.missingProto = performance.getEntriesByName(location.origin + "/missing-p.png", "resource")[0];
+                      resolve();
+                    };
+                    missing.src = "/missing-p.png";
+                  });
+                  const entry = path => performance.getEntriesByName(location.origin + path, "resource")[0];
+                  const items = ["/p.css", "/p.svg", "/p.js", "/p.txt", "/p-xhr.txt"].map(entry);
+                  const protocols = items.map(e => e ? e.nextHopProtocol : "none");
+                  const missingSummary = window.missingProto
+                    ? window.missingProto.responseStatus + ":" + window.missingProto.nextHopProtocol
+                    : "none";
+                  document.title = protocols.join(",") + "|" + missingSummary;
+                };
+              </script>
+            </body>
+            """
+        let session = BrowserSession(configuration: .ephemeral)
+        try await withLoopbackServer { line, _, _ in
+            let path = line.split(separator: " ").dropFirst().first.map(String.init) ?? "/"
+            switch path {
+            case "/p.css":
+                return ("200 OK\r\nContent-Type: text/css", "body { margin: 0 }")
+            case "/p.svg":
+                return (
+                    "200 OK\r\nContent-Type: image/svg+xml",
+                    "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1\" height=\"1\"/>"
+                )
+            case "/p.js":
+                return ("200 OK\r\nContent-Type: text/javascript", "window.pLoaded = true")
+            case "/p.txt", "/p-xhr.txt":
+                return ("200 OK\r\nContent-Type: text/plain", "ok")
+            case "/missing-p.png":
+                return ("404 Not Found\r\nContent-Type: image/png", "not found")
+            default:
+                return ("404 Not Found\r\nContent-Type: text/plain", "")
+            }
+        } run: { serverURL in
+            let page = Page(html: html, url: serverURL)
+            defer { page.close() }
+            try await page.prepare(session: session)
+            try await drainImports(on: page, session: session)
+            #expect(page.title == "http/1.1,http/1.1,http/1.1,http/1.1,http/1.1|404:http/1.1")
+        }
+    }
 }
 
 private final class ResourceAndReportingProtocol: URLProtocol, @unchecked Sendable {
@@ -500,10 +631,17 @@ private final class ResourceAndReportingProtocol: URLProtocol, @unchecked Sendab
             }
         }
         let body: Data
+        let status = url.path.hasPrefix("/missing") ? 404 : 200
         switch url.pathExtension {
         case "js":
             headers["Content-Type"] = "text/javascript"
-            body = Data("window.runs = (window.runs || 0) + 1".utf8)
+            body =
+                status == 404
+                ? Data("window.missingScriptRan = true".utf8)
+                : Data("window.runs = (window.runs || 0) + 1".utf8)
+        case "css":
+            headers["Content-Type"] = "text/css"
+            body = Data("body { color: red }".utf8)
         case "png":
             headers["Content-Type"] = "image/png"
             let pixel =
@@ -518,7 +656,7 @@ private final class ResourceAndReportingProtocol: URLProtocol, @unchecked Sendab
         }
         let response = HTTPURLResponse(
             url: url,
-            statusCode: 200,
+            statusCode: status,
             httpVersion: "HTTP/1.1",
             headerFields: headers
         )!

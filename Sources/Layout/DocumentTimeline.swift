@@ -124,6 +124,15 @@ package final class DocumentTimeline {
         package let duration: Double
         package let delay: Double
         package let iterations: Double
+        package let direction: String
+        package let fill: String
+        package let easing: String
+    }
+
+    package struct AnimationKeyframeSnapshot: Sendable {
+        package let offset: Double
+        package let easing: String
+        package let properties: [(name: String, value: String)]
     }
 
     // MARK: - Internal Constants
@@ -135,7 +144,8 @@ package final class DocumentTimeline {
         "opacity", "transform", "translate", "rotate", "scale",
     ]
     static let mainThreadPaintOnlyProperties: Set<String> = [
-        "accent-color", "background-attachment", "background-blend-mode", "background-clip",
+        "accent-color", "backdrop-filter", "background-attachment", "background-blend-mode",
+        "background-clip",
         "background-color", "background-image", "background-origin", "background-position",
         "background-position-x", "background-position-y", "background-repeat", "background-size",
         "border-bottom-color", "border-left-color", "border-right-color", "border-top-color",
@@ -172,7 +182,7 @@ package final class DocumentTimeline {
         elapsed >= end || (elapsed > 0 && end.isFinite && elapsed.nextUp == end)
     }
 
-    private static func hasActiveTransitionDeclaration(_ style: [String: String]) -> Bool {
+    private static func hasActiveTransitionDeclaration(_ style: ComputedStyle) -> Bool {
         if let prop = style["transition-property"]?.trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased(),
             prop == "none"
@@ -907,7 +917,10 @@ package final class DocumentTimeline {
                 playbackRate: playbackRate,
                 duration: rule.duration * 1000.0,
                 delay: rule.delay * 1000.0,
-                iterations: rule.iterations
+                iterations: rule.iterations,
+                direction: rule.direction.rawValue,
+                fill: rule.fill.rawValue,
+                easing: rule.timing.cssText
             )
         }
     }
@@ -1091,7 +1104,10 @@ package final class DocumentTimeline {
                 playbackRate: playbackRate,
                 duration: rule.duration * 1000.0,
                 delay: rule.delay * 1000.0,
-                iterations: 1
+                iterations: 1,
+                direction: "normal",
+                fill: "backwards",
+                easing: rule.transition.timing.cssText
             )
         }
     }
@@ -1099,7 +1115,7 @@ package final class DocumentTimeline {
     private final class State {
         weak var node: Node?
         let pseudo: String?
-        var baseStyle: [String: String]
+        var baseStyle: ComputedStyle
         var importantProperties: Set<String>
         var cssAnimations: [AnimationInstance]
         var webAnimations: [AnimationInstance]
@@ -1111,7 +1127,7 @@ package final class DocumentTimeline {
         init(
             node: Node,
             pseudo: String?,
-            baseStyle: [String: String],
+            baseStyle: ComputedStyle,
             importantProperties: Set<String> = [],
             cssAnimations: [AnimationInstance] = [],
             webAnimations: [AnimationInstance] = [],
@@ -1844,7 +1860,7 @@ package final class DocumentTimeline {
             handleIndex.removeValue(forKey: anim.handle)
         }
         state.cssAnimations.removeAll()
-        state.baseStyle.removeAll()
+        state.baseStyle = [:]
         state.importantProperties.removeAll()
         state.hasResolvedBaseStyle = false
 
@@ -1957,7 +1973,9 @@ package final class DocumentTimeline {
             viewport: viewport,
             referenceBox: referenceBox,
             currentColor: currentColor,
-            zeroAdvance: box.zeroAdvance
+            zeroAdvance: box.zeroAdvance,
+            parentFontSize: parent?.unanimatedFontSize ?? 16,
+            fontFamily: box.cascadedStyle["font-family"]
         )
         let next = resolve(
             key,
@@ -1986,6 +2004,7 @@ package final class DocumentTimeline {
         }
 
         let mt = next.sampleMainThreadOverrides(at: time)
+        noteStacking(mt.overrides)
         let applied = box.applyAnimatedStyle(
             mt.overrides,
             parent: parent,
@@ -2118,7 +2137,17 @@ package final class DocumentTimeline {
         }
     }
 
+    /// Whether an effect may have given a box a stacking level that its own style does not have.
+    private(set) var changesStacking = false
+
+    private func noteStacking(_ overrides: [String: String]) {
+        if !changesStacking, overrides.keys.contains(where: ComputedStyle.stackingProperties.contains) {
+            changesStacking = true
+        }
+    }
+
     private func attachComposited(_ state: State, to box: Box, at time: Instant) {
+        defer { if box.opacityEffect != nil || box.transformEffect != nil { changesStacking = true } }
         box.opacityEffect = nil
         box.transformEffect = nil
 
@@ -2225,6 +2254,7 @@ package final class DocumentTimeline {
                     on: box
                 )
                 let mt = state.sampleMainThreadOverrides(at: time)
+                noteStacking(mt.overrides)
                 applyMainThread(mt.overrides, to: box, parent: parent)
             } else if box.opacityEffect != nil || box.transformEffect != nil
                 || !box.animatedBaseStyle.isEmpty
@@ -2323,9 +2353,9 @@ package final class DocumentTimeline {
     package func updateStyle(
         for node: Node,
         pseudo: String?,
-        style: [String: String],
+        style: ComputedStyle,
         sheet: StyleSheet,
-        parentStyle: [String: String]? = nil,
+        parentStyle: ComputedStyle? = nil,
         viewport: CGSize = .zero
     ) {
         let time = now()
@@ -2348,17 +2378,20 @@ package final class DocumentTimeline {
             viewport == .zero
             ? (previous?.context.viewport ?? CGSize(width: 800, height: 600))
             : viewport
-        let fontSize =
-            style["font-size"].flatMap {
+        func fontSize(of style: ComputedStyle?) -> Double? {
+            style?["font-size"].flatMap {
                 CSSLength(fontSize: 16, viewport: effectiveViewport, rootFontSize: 16).resolve($0, basis: 16)
-            } ?? previous?.context.fontSize ?? 16
+            }
+        }
         let context = CSSInterpolationContext(
-            fontSize: fontSize,
+            fontSize: fontSize(of: style) ?? previous?.context.fontSize ?? 16,
             rootFontSize: previous?.context.rootFontSize ?? 16,
             viewport: effectiveViewport,
             referenceBox: previous?.context.referenceBox ?? .zero,
             currentColor: parseColor(style["color"] ?? ""),
-            zeroAdvance: previous?.context.zeroAdvance
+            zeroAdvance: previous?.context.zeroAdvance,
+            parentFontSize: fontSize(of: parentStyle) ?? 16,
+            fontFamily: style["font-family"]
         )
         states[key] = resolve(
             key,
@@ -2374,7 +2407,7 @@ package final class DocumentTimeline {
         recomputeLifecycleEventDeadline(at: time)
     }
 
-    package func computedStyle(for node: Node, pseudo: String?, base: [String: String]) -> [String: String] {
+    package func computedStyle(for node: Node, pseudo: String?, base: ComputedStyle) -> ComputedStyle {
         let key = Target(node, pseudo: pseudo)
         guard let state = states[key], state.node === node, state.hasAnyEffects else { return base }
         let time = now()
@@ -2445,8 +2478,8 @@ package final class DocumentTimeline {
     private func resolve(
         _ key: Target,
         node: Node,
-        style: [String: String],
-        parentStyle: [String: String],
+        style: ComputedStyle,
+        parentStyle: ComputedStyle,
         sheet: StyleSheet,
         context: CSSInterpolationContext,
         isInlineContainer: Bool,
@@ -2490,12 +2523,7 @@ package final class DocumentTimeline {
             var candidates = Set<String>()
             for prop in previous.transitions.keys { candidates.insert(prop) }
             if hasTransitionRule {
-                for (prop, value) in style where previous.baseStyle[prop] != value {
-                    candidates.insert(prop)
-                }
-                for (prop, value) in previous.baseStyle where style[prop] != value {
-                    candidates.insert(prop)
-                }
+                candidates.formUnion(style.changedNames(from: previous.baseStyle))
                 candidates.formUnion(previous.importantProperties.symmetricDifference(importantProperties))
                 candidates = candidates.filter {
                     CSSInterpolation.kind(for: $0) != .notAnimatable
@@ -3006,6 +3034,107 @@ package final class DocumentTimeline {
         recomputeStyleTick(at: time)
         recomputeLifecycleEventDeadline(at: time)
         return instance.snapshot(target: node, pseudo: "", origin: origin, at: time)
+    }
+
+    package func keyframes(for handle: AnimationHandle) -> [AnimationKeyframeSnapshot] {
+        guard let found = locate(handle) else { return [] }
+        switch found {
+        case .animation(let anim, _):
+            var buckets: [(offset: Double, easing: String, properties: [(name: String, value: String)])] = []
+            for prop in anim.rule.properties.keys.sorted() {
+                guard let stops = anim.rule.properties[prop] else { continue }
+                for stop in stops {
+                    let easing = stop.timing?.cssText ?? "linear"
+                    if let index = buckets.firstIndex(where: { abs($0.offset - stop.offset) < 1e-12 }) {
+                        buckets[index].properties.append((prop, stop.value))
+                    } else {
+                        buckets.append((stop.offset, easing, [(prop, stop.value)]))
+                    }
+                }
+            }
+            buckets.sort { $0.offset < $1.offset }
+            return buckets.map {
+                AnimationKeyframeSnapshot(
+                    offset: $0.offset,
+                    easing: $0.easing,
+                    properties: $0.properties
+                )
+            }
+        case .transition(let tr, _):
+            return [
+                AnimationKeyframeSnapshot(
+                    offset: 0,
+                    easing: tr.rule.transition.timing.cssText,
+                    properties: [(tr.rule.property, tr.rule.from)]
+                ),
+                AnimationKeyframeSnapshot(
+                    offset: 1,
+                    easing: "linear",
+                    properties: [(tr.rule.property, tr.rule.to)]
+                ),
+            ]
+        }
+    }
+
+    package func updateWebAnimationEffect(_ handle: AnimationHandle, effect: CSSAnimationEffect) -> Bool {
+        guard let target = handleIndex[handle], let state = states[target] else { return false }
+        guard let anim = state.webAnimations.first(where: { $0.handle == handle }) else { return false }
+        let time = now()
+        anim.rule = effect
+        needsBoxSync = true
+        recomputeStyleTick(at: time)
+        recomputeLifecycleEventDeadline(at: time)
+        return true
+    }
+
+    package func retargetWebAnimation(_ handle: AnimationHandle, to node: Node) -> Bool {
+        guard let oldTarget = handleIndex[handle], let oldState = states[oldTarget] else { return false }
+        guard let index = oldState.webAnimations.firstIndex(where: { $0.handle == handle }) else {
+            return false
+        }
+        let anim = oldState.webAnimations.remove(at: index)
+        updateAnimatedIndex(for: oldTarget, state: oldState)
+        if !oldState.hasAnyEffects && (!oldState.hasResolvedBaseStyle || oldState.node == nil) {
+            states.removeValue(forKey: oldTarget)
+        }
+        let newTarget = Target(node, pseudo: nil)
+        let newState: State
+        if let existing = states[newTarget], existing.node === node {
+            newState = existing
+        } else {
+            if let stale = states[newTarget] {
+                unregisterHandles(of: stale)
+                animatedTargets.remove(newTarget)
+            }
+            newState = State(node: node, pseudo: nil, baseStyle: [:], hasResolvedBaseStyle: false)
+            states[newTarget] = newState
+        }
+        newState.webAnimations.append(anim)
+        handleIndex[handle] = newTarget
+        animatedTargets.insert(newTarget)
+        let time = now()
+        needsBoxSync = true
+        recomputeStyleTick(at: time)
+        recomputeLifecycleEventDeadline(at: time)
+        return true
+    }
+
+    package func removeWebAnimation(_ handle: AnimationHandle) -> Bool {
+        guard let target = handleIndex[handle], let state = states[target] else { return false }
+        guard let index = state.webAnimations.firstIndex(where: { $0.handle == handle }) else {
+            return false
+        }
+        state.webAnimations.remove(at: index)
+        handleIndex.removeValue(forKey: handle)
+        updateAnimatedIndex(for: target, state: state)
+        if !state.hasAnyEffects && (!state.hasResolvedBaseStyle || state.node == nil) {
+            states.removeValue(forKey: target)
+        }
+        let time = now()
+        needsBoxSync = true
+        recomputeStyleTick(at: time)
+        recomputeLifecycleEventDeadline(at: time)
+        return true
     }
 
     package func removeWebAnimationIfInactive(_ handle: AnimationHandle) {
