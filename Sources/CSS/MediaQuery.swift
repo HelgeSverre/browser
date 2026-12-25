@@ -5,7 +5,7 @@ import Platform
 /// A media query binds to one appearance and accessibility snapshot.
 /// Headless documents use a light canvas with no accessibility preference.
 package struct MediaPreferences: Sendable, Hashable {
-    let dark: Bool
+    package let dark: Bool
     let reducedMotion: Bool
     let reducedTransparency: Bool
     let increasedContrast: Bool

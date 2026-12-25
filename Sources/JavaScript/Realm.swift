@@ -57,6 +57,8 @@ final class JSRealm {
         }
     }
 
+    /// The shapes that the objects of this realm share.
+    let shapes = JSShapeTable()
     private var objects = Registry<JSObject>()
     private var scopes = Registry<JSScope>()
     private var finalizationRegistries: [FinalizationReference] = []
@@ -81,7 +83,7 @@ final class JSRealm {
 
     func register(_ object: JSObject, duringScript: Bool = false) {
         guard object.realm == nil else { return }
-        object.realm = self
+        object.enter(self)
         allocationsSinceCollection += 1
         if duringScript && (object.kind == .ordinary || object.kind == .array) {
             if recent.count == JSRealm.recentCapacity { flushRecent() }
@@ -173,8 +175,7 @@ final class JSRealm {
             guard object.realm == nil else { continue }
             register(object)
             for case .object(let element) in object.elements { pending.append(element) }
-            for property in object.storage.values { property.enqueueReferences(in: &pending) }
-            for property in object.symbolStorage.values { property.enqueueReferences(in: &pending) }
+            for case .object(let child) in object.storedValues { pending.append(child) }
         }
         return value
     }
@@ -213,6 +214,7 @@ final class JSRealm {
         for (index, region) in regions.enumerated() {
             let isOpen = region.hold.map { reachable?[$0] ?? true } ?? true
             parts[index].restore(from: graph, reachable: isOpen ? reachable : nil)
+            parts[index].realm.shapes.prune()
             if !isOpen { parts[index].held?.close() }
         }
         collectionInterval = max(JSRealm.minimumCollectionInterval, outcome.examined - outcome.reclaimed)
@@ -300,18 +302,5 @@ final class JSRealm {
         finalizationRegistries.removeAll()
         for object in liveObjects { object.releaseReferences() }
         for scope in liveScopes { scope.releaseReferences() }
-    }
-}
-
-extension JSProperty {
-    fileprivate func enqueueReferences(in pending: inout [JSObject]) {
-        switch slot {
-        case .data(.object(let child)):
-            pending.append(child)
-        case .accessor(let getter, let setter):
-            if let getter { pending.append(getter) }
-            if let setter { pending.append(setter) }
-        default: break
-        }
     }
 }

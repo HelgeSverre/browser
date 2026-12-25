@@ -164,6 +164,14 @@ import Testing
         ("(link.relList.add('noopener'), link.rel + link.relList.supports('noopener'))", "noopenertrue"),
         ("document.createElement('link').relList.supports('stylesheet')", "true"),
         (
+            "[document.designMode, (() => { document.designMode = 'invalid'; return document.designMode; })(), (() => { document.designMode = 'ON'; const v = document.designMode; document.designMode = 'Off'; return v + ',' + document.designMode; })()].join()",
+            "off,off,on,off"
+        ),
+        (
+            "(() => { const d = document.implementation.createHTMLDocument('t'); const p = d.createElement('p'); p.setAttribute('contenteditable', 'false'); d.designMode = 'on'; return [Object.prototype.hasOwnProperty.call(Document.prototype, 'designMode'), d.designMode, p.isContentEditable].join(); })()",
+            "true,on,true"
+        ),
+        (
             "[document.createElement('iframe').loading, (() => { const f = document.createElement('iframe'); f.loading = 'LAZY'; return f.loading; })(), (() => { const f = document.createElement('iframe'); f.loading = 'invalid'; return f.loading; })()].join()",
             "eager,lazy,eager"
         ),

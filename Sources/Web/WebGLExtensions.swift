@@ -4,6 +4,7 @@ import JavaScript
 final class WebGLExtensionRegistry {
     private static let webgl1Extensions: [String] = [
         "ANGLE_instanced_arrays",
+        "EXT_blend_minmax",
         "EXT_color_buffer_half_float",
         "EXT_float_blend",
         "EXT_frag_depth",
@@ -212,6 +213,10 @@ final class WebGLExtensionRegistry {
                 gl.backend.vertexAttribDivisor(index: index, divisor: divisor)
                 return .undefined
             }
+
+        case "EXT_blend_minmax":
+            obj.defineConstant("MIN_EXT", value: .number(Double(WebGLConstants.min)))
+            obj.defineConstant("MAX_EXT", value: .number(Double(WebGLConstants.max)))
 
         case "OES_texture_half_float":
             obj.defineConstant("HALF_FLOAT_OES", value: .number(Double(WebGLConstants.halfFloatOES)))

@@ -304,6 +304,7 @@ final class ScriptMediaPresentation: @unchecked Sendable {
                 sizeChanged = changed || sizeChanged
                 guard let image = binding.surface.decodedImage() else { continue }
                 let element = bridge.video.element(for: binding.node)
+                element.totalVideoFrames &+= 1
                 if element.naturalSize != image.naturalSize {
                     element.naturalSize = image.naturalSize
                     sizeChanged = true
@@ -317,12 +318,31 @@ final class ScriptMediaPresentation: @unchecked Sendable {
                     }
                 }
                 try startTimelineIfPossible(for: binding, element: element, in: bridge)
+                let current = elapsedTime(for: binding, at: self.now())
+                try bridge.textTracks.updateActiveCues(
+                    for: binding.node,
+                    currentTime: current,
+                    in: bridge
+                )
+                bridge.videoFrames.notifyFrame(
+                    for: binding.node,
+                    mediaTime: current,
+                    width: Int(element.naturalSize.width.rounded(.towardZero)),
+                    height: Int(element.naturalSize.height.rounded(.towardZero)),
+                    presentedFrames: element.totalVideoFrames,
+                    in: bridge
+                )
             }
         }
         let now = self.now()
         for binding in bindings.values {
             guard let timeUpdate = binding.timeUpdate, timeUpdate <= now else { continue }
             binding.timeUpdate = now + .milliseconds(250)
+            try bridge.textTracks.updateActiveCues(
+                for: binding.node,
+                currentTime: elapsedTime(for: binding, at: now),
+                in: bridge
+            )
             try binding.node.dispatchEvent(DOMEvent(type: "timeupdate"))
             break
         }

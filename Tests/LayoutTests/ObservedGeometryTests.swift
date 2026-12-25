@@ -86,6 +86,31 @@ struct ObservedGeometryTests {
         #expect(layout(document, css: css, viewport: viewport).paint(scroll: 10).ancestorClips.isEmpty)
     }
 
+    @Test func overflowOfATableClipsItsCellsButNotItsCaptions() throws {
+        let document = HTMLParser.parse(
+            "<table><caption><p></p></caption><tr><td><div></div></table>"
+        )
+        let css = """
+            body, p { margin:0 }
+            table { width:50px; table-layout:fixed; border-spacing:0; overflow:hidden }
+            p { height:10px }
+            td { padding:0 }
+            div { width:90px; height:20px }
+            """
+        let engine = layout(
+            document,
+            css: css,
+            viewport: CGSize(width: 100, height: 100),
+            didPaint: { _, _ in }
+        )
+        let result = engine.paint(scroll: 0)
+        func clip(_ tag: String) throws -> CGRect? {
+            result.ancestorClips[ObjectIdentifier(try #require(document.descendants.first { $0.tag == tag }))]
+        }
+        #expect(try clip("p") == nil)
+        #expect(try clip("div") == CGRect(x: 0, y: 10, width: 50, height: 20))
+    }
+
     @Test func observedInlineBoundsUnionWrappedFragmentsBeforeClipping() throws {
         let document = HTMLParser.parse(
             """
@@ -142,6 +167,85 @@ struct ObservedGeometryTests {
         // Contained absolute box is still clipped to its positioned containing block (height 20).
         #expect(result.hitRegions.last { $0.contains(CGPoint(x: 5, y: 10)) }?.nodeID == containedID)
         #expect(result.hitRegions.last { $0.contains(CGPoint(x: 5, y: 35)) }?.nodeID != containedID)
+    }
+
+    @Test func lowStackStopsPaintEarlyRecordsFlagAndReportsOnce() throws {
+        let document = HTMLParser.parse(
+            """
+            <div id="outer">
+                <div id="first"></div>
+                <div id="second"><div id="deep"></div></div>
+            </div>
+            """
+        )
+        let css = """
+            body { margin: 0 }
+            #outer { width: 100px; height: 80px }
+            #first, #second, #deep { width: 40px; height: 20px }
+            """
+        let viewport = CGSize(width: 120, height: 100)
+        let outerID = ObjectIdentifier(try #require(document.descendants.first { $0["id"] == "outer" }))
+        let deepID = ObjectIdentifier(try #require(document.descendants.first { $0["id"] == "deep" }))
+
+        let normalEngine = layout(document, css: css, viewport: viewport)
+        var normalDiagnostics: [String] = []
+        let normal = normalEngine.paint(
+            scroll: 0,
+            hasStackSpace: { true },
+            reportLowStack: { normalDiagnostics.append($0) }
+        )
+        #expect(!normal.stoppedForLowStack)
+        #expect(normalDiagnostics.isEmpty)
+        #expect(normal.frames[outerID] != nil)
+        #expect(normal.frames[deepID] != nil)
+
+        let exhaustedEngine = layout(document, css: css, viewport: viewport)
+        var exhaustedDiagnostics: [String] = []
+        let exhausted = exhaustedEngine.paint(
+            scroll: 0,
+            hasStackSpace: { false },
+            reportLowStack: { exhaustedDiagnostics.append($0) }
+        )
+        #expect(exhausted.stoppedForLowStack)
+        #expect(exhaustedDiagnostics.count == 1)
+        #expect(exhaustedDiagnostics[0].contains("PaintPass"))
+        #expect(exhaustedDiagnostics[0].lowercased().contains("stack"))
+        #expect(exhausted.frames[outerID] == nil)
+
+        // Allow root -> html -> body -> #outer (4 visits), then exhaust stack before #deep.
+        let partialEngine = layout(document, css: css, viewport: viewport)
+        var remainingVisits = 4
+        var partialDiagnostics: [String] = []
+        let partial = partialEngine.paint(
+            scroll: 0,
+            hasStackSpace: {
+                guard remainingVisits > 0 else { return false }
+                remainingVisits -= 1
+                return true
+            },
+            reportLowStack: { partialDiagnostics.append($0) }
+        )
+        #expect(partial.stoppedForLowStack)
+        #expect(partialDiagnostics.count == 1)
+        #expect(partial.frames[outerID] != nil)
+        #expect(partial.frames[deepID] == nil)
+
+        // Normal scroll-snapshot bailout must not set stoppedForLowStack or emit a diagnostic.
+        let recording = ScrollSnapshot.Recording(size: viewport, viewport: viewport, scroll: 0)
+        recording.supported = false
+        var snapshotDiagnostics: [String] = []
+        let unsupported = normalEngine.engine.paint(
+            normalEngine.root,
+            scroll: 0,
+            scale: 1,
+            candidates: [],
+            embeddedContentProvider: nil,
+            recording: recording,
+            hasStackSpace: { false },
+            reportLowStack: { snapshotDiagnostics.append($0) }
+        )
+        #expect(!unsupported.stoppedForLowStack)
+        #expect(snapshotDiagnostics.isEmpty)
     }
 
     private func layout(

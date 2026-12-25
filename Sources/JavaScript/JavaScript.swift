@@ -220,12 +220,22 @@ public final class JSContext {
     }
 
     @discardableResult
-    package func evaluate(_ source: String, sourceName: String?, sourceStart: JSSourcePosition? = nil) throws
-        -> JSValue
-    {
+    package func evaluate(
+        _ source: String,
+        sourceName: String?,
+        sourceStart: JSSourcePosition? = nil,
+        hostDefined: Int? = nil
+    ) throws -> JSValue {
         try perform {
-            try interpreter.run(
-                try interpreter.parse(source, sourceName: sourceName, sourceStart: sourceStart)
+            var context = JSParser.EvalContext()
+            context.dynamicImportReferrer = .script(sourceName, hostDefined: hostDefined)
+            return try interpreter.run(
+                try interpreter.parse(
+                    source,
+                    sourceName: sourceName,
+                    sourceStart: sourceStart,
+                    context: context
+                )
             )
         }
     }
@@ -714,6 +724,7 @@ public final class JSContext {
     @discardableResult
     package func installHostException(
         _ name: String,
+        length: Int = 0,
         inheriting parent: JSHostExceptionType? = nil,
         publish: Bool = true,
         constants: [(String, JSValue)] = [],
@@ -745,7 +756,7 @@ public final class JSContext {
             return object
         }
 
-        let constructor = interpreter.makeConstructor(name, 0, prototype: prototype) {
+        let constructor = interpreter.makeConstructor(name, length, prototype: prototype) {
             vm,
             _,
             arguments,

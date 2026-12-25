@@ -14,9 +14,31 @@ package struct NavigationHistory: Sendable {
         package let url: URL
         let document: UUID
         let state: JSStructuredClone?
-        private let id = UUID()
+        package let key: UUID
+        package let id: UUID
+        let navigationState: JSStructuredClone?
         fileprivate var scroll: Double?
         fileprivate var scrollRestoration: ScrollRestoration = .auto
+
+        init(
+            url: URL,
+            document: UUID,
+            state: JSStructuredClone?,
+            key: UUID = UUID(),
+            id: UUID = UUID(),
+            navigationState: JSStructuredClone? = nil,
+            scroll: Double? = nil,
+            scrollRestoration: ScrollRestoration = .auto
+        ) {
+            self.url = url
+            self.document = document
+            self.state = state
+            self.key = key
+            self.id = id
+            self.navigationState = navigationState
+            self.scroll = scroll
+            self.scrollRestoration = scrollRestoration
+        }
 
         package static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
     }
@@ -32,7 +54,9 @@ package struct NavigationHistory: Sendable {
     }
 
     var length: Int { entries.count }
+    var currentIndex: Int { index }
     package var current: Entry? { entry(offset: 0) }
+    var allEntries: [Entry] { entries }
     /// Presentation updates the current entry without changing its identity or History.state.
     var scroll: Double? {
         get { current?.scroll }
@@ -85,6 +109,9 @@ package struct NavigationHistory: Sendable {
             url: url,
             document: current.document,
             state: state,
+            key: replace ? current.key : UUID(),
+            id: UUID(),
+            navigationState: replace ? current.navigationState : nil,
             scroll: current.scroll,
             scrollRestoration: current.scrollRestoration
         )
@@ -94,6 +121,50 @@ package struct NavigationHistory: Sendable {
             append(entry)
         }
         revision &+= 1
+    }
+
+    mutating func updateNavigation(_ url: URL, state: JSStructuredClone?, replace: Bool) {
+        guard let current else { return }
+        let entry = Entry(
+            url: url,
+            document: current.document,
+            state: replace ? current.state : nil,
+            key: replace ? current.key : UUID(),
+            id: UUID(),
+            navigationState: state,
+            scroll: current.scroll,
+            scrollRestoration: current.scrollRestoration
+        )
+        if replace {
+            entries[index] = entry
+        } else {
+            append(entry)
+        }
+        revision &+= 1
+    }
+
+    mutating func updateCurrentNavigationState(_ state: JSStructuredClone?) {
+        guard entries.indices.contains(index) else { return }
+        let current = entries[index]
+        entries[index] = Entry(
+            url: current.url,
+            document: current.document,
+            state: current.state,
+            key: current.key,
+            id: current.id,
+            navigationState: state,
+            scroll: current.scroll,
+            scrollRestoration: current.scrollRestoration
+        )
+        revision &+= 1
+    }
+
+    func index(ofKey key: UUID) -> Int? {
+        entries.firstIndex { $0.key == key }
+    }
+
+    func entry(at position: Int) -> Entry? {
+        entries.indices.contains(position) ? entries[position] : nil
     }
 
     private mutating func append(_ entry: Entry) {

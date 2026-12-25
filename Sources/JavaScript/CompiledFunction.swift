@@ -6,6 +6,8 @@
 final class JSCompiledFunction {
     let name: String?
     let strict: Bool
+    /// The script or module that defined the function.
+    let referrer: JSDynamicImportReferrer?
     /// The register of a `return` value.
     let resultRegister: Int
     let isArrow: Bool
@@ -25,10 +27,13 @@ final class JSCompiledFunction {
     let body: JSCompiledStatement
     /// The value of a body that is one `return` statement.
     let result: JSCompiledExpression?
+    /// The nodes point into these.
+    private let caches: JSPropertyCaches
 
     init(
         name: String?,
         strict: Bool,
+        referrer: JSDynamicImportReferrer?,
         resultRegister: Int,
         isArrow: Bool,
         needsReceiver: Bool,
@@ -39,10 +44,12 @@ final class JSCompiledFunction {
         environment: JSCompiledEnvironment,
         prologue: [JSCompiledStatement],
         body: JSCompiledStatement,
-        result: JSCompiledExpression?
+        result: JSCompiledExpression?,
+        caches: JSPropertyCaches
     ) {
         self.name = name
         self.strict = strict
+        self.referrer = referrer
         self.resultRegister = resultRegister
         self.isArrow = isArrow
         self.needsReceiver = needsReceiver
@@ -59,6 +66,7 @@ final class JSCompiledFunction {
         self.prologue = JSNodeList(prologue)
         self.body = body
         self.result = result
+        self.caches = caches
     }
 }
 
@@ -495,7 +503,6 @@ extension JSInterpreter {
             return try withExtendedLifetime(environments) { try runBody(code, frame) }
         }
         let scope = makeScope(parent: closure)
-        if node.usesDynamicImport { scope.dynamicImportReferrer = node.dynamicImportReferrer }
         scope.isVarScope = true
         scope.varScopeRaw = Unmanaged.passUnretained(scope).toOpaque()
         let token = Unmanaged.passUnretained(code).toOpaque()

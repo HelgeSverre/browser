@@ -4,8 +4,6 @@ extension JSContext {
     package func evaluateNestedScript(_ source: String, sourceName: String) throws {
         try requireLive()
         guard interpreter.activations > 0 else { throw JSError.host("No active script") }
-        let previous = interpreter.globalScope.dynamicImportReferrer
-        defer { interpreter.globalScope.dynamicImportReferrer = previous }
         do {
             _ = try interpreter.run(interpreter.parse(source, sourceName: sourceName))
         } catch let diagnostic as JSSyntaxDiagnostic {
@@ -39,6 +37,8 @@ extension JSContext {
                     body: body,
                     isAsync: false,
                     isGenerator: false,
+                    // HTML §8.1.8.1 gives an event handler no script or module.
+                    referrer: nil,
                     limits: limits
                 )
                 node.name = name

@@ -1,0 +1,466 @@
+/// The identities of the first prototypes of an object. Those that a cache entry does not use are 0.
+typealias JSShapeHops = (UInt32, UInt32, UInt32, UInt32, UInt32)
+
+/// What the cache of a site remembers about receivers of one shape.
+protocol JSCacheEntry {
+    init()
+    var receiver: UInt32 { get }
+    /// The identities of the first `depth` prototypes.
+    var hops: JSShapeHops { get }
+    var depth: UInt8 { get }
+    /// The slot, if the receiver itself has the property and it is plain data.
+    var ownDataSlot: UInt32? { get }
+}
+
+extension JSCacheEntry {
+    /// Whether both apply to the same objects.
+    fileprivate func matchesObjects(of other: Self) -> Bool {
+        receiver == other.receiver && depth == other.depth && hops == other.hops
+    }
+}
+
+/// Where a read of one name found the property for receivers of one shape.
+///
+/// An entry holds identities of shapes and a slot, never an object or a value. It applies while the
+/// receiver and every object up to the holder have the identities, so nothing has to clear it when
+/// objects change: an object that changes in a way that matters gets another identity.
+struct JSReadEntry: JSCacheEntry {
+    enum Kind: UInt8 {
+        case none
+        /// The slot of the last object holds the value.
+        case data
+        /// The slot of the last object holds the getter, or undefined without one.
+        case getter
+        /// No object of the chain has the property, and the last one has no prototype.
+        case absent
+    }
+
+    private static let hopsOffset = 8
+
+    var receiver: UInt32 = .max
+    var slot: UInt32 = 0
+    var hops: JSShapeHops = (0, 0, 0, 0, 0)
+    var kind = Kind.none
+    var depth: UInt8 = 0
+
+    var ownDataSlot: UInt32? { kind == .data && depth == 0 ? slot : nil }
+
+    /// The first of `hops`.
+    @inline(__always)
+    static func hops(of entry: UnsafePointer<JSReadEntry>) -> UnsafePointer<UInt32> {
+        assert(MemoryLayout<JSReadEntry>.offset(of: \.hops) == hopsOffset)
+        return (UnsafeRawPointer(entry) + hopsOffset).assumingMemoryBound(to: UInt32.self)
+    }
+}
+
+/// What one site in the source has learned about the objects it reads or assigns a property of.
+///
+/// Own data properties of one shape, which most sites use, take one comparison. Four other entries
+/// serve the rest.
+struct JSSiteCache<Entry: JSCacheEntry> {
+    static var maximumEntries: Int { 4 }
+
+    var ownShape: UInt32 = .max
+    var ownSlot: UInt32 = 0
+    /// The entries after the first, allocated when there is a second one.
+    private var more: UnsafeMutablePointer<Entry>?
+    private var first = Entry()
+    private var count: UInt8 = 0
+    /// Uses that found the cache full, modulo 256.
+    private var misses: UInt8 = 0
+
+    var isFull: Bool { Int(count) == Self.maximumEntries }
+
+    /// The result of `body` for the first entry of a shape for which it is not nil.
+    @inline(__always)
+    static func firstMatch<Result>(
+        _ cache: UnsafeMutablePointer<Self>,
+        _ shapeID: UInt32,
+        _ body: (UnsafePointer<Entry>) -> Result?
+    ) -> Result? {
+        if cache.pointee.first.receiver == shapeID,
+            let result = withUnsafePointer(to: &cache.pointee.first, body)
+        {
+            return result
+        }
+        guard let more = cache.pointee.more else { return nil }
+        for index in 0..<Int(cache.pointee.count) - 1 where more[index].receiver == shapeID {
+            if let result = body(more + index) { return result }
+        }
+        return nil
+    }
+
+    /// Adds an entry, in place of the one for the same objects if there is one.
+    mutating func add(_ entry: Entry) {
+        if let slot = entry.ownDataSlot, ownShape == .max || ownShape == entry.receiver {
+            (ownShape, ownSlot) = (entry.receiver, slot)
+            return
+        }
+        if count > 0, first.matchesObjects(of: entry) {
+            first = entry
+            return
+        }
+        if let more {
+            for index in 0..<Int(count) - 1 where more[index].matchesObjects(of: entry) {
+                more[index] = entry
+                return
+            }
+        }
+        // The host can run scripts, and with them the same site, while it creates a value.
+        guard !isFull else { return }
+        if count == 0 {
+            first = entry
+        } else {
+            let more = more ?? .allocate(capacity: Self.maximumEntries - 1)
+            (more + Int(count) - 1).initialize(to: entry)
+            self.more = more
+        }
+        count += 1
+    }
+
+    /// Counts a use that no entry of a full cache applied to. Every so often this empties the cache,
+    /// because the shapes of its entries can be gone while the site meets others.
+    mutating func noteMiss() {
+        misses &+= 1
+        if misses == 0 { removeAll() }
+    }
+
+    mutating func removeAll() {
+        more?.deallocate()
+        self = JSSiteCache()
+    }
+}
+
+/// The places where the reads of one site found their property. A site that needs more than this holds
+/// goes through `JSLookupCache`.
+typealias JSReadCache = JSSiteCache<JSReadEntry>
+
+/// The caches of one compiled function, at addresses that its nodes keep.
+final class JSPropertyCaches {
+    private var reads = JSCacheArena<JSReadEntry>()
+    private var writes = JSCacheArena<JSWriteEntry>()
+
+    func makeReadCache() -> UnsafeMutablePointer<JSReadCache> { reads.make() }
+    func makeWriteCache() -> UnsafeMutablePointer<JSWriteCache> { writes.make() }
+
+    deinit {
+        reads.deallocate()
+        writes.deallocate()
+    }
+}
+
+/// Caches that stay where they were made until all of them go.
+private struct JSCacheArena<Entry: JSCacheEntry> {
+    private var chunks: [(start: UnsafeMutablePointer<JSSiteCache<Entry>>, count: Int)] = []
+    private var capacity = 0
+
+    mutating func make() -> UnsafeMutablePointer<JSSiteCache<Entry>> {
+        if chunks.isEmpty || chunks[chunks.count - 1].count == capacity {
+            capacity = capacity == 0 ? 4 : capacity * 2
+            chunks.append((.allocate(capacity: capacity), 0))
+        }
+        let last = chunks.count - 1
+        let cache = chunks[last].start + chunks[last].count
+        cache.initialize(to: JSSiteCache())
+        chunks[last].count += 1
+        return cache
+    }
+
+    func deallocate() {
+        for (start, count) in chunks {
+            for index in 0..<count { start[index].removeAll() }
+            start.deallocate()
+        }
+    }
+}
+
+/// Places of properties by shape and name, for reads without a cache of their own and for sites that
+/// read more shapes than theirs holds. Each line holds the last read that belongs on it.
+struct JSLookupCache {
+    struct Line {
+        var name = PackedASCII()
+        var entry = JSReadEntry()
+    }
+
+    private static let count = 512
+    private let lines: UnsafeMutablePointer<Line>
+
+    init() {
+        lines = .allocate(capacity: Self.count)
+        lines.initialize(repeating: Line(), count: Self.count)
+    }
+
+    func deallocate() { lines.deallocate() }
+
+    /// The line for a name of `object`. Objects of one shape can have different prototypes, so the
+    /// shape of the prototype also chooses.
+    @inline(__always)
+    func line(_ name: PackedASCII, of object: JSObject) -> UnsafeMutablePointer<Line> {
+        let own = object.shapeID &* 0x9E37_79B1
+        let inherited = (object.prototype?.shapeID ?? 0) &* 0x85EB_CA77
+        return lines + ((name.hash ^ Int((own ^ inherited) >> 16)) & (Self.count - 1))
+    }
+}
+
+/// Where objects of one shape have a data property that the engine looks up again and again.
+struct JSRememberedSlot {
+    var shape: UInt32 = .max
+    var slot: UInt32 = 0
+}
+
+/// What looking up a name on an object and its prototypes came to.
+enum JSFoundProperty {
+    /// The value of a data property, or undefined without a property.
+    case value(JSValue)
+    /// A getter, or undefined for an accessor without one.
+    case getter(JSValue)
+    /// The lookup has reached this object, and the ordinary property machinery must decide from there.
+    case undecided(Unmanaged<JSObject>)
+}
+
+extension JSObject {
+    /// The object that `depth` prototypes with the identities `hops` lead to, or nil if the chain is
+    /// another one.
+    @inline(__always)
+    func end(of hops: UnsafePointer<UInt32>, depth: UInt8) -> Unmanaged<JSObject>? {
+        var object = Unmanaged.passUnretained(self)
+        var hop = hops
+        var remaining = depth
+        while remaining > 0 {
+            guard let next = object._withUnsafeGuaranteedRef({ $0.prototypeRef }),
+                next._withUnsafeGuaranteedRef({ $0.shapeID }) == hop.pointee
+            else { return nil }
+            object = next
+            hop += 1
+            remaining -= 1
+        }
+        return object
+    }
+
+    /// What an entry for the shape of this object finds, or nil if it does not apply.
+    @inline(__always)
+    fileprivate func found(by entry: UnsafePointer<JSReadEntry>, _ name: JSString) -> JSFoundProperty? {
+        guard let end = end(of: JSReadEntry.hops(of: entry), depth: entry.pointee.depth) else { return nil }
+        return end._withUnsafeGuaranteedRef { holder in
+            switch entry.pointee.kind {
+            case .data: return .value(holder.cachedValue(at: entry.pointee.slot, of: name))
+            case .getter: return .getter(holder.cachedValue(at: entry.pointee.slot, of: name))
+            case .absent: return holder.prototypeRef == nil ? .value(.undefined) : nil
+            case .none: return nil
+            }
+        }
+    }
+
+    /// The value at a remembered place, or nil if the place belongs to another shape.
+    @inline(__always)
+    func value(at place: JSRememberedSlot) -> JSValue? {
+        shapeID == place.shape ? cachedValue(at: place.slot) : nil
+    }
+}
+
+extension JSInterpreter {
+    /// Reads a named property of an object through the cache of a site. `name` is not an index and
+    /// no other canonical number.
+    ///
+    /// The caller keeps the object alive until a getter runs. Out of line, and with the search in
+    /// other functions, so that recursive getters reserve little stack space.
+    @inline(never)
+    func readNamed(
+        _ object: JSObject,
+        _ name: JSString,
+        _ packed: PackedASCII?,
+        _ cache: UnsafeMutablePointer<JSReadCache>
+    ) throws -> JSValue {
+        switch lookUp(object, name, packed, cache) {
+        case .value(let value): return value
+        case .getter(let getter): return try callGetter(getter, receiver: .object(object))
+        case .undecided(let holder):
+            return try get(
+                holder.takeUnretainedValue(),
+                .string(name),
+                receiver: .object(object),
+                packed: packed
+            )
+        }
+    }
+
+    /// Reads a named property that a primitive value inherits from `prototype`.
+    @inline(never)
+    func readNamed(
+        of receiver: JSValue,
+        from prototype: JSObject,
+        _ name: JSString,
+        _ packed: PackedASCII?,
+        _ cache: UnsafeMutablePointer<JSReadCache>
+    ) throws -> JSValue {
+        if prototype.shapeID == cache.pointee.ownShape {
+            return prototype.cachedValue(at: cache.pointee.ownSlot, of: name)
+        }
+        return try finish(lookUp(prototype, name, packed, cache), name, packed, receiver: receiver)
+    }
+
+    /// Reads a named property of an object through the cache that all sites share.
+    @inline(never)
+    func getNamed(
+        _ object: JSObject,
+        _ name: JSString,
+        packed: PackedASCII,
+        receiver: JSValue
+    ) throws -> JSValue {
+        if object.kind == .array, Self.packedEqual(packed, .length), object.proxy == nil {
+            return .number(Double(object.arrayLength))
+        }
+        return try finish(lookUp(object, name, packed), name, packed, receiver: receiver)
+    }
+
+    @inline(__always)
+    private func finish(
+        _ found: JSFoundProperty,
+        _ name: JSString,
+        _ packed: PackedASCII?,
+        receiver: JSValue
+    ) throws -> JSValue {
+        switch found {
+        case .value(let value): return value
+        case .getter(let getter): return try callGetter(getter, receiver: receiver)
+        case .undecided(let holder):
+            return try get(holder.takeUnretainedValue(), .string(name), receiver: receiver, packed: packed)
+        }
+    }
+
+    private func callGetter(_ getter: JSValue, receiver: JSValue) throws -> JSValue {
+        guard case .object(let getter) = getter else { return .undefined }
+        return try callAccessor(getter, receiver: receiver)
+    }
+
+    @inline(__always)
+    private func lookUp(
+        _ object: JSObject,
+        _ name: JSString,
+        _ packed: PackedASCII?,
+        _ cache: UnsafeMutablePointer<JSReadCache>
+    ) -> JSFoundProperty {
+        let match = JSReadCache.firstMatch(cache, object.shapeID) { object.found(by: $0, name) }
+        return match ?? lookUpUncached(object, name, packed, cache)
+    }
+
+    @inline(never)
+    private func lookUpUncached(
+        _ object: JSObject,
+        _ name: JSString,
+        _ packed: PackedASCII?,
+        _ cache: UnsafeMutablePointer<JSReadCache>
+    ) -> JSFoundProperty {
+        if cache.pointee.isFull {
+            cache.pointee.noteMiss()
+            if cache.pointee.isFull {
+                if let packed { return lookUp(object, name, packed) }
+                return locate(object, name, packed).found
+            }
+        }
+        let (found, entry) = locate(object, name, packed)
+        if entry.kind != .none { cache.pointee.add(entry) }
+        return found
+    }
+
+    /// Looks a name up through the cache that all sites share.
+    private func lookUp(_ object: JSObject, _ name: JSString, _ packed: PackedASCII) -> JSFoundProperty {
+        let line = lookupCache.line(packed, of: object)
+        if line.pointee.entry.receiver == object.shapeID, Self.packedEqual(line.pointee.name, packed),
+            let found = withUnsafePointer(to: &line.pointee.entry, { object.found(by: $0, name) })
+        {
+            return found
+        }
+        let (found, entry) = locate(object, name, packed)
+        if entry.kind != .none {
+            // The objects can have received their identities just now.
+            lookupCache.line(packed, of: object).pointee = JSLookupCache.Line(name: packed, entry: entry)
+        }
+        return found
+    }
+
+    /// Looks a name up without a cache. The entry, unless its kind is `none`, finds the same again.
+    @inline(never)
+    private func locate(_ object: JSObject, _ name: JSString, _ packed: PackedASCII?) -> (
+        found: JSFoundProperty, entry: JSReadEntry
+    ) {
+        executionState.pointee.cacheMisses &+= 1
+        var holder = object
+        var depth = 0
+        while true {
+            guard holder.storesName(packed) else { return (.undecided(.passUnretained(holder)), .init()) }
+            if let property = holder.createdProperty(name, packed) {
+                guard property.attributes.isDisjoint(with: [.host, .lazy]) else {
+                    return (.undecided(.passUnretained(holder)), .init())
+                }
+                let kind = property.attributes.contains(.accessor) ? JSReadEntry.Kind.getter : .data
+                let value = holder.cachedValue(at: property.slot, of: name)
+                return (
+                    kind == .getter ? .getter(value) : .value(value),
+                    entry(object, kind, slot: property.slot, depth: depth)
+                )
+            }
+            guard let next = prototype(of: holder) else {
+                return (.value(.undefined), entry(object, .absent, slot: 0, depth: depth))
+            }
+            holder = next
+            depth += 1
+        }
+    }
+
+    /// An entry for a property that ends the lookup `depth` prototypes above `object`. Its kind is
+    /// `none` if one of the objects must not be cached, or not now.
+    private func entry(_ object: JSObject, _ kind: JSReadEntry.Kind, slot: UInt32, depth: Int)
+        -> JSReadEntry
+    {
+        guard let receiver = object.observedShapeID(absence: depth > 0 || kind == .absent),
+            let hops = observedHops(of: object, depth: depth, endLacksName: kind == .absent)
+        else { return JSReadEntry() }
+        return JSReadEntry(receiver: receiver, slot: slot, hops: hops, kind: kind, depth: UInt8(depth))
+    }
+
+    /// The identities of the first `depth` prototypes of an object for a cache entry, or nil if there
+    /// must be none. Every prototype before the last lacks the name that is looked up.
+    func observedHops(of object: JSObject, depth: Int, endLacksName: Bool) -> JSShapeHops? {
+        // As many as fit. Longer chains are not cached.
+        guard depth <= 5 else { return nil }
+        var hops: JSShapeHops = (0, 0, 0, 0, 0)
+        var holder = object
+        for index in 0..<depth {
+            guard let next = holder.prototype,
+                let id = next.observedShapeID(absence: index < depth - 1 || endLacksName)
+            else { return nil }
+            withUnsafeMutableBytes(of: &hops) { $0.bindMemory(to: UInt32.self)[index] = id }
+            holder = next
+        }
+        return hops
+    }
+
+    // MARK: Remembered places
+
+    /// Finds an own data property, and the place to remember for `value(at:)`. The place matches no
+    /// object if the property must not be cached now.
+    @inline(never)
+    func locateData(_ object: JSObject, _ key: JSShapeKey) -> (value: JSValue, place: JSRememberedSlot)? {
+        executionState.pointee.cacheMisses &+= 1
+        guard let property = object.exposedProperty(key), property.attributes.isData else { return nil }
+        let shape = object.observedShapeID(absence: false) ?? .max
+        return (
+            object.cachedValue(at: property.slot),
+            JSRememberedSlot(shape: shape, slot: property.slot)
+        )
+    }
+
+    /// The value of an own data property, whose place is kept at `place`.
+    @inline(__always)
+    func data(
+        of object: JSObject,
+        _ key: @autoclosure () -> JSShapeKey,
+        _ place: UnsafeMutablePointer<JSRememberedSlot>
+    ) -> JSValue? {
+        if let value = object.value(at: place.pointee) { return value }
+        guard let located = locateData(object, key()) else { return nil }
+        place.pointee = located.place
+        return located.value
+    }
+}

@@ -38,13 +38,8 @@ package func filterOperations(
             }
             let color: Color
             if let colorToken {
-                if colorToken.lowercased() == "currentcolor" {
-                    color = currentColor
-                } else if let resolved = parseColor(colorToken) {
-                    color = resolved
-                } else {
-                    return nil
-                }
+                guard let resolved = parseColor(colorToken, currentColor: currentColor) else { return nil }
+                color = resolved
             } else {
                 color = currentColor
             }

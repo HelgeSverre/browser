@@ -35,6 +35,10 @@ package struct DocumentInput: Sendable {
         case move, boundary, down, up, cancel
     }
 
+    package enum DragPhase: Sendable {
+        case enter, over, leave, drop
+    }
+
     package enum EditingCommand: Sendable {
         case selectAll
         case clipboard(ClipboardAction)
@@ -49,6 +53,12 @@ package struct DocumentInput: Sendable {
             target: ObjectIdentifier?,
             focus: ObjectIdentifier?,
             mouse: MouseEventDetails
+        )
+        case externalDrag(
+            DragPhase,
+            target: ObjectIdentifier?,
+            mouse: MouseEventDetails,
+            files: [DataTransfer.FileItem]
         )
         case wheel(target: ObjectIdentifier?, mouse: MouseEventDetails, wheel: WheelEventDetails)
         case focus(ObjectIdentifier?)
@@ -105,6 +115,8 @@ package struct DocumentHitRegion: Sendable {
 
     package var cursor: String { boundary?.region.cursor ?? "auto" }
     package var hasWheelTarget: Bool { boundary?.region.hasWheelTarget == true }
+    /// The element whose scroll containers a wheel event moves before its viewport.
+    package var wheelTarget: ObjectIdentifier? { hasWheelTarget ? nodeID : nil }
     /// Whether this painted region belongs directly to an HTML video. A later
     /// author overlay can cover it without changing that identity.
     package var isVideo: Bool { boundary?.region.isVideo == true }
@@ -161,6 +173,8 @@ final class DocumentInteraction {
     let focus: DocumentFocus
     var notifyActivation: ((DocumentInput.Action) -> Void)?
     var requestCloseDialog: ((Node) throws -> Void)?
+    /// Whether a point of the viewport is in the border box of a dialog.
+    var dialogContains: ((Node, CGPoint) -> Bool)?
     /// The page supplies native video-control behavior. Keeping this as a
     /// callback means input dispatch stays independent from media decoding and
     /// still sends the normal composed pointer and click events first.
@@ -173,9 +187,38 @@ final class DocumentInteraction {
     private var elements: [ObjectIdentifier: Node]?
     private var hovered: [Node] = []
     private var press: (path: [Node], button: Int, asksForContextMenu: Bool)?
+    private var dragCandidate: (source: Node, start: CGPoint)?
+    private var drag: DragSession?
     private var keyboardPress: [Node] = []
+
+    private final class DragSession {
+        weak var source: Node?
+        let dataTransfer: DataTransfer
+        weak var currentTarget: Node?
+        var dropAllowed = false
+        let external: Bool
+
+        init(
+            source: Node?,
+            dataTransfer: DataTransfer,
+            currentTarget: Node? = nil,
+            dropAllowed: Bool = false,
+            external: Bool
+        ) {
+            self.source = source
+            self.dataTransfer = dataTransfer
+            self.currentTarget = currentTarget
+            self.dropAllowed = dropAllowed
+            self.external = external
+        }
+    }
     private var pendingChanges: UserActionState = []
-    private var selectSession: SelectSession?
+    private var selectSession: SelectSession? {
+        didSet {
+            oldValue?.select.userActionState.remove(.pickerOpen)
+            selectSession?.select.userActionState.insert(.pickerOpen)
+        }
+    }
     private let listBox = ListBoxInteraction()
     private weak var pressedListBox: Node?
     let pointerCapture = PointerCapture()
@@ -227,8 +270,24 @@ final class DocumentInteraction {
             hovered = current
         }
         if let press, press.path.first?.flatTreeElementAncestors.last?.parent !== document { releasePress() }
+        if let active = drag {
+            if let current = active.currentTarget, !isConnected(current) {
+                active.currentTarget = nil
+                active.dropAllowed = false
+            }
+            if !active.external, let source = active.source, !isConnected(source) {
+                active.dataTransfer.disconnect()
+                drag = nil
+            }
+        }
         if let pending = pointerCapture.pending, !isConnected(pending) { pointerCapture.pending = nil }
         focusDidChange()
+    }
+
+    private func dismissDialog(at target: Node?, isInside: (Node) -> Bool) throws {
+        if let dialog = document.finishDialogDismissal(at: target, isInside: isInside) {
+            try requestCloseDialog?(dialog)
+        }
     }
 
     func handle(_ input: DocumentInput) throws -> Result {
@@ -339,9 +398,9 @@ final class DocumentInteraction {
                     popover.hidePopover()
                     break
                 }
-                if let modal = document.topModalDialog, modal.dialogClosedBy != "none" {
+                if let dialog = document.dialogForCloseRequest {
                     result.handledKeyboardActivation = true
-                    try requestCloseDialog?(modal)
+                    try requestCloseDialog?(dialog)
                     break
                 }
             }
@@ -353,8 +412,8 @@ final class DocumentInteraction {
             }
             if down, let nativeTextTarget {
                 guard let focused, ObjectIdentifier(focused) == nativeTextTarget,
-                    focus.isFocusedAndEligible(focused), focused.isTextEntryControl,
-                    focused["readonly"] == nil
+                    focus.isFocusedAndEligible(focused),
+                    (focused.isTextEntryControl && focused["readonly"] == nil) || focused.isEditable
                 else {
                     result.handledKeyboardActivation = true
                     break
@@ -402,6 +461,58 @@ final class DocumentInteraction {
                 legacy.created = event.created
                 result.canceled = try !target.dispatchEvent(legacy)
             }
+        case .externalDrag(let phase, let id, let rawMouse, let files):
+            var mouse = rawMouse
+            if mouse.screenX == 0 && mouse.screenY == 0 {
+                mouse.screenX = mouse.clientX
+                mouse.screenY = mouse.clientY
+            }
+            let target = element(id)
+            switch phase {
+            case .enter, .over:
+                if drag == nil || drag?.external != true {
+                    if drag != nil { try finishDrag(mouse: mouse, allowDrop: false) }
+                    let store = DataTransfer(dragFiles: files)
+                    drag = DragSession(source: nil, dataTransfer: store, external: true)
+                } else if !files.isEmpty {
+                    drag?.dataTransfer.replaceFiles(files)
+                }
+                if let active = drag {
+                    try updateDragTarget(active, to: target, mouse: mouse)
+                    result.canceled = active.dropAllowed
+                }
+            case .leave:
+                if let active = drag, active.external {
+                    if let previous = active.currentTarget {
+                        try sendDrag(
+                            "dragleave",
+                            to: previous,
+                            mouse: mouse,
+                            dataTransfer: active.dataTransfer,
+                            cancelable: false
+                        )
+                    }
+                    active.dataTransfer.disconnect()
+                    drag = nil
+                }
+            case .drop:
+                if drag == nil || drag?.external != true {
+                    if drag != nil { try finishDrag(mouse: mouse, allowDrop: false) }
+                    let store = DataTransfer(dragFiles: files)
+                    let session = DragSession(source: nil, dataTransfer: store, external: true)
+                    drag = session
+                    try updateDragTarget(session, to: target, mouse: mouse)
+                } else if let active = drag {
+                    if !files.isEmpty { active.dataTransfer.replaceFiles(files) }
+                    if target !== active.currentTarget {
+                        try updateDragTarget(active, to: target, mouse: mouse)
+                    }
+                }
+                if let active = drag {
+                    result.canceled = active.dropAllowed
+                    try finishDrag(mouse: mouse, allowDrop: true)
+                }
+            }
         case .pointer(let phase, let id, let focusID, let rawMouse):
             var mouse = rawMouse
             if mouse.screenX == 0 && mouse.screenY == 0 {
@@ -435,12 +546,61 @@ final class DocumentInteraction {
             let captured = phase == .move || phase == .up ? rangeInteraction.captured : nil
             let target = pointerCapture.target ?? captured ?? element(id)
             let path = target?.flatTreeElementAncestors ?? []
-            if !hovered.elementsEqual(path, by: { $0 === $1 }) {
+            let isInsideDialog = { [dialogContains] (dialog: Node) in
+                dialogContains?(dialog, CGPoint(x: mouse.clientX, y: mouse.clientY)) ?? true
+            }
+            if drag == nil, !hovered.elementsEqual(path, by: { $0 === $1 }) {
                 try transition(to: path, mouse: mouse)
                 result.changes.insert(.hover)
             }
             switch phase {
             case .move:
+                if let active = drag, !active.external {
+                    result.canceled = true
+                    if mouse.buttons & 1 == 0 {
+                        try finishDrag(mouse: mouse, allowDrop: false)
+                        break
+                    }
+                    if let source = active.source {
+                        let allowed = try sendDrag(
+                            "drag",
+                            to: source,
+                            mouse: mouse,
+                            dataTransfer: active.dataTransfer,
+                            cancelable: true
+                        )
+                        if !allowed {
+                            try finishDrag(mouse: mouse, allowDrop: false)
+                            break
+                        }
+                    }
+                    try updateDragTarget(active, to: target, mouse: mouse)
+                    break
+                }
+                if let candidate = dragCandidate, mouse.buttons & 1 != 0,
+                    hypot(mouse.clientX - candidate.start.x, mouse.clientY - candidate.start.y) >= 4
+                {
+                    dragCandidate = nil
+                    if let started = try startDrag(from: candidate.source, mouse: mouse) {
+                        drag = started
+                        result.canceled = true
+                        if let source = started.source {
+                            let allowed = try sendDrag(
+                                "drag",
+                                to: source,
+                                mouse: mouse,
+                                dataTransfer: started.dataTransfer,
+                                cancelable: true
+                            )
+                            if !allowed {
+                                try finishDrag(mouse: mouse, allowDrop: false)
+                                break
+                            }
+                        }
+                        try updateDragTarget(started, to: target, mouse: mouse)
+                        break
+                    }
+                }
                 if let target {
                     try sendPointer("pointermove", to: target, mouse: mouse)
                     if !suppressesMouse { try send("mousemove", to: target, mouse: mouse) }
@@ -459,12 +619,16 @@ final class DocumentInteraction {
                     set(.active, from: [], to: path)
                     result.changes.insert(.active)
                 }
-                if target == nil { document.beginLightDismissal(at: nil) }
+                if target == nil {
+                    document.beginLightDismissal(at: nil)
+                    document.beginDialogDismissal(at: nil, isInside: isInsideDialog)
+                }
                 let allowed =
                     try target.map { target in
                         notifyActivation?(action)
                         suppressesMouse = try !sendPointer("pointerdown", to: target, mouse: mouse)
                         document.beginLightDismissal(at: target)
+                        document.beginDialogDismissal(at: target, isInside: isInsideDialog)
                         return try suppressesMouse || send("mousedown", to: target, mouse: mouse)
                     } ?? true
                 result.canceled = !allowed
@@ -482,6 +646,9 @@ final class DocumentInteraction {
                         focus.textEditing.point(mouse, in: field, dragging: false)
                     }
                     if let target, canPick(target) { result.selectPicker = openPicker(target) }
+                    if let source = draggableSource(in: path) {
+                        dragCandidate = (source, CGPoint(x: mouse.clientX, y: mouse.clientY))
+                    }
                 }
                 if let target, mouse.asksForContextMenu {
                     var menu = mouse
@@ -491,16 +658,25 @@ final class DocumentInteraction {
             case .up:
                 let original = press
                 let list = pressedListBox
+                let activeDrag = drag
                 releasePress(cancelRange: target == nil)
                 if original?.button == 0 { result.changes.insert(.active) }
+                if let activeDrag, !activeDrag.external {
+                    suppressesMouse = false
+                    try finishDrag(mouse: mouse, allowDrop: true)
+                    result.canceled = true
+                    break
+                }
                 guard let target else {
                     document.finishLightDismissal(at: nil)
+                    if original != nil { try dismissDialog(at: nil, isInside: isInsideDialog) }
                     suppressesMouse = false
                     try releasePointer(mouse: mouse)
                     break
                 }
                 try sendPointer("pointerup", to: target, mouse: mouse)
                 document.finishLightDismissal(at: target)
+                if original != nil { try dismissDialog(at: target, isInside: isInsideDialog) }
                 try releasePointer(mouse: mouse)
                 let allowed = try suppressesMouse || send("mouseup", to: target, mouse: mouse)
                 suppressesMouse = false
@@ -539,6 +715,9 @@ final class DocumentInteraction {
             case .cancel:
                 if press?.button == 0 { result.changes.insert(.active) }
                 releasePress()
+                if let active = drag, !active.external {
+                    try finishDrag(mouse: mouse, allowDrop: false)
+                }
                 if let target { try sendPointer("pointercancel", to: target, mouse: mouse) }
                 try releasePointer(mouse: mouse)
                 suppressesMouse = false
@@ -604,7 +783,7 @@ final class DocumentInteraction {
 
     func takePendingChanges() -> UserActionState {
         defer { pendingChanges = [] }
-        return pendingChanges
+        return pendingChanges.union(document.takeChangedElementStates())
     }
 
     private func click(_ node: Node, mouse: MouseEventDetails, byPointer: Bool) throws -> (
@@ -641,6 +820,7 @@ final class DocumentInteraction {
     private func releasePress(cancelRange: Bool = true) {
         if cancelRange { rangeInteraction.cancel() }
         pressedListBox = nil
+        dragCandidate = nil
         focus.textEditing.endDrag()
         if let press, press.button == 0 { set(.active, from: press.path, to: []) }
         press = nil
@@ -805,6 +985,152 @@ final class DocumentInteraction {
         event.mouse = mouse
         event.pointer = pointer
         event.relatedTarget = related
+        if let time = mouse.time { event.created = time }
+        return try target.dispatchEvent(event)
+    }
+
+    private func draggableSource(in path: [Node]) -> Node? {
+        for node in path {
+            guard node.isElement, node.namespace == .html else { continue }
+            switch node["draggable"]?.asciiLowercased {
+            case "true": return node
+            case "false": continue
+            default:
+                if (node.tag == "a" && node["href"] != nil) || (node.tag == "img" && node["src"] != nil) {
+                    if let first = path.first, first.isTextEntryControl || first.isRangeInput {
+                        return nil
+                    }
+                    return node
+                }
+            }
+        }
+        return nil
+    }
+
+    private func startDrag(from source: Node, mouse: MouseEventDetails) throws -> DragSession? {
+        let store = DataTransfer()
+        if source.tag == "a", let href = source["href"], !href.isEmpty {
+            store.setData(href, for: "text/uri-list")
+        } else if source.tag == "img", let src = source["src"], !src.isEmpty {
+            store.setData(src, for: "text/uri-list")
+        }
+        let allowed = try sendDrag(
+            "dragstart",
+            to: source,
+            mouse: mouse,
+            dataTransfer: store,
+            cancelable: true
+        )
+        guard allowed else {
+            store.disconnect()
+            return nil
+        }
+        store.setMode(.protected)
+        return DragSession(source: source, dataTransfer: store, external: false)
+    }
+
+    private func updateDragTarget(_ session: DragSession, to target: Node?, mouse: MouseEventDetails) throws {
+        if target !== session.currentTarget {
+            let previous = session.currentTarget
+            if let target {
+                _ = try sendDrag(
+                    "dragenter",
+                    to: target,
+                    mouse: mouse,
+                    related: previous,
+                    dataTransfer: session.dataTransfer,
+                    cancelable: true
+                )
+            }
+            if let previous {
+                _ = try sendDrag(
+                    "dragleave",
+                    to: previous,
+                    mouse: mouse,
+                    related: target,
+                    dataTransfer: session.dataTransfer,
+                    cancelable: false
+                )
+            }
+            session.currentTarget = target
+            session.dropAllowed = false
+        }
+        if let current = session.currentTarget {
+            let allowed = try sendDrag(
+                "dragover",
+                to: current,
+                mouse: mouse,
+                dataTransfer: session.dataTransfer,
+                cancelable: true
+            )
+            session.dropAllowed = !allowed
+        }
+    }
+
+    private func resolveDropEffect(for store: DataTransfer) -> String {
+        if store.dropEffect != "none" { return store.dropEffect }
+        switch store.effectAllowed {
+        case "link", "linkMove": return "link"
+        case "move": return "move"
+        case "none": return "none"
+        default: return "copy"
+        }
+    }
+
+    private func finishDrag(mouse: MouseEventDetails, allowDrop: Bool) throws {
+        guard let session = drag else { return }
+        drag = nil
+        let store = session.dataTransfer
+        defer { store.disconnect() }
+        if allowDrop, session.dropAllowed, let target = session.currentTarget {
+            store.dropEffect = resolveDropEffect(for: store)
+            store.setMode(.readOnly)
+            let allowed = try sendDrag(
+                "drop",
+                to: target,
+                mouse: mouse,
+                dataTransfer: store,
+                cancelable: true
+            )
+            if allowed { store.dropEffect = "none" }
+        } else {
+            store.dropEffect = "none"
+            if let target = session.currentTarget {
+                _ = try sendDrag(
+                    "dragleave",
+                    to: target,
+                    mouse: mouse,
+                    dataTransfer: store,
+                    cancelable: false
+                )
+            }
+        }
+        if !session.external, let source = session.source {
+            store.setMode(.protected)
+            _ = try sendDrag(
+                "dragend",
+                to: source,
+                mouse: mouse,
+                dataTransfer: store,
+                cancelable: false
+            )
+        }
+    }
+
+    @discardableResult
+    private func sendDrag(
+        _ type: String,
+        to target: Node,
+        mouse: MouseEventDetails,
+        related: Node? = nil,
+        dataTransfer: DataTransfer,
+        cancelable: Bool
+    ) throws -> Bool {
+        let event = DOMEvent(type: type, bubbles: true, cancelable: cancelable)
+        event.composed = true
+        event.mouse = mouse
+        event.relatedTarget = related
+        event.dragData = dataTransfer
         if let time = mouse.time { event.created = time }
         return try target.dispatchEvent(event)
     }
