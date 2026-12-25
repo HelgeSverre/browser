@@ -66,7 +66,8 @@ import Testing
         )
         defer { page.close() }
         let session = BrowserSession()
-        try await page.prepare(session: session)
+        let now = ContinuousClock.now
+        try await page.prepare(session: session, now: { now })
         let button = try #require(page.document.descendants.first { $0["id"] == "activate" })
         try await requestFullscreen(using: button, in: page.document, page: page, session: session)
         while try await page.runDueTask(session: session) != nil {}
@@ -161,7 +162,8 @@ import Testing
         )
         defer { page.close() }
         let session = BrowserSession()
-        try await page.prepare(session: session)
+        let now = ContinuousClock.now
+        try await page.prepare(session: session, now: { now })
         let frame = try #require(page.inlineFrames.values.first)
         let child = frame.page
         let button = try #require(child.document.descendants.first { $0["id"] == "activate" })
@@ -200,7 +202,8 @@ import Testing
         )
         defer { page.close() }
         let session = BrowserSession()
-        try await page.prepare(session: session)
+        let now = ContinuousClock.now
+        try await page.prepare(session: session, now: { now })
         let child = try #require(page.inlineFrames.values.first?.page)
         let button = try #require(child.document.descendants.first { $0["id"] == "activate" })
 
@@ -222,7 +225,8 @@ import Testing
         )
         defer { page.close() }
         let session = BrowserSession()
-        try await page.prepare(session: session)
+        let now = ContinuousClock.now
+        try await page.prepare(session: session, now: { now })
         let target = try #require(page.document.descendants.first { $0["id"] == "target" })
         let button = try #require(page.document.descendants.first { $0["id"] == "activate" })
 
@@ -279,7 +283,8 @@ import Testing
         )
         defer { page.close() }
         let session = BrowserSession()
-        try await page.prepare(session: session)
+        let now = ContinuousClock.now
+        try await page.prepare(session: session, now: { now })
         let target = try #require(page.document.descendants.first { $0["id"] == "target" })
         let state = try #require(page.document.descendants.first { $0["id"] == "state" })
         let button = try #require(page.document.descendants.first { $0["id"] == "activate" })
@@ -340,7 +345,8 @@ import Testing
         )
         defer { page.close() }
         let session = BrowserSession()
-        try await page.prepare(session: session)
+        let now = ContinuousClock.now
+        try await page.prepare(session: session, now: { now })
         let html = try #require(page.document.children.first { $0.tag == "html" })
         let video = try #require(page.document.descendants.first { $0["id"] == "video" })
         let button = try #require(page.document.descendants.first { $0["id"] == "activate" })
@@ -392,7 +398,8 @@ import Testing
         )
         defer { page.close() }
         let session = BrowserSession()
-        try await page.prepare(session: session)
+        let now = ContinuousClock.now
+        try await page.prepare(session: session, now: { now })
         let button = try #require(page.document.descendants.first { $0["id"] == "activate" })
 
         page.fullscreenViewportDidSettle(false)
@@ -418,6 +425,7 @@ import Testing
                 #target {
                     min-width:500px; max-width:20px; min-height:400px; max-height:10px;
                     transform:translate(40px, 30px); border:9px solid red; padding:7px;
+                    border-radius:40px;
                 }
                 </style>
                 <iframe id=target></iframe><button id=activate>Start</button>
@@ -439,7 +447,8 @@ import Testing
         )
         defer { page.close() }
         let session = BrowserSession()
-        try await page.prepare(session: session)
+        let now = ContinuousClock.now
+        try await page.prepare(session: session, now: { now })
         let target = try #require(page.document.descendants.first { $0["id"] == "target" })
         let button = try #require(page.document.descendants.first { $0["id"] == "activate" })
 
@@ -447,6 +456,9 @@ import Testing
         #expect(page.title == "true")
         let result = page.layout(viewport: CGSize(width: 320, height: 180))
         #expect(result.frames[ObjectIdentifier(target)] == CGRect(x: 0, y: 0, width: 320, height: 180))
+        // The rounded corner shows the backdrop, which belongs to the same element.
+        let corner = result.hitRegions.last { $0.contains(CGPoint(x: 1, y: 1)) }
+        #expect(corner?.nodeID == ObjectIdentifier(target))
     }
 
     @Test func documentElementFullscreenPreservesRootAuthorGeometry() async throws {
@@ -468,7 +480,8 @@ import Testing
         )
         defer { page.close() }
         let session = BrowserSession()
-        try await page.prepare(session: session)
+        let now = ContinuousClock.now
+        try await page.prepare(session: session, now: { now })
         let button = try #require(page.document.descendants.first { $0["id"] == "activate" })
 
         try await requestFullscreen(using: button, in: page.document, page: page, session: session)

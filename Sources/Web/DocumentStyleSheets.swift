@@ -41,20 +41,20 @@ extension ScriptBridge {
         return root === document || root === framePage(rendering: node)?.document
     }
 
-    func invalidateLayout(rendering node: Node) {
+    func invalidateLayout(rendering node: Node, reason: String = "dom") {
         guard isInRenderedDocument(node) else {
             changedOutsideDocument()
             return
         }
         guard let page = framePage(rendering: node) else {
-            needsLayout = true
+            invalidateLayout(reason: reason)
             return
         }
         if let realm = page.scripts, realm !== self {
-            realm.needsLayout = true
+            realm.invalidateLayout(reason: reason)
         } else {
             page.authorSheets.invalidate()
-            page.clientGeometry?.invalidate()
+            page.clientGeometry?.invalidate(reason: reason)
         }
         frameContentChanged(page)
     }
@@ -132,11 +132,18 @@ final class DocumentStyleSheets {
         var inputs: [Input] = []
         var shadows: [ObjectIdentifier: Snapshot] = [:]
 
-        mutating func append(_ id: ObjectIdentifier, css: String, media: String, source: Sheet?) {
+        mutating func append(
+            _ id: ObjectIdentifier,
+            css: String,
+            media: String,
+            source: Sheet?,
+            implicitScopeRoot: ObjectIdentifier? = nil
+        ) {
             let content = StyleSheetContent(
                 css: css,
                 media: media.lowercased() == "all" ? "" : media,
-                imports: source?.imports
+                imports: source?.imports,
+                implicitScopeRoot: implicitScopeRoot
             )
             inputs.append(Input(identifier: id, content: content, source: source))
         }
@@ -346,7 +353,8 @@ final class DocumentStyleSheets {
             }
 
             let media = node["media"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            result.append(id, css: css, media: media, source: applied)
+            let scopeRoot = node.tag == "style" ? node.parent.map(ObjectIdentifier.init) : nil
+            result.append(id, css: css, media: media, source: applied, implicitScopeRoot: scopeRoot)
         }
         for sheet in adopted[ObjectIdentifier(root)] ?? [] where !sheet.disabled {
             result.append(ObjectIdentifier(sheet), css: sheet.text, media: sheet.media, source: nil)

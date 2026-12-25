@@ -540,4 +540,83 @@ import Testing
         #expect(field.controlValue == "ab")
         #expect(other.controlValue.isEmpty)
     }
+
+    @Test func editingHostAndDesignModeTypingFireBeforeInputAndInput() async throws {
+        let page = Page(
+            html: """
+                <div id="host" contenteditable>hi</div>
+                <div id="blocked" contenteditable="false">x</div>
+                <script>
+                  window.log = [];
+                  window.cancelNext = false;
+                  for (const id of ["host", "blocked"]) {
+                    const el = document.getElementById(id);
+                    el.addEventListener("beforeinput", e => {
+                      window.log.push([id, "before", e.inputType, e.data, e.bubbles, e.cancelable, e.composed].join(":"));
+                      if (window.cancelNext) e.preventDefault();
+                    });
+                    el.addEventListener("input", e => {
+                      window.log.push([id, "input", e.inputType, e.data, e.bubbles, e.cancelable, e.composed].join(":"));
+                    });
+                  }
+                  const err = (() => {
+                    try { void Object.getOwnPropertyDescriptor(Document.prototype, "designMode").get.call({}); return "ok"; }
+                    catch (e) { return e.name; }
+                  })();
+                  document.title = err;
+                </script>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        let viewport = CGSize(width: 320, height: 160)
+        try await page.prepare(session: session, viewport: LayoutViewport(size: viewport))
+        #expect(page.title == "TypeError")
+        let host = try #require(page.document.descendants.first { $0["id"] == "host" })
+        let blocked = try #require(page.document.descendants.first { $0["id"] == "blocked" })
+        func send(_ action: DocumentInput.Action) async throws {
+            let event = DocumentInput(documentID: ObjectIdentifier(page.document), action: action)
+            _ = try await page.runDueTask(session: session, input: event)
+        }
+        // Typing in contenteditable host inserts text and fires beforeinput then input.
+        try await send(.focus(ObjectIdentifier(host)))
+        try await send(.key(KeyboardEventDetails(key: "!", code: "Digit1"), down: true))
+        #expect(host.textContent == "hi!")
+        // Canceling beforeinput prevents mutation and input event.
+        try #require(page.scripts).evaluate("window.cancelNext = true", sourceName: "test")
+        try await send(.key(KeyboardEventDetails(key: "?", code: "Slash"), down: true))
+        #expect(host.textContent == "hi!")
+        // Backspace and Enter.
+        try #require(page.scripts).evaluate("window.cancelNext = false", sourceName: "test")
+        try await send(.key(KeyboardEventDetails(key: "Backspace", code: "Backspace"), down: true))
+        #expect(host.textContent == "hi")
+        try await send(.key(KeyboardEventDetails(key: "Enter", code: "Enter"), down: true))
+        #expect(host.children.last?.tag == "br")
+        // designMode="on" overrides contenteditable="false" and makes it editable and focusable.
+        try #require(page.scripts).evaluate(
+            "document.designMode = 'ON'; document.title = document.designMode + ':' + document.getElementById('blocked').isContentEditable;",
+            sourceName: "test"
+        )
+        #expect(page.title == "on:true")
+        try await send(.focus(ObjectIdentifier(blocked)))
+        try await send(.key(KeyboardEventDetails(key: "y", code: "KeyY"), down: true))
+        #expect(blocked.textContent == "xy")
+        try #require(page.scripts).evaluate("document.title = window.log.join('|')", sourceName: "test")
+        #expect(
+            page.title
+                == [
+                    "host:before:insertText:!:true:true:true",
+                    "host:input:insertText:!:true:false:true",
+                    "host:before:insertText:?:true:true:true",
+                    "host:before:deleteContentBackward::true:true:true",
+                    "host:input:deleteContentBackward::true:false:true",
+                    "host:before:insertLineBreak::true:true:true",
+                    "host:input:insertLineBreak::true:false:true",
+                    "blocked:before:insertText:y:true:true:true",
+                    "blocked:input:insertText:y:true:false:true",
+                ].joined(separator: "|")
+        )
+        #expect(page.diagnostics.isEmpty)
+    }
 }

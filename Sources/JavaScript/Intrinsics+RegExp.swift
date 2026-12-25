@@ -25,7 +25,7 @@ final class JSRegExpIntrinsics {
     final class FlagGetters {
         struct Entry {
             let name: String
-            let key: PackedASCII?
+            let key: JSPropertyKey
             let letter: Character
             let function: JSObject
         }
@@ -38,9 +38,9 @@ final class JSRegExpIntrinsics {
 
         func unchanged(on prototype: JSObject) -> Bool {
             entries.allSatisfy { entry in
-                guard let key = entry.key,
-                    case .accessor(let getter, _) = prototype.storage.lookupPacked(key)?.slot
-                else { return false }
+                guard case .accessor(let getter, _) = prototype.storedProperty(entry.key)?.slot else {
+                    return false
+                }
                 return getter === entry.function
             }
         }
@@ -52,12 +52,55 @@ final class JSRegExpIntrinsics {
     weak var flags: JSObject?
     weak var flagGetters: FlagGetters?
 
+    /// The slots of the properties that a match uses, on prototypes of one shape.
+    private struct Places {
+        var shape: UInt32 = .max
+        var match: UInt32 = 0
+        var exec: UInt32 = 0
+        var flags: UInt32 = 0
+        /// In the order of the entries of the table.
+        var getters: [UInt32] = []
+    }
+
+    private var places = Places()
+
     func canMatch(_ prototype: JSObject, symbol: JSSymbol) -> Bool {
-        guard case .data(.object(let method)) = prototype.symbolStorage[symbol]?.slot, method === match,
-            case .data(.object(let function)) = prototype.storage["exec"]?.slot, function === exec,
-            case .accessor(let getter?, _) = prototype.storage["flags"]?.slot, getter === flags
-        else { return false }
-        return flagGetters?.unchanged(on: prototype) == true
+        guard let flagGetters else { return false }
+        if prototype.shapeID != places.shape {
+            guard let found = findPlaces(on: prototype, symbol, flagGetters) else { return false }
+            places = found
+        }
+        func holds(_ slot: UInt32, _ function: JSObject?) -> Bool {
+            guard case .object(let object) = prototype.cachedValue(at: slot) else { return false }
+            return object === function
+        }
+        guard holds(places.match, match), holds(places.exec, exec), holds(places.flags, flags) else {
+            return false
+        }
+        let entries = flagGetters.entries
+        return entries.indices.allSatisfy { holds(places.getters[$0], entries[$0].function) }
+    }
+
+    /// Nil if a property is missing or changed between data and accessor.
+    private func findPlaces(on prototype: JSObject, _ symbol: JSSymbol, _ getters: FlagGetters) -> Places? {
+        func slot(_ key: JSPropertyKey, isAccessor: Bool) -> UInt32? {
+            guard let property = prototype.exposedProperty(JSShapeKey(key)),
+                isAccessor ? property.attributes.contains(.accessor) : property.attributes.isData
+            else { return nil }
+            return property.slot
+        }
+        guard let match = slot(.symbol(symbol), isAccessor: false),
+            let exec = slot("exec", isAccessor: false), let flags = slot("flags", isAccessor: true)
+        else { return nil }
+        let slots = getters.entries.compactMap { slot($0.key, isAccessor: true) }
+        guard slots.count == getters.entries.count else { return nil }
+        return Places(
+            shape: prototype.observedShapeID(absence: false) ?? .max,
+            match: match,
+            exec: exec,
+            flags: flags,
+            getters: slots
+        )
     }
 }
 
@@ -122,7 +165,7 @@ extension JSInterpreter {
     /// `RegExpAlloc`.
     private func allocateRegExp(prototype: JSObject) -> JSObject {
         let object = makeObject(prototype: prototype, kind: .regExp)
-        object.initializeProperties(initialRegExpProperties)
+        object.initializeStored(realm.shapes.regExp, CollectionOfOne(.number(0)))
         return object
     }
 
@@ -266,11 +309,6 @@ extension JSInterpreter {
                 if flags.contains(.hasIndices) { pairs.append(.undefined) }
             }
         }
-        let result = makeArray(values)
-        result.initializeProperties(initialMatchProperties)
-        _ = result.storage.withValue("index") { $0.slot = .data(.number(Double(captures[0]))) }
-        _ = result.storage.withValue("input") { $0.slot = .data(.string(text)) }
-
         // A name that several groups share stands for the one that took part in the match.
         func namedGroups(_ source: [JSValue]) throws -> JSValue {
             var groups: JSObject?
@@ -285,7 +323,14 @@ extension JSInterpreter {
             }
             return groups.map(JSValue.object) ?? .undefined
         }
-        if program.groupCount > 0 { result.storage["groups"]?.slot = .data(try namedGroups(values)) }
+        let result = makeArray(values)
+        result.initializeStored(
+            realm.shapes.matchResult,
+            [
+                .number(Double(captures[0])), .string(text),
+                program.groupCount > 0 ? try namedGroups(values) : .undefined,
+            ]
+        )
         if flags.contains(.hasIndices) {
             let indices = makeArray(pairs)
             try createDataProperty(indices, "groups", try namedGroups(pairs))
@@ -513,15 +558,15 @@ extension JSInterpreter {
                     if object === prototype { return .undefined }
                     throw JSError.type("RegExp.prototype.\(name) requires a regular expression")
                 }
-                return .init(name: name, key: name.packedASCII, letter: letter, function: function)
+                return .init(name: name, key: .string(name), letter: letter, function: function)
             }
         )
         regExpIntrinsics.flagGetters = getters
         regExpIntrinsics.flags = accessor("flags") { interpreter, this, _, _ in
             let object = try regExp(this, "flags")
-            // RegExpAlloc installs a non-configurable lastIndex. With no other
-            // own names, unchanged intrinsic getters can read the flags together.
-            if let state = object.regExp, object.prototype === prototype, object.storage.count == 1,
+            // Without another own property, unchanged intrinsic getters can read the flags together.
+            if let state = object.regExp, object.prototype === prototype,
+                object.shape === interpreter.realm.shapes.regExp,
                 getters.unchanged(on: prototype)
             {
                 return .string(state.flagText)

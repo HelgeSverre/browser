@@ -10,6 +10,7 @@ The [brief](brief.md) separates data extraction, browser behavior and visual ver
 | [W3C Webref](webref.md) | Curated CSS, element and IDL fragments | Link partial interfaces, preserve unknown names | 🟢 |
 | [HTML](html.md) | WHATWG entities | State transitions, insertion modes, tree recovery | 🟢 |
 | [ECMA-262](ecma.md) | Grammar references and Test262 pilot | Parse and evaluate with host-defined bindings | 🟢 |
+| [Script engine speed](js-engine-speed.md) | Cycles per benchmark section in eight engines | Object shapes, smaller objects, flat bytecode and full compile coverage, in that order | 🟢 measurements, 🟡 predicted gains |
 | [CSS values](values.md) | Unit and color grammar | Resolve per element and containing block | 🟢 |
 | [CSS Fonts](fonts.md), [Text](inline.md), [metrics](font-metrics.md), [coverage](text-coverage.md) and [individual glyphs](glyph-coverage.md) | Page font bytes, advances | Shape with CoreText and place lines in Swift | 🟡 raster parity |
 | [Grid](grid.md), [Flex](flex.md), [inline baselines](vertical-layout.md), [Tables](table.md) | Track, item and cell constraints | Separate sizing and placement per formatting context | 🟢 algorithms, 🟡 coverage |

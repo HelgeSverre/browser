@@ -224,10 +224,11 @@ package struct CSSAnimationEffect: Equatable, Sendable {
             before: timingSample.beforeFlag,
             underlying: underlying
         )
+        let isFontSize = canonical == "font-size"
         let value = CSSInterpolation.interpolate(
             property: canonical,
-            from: interval.from,
-            to: interval.to,
+            from: isFontSize ? context.computedFontSize(interval.from) : interval.from,
+            to: isFontSize ? context.computedFontSize(interval.to) : interval.to,
             progress: interval.eased,
             context: context
         )

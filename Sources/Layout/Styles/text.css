@@ -1,0 +1,106 @@
+/* Headings, links and text-level elements. */
+
+h1 {
+    font-size: 2em;
+    margin-top: .67em;
+    margin-bottom: .67em;
+}
+
+h2 {
+    font-size: 1.5em;
+    margin-top: .83em;
+    margin-bottom: .83em;
+}
+
+h3 {
+    font-size: 1.17em;
+    margin-top: 1em;
+    margin-bottom: 1em;
+}
+
+h4 {
+    margin-top: 1.33em;
+    margin-bottom: 1.33em;
+}
+
+h5 {
+    font-size: .83em;
+    margin-top: 1.67em;
+    margin-bottom: 1.67em;
+}
+
+h6 {
+    font-size: .67em;
+    margin-top: 2.33em;
+    margin-bottom: 2.33em;
+}
+
+th, h1, h2, h3, h4, h5, h6 {
+    font-weight: bold;
+}
+
+strong, b {
+    font-weight: bolder;
+}
+
+i, em, address, cite, dfn, var {
+    font-style: italic;
+}
+
+small {
+    font-size: smaller;
+}
+
+big {
+    font-size: larger;
+}
+
+sub {
+    font-size: smaller;
+    vertical-align: sub;
+}
+
+sup {
+    font-size: smaller;
+    vertical-align: super;
+}
+
+mark {
+    background-color: yellow;
+    color: black;
+}
+
+a[href] {
+    color: #0000ee;
+    text-decoration: underline;
+}
+
+svg a[href] {
+    color: inherit;
+    text-decoration: none;
+}
+
+u, ins {
+    text-decoration: underline;
+}
+
+s, strike, del {
+    text-decoration: line-through;
+}
+
+abbr[title],
+acronym[title] {
+    text-decoration: underline dotted;
+}
+
+pre, code, kbd, samp, tt {
+    font-family: monospace;
+}
+
+pre {
+    white-space: pre;
+}
+
+nobr {
+    white-space: nowrap;
+}

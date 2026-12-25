@@ -68,7 +68,13 @@ private struct ValueInspector {
                 let count = index - next
                 if count > 0 { fields.append(count == 1 ? "<empty>" : "<\(count) empty>") }
             }
-            for index in object.storage.keys.compactMap(JSObject.arrayIndex).sorted() {
+            var indexes: [Int] = []
+            object.forEachStored { key, _ in
+                if case .string(let name) = key, let index = JSObject.arrayIndex(name) {
+                    indexes.append(index)
+                }
+            }
+            for index in indexes.sorted() {
                 appendHoles(before: index)
                 if let property = object.ownProperty(String(index)) { fields.append(render(property.slot)) }
                 next = index + 1
@@ -94,7 +100,7 @@ private struct ValueInspector {
 
 extension JSObject {
     func dataString(_ name: String) -> String? {
-        guard case .data(.string(let text)) = storage[name]?.slot else { return nil }
+        guard case .data(.string(let text)) = storedProperty(.string(name))?.slot else { return nil }
         return text.text
     }
 }

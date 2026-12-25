@@ -107,6 +107,21 @@ public struct JSString: Hashable, Sendable, ExpressibleByStringLiteral, CustomSt
 
     public init(stringLiteral text: String) { self.init(text) }
 
+    /// The ASCII text of at most `capacity` characters that `write` produces.
+    init(asciiCapacity capacity: Int, _ write: (inout ASCIIWriter) -> Void) {
+        storage = withUnsafeTemporaryAllocation(of: UInt8.self, capacity: capacity) { buffer in
+            var writer = ASCIIWriter(buffer: buffer)
+            write(&writer)
+            let count = writer.count
+            guard count > 0, count <= 16 else {
+                return .ascii(String(decoding: writer.written, as: UTF8.self))
+            }
+            var packed = PackedASCII()
+            for index in stride(from: count - 1, through: 0, by: -1) { packed.prepend(buffer[index]) }
+            return .packed(packed.word0, packed.word1, packed.length)
+        }
+    }
+
     public init(utf16 units: some Collection<UInt16>) {
         // Slices such as capture ranges need their own code-unit buffer
         // only when the code units cannot be represented by a Swift String.
@@ -157,6 +172,19 @@ public struct JSString: Hashable, Sendable, ExpressibleByStringLiteral, CustomSt
     }
 
     public var description: String { text }
+
+    /// Calls `body` with the UTF-8 of `text`.
+    func withUTF8<Result>(_ body: (UnsafeBufferPointer<UInt8>) throws -> Result) rethrows -> Result {
+        if case .packed(let word0, let word1, let length) = storage {
+            return try withUnsafeBytes(of: (word0.littleEndian, word1.littleEndian)) { bytes in
+                try bytes.withMemoryRebound(to: UInt8.self) {
+                    try body(UnsafeBufferPointer(rebasing: $0[..<Int(length)]))
+                }
+            }
+        }
+        var text = text
+        return try text.withUTF8(body)
+    }
 
     var asciiText: String? {
         switch storage {

@@ -28,10 +28,11 @@ final class JSIterationState {
 
 extension JSInterpreter {
     func iteratorResult(_ value: JSValue, done: Bool) -> JSValue {
-        let result = makeObject()
-        result.defineOwn("value", JSProperty(slot: .data(value)))
-        result.defineOwn("done", JSProperty(slot: .data(.boolean(done))))
-        return .object(result)
+        let slotClass = JSSlotBuffer.sizeClass(for: 2)
+        let slots = JSSlotBuffer.allocate(slotClass)
+        slots.initialize(to: value)
+        (slots + 1).initialize(to: .boolean(done))
+        return .object(makeObject(shape: realm.shapes.iteratorResult, slots, slotClass))
     }
 
     private func symbolMethod(_ object: JSObject, _ symbol: JSSymbol, _ function: JSObject) {

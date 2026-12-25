@@ -57,9 +57,14 @@ package final class DataTransfer {
     package private(set) var mode: Mode = .readWrite
     package private(set) var revision = 0
     package var dropEffect = "none"
-    package var effectAllowed = "uninitialized"
+    package var effectAllowed = "none"
 
     package init() {}
+
+    package init(dragFiles files: [FileItem]) {
+        mode = .protected
+        for file in files { append(.file(file)) }
+    }
 
     fileprivate init(paste text: String) {
         mode = .readOnly
@@ -87,7 +92,6 @@ package final class DataTransfer {
     }
 
     package var types: [String] {
-        guard mode != .protected else { return [] }
         var result: [String] = []
         var hasFiles = false
         for item in items {
@@ -246,7 +250,22 @@ package final class DataTransfer {
         revision += 1
     }
 
-    fileprivate func disconnect() {
+    package func setMode(_ next: Mode) {
+        guard mode != next else { return }
+        mode = next
+        revision += 1
+    }
+
+    package func replaceFiles(_ files: [FileItem]) {
+        items.removeAll {
+            if case .file = $0.entry { return true }
+            return false
+        }
+        for file in files { append(.file(file)) }
+        revision += 1
+    }
+
+    package func disconnect() {
         mode = .protected
         items.removeAll()
         revision += 1
