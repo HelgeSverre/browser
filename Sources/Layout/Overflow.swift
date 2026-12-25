@@ -1,3 +1,4 @@
+import CSS
 import DOM
 import Foundation
 import Graphics
@@ -49,7 +50,7 @@ struct Overflow {
     let allowsWheelX: Bool
     let allowsWheelY: Bool
 
-    init(style: [String: String], node: Node) {
+    init(style: ComputedStyle, node: Node) {
         let x = style["overflow-x"] ?? "visible"
         let y = style["overflow-y"] ?? "visible"
         // The private editor clips and scrolls even with visible outer overflow.

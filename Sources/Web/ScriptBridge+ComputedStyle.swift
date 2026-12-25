@@ -79,7 +79,7 @@ extension ScriptBridge {
             guard let self, let node else { return [] }
             // Loops over a style read the names once per index, so only the element's own are sorted.
             return CSSResolvedStyle.longhands
-                + computedStyle(node, pseudo).keys.filter { $0.hasPrefix("--") }.sorted()
+                + computedStyle(node, pseudo).customProperties.keys.sorted()
         }
         return ComputedStyleReader(names: names, value: read)
     }
@@ -103,7 +103,7 @@ extension ScriptBridge {
 
     /// CSS Display 3 §2.7: floats, absolutely positioned boxes, the root element and the items of a
     /// flex or grid container are block-level.
-    private func blockified(_ display: String, of node: Node, style: [String: String]) -> String {
+    private func blockified(_ display: String, of node: Node, style: ComputedStyle) -> String {
         guard display.hasPrefix("inline") else { return display }
         let position = style["position"] ?? "static"
         let isBlockLevel =
@@ -124,7 +124,7 @@ extension ScriptBridge {
         _ property: String,
         of node: Node,
         pseudo: String?,
-        style: [String: String],
+        style: ComputedStyle,
         usesLayout: Bool
     ) -> String {
         let box = { [weak self] in self?.clientGeometry?.usedBox(for: node, pseudoElement: pseudo) }
