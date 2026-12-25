@@ -848,4 +848,84 @@ import Testing
         // fit-content inside the 40px anchor clamps to max(min-content, 40) < max-content.
         #expect(blockFit.width >= 40 && blockFit.width < blockMax.width)
     }
+
+    @Test(
+        "align-content aligns block container flow vertically and respects safe overflow",
+        arguments: [
+            ("start", 100, 20, 0),
+            ("flex-start", 100, 20, 0),
+            ("normal", 100, 20, 0),
+            ("baseline", 100, 20, 0),
+            ("first baseline", 100, 20, 0),
+            ("center", 100, 20, 40),
+            ("end", 100, 20, 80),
+            ("flex-end", 100, 20, 80),
+            ("last baseline", 100, 20, 80),
+            ("center", 40, 100, 0),
+            ("safe center", 40, 100, 0),
+            ("unsafe center", 40, 100, -30),
+            ("unsafe end", 40, 100, -60),
+        ]
+    )
+    func blockAlignContent(
+        align: String,
+        containerHeight: Int,
+        childHeight: Int,
+        expectedTop: CGFloat
+    ) throws {
+        let document = HTMLParser.parse("<main><p></p></main>")
+        let child = try #require(document.descendants.first { $0.tag == "p" })
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body, p { margin:0 }
+                main { width:120px; height:\(containerHeight)px; align-content:\(align) }
+                p { height:\(childHeight)px }
+                """,
+            viewport: CGSize(width: 240, height: 240)
+        )
+        #expect(result.frames[ObjectIdentifier(child)]?.minY == expectedTop)
+    }
+
+    @Test("Block align-content respects padding/border, skips auto height, and leaves abspos anchored")
+    func blockAlignContentBoundaries() throws {
+        let document = HTMLParser.parse(
+            """
+            <main><p></p><b id="top"></b><b id="bottom"></b></main>
+            <section><span id="auto"></span></section>
+            <div id="flex"><div id="item"><span id="stretched"></span></div></div>
+            """
+        )
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body, p, span { margin:0; display:block }
+                main { position:relative; width:100px; height:100px; padding:10px; border:5px solid; align-content:center }
+                p { height:20px }
+                #top, #bottom { position:absolute; left:0; width:10px; height:10px }
+                #top { top:0 }
+                #bottom { bottom:0 }
+                section { width:100px; align-content:center }
+                #auto { height:20px }
+                #flex { display:flex; width:100px; height:100px }
+                #item { width:100px; align-content:center }
+                #stretched { height:20px }
+                """,
+            viewport: CGSize(width: 240, height: 320)
+        )
+        func frame(_ id: String) throws -> CGRect {
+            let node = try #require(document.descendants.first { $0.tag == id || $0["id"] == id })
+            return try #require(result.frames[ObjectIdentifier(node)])
+        }
+
+        // Content box spans y=15..115; centered 20px child sits at y=55..75.
+        #expect(try frame("p").minY == 55)
+        // Abspos children remain anchored to the padding box (y=5..125).
+        #expect(try frame("top").minY == 5)
+        #expect(try frame("bottom").maxY == 125)
+        // Auto-height container has zero free space.
+        #expect(try frame("auto").minY == frame("section").minY)
+        // Stretched block flex item recomputes flowOffsetY instead of reusing unaligned layout.
+        #expect(try frame("stretched").minY - frame("item").minY == 40)
+    }
 }
