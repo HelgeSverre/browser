@@ -1603,7 +1603,11 @@ final class Engine {
         for index in box.children.indices {
             box.children[index] = reflow(box.children[index], parent: box, rebuilding: element)
         }
-        if flattened { prepareFormattingChildren(of: box) }
+        if flattened {
+            prepareFormattingChildren(of: box)
+        } else {
+            blockifyItems(of: box)
+        }
         return box
     }
 
@@ -1787,6 +1791,16 @@ final class Engine {
             box.children = box.children.flatMap { $0.display == "contents" ? $0.children : [$0] }
         }
         if box.display != "contents" { fixupTableChildren(of: box) }
+        blockifyItems(of: box)
+    }
+
+    /// CSS Display 3 §2.7. The items of a flex or grid container are block-level. The other
+    /// inline-level values only differ from their block-level counterparts on a line.
+    private func blockifyItems(of box: Box) {
+        guard box.isFlex || box.isGrid else { return }
+        for item in box.children where item.display == "inline" && !item.outOfFlow {
+            if item.node.tag != "#text", item.node.tag != "br" { item.display = "block" }
+        }
     }
 
     private func hasViewportTypography(_ cascaded: ComputedStyle) -> Bool {
@@ -2590,14 +2604,15 @@ final class Engine {
         var right = child.value("right", w)
         var top = child.value("top", h)
         let bottom = child.value("bottom", h)
+        let isStatic = (x: left == nil && right == nil, y: top == nil && bottom == nil)
         if !parent.isFlex {
             let place = child.staticPosition(in: parent, content: content)
             let origin = fixed ? CGPoint(x: content.minX, y: content.minY) : .zero
-            if left == nil, right == nil {
+            if isStatic.x {
                 let x = origin.x + place.point.x - area.minX
                 if place.startsAtRight { right = w - x } else { left = x }
             }
-            if top == nil, bottom == nil { top = origin.y + place.point.y - area.minY }
+            if isStatic.y { top = origin.y + place.point.y - area.minY }
         }
         layoutOutOfFlow(child, in: area.size, insets: (left, right, top, bottom))
         var resolvedMargin = margin
@@ -2639,7 +2654,7 @@ final class Engine {
         child.margin = resolvedMargin
         child.preparedState = nil
         var staticOrigin = CGPoint.zero
-        if parent.isFlex, (left == nil && right == nil) || (top == nil && bottom == nil) {
+        if parent.isFlex, isStatic.x || isStatic.y {
             staticOrigin = staticFlexOffset(of: child, in: parent, size: content.size)
             if fixed {
                 staticOrigin.x += content.minX
@@ -2655,5 +2670,10 @@ final class Engine {
             ?? bottom.map { area.maxY - $0 - child.frame.height - resolvedMargin.bottom }
             ?? (staticOrigin.y + resolvedMargin.top)
         child.frame.origin = CGPoint(x: x, y: y)
+        if parent.isGrid, !child.isTopLayer {
+            let shift = staticGridOffset(of: child, in: parent, size: content.size)
+            if isStatic.x { child.frame.origin.x += shift.x }
+            if isStatic.y { child.frame.origin.y += shift.y }
+        }
     }
 }

@@ -1381,6 +1381,27 @@ extension Engine {
         }
     }
 
+    /// CSS Grid §9.2. The static position aligns the margin box as the only item in the content
+    /// box. Returns the distance from the start corner.
+    func staticGridOffset(of child: Box, in box: Box, size: CGSize) -> CGPoint {
+        func offset(_ axis: GridAxis, free: Double) -> Double {
+            // An overflow position such as `safe` can precede the value.
+            let alignment = splitWhitespace(gridSelf(child, axis: axis, container: box).lowercased()).last
+            if axis == .column, box["direction"] == "rtl" {
+                switch alignment {
+                case "left": return -free
+                case "right": return 0
+                default: return -gridAlignOffset(alignment ?? "", available: free, used: 0)
+                }
+            }
+            return gridAlignOffset(alignment ?? "", available: free, used: 0)
+        }
+        return CGPoint(
+            x: offset(.column, free: size.width - child.frame.width - child.margin.horizontal),
+            y: offset(.row, free: size.height - child.frame.height - child.margin.vertical)
+        )
+    }
+
     fileprivate func gridAreas(_ template: String) -> [String: GridPlacement] {
         var cells: [String: [GridCell]] = [:]
         for (row, text) in cssStrings(in: template).enumerated() {

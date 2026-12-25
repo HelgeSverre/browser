@@ -17,6 +17,8 @@ public struct DecodedImage {
     public package(set) var naturalSize: CGSize
     package let cropSource: CGImage?
     package var hasIntrinsicDimensions = true
+    /// Whether `naturalSize` has the proportions of the source.
+    package var hasNaturalRatio = true
     package var rasterize: ((CGSize) -> CGImage?)?
     package var videoFrame: VideoFrameProvider?
 

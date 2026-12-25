@@ -83,8 +83,13 @@ extension Engine {
         let margin = box.margin
         let available = area.width - (insets.left ?? 0) - (insets.right ?? 0) - margin.horizontal
         // Insets position a replaced element without stretching it.
-        if box.isReplaced || box.node.tag == "img" {
-            layout(box, width: area.width, height: area.height, availableWidth: max(0, available))
+        if box.isReplaced {
+            layout(
+                box,
+                width: area.width,
+                height: area.height,
+                forcedWidth: replacedWidth(of: box, in: area, available: max(0, available))
+            )
             return
         }
         var height: Double?
@@ -120,6 +125,53 @@ extension Engine {
             forcedWidth: box.clampWidth(used, in: area.width, defaultMax: used),
             forcedHeight: height
         )
+    }
+}
+
+extension Engine {
+    /// CSS 2 §10.3.8 and §10.4. An automatic width is the natural width, however little space there
+    /// is, and the limits of the height apply through the ratio. Nil if a specified size sets it.
+    private func replacedWidth(of box: Box, in area: CGSize, available: Double) -> Double? {
+        guard intrinsicKeywordWidth(of: box, width: area.width, available: available) == nil,
+            box.dimension("width", area.width) == nil
+        else { return nil }
+        let ratio = box.preferredRatio
+        let hasHeight = box.dimension("height", area.height) != nil
+        if ratio != nil, hasHeight { return nil }
+        let natural = box.naturalDimensions?.size.width ?? box.embeddedViewportSize?.width ?? 0
+        let width = box.fillsAvailableWidth ? available : natural + box.extras.width
+        let limits = box.widthLimits(in: area.width)
+        guard let ratio, !hasHeight else {
+            return max(limits.lowerBound, min(width, limits.upperBound))
+        }
+        let heights = box.heightLimits(in: area.height)
+        let minimum = max(
+            limits.lowerBound,
+            min(ratio.width(forHeight: heights.lowerBound), limits.upperBound)
+        )
+        let maximum = min(
+            limits.upperBound,
+            max(ratio.width(forHeight: heights.upperBound), limits.lowerBound)
+        )
+        return max(minimum, min(width, maximum))
+    }
+}
+
+extension Box {
+    /// CSS 2 §10.3.2. A replaced element with a natural ratio but no natural size, such as an SVG
+    /// image that only has a `viewBox`.
+    var fillsAvailableWidth: Bool {
+        guard isReplaced, naturalDimensions?.ratio != nil else { return false }
+        if node.tag == "svg" {
+            return ["width", "height"].allSatisfy { axis in
+                guard let raw = node[axis], let value = svgPresentationValue(raw, for: axis) else {
+                    return true
+                }
+                return value.contains("%") || lengths.resolve(value, basis: 0) == nil
+            }
+        }
+        guard canvasSize == nil, let image else { return false }
+        return !image.hasIntrinsicDimensions && image.hasNaturalRatio
     }
 }
 

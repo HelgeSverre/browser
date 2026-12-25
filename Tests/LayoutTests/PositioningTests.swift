@@ -22,13 +22,13 @@ struct PositioningTests {
         let document: Node
         let engine: LayoutEngine
 
-        init(_ body: String) {
+        init(_ body: String, images: [String: CGImage] = [:]) {
             document = HTMLParser.parse("<body>\(body)</body>")
             engine = LayoutEngine(
                 document,
                 css: PositioningTests.css,
                 viewport: CGSize(width: 300, height: 200),
-                images: [:],
+                images: images,
                 fonts: [:]
             )
         }
@@ -111,6 +111,7 @@ struct PositioningTests {
         // Without a line box the containing block has no size, but it keeps its place.
         let empty = Page("<p></p><a style='position:relative'><i style='bottom:0;left:0'></i></a>")
         #expect(try empty.rect("i") == CGRect(x: 0, y: 12, width: 8, height: 8))
+        #expect(try empty.rect("a") == CGRect(x: 0, y: 20, width: 0, height: 0))
     }
 
     @Test("A wrapped inline containing block runs from its first to its last fragment")
@@ -154,6 +155,45 @@ struct PositioningTests {
             $0.contains(CGPoint(x: word.minX + 1, y: 24))
         }
         #expect(try hit?.nodeID == moved.id("u"))
+    }
+
+    @Test(
+        "An inline element that is a flex or grid item is positioned as a block",
+        arguments: ["flex", "inline-flex", "grid", "inline-grid"]
+    )
+    func relativeItemOffset(display: String) throws {
+        let page = Page(
+            """
+            <section style="display:\(display)">
+              <a style="position:relative;left:5px;top:3px;font-size:5vw">ab</a>
+              <u style="will-change:transform"><i style="position:fixed;left:6px;top:4px"></i></u>
+            </section>
+            """
+        )
+        for width in [300.0, 200] {
+            page.engine.resize(to: CGSize(width: width, height: 200))
+            let container = try page.rect("section")
+            #expect(try page.rect("a").minX == container.minX + 5)
+            #expect(try page.rect("a").minY == container.minY + 3)
+            let block = try page.rect("u")
+            #expect(try page.rect("i").origin == CGPoint(x: block.minX + 6, y: block.minY + 4))
+        }
+    }
+
+    @Test(
+        "A static position in a grid container follows the alignment of the box",
+        arguments: [
+            ("", 10, 0), ("place-items:center", 56, 26), ("justify-items:end", 102, 0),
+            ("align-items:end", 10, 52), ("align-items:safe center", 10, 26),
+            ("direction:rtl", 102, 0), ("direction:rtl;justify-items:end", 10, 0),
+            ("direction:rtl;justify-items:left", 10, 0),
+        ]
+    )
+    func staticPositionInGrid(style: String, x: Int, y: Int) throws {
+        let page = Page(
+            "<section style='display:grid;width:100px;height:60px;padding:0 10px;\(style)'><i></i></section>"
+        )
+        #expect(try page.rect("i") == CGRect(x: x, y: y, width: 8, height: 8))
     }
 
     @Test("A relative offset does not move the baseline of the surrounding inline block")
@@ -230,6 +270,11 @@ struct PositioningTests {
         "Insets, limits and ratios size an absolutely positioned box",
         arguments: [
             ("<svg width=30 height=40 style='inset:0'></svg>", 0, 0, 30, 40),
+            ("<svg style='left:10px'></svg>", 10, 0, 300, 150),
+            // A ratio without a size fills the space that the insets and margins leave.
+            ("<svg viewBox='0 0 2 1' style='inset:0'></svg>", 0, 0, 100, 50),
+            ("<svg viewBox='0 0 2 1' style='left:10px;margin:0 5px'></svg>", 15, 0, 80, 40),
+            ("<svg viewBox='0 0 2 1' style='inset:0;max-height:50%'></svg>", 0, 0, 60, 30),
             ("<svg width=30 height=40 style='inset:0;margin:auto'></svg>", 35, 10, 30, 40),
             ("<svg width=30 height=40 style='inset:0 0 0 auto'></svg>", 70, 0, 30, 40),
             ("<s style='inset:0'></s>", 0, 0, 100, 60),
@@ -252,5 +297,65 @@ struct PositioningTests {
         )
         let rect = try page.rect(markup.hasPrefix("<svg") ? "svg" : "s")
         #expect(rect.integral == CGRect(x: x, y: y, width: width, height: height))
+    }
+
+    @Test(
+        "The available space does not shrink an absolutely positioned image",
+        arguments: [
+            ("left:80px", 80, 0, 40, 20), ("left:100%", 100, 0, 40, 20), ("right:80px", -20, 0, 40, 20),
+            ("left:80px;max-width:30%", 80, 0, 30, 15), ("left:80px;height:10px", 80, 0, 20, 10),
+            // The height limits apply to the width through the ratio.
+            ("left:0;max-height:10px", 0, 0, 20, 10), ("left:0;min-height:40px", 0, 0, 80, 40),
+            ("left:0;min-height:40px;max-width:50px", 0, 0, 50, 40),
+        ]
+    )
+    func absoluteImage(style: String, x: Int, y: Int, width: Int, height: Int) throws {
+        let context = CGContext(
+            data: nil,
+            width: 40,
+            height: 20,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )
+        let image = try #require(context?.makeImage())
+        let page = Page(
+            """
+            <section style="position:relative;width:100px;height:60px">
+              <img src="image" style="position:absolute;top:0;\(style)"></section>
+            """,
+            images: ["image": image]
+        )
+        #expect(try page.rect("img") == CGRect(x: x, y: y, width: width, height: height))
+    }
+
+    @Test("Insets stretch an image element that shows no image")
+    func absoluteMissingImage() throws {
+        let page = Page(
+            """
+            <section style="position:relative;width:100px;height:60px">
+              <img alt="text" style="position:absolute;inset:0"></section>
+            """
+        )
+        #expect(try page.rect("img") == CGRect(x: 0, y: 0, width: 100, height: 60))
+    }
+
+    @Test("A box extends the scrollable area of its containing block, outside other scroll containers")
+    func bypassedOverflow() throws {
+        let content =
+            "<div style='overflow:auto;height:20px'><u><i style='left:100px;top:60px'></i></u></div>"
+        let nested = Page(
+            "<section style='position:relative;overflow:auto;width:50px;height:30px'>\(content)</section>"
+        )
+        let boxes = nested.engine.clientBoxes(scroll: 0)
+        #expect(try boxes[nested.id("section")]?.scrollSize == CGSize(width: 108, height: 68))
+        #expect(try boxes[nested.id("div")]?.scrollSize == CGSize(width: 50, height: 20))
+
+        let page = Page("<div style='overflow:hidden;height:20px'><i style='top:0;height:900px'></i></div>")
+        #expect(page.engine.contentHeight == 900)
+        let text = Page("<div style='overflow:hidden;height:20px'><i style='top:40px'>x</i></div>").engine
+        let regions = text.contentRegions(in: text.paint(scroll: 0), scroll: 0)
+        #expect(regions.map(\.node.tag) == ["i"])
     }
 }

@@ -30,6 +30,7 @@ package enum SVGImage {
         guard let bitmap = rasterizeStandalone(node, size: preview) else { return nil }
         var image = DecodedImage(bitmap: bitmap, naturalSize: size)
         image.hasIntrinsicDimensions = node["width"] != nil || node["height"] != nil
+        image.hasNaturalRatio = image.hasIntrinsicDimensions || SVGViewBox(node["viewBox"]) != nil
         var cached: CGImage?
         image.rasterize = { target in
             if let cached, CGFloat(cached.width) == target.width, CGFloat(cached.height) == target.height {

@@ -153,7 +153,12 @@ extension Box {
             guard !box.isGenerated, box.node.tag != "#text" else { return }
             let space = parent.translated(by: box)
             let local = box.positionedFrame(at: point, parentSize: parentSize)
-            let pageBounds = space.map(local)
+            // An inline containing block without a line box still has a place.
+            let place =
+                box.isInlineContainer
+                ? box.inlineFragments.map { $0.first.offsetBy(dx: local.minX, dy: local.minY) } : nil
+            let border = place ?? local
+            let pageBounds = space.map(border)
             let boxTransform: Transform3D
             if let live = box.resolvedTransformEffect(in: pageBounds, parentPerspective: parentPerspective) {
                 let sampled = live.sample(time).transform
@@ -167,7 +172,7 @@ extension Box {
                 : (boxTransform.projectedBounds(of: pageBounds) ?? pageBounds)
             var offsets = offsets
             if box.isViewportFixed || box.isTopLayer { offsets.scroll = .zero }
-            let layout = local.offsetBy(dx: offsets.scroll.x, dy: offsets.scroll.y)
+            let layout = border.offsetBy(dx: offsets.scroll.x, dy: offsets.scroll.y)
             if box.node.isElement, box.display != "contents" {
                 let id = ObjectIdentifier(box.node)
                 let fragments = box.isInlineContainer ? lines[id] : nil
