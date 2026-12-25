@@ -773,6 +773,27 @@ struct DeclarationTests {
                 == "color-mix(in oklab, rgb(255, 0, 0) 30%, blue)"
         )
         #expect(
+            StyleSheet.propertyValue("color-mix(red, blue)", for: "color")
+                == "color-mix(in oklab, red, blue)"
+        )
+        #expect(
+            StyleSheet.propertyValue("color-mix(in oklch shorter hue, red, blue)", for: "color")
+                == "color-mix(in oklch, red, blue)"
+        )
+        #expect(
+            StyleSheet.propertyValue("color-mix(in oklch longer hue, red, blue)", for: "color")
+                == "color-mix(in oklch longer hue, red, blue)"
+        )
+        #expect(
+            StyleSheet.propertyValue("color-mix(in xyz, red, blue)", for: "color")
+                == "color-mix(in xyz-d65, red, blue)"
+        )
+        #expect(StyleSheet.supports("color: color-mix(in display-p3, red, blue)"))
+        #expect(StyleSheet.supports("color: color-mix(in hsl increasing hue, red, blue)"))
+        #expect(StyleSheet.supports("color: color-mix(red, blue)"))
+        #expect(!StyleSheet.supports("color: color-mix(in srgb longer hue, red, blue)"))
+        #expect(!StyleSheet.supports("color: color-mix(in lab shorter hue, red, blue)"))
+        #expect(
             StyleSheet.propertyValue("color(display-p3 1 0.5 0)", for: "color")
                 == "color(display-p3 1 0.5 0)"
         )

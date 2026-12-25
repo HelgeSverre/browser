@@ -144,13 +144,112 @@ import Testing
         )
     }
 
+    @Test func mixesAllColor4SpacesAndHueMethods() {
+        let allSpaces = [
+            "srgb", "srgb-linear", "display-p3", "a98-rgb", "prophoto-rgb", "rec2020",
+            "xyz", "xyz-d50", "xyz-d65", "lab", "oklab", "hsl", "hwb", "lch", "oklch",
+        ]
+        let sample = Color(0.2, 0.4, 0.8, 0.75)
+        for space in allSpaces {
+            let mixed = parseColor(
+                "color-mix(in \(space), rgba(51, 102, 204, 0.75), rgba(51, 102, 204, 0.75))"
+            )
+            #expect(color(mixed, is: sample, accuracy: 0.002), "\(space)")
+        }
+
+        // `xyz` aliases `xyz-d65`.
+        let xyzMix = parseColor("color-mix(in xyz, red, blue)")
+        let xyzD65Mix = parseColor("color-mix(in xyz-d65, red, blue)")
+        #expect(color(xyzMix, is: xyzD65Mix ?? .zero, accuracy: 0.0001))
+
+        // Omitted `in <colorspace>` defaults to `in oklab` (CSS Color 5).
+        let omitted = parseColor("color-mix(red, blue)")
+        let explicitOKLab = parseColor("color-mix(in oklab, red, blue)")
+        #expect(color(omitted, is: explicitOKLab ?? .zero, accuracy: 0.0001))
+
+        // Polar hue interpolation directions in HSL: red (0°) to blue (240°).
+        #expect(color(parseColor("color-mix(in hsl, red, blue)"), is: Color(1, 0, 1, 1), accuracy: 0.001))
+        #expect(
+            color(
+                parseColor("color-mix(in hsl shorter hue, red, blue)"),
+                is: Color(1, 0, 1, 1),
+                accuracy: 0.001
+            )
+        )
+        #expect(
+            color(
+                parseColor("color-mix(in hsl longer hue, red, blue)"),
+                is: Color(0, 1, 0, 1),
+                accuracy: 0.001
+            )
+        )
+        #expect(
+            color(
+                parseColor("color-mix(in hsl increasing hue, red, blue)"),
+                is: Color(0, 1, 0, 1),
+                accuracy: 0.001
+            )
+        )
+        #expect(
+            color(
+                parseColor("color-mix(in hsl decreasing hue, red, blue)"),
+                is: Color(1, 0, 1, 1),
+                accuracy: 0.001
+            )
+        )
+        // `longer hue` on identical hue travels 180° around the wheel.
+        #expect(
+            color(
+                parseColor("color-mix(in hsl longer hue, red, red)"),
+                is: Color(0, 1, 1, 1),
+                accuracy: 0.001
+            )
+        )
+
+        // Powerless / achromatic hue carries forward the chromatic color's hue.
+        #expect(
+            color(
+                parseColor("color-mix(in hsl, red, white)"),
+                is: parseColor("hsl(0 50% 75%)") ?? .zero,
+                accuracy: 0.002
+            )
+        )
+        #expect(
+            color(
+                parseColor("color-mix(in hsl, red 50%, transparent)"),
+                is: Color(1, 0, 0, 0.5),
+                accuracy: 0.001
+            )
+        )
+        #expect(
+            color(
+                parseColor("color-mix(in hwb, red, white)"),
+                is: parseColor("hwb(0 50% 0%)") ?? .zero,
+                accuracy: 0.002
+            )
+        )
+
+        // Polar `oklch` distinguishes `shorter` vs `longer` hue.
+        let oklchShort = parseColor("color-mix(in oklch shorter hue, red, blue)")
+        let oklchLong = parseColor("color-mix(in oklch longer hue, red, blue)")
+        #expect(oklchShort != nil && oklchLong != nil)
+        #expect(oklchLong!.y > oklchShort!.y)
+
+        // `lab` and `lch` produce valid colors and match `in lab` / `in lch`.
+        let labMix = parseColor("color-mix(in lab, white, black)")
+        #expect(color(labMix, is: Color(0.4663, 0.4663, 0.4663, 1), accuracy: 0.005))
+        #expect(parseColor("color-mix(in lch, red, blue)") != nil)
+    }
+
     @Test func rejectsInvalidAndExcessiveExpressions() {
         for value in [
             "in srgb, red -1%, blue", "in srgb, red, blue 101%", "in srgb, red 2, blue",
             "in srgb, red 50% 30%, blue", "in srgb, red, blue,", "in srgb, red, unknown 0%",
-            "in unknown-space, red, blue", "red, blue",
+            "in unknown-space, red, blue", "in srgb shorter hue, red, blue",
+            "in oklab longer hue, red, blue", "in oklch shorter, red, blue",
+            "in oklch sideways hue, red, blue", "in, red, blue", "red",
         ] {
-            #expect(parseColor("color-mix(\(value))") == nil)
+            #expect(parseColor("color-mix(\(value))") == nil, "\(value)")
         }
         let spaces = String(repeating: " ", count: 66_000)
         #expect(parseColor(spaces + "red") == Color(1, 0, 0, 1))

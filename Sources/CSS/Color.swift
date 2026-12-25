@@ -90,7 +90,7 @@ struct ColorParser {
     }
 }
 
-private enum PredefinedColorSpace: String {
+enum PredefinedColorSpace: String {
     case srgb
     case srgbLinear = "srgb-linear"
     case displayP3 = "display-p3"
@@ -178,87 +178,38 @@ private enum PredefinedColorSpace: String {
     }
 }
 
-private enum MixSpace {
-    case srgb
-    case srgbLinear
-    case oklab
-
-    init?(_ tokens: [String]) {
-        guard tokens.count == 2, tokens[0] == "in" else { return nil }
-        switch tokens[1] {
-        case "srgb": self = .srgb
-        case "srgb-linear": self = .srgbLinear
-        case "oklab": self = .oklab
-        default: return nil
-        }
-    }
-
-    func fromSRGB(_ srgb: SIMD3<Double>) -> SIMD3<Double> {
-        switch self {
-        case .srgb: return srgb
-        case .srgbLinear: return linearSRGB(fromEncoded: srgb)
-        case .oklab: return CSS.oklab(from: srgb)
-        }
-    }
-
-    func toSRGB(_ value: SIMD3<Double>) -> SIMD3<Double> {
-        switch self {
-        case .srgb: return value
-        case .srgbLinear: return clippedEncodedSRGB(value)
-        case .oklab: return gamutMappedSRGB(for: value)
-        }
-    }
-}
-
 extension ColorParser {
-    /// CSS Color 5 §3. Omitted weights share the unused percentage. Interpolate in
-    /// premultiplied rectangular space, then apply any remaining transparency to
-    /// alpha alone.
+    /// CSS Color 5 §3. Omitted `in <colorspace>` defaults to `in oklab`.
+    /// Omitted weights share the unused percentage; rectangular channels and
+    /// non-hue polar channels are premultiplied by alpha.
     fileprivate func mix(_ body: String) -> SIMD4<Float>? {
         let arguments = CSSComponentScanner.splitTopLevel(body, separator: ",", keepEmptyLast: true)
-        guard arguments.count >= 2, let space = MixSpace(splitWhitespace(arguments[0])) else { return nil }
-        var specified = SIMD4<Double>.zero
-        var unspecified = SIMD4<Double>.zero
-        var midpoint = SIMD4<Double>.zero
-        var total = 0.0
-        var omitted = 0
-        for (index, argument) in arguments.dropFirst().enumerated() {
-            guard let item = mixItem(argument) else { return nil }
-            if arguments.count == 2 {
-                var color = item.color
-                color.w *= Float((item.percentage ?? 100) / 100)
-                return color
-            }
-            let alpha = Double(item.color.w)
-            let components = space.fromSRGB(
-                SIMD3(Double(item.color.x), Double(item.color.y), Double(item.color.z))
-            )
-            let premultiplied = SIMD4(components * alpha, alpha)
-            if let weight = item.percentage {
-                specified += premultiplied * weight
-                total += weight
-                // With all weights zero the specification uses successive
-                // midpoints, then sets the final alpha to zero.
-                if total == 0, omitted == 0 {
-                    midpoint = index == 0 ? premultiplied : (midpoint + premultiplied) / 2
-                }
-            } else {
-                unspecified += premultiplied
-                omitted += 1
-            }
+        guard arguments.count >= 2 else { return nil }
+        let firstTokens = splitWhitespace(arguments[0])
+        let hasExplicitSpace = firstTokens.first == "in"
+        let space: ColorMixSpace
+        let colorArguments: ArraySlice<String>
+        if hasExplicitSpace {
+            guard let parsed = ColorMixSpace(firstTokens) else { return nil }
+            space = parsed
+            colorArguments = arguments.dropFirst()
+        } else {
+            space = .oklab
+            colorArguments = arguments[...]
         }
-        let share = omitted == 0 ? 0 : max(0, 100 - total) / Double(omitted)
-        let allZero = total == 0 && omitted == 0
-        let mixed = allZero ? midpoint : specified + unspecified * share
-        guard mixed.w > 0 else { return .zero }
-        let interpolated = space.toSRGB(SIMD3(mixed.x, mixed.y, mixed.z) / mixed.w)
-        let alpha = allZero ? 0 : mixed.w / max(100, total)
-        return SIMD4<Float>(
-            Float(interpolated.x),
-            Float(interpolated.y),
-            Float(interpolated.z),
-            Float(alpha)
-        )
+        guard !colorArguments.isEmpty else { return nil }
+        var items: [(color: SIMD4<Float>, percentage: Double?)] = []
+        items.reserveCapacity(colorArguments.count)
+        for argument in colorArguments {
+            guard let item = mixItem(argument) else { return nil }
+            items.append(item)
+        }
+        if hasExplicitSpace && items.count == 1 {
+            var color = items[0].color
+            color.w *= Float((items[0].percentage ?? 100) / 100)
+            return color
+        }
+        return space.mix(items)
     }
 
     private func mixItem(_ argument: String) -> (color: SIMD4<Float>, percentage: Double?)? {
@@ -354,12 +305,21 @@ private func serializedColorMix(_ body: String) -> String? {
     guard ColorParser.standalone.color("color-mix(\(body))") != nil else { return nil }
     let arguments = CSSComponentScanner.splitTopLevel(body, separator: ",", keepEmptyLast: true)
     guard arguments.count >= 2 else { return nil }
-    let spaceTokens = splitWhitespace(arguments[0])
-    guard spaceTokens.count == 2, spaceTokens[0] == "in" else { return nil }
-    let spaceText = "in \(spaceTokens[1])"
+    let firstTokens = splitWhitespace(arguments[0])
+    let space: ColorMixSpace
+    let colorArguments: ArraySlice<String>
+    if firstTokens.first == "in" {
+        guard let parsed = ColorMixSpace(firstTokens) else { return nil }
+        space = parsed
+        colorArguments = arguments.dropFirst()
+    } else {
+        space = .oklab
+        colorArguments = arguments[...]
+    }
+    let spaceText = space.serialized
 
     var parsed: [(color: String, percentage: Double?)] = []
-    for item in arguments.dropFirst() {
+    for item in colorArguments {
         let parts = splitWhitespace(item)
         guard (1...2).contains(parts.count) else { return nil }
         if parts.count == 1 {
@@ -548,7 +508,7 @@ extension ColorParser {
     }
 }
 
-private func hslToSRGB(hue: Double, saturation: Double, lightness: Double, alpha: Double) -> SIMD4<Float> {
+func hslToSRGB(hue: Double, saturation: Double, lightness: Double, alpha: Double) -> SIMD4<Float> {
     let chroma = (1 - abs(2 * lightness - 1)) * saturation
     let x = chroma * (1 - abs((hue / 60).truncatingRemainder(dividingBy: 2) - 1))
     let m = lightness - chroma / 2
@@ -696,7 +656,7 @@ private func splitTopLevelColorTokens(_ text: String) -> [String] {
     return tokens
 }
 
-private func srgbToHSL(r: Double, g: Double, b: Double) -> (h: Double, s: Double, l: Double) {
+func srgbToHSL(r: Double, g: Double, b: Double) -> (h: Double, s: Double, l: Double) {
     let maxC = max(r, max(g, b))
     let minC = min(r, min(g, b))
     let delta = maxC - minC
