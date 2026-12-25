@@ -315,8 +315,9 @@ final class JSPropertyTable {
     /// A pair is split only when there is no single slot, and slots are given back as they were
     /// taken. Slots therefore stay in proportion to the most properties held at a time.
     fileprivate func takeSlots(_ width: UInt32, slotCount: inout UInt32) -> UInt32 {
-        if width == 1, let slot = freeSlots.popLast() { return slot }
-        if let slot = freePairs.popLast() {
+        if width == 1, !freeSlots.isEmpty { return freeSlots.removeLast() }
+        if !freePairs.isEmpty {
+            let slot = freePairs.removeLast()
             if width == 1 { freeSlots.append(slot + 1) }
             return slot
         }

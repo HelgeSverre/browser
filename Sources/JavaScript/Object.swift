@@ -1291,7 +1291,9 @@ public final class JSObject: CustomStringConvertible {
 
     /// Drops every reference this object holds so that reference cycles in its graph can be freed.
     package func releaseReferences() {
-        hostProperties = nil
+        // Fields with an observer are written only when they hold something: most objects hold none,
+        // and a realm releases all of its objects at once.
+        if hostProperties != nil { hostProperties = nil }
         hostState = nil
         let storedValues = StoredValues(taking: self)
         shape = JSShapeTable.detachedRoot(kind.shapeClass)
@@ -1310,7 +1312,7 @@ public final class JSObject: CustomStringConvertible {
         homeObject = nil
         primitive = nil
         parameterScope = nil
-        typedArray = nil
+        if typedArray != nil { typedArray = nil }
         collection?.removeAll()
         weakCollection?.removeAll()
         weakRef?.clear()
@@ -1318,7 +1320,7 @@ public final class JSObject: CustomStringConvertible {
         dateTimeFormat?.releaseReferences()
         promise?.releaseReferences()
         builtinSlots = nil
-        proxy = nil
+        if proxy != nil { proxy = nil }
         mappedParameters = [:]
     }
 }
