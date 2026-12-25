@@ -10,11 +10,25 @@ struct FilterPipelines {
     let colorMatrix: any MTLComputePipelineState
     let blur1D: any MTLComputePipelineState
     let dropShadowComposite: any MTLComputePipelineState
+    let backdrop: any MTLComputePipelineState
+    let coverage: any MTLComputePipelineState
 }
 
 private struct BlurUniforms {
     var step: SIMD2<Int32>
     var radius: UInt32
+    var mirrorsEdges: UInt32
+}
+
+private struct BackdropUniforms {
+    var origin: SIMD2<UInt32>
+    var size: SIMD2<UInt32>
+    var factor: UInt32
+}
+
+private struct CoverageUniforms {
+    var origin: SIMD2<Float>
+    var extent: SIMD2<Float>
 }
 
 private struct DropShadowUniforms {
@@ -641,7 +655,9 @@ final class GPUCompositor {
         if let cachedFilterPipelines { return cachedFilterPipelines }
         guard let colorMatrixFn = library.makeFunction(name: "filterColorMatrix"),
             let blur1DFn = library.makeFunction(name: "filterBlur1D"),
-            let dropShadowFn = library.makeFunction(name: "filterDropShadowComposite")
+            let dropShadowFn = library.makeFunction(name: "filterDropShadowComposite"),
+            let backdropFn = library.makeFunction(name: "filterBackdrop"),
+            let coverageFn = library.makeFunction(name: "filterCoverage")
         else {
             throw RenderingError.shaderCompilationFailed(
                 "The filter compute shader entry points are missing."
@@ -651,7 +667,9 @@ final class GPUCompositor {
             let compiled = FilterPipelines(
                 colorMatrix: try device.makeComputePipelineState(function: colorMatrixFn),
                 blur1D: try device.makeComputePipelineState(function: blur1DFn),
-                dropShadowComposite: try device.makeComputePipelineState(function: dropShadowFn)
+                dropShadowComposite: try device.makeComputePipelineState(function: dropShadowFn),
+                backdrop: try device.makeComputePipelineState(function: backdropFn),
+                coverage: try device.makeComputePipelineState(function: coverageFn)
             )
             cachedFilterPipelines = compiled
             return compiled
@@ -798,12 +816,42 @@ final class GPUCompositor {
                 encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
                 encoder.endEncoding()
             }
+        } else if target.isFramebufferOnly, DrawCommand.hasBackdropFilter(in: list.commands) {
+            // A backdrop filter reads the pixels back.
+            let frame = try makeRenderTarget(width: width, height: height, shaderRead: true)
+            buffer = try draw(list, scale: scale, into: frame) { buffer in
+                try copy(frame, to: target, commandBuffer: buffer)
+            }
         } else {
             buffer = try draw(list, scale: scale, into: target)
         }
         // CAMetalLayer.presentsWithTransaction pairs presentation with the resize.
         buffer.waitUntilScheduled()
         try checkCommandStatus(buffer)
+    }
+
+    private func copy(
+        _ frame: any MTLTexture,
+        to target: any MTLTexture,
+        commandBuffer: any MTLCommandBuffer
+    ) throws {
+        let context = EncodeContext(
+            target: target,
+            snapshot: nil,
+            commandBuffer: commandBuffer,
+            arena: FrameArena(device: device, pool: bufferPool),
+            origin: .zero
+        )
+        defer { context.endEncoding() }
+        _ = try beginPass(context, action: .clear)
+        try encodeItem(
+            context.viewport,
+            color: SIMD4(1, 1, 1, 1),
+            kind: .pixelAlignedTexture,
+            texture: frame,
+            clips: ClipStack(viewport: context.viewport),
+            context: context
+        )
     }
 
     private func checkCommandStatus(_ buffer: any MTLCommandBuffer) throws {
@@ -858,7 +906,8 @@ final class GPUCompositor {
         commandBuffer: any MTLCommandBuffer,
         arena: FrameArena,
         scale: Double,
-        layer: GroupEffects? = nil
+        layer: GroupEffects? = nil,
+        paintingFirst underlay: (ClipStack, EncodeContext) throws -> Void = { _, _ in }
     ) throws {
         let pass = EncodeContext(
             target: target,
@@ -873,10 +922,11 @@ final class GPUCompositor {
             pass.endEncoding()
         }
         _ = try beginPass(pass, action: .clear)
+        try underlay(clips, pass)
         let plainLayer = layer?.isPlainLayer == true
         let hasFilters = layer.map { $0.hasSpatialFilters || !($0.colorMatrices?.isEmpty ?? true) } ?? false
         let transparencyLayer = layer != nil && !hasFilters && !plainLayer
-        for command in commands {
+        for command in DrawCommand.exposingBackdrops(in: commands) {
             let isolated = command.isolatedText(
                 underIntegralClip: !transparencyLayer && clips.allIntegral
                     ? pixelRect(clips.currentBounds, scale: 1 / scale)
@@ -1036,7 +1086,7 @@ final class GPUCompositor {
                     clips: clips,
                     context: pass
                 )
-            case .group(let bounds, let effects, let commands):
+            case .group(let bounds, var effects, let commands):
                 guard effects.opacity > 0 else { continue }
                 // Keep ancestor clips for the final composite. Cropping the isolated
                 // surface to a fractional clip would apply its edge coverage before
@@ -1046,6 +1096,19 @@ final class GPUCompositor {
                     .intersection(pass.viewport)
                     .integral
                 guard !groupBounds.isEmpty, !groupBounds.isNull else { continue }
+                if effects.backdrop != nil {
+                    if try encodeBackdrop(
+                        of: effects,
+                        commands: commands,
+                        in: groupBounds,
+                        scale: scale,
+                        clips: clips,
+                        context: pass
+                    ) {
+                        continue
+                    }
+                    effects.removeBackdrop()
+                }
                 if let direct = effects.directShadows(for: commands) {
                     for shadow in direct where shadow.color.w > 0 {
                         for child in commands {
@@ -1497,6 +1560,224 @@ final class GPUCompositor {
         )
     }
 
+    /// Paints the filtered pixels of the target. Returns false if the content must still paint on top.
+    private func encodeBackdrop(
+        of effects: GroupEffects,
+        commands: [DrawCommand],
+        in target: CGRect,
+        scale: Double,
+        clips: ClipStack,
+        context: EncodeContext
+    ) throws -> Bool {
+        guard let backdrop = effects.backdrop,
+            let plan = BackdropPlan(
+                effects: effects,
+                commands: commands,
+                in: target,
+                surface: context.viewport,
+                scale: scale
+            )
+        else { return false }
+        try flushBatch(clips: clips, context: context)
+        context.endEncoding()
+        let buffer = context.commandBuffer
+        let filtered = try filteredBackdrop(
+            in: plan.source,
+            filters: backdrop.filters,
+            scale: plan.filterScale,
+            context: context
+        )
+        let isComplex = effects.needsRasterization || effects.hasSpatialFilters
+        let software = SoftwarePass(scale: scale)
+        var texture = filtered.texture
+        let area = isComplex ? plan.input : plan.source
+        if isComplex || filtered.extent != area {
+            let shape =
+                isComplex
+                ? try software.rasterize(plan.shape, in: area)
+                : Raster(width: 1, height: 1, pixels: Data(repeating: 255, count: 4))
+            texture = try covered(
+                texture,
+                extent: filtered.extent,
+                by: makeTexture(from: shape),
+                in: area,
+                commandBuffer: buffer
+            )
+        }
+        func paintFiltered(_ clips: ClipStack, _ context: EncodeContext) throws {
+            var clips = clips
+            if !isComplex {
+                clips.push(ClipRegion(rect: backdrop.area, radii: backdrop.radii, scale: scale))
+            }
+            try encodeItem(
+                area,
+                color: SIMD4(1, 1, 1, 1),
+                kind: .groupTexture,
+                texture: texture,
+                clips: clips,
+                context: context
+            )
+        }
+        if effects.paintsBackdropDirectly {
+            try paintFiltered(clips, context)
+            return false
+        }
+
+        let layer = try makeGroupTexture(bounds: plan.input)
+        var snapshot = context.snapshot
+        if let current = snapshot, layer.width > current.width || layer.height > current.height {
+            snapshot = try makeRenderTarget(width: layer.width, height: layer.height, shaderRead: true)
+        }
+        // The content of a transformed element is a bitmap, like any such group.
+        let content = isComplex ? try software.rasterize([plan.content], in: plan.input) : nil
+        try encode(
+            isComplex ? [] : [plan.content],
+            into: layer,
+            snapshot: snapshot,
+            origin: plan.input.origin,
+            commandBuffer: buffer,
+            arena: context.arena,
+            scale: scale
+        ) { clips, context in
+            try paintFiltered(clips, context)
+            guard let content else { return }
+            try encodeItem(
+                plan.input,
+                color: SIMD4(1, 1, 1, 1),
+                kind: .pixelAlignedTexture,
+                blendMode: effects.blendMode,
+                texture: makeTexture(from: content),
+                clips: clips,
+                context: context
+            )
+        }
+        var result: any MTLTexture = layer
+        if !effects.filters.isEmpty {
+            result = try applySpatialFilters(effects.filters, to: result, scale: scale, commandBuffer: buffer)
+        }
+        if let clip = plan.clip {
+            result = try covered(
+                result,
+                extent: plan.input,
+                by: makeTexture(from: software.rasterize(clip, in: plan.input)),
+                in: plan.input,
+                commandBuffer: buffer
+            )
+        }
+        try encodeItem(
+            plan.input,
+            drawBounds: target,
+            color: SIMD4(1, 1, 1, Float(effects.opacity)),
+            kind: .groupTexture,
+            texture: result,
+            clips: clips,
+            context: context
+        )
+        return true
+    }
+
+    /// Returns the filtered pixels of an area and the device rectangle that the texture covers. A large
+    /// blur works at a lower resolution, where its deviation fits the direct convolution.
+    private func filteredBackdrop(
+        in area: CGRect,
+        filters: [FilterOperation],
+        scale: Double,
+        context: EncodeContext
+    ) throws -> (texture: any MTLTexture, extent: CGRect) {
+        let width = Int(area.width)
+        let height = Int(area.height)
+        let deviation = filters.reduce(0.0) { largest, filter in
+            guard case .blur(let radius) = filter else { return largest }
+            return max(largest, clampedBlurSigma(radius: radius, scale: scale, width: width, height: height))
+        }
+        let factor = max(1, Int((deviation / directGaussianMaxSigma).rounded(.up)))
+        var origin = MTLOrigin(
+            x: Int(area.minX - context.viewport.minX),
+            y: Int(area.minY - context.viewport.minY),
+            z: 0
+        )
+        var source = context.target
+        if !source.usage.contains(.shaderRead) {
+            source = try makeRenderTarget(width: width, height: height, shaderRead: true)
+            guard let blit = context.commandBuffer.makeBlitCommandEncoder() else {
+                throw RenderingError.commandBufferCreationFailed
+            }
+            blit.copy(
+                from: context.target,
+                sourceSlice: 0,
+                sourceLevel: 0,
+                sourceOrigin: origin,
+                sourceSize: MTLSize(width: width, height: height, depth: 1),
+                to: source,
+                destinationSlice: 0,
+                destinationLevel: 0,
+                destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0)
+            )
+            blit.endEncoding()
+            origin = MTLOrigin(x: 0, y: 0, z: 0)
+        }
+        let reduced = try makeFilterTexture(
+            width: (width + factor - 1) / factor,
+            height: (height + factor - 1) / factor
+        )
+        let pipeline = try filterPipelines().backdrop
+        guard let encoder = context.commandBuffer.makeComputeCommandEncoder() else {
+            throw RenderingError.commandBufferCreationFailed
+        }
+        var uniforms = BackdropUniforms(
+            origin: SIMD2(UInt32(origin.x), UInt32(origin.y)),
+            size: SIMD2(UInt32(width), UInt32(height)),
+            factor: UInt32(factor)
+        )
+        encoder.setComputePipelineState(pipeline)
+        encoder.setTexture(source, index: 0)
+        encoder.setTexture(reduced, index: 1)
+        encoder.setBytes(&uniforms, length: MemoryLayout<BackdropUniforms>.stride, index: 0)
+        dispatch(pipeline, width: reduced.width, height: reduced.height, on: encoder)
+        encoder.endEncoding()
+        let texture = try applySpatialFilters(
+            filters,
+            to: reduced,
+            scale: scale / Double(factor),
+            mirrorsEdges: true,
+            commandBuffer: context.commandBuffer
+        )
+        let extent = CGRect(
+            x: area.minX,
+            y: area.minY,
+            width: Double(reduced.width * factor),
+            height: Double(reduced.height * factor)
+        )
+        return (texture, extent)
+    }
+
+    /// Draws an image over its extent and multiplies it with the alpha of a mask for the target.
+    private func covered(
+        _ image: any MTLTexture,
+        extent: CGRect,
+        by mask: any MTLTexture,
+        in target: CGRect,
+        commandBuffer: any MTLCommandBuffer
+    ) throws -> any MTLTexture {
+        let result = try makeFilterTexture(width: Int(target.width), height: Int(target.height))
+        let pipeline = try filterPipelines().coverage
+        guard let encoder = commandBuffer.makeComputeCommandEncoder() else {
+            throw RenderingError.commandBufferCreationFailed
+        }
+        var uniforms = CoverageUniforms(
+            origin: SIMD2(Float(target.minX - extent.minX), Float(target.minY - extent.minY)),
+            extent: SIMD2(Float(extent.width), Float(extent.height))
+        )
+        encoder.setComputePipelineState(pipeline)
+        encoder.setTexture(image, index: 0)
+        encoder.setTexture(mask, index: 1)
+        encoder.setTexture(result, index: 2)
+        encoder.setBytes(&uniforms, length: MemoryLayout<CoverageUniforms>.stride, index: 0)
+        dispatch(pipeline, width: result.width, height: result.height, on: encoder)
+        encoder.endEncoding()
+        return result
+    }
+
     private func enqueueBatchItem(
         _ bounds: CGRect,
         color: Color,
@@ -1723,6 +2004,7 @@ final class GPUCompositor {
         destination: any MTLTexture,
         scratch: any MTLTexture,
         sigma: Double,
+        mirrorsEdges: Bool = false,
         filterPipelines: FilterPipelines,
         commandBuffer: any MTLCommandBuffer
     ) throws {
@@ -1763,14 +2045,14 @@ final class GPUCompositor {
         }
 
         // Horizontal pass: source -> scratch
-        var horizontal = BlurUniforms(step: SIMD2(1, 0), radius: radius)
+        var horizontal = BlurUniforms(step: SIMD2(1, 0), radius: radius, mirrorsEdges: mirrorsEdges ? 1 : 0)
         encoder.setBytes(&horizontal, length: MemoryLayout<BlurUniforms>.stride, index: 0)
         encoder.setTexture(source, index: 0)
         encoder.setTexture(scratch, index: 1)
         dispatch(filterPipelines.blur1D, width: width, height: height, on: encoder)
 
         // Vertical pass: scratch -> destination
-        var vertical = BlurUniforms(step: SIMD2(0, 1), radius: radius)
+        var vertical = BlurUniforms(step: SIMD2(0, 1), radius: radius, mirrorsEdges: mirrorsEdges ? 1 : 0)
         encoder.setBytes(&vertical, length: MemoryLayout<BlurUniforms>.stride, index: 0)
         encoder.setTexture(scratch, index: 0)
         encoder.setTexture(destination, index: 1)
@@ -1782,6 +2064,7 @@ final class GPUCompositor {
         _ filters: [FilterOperation],
         to source: any MTLTexture,
         scale: Double,
+        mirrorsEdges: Bool = false,
         commandBuffer: any MTLCommandBuffer
     ) throws -> any MTLTexture {
         let pipelines = try filterPipelines()
@@ -1838,6 +2121,7 @@ final class GPUCompositor {
                     destination: destination,
                     scratch: scratch,
                     sigma: sigma,
+                    mirrorsEdges: mirrorsEdges,
                     filterPipelines: pipelines,
                     commandBuffer: commandBuffer
                 )

@@ -341,6 +341,145 @@ struct PositioningTests {
         #expect(try page.rect("img") == CGRect(x: 0, y: 0, width: 100, height: 60))
     }
 
+    @Test(
+        "A sticky box keeps its inset from the viewport until its container ends",
+        arguments: [
+            // In the flow the box is at 430, in a container from 190 to 490.
+            ("top:10px", [(0, 430), (420, 10), (460, 10), (480, 2)]),
+            ("top:10%", [(400, 30), (420, 20)]),
+            ("top:10px;margin-bottom:5px", [(460, 10), (480, -3)]),
+            ("bottom:10px", [(0, 190), (50, 182), (238, 182), (300, 130)]),
+            ("bottom:10px;margin-top:5px", [(0, 195), (300, 135)]),
+            ("", [(0, 430), (480, -50)]),
+        ]
+    )
+    func stickyInViewport(style: String, positions: [(scroll: Double, top: Double)]) throws {
+        let page = Page(
+            """
+            <p style='height:190px'></p><div style='height:300px'><p style='height:240px'></p>
+            <i style='display:block;position:sticky;\(style)'></i></div><p style='height:600px'></p>
+            """
+        )
+        for (scroll, top) in positions {
+            let expected = CGRect(x: 0, y: top, width: 8, height: 8)
+            #expect(try page.rect("i", scroll: scroll) == expected)
+            let result = page.engine.paint(scroll: scroll)
+            #expect(try result.frames[page.id("i")] == expected)
+            guard (0..<196).contains(top) else { continue }
+            let hit = result.hitRegions.last { $0.contains(CGPoint(x: 4, y: top + 4)) }
+            #expect(try hit?.nodeID == page.id("i"))
+        }
+        // Boxes that never move with the page keep the fast scrolling path.
+        #expect((page.engine.scrollSnapshot(near: 0, palette: .fallback) == nil) == !style.isEmpty)
+    }
+
+    @Test(
+        "A sticky box stays inside the padding of its scroll container on every side",
+        arguments: [
+            // The port runs from (5, 5) to (105, 55), and the box starts at (155, 85).
+            ("right:5px;bottom:5px", CGVector.zero, CGPoint(x: 92, y: 42)),
+            ("left:5px;top:5px", CGVector(dx: 200, dy: 150), CGPoint(x: 10, y: 10)),
+            ("left:5px;top:5px", CGVector(dx: 100, dy: 50), CGPoint(x: 55, y: 35)),
+            ("inset:5px", CGVector(dx: 30, dy: 150), CGPoint(x: 92, y: 10)),
+        ]
+    )
+    func stickyInScroller(style: String, wheel: CGVector, origin: CGPoint) throws {
+        let page = Page(
+            """
+            <section style='overflow:auto;width:100px;height:50px;padding:4px;border:1px solid'>
+            <div style='width:300px;height:200px;display:grid;
+            grid-template-rows:80px 120px;grid-template-columns:150px 150px'>
+            <i style='grid-area:2/2;position:sticky;place-self:start;\(style)'></i></div></section>
+            """
+        )
+        _ = page.engine.paint(scroll: 0)
+        #expect(try page.engine.scroll(at: page.id("section"), by: wheel) == .zero)
+        #expect(try page.rect("i").origin == origin)
+        let result = page.engine.paint(scroll: 0)
+        #expect(try result.frames[page.id("i")]?.origin == origin)
+        let hit = result.hitRegions.last { $0.contains(CGPoint(x: origin.x + 4, y: origin.y + 4)) }
+        #expect(try hit?.nodeID == page.id("i"))
+    }
+
+    @Test("A sticky box moves its sticky descendants")
+    func nestedSticky() throws {
+        let page = Page(
+            """
+            <div style='height:300px'><a style='display:block;position:sticky;top:0;height:60px'>
+            <p></p><i style='display:block;position:sticky;top:30px'></i></a></div>
+            <p style='height:600px'></p>
+            """
+        )
+        // The link stops at 240 in its container, and the box 52 below the start of the link.
+        for (scroll, link, box) in [(0.0, 0.0, 30.0), (100, 0, 30), (250, -10, 30), (280, -40, 12)] {
+            #expect(try page.rect("a", scroll: scroll).minY == link)
+            #expect(try page.rect("i", scroll: scroll).minY == box)
+        }
+    }
+
+    @Test("A sticky inline box moves its text and its hit area")
+    func stickyInline() throws {
+        let page = Page(
+            "<p style='height:auto'><a>x</a> <u style='position:sticky;top:0'>y</u><br><br><br></p>"
+                + "<p style='height:600px'></p>"
+        )
+        let text = try page.rect("u")
+        let link = try page.rect("a")
+        // The line box of the link is 20 high, in a paragraph of 60.
+        #expect(try abs(page.rect("u", scroll: 30).minY) < 0.01)
+        let result = page.engine.paint(scroll: 30)
+        let point = CGPoint(x: text.midX, y: text.height / 2)
+        let region = result.hitRegions.last { $0.contains(point) }
+        #expect(try region?.nodeID == page.id("u"))
+        let selection = try #require(page.engine.selectAllText())
+        let fragments = page.engine.selectionFragments(for: selection, scroll: 30)
+        #expect(fragments.contains { $0.rect.contains(point) })
+        #expect(try page.rect("a", scroll: 30).minY == link.minY - 30)
+    }
+
+    @Test(
+        "Sticky table cells, rows and sections hold their edge in the table",
+        arguments: ["th", "thead", "tr"]
+    )
+    func stickyTableParts(tag: String) throws {
+        func start(_ name: String) -> String {
+            name == tag ? "<\(name) style='position:sticky;top:0'>" : "<\(name)>"
+        }
+        let page = Page(
+            """
+            <section style='overflow:auto;width:100px;height:50px'><table cellspacing=0 cellpadding=0>
+            \(start("thead"))\(start("tr"))\(start("th"))<p>a</p></th></tr></thead>
+            <tbody><tr><td><p style='height:200px'>b</p></td></tr></tbody></table>
+            <p style='height:300px'></p></section>
+            """
+        )
+        _ = page.engine.paint(scroll: 0)
+        #expect(try page.engine.scroll(at: page.id("section"), by: CGVector(dx: 0, dy: 90)) == .zero)
+        #expect(try page.rect("th").minY == 0)
+        let result = page.engine.paint(scroll: 0)
+        #expect(try result.frames[page.id("th")]?.minY == 0)
+        let hit = result.hitRegions.last { $0.contains(CGPoint(x: 3, y: 10)) }
+        #expect(try [page.id("th"), page.id("p")].contains(hit?.nodeID))
+        // The table is 220 high.
+        #expect(try page.engine.scroll(at: page.id("section"), by: CGVector(dx: 0, dy: 120)) == .zero)
+        #expect(try page.rect("th").minY == -10)
+    }
+
+    @Test("A sticky column holds its edge in a table that is wider than its scroll container")
+    func stickyColumn() throws {
+        let page = Page(
+            """
+            <section style='overflow:auto;width:100px'><table cellspacing=0 cellpadding=0><tr>
+            <th style='position:sticky;left:0'><p style='width:30px'></p></th>
+            <td><p style='width:200px'></p></td></tr></table></section>
+            """
+        )
+        _ = page.engine.paint(scroll: 0)
+        #expect(try page.engine.scroll(at: page.id("section"), by: CGVector(dx: 130, dy: 0)) == .zero)
+        #expect(try page.rect("td").minX == -100)
+        #expect(try page.rect("th").minX == 0)
+    }
+
     @Test("A box extends the scrollable area of its containing block, outside other scroll containers")
     func bypassedOverflow() throws {
         let content =

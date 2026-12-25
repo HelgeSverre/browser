@@ -207,7 +207,7 @@ final class RenderedText {
     private var lastQuery = ""
     private var matches: [TextMatch] = []
 
-    init(root: Box, frames: [ObjectIdentifier: CGRect], viewport: CGSize) {
+    init(root: Box, frames: [ObjectIdentifier: CGRect], viewport: CGSize, sticky: StickyLayout?) {
         // Blocks own the draw commands for all their inline descendants. Index them by source
         // so a block between two runs appears between them even if paint order differs.
         var sources: [ObjectIdentifier: [Run]] = [:]
@@ -277,11 +277,12 @@ final class RenderedText {
             where source.isVisible && !source.isHyphen
                 && (!blocked || source.owner?.isBlockedByModalDialog == false)
             {
+                let shift = sticky?.lineOffset(of: source.owner) ?? .zero
                 if let run = Run(
                     source,
                     container: id,
                     index: index,
-                    content: content,
+                    content: content.offsetBy(dx: shift.x, dy: shift.y),
                     clip: clip,
                     scrollingClip: scrollingClip,
                     fixed: fixed

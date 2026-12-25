@@ -28,6 +28,9 @@ public struct LayoutViewport: Sendable, Equatable {
 
 package struct ClientBox {
     package var rects: [CGRect] = []
+    /// The map of the page to the viewport by the transforms of the box and its ancestors.
+    package var transform = Transform3D.identity
+    fileprivate var untransformedRects: [CGRect]?
     package var size: CGSize = .zero
     var control: Box?
     package var offsetParent: Node?
@@ -46,6 +49,22 @@ package struct ClientBox {
     package var borderOffset: CGPoint = .zero
     /// The border edge relative to the page, before scrolling and transforms.
     package var pageOrigin: CGPoint = .zero
+
+    /// The rectangles before transforms.
+    package var layoutRects: [CGRect] { untransformedRects ?? rects }
+
+    /// A point of the viewport in the coordinates of `layoutRects`.
+    package func layoutPoint(_ point: CGPoint) -> CGPoint { transform.unproject(point) ?? point }
+
+    fileprivate mutating func append(_ added: [CGRect], transform: Transform3D) {
+        guard !transform.isIdentity else {
+            rects += added
+            return
+        }
+        untransformedRects = layoutRects + added
+        rects += added.map { transform.projectedBounds(of: $0) ?? $0 }
+        self.transform = transform
+    }
 }
 
 /// CSSOM View offsets use the first border edge before scrolling and transforms.
@@ -111,6 +130,9 @@ extension Box {
                 isInlineContainer ? inlineOffset : relativeOffset(width: size.width, height: size.height)
             local.origin.x += offset.x
             local.origin.y += offset.y
+        } else if positioning == .sticky {
+            local.origin.x += stickyOffset.x
+            local.origin.y += stickyOffset.y
         }
         return local
     }
@@ -130,6 +152,8 @@ extension Box {
         scroll: Double,
         scale: Double,
         viewport: CGSize,
+        transforms: Bool,
+        sticky: StickyLayout?,
         at time: ContinuousClock.Instant = .now
     ) -> [ObjectIdentifier: ClientBox] {
         var boxes: [ObjectIdentifier: ClientBox] = [:]
@@ -164,12 +188,11 @@ extension Box {
                 let sampled = live.sample(time).transform
                 boxTransform = sampled.isIdentity ? transform : transform.concatenating(sampled)
             } else {
-                boxTransform = transform
+                let own =
+                    transforms
+                    ? box.resolvedTransform(in: pageBounds, parentPerspective: parentPerspective) : .identity
+                boxTransform = own.isIdentity ? transform : transform.concatenating(own)
             }
-            let mappedBounds =
-                boxTransform.isIdentity
-                ? pageBounds
-                : (boxTransform.projectedBounds(of: pageBounds) ?? pageBounds)
             var offsets = offsets
             if box.isViewportFixed || box.isTopLayer { offsets.scroll = .zero }
             let layout = border.offsetBy(dx: offsets.scroll.x, dy: offsets.scroll.y)
@@ -177,9 +200,11 @@ extension Box {
                 let id = ObjectIdentifier(box.node)
                 let fragments = box.isInlineContainer ? lines[id] : nil
                 if let fragments {
-                    boxes[id] = ClientBox(rects: fragments.rects)
+                    var client = ClientBox()
+                    client.append(fragments.rects, transform: boxTransform)
+                    boxes[id] = client
                 } else {
-                    boxes[id, default: ClientBox()].rects.append(mappedBounds)
+                    boxes[id, default: ClientBox()].append([pageBounds], transform: boxTransform)
                     boxes[id]?.isFixedToViewport = box.isViewportFixed
                     if box.usesTextControl || box.node.isRangeInput { boxes[id]?.control = box }
                     if box.node.tag == "svg" {
@@ -227,11 +252,9 @@ extension Box {
             offsets.scroll.x += box.scrollOffset.x
             offsets.scroll.y += box.scrollOffset.y
             for (fragment, target) in box.interactionFragments {
-                let localRect = fragment.offsetBy(dx: origin.x, dy: origin.y)
-                let rect =
-                    boxTransform.isIdentity
-                    ? localRect
-                    : (boxTransform.projectedBounds(of: localRect) ?? localRect)
+                let shift = sticky?.lineOffset(of: target) ?? .zero
+                let fragment = fragment.offsetBy(dx: shift.x, dy: shift.y)
+                let rect = fragment.offsetBy(dx: origin.x, dy: origin.y)
                 let start = CGPoint(
                     x: fragment.minX + content.minX + offsets.scroll.x,
                     y: fragment.minY + content.minY + offsets.scroll.y
@@ -241,6 +264,8 @@ extension Box {
                 }
             }
             let childPerspective = box.childPerspective(in: pageBounds)
+            let contentTransform =
+                boxTransform.isIdentity || box.preserves3D ? boxTransform : boxTransform.flatteningContents
             for child in box.children {
                 let fixed = child.isViewportFixed || child.isTopLayer
                 var offsets = offsets
@@ -252,7 +277,7 @@ extension Box {
                     child,
                     at: fixed ? .zero : child.attachmentOrigin(content.origin),
                     in: fixed ? viewportSpace : space,
-                    transform: fixed ? .identity : boxTransform,
+                    transform: fixed ? .identity : contentTransform,
                     parentPerspective: fixed ? nil : childPerspective,
                     parentSize: local.size,
                     offsets: offsets

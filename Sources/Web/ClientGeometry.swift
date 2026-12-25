@@ -306,64 +306,40 @@ final class ClientGeometry {
         block: ScrollLogicalPosition,
         inline: ScrollLogicalPosition
     ) -> Bool {
-        guard let viewport, let targetBox = box(for: node) else { return false }
-        let nonEmpty = targetBox.rects.reduce(CGRect.null) { $1.isEmpty ? $0 : $0.union($1) }
-        guard let initialRect = nonEmpty.isNull ? targetBox.rects.first : nonEmpty else { return false }
-
-        var targetRect = initialRect
+        guard let viewport, let targetBox = box(for: node), let layout = currentLayout(),
+            var target = layout.revealedElement(node, client: targetBox)
+        else { return false }
         var scrolled = false
         var stoppedByFixed = targetBox.isFixedToViewport
 
         var ancestor = node.flatTreeParent
         while !stoppedByFixed, let current = ancestor {
             if current.isElement, let ancestorBox = box(for: current) {
-                if !ancestorBox.scrollsViewport,
-                    let outerRect = ancestorBox.rects.first
-                {
-                    let canScrollX = ancestorBox.scrollSize.width > ancestorBox.size.width
-                    let canScrollY = ancestorBox.scrollSize.height > ancestorBox.size.height
-                    let insetX =
-                        ancestorBox.size.width > 0 && ancestorBox.size.width <= outerRect.width
-                        ? (outerRect.width - ancestorBox.size.width) * 0.5 : 0
-                    let insetY =
-                        ancestorBox.size.height > 0 && ancestorBox.size.height <= outerRect.height
-                        ? (outerRect.height - ancestorBox.size.height) * 0.5 : 0
-                    let containerRect = outerRect.insetBy(dx: insetX, dy: insetY)
-
-                    let prevOffset = ancestorBox.scrollOffset
-                    var appliedX: CGFloat = 0
-                    var appliedY: CGFloat = 0
-                    if canScrollX {
+                if !ancestorBox.scrollsViewport, let port = ancestorBox.scrollArea {
+                    let area = target.area(in: ancestorBox)
+                    let previous = ancestorBox.scrollOffset
+                    if ancestorBox.scrollSize.width > ancestorBox.size.width {
                         let dx = Self.scrollAxisDelta(
-                            targetStart: targetRect.minX,
-                            targetEnd: targetRect.maxX,
-                            containerStart: containerRect.minX,
-                            containerEnd: containerRect.maxX,
+                            targetStart: area.minX,
+                            targetEnd: area.maxX,
+                            containerStart: port.minX,
+                            containerEnd: port.maxX,
                             alignment: inline
                         )
-                        if dx != 0, scroll(current, axis: \.x, to: prevOffset.x + dx) {
-                            scrolled = true
-                            let nextOffset = box(for: current)?.scrollOffset.x ?? prevOffset.x
-                            appliedX = nextOffset - prevOffset.x
-                        }
+                        if dx != 0, scroll(current, axis: \.x, to: previous.x + dx) { scrolled = true }
                     }
-                    if canScrollY {
+                    if ancestorBox.scrollSize.height > ancestorBox.size.height {
                         let dy = Self.scrollAxisDelta(
-                            targetStart: targetRect.minY,
-                            targetEnd: targetRect.maxY,
-                            containerStart: containerRect.minY,
-                            containerEnd: containerRect.maxY,
+                            targetStart: area.minY,
+                            targetEnd: area.maxY,
+                            containerStart: port.minY,
+                            containerEnd: port.maxY,
                             alignment: block
                         )
-                        if dy != 0, scroll(current, axis: \.y, to: prevOffset.y + dy) {
-                            scrolled = true
-                            let nextOffset = box(for: current)?.scrollOffset.y ?? prevOffset.y
-                            appliedY = nextOffset - prevOffset.y
-                        }
+                        if dy != 0, scroll(current, axis: \.y, to: previous.y + dy) { scrolled = true }
                     }
-                    if appliedX != 0 || appliedY != 0 {
-                        targetRect = targetRect.offsetBy(dx: -appliedX, dy: -appliedY)
-                    }
+                    let next = box(for: current)?.scrollOffset ?? previous
+                    target.scroll(by: CGVector(dx: next.x - previous.x, dy: next.y - previous.y))
                 }
                 if ancestorBox.isFixedToViewport { stoppedByFixed = true }
             }
@@ -371,11 +347,13 @@ final class ClientGeometry {
         }
 
         if !stoppedByFixed {
+            let area = target.area(in: nil)
+            let port = layout.scrollArea(of: viewport.size)
             let dy = Self.scrollAxisDelta(
-                targetStart: targetRect.minY,
-                targetEnd: targetRect.maxY,
-                containerStart: 0,
-                containerEnd: viewport.size.height,
+                targetStart: area.minY,
+                targetEnd: area.maxY,
+                containerStart: port.minY,
+                containerEnd: port.maxY,
                 alignment: block
             )
             if dy != 0, scrollViewport(to: viewport.scroll + dy) {

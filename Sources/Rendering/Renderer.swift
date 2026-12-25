@@ -143,7 +143,7 @@ final class SoftwarePass {
         }
     }
 
-    private func paint(
+    func paint(
         _ commands: [DrawCommand],
         in context: CGContext,
         bitmapOrigin: CGPoint?,
@@ -170,7 +170,7 @@ final class SoftwarePass {
             for _ in clips { context.restoreGState() }
         }
 
-        for command in commands {
+        for command in DrawCommand.exposingBackdrops(in: commands) {
             let isolated = command.isolatedText(
                 underIntegralClip: bitmapOrigin != nil && clips.allSatisfy { $0 == .integral }
                     ? currentClipCSS() : nil
@@ -326,7 +326,7 @@ final class SoftwarePass {
                     cachedClipPixels = nil
                 }
 
-            case .group(let bounds, let effects, let commands):
+            case .group(let bounds, var effects, let commands):
                 let visible = bounds.intersection(currentClipCSS())
                 guard effects.opacity > 0, !visible.isEmpty, !visible.isNull else { continue }
                 if let direct = effects.directShadows(for: commands) {
@@ -344,6 +344,20 @@ final class SoftwarePass {
                 guard allocation.width > 0, allocation.height > 0,
                     allocation.width.isFinite, allocation.height.isFinite
                 else { continue }
+                if effects.backdrop != nil {
+                    if let bitmapOrigin,
+                        try paintBackdrop(
+                            of: effects,
+                            commands: commands,
+                            in: allocation,
+                            over: context,
+                            at: bitmapOrigin
+                        )
+                    {
+                        continue
+                    }
+                    effects.removeBackdrop()
+                }
                 if effects.blendMode != .normal, let bitmapOrigin {
                     try blend(
                         command,
@@ -494,6 +508,7 @@ final class SoftwarePass {
         guard case .group(let frame, var effects, let commands) = group else { return }
         let mode = effects.blendMode
         effects.blendMode = .normal
+        effects.removeBackdrop()
         var layer = try rasterize([.group(bounds: frame, effects: effects, commands: commands)], in: bounds)
         if coversPixels, layer.composite(into: context, at: position, blend: mode.mix) { return }
         // Replacing the pixels applies the partial coverage of the clip once.
@@ -1213,6 +1228,18 @@ public final class MetalRenderer {
         struct BlurUniforms {
             int2 step;
             uint radius;
+            uint mirrorsEdges;
+        };
+
+        struct BackdropUniforms {
+            uint2 origin;
+            uint2 size;
+            uint factor;
+        };
+
+        struct CoverageUniforms {
+            float2 origin;
+            float2 extent;
         };
 
         struct DropShadowUniforms {
@@ -1237,6 +1264,42 @@ public final class MetalRenderer {
             dst.write(clamp(result, 0.0, alpha), gid);
         }
 
+        /// Copies an area at a lower resolution. Each result is the average of a square of pixels.
+        kernel void filterBackdrop(
+            texture2d<float, access::read> src [[texture(0)]],
+            texture2d<float, access::write> dst [[texture(1)]],
+            constant BackdropUniforms& uniforms [[buffer(0)]],
+            uint2 gid [[thread_position_in_grid]]
+        ) {
+            if (gid.x >= dst.get_width() || gid.y >= dst.get_height()) return;
+            float4 sum = 0.0;
+            uint factor = uniforms.factor;
+            for (uint y = 0; y < factor; ++y) {
+                for (uint x = 0; x < factor; ++x) {
+                    uint2 place = min(gid * factor + uint2(x, y), uniforms.size - 1);
+                    sum += src.read(uniforms.origin + place);
+                }
+            }
+            dst.write(sum / float(factor * factor), gid);
+        }
+
+        /// Multiplies an image, drawn over the extent, with the alpha of a mask.
+        kernel void filterCoverage(
+            texture2d<float> image [[texture(0)]],
+            texture2d<float, access::read> mask [[texture(1)]],
+            texture2d<float, access::write> dst [[texture(2)]],
+            constant CoverageUniforms& uniforms [[buffer(0)]],
+            uint2 gid [[thread_position_in_grid]]
+        ) {
+            if (gid.x >= dst.get_width() || gid.y >= dst.get_height()) return;
+            constexpr sampler linear(coord::normalized, address::clamp_to_edge, filter::linear);
+            float2 place = (float2(gid) + 0.5 + uniforms.origin) / uniforms.extent;
+            bool inside = all(place >= 0.0) && all(place <= 1.0);
+            uint2 last = uint2(mask.get_width(), mask.get_height()) - 1;
+            float alpha = inside ? mask.read(min(gid, last)).a : 0.0;
+            dst.write(image.sample(linear, place) * alpha, gid);
+        }
+
         kernel void filterBlur1D(
             texture2d<float, access::read> src [[texture(0)]],
             texture2d<float, access::write> dst [[texture(1)]],
@@ -1249,6 +1312,22 @@ public final class MetalRenderer {
             float4 sum = src.read(gid) * weights[0];
             int radius = int(uniforms.radius);
             int2 step = uniforms.step;
+            if (uniforms.mirrorsEdges != 0) {
+                int count = step.x != 0 ? size.x : size.y;
+                int along = step.x != 0 ? int(gid.x) : int(gid.y);
+                int2 across = int2(gid) * (1 - step);
+                int period = 2 * count;
+                for (int k = 1; k <= radius; ++k) {
+                    int before = (((along - k) % period) + period) % period;
+                    int after = (along + k) % period;
+                    before = min(before, period - 1 - before);
+                    after = min(after, period - 1 - after);
+                    sum += (src.read(uint2(across + step * before)) + src.read(uint2(across + step * after)))
+                        * weights[k];
+                }
+                dst.write(sum, gid);
+                return;
+            }
             for (int k = 1; k <= radius; ++k) {
                 float w = weights[k];
                 int2 p1 = int2(gid) - step * k;
@@ -1331,7 +1410,7 @@ func pixelRect(_ rect: CGRect, scale: Double) -> CGRect {
         .standardized
 }
 
-private func withFlippedRect(
+func withFlippedRect(
     _ rect: CGRect,
     clip: CGRect? = nil,
     in context: CGContext,

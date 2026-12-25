@@ -49,7 +49,8 @@ final class EventInterfaces {
     )
     var wrapNode: (DOMEventTarget?) -> JSValue = { _ in .null }
     var scrollOffset: () -> CGPoint = { .zero }
-    var targetOrigin: (Node) -> CGPoint? = { _ in nil }
+    /// A point of the viewport relative to the border edge of a node.
+    var targetOffset: (Node, CGPoint) -> CGPoint? = { _, _ in nil }
     var afterCallback: () -> Void = {}
     var reportException: (Error) -> Void = { _ in }
     var reportThrownValue: ((JSValue) -> Void)?
@@ -750,7 +751,7 @@ final class EventInterfaces {
                     in: context,
                     wrap: { [weak self] in self?.wrapNode($0) ?? .null },
                     scrollOffset: { [weak self] in self?.scrollOffset() ?? .zero },
-                    targetOrigin: { [weak self] in self?.targetOrigin($0) }
+                    targetOffset: { [weak self] in self?.targetOffset($0, $1) }
                 )
             case "KeyboardEvent": uiFields.installKeyboard(on: interface, in: context)
             case "PointerEvent":

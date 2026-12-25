@@ -1402,6 +1402,7 @@ public struct StyleSheet: Sendable {
 
     private func storesNormalizedSubstitution(_ name: String) -> Bool {
         name == "image-rendering" || name == "overflow-x" || name == "overflow-y" || name == "text-overflow"
+            || name == "position"
             || name.hasPrefix("animation-") || name.hasPrefix("transition-")
             || CSSFontProperties.validates(name)
             || CSSPropertyValue.lineProperties.contains(name)

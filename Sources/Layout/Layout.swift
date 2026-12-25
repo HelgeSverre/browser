@@ -77,6 +77,8 @@ public final class LayoutEngine {
     private(set) var engine: Engine
     private(set) var root: Box
     private var textIndex: RenderedText?
+    /// The scroll position of the page for the sticky boxes in the index.
+    private var textIndexScroll = 0.0
     private var scrollPorts: [ObjectIdentifier: ScrollPort] = [:]
     private let interactionCandidates: [Node]
     private var userActionMatcher: UserActionMatcher?
@@ -87,10 +89,13 @@ public final class LayoutEngine {
     package var didPresent: ((LayoutEngine, LayoutViewport, LayoutResult) -> Void)?
 
     package func clientBoxes(scroll: Double) -> [ObjectIdentifier: ClientBox] {
-        root.clientBoxes(
+        engine.sticky?.update(scroll: scroll)
+        return root.clientBoxes(
             scroll: scroll,
             scale: engine.scale,
             viewport: engine.viewport,
+            transforms: engine.positionedOrder != nil,
+            sticky: engine.sticky,
             at: engine.timeline?.currentInstant ?? .now
         )
     }
@@ -309,7 +314,9 @@ public final class LayoutEngine {
     package func scrollSnapshot(near scroll: Double = 0, palette: SelectionPalette) -> (
         ScrollSnapshot, LayoutResult
     )? {
-        guard contentHeight > engine.viewport.height, contentHeight.isFinite else { return nil }
+        guard contentHeight > engine.viewport.height, contentHeight.isFinite,
+            engine.sticky?.followsPage != true
+        else { return nil }
         expireEffects()
         let recording = ScrollSnapshot.Recording(
             size: CGSize(width: engine.viewport.width, height: contentHeight),
@@ -346,6 +353,7 @@ public final class LayoutEngine {
 
     private func paintFrame(
         scroll: Double,
+        stickyScroll: Double? = nil,
         canvasHeight: Double? = nil,
         selection: SelectionPaint? = nil,
         palette: SelectionPalette = .fallback,
@@ -357,6 +365,7 @@ public final class LayoutEngine {
         let result = engine.paint(
             root,
             scroll: scroll,
+            stickyScroll: stickyScroll,
             canvasHeight: canvasHeight,
             scale: engine.scale,
             candidates: interactionCandidates,
@@ -461,6 +470,8 @@ public final class LayoutEngine {
             )
             if movement.dx != 0 { remaining.dx = 0 }
             if movement.dy != 0 { remaining.dy = 0 }
+            if current.containsOverscroll.x { remaining.dx = 0 }
+            if current.containsOverscroll.y { remaining.dy = 0 }
             port = current.parent
         }
         return remaining
@@ -471,7 +482,8 @@ public final class LayoutEngine {
         var port = scrollPorts[id]?.ancestor(of: id)
         var target = rect
         while let current = port {
-            let movement = scroll(current, by: target.revealOffset(in: current.bounds))
+            let area = current.bounds.inset(by: current.box.scrollPadding(in: current.bounds.size))
+            let movement = scroll(current, by: target.revealOffset(in: area))
             target = target.offsetBy(dx: -movement.dx, dy: -movement.dy)
             port = current.parent
         }
@@ -536,17 +548,17 @@ public final class LayoutEngine {
     }
 
     /// Reuse the shaped text across edits and scrolls, until layout changes.
-    package func matches(for query: String) -> [TextMatch] {
+    package func matches(for query: String, scroll: Double = 0) -> [TextMatch] {
         guard !query.isEmpty else { return [] }
-        return renderedText().matches(for: query)
+        return renderedText(scroll: scroll).matches(for: query)
     }
 
     package func textPosition(at point: CGPoint, scroll: Double) -> Int? {
-        renderedText().position(at: point, scroll: scroll)
+        renderedText(scroll: scroll).position(at: point, scroll: scroll)
     }
 
     package func textPosition(at point: CGPoint, scroll: Double, extendingFrom anchor: Int) -> Int? {
-        renderedText().position(at: point, scroll: scroll, extendingFrom: anchor)
+        renderedText(scroll: scroll).position(at: point, scroll: scroll, extendingFrom: anchor)
     }
 
     package func textSelection(
@@ -555,7 +567,7 @@ public final class LayoutEngine {
         granularity: TextGranularity = .character,
         extendingFrom anchor: Int? = nil
     ) -> TextSelection? {
-        renderedText().selection(
+        renderedText(scroll: scroll).selection(
             at: point,
             scroll: scroll,
             granularity: granularity,
@@ -565,9 +577,9 @@ public final class LayoutEngine {
 
     package func textControlPosition(in control: Node, at point: CGPoint, scroll: Double) -> Int? {
         guard point.x.isFinite, point.y.isFinite,
-            let (field, origin) = textControlGeometry(in: control, scroll: scroll)
+            let (client, field, origin) = textControlGeometry(in: control, scroll: scroll)
         else { return nil }
-        return field.position(at: point, origin: origin)
+        return field.position(at: client.layoutPoint(point), origin: origin)
     }
 
     package func textControlPosition(
@@ -577,19 +589,22 @@ public final class LayoutEngine {
         preferredX: Double? = nil,
         scroll: Double
     ) -> TextControlCaret? {
-        guard let (field, origin) = textControlGeometry(in: control, scroll: scroll) else { return nil }
+        guard let (_, field, origin) = textControlGeometry(in: control, scroll: scroll) else { return nil }
         return field.caret(from: offset, movingByLines: lines, preferredX: preferredX, origin: origin)
     }
 
-    private func textControlGeometry(in control: Node, scroll: Double) -> (TextControlGeometry, CGPoint)? {
+    private func textControlGeometry(
+        in control: Node,
+        scroll: Double
+    ) -> (client: ClientBox, field: TextControlGeometry, origin: CGPoint)? {
         guard let client = clientBoxes(scroll: scroll)[ObjectIdentifier(control)],
-            let box = client.control, let field = box.textGeometry, let frame = client.rects.first
+            let box = client.control, let field = box.textGeometry, let frame = client.layoutRects.first
         else { return nil }
-        return (field, box.scrolledContent(in: frame).origin)
+        return (client, field, box.scrolledContent(in: frame).origin)
     }
 
     package func preventsTextSelection(at point: CGPoint, scroll: Double) -> Bool {
-        renderedText().preventsSelection(at: point, scroll: scroll)
+        renderedText(scroll: scroll).preventsSelection(at: point, scroll: scroll)
     }
 
     package func selectAllText() -> TextSelection? {
@@ -605,7 +620,7 @@ public final class LayoutEngine {
     }
 
     package func selectionFragments(for selection: TextSelection, scroll: Double) -> [TextSelectionFragment] {
-        renderedText().fragments(for: selection, scroll: scroll)
+        renderedText(scroll: scroll).fragments(for: selection, scroll: scroll)
     }
 
     private func expireEffects() {
@@ -639,15 +654,20 @@ public final class LayoutEngine {
         }
     }
 
-    private func renderedText() -> RenderedText {
+    /// Sticky boxes that follow the page have another place in it at every scroll position.
+    private func renderedText(scroll: Double? = nil) -> RenderedText {
         expireEffects()
-        if let textIndex { return textIndex }
+        let moves = engine.sticky?.followsPage == true && scroll != nil && scroll != textIndexScroll
+        if let textIndex, !moves { return textIndex }
+        let scroll = scroll ?? 0
         let index = RenderedText(
             root: root,
-            frames: paintFrame(scroll: 0, publishesGeometry: false).frames,
-            viewport: engine.viewport
+            frames: paintFrame(scroll: 0, stickyScroll: scroll, publishesGeometry: false).frames,
+            viewport: engine.viewport,
+            sticky: engine.sticky
         )
         textIndex = index
+        textIndexScroll = scroll
         return index
     }
 
@@ -667,31 +687,24 @@ public final class LayoutEngine {
         // Use unclipped client rectangles so wrapped inlines and overflow descendants
         // can be reached without publishing a provisional paint to the document.
         let clients = clientBoxes(scroll: 0)
-        guard let rects = clients[ObjectIdentifier(target)]?.rects,
-            var top = rects.map(\.minY).min()
+        guard let client = clients[ObjectIdentifier(target)],
+            var element = revealedElement(target, client: client)
         else { return current }
-        var fixed = false
-        func align(_ box: Box) -> Bool {
-            if box.node === target {
-                top -= box.value("scroll-margin-top", 0) ?? 0
-            } else {
-                guard box.children.contains(where: align) else { return false }
-                if fixed { return true }
-                if box.node === root.node.firstElementChild {
-                    top -= max(0, box.value("scroll-padding-top", engine.viewport.height) ?? 0)
-                } else if box.isScrollContainer, let client = clients[ObjectIdentifier(box.node)],
-                    let bounds = client.rects.first
-                {
-                    let padding = max(0, box.value("scroll-padding-top", client.size.height) ?? 0)
-                    let delta = top - bounds.minY - box.border.top - padding
+        var fixed = client.isFixedToViewport
+        var ancestor = target.flatTreeParent
+        while !fixed, let node = ancestor {
+            if let client = clients[ObjectIdentifier(node)] {
+                if let box = client.scrollContainer, let port = client.scrollArea {
+                    let delta = element.area(in: client).minY - port.minY
                     let next = CGPoint(x: box.scrollOffset.x, y: box.scrollOffset.y + delta)
-                    top -= scroll(box, to: next).dy
+                    element.scroll(by: scroll(box, to: next))
                 }
+                fixed = client.isFixedToViewport
             }
-            if box.isViewportFixed { fixed = true }
-            return true
+            ancestor = node.flatTreeParent
         }
-        guard align(root), !fixed else { return current }
+        guard !fixed else { return current }
+        let top = element.area(in: nil).minY - scrollArea(of: engine.viewport).minY
         return max(0, min(top, contentHeight - engine.viewport.height))
     }
 
@@ -776,7 +789,7 @@ final class Box {
 
     // A change to these properties requires rebuilding the box. Float blockification
     // can change the outer display type but preserves the inner layout mode.
-    enum Positioning { case `static`, relative, absolute, fixed, other }
+    enum Positioning { case `static`, relative, absolute, fixed, sticky }
     let positioning: Positioning
     var isTopLayer: Bool {
         !isGenerated && (node.isModalDialog || node.isFullscreenElement || node.isPopoverOpen)
@@ -940,6 +953,8 @@ final class Box {
     var inlineFragments: [CGRect]?
     /// The relative offset of a box that its container's lines flatten.
     var inlineOffset = CGPoint.zero
+    /// The distance that a sticky box moved for the scroll positions of the last paint or measurement.
+    var stickyOffset = CGPoint.zero
     /// The unshifted baselines of the first and last text, when relative offsets move any of it.
     var unshiftedBaselines: (first: Double, last: Double)?
     var tableBackgrounds: [TableBackground] = []
@@ -1144,7 +1159,6 @@ final class Box {
         (display, isListItem) = Self.usedDisplay(LegacyFlexbox.usedDisplay(style))
         let resolvedPositioning: Positioning
         switch style["position"] {
-        case nil, "", "static": resolvedPositioning = .static
         case "relative": resolvedPositioning = .relative
         case "absolute":
             resolvedPositioning = .absolute
@@ -1152,7 +1166,10 @@ final class Box {
         case "fixed":
             resolvedPositioning = .fixed
             engine.hasFixedBoxes = true
-        default: resolvedPositioning = .other
+        case "sticky":
+            resolvedPositioning = .sticky
+            engine.hasStickyBoxes = true
+        default: resolvedPositioning = .static
         }
         // CSS Position 4 §Top Layer: top-layer elements and their ::backdrop
         // pseudo-elements are out of flow against the initial containing block.
@@ -1579,6 +1596,8 @@ final class Engine {
     fileprivate(set) var capitalizesText = false
     fileprivate(set) var hasFixedBoxes = false
     fileprivate(set) var hasAbsoluteBoxes = false
+    fileprivate var hasStickyBoxes = false
+    private(set) var sticky: StickyLayout?
     /// Set for any style that can take a box out of the normal paint order.
     fileprivate var hasPositionedBoxes = false
     fileprivate var hasStackingLevels: Bool { hasPositionedBoxes || timeline?.changesStacking == true }
@@ -1738,6 +1757,7 @@ final class Engine {
             usesCounters = false
             hasFixedBoxes = false
             hasAbsoluteBoxes = false
+            hasStickyBoxes = false
             hasPositionedBoxes = false
         }
         let cascaded = cascadedStyle(for: node, parent: parent, siblings: siblings)
@@ -2170,10 +2190,10 @@ final class Engine {
                 let changed = updated.changedNames(from: box.cascadedStyle)
                 guard changed.allSatisfy({ Self.paintOnlyProperties.contains($0) }) else { return false }
                 // Adding or removing a filter can change the containing block.
-                if changed.contains("filter") {
+                for name in ["filter", "backdrop-filter"] where changed.contains(name) {
                     if hasAbsoluteBoxes || update.attributesChanged { return false }
-                    let previous = box.cascadedStyle["filter"] ?? "none"
-                    if hasFixedBoxes, (previous == "none") != ((updated["filter"] ?? "none") == "none") {
+                    let previous = box.cascadedStyle[name] ?? "none"
+                    if hasFixedBoxes, (previous == "none") != ((updated[name] ?? "none") == "none") {
                         return false
                     }
                 }
@@ -2181,7 +2201,7 @@ final class Engine {
                 // Inline groups, fragment decorations and text visibility are baked into line commands.
                 if box.isInlineContainer || box.node.tag == "#text" {
                     if changed.contains(where: {
-                        ["opacity", "filter", "mix-blend-mode", "visibility"].contains($0)
+                        ["opacity", "filter", "backdrop-filter", "mix-blend-mode", "visibility"].contains($0)
                             || $0.hasPrefix("background-")
                             || $0.hasPrefix("border-")
                     }) {
@@ -2325,7 +2345,8 @@ final class Engine {
     ]
 
     private static let paintOnlyProperties: Set<String> = [
-        "accent-color", "background-attachment", "background-blend-mode", "background-clip",
+        "accent-color", "backdrop-filter", "background-attachment", "background-blend-mode",
+        "background-clip",
         "background-color", "background-image", "background-origin", "background-position",
         "background-repeat", "background-size", "border-bottom-color", "border-left-color",
         "border-right-color", "border-top-color", "box-shadow", "caret-color", "cursor", "filter",
@@ -2334,7 +2355,7 @@ final class Engine {
 
     private static let scrollGeometryInvalidatingProperties: Set<String> = [
         "visibility", "cursor", "pointer-events", "outline-style", "box-shadow",
-        "opacity", "filter", "clip-path", "transform", "mix-blend-mode",
+        "opacity", "filter", "backdrop-filter", "clip-path", "transform", "mix-blend-mode",
     ]
 
     func prepare(_ box: Box, width: Double) {
@@ -2641,6 +2662,7 @@ final class Engine {
 
     func relayoutForAnimation(_ root: Box) {
         scrollGeometry = nil
+        sticky?.reset()
         hasScrollContainers = false
         prepareGeneration &+= 1
         columnMinimums.removeAll(keepingCapacity: true)
@@ -2661,6 +2683,7 @@ final class Engine {
         // Flex and grid can measure an item several times. Clamp positions only
         // against the final geometry, never against a speculative measurement.
         root.resolveOverflow(offsets: scrollOffsets)
+        sticky = hasStickyBoxes ? StickyLayout(in: root, viewport: viewport) : nil
         timeline?.updateReferenceBoxes(root)
         requestPendingFonts()
     }

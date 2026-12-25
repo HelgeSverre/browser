@@ -335,6 +335,197 @@ struct CompositingRenderingTests {
         #expect(result == [[255, 0, 0], [255, 255, 255]])
     }
 
+    @Test(
+        "Backdrop filters apply behind the content, inside the opacity and the filters of the element",
+        arguments: renderers,
+        [
+            // The page is red. The inverse of red is cyan.
+            ("backdrop-filter:invert(1)", [0, 255, 255]),
+            // Half of the content over cyan.
+            ("backdrop-filter:invert(1); background:rgb(0 255 0 / .5)", [0, 255, 128]),
+            // The same color at half its strength over red.
+            ("backdrop-filter:invert(1); background:rgb(0 255 0 / .5); opacity:.5", [128, 128, 64]),
+            ("backdrop-filter:invert(1); background:rgb(0 255 0 / .5); filter:invert(1)", [255, 0, 128]),
+            // Red has a luminance of 0.2126.
+            ("backdrop-filter:grayscale(1)", [54, 54, 54]),
+            ("backdrop-filter:blur(3px) saturate(0)", [54, 54, 54]),
+            ("backdrop-filter:grayscale(1); background:cyan; mix-blend-mode:multiply", [0, 54, 54]),
+            ("backdrop-filter:invert(1); clip-path:inset(0 0 0 50%)", [255, 0, 0]),
+            ("backdrop-filter:invert(1); visibility:hidden", [255, 0, 0]),
+        ]
+    )
+    func backdropFilters(metal: Bool, element: (style: String, color: [Int])) throws {
+        let color = try colors(
+            "<div></div>",
+            css: "body { background:red } div { width:40px; height:30px; \(element.style) }",
+            at: [(10, 10), (50, 10)],
+            metal: metal
+        )
+        #expect(isClose(color[0], element.color), "\(color[0])")
+        #expect(color[1] == [255, 0, 0])
+    }
+
+    @Test("A backdrop filter keeps to the rounded border box", arguments: renderers)
+    func roundedBackdrop(metal: Bool) throws {
+        let color = try colors(
+            "<div></div>",
+            css:
+                "body { background:red } div { width:40px; height:40px; border-radius:20px; backdrop-filter:invert(1) }",
+            at: [(2, 2), (37, 37), (20, 20), (3, 20)],
+            metal: metal
+        )
+        #expect(color == [[255, 0, 0], [255, 0, 0], [0, 255, 255], [0, 255, 255]])
+    }
+
+    @Test(
+        "A backdrop blur mixes only what is behind the element, at the scale of the element",
+        arguments: renderers,
+        [
+            "left:0; width:120px; height:40px; backdrop-filter:blur(8px)",
+            "left:30px; top:10px; width:60px; height:20px; transform:scale(2); backdrop-filter:blur(4px)",
+        ]
+    )
+    func backdropBlur(metal: Bool, element: String) throws {
+        // The page changes from red to blue at 60, in the middle of the first element.
+        // The second one has only blue behind it.
+        let color = try colors(
+            "<section></section><div></div><i></i>",
+            css: """
+                section { height:80px; background:linear-gradient(to right, red 60px, blue 60px) }
+                div, i { position:absolute; top:0 } div { \(element) }
+                i { top:40px; left:60px; width:60px; height:40px; backdrop-filter:blur(8px) }
+                """,
+            at: [(51, 20), (59, 20), (67, 20), (75, 20), (61, 60), (58, 60)],
+            metal: metal,
+            size: CGSize(width: 120, height: 80)
+        )
+        // The share of blue is the normal distribution at (x + 0.5 - 60) / 8.
+        #expect(isClose(color[0], [218, 0, 37], within: 5), "\(color[0])")
+        #expect(isClose(color[1], [134, 0, 121], within: 5), "\(color[1])")
+        #expect(isClose(color[2], [44, 0, 211], within: 5), "\(color[2])")
+        #expect(isClose(color[3], [7, 0, 248], within: 5), "\(color[3])")
+        #expect(color[4] == [0, 0, 255])
+        #expect(color[5] == [255, 0, 0])
+    }
+
+    @Test(
+        "A filter around the element limits the backdrop, and the parts of an inline box share one",
+        arguments: renderers
+    )
+    func backdropExtent(metal: Bool) throws {
+        let css =
+            "body { background:red; font:10px/20px Menlo } b { color:transparent; backdrop-filter:invert(1) }"
+        // Nothing is behind the element in the group of the outer filter.
+        let isolated = try colors(
+            "<section style='filter:brightness(1); height:20px'><b style='display:block'>x</b></section>",
+            css: css,
+            at: [(10, 10)],
+            metal: metal
+        )
+        #expect(isolated == [[255, 0, 0]])
+        // The first line starts at 30, the second one at 0, and the backdrop covers both.
+        let inline = try colors(
+            "<i style='display:inline-block;width:30px'></i><b>xxx<br>xxxxxx</b>",
+            css: css,
+            at: [(5, 10), (32, 10), (5, 30), (45, 30), (55, 10)],
+            metal: metal
+        )
+        #expect(inline[0...3].allSatisfy { $0 == [0, 255, 255] }, "\(inline)")
+        #expect(inline[4] == [255, 0, 0])
+    }
+
+    @Test(
+        "A backdrop filter looks through transforms and 3D contexts, up to the nearest Backdrop Root",
+        arguments: renderers,
+        [
+            ("", true), ("opacity:1", true), ("transform:scale(1.5)", true),
+            ("transform:rotate(90deg)", true),
+            ("transform:perspective(99px) rotateX(20deg)", true), ("backface-visibility:hidden", true),
+            ("transform-style:preserve-3d", true), ("transform-style:preserve-3d; perspective:99px", true),
+            ("opacity:.99", false), ("clip-path:inset(0)", false),
+            ("transform:scale(1.5); opacity:.99", false),
+            ("transform:scale(1.5); clip-path:inset(0)", false), ("filter:blur(0)", false),
+            ("will-change:top, opacity", false), ("will-change:transform", true),
+        ]
+    )
+    func backdropRoot(metal: Bool, parent: (style: String, isSeenThrough: Bool)) throws {
+        let color = try colors(
+            "<section><div></div></section>",
+            css: """
+                body { background:red } section { height:40px; padding:10px; box-sizing:border-box; \(parent.style) }
+                div { height:20px; backdrop-filter:invert(1) }
+                """,
+            at: [(30, 20), (3, 2)],
+            metal: metal
+        )
+        #expect(color == [parent.isSeenThrough ? [0, 255, 255] : [255, 0, 0], [255, 0, 0]], "\(color)")
+    }
+
+    @Test(
+        "The parts of a transformed group keep their order and clips around a backdrop filter",
+        arguments: renderers,
+        ["scaleX(-1)", "perspective(500px) rotateY(180deg)"]
+    )
+    func backdropInTransform(metal: Bool, transform: String) throws {
+        // The transform mirrors the section, so its clip shows from 20 to 60.
+        let color = try colors(
+            "<section><p><i></i><u><b></b></u><s></s></p></section>",
+            css: """
+                body { background:red } section { height:40px; transform:\(transform) }
+                p { position:relative; margin:0; width:40px; height:40px; overflow:hidden }
+                i, u, b, s { position:absolute; top:0; height:40px }
+                i { width:20px; background:blue } u { width:60px; transform:rotate(360deg) }
+                b { width:60px; backdrop-filter:invert(1) } s { left:30px; width:10px; background:lime }
+                """,
+            at: [(10, 20), (25, 20), (35, 20), (50, 20)],
+            metal: metal
+        )
+        #expect(color == [[255, 0, 0], [0, 255, 0], [0, 255, 255], [255, 255, 0]], "\(color)")
+    }
+
+    @Test("A backdrop filter in a 3D context reads the planes behind it", arguments: renderers)
+    func backdropIn3DContext(metal: Bool) throws {
+        // The blue plane follows in the tree and is behind the filter. Blending gives the context a surface
+        // of its own, where nothing is behind the rest of the filter.
+        for (blend, rest) in [("normal", [0, 255, 255]), ("multiply", [255, 0, 0])] {
+            let color = try colors(
+                "<section><div></div><i></i><b></b></section>",
+                css: """
+                    body { background:red } section { height:40px; transform-style:preserve-3d }
+                    div, i, b { position:absolute; top:0; width:60px; height:30px }
+                    div { transform:translateZ(9px); backdrop-filter:invert(1) }
+                    i { width:20px; background:blue; transform:translateZ(1px) }
+                    b { top:30px; height:10px; background:lime; mix-blend-mode:\(blend) }
+                    """,
+                at: [(10, 10), (40, 10)],
+                metal: metal
+            )
+            #expect(color == [[255, 255, 0], rest], "\(blend): \(color)")
+        }
+    }
+
+    @Test("A fixed backdrop filter follows the content that scrolls behind it", arguments: renderers)
+    func scrollingBackdrop(metal: Bool) throws {
+        let engine = LayoutEngine(
+            HTMLParser.parse("<div></div><section></section><section style='background:blue'></section>"),
+            css: """
+                body { margin:0 } section { height:100px; background:red }
+                div { position:fixed; width:20px; height:20px; backdrop-filter:invert(1) }
+                """,
+            viewport: CGSize(width: 40, height: 40),
+            images: [:],
+            fonts: [:]
+        )
+        // A recording cannot hold the pixels behind the element.
+        #expect(engine.scrollSnapshot(near: 0, palette: .fallback) == nil)
+        for (scroll, color) in [(0.0, [0, 255, 255]), (90, [0, 255, 255]), (100, [255, 255, 0])] {
+            let list = engine.paint(scroll: scroll).displayList
+            let image = try metal ? MetalRenderer().render(list) : SoftwareRenderer.render(list)
+            let offset = (5 * image.width + 5) * 4
+            #expect(rgbaBytes(image)[offset..<offset + 3].map(Int.init) == color)
+        }
+    }
+
     @Test("Scroll recordings keep levels, masks, clip shapes and blending in place")
     func scrollRecording() throws {
         let row = """

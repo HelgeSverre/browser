@@ -240,9 +240,10 @@ extension Engine {
                 prepare(child, width: width)
                 child.resolveInlineOffset(in: width, height: height)
                 child.inlineFragments = nil
-                // Masks and clip shapes also need the place of the box.
+                // Masks, clip shapes, sticky boxes and backdrop filters also need the place of the box.
                 let isContainingBlock =
                     containsPositioned(in: child) || child.hasClipPath || child.hasImageMask
+                    || child.positioning == .sticky || child.hasBackdropFilter
                 let inlineParent = InlineContext(
                     child,
                     parent: inlineContext,

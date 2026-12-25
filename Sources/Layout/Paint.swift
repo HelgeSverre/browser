@@ -65,6 +65,7 @@ extension Engine {
     func paint(
         _ root: Box,
         scroll: Double,
+        stickyScroll: Double? = nil,
         canvasHeight: Double? = nil,
         scale: Double,
         candidates: [Node],
@@ -75,6 +76,7 @@ extension Engine {
         observesGeometry: Bool = false,
         recording: ScrollSnapshot.Recording? = nil
     ) -> LayoutResult {
+        sticky?.update(scroll: stickyScroll ?? scroll)
         let pass = PaintPass(
             engine: self,
             root: root,
@@ -125,6 +127,8 @@ private final class PaintPass {
     private var deferred: [ObjectIdentifier: () -> Void] = [:]
     /// Parts of the painted lines that wait for the box of their inline stacking context.
     private var inlineLayers: [ObjectIdentifier: InlineLayer] = [:]
+    /// Whether an element filters its backdrop.
+    private var readsBackdrop = false
     /// The root element, if its effects also apply to the canvas background.
     private let canvasGroup: Box?
 
@@ -157,9 +161,11 @@ private final class PaintPass {
         self.selection = selection
         self.controlSelectionPalette = controlSelectionPalette
         self.observesGeometry = observesGeometry
-        // Fixed descendants do not follow the document translation. Selection
+        // Fixed and sticky boxes do not follow the document translation. Selection
         // and full-page captures can also change what a line paints.
-        let canReuse = !engine.hasFixedBoxes && selection == nil && canvasHeight == nil
+        let canReuse =
+            !engine.hasFixedBoxes && engine.sticky?.followsPage != true && selection == nil
+            && canvasHeight == nil
         let retained =
             canReuse
             ? engine.scrollGeometry.flatMap {
@@ -549,7 +555,8 @@ private final class PaintPass {
         defer { if enteredFixed { recording?.inFixedLayer = false } }
         let bounds = space.snapped(local)
         let port =
-            box.isScrollContainer && box.scrollableExtent != .zero
+            box.isScrollContainer
+                && (box.scrollableExtent != .zero || box.containsOverscroll != (false, false))
             ? ScrollPort(box: box, bounds: rect.inset(by: box.border), parent: enclosingPort)
             : enclosingPort
         if !box.isGenerated {
@@ -590,8 +597,10 @@ private final class PaintPass {
             parentPerspective: parentPerspective,
             clipPath: pageClip,
             isolates: order?.isolated.contains(ObjectIdentifier(box)) == true,
+            backdrop: isHidden ? nil : box.backdropFilter(at: bounds, in: local, space: space),
             recording: recording
         )
+        if effects?.backdrop != nil { readsBackdrop = true }
         let boxTransform = effects?.currentTransform ?? .identity
         let childPerspective = box.childPerspective(in: rect)
         let step = context.transform3D.entering(
@@ -642,7 +651,7 @@ private final class PaintPass {
         }
         let start = result.displayList.commands.count
         // Other shapes clip the surface of the group.
-        let clipsDirectly = clipPath != nil && clipPath?.path == nil
+        let clipsDirectly = clipPath != nil && clipPath?.path == nil && effects?.clipShape == nil
         if let clipPath, clipsDirectly { append(clipPath, in: space) }
         let filterStart = result.displayList.commands.count
         let imageStart = recording?.uncachedImages.count ?? 0
@@ -657,12 +666,31 @@ private final class PaintPass {
         if let ellipsized { elidedAtomics.formUnion(ellipsized.hidden) }
         // Transparent boxes retain their hit regions and focusability.
         defer {
+            var effects = effects
+            var clipsDirectly = clipsDirectly
+            if readsBackdrop, box.limitsBackdrop,
+                result.displayList.commands[start...].contains(where: \.readsBackdrop)
+            {
+                // The filters of the descendants must not see past a surface with these effects.
+                var limited = effects ?? GroupEffects(opacity: 1)
+                limited.limitsBackdrop = true
+                if clipsDirectly, limited.filters.isEmpty,
+                    case .clip(let rect, let radii) = result.displayList.commands[start]
+                {
+                    result.displayList.commands.remove(at: start)
+                    limited.clipShape = ClipShape(path: radii.path(in: rect), evenOdd: false)
+                    clipsDirectly = false
+                }
+                effects = limited
+            }
             // Elision affects only paint. Preserve all child geometry and
             // hit regions, including those behind the marker.
             if !elidedAtomics.isEmpty, elidedAtomics.contains(ObjectIdentifier(box)) {
                 result.displayList.commands.removeSubrange(start...)
             } else if let effects {
                 if let recording {
+                    // Scrolling changes the pixels behind the element.
+                    if effects.backdrop != nil { recording.supported = false }
                     if effects.transformEffect != nil {
                         if imageStart < recording.uncachedImages.count {
                             recording.supported = false
@@ -1118,7 +1146,8 @@ private final class PaintPass {
             paintTextControl(field, in: target)
         }
         for (fragment, node) in box.interactionFragments {
-            let rect = fragment.offsetBy(dx: origin.x, dy: origin.y)
+            let shift = engine.sticky?.lineOffset(of: node) ?? .zero
+            let rect = fragment.offsetBy(dx: origin.x + shift.x, dy: origin.y + shift.y)
             if retained == nil {
                 interactions.record(node, fragment: rect, decoratedAncestors: box.decoratedInlines)
             }
@@ -1175,7 +1204,9 @@ private final class PaintPass {
         }
         effects.inlineLayer = nil
         if order?.inlineContexts.contains(layer) == true {
-            inlineLayers[layer, default: InlineLayer()].commands += children
+            let shift = engine.sticky?.inlineOffsets[layer]?.own ?? .zero
+            inlineLayers[layer, default: InlineLayer()].commands +=
+                shift == .zero ? children : children.map { $0.offset(shift) }
             // A filter can move text into the viewport.
             inlineLayers[layer]?.canCull = effects.isTrivial
             return
@@ -1302,6 +1333,7 @@ private final class PaintPass {
             )
         {
             result.displayList.append(child, at: target.origin, clippedTo: contentClip.bounds)
+            readsBackdrop = readsBackdrop || child.commands.contains(where: \.readsBackdrop)
             result.embeddedDisplayLists.append(child)
             if !target.skipHits {
                 interactions.recordHit(
@@ -1409,7 +1441,8 @@ private final class PaintPass {
                 if let port { result.scrollPorts[ObjectIdentifier(owner)] = port }
                 if let node = source.styleSource?.node, let layer = inlineLayer(of: node, in: box) {
                     var source = source
-                    source.offset(origin)
+                    let shift = engine.sticky?.lineOffset(of: source.owner) ?? .zero
+                    source.offset(CGPoint(x: origin.x + shift.x, y: origin.y + shift.y))
                     inlineLayers[layer, default: InlineLayer()].text.append(source)
                 } else {
                     recordHit(of: source, at: origin, in: target)
@@ -1517,6 +1550,7 @@ extension Engine {
         parentPerspective: Transform3D?,
         clipPath: BoxClip?,
         isolates: Bool,
+        backdrop: BackdropFilter?,
         recording: ScrollSnapshot.Recording?
     ) -> GroupEffects? {
         let base = box.groupEffects
@@ -1527,25 +1561,19 @@ extension Engine {
             in: pageBounds,
             parentPerspective: parentPerspective
         )
-        let transform: Transform3D
-        if liveTransform != nil {
-            transform = .identity
-        } else {
-            let ownTransform = box.hasTransformEffect ? box.resolvedTransform(in: pageBounds) : .identity
-            if let parentPerspective, !ownTransform.isIdentity || preserves3D {
-                transform = parentPerspective.concatenating(ownTransform)
-            } else {
-                transform = ownTransform
-            }
-        }
+        let transform =
+            liveTransform == nil
+            ? box.resolvedTransform(in: pageBounds, parentPerspective: parentPerspective) : .identity
         guard
             base != nil || box.hasImageMask || !transform.isIdentity || liveTransform != nil || preserves3D
-                || hidesBackface || isolates || clipPath?.path != nil
+                || hidesBackface || isolates || clipPath?.path != nil || backdrop != nil
         else {
             return nil
         }
         var effects = base ?? GroupEffects(opacity: 1)
-        effects.clipShape = clipPath?.path.map { ClipShape(path: $0.path, evenOdd: $0.evenOdd) }
+        effects.backdrop = backdrop
+        // The shape also clips the backdrop.
+        if backdrop != nil || clipPath?.path != nil { effects.clipShape = clipPath?.shape }
         effects.transform = transform
         effects.transformEffect = liveTransform?.sample
         effects.transformRelease = liveTransform?.release
@@ -1561,15 +1589,7 @@ extension Box {
     var groupEffects: GroupEffects? {
         let value = self["opacity"]
         let opacity = value.isEmpty || value == "1" ? 1 : normalizedComponent(value) ?? 1
-        let filter = self["filter"]
-        let rawOperations =
-            filter.isEmpty || filter == "none"
-            ? []
-            : filterOperations(filter, lengths: lengths, currentColor: color) ?? []
-        let operations = rawOperations.filter { operation in
-            if case .blur(let radius) = operation, radius <= 0 { return false }
-            return true
-        }
+        let operations = operations(ofFilter: "filter") ?? []
         let blendMode = blendMode
         guard opacity < 1 || !operations.isEmpty || opacityEffect != nil || blendMode != .normal else {
             return nil
@@ -1624,7 +1644,7 @@ extension Array where Element == DrawCommand {
         in3DContext: Bool = false,
         recording: ScrollSnapshot.Recording? = nil
     ) {
-        guard start < count else { return }
+        guard start < count || effects.backdrop != nil else { return }
         guard !effects.isAlwaysTransparent else {
             removeSubrange(start...)
             return
@@ -1634,8 +1654,9 @@ extension Array where Element == DrawCommand {
         var effects = effects
         let hasDescendantTransform = DrawCommand.hasTransformEffect(in: contents)
         effects.hasDescendantTransformEffect = hasDescendantTransform
+        effects.readsBackdrop = effects.readsBackdrop(under: contents)
         let hasLiveTransform = effects.transformEffect != nil || hasDescendantTransform
-        guard var bounds = DrawCommand.paintBounds(of: contents) else {
+        guard var bounds = effects.paintBounds(of: contents) else {
             if hasLiveTransform {
                 append(.group(bounds: .null, effects: effects, commands: contents))
             }

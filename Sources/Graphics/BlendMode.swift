@@ -35,7 +35,9 @@ package enum BlendMode: UInt32, CaseIterable, Sendable {
 extension DrawCommand {
     /// Whether the command mixes with the content below it in its group.
     package var isBlended: Bool {
-        if case .group(_, let effects, _) = self { return effects.blendMode != .normal }
+        if case .group(_, let effects, _) = self {
+            return effects.blendMode != .normal || effects.readsBackdrop
+        }
         return false
     }
 }

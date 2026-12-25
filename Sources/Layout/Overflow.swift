@@ -258,6 +258,7 @@ final class ScrollPort {
     let clip: CGRect
     let hasScrollableOverflow: Bool
     let acceptsWheel: Bool
+    let containsOverscroll: (x: Bool, y: Bool)
 
     init(box: Box, bounds: CGRect, parent: ScrollPort?) {
         self.box = box
@@ -267,7 +268,10 @@ final class ScrollPort {
         hasScrollableOverflow =
             box.overflow.allowsWheelX && limit.x != 0
             || box.overflow.allowsWheelY && limit.y != 0
-        acceptsWheel = hasScrollableOverflow || parent?.acceptsWheel == true
+        containsOverscroll = box.containsOverscroll
+        acceptsWheel =
+            hasScrollableOverflow || containsOverscroll.x || containsOverscroll.y
+            || parent?.acceptsWheel == true
         clip = parent?.clip.intersection(bounds) ?? bounds
     }
 
@@ -277,6 +281,7 @@ final class ScrollPort {
 }
 
 extension CGRect {
+    /// CSSOM View nearest-edge alignment leaves a target spanning the viewport in place.
     package func verticalRevealOffset(in viewport: CGRect) -> Double {
         revealOffset(in: viewport).dy
     }

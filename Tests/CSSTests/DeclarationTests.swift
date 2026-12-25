@@ -469,6 +469,38 @@ struct DeclarationTests {
         #expect(!StyleSheet.supports("container-type: invalid"))
     }
 
+    @Test("Sticky, backdrop and scroll offset declarations accept only valid values")
+    func scrollPropertyValues() {
+        for declaration in [
+            "position: sticky", "position: STICKY", "backdrop-filter: blur(2px) saturate(150%)",
+            "backdrop-filter: none", "overscroll-behavior: contain none", "overscroll-behavior-inline: auto",
+            "scroll-margin: -1px 0 2em calc(1px + 1em)", "scroll-margin-inline: 1px 2px",
+            "scroll-padding: auto 10% 0 4px", "scroll-padding-block-start: 5px",
+        ] {
+            #expect(StyleSheet.supports(declaration), "\(declaration)")
+        }
+        for declaration in [
+            "position: bogus", "position: -webkit-sticky", "backdrop-filter: 2px",
+            "backdrop-filter: blur(-1px)",
+            "overscroll-behavior: contain none auto", "overscroll-behavior-x: contain none",
+            "overscroll-behavior: scroll", "scroll-margin: auto", "scroll-margin: 10%", "scroll-margin: 4",
+            "scroll-padding: -1px", "scroll-padding-top: 1px 2px",
+        ] {
+            #expect(!StyleSheet.supports(declaration), "\(declaration)")
+        }
+        let style = StyleSheet(
+            "a { scroll-margin: 1px 2px 3px; scroll-margin-block: 4px; overscroll-behavior: contain none }",
+            viewportWidth: 800
+        ).style(for: Node(tag: "a"))
+        #expect(
+            ["top", "right", "bottom", "left"].map { style["scroll-margin-\($0)"] } == [
+                "4px", "2px", "4px", "2px",
+            ]
+        )
+        #expect(style["overscroll-behavior-x"] == "contain")
+        #expect(style["overscroll-behavior-y"] == "none")
+    }
+
     @Test("flex-flow and -webkit-flex-flow expand, reset defaults, reject invalid values, and defer var()")
     func flexFlowShorthandExpansion() {
         let sheet = StyleSheet(

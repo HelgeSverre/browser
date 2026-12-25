@@ -17,6 +17,7 @@ extension GroupEffects {
     /// Whether the group paints the same without a surface of its own.
     var isTrivial: Bool {
         opacity == 1 && opacityEffect == nil && filters.isEmpty && blendMode == .normal && !needsRasterization
+            && backdrop == nil
     }
 }
 

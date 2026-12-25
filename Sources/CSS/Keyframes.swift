@@ -370,7 +370,7 @@ private let transitionShorthandMap: [String: [String]] = [
     "inset-block-end": ["bottom"],
     "grid-row-gap": ["row-gap"],
     "grid-column-gap": ["column-gap"],
-]
+].merging(ScrollProperty.shorthands) { current, _ in current }
 
 extension StyleSheet {
     static func cssAnimationEffects(

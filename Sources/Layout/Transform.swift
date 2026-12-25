@@ -33,7 +33,9 @@ extension Box {
     var preserves3D: Bool {
         guard self["transform-style"].lowercased() == "preserve-3d", !isInlineContainer else { return false }
         // CSS Transforms 2 §5: grouping properties force the used value to flat.
-        if clipsContents || hasClipPath || hasImageMask || blendMode != .normal { return false }
+        if clipsContents || hasClipPath || hasImageMask || blendMode != .normal || hasBackdropFilter {
+            return false
+        }
         let opacity = self["opacity"]
         if !opacity.isEmpty, opacity != "1", (normalizedComponent(opacity) ?? 1) < 1 { return false }
         let filter = self["filter"]
@@ -110,6 +112,13 @@ extension Box {
         return Transform3D.translation(origin.x, origin.y, origin.z)
             .concatenating(Transform3D(matrix))
             .concatenating(.translation(-origin.x, -origin.y, -origin.z))
+    }
+
+    /// The transform without animations, inside the perspective of the parent.
+    func resolvedTransform(in bounds: CGRect, parentPerspective: Transform3D?) -> Transform3D {
+        let own = hasTransformEffect ? resolvedTransform(in: bounds) : .identity
+        guard let parentPerspective, !own.isIdentity || preserves3D else { return own }
+        return parentPerspective.concatenating(own)
     }
 
     /// Resolve the box's transform-origin in page coordinates.

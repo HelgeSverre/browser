@@ -95,6 +95,8 @@ package struct CSSResolvedStyle {
             "min-inline-size": "min-width", "max-inline-size": "max-width",
             "min-block-size": "min-height", "max-block-size": "max-height",
             "overflow-inline": "overflow-x", "overflow-block": "overflow-y",
+            "overscroll-behavior-inline": "overscroll-behavior-x",
+            "overscroll-behavior-block": "overscroll-behavior-y",
             "grid-row-gap": "row-gap", "grid-column-gap": "column-gap", "grid-gap": "gap",
             "-webkit-appearance": "appearance",
             "-webkit-user-select": "user-select", "-webkit-box-decoration-break": "box-decoration-break",
@@ -155,6 +157,7 @@ package struct CSSResolvedStyle {
             "will-change", "container-name":
             return value
         case "box-shadow", "text-shadow": return shadows(value, box: property == "box-shadow")
+        case "filter", "backdrop-filter": return filters(value)
         case "background-position", "mask-position", "object-position":
             return splitTopLevel(value, separator: ",").map(position).joined(separator: ", ")
         case "transform-origin", "perspective-origin": return position(value)
@@ -266,6 +269,33 @@ package struct CSSResolvedStyle {
         }.joined(separator: ", ")
     }
 
+    /// Filter Effects 1 §7. Amounts are numbers, and the color of a shadow comes first.
+    private func filters(_ value: String) -> String {
+        guard let functions = CSSColorFilter.parse(value), !functions.isEmpty else { return value }
+        return functions.map { function in
+            switch function {
+            case .brightness(let amount): amountFunction("brightness", amount)
+            case .contrast(let amount): amountFunction("contrast", amount)
+            case .grayscale(let amount): amountFunction("grayscale", amount)
+            case .invert(let amount): amountFunction("invert", amount)
+            case .opacity(let amount): amountFunction("opacity", amount)
+            case .saturate(let amount): amountFunction("saturate", amount)
+            case .sepia(let amount): amountFunction("sepia", amount)
+            case .hueRotate(let angle): "hue-rotate(\(cssOMNumber(angle))deg)"
+            case .blur(let radius): "blur(\(absolute(radius, zero: true)))"
+            case .dropShadow(let x, let y, let blur, let ink):
+                "drop-shadow("
+                    + ([color(ink ?? "currentcolor", for: "")]
+                    + [x, y, blur ?? "0px"].map { absolute($0, zero: true) }).joined(separator: " ")
+                    + ")"
+            }
+        }.joined(separator: " ")
+    }
+
+    private func amountFunction(_ name: String, _ amount: Float) -> String {
+        "\(name)(\(cssOMNumber(Double("\(amount)") ?? Double(amount))))"
+    }
+
     /// Replaces the lengths and percentages of the translations.
     private func transform(_ value: String) -> String {
         guard value.asciiLowercased.contains("translate") else { return value }
@@ -364,10 +394,6 @@ package struct CSSResolvedStyle {
                 if property.hasSuffix(part) { return token }
             }
             return nil
-        case "overscroll-behavior-x", "overscroll-behavior-y":
-            guard let value = declared("overscroll-behavior") else { return nil }
-            let parts = splitWhitespace(value)
-            return property.hasSuffix("x") ? parts.first : parts.last
         default: return nil
         }
     }

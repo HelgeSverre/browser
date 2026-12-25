@@ -307,7 +307,10 @@ enum CSSPropertyValue {
         case "clip-path":
             if input.asciiLowercased == "none" { return "none" }
             return CSSClipPath(input)?.text
-        case "filter":
+        case "position":
+            let keyword = input.asciiLowercased
+            return ["static", "relative", "absolute", "fixed", "sticky"].contains(keyword) ? keyword : nil
+        case "filter", "backdrop-filter":
             if input.asciiLowercased == "none" { return "none" }
             return CSSColorFilter.parse(input) == nil ? nil : input
         case "object-position":
@@ -339,6 +342,8 @@ enum CSSPropertyValue {
             return normalizedBackgroundImages(input)
         case "transform":
             return normalizedTransform(input)
+        case let property where ScrollProperty.applies(to: property):
+            return ScrollProperty.normalized(input, for: property)
         case "list-style-type", "list-style-position", "list-style-image":
             return normalizedListStyle(input, for: name)
         case "counter-reset", "counter-increment", "counter-set":
