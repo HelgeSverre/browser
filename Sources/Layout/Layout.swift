@@ -704,6 +704,8 @@ extension Box {
         used.borderSize = frame.size
         used.margin = (margin.top, margin.right, margin.bottom, margin.left)
         used.padding = (padding.top, padding.right, padding.bottom, padding.left)
+        used.gridTemplateColumns = resolvedGridColumns
+        used.gridTemplateRows = resolvedGridRows
         return used
     }
 }
@@ -772,6 +774,8 @@ final class Box {
     var backdrop: Box?
     private(set) lazy var isFlex = display.contains("flex")
     private(set) lazy var isGrid = display.contains("grid")
+    var resolvedGridColumns: String?
+    var resolvedGridRows: String?
     var hasBorderRadius: Bool {
         style["border-top-left-radius"] != nil || style["border-top-right-radius"] != nil
             || style["border-bottom-right-radius"] != nil || style["border-bottom-left-radius"] != nil
