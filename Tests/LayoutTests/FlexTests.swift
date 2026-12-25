@@ -876,6 +876,170 @@ struct FlexTests {
         #expect(wrapSecond.minY == wrapFirst.maxY)
     }
 
+    @Test("Intrinsic flex-basis keywords ignore specified main size and honor box sizing")
+    func intrinsicFlexBasisKeywords() {
+        let rowCases: [(String, CGFloat)] = [
+            ("flex:0 0 content; width:20px", 80),
+            ("flex:0 0 content; width:200px", 80),
+            ("flex:0 0 min-content; width:200px", 50),
+            ("flex:0 0 max-content; width:20px", 80),
+            ("flex:0 0 fit-content(65px); width:200px", 65),
+            ("flex:0 0 fit-content(65px); padding:0 5px", 75),
+            ("flex:0 0 fit-content(65px); padding:0 5px; box-sizing:border-box", 65),
+            ("flex:0 0 fit-content(20px)", 50),
+            ("flex:0 0 fit-content(150px)", 80),
+        ]
+        for (itemStyle, expected) in rowCases {
+            for containerStyle in ["display:flex; width:300px", "display:inline-flex"] {
+                let fixture = flexFixture(container: containerStyle, items: [itemStyle])
+                let first = Node(tag: "b")
+                let second = Node(tag: "i")
+                fixture.items[0].append(first)
+                fixture.items[0].append(second)
+                let result = LayoutEngine.render(
+                    fixture.document,
+                    css: """
+                        body { margin:0 }
+                        \(fixture.css)
+                        b, i { display:inline-block; height:10px }
+                        b { width:30px }
+                        i { width:50px }
+                        """,
+                    viewport: CGSize(width: 400, height: 200)
+                )
+                #expect(width(of: fixture.items[0], in: result) == expected)
+                if containerStyle == "display:inline-flex" {
+                    #expect(width(of: fixture.container, in: result) == expected)
+                }
+            }
+        }
+
+        for (available, expected): (Int, CGFloat) in [(40, 50), (64, 64), (120, 80)] {
+            let fixture = flexFixture(
+                container: "display:flex; width:\(available)px",
+                items: ["flex:0 0 fit-content; width:200px"]
+            )
+            fixture.items[0].append(Node(tag: "b"))
+            fixture.items[0].append(Node(tag: "i"))
+            let result = LayoutEngine.render(
+                fixture.document,
+                css: """
+                    body { margin:0 }
+                    \(fixture.css)
+                    b, i { display:inline-block; height:10px }
+                    b { width:30px }
+                    i { width:50px }
+                    """,
+                viewport: CGSize(width: 400, height: 200)
+            )
+            #expect(width(of: fixture.items[0], in: result) == expected)
+        }
+
+        let columnKeywords = ["content", "min-content", "max-content", "fit-content", "fit-content(80px)"]
+        let columnFixture = flexFixture(
+            container: "display:flex; flex-direction:column; width:120px",
+            items: columnKeywords.map { "flex:0 0 \($0); height:150px" }
+        )
+        for item in columnFixture.items {
+            item.append(Node(tag: "span"))
+        }
+        let columnResult = LayoutEngine.render(
+            columnFixture.document,
+            css: """
+                body { margin:0 }
+                \(columnFixture.css)
+                span { display:block; height:32px }
+                """,
+            viewport: CGSize(width: 400, height: 400)
+        )
+        for item in columnFixture.items {
+            #expect(frame(of: item, in: columnResult).height == 32)
+        }
+    }
+
+    @Test("Wrapping column flex containers shrink-to-fit across all wrapped columns")
+    func wrappingColumnShrinkToFit() {
+        let basic = flexFixture(
+            container: "display:inline-flex; flex-direction:column; flex-wrap:wrap; height:100px",
+            items: ["width:40px; height:60px", "width:50px; height:60px", "width:30px; height:40px"]
+        )
+        let basicResult = LayoutEngine.render(
+            basic.document,
+            css: "body { margin:0 } " + basic.css,
+            viewport: CGSize(width: 400, height: 200)
+        )
+        #expect(width(of: basic.container, in: basicResult) == 90)
+        #expect(frame(of: basic.items[1], in: basicResult).minX == 40)
+
+        let gapped = flexFixture(
+            container:
+                "display:inline-flex; flex-direction:column; flex-wrap:wrap; height:100px; column-gap:12px",
+            items: ["width:40px; height:60px", "width:50px; height:60px", "width:30px; height:40px"]
+        )
+        let gappedResult = LayoutEngine.render(
+            gapped.document,
+            css: "body { margin:0 } " + gapped.css,
+            viewport: CGSize(width: 400, height: 200)
+        )
+        #expect(width(of: gapped.container, in: gappedResult) == 102)
+        #expect(frame(of: gapped.items[1], in: gappedResult).minX == 52)
+
+        let rowGapped = flexFixture(
+            container:
+                "display:inline-flex; flex-direction:column; flex-wrap:wrap; height:90px; row-gap:20px; column-gap:10px",
+            items: ["width:30px; height:40px", "width:40px; height:40px", "width:50px; height:40px"]
+        )
+        let rowGappedResult = LayoutEngine.render(
+            rowGapped.document,
+            css: "body { margin:0 } " + rowGapped.css,
+            viewport: CGSize(width: 400, height: 200)
+        )
+        #expect(width(of: rowGapped.container, in: rowGappedResult) == 140)
+
+        let ordered = flexFixture(
+            container: "display:inline-flex; flex-direction:column; flex-wrap:wrap; height:100px",
+            items: [
+                "order:2; width:40px; height:60px",
+                "order:1; width:30px; height:60px",
+                "order:3; width:50px; height:40px",
+            ]
+        )
+        let orderedResult = LayoutEngine.render(
+            ordered.document,
+            css: "body { margin:0 } " + ordered.css,
+            viewport: CGSize(width: 400, height: 200)
+        )
+        #expect(width(of: ordered.container, in: orderedResult) == 80)
+
+        let indefinite = flexFixture(
+            container: "display:inline-flex; flex-direction:column; flex-wrap:wrap; column-gap:12px",
+            items: ["width:40px; height:60px", "width:50px; height:60px", "width:30px; height:40px"]
+        )
+        let indefiniteResult = LayoutEngine.render(
+            indefinite.document,
+            css: "body { margin:0 } " + indefinite.css,
+            viewport: CGSize(width: 400, height: 200)
+        )
+        #expect(width(of: indefinite.container, in: indefiniteResult) == 50)
+
+        let percentDoc = HTMLParser.parse(
+            "<main><div id='flex'><p></p><q></q></div></main>"
+        )
+        let percentFlex = percentDoc.descendants.first { $0.attributes["id"] == "flex" }!
+        let percentResult = LayoutEngine.render(
+            percentDoc,
+            css: """
+                body { margin:0 }
+                main { height:100px }
+                #flex { display:inline-flex; flex-direction:column; flex-wrap:wrap; height:100% }
+                p { margin:0; width:40px; height:60px }
+                q { margin:0; width:50px; height:60px }
+                """,
+            viewport: CGSize(width: 400, height: 200)
+        )
+        #expect(width(of: percentFlex, in: percentResult) == 90)
+    }
+
     private func flexFixture(
         container: String,
         items: [String],
