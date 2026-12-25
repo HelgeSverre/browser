@@ -269,6 +269,39 @@ import Testing
         #expect(lengths.resolve("clamp(80px,30px,10px)", basis: 0) == 80)
     }
 
+    @Test func resolvesFontMetricUnitsAndRootFallbacks() {
+        let custom = CSSLength(
+            fontSize: 20,
+            viewport: CGSize(width: 400, height: 300),
+            rootFontSize: 16,
+            zeroAdvance: 11,
+            capHeight: 15,
+            xHeight: 9,
+            icAdvance: 18,
+            lineHeight: 28,
+            rootZeroAdvance: 8,
+            rootCapHeight: 12,
+            rootXHeight: 7,
+            rootIcAdvance: 15,
+            rootLineHeight: 22
+        )
+        #expect(custom.resolve("2ex", basis: 0) == 18)
+        #expect(custom.resolve("2rex", basis: 0) == 14)
+        #expect(custom.resolve("2cap", basis: 0) == 30)
+        #expect(custom.resolve("2rcap", basis: 0) == 24)
+        #expect(custom.resolve("2ch", basis: 0) == 22)
+        #expect(custom.resolve("2rch", basis: 0) == 16)
+        #expect(custom.resolve("2ic", basis: 0) == 36)
+        #expect(custom.resolve("2ric", basis: 0) == 30)
+        #expect(custom.resolve("2lh", basis: 0) == 56)
+        #expect(custom.resolve("2rlh", basis: 0) == 44)
+
+        let fallback = CSSLength(fontSize: 20, viewport: CGSize(width: 400, height: 300), rootFontSize: 16)
+        #expect(fallback.resolve("1ic", basis: 0) == 20)
+        #expect(fallback.resolve("1ric", basis: 0) == 16)
+        #expect(fallback.resolve("1rlh", basis: 0) == 19.2)
+    }
+
     @Test func clampsColors() {
         #expect(parseColor("rgb(300 -2 10)") == Color(1, 0, Float(10) / 255, 1))
         #expect(parseColor("color(srgb 100% 0 0 / .5)") == Color(1, 0, 0, 0.5))
