@@ -63,7 +63,9 @@ final class StickyLayout {
             }
             if !box.isInlineContainer, !box.isTableTrack {
                 inner.block = box.contentBox(in: frame)
-                if box.isScrollContainer || box === root {
+                if box.isTable {
+                    inner.block = inner.block.union(box.gridArea(at: content.origin))
+                } else if box.isScrollContainer || box === root {
                     inner.block.size.width += box.overflowExtent.width
                     inner.block.size.height += box.overflowExtent.height
                 }
@@ -162,6 +164,17 @@ final class StickyLayout {
     func lineOffset(of node: Node?) -> CGPoint {
         guard !inlineOffsets.isEmpty, let node else { return .zero }
         return inlineOffsets[ObjectIdentifier(node)]?.total ?? .zero
+    }
+}
+
+extension Box {
+    /// The area of the tracks and cells of a table, which can be larger than the content box.
+    fileprivate func gridArea(at origin: CGPoint) -> CGRect {
+        children.reduce(CGRect.null) { area, child in
+            guard !child.outOfFlow, !isTable || child.isTableTrack else { return area }
+            let place = child.frame.offsetBy(dx: origin.x, dy: origin.y)
+            return area.union(child.isTableTrack ? place.union(child.gridArea(at: place.origin)) : place)
+        }
     }
 }
 

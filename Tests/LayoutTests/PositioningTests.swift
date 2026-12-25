@@ -465,6 +465,21 @@ struct PositioningTests {
         #expect(try page.rect("th").minY == -10)
     }
 
+    @Test("A sticky column holds its edge in a table that is wider than its scroll container")
+    func stickyColumn() throws {
+        let page = Page(
+            """
+            <section style='overflow:auto;width:100px'><table cellspacing=0 cellpadding=0><tr>
+            <th style='position:sticky;left:0'><p style='width:30px'></p></th>
+            <td><p style='width:200px'></p></td></tr></table></section>
+            """
+        )
+        _ = page.engine.paint(scroll: 0)
+        #expect(try page.engine.scroll(at: page.id("section"), by: CGVector(dx: 130, dy: 0)) == .zero)
+        #expect(try page.rect("td").minX == -100)
+        #expect(try page.rect("th").minX == 0)
+    }
+
     @Test("A box extends the scrollable area of its containing block, outside other scroll containers")
     func bypassedOverflow() throws {
         let content =
