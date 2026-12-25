@@ -768,8 +768,11 @@ public struct StyleSheet: Sendable {
         }
         guard !buckets.isEmpty else { return [] }
         var matches: [SelectorRule] = []
+        var ancestors = AncestorCheck(node, shadowHost: host)
         buckets.forEachCandidate(for: node) { rule in
-            if rule.selector.matchesOriginating(node, shadowHost: host, visited: visited) {
+            if ancestors.mayMatch(rule.selector),
+                rule.selector.matchesOriginating(node, shadowHost: host, visited: visited)
+            {
                 matches.append(rule)
             }
         }
@@ -1318,9 +1321,11 @@ public struct StyleSheet: Sendable {
         while let (root, sheet) = roots.popLast() {
             let host = root.documentFragmentHost
             func collect(_ element: Node) {
+                var ancestors = AncestorCheck(element, shadowHost: host)
                 sheet.forEachCandidateIncludingPseudoElements(for: element) { rule in
                     guard !rule.selector.userActions.isEmpty,
-                        rule.mediaMatches(viewportWidth, height: viewportHeight)
+                        rule.mediaMatches(viewportWidth, height: viewportHeight),
+                        ancestors.mayMatch(rule.selector)
                     else { return }
                     candidates.append(.init(node: element, selector: rule.selector, host: host))
                 }
