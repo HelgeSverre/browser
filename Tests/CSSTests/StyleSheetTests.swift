@@ -964,6 +964,51 @@ struct StyleSheetTests {
         )
         revertChain["30"] = "p { color: red }"
         #expect(try color(revertChain["0"]!, revertChain) == "red")
+        // Isolated layers opened in only one pass still keep their opposite-pass descendants.
+        #expect(
+            try color(
+                "@import 'a' layer; @import 'b' layer; @import 'a' layer;",
+                [
+                    "a": "@import 'x'; @import 'y'; @import 'x';",
+                    "b": "p { color: green !important }",
+                    "x": "p { color: red !important }",
+                    "y": "p { color: blue !important }",
+                ]
+            ) == "red"
+        )
+        #expect(
+            try color(
+                "@import 'a' layer; @import 'b' layer; @import 'a' layer;",
+                [
+                    "a": "@import 'x'; @import 'y'; @import 'x';",
+                    "b": "p { color: blue }",
+                    "x": "@import 'r' layer(one);",
+                    "y": "@import 'g' layer(two);",
+                    "r": "p { color: red }",
+                    "g": "p { color: green }",
+                ]
+            ) == "green"
+        )
+        // Named layers shared with @layer statements or unlayered imports are not isolated.
+        #expect(
+            try color(
+                "@layer x; @import 'b' layer(y); @import 'a' layer; @import 'a' layer(x); @import 'a' layer;",
+                [
+                    "a": "p { color: red !important }",
+                    "b": "p { color: blue !important }",
+                ]
+            ) == "red"
+        )
+        #expect(
+            try color(
+                "@import 'b'; @import 'a' layer; @import 'a' layer(x); @import 'a' layer;",
+                [
+                    "b": "@import 'c' layer(x);",
+                    "c": "p { color: blue !important }",
+                    "a": "p { color: red !important }",
+                ]
+            ) == "red"
+        )
         // A reopened named layer merges sublayer declarations across distinct sheets.
         #expect(
             try color(

@@ -110,35 +110,52 @@ package struct ImportGraph: Sendable {
     /// Returns the sequence for the imports of `root` and the sheets its steps number.
     package func sequence(of root: Int) throws -> (ImportSequence, sheets: [Int]) {
         let reverts = transitiveReverts()
-        let shared = sheets.map(sharedNames(in:))
         var tree: [Occurrence] = []
         for exact in [false, true] {
             tree = [Occurrence(sheet: root, context: Context(), parent: nil, scope: 0)]
-            if try expand(&tree, exact: exact, reverts: reverts, shared: shared) { break }
+            if try expand(&tree, exact: exact, reverts: reverts) { break }
         }
         return try flatten(tree)
     }
 
-    /// Top-level layer names entered by imports that can merge different sheets,
-    /// conditions, or nested sublayers.
-    private func sharedNames(in sheet: Sheet) -> Set<Substring> {
+    /// Top-level layer names in the scope owned by `rootSheet` that cannot be
+    /// treated as isolated: any name declared by `@layer` statements, or targeted
+    /// by imports with different targets, media, or layer paths across `rootSheet`
+    /// and its unlayered imports.
+    private func sharedNames(for rootSheet: Int, cache: inout [Int: Set<Substring>]) -> Set<Substring> {
+        if let cached = cache[rootSheet] { return cached }
         var first: [Substring: NamedImportKey] = [:]
         var shared: Set<Substring> = []
-        for (position, rule) in sheet.prelude.imports.enumerated() {
-            guard rule.isSupported, let target = sheet.targets[position],
-                let name = rule.layer, !name.isEmpty
-            else { continue }
-            let root = name.prefix { $0 != "." }
-            let condition = String(
-                CSSComponentScanner.strippingComments(rule.media).trimmingCSSWhitespace()
-            )
-            let key = NamedImportKey(target: target, media: condition, layer: name)
-            if let previous = first[root], previous != key {
-                shared.insert(root)
-            } else {
-                first[root] = key
+        var visited: Set<Int> = [rootSheet]
+        var pending = [rootSheet]
+        while let index = pending.popLast() {
+            let sheet = sheets[index]
+            for statement in sheet.prelude.statements {
+                guard case .layers(let names) = statement else { continue }
+                for name in names {
+                    shared.insert(name.prefix { $0 != "." })
+                }
+            }
+            for (position, rule) in sheet.prelude.imports.enumerated() {
+                guard rule.isSupported, let target = sheet.targets[position] else { continue }
+                guard let name = rule.layer else {
+                    if visited.insert(target).inserted { pending.append(target) }
+                    continue
+                }
+                guard !name.isEmpty else { continue }
+                let root = name.prefix { $0 != "." }
+                let condition = String(
+                    CSSComponentScanner.strippingComments(rule.media).trimmingCSSWhitespace()
+                )
+                let key = NamedImportKey(target: target, media: condition, layer: name)
+                if let previous = first[root], previous != key {
+                    shared.insert(root)
+                } else {
+                    first[root] = key
+                }
             }
         }
+        cache[rootSheet] = shared
         return shared
     }
 
@@ -161,38 +178,44 @@ package struct ImportGraph: Sendable {
         return reverts
     }
 
-    /// Runs one forward and one reverse DFS from the root.
+    /// Traverses the root, then what its traversals left out of each isolated layer.
     private func expand(
         _ tree: inout [Occurrence],
         exact: Bool,
-        reverts: [Bool],
-        shared: [Set<Substring>]
+        reverts: [Bool]
     ) throws -> Bool {
         var first: Set<State> = []
         var last: Set<State> = []
         var canRollback: Set<Int> = []
-        guard
-            try visit(
-                &tree,
-                from: 0,
-                reversed: false,
-                exact: exact,
-                visited: &first,
-                canRollback: &canRollback,
-                reverts: reverts,
-                shared: shared
-            ),
-            try visit(
-                &tree,
-                from: 0,
-                reversed: true,
-                exact: exact,
-                visited: &last,
-                canRollback: &canRollback,
-                reverts: reverts,
-                shared: shared
-            )
-        else { return false }
+        var sharedCache: [Int: Set<Substring>] = [:]
+        var index = 0
+        while index < tree.count {
+            if tree[index].scope == index {
+                guard
+                    try visit(
+                        &tree,
+                        from: index,
+                        reversed: false,
+                        exact: exact,
+                        visited: &first,
+                        canRollback: &canRollback,
+                        reverts: reverts,
+                        sharedCache: &sharedCache
+                    ),
+                    try visit(
+                        &tree,
+                        from: index,
+                        reversed: true,
+                        exact: exact,
+                        visited: &last,
+                        canRollback: &canRollback,
+                        reverts: reverts,
+                        sharedCache: &sharedCache
+                    )
+                else { return false }
+            }
+            index += 1
+        }
         return true
     }
 
@@ -209,7 +232,7 @@ package struct ImportGraph: Sendable {
         visited: inout Set<State>,
         canRollback: inout Set<Int>,
         reverts: [Bool],
-        shared: [Set<Substring>]
+        sharedCache: inout [Int: Set<Substring>]
     ) throws -> Bool {
         var reachable: [Int: Set<Int>] = [:]
         var enclosing: Set<Int> = []
@@ -230,7 +253,10 @@ package struct ImportGraph: Sendable {
             guard next < sheet.targets.count else {
                 enclosing.subtract(sheet.addresses)
                 stack.removeLast()
-                if reversed, canRollback.contains(index) {
+                if reversed, canRollback.contains(index),
+                    let parent = stack.last,
+                    parent.next < sheets[tree[parent.occurrence].sheet].targets.count || stack.count > 1
+                {
                     epoch += 1
                 }
                 continue
@@ -244,10 +270,12 @@ package struct ImportGraph: Sendable {
             if let name = rule.layer {
                 if name.isEmpty {
                     isIsolated = true
-                } else {
+                } else if occurrence.context.layers.isEmpty {
                     let root = name.prefix { $0 != "." }
-                    isIsolated =
-                        occurrence.context.layers.isEmpty && !shared[occurrence.sheet].contains(root)
+                    let scopeSheet = tree[occurrence.scope].sheet
+                    isIsolated = !sharedNames(for: scopeSheet, cache: &sharedCache).contains(root)
+                } else {
+                    isIsolated = false
                 }
             } else {
                 isIsolated = false
@@ -268,7 +296,9 @@ package struct ImportGraph: Sendable {
                 state.enclosing = nested.intersection(enclosing)
             }
             guard visited.insert(state).inserted else {
-                if reversed, let existing = tree[index].children[position], canRollback.contains(existing) {
+                if reversed, next + 1 < sheet.targets.count || stack.count > 1,
+                    let existing = tree[index].children[position], canRollback.contains(existing)
+                {
                     epoch += 1
                 }
                 continue
