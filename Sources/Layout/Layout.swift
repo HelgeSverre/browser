@@ -2408,6 +2408,8 @@ final class Engine {
         "accent-color", "backdrop-filter", "background-attachment", "background-blend-mode",
         "background-clip",
         "background-color", "background-image", "background-origin", "background-position",
+        "background-position-x", "background-position-y",
+        "-webkit-mask-position-x", "-webkit-mask-position-y",
         "background-repeat", "background-size", "border-bottom-color", "border-left-color",
         "border-right-color", "border-top-color", "box-shadow", "caret-color", "cursor", "filter",
         "mix-blend-mode", "opacity", "pointer-events", "visibility",

@@ -134,7 +134,8 @@ extension Engine {
 
         let origins = BackgroundValues(box["background-origin"], initial: "padding-box")
         let sizes = BackgroundValues(box["background-size"], initial: "auto")
-        let positions = BackgroundValues(box["background-position"], initial: "0% 0%")
+        let positionsX = BackgroundValues(box["background-position-x"], initial: "0%")
+        let positionsY = BackgroundValues(box["background-position-y"], initial: "0%")
         let repeats = BackgroundValues(box["background-repeat"], initial: "repeat")
         let attachments = BackgroundValues(box["background-attachment"], initial: "scroll")
         for index in layers.indices.reversed() {
@@ -162,7 +163,8 @@ extension Engine {
                     intrinsic: source?.tileSize(in: area.size),
                     scale: scale,
                     size: sizes[index],
-                    position: positions[index],
+                    positionX: positionsX[index],
+                    positionY: positionsY[index],
                     repeatValue: repeats[index]
                 )
             else { continue }
