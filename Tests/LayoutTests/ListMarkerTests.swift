@@ -94,6 +94,18 @@ struct ListMarkerTests {
         #expect(written(commands(html, css: css)) == "1.a2.b2-1x2-2y3.d")
     }
 
+    @Test func aContainerCanShowTheFirstCounterAfterItsSizeIsKnown() {
+        let html = "<p></p><p></p><div><b></b><section><i>x</i></section></div>"
+        let css = """
+            p { margin:0; counter-increment:part }
+            div { display:flex }
+            b { width:120px }
+            section { flex:1; container-type:inline-size }
+            @container (max-width:100px) { i::before { content:counter(part) } }
+            """
+        #expect(written(commands(html, css: css)) == "2x")
+    }
+
     @Test(
         arguments: [
             ("outside", "ltr", CGRect(x: 24, y: 7, width: 5, height: 5), 40),

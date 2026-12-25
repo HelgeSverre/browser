@@ -1525,8 +1525,9 @@ final class Engine {
     private var cascadeGeneration: UInt64 = 0
     private(set) var inlineOutlines = Set<ObjectIdentifier>()
     var generatedAttributes = Set<String>()
-    /// Whether the document can show a counter.
+    /// Whether a box that was built since the last full build shows a counter.
     var usesCounters = false
+    weak var counterRoot: Box?
     private(set) var topLayerBoxes: [ObjectIdentifier: Box] = [:]
 
     func discardOtherContainerContents() { cascadeGeneration &+= 1 }
@@ -1638,7 +1639,6 @@ final class Engine {
         box.counterChanges = CounterChanges(style: style, isListItem: box.isListItem)
         if box.isQueryContainer {
             hasQueryContainers = true
-            usesCounters = true
             let est = estimateContainerSize(for: box, parent: parent)
             box.resolvedContainerSize = (
                 width: est.width,
@@ -1743,8 +1743,8 @@ final class Engine {
             }
         } else {
             rebuildChildren(of: box)
+            resolveCounters(inContainer: box)
         }
-        resolveCounters(inContainer: box)
         timeline?.applyEffects(toContentsOf: box, fonts: fonts, sheet: sheet)
     }
 

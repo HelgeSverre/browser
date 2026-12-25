@@ -224,6 +224,7 @@ private struct CounterPass {
 extension Engine {
     /// Resolves the counters in a whole document.
     func resolveCounters(in root: Box) {
+        counterRoot = root
         guard usesCounters else { return }
         var pass = CounterPass(scopes: CounterScopes())
         pass.visitChildren(of: root)
@@ -232,7 +233,12 @@ extension Engine {
 
     /// Resolves the counters in a query container whose contents changed during layout.
     func resolveCounters(inContainer box: Box) {
-        guard usesCounters, let scopes = box.outerCounters else { return }
+        guard usesCounters else { return }
+        guard let scopes = box.outerCounters else {
+            // Nothing showed a counter until now, so the ones around the container are unknown.
+            if let counterRoot { resolveCounters(in: counterRoot) }
+            return
+        }
         var pass = CounterPass(scopes: scopes)
         pass.visitChildren(of: box)
         pass.finish()
