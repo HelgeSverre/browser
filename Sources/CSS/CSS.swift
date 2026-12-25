@@ -389,10 +389,10 @@ public struct StyleSheet: Sendable {
                 if pending[key]?.isEmpty == true { pending[key] = nil }
             }
             drain(.universal)
-            if let id = node.attributeList["id"], !id.isEmpty { drain(.id(id)) }
+            if let id = node.attributeList["id"], !id.isEmpty { drain(.id(id.asciiLowercased)) }
             if let classAttr = node.attributeList["class"], !classAttr.isEmpty {
                 forEachSelectorToken(classAttr) { token in
-                    drain(.class(String(token)))
+                    drain(.class(String(token).asciiLowercased))
                 }
             }
             drain(.tag(node.tag.asciiLowercased))
@@ -1844,12 +1844,14 @@ struct RuleBuckets: Sendable {
 
     func forEachCandidate(for node: Node, _ visit: (SelectorRule) -> Void) {
         for rule in universal { visit(rule) }
-        if !byID.isEmpty, let id = node.attributeList["id"], !id.isEmpty, let rules = byID[id] {
+        if !byID.isEmpty, let id = node.attributeList["id"], !id.isEmpty,
+            let rules = byID[id.asciiLowercased]
+        {
             for rule in rules { visit(rule) }
         }
         if !byClass.isEmpty, let classAttr = node.attributeList["class"], !classAttr.isEmpty {
             forEachSelectorToken(classAttr) { token in
-                if let rules = byClass[String(token)] {
+                if let rules = byClass[String(token).asciiLowercased] {
                     for rule in rules { visit(rule) }
                 }
             }
