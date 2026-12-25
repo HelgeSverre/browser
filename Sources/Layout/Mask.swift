@@ -15,11 +15,12 @@ extension Box {
         guard hasImageMask else { return nil }
         let layers = splitTopLevel(self["mask-image"], separator: ",").map { layer in
             // URLs are case-sensitive.
-            cssResourceURLs(in: layer).isEmpty ? layer.lowercased() : layer
+            cssImageResourceURLs(in: layer).isEmpty ? layer.lowercased() : layer
         }
         let isPainted = layers.allSatisfy { layer in
             layer == "none" || layer.contains("linear-gradient(") || layer.contains("radial-gradient(")
-                || !cssResourceURLs(in: layer).isEmpty
+                || CSSImageSet.isImageSetFunction(layer)
+                || !cssImageResourceURLs(in: layer).isEmpty
         }
         return isPainted ? layers : nil
     }
@@ -51,8 +52,12 @@ extension Engine {
             let clip = space.snapped(box.backgroundBox(clips[index], in: area.whole))
                 .intersection(space.snapped(area.fragment))
             let origin = space.snapped(box.backgroundBox(origins[index], in: area.whole))
-            let source = cssResourceURLs(in: layer).first.flatMap { images[$0.value] }?
-                .oriented(ignoringEXIF: box["image-orientation"] == "none")
+            let resolved = resolveImageLayer(layer, box: box, images: images, scale: scale)
+            if case .empty? = resolved { continue }
+            let source: DecodedImage? =
+                if case .image(let image)? = resolved { image } else { nil }
+            let gradientLayer: String =
+                if case .gradient(let gradient)? = resolved { gradient } else { layer }
             // A layer without an image, such as one that failed to load, is transparent black.
             guard
                 let geometry = BackgroundGeometry(
@@ -84,9 +89,9 @@ extension Engine {
                     repeats[index] == "no-repeat"
                     ? .image(image, geometry.bounds)
                     : .tile(image, geometry.bounds, pattern: geometry.pattern)
-            } else if let gradient = Gradient(layer, box: box, geometry: geometry) {
+            } else if let gradient = Gradient(gradientLayer, box: box, geometry: geometry) {
                 command = .gradient(gradient, geometry.bounds)
-            } else if layer == "none" || !cssResourceURLs(in: layer).isEmpty {
+            } else if layer == "none" || !cssImageResourceURLs(in: layer).isEmpty {
                 continue
             } else {
                 // A gradient with unsupported syntax must not hide the box.

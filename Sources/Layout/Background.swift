@@ -15,6 +15,50 @@ extension DecodedImage {
         if hasIntrinsicDimensions { return naturalSize }
         return hasNaturalRatio ? naturalSize.fittedImageSize(in: area, fit: "contain") : area
     }
+
+    /// Scales intrinsic natural dimensions for `image-set()` candidates with resolution != `1dppx`.
+    func scaledByResolution(_ dppx: Double) -> Self {
+        guard dppx != 1, dppx > 0, hasIntrinsicDimensions else { return self }
+        var copy = self
+        copy.naturalSize = CGSize(width: naturalSize.width / dppx, height: naturalSize.height / dppx)
+        return copy
+    }
+}
+
+enum ResolvedImageLayer {
+    case image(DecodedImage)
+    case gradient(String)
+    case empty
+}
+
+func resolveImageLayer(
+    _ layer: String,
+    box: Box,
+    images: [String: DecodedImage],
+    scale: Double
+) -> ResolvedImageLayer? {
+    let trimmed = layer.trimmingCharacters(in: .whitespacesAndNewlines)
+    if let candidates = CSSImageSet.parse(trimmed) {
+        guard let selected = CSSImageSet.select(from: candidates, scale: scale) else { return .empty }
+        switch selected.source {
+        case .gradient(let gradient):
+            return .gradient(gradient.lowercased())
+        case .url(let url):
+            guard
+                let raw = images[url]?
+                    .oriented(ignoringEXIF: box["image-orientation"] == "none")
+            else { return .empty }
+            return .image(raw.scaledByResolution(selected.resolution))
+        }
+    }
+    if let url = cssResourceURLs(in: trimmed).first?.value {
+        guard
+            let raw = images[url]?
+                .oriented(ignoringEXIF: box["image-orientation"] == "none")
+        else { return .empty }
+        return .image(raw)
+    }
+    return nil
 }
 
 extension Box {
@@ -149,8 +193,12 @@ extension Engine {
                     (root ?? box).backgroundBox(origins[index], in: rect, slice: slice)
                 }
             let area = attachments[index] == "fixed" ? canvas : space.snapped(positioningBox)
-            let source = cssResourceURLs(in: layer).first.flatMap { images[$0.value] }?
-                .oriented(ignoringEXIF: box["image-orientation"] == "none")
+            let resolved = resolveImageLayer(layer, box: box, images: images, scale: scale)
+            if case .empty? = resolved { continue }
+            let source: DecodedImage? =
+                if case .image(let image)? = resolved { image } else { nil }
+            let gradientLayer: String =
+                if case .gradient(let gradient)? = resolved { gradient } else { layer.lowercased() }
             if let recording, source?.rasterize != nil,
                 recording.shouldDeferImage(in: bounds)
             {
@@ -177,7 +225,7 @@ extension Engine {
                     repeats[index] == "no-repeat"
                     ? .image(bitmap, geometry.bounds)
                     : .tile(bitmap, geometry.bounds, pattern: geometry.pattern)
-            } else if let gradient = Gradient(layer.lowercased(), box: box, geometry: geometry) {
+            } else if let gradient = Gradient(gradientLayer, box: box, geometry: geometry) {
                 // Painting a hidden fill applies fractional edge coverage twice.
                 // An opaque gradient must cover the same clip without gaps.
                 if commands.count > backgroundStart, clipsToText(index) == clipsToText(bottom),

@@ -12,6 +12,19 @@ import Testing
 
 @Suite("Subresource loading", .serialized)
 struct ResourceLoadingTests {
+    @Test(
+        "rebaseStyleSheet resolves bare string and url() entries inside image-set() without touching type()"
+    )
+    func rebaseStyleSheetImageSet() throws {
+        let base = try #require(URL(string: "https://example.test/assets/styles/main.css"))
+        let css =
+            #".a { background-image: image-set("../img/low.png" 1x type("image/png"), url(../img/high.png) 2x); }"#
+        let rebased = Page.rebaseStyleSheet(css, at: base)
+        #expect(rebased.contains(#""https://example.test/assets/img/low.png""#))
+        #expect(rebased.contains(#"url("https://example.test/assets/img/high.png")"#))
+        #expect(rebased.contains(#"type("image/png")"#))
+    }
+
     @Test("Only icon relations load, and an unusable icon leaves the page usable")
     func iconRequests() async throws {
         ResourceSelectionProtocol.reset()

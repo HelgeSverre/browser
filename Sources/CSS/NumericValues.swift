@@ -159,6 +159,8 @@ enum CSSPropertyValue {
                 prefixLength = 3
             } else if lower.hasPrefix("image-set(") {
                 prefixLength = 9
+            } else if lower.hasPrefix("-webkit-image-set(") {
+                prefixLength = 17
             } else {
                 return nil
             }

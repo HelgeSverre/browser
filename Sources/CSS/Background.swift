@@ -163,6 +163,8 @@ func normalizedBackgroundImage(_ token: String) -> String? {
     switch token[..<start].lowercased() {
     case "url":
         return cssSerializedURL(token)
+    case "image-set", "-webkit-image-set":
+        return CSSImageSet.parse(token) != nil ? token : nil
     case "linear-gradient", "repeating-linear-gradient",
         "radial-gradient", "repeating-radial-gradient":
         guard token.last == ")" else { return nil }
@@ -172,7 +174,7 @@ func normalizedBackgroundImage(_ token: String) -> String? {
             if !ColorMixSpace.extractFromGradientHeader(words).valid { return nil }
         }
         return token
-    case "image", "image-set", "-webkit-image-set", "cross-fade", "element", "paint",
+    case "image", "cross-fade", "element", "paint",
         "conic-gradient", "repeating-conic-gradient",
         "-webkit-linear-gradient", "-webkit-repeating-linear-gradient",
         "-webkit-radial-gradient", "-webkit-repeating-radial-gradient",
