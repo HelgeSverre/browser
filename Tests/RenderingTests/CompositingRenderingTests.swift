@@ -5,7 +5,7 @@ import Metal
 import Rendering
 import Testing
 
-@Suite("Stacking, visibility and masks")
+@Suite("Stacking, visibility, masks and clip shapes")
 struct CompositingRenderingTests {
     /// Colors at the given points of a page that the software or the Metal renderer painted.
     private func colors(
@@ -75,10 +75,68 @@ struct CompositingRenderingTests {
         )
     }
 
-    @Test("Scroll recordings keep levels and masks in place")
+    @Test(
+        "Basic shapes clip to their reference box",
+        arguments: renderers,
+        [
+            // Each shape in a 40 by 40 box keeps the first point and removes the second.
+            ("circle()", (6, 20), (4, 4)), ("circle(25%)", (12, 20), (8, 20)),
+            ("circle(10px at right 10px top 10px)", (30, 10), (10, 30)),
+            ("circle(farthest-side at 0 0)", (25, 25), (32, 32)),
+            ("ellipse(20px 5px)", (4, 20), (20, 12)),
+            ("ellipse(closest-side 25% at 10px 50%)", (4, 20), (24, 20)),
+            ("polygon(0 0, 100% 0, 0 100%)", (10, 10), (30, 30)),
+            (
+                "polygon(evenodd, 0 0, 40px 0, 40px 40px, 0 40px, 0 0, 10px 10px, 30px 10px, 30px 30px, 10px 30px, 10px 10px)",
+                (5, 20), (20, 20)
+            ),
+            ("path('M0 0H20V20H0z')", (10, 10), (30, 10)),
+            ("path('m20 20 h20 v20 h-20 z')", (30, 30), (10, 10)),
+            ("rect(10px auto 30px 50%)", (30, 20), (10, 20)), ("xywh(50% 0 10px 100%)", (25, 20), (35, 20)),
+            ("shape(from 0 0, hline to 50%, vline by 100%, hline to left, close)", (10, 30), (30, 30)),
+            ("shape(from left center, arc to right center of 50% cw, close)", (20, 5), (20, 35)),
+            ("shape(from 0 0, curve to 100% 0 with 50% 200%)", (20, 30), (2, 30)),
+            ("content-box polygon(0 0, 100% 0, 100% 100%, 0 100%)", (20, 20), (2, 20)),
+        ] as [(String, (Int, Int), (Int, Int))]
+    )
+    func basicShapes(
+        metal: Bool,
+        shape: (value: String, inside: (Int, Int), outside: (Int, Int))
+    ) throws {
+        for effect in ["", "opacity:0.999; filter:blur(0.01px)", "transform:translateZ(0) rotate(360deg)"] {
+            let result = try colors(
+                "<div></div>",
+                css: """
+                    div { box-sizing:border-box; width:40px; height:40px; padding:5px; background:red;
+                          clip-path:\(shape.value); \(effect) }
+                    """,
+                at: [shape.inside, shape.outside],
+                metal: metal
+            )
+            #expect(isClose(result[0], [255, 0, 0]), "\(shape.value) \(effect): \(result[0])")
+            #expect(isClose(result[1], [255, 255, 255]), "\(shape.value) \(effect): \(result[1])")
+        }
+    }
+
+    @Test("A lone reference box clips to its rounded corners", arguments: renderers)
+    func clipsToReferenceBox(metal: Bool) throws {
+        let result = try colors(
+            "<div><p></p></div>",
+            css: """
+                div { width:20px; height:20px; padding:10px; border-radius:10px; clip-path:border-box }
+                p { margin:-10px; height:40px; background:red }
+                """,
+            at: [(20, 1), (1, 1)],
+            metal: metal
+        )
+        #expect(result == [[255, 0, 0], [255, 255, 255]])
+    }
+
+    @Test("Scroll recordings keep levels, masks and clip shapes in place")
     func scrollRecording() throws {
         let row = """
-            <section><div class=back></div><div class=mask></div><div class=hidden><p></p></div></section>
+            <section><div class=back></div><div class=mask></div>
+            <div class=clip></div><div class=hidden><p></p></div></section>
             """
         let engine = LayoutEngine(
             HTMLParser.parse(String(repeating: row, count: 40)),
@@ -86,7 +144,7 @@ struct CompositingRenderingTests {
                 body { margin:0; background:yellow } p { margin:0; height:20px; visibility:visible }
                 section { position:relative; height:100px } div { height:20px; background:cyan }
                 .back { position:absolute; z-index:-1; width:30px; height:90px; background:red }
-                .hidden { visibility:hidden }
+                .clip { clip-path:circle() } .hidden { visibility:hidden }
                 .mask { mask-image:linear-gradient(to right, black, transparent) } p { background:blue }
                 """,
             viewport: CGSize(width: 60, height: 200),

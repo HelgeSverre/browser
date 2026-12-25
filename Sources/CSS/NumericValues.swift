@@ -276,7 +276,7 @@ enum CSSPropertyValue {
             return serializedCSSColor(input)
         case "clip-path":
             if input.asciiLowercased == "none" { return "none" }
-            return CSSInsetClipPath(input) == nil ? nil : input
+            return CSSClipPath(input)?.text
         case "filter":
             if input.asciiLowercased == "none" { return "none" }
             return CSSColorFilter.parse(input) == nil ? nil : input

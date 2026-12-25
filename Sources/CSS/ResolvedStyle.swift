@@ -154,6 +154,13 @@ package struct CSSResolvedStyle {
             return splitTopLevel(value, separator: ",").map(position).joined(separator: ", ")
         case "transform-origin", "perspective-origin": return position(value)
         case "transform": return transform(value)
+        case "clip-path":
+            let context = CSSInterpolationContext(
+                fontSize: fontSize,
+                rootFontSize: rootFontSize(),
+                viewport: viewport
+            )
+            return CSSClipPath(value)?.computed(context) ?? value
         case "font-weight":
             return value == "normal" ? "400" : value == "bold" ? "700" : value
         default: break

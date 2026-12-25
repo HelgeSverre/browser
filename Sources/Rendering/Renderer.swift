@@ -379,6 +379,7 @@ final class SoftwarePass {
                             .makeImage()
                     }
                     context.concatenate(affine)
+                    context.clip(to: effects.clipShape)
                     let area = pixelRect(source, scale: 1 / scale)
                     withFlippedRect(area, in: context) {
                         let target = CGRect(origin: .zero, size: area.size)
@@ -458,16 +459,17 @@ final class SoftwarePass {
         return layer
     }
 
-    /// Applies the mask before a projective transform resamples the layer.
+    /// Applies the mask and the clipping shape before a projective transform resamples the layer.
     private func applyCoverage(of effects: GroupEffects, to layer: inout Raster, in bounds: CGRect) throws {
-        guard let mask = effects.mask else { return }
+        guard effects.mask != nil || effects.clipShape != nil else { return }
         let image = try layer.makeImage()
-        let coverage = try rasterize(mask.clippedCommands, in: bounds).makeImage()
+        let coverage = try effects.mask.map { try rasterize($0.clippedCommands, in: bounds).makeImage() }
         layer = try SoftwareRenderer.bitmap(in: bounds, scale: scale) { context in
+            context.clip(to: effects.clipShape)
             let area = pixelRect(bounds, scale: 1 / scale)
             withFlippedRect(area, in: context) {
                 let target = CGRect(origin: .zero, size: area.size)
-                context.clip(to: target, mask: coverage)
+                if let coverage { context.clip(to: target, mask: coverage) }
                 context.interpolationQuality = .none
                 context.draw(image, in: target)
             }
@@ -513,6 +515,7 @@ final class SoftwarePass {
             defer { context.restoreGState() }
             context.setAlpha(plane.effects.opacity)
             context.concatenate(affine)
+            context.clip(to: plane.effects.clipShape)
             let localCSS = pixelRect(local, scale: 1 / scale)
             withFlippedRect(localCSS, in: context) {
                 let dest = CGRect(origin: .zero, size: localCSS.size)
@@ -1404,5 +1407,14 @@ private func paintGradient(_ gradient: Gradient, rect: CGRect, in context: CGCon
             color = next.color
         }
         return color
+    }
+}
+
+extension CGContext {
+    fileprivate func clip(to shape: ClipShape?) {
+        guard let shape else { return }
+        addPath(shape.path)
+        // An empty path would leave the clip unchanged.
+        if shape.path.isEmpty { clip(to: CGRect.zero) } else { clip(using: shape.rule) }
     }
 }

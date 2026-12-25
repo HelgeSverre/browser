@@ -380,6 +380,7 @@ public struct GroupEffects: Sendable {
     package var opacityRelease: ContinuousClock.Instant?
     package var filters: [FilterOperation]
     package var mask: GroupMask?
+    package var clipShape: ClipShape?
     /// Maps the group's page coordinates into its parent's.
     package var transform = Transform3D.identity
     package var transformEffect: TransformEffect?
@@ -397,14 +398,15 @@ public struct GroupEffects: Sendable {
     package var hidesBackface = false
 
     package var needsRasterization: Bool {
-        mask != nil || !transform.isIdentity || transformEffect != nil || preserves3D
+        mask != nil || clipShape != nil || !transform.isIdentity || transformEffect != nil || preserves3D
             || hidesBackface
     }
 
-    /// The part of a local rectangle that the mask can show.
+    /// The part of a local rectangle that the mask and the clipping shape can show.
     package func covered(_ rect: CGRect) -> CGRect {
         var result = rect
         if let mask { result = result.intersection(mask.bounds).intersection(mask.clip) }
+        if let clipShape { result = result.intersection(clipShape.path.boundingBoxOfPath) }
         return result
     }
 
@@ -682,6 +684,7 @@ public struct GroupEffects: Sendable {
             moved.mask?.clip = mask.clip.offsetBy(dx: point.x, dy: point.y)
             moved.mask?.commands = mask.commands.map { $0.offset(point, snappingFillYTo: scale) }
         }
+        moved.clipShape = clipShape?.offset(point)
         if let localBounds {
             moved.localBounds = localBounds.offsetBy(dx: point.x, dy: point.y)
         }

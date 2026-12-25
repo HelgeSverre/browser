@@ -1007,87 +1007,8 @@ package enum CSSInterpolation {
         progress p: Double,
         context: CSSInterpolationContext
     ) -> String? {
-        guard let a = CSSInsetClipPath(from), let b = CSSInsetClipPath(to),
-            a.referenceBoxToken == b.referenceBoxToken
-        else { return nil }
-        guard
-            let top = interpolateLengthPercent(
-                from: a.top,
-                to: b.top,
-                progress: p,
-                nonNegative: false,
-                context: context
-            ),
-            let right = interpolateLengthPercent(
-                from: a.right,
-                to: b.right,
-                progress: p,
-                nonNegative: false,
-                context: context
-            ),
-            let bottom = interpolateLengthPercent(
-                from: a.bottom,
-                to: b.bottom,
-                progress: p,
-                nonNegative: false,
-                context: context
-            ),
-            let left = interpolateLengthPercent(
-                from: a.left,
-                to: b.left,
-                progress: p,
-                nonNegative: false,
-                context: context
-            )
-        else { return nil }
-
-        var inner = collapseQuad([top, right, bottom, left]).joined(separator: " ")
-        if a.roundX != nil || b.roundX != nil {
-            let zeros = ["0px", "0px", "0px", "0px"]
-            func interpolateQuad(_ lhs: [String], _ rhs: [String]) -> [String]? {
-                var out: [String] = []
-                out.reserveCapacity(4)
-                for (l, r) in zip(lhs, rhs) {
-                    guard
-                        let v = interpolateLengthPercent(
-                            from: l,
-                            to: r,
-                            progress: p,
-                            nonNegative: true,
-                            context: context
-                        )
-                    else { return nil }
-                    out.append(v)
-                }
-                return out
-            }
-            guard let rx = interpolateQuad(a.roundX ?? zeros, b.roundX ?? zeros),
-                let ry = interpolateQuad(a.roundY ?? zeros, b.roundY ?? zeros)
-            else { return nil }
-            let isZero: (String) -> Bool = { $0 == "0px" || $0 == "0%" }
-            if !(rx.allSatisfy(isZero) && ry.allSatisfy(isZero)) {
-                let xText = collapseQuad(rx).joined(separator: " ")
-                if rx == ry {
-                    inner += " round " + xText
-                } else {
-                    let yText = collapseQuad(ry).joined(separator: " ")
-                    inner += " round " + xText + " / " + yText
-                }
-            }
-        }
-        if let box = a.referenceBoxToken {
-            return "inset(\(inner)) \(box)"
-        }
-        return "inset(\(inner))"
-    }
-
-    private static func collapseQuad(_ values: [String]) -> [String] {
-        guard values.count == 4 else { return values }
-        let (t, r, b, l) = (values[0], values[1], values[2], values[3])
-        if l != r { return [t, r, b, l] }
-        if b != t { return [t, r, b] }
-        if r != t { return [t, r] }
-        return [t]
+        guard let start = CSSClipPath(from), let end = CSSClipPath(to) else { return nil }
+        return start.interpolated(to: end, progress: p, context: context)
     }
 
     // MARK: - Positions (background-position, transform-origin, object-position)

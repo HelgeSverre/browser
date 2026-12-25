@@ -286,14 +286,14 @@ private final class PaintPass {
             containsFixed: Bool,
             content: HitClip,
             commands: [DrawCommand],
-            path: (bounds: CGRect, radii: CornerRadii)?,
+            path: BoxClip?,
             restartsOrder: Bool
         ) -> Self {
             let containsAbsolute = containsFixed || box.positioning != .static
             return Self(
                 hit: content,
                 fixed: containsFixed
-                    ? content : path.map { fixed.intersecting($0.bounds, radii: $0.radii) } ?? fixed,
+                    ? content : fixed.intersecting(path),
                 absolute: containsAbsolute ? content : absolute,
                 overflowCommands: commands,
                 absoluteCommands: containsAbsolute ? commands : restartsOrder ? [] : absoluteCommands,
@@ -567,10 +567,10 @@ private final class PaintPass {
                 visibility: visibility
             )
         }
-        let clipPath = box.insetClip(in: local)
-        let pathBounds = clipPath.map { space.map($0.rect) }
+        let clipPath = box.clipPath(in: local)
+        let pageClip = clipPath.map { $0.offset(by: space.map(.zero).origin) }
         let observe = observesGeometry && retained == nil && !box.isGenerated
-        if observe { result.ancestorClips.record(box, parent: observationParent, path: pathBounds) }
+        if observe { result.ancestorClips.record(box, parent: observationParent, path: pageClip?.bounds) }
         let isHidden = Box.isVisibilityHidden(visibility)
         if isHidden, !Box.isVisibilityHidden(inheritedVisibility), !engine.hasVisibleDescendant(box) {
             return
@@ -583,6 +583,7 @@ private final class PaintPass {
             rect: local,
             space: space,
             parentPerspective: parentPerspective,
+            clipPath: pageClip,
             recording: recording
         )
         let boxTransform = effects?.currentTransform ?? .identity
@@ -618,8 +619,7 @@ private final class PaintPass {
             interactions.set3DPlane(transform: planeTransform, clipDepth: planeClipDepth)
         }
 
-        let hitClip =
-            clipPath.map { ownHitBase.intersecting(space.map($0.rect), radii: $0.radii) } ?? ownHitBase
+        let hitClip = ownHitBase.intersecting(pageClip)
         let radii = box.cornerRadii(in: rect.size)
         let behindText = context.behindText
         if !box.isGenerated && !ownPlaneHidden && !behindText && !isHidden {
@@ -633,16 +633,9 @@ private final class PaintPass {
             )
         }
         let start = result.displayList.commands.count
-        if let clipPath {
-            if clipPath.rect.isEmpty {
-                result.displayList.commands.append(.clip(.zero, radii: .zero))
-            } else {
-                let snapped = space.snapped(clipPath.rect)
-                result.displayList.commands.append(
-                    .clip(snapped, radii: clipPath.radii.fitted(to: snapped.size))
-                )
-            }
-        }
+        // Other shapes clip the surface of the group.
+        let clipsDirectly = clipPath != nil && clipPath?.path == nil
+        if let clipPath, clipsDirectly { append(clipPath, in: space) }
         let filterStart = result.displayList.commands.count
         let imageStart = recording?.uncachedImages.count ?? 0
         let paintViewport = childInTransform ? .infinite : canvas
@@ -679,7 +672,7 @@ private final class PaintPass {
                         }
                     }
                 }
-                if clipPath != nil, !effects.filters.isEmpty {
+                if clipsDirectly, !effects.filters.isEmpty {
                     if effects.isAlwaysTransparent {
                         result.displayList.commands.removeSubrange(start...)
                     } else {
@@ -720,7 +713,7 @@ private final class PaintPass {
                         }
                     }
                 } else {
-                    if clipPath != nil { result.displayList.commands.append(.restore) }
+                    if clipsDirectly { result.displayList.commands.append(.restore) }
                     result.displayList.commands.isolate(
                         effects,
                         from: start,
@@ -729,7 +722,7 @@ private final class PaintPass {
                         recording: recording
                     )
                 }
-            } else if clipPath != nil {
+            } else if clipsDirectly {
                 result.displayList.commands.append(.restore)
             }
             recording?.record(
@@ -782,7 +775,7 @@ private final class PaintPass {
                 && box.establishesFixedContainingBlock,
             content: contentClip,
             commands: clips,
-            path: clipPath.map { (space.map($0.rect), $0.radii) },
+            path: pageClip,
             restartsOrder: positioned != nil
         )
         let contentStart = result.displayList.commands.count
@@ -989,6 +982,16 @@ private final class PaintPass {
         let rect = space.map(area)
         if observe { result.ancestorClips.recordOverflow(box, bounds: rect, frame: space.map(local)) }
         return hitClip.intersecting(rect, radii: innerRadii)
+    }
+
+    private func append(_ clipPath: BoxClip, in space: PaintSpace) {
+        guard case .rounded(let radii, let isEllipse) = clipPath.outline else { return }
+        guard !clipPath.bounds.isEmpty else {
+            result.displayList.commands.append(.clip(.zero, radii: .zero))
+            return
+        }
+        let edges = isEllipse ? space.map(clipPath.bounds) : space.snapped(clipPath.bounds)
+        result.displayList.commands.append(.clip(edges, radii: radii.fitted(to: edges.size)))
     }
 
     private func paintOutline(of box: Box, bounds: CGRect, viewport: CGRect) {
@@ -1452,6 +1455,7 @@ extension Engine {
         rect: CGRect,
         space: PaintSpace,
         parentPerspective: Transform3D?,
+        clipPath: BoxClip?,
         recording: ScrollSnapshot.Recording?
     ) -> GroupEffects? {
         let base = box.groupEffects
@@ -1475,11 +1479,12 @@ extension Engine {
         }
         guard
             base != nil || box.hasImageMask || !transform.isIdentity || liveTransform != nil || preserves3D
-                || hidesBackface
+                || hidesBackface || clipPath?.path != nil
         else {
             return nil
         }
         var effects = base ?? GroupEffects(opacity: 1)
+        effects.clipShape = clipPath?.path.map { ClipShape(path: $0.path, evenOdd: $0.evenOdd) }
         effects.transform = transform
         effects.transformEffect = liveTransform?.sample
         effects.transformRelease = liveTransform?.release
@@ -1564,7 +1569,9 @@ extension Array where Element == DrawCommand {
         bounds = effects.filterOutputBounds(for: bounds)
         bounds = effects.covered(bounds)
         guard !bounds.isNull, !bounds.isEmpty else {
-            if hasDescendantTransform, effects.mask != nil, !effects.covered(.infinite).isEmpty {
+            if hasDescendantTransform, effects.mask != nil || effects.clipShape != nil,
+                !effects.covered(.infinite).isEmpty
+            {
                 append(.group(bounds: .null, effects: effects, commands: contents))
             }
             return

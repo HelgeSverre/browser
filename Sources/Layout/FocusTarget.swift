@@ -109,10 +109,10 @@ struct HitClip: Sendable {
         return result
     }
 
-    func intersecting(_ path: CGPath) -> Self {
+    func intersecting(_ path: CGPath, evenOdd: Bool = false) -> Self {
         var result = self
         result.bounds = bounds.intersection(path.boundingBoxOfPath)
-        if !result.bounds.isEmpty { result.curves.append(HitBoundary(path: path)) }
+        if !result.bounds.isEmpty { result.curves.append(HitBoundary(path: path, evenOdd: evenOdd)) }
         return result
     }
 
@@ -150,10 +150,14 @@ struct HitClip: Sendable {
 private struct HitBoundary: @unchecked Sendable {
     // An immutable path that only read-only hit testing uses.
     private let path: CGPath
+    private let rule: CGPathFillRule
 
-    init(path: CGPath) { self.path = path }
+    init(path: CGPath, evenOdd: Bool = false) {
+        self.path = path
+        rule = evenOdd ? .evenOdd : .winding
+    }
 
-    func contains(_ point: CGPoint) -> Bool { path.contains(point) }
+    func contains(_ point: CGPoint) -> Bool { path.contains(point, using: rule) }
 }
 
 /// A painted element area used for pointer targeting.
