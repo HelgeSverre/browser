@@ -149,7 +149,7 @@ final class RendererTests: XCTestCase {
                 HTMLParser.parse("<a>abc<b>def</b> ghi</a>"),
                 css: """
                     body { margin: 0; font: 20px/40px Menlo; color: transparent }
-                    a { text-decoration: underline wavy \(color) 2px }
+                    a { text-decoration: underline wavy \(color) 2px; text-decoration-skip-ink: none }
                     """,
                 viewport: CGSize(width: 140, height: 40)
             ).displayList
@@ -595,7 +595,7 @@ final class RendererTests: XCTestCase {
 
     func testSelectionFollowsVerticallyAlignedCellText() throws {
         let layout = LayoutEngine(
-            HTMLParser.parse("<table><tr><td>H</td><td><div></div></td></tr></table>"),
+            HTMLParser.parse("<!doctype html><table><tr><td>H</td><td><div></div></td></tr></table>"),
             css: """
                 body { margin: 0; font: 20px/40px Menlo }
                 td { padding: 0; vertical-align: bottom }
