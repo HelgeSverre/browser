@@ -374,9 +374,8 @@ private func paintColor(_ value: String?, currentColor: Color, fallback: Color? 
     guard let raw = value?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty || value != nil
     else { return fallback }
     if raw.lowercased() == "none" { return nil }
-    if raw.lowercased() == "currentcolor" { return currentColor }
     if raw.lowercased() == "inherit" { return fallback }
-    return parseColor(raw) ?? fallback
+    return parseColor(raw, currentColor: currentColor) ?? fallback
 }
 
 private func svgOpacity(_ value: String?, default fallback: Float) -> Float {

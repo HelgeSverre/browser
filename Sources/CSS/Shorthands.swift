@@ -20,7 +20,7 @@ extension CSSParser {
         if checkUnitless, rejectsNonzeroUnitlessLength(property: name, value: value) { return }
         var value = value
         var needsElement = false
-        if value.utf8.contains(UInt8(ascii: "(")), !containsSubstitutionFunction(value) {
+        if value.utf8.contains(UInt8(ascii: "(")) || name == "color", !containsSubstitutionFunction(value) {
             guard let cascaded = CSSCascadedValue(value, for: name) else { return }
             value = cascaded.text
             needsElement = cascaded.needsElement

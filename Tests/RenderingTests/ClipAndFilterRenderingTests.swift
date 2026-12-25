@@ -40,6 +40,54 @@ struct ClipAndFilterRenderingTests {
         return maxDiff
     }
 
+    /// Every pair of declarations computes to the same value.
+    @Test("calculations and dependent colors paint like plain values", arguments: [false, true])
+    func calculatedPaint(metal: Bool) throws {
+        if metal && MTLCreateSystemDefaultDevice() == nil { return }
+        func page(_ box: String, _ item: String, _ fill: String) throws -> CGImage {
+            try render(
+                "<main><div></div><div></div></main><svg viewBox='0 0 10 10'><path d='M0 0H10V10H0Z'/></svg>",
+                css: """
+                    body { margin: 0; background: white; color: #00f; font-size: 20px }
+                    main { display: grid; grid-template-columns: 30px 30px }
+                    div { height: 20px; margin: 5px; \(box) }
+                    div + div { \(item) }
+                    svg { display: block; width: 20px; \(fill) }
+                    """,
+                size: CGSize(width: 80, height: 90),
+                metal: metal
+            )
+        }
+        let calculated = try page(
+            """
+            border-radius: calc(infinity * 1px); opacity: calc(1 / 2); rotate: calc(10deg * -1);
+            border: round(up, 1.5px, 1px) solid rgb(from currentcolor r g b / .5);
+            background: linear-gradient(calc(45deg * 2), currentcolor, light-dark(red, blue));
+            box-shadow: 2px 2px color-mix(in srgb, currentcolor 50%, transparent)
+            """,
+            """
+            grid-row: calc(1 + 1); transform: skewX(calc(5deg * 2)); outline: 1px solid hsl(120 60 40);
+            filter: hue-rotate(calc(45deg * 2)) drop-shadow(1px 1px color-mix(in srgb, currentcolor, red))
+            """,
+            "fill: color-mix(in srgb, currentcolor 50%, transparent)"
+        )
+        let plain = try page(
+            """
+            border-radius: 1000px; opacity: .5; rotate: -10deg;
+            border: 2px solid rgba(0, 0, 255, .5);
+            background: linear-gradient(90deg, blue, red);
+            box-shadow: 2px 2px rgba(0, 0, 255, .5)
+            """,
+            """
+            grid-row: 2; transform: skewX(10deg); outline: 1px solid rgb(41, 163, 41);
+            filter: hue-rotate(90deg) drop-shadow(1px 1px rgba(128, 0, 128, 1))
+            """,
+            "fill: rgba(0, 0, 255, .5)"
+        )
+        #expect(maxChannelDifference(calculated, plain) <= 1)
+        #expect(maxChannelDifference(plain, try page("", "", "")) > 100)
+    }
+
     @Test(
         "clip-path: inset(... round ...) clips rounded and elliptical corners smoothly",
         arguments: [false, true]

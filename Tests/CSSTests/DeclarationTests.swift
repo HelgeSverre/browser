@@ -79,6 +79,85 @@ struct DeclarationTests {
         }
     }
 
+    @Test(
+        "color components take calculations, none and plain percentages",
+        arguments: [
+            ("hsl(120 60 40)", 0x29A329), ("hsl(calc(100 + 20) 60% 40%)", 0x29A329),
+            ("hsl(calc(.25turn + 30deg), 60%, 40%)", 0x29A329), ("rgb(100 none 200)", 0x6400C8),
+            ("rgb(calc(10 * 2) 20% 30)", 0x14331E), ("rgb(20%, calc(10% + 10%), 0%)", 0x333300),
+            ("rgb(calc(infinity) calc(NaN) 0)", 0xFF0000), ("hwb(120 20 30)", 0x33B333),
+            ("rgb(1,2,3,1)", 0x010203), ("rgb(from red calc(r / 5) g b)", 0x330000),
+            ("light-dark(red, blue)", 0xFF0000),
+        ]
+    )
+    func colorComponents(_ source: String, _ hex: Int) throws {
+        #expect(StyleSheet.supports("color: \(source)"))
+        let color = try #require(GradientColor(source)).rgba
+        for (channel, shift) in [(color.x, 16), (color.y, 8), (color.z, 0)] {
+            #expect(Int((channel * 255).rounded()) == (hex >> shift) & 0xFF)
+        }
+        #expect(color.w == 1)
+    }
+
+    @Test(
+        "malformed color functions do not replace an earlier color",
+        arguments: [
+            "rgb(1 2 3 4)", "rgb(1, none, 3)", "rgb(10%, 20, 30)", "rgb(1 2)", "rgb(1 2 3 /)", "rgb(1,2 3)",
+            "hsl(120, 60, 40)", "hwb(120, 20%, 30%)", "rgb(calc(50% + 10) 0 0)", "rgb(calc(1px) 0 0)",
+            "hsl(from red calc(h + 10deg) s l)", "light-dark(red)",
+        ]
+    )
+    func malformedColors(_ source: String) {
+        #expect(!StyleSheet.supports("color: \(source)"))
+        let css =
+            "p { background: red; background: \(source); border: 1px solid red; border: 1px solid \(source) }"
+        let style = StyleSheet(css, viewportWidth: 320).style(for: Node(tag: "p"))
+        #expect(style["background-color"] == "red")
+        #expect(style["border-top-color"] == "red")
+    }
+
+    /// The color property refers to the parent's color and hands the result to its descendants.
+    @Test("currentcolor inside a color function")
+    func dependentColors() throws {
+        let sheet = StyleSheet(
+            """
+            p { color: color-mix(in srgb, currentcolor 50%, transparent);
+                background: rgb(from currentcolor r g b / .5) }
+            """,
+            viewportWidth: 320
+        )
+        let style = sheet.style(for: Node(tag: "p"), inheriting: ["color": "blue"])
+        #expect(style["color"].flatMap(parseColor) == SIMD4(0, 0, 1, 0.5))
+        let background = try #require(style["background-color"])
+        #expect(parseColor(background) == nil)
+        #expect(parseColor(background, currentColor: SIMD4(1, 0, 0, 1)) == SIMD4(1, 0, 0, 0.5))
+    }
+
+    @Test(
+        "light-dark follows the color scheme of the element",
+        arguments: [
+            ("normal", false), ("light", false), ("dark", true), ("light dark", nil), ("only dark", true),
+        ] as [(String, Bool?)]
+    )
+    func lightDark(_ scheme: String, _ isDark: Bool?) {
+        let sheet = StyleSheet(
+            """
+            p { color-scheme: \(scheme) }
+            i { color: light-dark(red, blue); box-shadow: 0 0 light-dark(red, light-dark(lime, blue));
+                content: "light-dark(a, b)" }
+            """,
+            viewportWidth: 320
+        )
+        for prefersDark in [false, true] {
+            let sheet = sheet.preferring(dark: prefersDark)
+            let style = sheet.style(for: Node(tag: "i"), inheriting: sheet.style(for: Node(tag: "p")))
+            let color = isDark ?? prefersDark ? "blue" : "red"
+            #expect(style["color"] == color)
+            #expect(style["box-shadow"] == "0 0 " + color)
+            #expect(style["content"] == "\"light-dark(a, b)\"")
+        }
+    }
+
     @Test("canvas gradient colors preserve CSS syntax provenance")
     func gradientColors() throws {
         let hex = try #require(GradientColor("#f00"))

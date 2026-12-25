@@ -102,10 +102,6 @@ package enum CSSColorFilter: Equatable, Sendable {
         return CSSLength.acceptsCalculation(token)
     }
 
-    private static func isFilterColor(_ token: String) -> Bool {
-        token.lowercased() == "currentcolor" || parseColor(token) != nil
-    }
-
     /// Filter Effects 1 §9.5: `drop-shadow( [ <color>? && <length>{2,3} ] )`.
     /// No spread radius and no `inset` keyword; color may appear before or after
     /// the contiguous length run, never between lengths.
@@ -121,10 +117,10 @@ package enum CSSColorFilter: Equatable, Sendable {
         {
             color = nil
             lengths = tokens[...]
-        } else if isFilterColor(tokens[0]) {
+        } else if isCSSColor(tokens[0]) {
             color = tokens[0]
             lengths = tokens.dropFirst()
-        } else if isFilterColor(tokens[tokens.count - 1]) {
+        } else if isCSSColor(tokens[tokens.count - 1]) {
             color = tokens[tokens.count - 1]
             lengths = tokens.dropLast()
         } else {

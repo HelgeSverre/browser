@@ -124,9 +124,10 @@ extension CanvasRealm {
                 let text = try realm.context.string(value)
                 if let color = parseColor(text) {
                     target.state.shadowColor = color
-                } else if text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "currentcolor"
+                } else if GradientColor(text) != nil,
+                    let color = parseColor(text, currentColor: target.surface.fontStyleSource.color)
                 {
-                    target.state.shadowColor = target.surface.fontStyleSource.color
+                    target.state.shadowColor = color
                 }
             }
         )

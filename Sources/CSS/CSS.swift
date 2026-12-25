@@ -25,6 +25,8 @@ public struct StyleSheet: Sendable {
     package private(set) var userActions: UserActionState = []
     private var viewportWidth: Double
     private var viewportHeight: Double?
+    /// The preferred color scheme, for elements that support both schemes.
+    package private(set) var prefersDark = false
     private var shadowSheets: [ObjectIdentifier: StyleSheet] = [:]
     private let userStyles: UserStyles?
 
@@ -63,11 +65,19 @@ public struct StyleSheet: Sendable {
 
     package func withShadowSheets(_ sheets: [ObjectIdentifier: StyleSheet]) -> StyleSheet {
         var result = self
-        result.shadowSheets = sheets
+        result.shadowSheets = sheets.mapValues { $0.preferring(dark: prefersDark) }
         for sheet in sheets.values {
             result.userActions.formUnion(sheet.userActions)
             if sheet.hasContainerQueries { result.hasContainerQueries = true }
         }
+        return result
+    }
+
+    package func preferring(dark: Bool) -> StyleSheet {
+        guard dark != prefersDark else { return self }
+        var result = self
+        result.prefersDark = dark
+        result.shadowSheets = shadowSheets.mapValues { $0.preferring(dark: dark) }
         return result
     }
 
@@ -894,6 +904,10 @@ public struct StyleSheet: Sendable {
             originatingStyle: originatingStyle,
             inheriting: parent,
             registrations: registeredProperties,
+            isDark: CSSElementContext.usesDarkScheme(
+                originatingStyle["color-scheme"],
+                prefersDark: prefersDark
+            ),
             rollBack: rollback.next
         )
     }
@@ -1235,7 +1249,7 @@ public struct StyleSheet: Sendable {
                 rootFontSize: rootFontSize
             )
             for name in needingElement {
-                result[name] = result[name].map { element.computed($0, for: name) }
+                result[name] = result[name].flatMap { element.computed($0, for: name) }
             }
         }
         result["font-width"] = CSSFontWidth.computed(result["font-width"], inheriting: parent["font-width"])
@@ -1279,7 +1293,11 @@ public struct StyleSheet: Sendable {
         let initial = lengths(fontSize: 16)
         let parentSize = parent["font-size"].flatMap { initial.resolve($0, basis: 16) } ?? 16
         let size = style["font-size"].flatMap { lengths(fontSize: parentSize).resolve($0, basis: parentSize) }
-        return CSSElementContext(lengths: lengths(fontSize: size ?? parentSize))
+        return CSSElementContext(
+            lengths: lengths(fontSize: size ?? parentSize),
+            isDark: CSSElementContext.usesDarkScheme(style["color-scheme"], prefersDark: prefersDark),
+            inheritedColor: parent["color"]
+        )
     }
 
     private func resolveVariables(
@@ -1747,7 +1765,7 @@ package func svgPresentationValue(_ raw: String, for name: String) -> String? {
 
 let inheritedProperties = svgPaintProperties.union([
     "-webkit-text-fill-color",
-    "accent-color", "color", "cursor", "pointer-events", "direction", "font-family",
+    "accent-color", "color", "color-scheme", "cursor", "pointer-events", "direction", "font-family",
     "font-size", "font-style",
     "font-variant",
     "font-weight", "font-width", "letter-spacing", "line-height", "text-align", "text-indent", "text-shadow",

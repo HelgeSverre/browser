@@ -1949,7 +1949,7 @@ private struct InlineLineAccumulator {
         let underline = declaration.contains("underline")
         let strike = declaration.contains("line-through")
         guard underline || strike, !declaration.contains("none") else { return }
-        let color = parseColor(box["text-decoration-color"]) ?? box.color
+        let color = box.resolvedColor("text-decoration-color") ?? box.color
         // CSS Text Decoration §2.4 rounds strokes in device pixels. For auto,
         // choose a tenth of an em, as in Blink's TextDecorationThickness.
         let scale = engine.scale
@@ -2040,14 +2040,8 @@ extension Box {
                     guard !closed, sizes.count < 3 else { return nil }
                     sizes.append(size)
                 } else {
-                    guard ink == nil else { return nil }
-                    if token.lowercased() == "currentcolor" {
-                        ink = color
-                    } else if let parsed = parseColor(token) {
-                        ink = parsed
-                    } else {
-                        return nil
-                    }
+                    guard ink == nil, let parsed = parseColor(token, currentColor: color) else { return nil }
+                    ink = parsed
                     closed = !sizes.isEmpty
                 }
             }
@@ -2067,7 +2061,7 @@ extension Box {
     /// Compatibility §5.3.2: glyphs use the fill color, which follows `color` initially.
     var textInk: Color {
         let value = self["-webkit-text-fill-color"]
-        if !value.isEmpty, value.lowercased() != "currentcolor", let fill = parseColor(value) { return fill }
+        if !value.isEmpty, let fill = parseColor(value, currentColor: color) { return fill }
         return visitedInk ?? color
     }
 }

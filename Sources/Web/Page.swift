@@ -204,7 +204,8 @@ public final class Page {
             scopes[id] = sheet
         }
         shadowSheets = active
-        return scopes.isEmpty ? main : main.withShadowSheets(scopes)
+        return (scopes.isEmpty ? main : main.withShadowSheets(scopes))
+            .preferring(dark: mediaPreferences.dark)
     }
 
     private func resizedToViewport(_ sheet: StyleSheet) -> StyleSheet {

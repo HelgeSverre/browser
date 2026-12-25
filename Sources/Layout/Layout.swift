@@ -963,8 +963,7 @@ final class Box {
     func resolvedColor(_ property: String, fallback: Color? = nil) -> Color? {
         let raw = self[property]
         guard !raw.isEmpty else { return fallback }
-        if raw.lowercased() == "currentcolor" { return color }
-        return parseColor(raw) ?? fallback
+        return parseColor(raw, currentColor: color) ?? fallback
     }
     var lengths: CSSLength {
         CSSLength(

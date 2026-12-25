@@ -281,7 +281,8 @@ enum CSSPropertyValue {
                 return lower
             }
             if name == "caret-color", lower == "auto" { return lower }
-            return serializedCSSColor(input)
+            // A color that depends on the element keeps its specified form.
+            return serializedCSSColor(input) ?? (isCSSColor(input) ? input : nil)
         case "clip-path":
             if input.asciiLowercased == "none" { return "none" }
             return CSSInsetClipPath(input) == nil ? nil : input
@@ -312,7 +313,7 @@ enum CSSPropertyValue {
         case "transform":
             return normalizedTransform(input)
         default:
-            return input
+            return containsInvalidColor(input) ? nil : input
         }
     }
 

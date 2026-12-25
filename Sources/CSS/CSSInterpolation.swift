@@ -690,10 +690,7 @@ package enum CSSInterpolation {
 
     private static func resolveColor(_ raw: String, context: CSSInterpolationContext) -> SIMD4<Float>? {
         let trimmed = raw.trimmingCharacters(in: .cssWhitespace)
-        if trimmed.lowercased() == "currentcolor" {
-            return context.currentColor ?? SIMD4<Float>(0, 0, 0, 1)
-        }
-        return parseColor(trimmed)
+        return parseColor(trimmed, currentColor: context.currentColor ?? SIMD4<Float>(0, 0, 0, 1))
     }
 
     // MARK: - Filters (CSS Filter Effects 1 §9)

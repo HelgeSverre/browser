@@ -1072,7 +1072,7 @@ private final class PaintPass {
         if field.showsPlaceholder {
             let rules = engine.sheet.match(box.node, pseudoElement: "placeholder")
             let style = engine.sheet.style(for: rules, inheriting: [:])
-            if let color = style["color"] { hint = parseColor(color) ?? box.color }
+            if let color = style["color"] { hint = parseColor(color, currentColor: box.color) ?? box.color }
             if let opacity = normalizedComponent(style["opacity"] ?? "") { hint.w *= Float(opacity) }
         }
         let highlight = engine.sheet.selectionStyle(for: box.node, originatingStyle: box.style)
@@ -1382,7 +1382,7 @@ extension Box {
             let inset = tokens.contains("inset")
             let sizes = tokens.compactMap { length($0, rect.width) }
             guard (2...4).contains(sizes.count), sizes.count == 2 || sizes[2] >= 0 else { return nil }
-            let ink = tokens.compactMap(parseColor).first ?? color
+            let ink = tokens.compactMap { parseColor($0, currentColor: color) }.first ?? color
             let box = inset ? rect.inset(by: border) : rect
             return BoxShadow(
                 box,

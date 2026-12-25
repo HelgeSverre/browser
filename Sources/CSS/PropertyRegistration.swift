@@ -239,7 +239,7 @@ extension PropertySyntax.Component {
             return CSSPropertyValue.serialize(parsed.number) + parsed.unit
         case .color:
             if text.lowercased() == "currentcolor" { return "currentcolor" }
-            return parseColor(text) != nil ? text : nil
+            return isCSSColor(text) ? text : nil
         case .string:
             guard text.count >= 2, let quote = text.first, quote == "\"" || quote == "'", text.last == quote
             else { return nil }

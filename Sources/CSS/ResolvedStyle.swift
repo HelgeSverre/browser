@@ -184,7 +184,9 @@ package struct CSSResolvedStyle {
         let keyword = value.asciiLowercased
         let usesInk = keyword == "currentcolor" || (property == "caret-color" && keyword == "auto")
         if usesInk, property != "color" { return color(style["color"] ?? "black", for: "color") }
-        return serializedCSSColor(value) ?? value
+        if let absolute = serializedCSSColor(value) { return absolute }
+        let ink = style["color"].flatMap(parseColor) ?? SIMD4(0, 0, 0, 1)
+        return parseColor(value, currentColor: ink).map(serializedCSSColor) ?? value
     }
 
     private func lineWidth(_ value: String) -> String {

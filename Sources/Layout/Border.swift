@@ -67,7 +67,7 @@ extension Box {
             BorderSide(
                 width: width,
                 style: self[styleKey].lowercased(),
-                color: parseColor(self[colorKey]) ?? color
+                color: resolvedColor(colorKey) ?? color
             )
         }
         let top = side(styleKey: "border-top-style", colorKey: "border-top-color", width: border.top)
