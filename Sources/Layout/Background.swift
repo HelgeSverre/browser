@@ -222,11 +222,18 @@ extension Gradient {
         let extent: Double
         var aspectRatio = 1.0
         var isDegenerateRadial = false
+        var explicitSpace: ColorMixSpace?
         if layer.contains("radial-gradient(") {
             var header: [String] = []
             if let first = parts.first {
                 let words = splitWhitespace(first)
-                if let start = words.first,
+                let extracted = ColorMixSpace.extractFromGradientHeader(words)
+                guard extracted.valid else { return nil }
+                if let space = extracted.space {
+                    explicitSpace = space
+                    header = extracted.remaining
+                    parts.removeFirst()
+                } else if let start = words.first,
                     [
                         "circle", "ellipse", "at", "closest-side", "closest-corner", "farthest-side",
                         "farthest-corner",
@@ -281,16 +288,41 @@ extension Gradient {
             }
         } else if layer.contains("linear-gradient(") {
             var axis = SIMD2<Double>(0, 1)
-            if let head = parts.first, let degrees = cssAngle(head) {
-                let angle = degrees * .pi / 180
-                axis = SIMD2(sin(angle), -cos(angle))
-                parts.removeFirst()
-            } else if let head = parts.first, head.hasPrefix("to ") {
-                let x: Double = head.contains("right") ? 1 : head.contains("left") ? -1 : 0
-                let y: Double = head.contains("bottom") ? 1 : head.contains("top") ? -1 : 0
-                guard x != 0 || y != 0 else { return nil }
-                axis = simd_normalize(SIMD2(x * size.height, y * size.width))
-                parts.removeFirst()
+            if let first = parts.first {
+                let words = splitWhitespace(first)
+                let extracted = ColorMixSpace.extractFromGradientHeader(words)
+                guard extracted.valid else { return nil }
+                if let space = extracted.space {
+                    explicitSpace = space
+                    let rest = extracted.remaining
+                    if rest.isEmpty {
+                        parts.removeFirst()
+                    } else if rest.count == 1, let degrees = cssAngle(rest[0]) {
+                        let angle = degrees * .pi / 180
+                        axis = SIMD2(sin(angle), -cos(angle))
+                        parts.removeFirst()
+                    } else if rest.first == "to" {
+                        let dir = rest.joined(separator: " ")
+                        let x: Double = dir.contains("right") ? 1 : dir.contains("left") ? -1 : 0
+                        let y: Double = dir.contains("bottom") ? 1 : dir.contains("top") ? -1 : 0
+                        guard x != 0 || y != 0 else { return nil }
+                        axis = simd_normalize(SIMD2(x * size.height, y * size.width))
+                        parts.removeFirst()
+                    } else {
+                        return nil
+                    }
+                } else if words.count == 1, let degrees = cssAngle(words[0]) {
+                    let angle = degrees * .pi / 180
+                    axis = SIMD2(sin(angle), -cos(angle))
+                    parts.removeFirst()
+                } else if words.first == "to" {
+                    let dir = words.joined(separator: " ")
+                    let x: Double = dir.contains("right") ? 1 : dir.contains("left") ? -1 : 0
+                    let y: Double = dir.contains("bottom") ? 1 : dir.contains("top") ? -1 : 0
+                    guard x != 0 || y != 0 else { return nil }
+                    axis = simd_normalize(SIMD2(x * size.height, y * size.width))
+                    parts.removeFirst()
+                }
             }
             extent = abs(axis.x * size.width) + abs(axis.y * size.height)
             origin -= axis * (extent / 2)
@@ -299,18 +331,21 @@ extension Gradient {
             return nil
         }
 
-        typealias RawStop = (offset: Double?, color: SIMD4<Float>, missing: UInt8)
+        typealias RawStop = (offset: Double?, color: SIMD4<Float>, missing: UInt8, isLegacy: Bool)
         var raw: [RawStop] = []
         var hints: [Int: Double] = [:]
         for part in parts {
             let tokens = splitWhitespace(part)
             guard let name = tokens.first else { return nil }
             if let parsed = parseColorStop(name, currentColor: box.color) {
+                let isLegacy = usesLegacyColorSyntax(name)
                 let positions = tokens.dropFirst().compactMap { box.lengths.resolve($0, basis: extent) }
                 if positions.isEmpty {
-                    raw.append((nil, parsed.color, parsed.missing))
+                    raw.append((nil, parsed.color, parsed.missing, isLegacy))
                 } else {
-                    for position in positions { raw.append((position, parsed.color, parsed.missing)) }
+                    for position in positions {
+                        raw.append((position, parsed.color, parsed.missing, isLegacy))
+                    }
                 }
             } else if tokens.count == 1, !raw.isEmpty, hints[raw.count - 1] == nil,
                 let hint = box.lengths.resolve(name, basis: extent)
@@ -321,6 +356,16 @@ extension Gradient {
             }
         }
         guard !raw.isEmpty, hints[raw.count - 1] == nil else { return nil }
+
+        // CSS Images 4 §4.1: default to `in oklab` when any stop uses non-legacy syntax.
+        let interpolationSpace: ColorMixSpace
+        if let explicitSpace {
+            interpolationSpace = explicitSpace
+        } else if raw.contains(where: { !$0.isLegacy }) {
+            interpolationSpace = .oklab
+        } else {
+            interpolationSpace = .srgb
+        }
 
         let pattern = size == geometry.bounds.size ? nil : geometry.pattern
         let isRepeating = layer.hasPrefix("repeating-")
@@ -384,12 +429,10 @@ extension Gradient {
 
         var stops: [(Double, Color)] = []
         for i in 0..<(resolved.count - 1) {
-            let (c0, c1) = Self.carriedEndpoints(resolved[i], resolved[i + 1])
             Self.appendSegment(
-                from: resolved[i].offset,
-                c0,
-                to: resolved[i + 1].offset,
-                c1,
+                from: resolved[i],
+                to: resolved[i + 1],
+                space: interpolationSpace,
                 hint: hints[i],
                 into: &stops
             )
@@ -425,13 +468,13 @@ extension Gradient {
         return (cA.premultiplied, cB.premultiplied)
     }
 
-    /// Appends a segment between two adjacent stops, expanding CSS Images 4 §4.2.3 midpoint hints
-    /// evenly in color space (`t = u^(log(h) / log(0.5))`) so both CPU and GPU shaders match.
+    /// Appends a segment between two adjacent stops, tessellating non-sRGB color interpolation
+    /// spaces and CSS Images 4 §4.2.3 midpoint hints (`t = u^(log(h) / log(0.5))`) into sRGB
+    /// stops so both Software and Metal renderers match with zero shader changes.
     private static func appendSegment(
-        from p0: Double,
-        _ c0: Color,
-        to p1: Double,
-        _ c1: Color,
+        from a: (offset: Double, color: SIMD4<Float>, missing: UInt8),
+        to b: (offset: Double, color: SIMD4<Float>, missing: UInt8),
+        space: ColorMixSpace,
         hint: Double?,
         into stops: inout [(Double, Color)]
     ) {
@@ -439,9 +482,37 @@ extension Gradient {
             if let last = stops.last, last.0 == offset, last.1 == color { return }
             stops.append((offset, color))
         }
-        append(p0, c0)
+        let p0 = a.offset
+        let p1 = b.offset
         let span = p1 - p0
-        if let hint, span > 0, c0 != c1 {
+        let (c0, c1): (Color, Color)
+        if space == .srgb {
+            (c0, c1) = carriedEndpoints(a, b)
+        } else {
+            c0 = space.interpolateGradientStop(
+                a.color,
+                missingFirst: a.missing,
+                b.color,
+                missingSecond: b.missing,
+                t: 0
+            )
+            c1 = space.interpolateGradientStop(
+                a.color,
+                missingFirst: a.missing,
+                b.color,
+                missingSecond: b.missing,
+                t: 1
+            )
+        }
+        append(p0, c0)
+        let isUniform = space.hueChannel == nil && c0 == c1
+        guard span > 0, !isUniform else {
+            append(p1, c1)
+            return
+        }
+
+        let exponent: Double?
+        if let hint {
             let h = (hint - p0) / span
             if h <= 1e-6 {
                 append(p0, c1)
@@ -453,16 +524,30 @@ extension Gradient {
                 append(p1, c1)
                 return
             }
-            if abs(h - 0.5) >= 1e-6 {
-                let samples = 32
-                let exponent = log(h) / log(0.5)
-                for step in 1..<samples {
-                    let u = Double(step) / Double(samples)
-                    let t = pow(u, exponent)
-                    let color = c0 + (c1 - c0) * Float(u)
-                    append(p0 + span * t, color)
-                }
-            }
+            exponent = abs(h - 0.5) >= 1e-6 ? log(h) / log(0.5) : nil
+        } else {
+            exponent = nil
+        }
+
+        if space == .srgb && exponent == nil {
+            append(p1, c1)
+            return
+        }
+        let samples = space.hueChannel != nil ? 48 : 32
+        for step in 1..<samples {
+            let u = Double(step) / Double(samples)
+            let t = exponent.map { pow(u, $0) } ?? u
+            let color =
+                space == .srgb
+                ? c0 + (c1 - c0) * Float(u)
+                : space.interpolateGradientStop(
+                    a.color,
+                    missingFirst: a.missing,
+                    b.color,
+                    missingSecond: b.missing,
+                    t: u
+                )
+            append(p0 + span * t, color)
         }
         append(p1, c1)
     }

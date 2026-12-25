@@ -886,6 +886,79 @@ final class RendererTests: XCTestCase {
         XCTAssertEqual(rgbaBytes(try MetalRenderer().render(list)), rgbaBytes(image))
     }
 
+    func testGradientColorInterpolationSpacesMatchInBothRenderers() throws {
+        let document = HTMLParser.parse(
+            """
+            <!doctype html>
+            <body>
+              <div id="short"></div>
+              <div id="long"></div>
+              <div id="oklch"></div>
+              <div id="p3"></div>
+              <div id="modern"></div>
+              <div id="fade"></div>
+            </body>
+            """
+        )
+        let list = LayoutEngine.render(
+            document,
+            css: """
+                body { margin: 0; background: white; }
+                div { width: 41px; height: 4px; }
+                #short { background-image: linear-gradient(to right in hsl shorter hue, red, blue); }
+                #long { background-image: linear-gradient(in hsl longer hue to right, red, blue); }
+                #oklch { background-image: linear-gradient(in oklch to right, red, blue); }
+                #p3 { background-image: radial-gradient(in display-p3, red, blue); }
+                #modern { background-image: linear-gradient(to right, oklch(0.627955 0.257683 29.233885), oklch(0.452014 0.313214 264.052021)); }
+                #fade { background-image: linear-gradient(to right in oklch, transparent, red); }
+                """,
+            viewport: CGSize(width: 41, height: 24)
+        ).displayList
+        let software = try SoftwareRenderer.render(list)
+
+        func check(_ image: CGImage) {
+            // Shorter hue 0->240 passes through magenta (r & b high, g low).
+            let shortMid = pixel(image, x: 20, y: 1)
+            XCTAssertGreaterThan(shortMid[0], 220)
+            XCTAssertLessThan(shortMid[1], 30)
+            XCTAssertGreaterThan(shortMid[2], 220)
+
+            // Longer hue 0->240 passes through green (g high, r & b low).
+            let longMid = pixel(image, x: 20, y: 5)
+            XCTAssertLessThan(longMid[0], 30)
+            XCTAssertGreaterThan(longMid[1], 220)
+            XCTAssertLessThan(longMid[2], 30)
+
+            // Explicit `in oklch` and default non-legacy `oklab` both produce smooth non-black midpoints.
+            let oklchMid = pixel(image, x: 20, y: 9)
+            XCTAssertGreaterThan(Int(oklchMid[0]) + Int(oklchMid[1]) + Int(oklchMid[2]), 180)
+            let modernMid = pixel(image, x: 20, y: 17)
+            XCTAssertGreaterThan(modernMid[0], 100)
+            XCTAssertGreaterThan(modernMid[2], 100)
+
+            // Radial display-p3 paints red center transitioning smoothly toward blue edge.
+            let p3Center = pixel(image, x: 20, y: 13)
+            let p3Edge = pixel(image, x: 0, y: 13)
+            XCTAssertGreaterThan(p3Center[0], p3Center[2])
+            XCTAssertGreaterThan(p3Edge[2], p3Edge[0])
+
+            // Transparent -> red in oklch produces clean tinted white-over-red blend with zero black fringe.
+            let fadeMid = pixel(image, x: 20, y: 21)
+            XCTAssertGreaterThan(fadeMid[0], 230)
+            XCTAssertGreaterThan(fadeMid[1], 80)
+        }
+
+        check(software)
+        try requireMetal()
+        let metal = try MetalRenderer().render(list)
+        check(metal)
+        let softwareBytes = rgbaBytes(software)
+        let metalBytes = rgbaBytes(metal)
+        XCTAssertEqual(metalBytes.count, softwareBytes.count)
+        let maxDiff = zip(metalBytes, softwareBytes).map { abs(Int($0) - Int($1)) }.max() ?? 0
+        XCTAssertLessThanOrEqual(maxDiff, 1)
+    }
+
     func testPropagatedBackgroundCanPaintBeyondAnEmptyPositioningBox() throws {
         let document = HTMLParser.parse("<body><div></div></body>")
         let red: [UInt8] = [255, 0, 0, 255]

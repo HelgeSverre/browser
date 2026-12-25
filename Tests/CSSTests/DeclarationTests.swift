@@ -727,6 +727,50 @@ struct DeclarationTests {
         }
     }
 
+    @Test("Gradient color interpolation spaces validate and interpolate rectangular and polar colors")
+    func gradientColorInterpolationSpaces() throws {
+        for valid in [
+            "linear-gradient(in oklch, red, blue)",
+            "linear-gradient(in hsl longer hue, red, blue)",
+            "linear-gradient(to right in hsl shorter hue, red, blue)",
+            "linear-gradient(in oklab to right, red, blue)",
+            "radial-gradient(in display-p3, red, blue)",
+            "radial-gradient(circle at center in oklch, red, blue)",
+            "repeating-linear-gradient(in lch increasing hue, red, blue)",
+            "repeating-radial-gradient(in xyz-d65, red, blue)",
+        ] {
+            #expect(StyleSheet.propertyValue(valid, for: "background-image") != nil, "\(valid)")
+        }
+
+        for invalid in [
+            "linear-gradient(in bogus, red, blue)",
+            "linear-gradient(in srgb longer hue, red, blue)",
+            "linear-gradient(in oklab increasing hue, red, blue)",
+            "linear-gradient(in hsl sideways hue, red, blue)",
+            "linear-gradient(in, red, blue)",
+            "linear-gradient(in srgb in oklch, red, blue)",
+            "radial-gradient(in display-p3 shorter hue, red, blue)",
+        ] {
+            #expect(StyleSheet.propertyValue(invalid, for: "background-image") == nil, "\(invalid)")
+        }
+
+        let red = SIMD4<Float>(1, 0, 0, 1)
+        let blue = SIMD4<Float>(0, 0, 1, 1)
+        let shorterMid = ColorMixSpace.hsl(.shorter)
+            .interpolateGradientStop(red, missingFirst: 0, blue, missingSecond: 0, t: 0.5)
+        let longerMid = ColorMixSpace.hsl(.longer)
+            .interpolateGradientStop(red, missingFirst: 0, blue, missingSecond: 0, t: 0.5)
+        // Shorter 0->240 goes through 300 (magenta); longer goes through 120 (green).
+        #expect(shorterMid.x > 0.9 && shorterMid.y < 0.05 && shorterMid.z > 0.9)
+        #expect(longerMid.x < 0.05 && longerMid.y > 0.9 && longerMid.z < 0.05)
+
+        // Powerless hue on transparent stop must not poison interpolation with NaN.
+        let transparentMid = ColorMixSpace.oklch(.shorter)
+            .interpolateGradientStop(.zero, missingFirst: 0, red, missingSecond: 0, t: 0.5)
+        #expect(transparentMid.x.isFinite && transparentMid.y.isFinite && transparentMid.z.isFinite)
+        #expect(abs(transparentMid.w - 0.5) < 0.01)
+    }
+
     @Test("container shorthand expands container-name and container-type and validates values")
     func containerShorthandExpansion() {
         let sheet = StyleSheet(
