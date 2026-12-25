@@ -164,8 +164,18 @@ extension Engine {
                 } else if item.display.hasPrefix("inline") {
                     append(advance)
                 } else {
+                    var width = advance
+                    if floatLine > 0, item.establishesFormattingContext, !clearsActiveFloat(item) {
+                        width =
+                            contribution
+                            + item.margin.besideFloats(
+                                width: floatLine,
+                                left: hasLeftFloat,
+                                right: hasRightFloat
+                            )
+                    }
                     finishLine()
-                    maximum = max(maximum, advance)
+                    maximum = max(maximum, width)
                 }
             }
         }

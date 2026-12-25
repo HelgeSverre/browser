@@ -772,6 +772,7 @@ final class Box {
     var backdrop: Box?
     private(set) lazy var isFlex = display.contains("flex")
     private(set) lazy var isGrid = display.contains("grid")
+    private(set) lazy var hasLayoutContainment = style.hasLayoutContainment
     var hasBorderRadius: Bool {
         style["border-top-left-radius"] != nil || style["border-top-right-radius"] != nil
             || style["border-bottom-right-radius"] != nil || style["border-bottom-left-radius"] != nil
@@ -2455,7 +2456,7 @@ final class Engine {
         box.interactionFragments.removeAll(keepingCapacity: true)
         box.decoratedInlines.removeAll(keepingCapacity: true)
         let extra = box.extras
-        let available = max(0, width - box.margin.horizontal)
+        let available = availableWidth ?? max(0, width - box.margin.horizontal)
         let preferred = intrinsicKeywordWidth(of: box, width: width, available: available)
         let ratio = box.preferredRatio
         // Stretch fills the margin box when no preferred size resolves. Keep
@@ -2465,6 +2466,7 @@ final class Engine {
             forcedHeight ?? box.dimension("height", height ?? 0, percentagesAreAuto: height == nil)
             ?? stretchHeight
         let transferredWidth = specifiedHeight.flatMap { ratio?.width(forHeight: $0) }
+        availableWidth: Double? = nil,
         let specifiedWidth =
             forcedWidth ?? preferred ?? box.dimension("width", width) ?? (stretch.width ? available : nil)
         lazy var fittedWidth = shrinkToFit(box, width: width, available: available, percentagesAreAuto: true)

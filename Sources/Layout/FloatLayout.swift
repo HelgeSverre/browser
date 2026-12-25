@@ -210,13 +210,19 @@ extension Engine {
                 clearance: clearance,
                 joining: joinsStart ? parent : nil
             )
-            layout(child, width: width, height: height, parent: placement)
-            let top = placement.top
+            let origin: CGPoint
+            if context.bottom > placement.top, child.establishesFormattingContext {
+                origin = layoutBesideFloats(child, in: context, height: height, parent: placement)
+            } else {
+                layout(child, width: width, height: height, parent: placement)
+                origin = CGPoint(x: child.margin.left, y: placement.top)
+            }
+            let top = origin.y
             adjoining = joinsStart ? AdjoiningMargins() : placement.start
             let hasClearance = top > y + adjoining.value
-            child.frame.origin = CGPoint(x: child.margin.left, y: top)
+            child.frame.origin = origin
             if !hasClearance, child.frame.height == 0, child.display == "block",
-                child.lines.isEmpty, !child.isReplaced
+                child.lines.isEmpty, !child.establishesFormattingContext
             {
                 // No border, padding, line or clearance separates the margins.
                 // Preserve both signed extrema until a real box ends the chain.
@@ -300,9 +306,7 @@ extension Engine {
         }
 
         func context(for box: Box, width: Double) -> FloatContext? {
-            guard box.display == "block", box.node.tag != "html",
-                !box.overflow.scrollable
-            else { return nil }
+            guard box.node.tag != "html", !box.establishesFormattingContext else { return nil }
             let offset = CGPoint(
                 x: box.margin.left + box.border.left + box.padding.left,
                 y: box.border.top + box.padding.top
@@ -355,6 +359,7 @@ extension Engine {
             var right = width
             for record in storage.records where record.marginBox.intersects(probe) {
                 switch record.side {
+            var latestTop = -Double.infinity
                 case .left: left = max(left, record.marginBox.maxX - origin.x)
                 case .right: right = min(right, record.marginBox.minX - origin.x)
                 }
@@ -366,6 +371,8 @@ extension Engine {
             guard clear != .none else { return y }
             var result = y
             for record in storage.records
+        /// CSS 2 §9.5.1 rule 5: no later float starts above this position.
+        var latestTop: Double { storage.latestTop - origin.y }
             where clear == .both || (record.side == .left && clear == .left)
                 || (record.side == .right && clear == .right)
             {
@@ -401,7 +408,7 @@ extension Engine {
         guard let side = floatSide(of: child) else { return }
         let margin = child.margin
         let outerWidth = child.frame.width + margin.horizontal
-        var y = context.cleared(initialY, by: clearMode(of: child))
+        var y = context.cleared(max(initialY, context.latestTop), by: clearMode(of: child))
 
         var span = context.span(at: y, lineHeight: child.lineHeight)
         while outerWidth > span.width, span.width < context.width, let next = context.nextBottom(after: y) {
@@ -421,6 +428,7 @@ extension Engine {
 
     func floatSide(of box: Box) -> FloatSide? {
         switch box["float"].lowercased() {
+            storage.latestTop = max(storage.latestTop, bounds.minY)
         case "left", "inline-start": return .left
         case "right", "inline-end": return .right
         default: return nil
@@ -431,6 +439,7 @@ extension Engine {
         switch box.display {
         case "inline": box.display = "block"
         case "inline-table": box.display = "table"
+            storage.latestTop = storage.records.map { $0.marginBox.minY }.max() ?? -.infinity
         case "inline-flex": box.display = "flex"
         case "inline-grid": box.display = "grid"
         default: break
