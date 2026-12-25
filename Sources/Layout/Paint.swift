@@ -125,6 +125,8 @@ private final class PaintPass {
     private var deferred: [ObjectIdentifier: () -> Void] = [:]
     /// Parts of the painted lines that wait for the box of their inline stacking context.
     private var inlineLayers: [ObjectIdentifier: InlineLayer] = [:]
+    /// The root element, if its effects also apply to the canvas background.
+    private let canvasGroup: Box?
 
     init(
         engine: Engine,
@@ -189,6 +191,7 @@ private final class PaintPass {
         html = root.children.first { $0.node.tag == "html" }
         let body = html?.children.first { $0.node.tag == "body" }
         canvasSource = html?.hasBackground != true ? body : html
+        canvasGroup = html.flatMap { $0.isCanvasGroup ? $0 : nil }
         viewportSpace = PaintSpace(scale: scale)
         order = engine.positionedOrder
         if let retained {
@@ -201,7 +204,7 @@ private final class PaintPass {
 
     func run(transparent: Bool) -> LayoutResult {
         if !transparent { result.displayList.commands.append(.fill(canvas, Color(repeating: 1), radius: 0)) }
-        paintCanvasBackground()
+        if canvasGroup == nil { paintCanvasBackground() }
         visit(root, at: CGPoint(x: 0, y: -scroll), in: viewportSpace, context: .root(canvas: canvas))
         // CSS Position 4 §Top Layer: paint top-layer boxes and their ::backdrop
         // pseudo-elements after the root stacking context in activation order,
@@ -734,6 +737,7 @@ private final class PaintPass {
                 isolated: effects != nil || clipPath != nil || scrollLayer != nil || box.ellipsized != nil
             )
         }
+        if box === canvasGroup { paintCanvasBackground() }
         if !rect.isEmpty, !isHidden {
             paintDecorations(
                 box,
@@ -1570,6 +1574,14 @@ extension Box {
         effects.opacityRelease = opacityEffect?.release
         effects.blendMode = blendMode
         return effects
+    }
+}
+
+extension Box {
+    /// CSS Masking 1 and Filter Effects 1 §5. The canvas background belongs to the root element, whose
+    /// effects apply to it too. A transform leaves it in place.
+    fileprivate var isCanvasGroup: Bool {
+        !hasTransformEffect && !isHidden && (groupEffects != nil || hasImageMask || hasClipPath)
     }
 }
 

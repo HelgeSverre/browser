@@ -165,6 +165,22 @@ struct CompositingRenderingTests {
         }
     }
 
+    @Test("The effects of the root element apply to the canvas background", arguments: renderers)
+    func canvasEffects(metal: Bool) throws {
+        for effect in [
+            "mask-image:linear-gradient(to right, black 50%, transparent 50%)", "clip-path:inset(0 50% 0 0)",
+            "clip-path:polygon(0 0, 50% 0, 50% 100%, 0 100%)",
+        ] {
+            let result = try colors(
+                "<p></p>",
+                css: "html { height:40px; background:red; \(effect) }",
+                at: [(10, 20), (50, 20)],
+                metal: metal
+            )
+            #expect(result == [[255, 0, 0], [255, 255, 255]], "\(effect)")
+        }
+    }
+
     @Test("Masks and clip shapes apply to inline boxes", arguments: renderers)
     func inlineMasksAndShapes(metal: Bool) throws {
         for effect in [
