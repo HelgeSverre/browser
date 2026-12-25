@@ -171,4 +171,19 @@ import Testing
                 == "<root xmlns=\"urn:root\"><inner/><bare xmlns=\"\"/><fake xmlns=\"urn:literal\"/></root>"
         )
     }
+
+    @Test func omitsRedundantInheritedPrefixDeclarationsWhenPrefixIsReused() throws {
+        let document = try #require(
+            XMLDocumentParser.parseStrict(
+                """
+                <root xmlns:p="urn:one"><p:item xmlns:p="urn:one"/><item p:a="1" xmlns:p="urn:one"/></root>
+                """
+            )
+        )
+
+        #expect(
+            try XMLSerializer().serializeToString(document)
+                == "<root xmlns:p=\"urn:one\"><p:item/><item p:a=\"1\"/></root>"
+        )
+    }
 }

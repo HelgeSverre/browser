@@ -183,6 +183,10 @@ package struct XMLSerializer {
                 map: &map,
                 localPrefixes: &localPrefixes
             )
+            // Tracks every prefix declared or referenced on this start tag so
+            // collision checks avoid rebinding inherited prefixes without
+            // turning redundant declarations into local declarations.
+            var usedPrefixes = Set(localPrefixes.keys)
             let namespace = Namespace(node.namespace.uri)
             var childNamespace = inheritedNamespace
             var qualifiedName = ""
@@ -200,21 +204,20 @@ package struct XMLSerializer {
                 if prefix == "xmlns" { candidatePrefix = prefix }
 
                 if let candidatePrefix {
-                    if localPrefixes[candidatePrefix] == nil {
-                        localPrefixes[candidatePrefix] = namespace
-                    }
+                    usedPrefixes.insert(candidatePrefix)
                     qualifiedName = "\(candidatePrefix):\(node.tag)"
                     if let localDefaultNamespace, localDefaultNamespace != Namespace(QualifiedName.xml) {
                         childNamespace = localDefaultNamespace
                     }
                     markup.append(qualifiedName)
                 } else if var prefix {
-                    if localPrefixes[prefix] != nil || prefix == "xml" || prefix == "xmlns" {
-                        prefix = generatedPrefix(for: namespace, map: &map, localPrefixes: localPrefixes)
+                    if usedPrefixes.contains(prefix) || prefix == "xml" || prefix == "xmlns" {
+                        prefix = generatedPrefix(for: namespace, map: &map, usedPrefixes: usedPrefixes)
                     } else {
                         map.add(prefix, for: namespace)
                     }
                     localPrefixes[prefix] = namespace
+                    usedPrefixes.insert(prefix)
                     qualifiedName = "\(prefix):\(node.tag)"
                     markup.append(qualifiedName)
                     markup.append(" xmlns:\(prefix)=\"")
@@ -243,6 +246,7 @@ package struct XMLSerializer {
                     node.attributeList.entries,
                     map: &map,
                     localPrefixes: &localPrefixes,
+                    usedPrefixes: &usedPrefixes,
                     ignoreDefaultNamespaceAttribute: ignoreDefaultNamespaceAttribute
                 )
             )
@@ -287,6 +291,7 @@ package struct XMLSerializer {
                 }
                 let namespace = Namespace(attribute.value)
                 if attribute.name.localName == "xml"
+                    || attribute.name.localName == "xmlns"
                     || namespace == Namespace(QualifiedName.xml)
                     || map.contains(attribute.name.localName, for: namespace)
                 {
@@ -302,6 +307,7 @@ package struct XMLSerializer {
             _ attributes: [AttributeList.Entry],
             map: inout PrefixMap,
             localPrefixes: inout [String: Namespace],
+            usedPrefixes: inout Set<String>,
             ignoreDefaultNamespaceAttribute: Bool
         ) -> DOMString {
             var result = DOMString.Builder()
@@ -325,24 +331,25 @@ package struct XMLSerializer {
                         }
                         if prefix == "xmlns" { candidatePrefix = "xmlns" }
                     } else if candidatePrefix == nil {
-                        if let prefix, prefix != "xml", prefix != "xmlns", localPrefixes[prefix] == nil {
+                        if let prefix, prefix != "xml", prefix != "xmlns", !usedPrefixes.contains(prefix) {
                             candidatePrefix = prefix
                             map.add(prefix, for: namespace)
                         } else {
                             candidatePrefix = generatedPrefix(
                                 for: namespace,
                                 map: &map,
-                                localPrefixes: localPrefixes
+                                usedPrefixes: usedPrefixes
                             )
                         }
                         if let candidatePrefix {
                             localPrefixes[candidatePrefix] = namespace
+                            usedPrefixes.insert(candidatePrefix)
                             result.append(" xmlns:\(candidatePrefix)=\"")
                             result.append(escaped(.unicode(namespace.string ?? ""), attribute: true))
                             result.append("\"")
                         }
-                    } else if let existing = candidatePrefix, localPrefixes[existing] == nil {
-                        localPrefixes[existing] = namespace
+                    } else if let existing = candidatePrefix {
+                        usedPrefixes.insert(existing)
                     }
                 }
 
@@ -370,13 +377,13 @@ package struct XMLSerializer {
         private mutating func generatedPrefix(
             for namespace: Namespace,
             map: inout PrefixMap,
-            localPrefixes: [String: Namespace]
+            usedPrefixes: Set<String>
         ) -> String {
             var prefix: String
             repeat {
                 prefix = "ns\(prefixIndex)"
                 prefixIndex += 1
-            } while map.isBound(prefix) || localPrefixes[prefix] != nil
+            } while map.isBound(prefix) || usedPrefixes.contains(prefix)
             map.add(prefix, for: namespace)
             return prefix
         }
