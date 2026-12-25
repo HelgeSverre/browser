@@ -64,7 +64,7 @@ struct OutlineTests {
         )
     }
 
-    @Test func longhandsAndWrappedInlineFragmentsProduceSeparateSolidOutlines() throws {
+    @Test func longhandsAndWrappedInlineFragmentsProduceJoinedSolidOutline() throws {
         let document = HTMLParser.parse("<body><a href='/go'><span>several wrapping words</span></a></body>")
         let result = LayoutEngine.render(
             document,
@@ -72,16 +72,38 @@ struct OutlineTests {
                 "body { margin:0; font:16px/20px monospace } a { outline-style:solid; outline-width:thin; outline-color:rebeccapurple; outline-offset:0 }",
             viewport: CGSize(width: 75, height: 90)
         )
-        let outlines = result.displayList.commands.compactMap { command -> CGRect? in
-            if case .stroke(let rect, let color, let width, _) = command,
-                color == Color(0.4, 0.2, 0.6, 1), width == 1
-            {
+        let color = Color(0.4, 0.2, 0.6, 1)
+        let slabs = result.displayList.commands.compactMap { command -> CGRect? in
+            if case .fill(let rect, let fillColor, _) = command, fillColor == color {
                 return rect
             }
             return nil
         }
-        #expect(outlines.count > 1)
-        #expect(Set(outlines.map(\.minY)).count == outlines.count)
+        #expect(!slabs.isEmpty)
+        // Wrapped solid outline uses disjoint perimeter slabs instead of per-fragment stroke boxes.
+        #expect(
+            !result.displayList.commands.contains {
+                if case .stroke(_, let strokeColor, _, _) = $0 { return strokeColor == color }
+                return false
+            }
+        )
+        // No two emitted slabs overlap.
+        for i in 0..<slabs.count {
+            for j in (i + 1)..<slabs.count {
+                #expect(slabs[i].intersection(slabs[j]).isEmpty)
+            }
+        }
+        // Single-line inline still emits one stroke box.
+        let single = LayoutEngine.render(
+            HTMLParser.parse("<body><span>short</span></body>"),
+            css: "body { margin:0; font:16px/20px monospace } span { outline:1px solid rebeccapurple }",
+            viewport: CGSize(width: 200, height: 50)
+        )
+        let singleStrokes = single.displayList.commands.filter {
+            if case .stroke(_, let strokeColor, 1, _) = $0 { return strokeColor == color }
+            return false
+        }
+        #expect(singleStrokes.count == 1)
     }
 
     @Test func noneAndZeroWidthDoNotPaint() {

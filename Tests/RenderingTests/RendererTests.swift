@@ -886,6 +886,88 @@ final class RendererTests: XCTestCase {
         XCTAssertEqual(rgbaBytes(try MetalRenderer().render(list)), rgbaBytes(image))
     }
 
+    func testFieldsetNotchesTopBorderBehindRenderedLegendInBothRenderers() throws {
+        let document = HTMLParser.parse(
+            """
+            <!doctype html>
+            <body>
+              <fieldset id="custom"><legend id="leg"></legend><div id="content"></div></fieldset>
+              <fieldset id="plain"><div id="pcontent"></div></fieldset>
+            </body>
+            """
+        )
+        let list = LayoutEngine.render(
+            document,
+            css: """
+                body { margin: 0; background: white; }
+                fieldset { margin: 0; }
+                #custom { width: 100px; border: 4px solid rgb(255, 0, 0); padding: 8px; background: white; }
+                #leg { width: 40px; height: 16px; padding: 0; background: transparent; }
+                #content { height: 20px; }
+                #plain { width: 100px; border: 4px solid rgb(0, 0, 255); padding: 8px; background: white; }
+                #pcontent { height: 10px; }
+                """,
+            viewport: CGSize(width: 140, height: 120)
+        ).displayList
+        let software = try SoftwareRenderer.render(list)
+
+        let red: [UInt8] = [255, 0, 0, 255]
+        let blue: [UInt8] = [0, 0, 255, 255]
+        let white: [UInt8] = [255, 255, 255, 255]
+
+        func check(_ image: CGImage) {
+            // Legend height is 16px over a 4px border, so painted top border sits at y = 6..9.
+            XCTAssertEqual(pixel(image, x: 4, y: 2), white)
+            XCTAssertEqual(pixel(image, x: 4, y: 7), red)
+            XCTAssertEqual(pixel(image, x: 80, y: 7), red)
+            // Top border is notched behind the legend (x = 12..51).
+            XCTAssertEqual(pixel(image, x: 30, y: 7), white)
+            // Left border stays continuous along the shifted border box.
+            XCTAssertEqual(pixel(image, x: 2, y: 20), red)
+            // Custom fieldset total height is 56px, so plain fieldset top border sits at y = 56..59.
+            XCTAssertEqual(pixel(image, x: 30, y: 57), blue)
+        }
+
+        check(software)
+        try requireMetal()
+        let metal = try MetalRenderer().render(list)
+        check(metal)
+        XCTAssertEqual(rgbaBytes(metal), rgbaBytes(software))
+    }
+
+    func testWrappedInlineOutlineJoinsWithoutInteriorSeamInBothRenderers() throws {
+        let document = HTMLParser.parse(
+            "<!doctype html><body><span>aaaa<br>aaaa<br>aa</span></body>"
+        )
+        let list = LayoutEngine.render(
+            document,
+            css: """
+                body { margin: 10px; background: white; font: 16px/16px monospace; }
+                span { color: transparent; outline: 2px solid rgb(255, 0, 0); outline-offset: 0; }
+                """,
+            viewport: CGSize(width: 120, height: 80)
+        ).displayList
+        let software = try SoftwareRenderer.render(list)
+        let red: [UInt8] = [255, 0, 0, 255]
+        let white: [UInt8] = [255, 255, 255, 255]
+
+        func check(_ image: CGImage) {
+            // Outer top border (just above line 1) and outer bottom border (just below line 3) are red.
+            XCTAssertEqual(pixel(image, x: 20, y: 9), red)
+            XCTAssertEqual(pixel(image, x: 20, y: 58), red)
+            // Interior seam between abutting lines 1 and 2 (x = 20, y = 26) must be white (no red stroke).
+            XCTAssertEqual(pixel(image, x: 20, y: 26), white)
+            // Outer right edge of line 1 and left edge of line 2 are red.
+            XCTAssertEqual(pixel(image, x: 9, y: 32), red)
+        }
+
+        check(software)
+        try requireMetal()
+        let metal = try MetalRenderer().render(list)
+        check(metal)
+        XCTAssertEqual(rgbaBytes(metal), rgbaBytes(software))
+    }
+
     func testGradientColorInterpolationSpacesMatchInBothRenderers() throws {
         let document = HTMLParser.parse(
             """

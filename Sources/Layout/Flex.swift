@@ -300,6 +300,11 @@ extension Engine {
             in: box,
             isColumn: isColumn
         )
+        box.lastFlexBaseline = exportedLastBaseline(
+            from: lines,
+            in: box,
+            isColumn: isColumn
+        )
 
         return isColumn ? usedMain : usedCross
     }
@@ -399,6 +404,7 @@ extension Engine {
         var cross = 0.0
         var alignment = "stretch"
         var baseline: Double?
+        var isLastBaseline = false
         // Flexbox §9.4. The width of the only column is known before the heights of its items, so an
         // item that stretches takes its width at once and transfers it through a ratio.
         var fillsWidth = false
@@ -421,6 +427,7 @@ extension Engine {
         var cross = 0.0
         var crossStart = 0.0
         var baseline = 0.0
+        var lastBaselineFromEnd = 0.0
 
         func occupiedMain(gap: Double, using size: (FlexItem) -> Double = \.outerTarget) -> Double {
             items.reduce(0) { $0 + size($1) } + Double(max(0, items.count - 1)) * gap
@@ -876,7 +883,8 @@ extension Engine {
         containerWidth: Double,
         containerHeight: Double?
     ) {
-        var descent = 0.0
+        var firstDescent = 0.0
+        var lastAscent = 0.0
         for index in line.items.indices {
             var item = line.items[index]
             if isColumn {
@@ -899,18 +907,29 @@ extension Engine {
                 item.cross = item.box.frame.height
             }
             line.cross = max(line.cross, item.crossStartMargin + item.cross + item.crossEndMargin)
-            if !isColumn, !item.crossStartAutoMargin, !item.crossEndAutoMargin,
-                item.alignment == "baseline" || item.alignment == "first baseline"
-            {
-                // An empty item's baseline is synthesized from its bottom border edge.
-                let baseline = item.box.firstBaseline ?? item.cross
-                item.baseline = baseline
-                line.baseline = max(line.baseline, item.crossStartMargin + baseline)
-                descent = max(descent, item.cross - baseline + item.crossEndMargin)
+            if !isColumn, !item.crossStartAutoMargin, !item.crossEndAutoMargin {
+                let position = BoxAlignment(item.alignment).position
+                if position == "baseline" || position == "first baseline" {
+                    // An empty item's baseline is synthesized from its bottom border edge.
+                    let baseline = item.box.firstBaseline ?? item.cross
+                    item.baseline = baseline
+                    item.isLastBaseline = false
+                    line.baseline = max(line.baseline, item.crossStartMargin + baseline)
+                    firstDescent = max(firstDescent, item.cross - baseline + item.crossEndMargin)
+                } else if position == "last baseline" {
+                    let baseline = item.box.lastBaseline ?? item.cross
+                    item.baseline = baseline
+                    item.isLastBaseline = true
+                    lastAscent = max(lastAscent, item.crossStartMargin + baseline)
+                    line.lastBaselineFromEnd = max(
+                        line.lastBaselineFromEnd,
+                        item.cross - baseline + item.crossEndMargin
+                    )
+                }
             }
             line.items[index] = item
         }
-        line.cross = max(line.cross, line.baseline + descent)
+        line.cross = max(line.cross, max(line.baseline + firstDescent, lastAscent + line.lastBaselineFromEnd))
     }
 
     fileprivate func distributeFlexLines(
@@ -1026,8 +1045,12 @@ extension Engine {
                     if item.crossStartAutoMargin { crossOffset += share }
                 }
             } else if let baseline = item.baseline {
-                crossOffset = lineCrossStart + line.baseline - baseline
-            } else if ["end", "flex-end", "self-end"].contains(alignment.position) {
+                if item.isLastBaseline {
+                    crossOffset = lineCrossStart + lineCrossSize - line.lastBaselineFromEnd - baseline
+                } else {
+                    crossOffset = lineCrossStart + line.baseline - baseline
+                }
+            } else if ["end", "flex-end", "self-end", "last baseline"].contains(alignment.position) {
                 crossOffset += crossSpace
             } else if alignment.position == "center" {
                 crossOffset += crossSpace / 2
@@ -1086,11 +1109,23 @@ extension Engine {
     fileprivate func exportedFirstBaseline(from lines: [FlexLine], in box: Box, isColumn: Bool) -> Double? {
         guard let line = lines.first, let startmost = line.items.first else { return nil }
         let contentBaseline: Double
-        if !isColumn, line.items.contains(where: { $0.baseline != nil }) {
+        if !isColumn, line.items.contains(where: { $0.baseline != nil && !$0.isLastBaseline }) {
             contentBaseline = line.crossStart + line.baseline
         } else {
             let itemBaseline = startmost.box.firstBaseline ?? startmost.box.frame.height
             contentBaseline = startmost.box.frame.minY + itemBaseline
+        }
+        return box.border.top + box.padding.top + contentBaseline
+    }
+
+    fileprivate func exportedLastBaseline(from lines: [FlexLine], in box: Box, isColumn: Bool) -> Double? {
+        guard let line = lines.last, let endmost = line.items.last else { return nil }
+        let contentBaseline: Double
+        if !isColumn, line.items.contains(where: { $0.isLastBaseline && $0.baseline != nil }) {
+            contentBaseline = line.crossStart + line.cross - line.lastBaselineFromEnd
+        } else {
+            let itemBaseline = endmost.box.lastBaseline ?? endmost.box.frame.height
+            contentBaseline = endmost.box.frame.minY + itemBaseline
         }
         return box.border.top + box.padding.top + contentBaseline
     }

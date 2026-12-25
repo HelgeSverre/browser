@@ -2,6 +2,7 @@ import CSS
 import CoreGraphics
 import DOM
 import Foundation
+import Graphics
 import HTML
 import Testing
 
@@ -1668,6 +1669,69 @@ struct GridTests {
         #expect(abs(autoSized.minY - (80 - autoSized.maxY)) <= 1)
         // Negative free space collapses auto margins to 0 without shifting negative.
         #expect(try frame("overflow") == CGRect(x: 400, y: 0, width: 130, height: 90))
+    }
+
+    @Test("baseline and last baseline align grid items, grow auto rows, and fall back on inline axis")
+    func gridBaselineAndLastBaselineAlignment() throws {
+        func textY(_ text: String, in commands: [DrawCommand]) -> Double? {
+            for command in commands {
+                if case .text(let value, _, _, let origin, _) = command, value == text {
+                    return Double(origin.y)
+                }
+            }
+            return nil
+        }
+
+        let document = HTMLParser.parse(
+            """
+            <!DOCTYPE html><body>
+              <div id="first">
+                <div id="a">Small</div>
+                <div id="b">Tall</div>
+              </div>
+              <div id="last">
+                <div id="c">One<br>Two</div>
+                <div id="d">End</div>
+              </div>
+              <div id="inline"><div id="e">Right</div></div>
+            </body>
+            """
+        )
+        let css = """
+            body { margin: 0; font: 16px/20px Times; }
+            #first { display: grid; grid-template-columns: 100px 100px; align-items: first baseline; }
+            #a { font-size: 14px; padding-top: 24px; }
+            #b { font-size: 30px; line-height: 40px; }
+            #last { display: grid; grid-template-columns: 100px 100px; grid-template-rows: 90px; align-items: last baseline; }
+            #c { line-height: 20px; }
+            #d { line-height: 20px; padding-bottom: 16px; }
+            #inline { display: grid; grid-template-columns: 200px; justify-items: last baseline; }
+            #e { width: 50px; height: 20px; }
+            """
+        let result = LayoutEngine.render(document, css: css, viewport: CGSize(width: 400, height: 300))
+        func frame(_ id: String) throws -> CGRect {
+            let node = try #require(document.descendants.first { $0["id"] == id })
+            return try #require(result.frames[ObjectIdentifier(node)])
+        }
+
+        // First-baseline items share one text baseline, and the auto row grows to contain both boxes.
+        let smallY = try #require(textY("Small", in: result.displayList.commands))
+        let tallY = try #require(textY("Tall", in: result.displayList.commands))
+        #expect(abs(smallY - tallY) < 0.5)
+        let firstFrame = try frame("first")
+        let bFrame = try frame("b")
+        #expect(firstFrame.height >= bFrame.maxY - firstFrame.minY - 0.5)
+
+        // Last-baseline items align the bottom text baseline ("Two") with "End" inside the 90px row.
+        let twoY = try #require(textY("Two", in: result.displayList.commands))
+        let endY = try #require(textY("End", in: result.displayList.commands))
+        #expect(abs(twoY - endY) < 0.5)
+        let dFrame = try frame("d")
+        let lastFrame = try frame("last")
+        #expect(abs(dFrame.maxY - lastFrame.maxY) < 0.5)
+
+        // In horizontal-tb, inline-axis `justify-items: last baseline` falls back to `end`.
+        #expect(try frame("e").maxX == 200)
     }
 
     private func makeEngine() -> Engine {

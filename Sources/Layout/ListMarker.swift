@@ -92,13 +92,23 @@ extension Box {
     }
 
     private func disclosureTriangle(_ shape: MarkerShape, side: Double) -> CGImage? {
-        if let markerImage, markerImage.color == color { return markerImage.image }
         let pixels = (side * scale).rounded(.up)
-        guard pixels >= 1, pixels <= Double(DecodedImage.maximumTextureDimension),
+        guard pixels >= 1, pixels <= Double(DecodedImage.maximumTextureDimension) else { return nil }
+        let pixelCount = Int(pixels)
+        let isRTL = self["direction"] == "rtl"
+        if let markerImage,
+            markerImage.color == color,
+            markerImage.shape == shape,
+            markerImage.pixels == pixelCount,
+            markerImage.isRTL == isRTL
+        {
+            return markerImage.image
+        }
+        guard
             let context = CGContext(
                 data: nil,
-                width: Int(pixels),
-                height: Int(pixels),
+                width: pixelCount,
+                height: pixelCount,
                 bitsPerComponent: 8,
                 bytesPerRow: 0,
                 space: CGColorSpaceCreateDeviceRGB(),
@@ -109,7 +119,7 @@ extension Box {
         let points: [CGPoint]
         if shape == .disclosureOpen {
             points = [CGPoint(x: 0, y: 0.93), CGPoint(x: 1, y: 0.93), CGPoint(x: 0.5, y: 0.07)]
-        } else if self["direction"] == "rtl" {
+        } else if isRTL {
             points = [CGPoint(x: 1, y: 0), CGPoint(x: 1, y: 1), CGPoint(x: 0.14, y: 0.5)]
         } else {
             points = [CGPoint(x: 0, y: 0), CGPoint(x: 0, y: 1), CGPoint(x: 0.86, y: 0.5)]
@@ -120,7 +130,7 @@ extension Box {
         context.setFillColor(color.cgColor)
         context.fillPath()
         guard let image = context.makeImage() else { return nil }
-        markerImage = (image, color)
+        markerImage = (image, color, shape, pixelCount, isRTL)
         return image
     }
 }
@@ -145,6 +155,30 @@ extension Engine {
         // A decoration of the list item belongs to its lines, not to its marker.
         for property in Self.textInheritedProperties {
             result[property] = style[property]
+        }
+        // Only apply `::-webkit-details-marker` to a disclosure `<summary>` element.
+        if source.tag == "summary", source.namespace == .html,
+            source.parent?.isHTMLDetails == true,
+            source.parent?.disclosureSummary === source
+        {
+            let webkitRules = sheet.match(source, pseudoElement: "-webkit-details-marker")
+            if !webkitRules.isEmpty {
+                let webkitStyle = sheet.style(
+                    for: webkitRules,
+                    inheriting: style,
+                    containers: item.childContainers,
+                    rootFontSize: item.rootFontSize
+                )
+                if webkitStyle["display"]?.asciiLowercased == "none" {
+                    result["content"] = "none"
+                } else if let content = webkitStyle["content"], content != "normal" {
+                    result["content"] = content
+                }
+                if let direction = webkitStyle["direction"] { result["direction"] = direction }
+                for property in Self.textInheritedProperties {
+                    if let value = webkitStyle[property] { result[property] = value }
+                }
+            }
         }
         return result
     }
