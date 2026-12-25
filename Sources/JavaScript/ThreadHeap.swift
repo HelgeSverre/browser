@@ -29,6 +29,7 @@ final class JSThreadHeap {
         return status == 0 ? key : nil
     }()
 
+    /// The heap of this thread, which keeps it until the thread ends.
     static var current: JSThreadHeap {
         guard let key else { return fallback }
         if let raw = pthread_getspecific(key) {
@@ -52,6 +53,71 @@ final class JSThreadHeap {
         let heap = JSThreadHeap()
         dictionary[name] = heap
         return heap
+    }
+
+    /// The same heap without a reference count, for access to its free slots.
+    @inline(__always)
+    private static var unretained: Unmanaged<JSThreadHeap> {
+        if let key, let raw = pthread_getspecific(key) { return .fromOpaque(raw) }
+        return .passUnretained(current)
+    }
+
+    // MARK: Free slots
+
+    /// Slot buffers without values. The first word of each points to the next one.
+    private struct FreeSlots {
+        /// Script often drops thousands of objects together and then creates as many. More buffers than
+        /// this go back to the system, so that a large graph does not pin its memory.
+        static var maximumCount: Int { 4096 }
+
+        var first: UnsafeMutableRawPointer?
+        var count = 0
+    }
+    /// By size class. Raw memory, so that no access is checked at run time.
+    private let freeSlots: UnsafeMutablePointer<FreeSlots> = {
+        let count = Int(JSSlotBuffer.largestKeptClass) + 1
+        let lists = UnsafeMutablePointer<FreeSlots>.allocate(capacity: count)
+        lists.initialize(repeating: FreeSlots(), count: count)
+        return lists
+    }()
+
+    deinit {
+        for sizeClass in 1...JSSlotBuffer.largestKeptClass {
+            while let slots = take(sizeClass) { slots.deallocate() }
+        }
+        freeSlots.deallocate()
+    }
+
+    /// A buffer without values, or nil if there is none to use again.
+    @inline(__always)
+    static func takeSlots(_ sizeClass: UInt8) -> UnsafeMutablePointer<JSValue>? {
+        unretained._withUnsafeGuaranteedRef { $0.take(sizeClass) }
+    }
+
+    /// Keeps a buffer without values for `takeSlots`. Returns false if there are enough of them.
+    @inline(__always)
+    static func keepSlots(_ slots: UnsafeMutablePointer<JSValue>, _ sizeClass: UInt8) -> Bool {
+        unretained._withUnsafeGuaranteedRef { $0.keep(slots, sizeClass) }
+    }
+
+    @inline(__always)
+    private func take(_ sizeClass: UInt8) -> UnsafeMutablePointer<JSValue>? {
+        let list = freeSlots + Int(sizeClass)
+        guard let first = list.pointee.first else { return nil }
+        list.pointee.first = first.load(as: UnsafeMutableRawPointer?.self)
+        list.pointee.count -= 1
+        return first.assumingMemoryBound(to: JSValue.self)
+    }
+
+    @inline(__always)
+    private func keep(_ slots: UnsafeMutablePointer<JSValue>, _ sizeClass: UInt8) -> Bool {
+        let list = freeSlots + Int(sizeClass)
+        guard list.pointee.count < FreeSlots.maximumCount else { return false }
+        let raw = UnsafeMutableRawPointer(slots)
+        raw.storeBytes(of: list.pointee.first, as: UnsafeMutableRawPointer?.self)
+        list.pointee.first = raw
+        list.pointee.count += 1
+        return true
     }
 
     // MARK: Passing on
