@@ -795,6 +795,109 @@ struct ResourceLoadingTests {
         }
     }
 
+    @Test(arguments: [false, true])
+    func uploadEventsFollowTheBytesOnTheWire(inWorker: Bool) async throws {
+        let script = #"""
+            const report = value => typeof document === "undefined" ? postMessage(value) : document.title = value;
+            const types = ["loadstart", "progress", "abort", "error", "timeout", "load", "loadend"];
+            function send(body, {method = "POST", url = "/small", late = false, stop} = {}) {
+              return new Promise(resolve => {
+                const x = new XMLHttpRequest(), seen = [];
+                x.open(method, url);
+                x.onreadystatechange = () => { if (x.readyState === 4) seen.push("done"); };
+                for (const type of types) if (type !== "progress") x.addEventListener(type, () => seen.push(type));
+                x.addEventListener("loadend", () => resolve(seen.join()));
+                const listen = () => {
+                  for (const type of types) x.upload.addEventListener(type, e => {
+                    if (e.target !== x.upload || !(e instanceof ProgressEvent) || !e.isTrusted ||
+                        e.lengthComputable !== e.total > 0) seen.push("event");
+                    if (type === "progress" && typeof body === "object") {
+                      if (!(0 < e.loaded && e.loaded < e.total && e.total === body.length)) seen.push("count");
+                      if (stop) stop(x);
+                      stop = null;
+                    } else seen.push(`^${type} ${e.loaded}/${e.total}`);
+                  });
+                };
+                if (!late) listen();
+                x.send(body);
+                if (late) listen();
+              });
+            }
+            (async () => {
+              const large = new Uint8Array(16 << 20);
+              report([
+                await send("café"),
+                await send("moved", {url: "/moved"}),
+                await send(""),
+                await send(null),
+                await send("ignored", {method: "GET"}),
+                await send("late", {late: true}),
+                await send(large, {url: "/stall", stop: x => x.abort()}),
+                await send(large, {url: "/stall", stop: x => x.timeout = 1}),
+                await send(large, {url: "/drop"}),
+              ].join("|"));
+            })().catch(e => report(String(e)));
+            """#
+        let entry = inWorker ? "new Worker('/worker.js').onmessage = e => document.title = e.data" : script
+        try await withLoopbackServer(stalledPath: "/stall") { line, _, _ in
+            if line.hasPrefix("GET / ") {
+                let html = "<title>pending</title><script>\(entry)</script>"
+                return ("200 OK\r\nContent-Type: text/html", html)
+            }
+            if line.hasPrefix("GET /worker.js ") {
+                return ("200 OK\r\nContent-Type: text/javascript; charset=utf-8", script)
+            }
+            if line.contains(" /moved ") { return ("303 See Other\r\nLocation: /small", "") }
+            return ("200 OK", "")
+        } run: { url in
+            let session = BrowserSession()
+            let page = try await Page.load(url, session: session)
+            defer { page.close() }
+            try await waitForResult(on: page, session: session)
+            #expect(
+                page.title.components(separatedBy: "|") == [
+                    "loadstart,^loadstart 0/5,^progress 5/5,^load 5/5,^loadend 5/5,done,load,loadend",
+                    "loadstart,^loadstart 0/5,^progress 5/5,^load 5/5,^loadend 5/5,done,load,loadend",
+                    "loadstart,^loadstart 0/0,^progress 0/0,^load 0/0,^loadend 0/0,done,load,loadend",
+                    "loadstart,done,load,loadend",
+                    "loadstart,done,load,loadend",
+                    "loadstart,done,load,loadend",
+                    "loadstart,^loadstart 0/16777216,done,^abort 0/0,^loadend 0/0,abort,loadend",
+                    "loadstart,^loadstart 0/16777216,done,^timeout 0/0,^loadend 0/0,timeout,loadend",
+                    "loadstart,^loadstart 0/16777216,done,^error 0/0,^loadend 0/0,error,loadend",
+                ]
+            )
+        }
+    }
+
+    @Test func uploadProgressWaitsBetweenEventsButAlwaysReportsTheEnd() async throws {
+        let size = 24 << 20
+        // URLSession counts about every 100 ms. The pauses make the body take several counts to send.
+        try await withLoopbackServer(limit: size + 8192, pause: .milliseconds(20)) { _, _, _ in
+            ("200 OK", "")
+        } run: { url in
+            let session = BrowserSession()
+            let page = Page(
+                html: """
+                    <title>pending</title><script>
+                    const x = new XMLHttpRequest(), counts = [];
+                    x.upload.onprogress = e => counts.push(e.loaded);
+                    x.onloadend = () => document.title = `${counts.length <= 2 || counts.length}/${counts.at(-1)}`;
+                    x.open("POST", "/");
+                    x.send(new Uint8Array(\(size)));
+                    </script>
+                    """,
+                url: url
+            )
+            defer { page.close() }
+            // No time passes for the page, so only the first count and the last can be due.
+            let start = ContinuousClock.now
+            try await page.prepare(session: session, now: { start })
+            try await waitForResult(on: page, session: session)
+            #expect(page.title == "true/\(size)")
+        }
+    }
+
     enum RequestAPI: CaseIterable { case fetch, xhr, workerXHR }
 
     @Test(arguments: [301, 302, 303], RequestAPI.allCases)
