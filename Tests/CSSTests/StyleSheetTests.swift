@@ -1934,6 +1934,31 @@ struct StyleSheetTests {
         #expect(color("h") == nil)
     }
 
+    @Test func topLevelAndPseudoElementNestedAmpersandRules() {
+        let document = Node(tag: "#document")
+        let root = Node(tag: "html")
+        let paragraph = Node(tag: "p")
+        let block = Node(tag: "div")
+        document.append(root)
+        root.append(paragraph)
+        root.append(block)
+
+        let css = """
+            & { color: green; }
+            p::before { & { background-color: red; } }
+            p::before, div { & { border-top-width: 3px; } }
+            """
+        let sheet = StyleSheet(css, viewportWidth: 800)
+        #expect(sheet.style(for: root)["color"] == "green")
+        #expect(sheet.style(for: paragraph)["color"] == nil)
+        #expect(sheet.style(for: paragraph)["background-color"] == nil)
+        #expect(sheet.style(for: paragraph)["border-top-width"] == nil)
+        #expect(sheet.style(for: block)["border-top-width"] == "3px")
+
+        let rules = StyleSheet.cssRules(in: css, viewportWidth: 800)
+        #expect(rules.first?.selectorText == "&")
+    }
+
     /// The bound is far from both sides: copying the values to each element takes about 100 times longer.
     @Test func inheritedCustomPropertiesCostTheSameInAnyNumber() {
         let sheet = StyleSheet(":root { color: teal } p { margin-top: 1px }", viewportWidth: 320)
