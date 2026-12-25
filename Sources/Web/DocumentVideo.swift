@@ -279,6 +279,7 @@ final class DocumentVideo {
         element.ended = false
         element.paused = true
         element.seeking = false
+        element.stalled = false
         element.pendingSeek = nil
         element.errorCode = nil
         element.currentSrc = ""
@@ -523,6 +524,7 @@ final class DocumentVideo {
                 post(.dispatch("resize"), for: track, in: bridge)
             }
             element.readyState = 4
+            element.stalled = false
             if initial {
                 for type in ["loadedmetadata", "loadeddata", "canplay", "canplaythrough"] {
                     post(.dispatch(type), for: track, in: bridge)
@@ -543,6 +545,7 @@ final class DocumentVideo {
                 bridge.needsLayout = true
             }
             element.readyState = 4
+            element.stalled = false
             setPlaying(true, track, in: bridge)
             let promises = track.promises
             track.promises.removeAll()

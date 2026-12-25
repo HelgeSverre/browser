@@ -1104,6 +1104,20 @@ private enum Condition: Sendable {
             case "in-range", "out-of-range": return node.isInRange == (name == "in-range")
             case "open": return node.isOpen
             case "target": return node.nodeDocument?.targetElement === node
+            case "playing", "paused", "seeking", "buffering", "stalled", "muted", "volume-locked":
+                guard node.namespace == .html, node.tag == "audio" || node.tag == "video" else {
+                    return false
+                }
+                let state = node.effectiveMediaPlaybackState
+                return switch name {
+                case "playing": state.contains(.playing)
+                case "paused": state.contains(.paused)
+                case "seeking": state.contains(.seeking)
+                case "buffering": state.contains(.buffering)
+                case "stalled": state.contains(.stalled)
+                case "muted": state.contains(.muted)
+                default: state.contains(.volumeLocked)
+                }
             case "disabled", "enabled":
                 guard node.namespace == .html else { return false }
                 switch node.tag {
@@ -1822,6 +1836,7 @@ private struct SelectorParser {
 
     private mutating func includeState(of pseudoClass: String) {
         userActions.formUnion(elementStates[pseudoClass] ?? [])
+        if pseudoClass == "muted" { attributeNames.insert("muted") }
         if ["scope", "link", "visited"].contains(pseudoClass) { isContextual = true }
     }
 
@@ -1992,9 +2007,12 @@ private let userActionClasses: [String: UserActionState] = [
 
 /// The states whose change can alter the match without a change to the tree.
 private let elementStates: [String: UserActionState] = [
-    "invalid": .controlValue, "open": .pickerOpen, "placeholder-shown": .controlValue,
+    "buffering": .mediaState, "invalid": .controlValue, "muted": .mediaState,
+    "open": .pickerOpen, "paused": .mediaState, "placeholder-shown": .controlValue,
+    "playing": .mediaState, "seeking": .mediaState, "stalled": .mediaState,
     "target": .target, "user-invalid": [.controlValue, .interacted],
     "user-valid": [.controlValue, .interacted], "valid": .controlValue,
+    "volume-locked": .mediaState,
 ]
 
 private let pseudoClasses: Set<String> = [

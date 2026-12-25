@@ -7,10 +7,12 @@ import Foundation
 /// coordinator owns the player and moves this state as loading progresses.
 final class VideoElement {
     let node: Node
-    var paused = true
-    var ended = false
-    var seeking = false
-    var muted: Bool
+    var paused = true { didSet { if paused != oldValue { syncPseudoState() } } }
+    var ended = false { didSet { if ended != oldValue { syncPseudoState() } } }
+    var seeking = false { didSet { if seeking != oldValue { syncPseudoState() } } }
+    var stalled = false { didSet { if stalled != oldValue { syncPseudoState() } } }
+    var volumeLocked = false { didSet { if volumeLocked != oldValue { syncPseudoState() } } }
+    var muted: Bool { didSet { if muted != oldValue { syncPseudoState() } } }
     var volume = 1.0
     var playbackRate = 1.0
     var defaultPlaybackRate = 1.0
@@ -18,8 +20,8 @@ final class VideoElement {
     var duration = Double.nan
     var currentSrc = ""
     var naturalSize = CGSize.zero
-    var readyState = 0
-    var networkState = 0
+    var readyState = 0 { didSet { if readyState != oldValue { syncPseudoState() } } }
+    var networkState = 0 { didSet { if networkState != oldValue { syncPseudoState() } } }
     var errorCode: Int?
     var errorMessage = ""
     var totalVideoFrames: UInt64 = 0
@@ -31,6 +33,22 @@ final class VideoElement {
     init(_ node: Node) {
         self.node = node
         muted = node["muted"] != nil
+        syncPseudoState()
+    }
+
+    func syncPseudoState() {
+        var state: MediaPlaybackPseudoState = []
+        if !paused && !ended {
+            state.insert(.playing)
+            if readyState < 3 { state.insert(.buffering) }
+        } else {
+            state.insert(.paused)
+        }
+        if seeking { state.insert(.seeking) }
+        if stalled { state.insert(.stalled) }
+        if muted { state.insert(.muted) }
+        if volumeLocked { state.insert(.volumeLocked) }
+        node.mediaPlaybackState = state
     }
 
     struct SourceKey: Equatable {
