@@ -1065,6 +1065,108 @@ struct InlineTests {
         #expect(run.origin.y * 2 == ascent + floor((40 - ascent - descent) / 2))
     }
 
+    @Test func fallbackFontsExpandNormalLineHeightWithoutChangingExplicitValues() throws {
+        func measure(
+            _ content: String,
+            style: String,
+            scale: Double = 1
+        ) throws -> (height: Double, baseline: Double, font: CTFont) {
+            let document = HTMLParser.parse("<!doctype html><body><p>\(content)</p></body>")
+            let p = try #require(document.descendants.first { $0.tag == "p" })
+            let result = LayoutEngine.render(
+                document,
+                css: "body, p { margin:0; font:16px Helvetica } p { \(style) }",
+                viewport: CGSize(width: 200, height: 240),
+                scale: scale
+            )
+            let frame = try #require(result.frames[ObjectIdentifier(p)])
+            let run = try #require(
+                result.displayList.commands.lazy.compactMap { command -> Run? in
+                    guard case .text(let text, let font, _, let origin, let spacing) = command else {
+                        return nil
+                    }
+                    return (text, font, origin, spacing)
+                }.first
+            )
+            return (frame.height, run.origin.y, run.font)
+        }
+
+        let ascii = try measure("Hello", style: "line-height:normal")
+        let primaryMetrics = FontMetrics(ascii.font, scale: 1)
+        #expect(ascii.height == primaryMetrics.normalHeight)
+        #expect(ascii.baseline == primaryMetrics.baseline(lineHeight: primaryMetrics.normalHeight))
+
+        // Emoji and CJK fallbacks expand both the line box and baseline under line-height: normal.
+        let emoji = try measure("A 😀", style: "line-height:normal")
+        #expect(emoji.height > ascii.height)
+        #expect(emoji.baseline > ascii.baseline)
+
+        let cjk = try measure("A 日本", style: "line-height:normal")
+        #expect(cjk.height > ascii.height)
+        #expect(cjk.baseline > ascii.baseline)
+
+        // Explicit length and unitless line-height stay unchanged even with fallback glyphs.
+        let fixedAscii = try measure("Hello", style: "line-height:16px")
+        let fixedEmoji = try measure("A 😀", style: "line-height:16px")
+        let fixedCJK = try measure("A 日本", style: "line-height:16px")
+        #expect(fixedEmoji.height == 16)
+        #expect(fixedEmoji.height == fixedAscii.height)
+        #expect(fixedEmoji.baseline == fixedAscii.baseline)
+        #expect(fixedCJK.height == 16)
+        #expect(fixedCJK.baseline == fixedAscii.baseline)
+
+        let unitlessAscii = try measure("Hello", style: "line-height:1.2")
+        let unitlessEmoji = try measure("A 😀", style: "line-height:1.2")
+        #expect(unitlessEmoji.height == unitlessAscii.height)
+        #expect(unitlessEmoji.baseline == unitlessAscii.baseline)
+
+        // Normal line-height on a span inside an explicit line-height parent still expands,
+        // while an explicit line-height span inside a normal parent does not.
+        let innerNormal = try measure(
+            "<span style='line-height:normal'>A 😀</span>",
+            style: "line-height:16px"
+        )
+        #expect(innerNormal.height == emoji.height)
+        #expect(innerNormal.baseline == emoji.baseline)
+
+        let innerFixed = try measure("<span style='line-height:16px'>A 😀</span>", style: "line-height:normal")
+        #expect(innerFixed.height == ascii.height)
+        #expect(innerFixed.baseline == ascii.baseline)
+
+        // Top-aligned spans grow to fit fallback ascenders instead of clipping.
+        let topAligned = try measure(
+            "<span style='vertical-align:top'>A 😀</span>",
+            style: "line-height:normal"
+        )
+        #expect(topAligned.height == emoji.height)
+        #expect(topAligned.baseline == emoji.baseline)
+
+        // Only the line containing the fallback glyph grows; neighboring ASCII lines keep primary height.
+        let multiDoc = HTMLParser.parse("<!doctype html><body><p>A<br>B 😀<br>C</p></body>")
+        let multi = LayoutEngine.render(
+            multiDoc,
+            css: "body, p { margin:0; font:16px Helvetica }",
+            viewport: CGSize(width: 200, height: 240)
+        )
+        let baselines = Set(
+            multi.displayList.commands.compactMap { command -> Double? in
+                guard case .text(_, _, _, let origin, _) = command else { return nil }
+                return origin.y
+            }
+        ).sorted()
+        #expect(
+            baselines == [
+                ascii.baseline, ascii.height + emoji.baseline, ascii.height + emoji.height + ascii.baseline,
+            ]
+        )
+
+        // Retina scale keeps device-pixel rounding aligned with normal metrics.
+        let retinaEmoji = try measure("A 😀", style: "line-height:normal", scale: 2)
+        let retinaAscii = try measure("Hello", style: "line-height:normal", scale: 2)
+        #expect(retinaEmoji.height > retinaAscii.height)
+        #expect(retinaEmoji.baseline > retinaAscii.baseline)
+    }
+
     @Test func fractionalFontSizeRoundsBeforeUnitlessLineHeight() throws {
         func spacing(_ size: String) throws -> Double {
             let line = render("A<br>B", style: "font:500 \(size)/1 Menlo")

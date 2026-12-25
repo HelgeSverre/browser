@@ -165,6 +165,12 @@ package final class FontCascade {
         return result
     }
 
+    func metrics(for font: CTFont, scale: Double) -> FontMetrics {
+        if font === primary { return metrics(scale: scale) }
+        let overrides = faces.first { $0.font?.font === font }?.metrics ?? FontMetricOverrides()
+        return FontMetrics(font, overrides: overrides, scale: scale)
+    }
+
     /// The initial discovery pass needs only one lookup per distinct ASCII
     /// character in a cascade. Replacing a file creates a fresh cascade.
     func requestFonts(in text: String) {

@@ -251,7 +251,7 @@ public final class LayoutEngine {
 
     private func reflowText(in elements: Set<ObjectIdentifier>) {
         textIndex = nil
-        engine.textMeasurements.removeAll(keepingCapacity: true)
+        engine.clearTextMeasurements()
         root = engine.reflow(root, rebuilding: elements)
         engine.layoutDocument(root)
     }
@@ -904,6 +904,7 @@ final class Box {
     private(set) var fontSize: Double
     private var specifiedLineHeight: Double?
     var lineHeight: Double { specifiedLineHeight ?? fontMetrics.normalHeight }
+    var usesNormalLineHeight: Bool { specifiedLineHeight == nil }
     private(set) var spacing: TextSpacing
     var inlineTextCache: InlineTextCache?
     /// Whether the text before this one ends inside a word.
@@ -1824,6 +1825,14 @@ final class Engine {
     var requestFonts: ((Set<String>) -> Void)?
     private var matched: [ObjectIdentifier: StyleSheet.MatchedRules] = [:]
     var textMeasurements: [TextMeasurementKey: Double] = [:]
+    var textFallbackFonts: [TextMeasurementKey: [CTFont]] = [:]
+    var asciiFontCoverage: [ObjectIdentifier: Bool] = [:]
+
+    func clearTextMeasurements() {
+        textMeasurements.removeAll(keepingCapacity: true)
+        textFallbackFonts.removeAll(keepingCapacity: true)
+        asciiFontCoverage.removeAll(keepingCapacity: true)
+    }
     var columnMinimums: [ObjectIdentifier: (width: Double, height: Double)] = [:]
     var intrinsicWidths: [IntrinsicWidthKey: Double] = [:]
     var minimumWidths: [MinimumWidthKey: Double] = [:]
