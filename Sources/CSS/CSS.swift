@@ -1156,9 +1156,10 @@ public struct StyleSheet: Sendable {
                 )
             }
         }
-        let properties: Set<String> =
+        var properties: Set<String> =
             highlight
             ? ["color", "background-color"] : Set(candidates.keys).union(parent.names)
+        if !highlight { properties.insert("color") }
         for name in properties
         where name != "direction" && name != "unicode-bidi" && !name.hasPrefix("--") {
             candidates[name, default: []] += resets
@@ -1306,7 +1307,10 @@ public struct StyleSheet: Sendable {
                 result[name] =
                     parent[name] ?? (hasRegistrations ? registeredProperties[name]?.initialValue : nil)
             case .initial:
-                result[name] = hasRegistrations ? registeredProperties[name]?.initialValue : nil
+                result[name] =
+                    name == "color"
+                    ? "black"
+                    : (hasRegistrations ? registeredProperties[name]?.initialValue : nil)
             case .unset:
                 let registration = hasRegistrations ? registeredProperties[name] : nil
                 let inherits =
@@ -1539,7 +1543,7 @@ public struct StyleSheet: Sendable {
                 switch value.flatMap(CSSWideKeyword.init(substituted:)) {
                 case .inherit: result[name] = parent[name]
                 case .initial:
-                    result[name] = nil
+                    result[name] = name == "color" ? "black" : nil
                     if name == "font-size" { result.declaredFontSize = CSSFontSize.initial }
                 case .unset: result[name] = inherited
                 case let keyword?:
