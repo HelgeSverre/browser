@@ -216,19 +216,45 @@ public class JSObject: CustomStringConvertible {
         static let callable = Flags(rawValue: 64)
         /// A callable proxy whose target was a constructor.
         static let constructsProxy = Flags(rawValue: 128)
+        /// The object has entered its realm, which counts it as one of its own.
+        static let registered = Flags(rawValue: 256)
     }
 
+    // Every script value that is an object pays for these fields. Their order leaves no gaps, and
+    // together with the header they take 80 bytes.
+
     final let kind: Kind
+    private(set) final var slotClass: UInt8 = 0
     private final var flags: Flags = .lengthWritable
     /// The identity of `shape`, or 0 while a cache must not remember where this object has a property.
-    private(set) final var shapeID: UInt32 = 0
-    private(set) final var slotClass: UInt8 = 0
-    /// The position that the cycle pass `graphPass` gave this object.
-    final var graphPosition: Int32 = 0
-    final var graphPass: UInt64 = 0
-    private(set) final var realm: JSRealm?
+    private(set) final var shapeID: UInt32
+    /// The keys, attributes and slots of the stored properties. It also says which realm the object
+    /// belongs to.
+    private(set) final var shape: JSShape
     /// Holds one reference, which a walk along the prototype chain need not count again.
     private(set) final var prototypeRef: Unmanaged<JSObject>?
+    /// The values. If there is a buffer, the first `shape.slotCount` slots of it are initialized.
+    /// Without one, every slot belongs to a lazy property.
+    private final var slots: UnsafeMutablePointer<JSValue>?
+    /// The length of an array and its dense prefix. Indexes past the prefix are stored properties.
+    final var elements = JSDenseElements()
+    /// The position that a cycle pass gave this object. It says nothing about any other pass.
+    final var graphPosition: Int32 = 0
+    private(set) final var builtinSlots: BuiltinSlots? {
+        willSet {
+            // `RegExp.prototype.compile` gives an object another pattern.
+            assert(
+                builtinSlots == nil || newValue == nil || regExp != nil,
+                "a built-in record is already installed"
+            )
+        }
+    }
+    /// The values that few objects have.
+    final var extra: JSObjectExtra?
+
+    /// The realm that the object belongs to for good. Nil until a host object is first given to one.
+    final var realm: JSRealm? { @inline(__always) get { shape.realm } }
+    final var isRegistered: Bool { flags.contains(.registered) }
     final var prototype: JSObject? {
         @inline(__always) get { prototypeRef?.takeUnretainedValue() }
         set {
@@ -366,13 +392,6 @@ public class JSObject: CustomStringConvertible {
             refreshShapeID()
         }
     }
-    /// The keys, attributes and slots of the stored properties.
-    private(set) final var shape: JSShape
-    /// The values. If there is a buffer, the first `shape.slotCount` slots of it are initialized.
-    /// Without one, every slot belongs to a lazy property.
-    private final var slots: UnsafeMutablePointer<JSValue>?
-    /// The values that few objects have.
-    final var extra: JSObjectExtra?
     /// A built-in constructor creates one of these records. Sharing a discriminated
     /// slot avoids reserving a pointer per built-in on every plain object and closure.
     enum BuiltinSlots {
@@ -395,16 +414,6 @@ public class JSObject: CustomStringConvertible {
         case regExp(JSRegExpState)
         case typedArray(JSTypedArray)
         case proxy(JSProxy)
-    }
-
-    private(set) final var builtinSlots: BuiltinSlots? {
-        willSet {
-            // `RegExp.prototype.compile` gives an object another pattern.
-            assert(
-                builtinSlots == nil || newValue == nil || regExp != nil,
-                "a built-in record is already installed"
-            )
-        }
     }
 
     /// The internal slots of Intl formatters.
@@ -493,9 +502,10 @@ public class JSObject: CustomStringConvertible {
         }
         set { builtinSlots = newValue.map(BuiltinSlots.classElements) }
     }
-    /// The dense prefix of an array. Indexes past it are stored properties.
-    final var elements = JSDenseElements()
-    final var arrayLength = 0
+    final var arrayLength: Int {
+        @inline(__always) get { elements.length }
+        set { elements.length = newValue }
+    }
     final var lengthWritable: Bool {
         get { flags.contains(.lengthWritable) }
         set { setFlag(.lengthWritable, newValue) }
@@ -742,7 +752,7 @@ public class JSObject: CustomStringConvertible {
 
     /// An array whose elements all are plain data in `elements` and whose length can change.
     final var isPlainArray: Bool {
-        kind == .array && !isProxy && !hasStoredNames && lengthWritable && elements.count == arrayLength
+        kind == .array && !isProxy && !hasStoredNames && lengthWritable && elements.isComplete
     }
 
     deinit {
@@ -773,6 +783,7 @@ public class JSObject: CustomStringConvertible {
     public init() {
         kind = .ordinary
         shape = JSShapeTable.detachedRoot(.ordinary)
+        shapeID = 0
         flags.insert(.usesIntrinsicPrototype)
     }
 
@@ -790,6 +801,7 @@ public class JSObject: CustomStringConvertible {
     init(prototype: JSObject?, kind: Kind, shape: JSShape, flags: Flags = []) {
         self.kind = kind
         self.shape = shape
+        shapeID = shape.id
         prototypeRef = prototype.map(Unmanaged.passRetained)
         self.flags.insert(flags)
         assert((kind == .function) == (self is JSFunction), "a function needs its own class")
@@ -801,6 +813,7 @@ public class JSObject: CustomStringConvertible {
         assert(shape.kindClass == .ordinary && !shape.flags.contains(.hasLazy))
         kind = .ordinary
         self.shape = shape
+        shapeID = shape.id
         self.slots = slots
         self.slotClass = slotClass
         prototypeRef = .passRetained(prototype)
@@ -1141,7 +1154,6 @@ public class JSObject: CustomStringConvertible {
                 !hasStoredNames || storedProperty(.string(key)) == nil
             {
                 elements.append(value)
-                arrayLength = max(arrayLength, index + 1)
                 return
             }
             arrayLength = max(arrayLength, index + 1)
@@ -1167,7 +1179,9 @@ public class JSObject: CustomStringConvertible {
         }
         if kind == .array, let index = JSObject.arrayIndex(key), index < elements.count {
             sparsify(from: index + 1)
-            elements.removeLast()
+            let previous = elements[index]
+            elements.removeElements(from: index)
+            withExtendedLifetime(previous) {}
             return
         }
         removeStored(.string(key))
@@ -1180,7 +1194,7 @@ public class JSObject: CustomStringConvertible {
         for position in index..<elements.count {
             appendData(JSString(String(position)), elements[position], origin: .data)
         }
-        elements.removeSubrange(index...)
+        elements.removeElements(from: index)
     }
 
     /// Sets the length of an array. Returns false when a non-configurable element stops the truncation.
@@ -1189,7 +1203,7 @@ public class JSObject: CustomStringConvertible {
             arrayLength = length
             return true
         }
-        if length < elements.count { elements.removeSubrange(length...) }
+        elements.truncate(to: length)
         var blocked = -1
         // The properties visited are those from before the first deletion.
         shape.forEachProperty { key, property in
@@ -1261,7 +1275,8 @@ public class JSObject: CustomStringConvertible {
         let storedValues = StoredValues(taking: self)
         let previousExtra = extra
         extra = previousExtra?.withoutReferences
-        shape = JSShapeTable.detachedRoot(kind.shapeClass)
+        // The object stays one of its realm, so that no other realm can take it for its own.
+        shape = realm?.shapes.root(kind.shapeClass) ?? JSShapeTable.detachedRoot(kind.shapeClass)
         flags.subtract([.callable, .constructsProxy])
         let target = asFunction?.takeTarget()
         refreshShapeID()
@@ -1357,8 +1372,7 @@ final class JSScope {
         /// values of that table. Both are nil for any other table.
         var fixedLayout: UnsafeMutableRawPointer?
         var fixedValues: UnsafeMutablePointer<Binding>?
-        /// The position that the cycle pass `graphPass` gave this record.
-        var graphPass: UInt64 = 0
+        /// The position that a cycle pass gave this record. It says nothing about any other pass.
         var graphPosition: Int32 = 0
         var layoutID: UnsafeMutableRawPointer?
         var objectRaw: UnsafeMutableRawPointer?
@@ -1397,10 +1411,6 @@ final class JSScope {
         (header.pointee.fixedLayout, header.pointee.fixedValues) = header.pointee.bindings.fixedStorage
     }
 
-    var graphPass: UInt64 {
-        @inline(__always) get { header.pointee.graphPass }
-        @inline(__always) set { header.pointee.graphPass = newValue }
-    }
     var graphPosition: Int32 {
         @inline(__always) get { header.pointee.graphPosition }
         @inline(__always) set { header.pointee.graphPosition = newValue }
@@ -1775,16 +1785,17 @@ extension JSObject {
     /// Whether a cache may remember where objects with this shape have a property. Every property that
     /// this reads has an observer which refreshes `shapeID`.
     private var isCacheable: Bool {
-        !flags.contains(.usesIntrinsicPrototype) && !isProxy && realm != nil && hostProperties?.value == nil
+        !flags.contains(.usesIntrinsicPrototype) && !isProxy && hostProperties?.value == nil
     }
 
+    /// A shape without a realm has no identity.
     func refreshShapeID() { shapeID = isCacheable ? shape.id : 0 }
 
     /// The identity of the shape for a cache that is about to store it, or nil if it must not.
     ///
     /// - Parameter absence: The cache relies on a key that the object does not hold.
     func observedShapeID(absence: Bool) -> UInt32? {
-        guard isCacheable, let id = shape.observedID(absence: absence) else { return nil }
+        guard isCacheable, realm != nil, let id = shape.observedID(absence: absence) else { return nil }
         shapeID = id
         return id
     }
@@ -1792,8 +1803,12 @@ extension JSObject {
     /// Makes `realm` the realm of the object for good. An object that has stored nothing shares the
     /// shapes of the realm from then on.
     func enter(_ realm: JSRealm) {
-        self.realm = realm
-        if shape.flags.contains(.isDetachedRoot) { shape = realm.shapes.root(matching: shape) }
+        flags.insert(.registered)
+        guard shape.realm == nil else {
+            assert(self.realm === realm, "the object belongs to another realm")
+            return
+        }
+        if shape.isDictionary { shape.enter(realm) } else { shape = realm.shapes.root(matching: shape) }
         refreshShapeID()
     }
 

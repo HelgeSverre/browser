@@ -99,8 +99,10 @@ final class JSRealm {
         return buffer
     }()
 
+    init() { shapes.enter(self) }
+
     func register(_ object: JSObject, duringScript: Bool = false) {
-        guard object.realm == nil else { return }
+        guard !object.isRegistered else { return }
         object.enter(self)
         allocationsSinceCollection += 1
         if duringScript && (object.kind == .ordinary || object.kind == .array) {

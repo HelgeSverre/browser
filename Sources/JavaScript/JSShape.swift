@@ -416,6 +416,12 @@ final class JSShape {
     private(set) var slotCount: UInt32
     private(set) var flags: Flags
     let kindClass: JSKindClass
+    /// The realm of the objects with this shape. Nil for detached roots and for the dictionary of an
+    /// object that has not entered a realm yet.
+    ///
+    /// The realm holds its shapes in turn until it closes its shape table. An object that outlives the
+    /// table keeps the realm through its shape, so a later realm can never be taken for the same one.
+    fileprivate(set) var realm: JSRealm?
     /// Transitions since the root.
     let depth: UInt16
     /// Identities this dictionary has had. Stops at 255.
@@ -445,6 +451,7 @@ final class JSShape {
         slotCount: UInt32,
         flags: Flags,
         kindClass: JSKindClass,
+        realm: JSRealm?,
         parent: JSShape? = nil,
         transition: JSTransition? = nil,
         origin: JSKeyOrigin = .fixed
@@ -456,6 +463,7 @@ final class JSShape {
         self.slotCount = slotCount
         self.flags = flags
         self.kindClass = kindClass
+        self.realm = realm
         self.depth = parent.map { $0.depth + 1 } ?? 0
         self.parent = parent
         self.transition = transition
@@ -584,6 +592,12 @@ final class JSShape {
     }
 
     // MARK: Dictionaries
+
+    /// Makes the dictionary of an object without a realm one of `realm`.
+    func enter(_ realm: JSRealm) {
+        assert(isDictionary && self.realm == nil, "a shape keeps its realm")
+        self.realm = realm
+    }
 
     /// Adds a key that the dictionary does not hold and returns its slots.
     ///
@@ -756,19 +770,22 @@ final class JSShapeTable {
             table: JSPropertyTable(),
             slotCount: 0,
             flags: detachedFlags,
-            kindClass: $0
+            kindClass: $0,
+            realm: nil
         )
     }
     nonisolated(unsafe) static let detachedFunctionRoot = makeFunctionRoot(
         id: 0,
         owner: 0,
         flags: detachedFlags,
+        realm: nil,
         constructs: false
     )
     nonisolated(unsafe) static let detachedConstructorRoot = makeFunctionRoot(
         id: 0,
         owner: 0,
         flags: detachedFlags,
+        realm: nil,
         constructs: true
     )
 
@@ -776,11 +793,11 @@ final class JSShapeTable {
 
     /// Every shape with a parent. A parent precedes its children. Nil only during a prune.
     private var all: [JSShape?] = []
-    private var roots: [JSShape]
-    /// The start of a function whose `length` and `name` have not been created.
-    private(set) var functionRoot: JSShape
-    /// The start of a function that also has a `prototype` which has not been created.
-    private(set) var constructorRoot: JSShape
+    /// Every start, by the raw value of its kind class and then those of functions. Empty once the
+    /// table has closed.
+    private var roots: [JSShape] = []
+    /// The realm that owns this table. Nil only for a table that is used on its own.
+    private unowned(unsafe) var realm: JSRealm?
     private var fixedShapes = [JSShape?](repeating: nil, count: Fixed.allCases.count)
     private(set) var isOpen = true
     /// New shapes, and data keys that were refused one because their parent had too many children.
@@ -798,32 +815,19 @@ final class JSShapeTable {
     init(ids: JSShapeIDCounter = JSShapeIDs.shapes, generations: JSShapeIDCounter = JSShapeIDs.generations) {
         self.ids = ids
         self.generations = generations
-        let number = JSShapeIDs.nextTable()
-        self.number = number
-        roots = JSKindClass.allCases.map {
-            JSShape(
-                id: ids.next(),
-                owner: number,
-                table: JSPropertyTable(),
-                slotCount: 0,
-                flags: .allPlain,
-                kindClass: $0
-            )
-        }
-        functionRoot = Self.makeFunctionRoot(
-            id: ids.next(),
-            owner: number,
-            flags: .allPlain,
-            constructs: false
-        )
-        constructorRoot = Self.makeFunctionRoot(
-            id: ids.next(),
-            owner: number,
-            flags: .allPlain,
-            constructs: true
-        )
+        number = JSShapeIDs.nextTable()
         generation = .allocate(capacity: 1)
         generation.initialize(to: generations.next())
+        roots = JSKindClass.allCases.map { makeRoot($0) }
+        roots.append(makeFunctionRoot(constructs: false))
+        roots.append(makeFunctionRoot(constructs: true))
+    }
+
+    /// Makes this the table of `realm`, before it has any other shape.
+    func enter(_ realm: JSRealm) {
+        assert(all.isEmpty)
+        self.realm = realm
+        for root in roots { root.realm = realm }
     }
 
     deinit {
@@ -834,7 +838,48 @@ final class JSShapeTable {
     /// The shapes other than roots.
     var count: Int { all.count }
 
-    func root(_ kindClass: JSKindClass) -> JSShape { roots[Int(kindClass.rawValue)] }
+    /// The start of an object without properties.
+    ///
+    /// Once the table has closed, each call makes a shape that is listed nowhere, so that also an object
+    /// from then on belongs to the realm.
+    func root(_ kindClass: JSKindClass) -> JSShape {
+        isOpen ? roots[Int(kindClass.rawValue)] : makeRoot(kindClass)
+    }
+
+    /// The start of a function whose `length` and `name` have not been created.
+    var functionRoot: JSShape {
+        isOpen ? roots[JSKindClass.allCases.count] : makeFunctionRoot(constructs: false)
+    }
+
+    /// The start of a function that also has a `prototype` which has not been created.
+    var constructorRoot: JSShape {
+        isOpen ? roots[JSKindClass.allCases.count + 1] : makeFunctionRoot(constructs: true)
+    }
+
+    private func makeRoot(_ kindClass: JSKindClass) -> JSShape {
+        JSShape(
+            id: rootID(),
+            owner: number,
+            table: JSPropertyTable(),
+            slotCount: 0,
+            flags: .allPlain,
+            kindClass: kindClass,
+            realm: realm
+        )
+    }
+
+    private func makeFunctionRoot(constructs: Bool) -> JSShape {
+        Self.makeFunctionRoot(
+            id: rootID(),
+            owner: number,
+            flags: .allPlain,
+            realm: realm,
+            constructs: constructs
+        )
+    }
+
+    /// A cache never sees an object that enters the realm after the table has closed.
+    private func rootID() -> UInt32 { isOpen ? ids.next() : 0 }
 
     static func detachedRoot(_ kindClass: JSKindClass) -> JSShape { detachedRoots[Int(kindClass.rawValue)] }
 
@@ -950,6 +995,7 @@ final class JSShapeTable {
             slotCount: slotCount,
             flags: flags,
             kindClass: shape.kindClass,
+            realm: shape.realm,
             parent: shape,
             transition: transition,
             origin: origin
@@ -982,7 +1028,8 @@ final class JSShapeTable {
             table: table,
             slotCount: shape.slotCount,
             flags: shape.flags.subtracting(.isDetachedRoot).union(.dictionary),
-            kindClass: shape.kindClass
+            kindClass: shape.kindClass,
+            realm: shape.realm
         )
     }
 
@@ -990,6 +1037,7 @@ final class JSShapeTable {
         id: UInt32,
         owner: UInt32,
         flags: JSShape.Flags,
+        realm: JSRealm?,
         constructs: Bool
     ) -> JSShape {
         let table = JSPropertyTable()
@@ -1011,7 +1059,8 @@ final class JSShapeTable {
             table: table,
             slotCount: UInt32(properties.count),
             flags: flags,
-            kindClass: .function
+            kindClass: .function,
+            realm: realm
         )
     }
 
@@ -1037,6 +1086,8 @@ final class JSShapeTable {
     }
 
     /// Lets go of every shape. Objects keep the shapes they have, and use dictionaries from now on.
+    ///
+    /// The shapes hold the realm, so it is freed only after this.
     func close() {
         guard isOpen else { return }
         isOpen = false
@@ -1044,8 +1095,6 @@ final class JSShapeTable {
         fixedShapes = fixedShapes.map { _ in nil }
         // From the last, so that the release of a child does not release its parent in turn.
         while !all.isEmpty { all.removeLast() }
-        roots = Self.detachedRoots
-        functionRoot = Self.detachedFunctionRoot
-        constructorRoot = Self.detachedConstructorRoot
+        roots = []
     }
 }

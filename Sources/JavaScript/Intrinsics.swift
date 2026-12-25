@@ -164,7 +164,7 @@ extension JSInterpreter {
     /// `CreateListFromArrayLike`.
     func list(fromArrayLike value: JSValue) throws -> [JSValue] {
         let object = try requireObject(value, "an argument list")
-        if object.kind == .array, !object.hasStoredNames, object.elements.count == object.arrayLength {
+        if object.kind == .array, !object.hasStoredNames, object.elements.isComplete {
             return object.elements.values
         }
         let length = try lengthOfArrayLike(object)

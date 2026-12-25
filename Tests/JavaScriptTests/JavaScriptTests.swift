@@ -939,6 +939,107 @@ struct JavaScriptTests {
         #expect(throws: JSError.type("listener")) { try context.invoke(throwing) }
     }
 
+    @Test("an object that outlives its context belongs to no other one")
+    func objectsOfInvalidatedContext() throws {
+        weak var released: JSRealm?
+        do {
+            var survivors: [JSObject] = []
+            do {
+                let context = JSContext()
+                released = context.interpreter.realm
+                let host = JSObject()
+                context.setGlobal("host", value: .object(host))
+                survivors.append(host)
+                for source in [
+                    "({ a: 1 })", "[1, 2]", "(function () {})", "new Proxy({}, {})", "Array.prototype",
+                ] {
+                    guard case .object(let object) = try context.evaluate(source) else {
+                        Issue.record("expected an object")
+                        return
+                    }
+                    survivors.append(object)
+                }
+                context.invalidate()
+            }
+            #expect(released != nil)
+            // Many realms, because one of them could get the memory that another has given back.
+            for _ in 0..<8 {
+                let context = JSContext()
+                for object in survivors {
+                    #expect(object.realm === released)
+                    #expect(object.ownProperty("a") == nil)
+                    #expect(throws: JSError.self) { try context.makeArray([.object(object)]) }
+                    // What the embedding application still adds does not change that.
+                    object["late"] = .number(1)
+                    #expect(throws: JSError.self) { try context.makeArray([.object(object)]) }
+                    object.removeOwn("late")
+                }
+                context.invalidate()
+            }
+        }
+        #expect(released == nil)
+    }
+
+    @Test("a host object gets the realm and the shapes of the context it is first given to")
+    func hostObjectsEnterRealm() throws {
+        let context = JSContext()
+        let realm = context.interpreter.realm
+        let empty = JSObject()
+        let function = JSFunction(hostFunction: "missing", length: 1) { _ in .undefined }
+        let filled = JSObject()
+        filled["a"] = .number(1)
+        for object in [empty, function, filled] {
+            #expect(object.realm == nil)
+            #expect(object.shapeID == 0)
+            context.setGlobal("host", value: .object(object))
+            #expect(object.realm === realm)
+        }
+        #expect(empty.shape === realm.shapes.root(.ordinary))
+        #expect(function.shape === realm.shapes.functionRoot)
+        #expect(filled.shape.isDictionary)
+        context.setGlobal("empty", value: .object(empty))
+        context.setGlobal("filled", value: .object(filled))
+        #expect(
+            try context.evaluate("empty.b = 2; filled.b = 3; [empty.b, filled.a, filled.b].join()")
+                .description
+                == "2,1,3"
+        )
+        #expect(empty.shape.realm === realm)
+    }
+
+    @Test(
+        "an array keeps its length and elements in step when both of its ends change",
+        arguments: [
+            ("q.shift(); q.push(6); return q", "2,3,4,5,6|5"),
+            ("q.shift(); q.shift(); q.pop(); return q", "3,4|2"),
+            ("q.shift(); q.length = 6; return q", "2,3,4,5,,|6"),
+            ("q.shift(); q.length = 6; q.push(7); return q", "2,3,4,5,,,7|7"),
+            ("q.shift(); q.length = 6; q[4] = 6; q[5] = 7; q.push(8); return q", "2,3,4,5,6,7,8|7"),
+            ("q.shift(); q.length = 2; q.push(9); return q", "2,3,9|3"),
+            ("q.shift(); q.length = 0; q.push(1); return q", "1|1"),
+            ("q.shift(); delete q[3]; return q", "2,3,4,|4"),
+            ("q.shift(); delete q[1]; q.shift(); return q", ",4,5|3"),
+            ("q.shift(); q[6] = 1; q.shift(); return q", "3,4,5,,,1|6"),
+            ("q.shift(); q.unshift(8, 9); return q", "8,9,2,3,4,5|6"),
+            ("q.shift(); q.shift(); q.splice(1, 1, 6, 7); return q", "3,6,7,5|4"),
+            ("q.shift(); q.splice(0, 3); q.shift(); q.push(1); return q", "1|1"),
+            ("q.shift(); q.reverse(); q.fill(0, 3); return q", "5,4,3,0|4"),
+            ("while (q.shift()); q[0] = 1; return q", "1|1"),
+            ("while (q.shift()); q.length = 2; q[0] = 1; return q", "1,|2"),
+            ("const h = [1, , 3]; h[1] = 2; h.push(4); h.shift(); return h", "2,3,4|3"),
+            ("const h = Array(3); h.fill(1); h.shift(); h.push(2); return h", "1,1,2|3"),
+            (
+                "for (let i = 6; i < 5000; i++) { q.push(i); q.shift() } return q",
+                "4995,4996,4997,4998,4999|5"
+            ),
+        ]
+    )
+    func arrayEnds(body: String, expected: String) throws {
+        let source =
+            "(() => { const q = [1, 2, 3, 4, 5]; const r = (() => { \(body) })(); return r + '|' + r.length })()"
+        #expect(try JSContext().evaluate(source).description == expected)
+    }
+
     @Test("callbacks stay within their realm and invalidate with the context")
     func callbackRealmAndLifetime() throws {
         let first = JSContext()

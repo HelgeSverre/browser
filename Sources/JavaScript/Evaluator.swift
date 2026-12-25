@@ -562,7 +562,7 @@ extension JSInterpreter {
                 &executionState.pointee.arrayIteratorNext
             ),
             nextMethod === initialArrayIteratorNext,
-            count <= array.elements.count || array.elements.count == array.arrayLength
+            count <= array.elements.count || array.elements.isComplete
         else { return nil }
         return array
     }
@@ -1185,7 +1185,6 @@ extension JSInterpreter {
             let value = try evaluate(element, in: scope)
             if dense {
                 array.elements.append(value)
-                array.arrayLength += 1
             } else {
                 array.defineOwn(String(array.arrayLength), JSProperty(slot: .data(value)))
             }

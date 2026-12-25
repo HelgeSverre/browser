@@ -992,9 +992,8 @@ final class JSArrayLiteral: JSCompiledExpression {
 
     @inline(__always)
     private func append(_ value: JSValue, to array: JSObject) {
-        if array.elements.count == array.arrayLength {
+        if array.elements.isComplete {
             array.elements.append(value)
-            array.arrayLength += 1
         } else {
             array.defineOwn(String(array.arrayLength), JSProperty(slot: .data(value)))
         }

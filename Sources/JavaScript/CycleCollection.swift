@@ -1,5 +1,4 @@
 import Foundation
-import Synchronization
 
 /// The outcome of one cycle pass over a realm.
 package struct JSCycleCollection: Equatable, Sendable {
@@ -61,13 +60,13 @@ extension JSReferenceHolder {
 /// other. What the host holds in a realm without a document is a root only while the hold of that
 /// realm is reachable.
 package struct JSReferenceGraph {
-    private static let passes = Atomic<UInt64>(0)
-
     private var holders: [any JSReferenceHolder] = []
-    /// Objects and scopes keep the position this pass gives them, marked with the number of
-    /// the pass, so that reporting a reference to one reads a field. A mark from another
-    /// pass, on any thread, never equals this number.
-    private let pass = JSReferenceGraph.passes.add(1, ordering: .relaxed).newValue
+    /// Each of `holders`, to compare one without counting a reference.
+    ///
+    /// Objects and scopes keep the position that a pass gives them, so that reporting a reference to
+    /// one reads a field. The field can be from another pass, on any thread. Whoever has it is a holder
+    /// of this pass only if it is the one at that position.
+    private var identities: [ObjectIdentifier] = []
     /// The positions of the internal records, which have no field for one.
     private var positions: [ObjectIdentifier: Int] = [:]
     /// The reported targets of every holder, concatenated in holder order.
@@ -89,12 +88,26 @@ package struct JSReferenceGraph {
 
     @inline(__always)
     private func position(of object: JSObject) -> Int? {
-        object.graphPass == pass ? Int(object.graphPosition) : nil
+        checked(object.graphPosition, of: object)
     }
 
     @inline(__always)
     private func position(of scope: JSScope) -> Int? {
-        scope.graphPass == pass ? Int(scope.graphPosition) : nil
+        checked(scope.graphPosition, of: scope)
+    }
+
+    @inline(__always)
+    private func checked(_ position: Int32, of holder: AnyObject) -> Int? {
+        let position = Int(position)
+        guard position < identities.count, identities[position] == ObjectIdentifier(holder) else {
+            return nil
+        }
+        return position
+    }
+
+    private mutating func append(_ holder: any JSReferenceHolder) {
+        holders.append(holder)
+        identities.append(ObjectIdentifier(holder))
     }
 
     /// The position of a holder of any type.
@@ -132,6 +145,7 @@ package struct JSReferenceGraph {
         // The compact registries give a lower bound on the graph size.
         // Reserve space for their entries and the calibration holder.
         holders.reserveCapacity(registeredCount + 1)
+        identities.reserveCapacity(registeredCount + 1)
         firstTarget.reserveCapacity(registeredCount + 2)
         targets.reserveCapacity(registeredCount)
         // A holder nothing else references measures the retains the pass itself adds.
@@ -145,24 +159,22 @@ package struct JSReferenceGraph {
         if let scope = holder as? JSScope { return enroll(scope) }
         guard positions[ObjectIdentifier(holder)] == nil else { return }
         positions[ObjectIdentifier(holder)] = holders.count
-        holders.append(holder)
+        append(holder)
     }
 
     mutating func enroll(_ object: JSObject) {
         // A position takes the 32 bits that are free in an object. A graph that large does not
         // fit in memory, and a holder left out of one is only kept alive.
-        guard object.graphPass != pass, let position = Int32(exactly: holders.count) else { return }
-        object.graphPass = pass
+        guard position(of: object) == nil, let position = Int32(exactly: holders.count) else { return }
         object.graphPosition = position
-        holders.append(object)
+        append(object)
     }
 
     mutating func enroll(_ scope: JSScope) {
         // As for an object.
-        guard scope.graphPass != pass, let position = Int32(exactly: holders.count) else { return }
-        scope.graphPass = pass
+        guard position(of: scope) == nil, let position = Int32(exactly: holders.count) else { return }
         scope.graphPosition = position
-        holders.append(scope)
+        append(scope)
     }
 
     /// Reports a reference to an object. One that no realm registry enrolled is skipped, which

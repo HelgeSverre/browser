@@ -373,7 +373,6 @@ final class JSInterpreter {
     func makeArray(_ values: [JSValue] = []) -> JSObject {
         let array = makeObject(prototype: arrayPrototype, kind: .array)
         array.elements = JSDenseElements(values)
-        array.arrayLength = values.count
         return array
     }
 
@@ -411,6 +410,7 @@ final class JSInterpreter {
         iteratorConstructor = nil
         regExpConstructor = nil
         legacyMatch = JSRegExpLegacyMatch()
+        realm.shapes.close()
     }
 
     // MARK: Entry points

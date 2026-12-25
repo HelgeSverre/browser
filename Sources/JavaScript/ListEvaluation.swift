@@ -198,17 +198,15 @@ extension JSInterpreter {
         case (.call, .arguments):
             frame.arguments.append(contentsOf: try iterate(value))
         case (.array(let array, _), .element):
-            if array.elements.count == array.arrayLength {
+            if array.elements.isComplete {
                 array.elements.append(value)
-                array.arrayLength += 1
             } else {
                 array.defineOwn(String(array.arrayLength), JSProperty(slot: .data(value)))
             }
         case (.array(let array, _), .elements):
             for item in try iterate(value) {
-                if array.elements.count == array.arrayLength {
+                if array.elements.isComplete {
                     array.elements.append(item)
-                    array.arrayLength += 1
                 } else {
                     array.defineOwn(String(array.arrayLength), JSProperty(slot: .data(item)))
                 }
