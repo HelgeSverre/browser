@@ -113,7 +113,7 @@ extension CSSParser {
             "image-orientation",
             "object-position",
             "object-fit", "box-decoration-break", "position", "list-style-type", "list-style-position",
-            "list-style-image", "counter-reset", "counter-increment", "counter-set",
+            "list-style-image", "counter-reset", "counter-increment", "counter-set", "quotes",
             _ where CSSPropertyValue.lineProperties.contains(name):
             guard let value = CSSPropertyValue.normalized(value, for: name) else { return }
             output.append(declaration(name, value))

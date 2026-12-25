@@ -5,10 +5,19 @@ import Foundation
 /// The parts of CSS Generated Content that form text. Images and quotes decline
 /// to generate a box instead of fabricating a substitute value.
 package enum GeneratedContent {
+    enum Quote: String, Equatable {
+        case open = "open-quote"
+        case close = "close-quote"
+        case noOpen = "no-open-quote"
+        case noClose = "no-close-quote"
+    }
+
     enum Item: Equatable {
         case text(String)
         /// CSS Lists 3 §4.7. `counters()` has a separator. The style is a name, or `none` for no text.
         case counter(name: String, separator: String?, style: String)
+        /// CSS Generated Content 3 §4.2.
+        case quote(Quote)
     }
 
     private struct Parsed {
@@ -42,6 +51,8 @@ package enum GeneratedContent {
                     [name] + (separator.map { [serializedCSSString($0)] } ?? [])
                     + (style == "decimal" ? [] : [style])
                 return "\(function)(\(arguments.joined(separator: ", ")))"
+            case .quote(let quote):
+                return quote.rawValue
             }
         }.joined(separator: " ")
     }
@@ -170,14 +181,19 @@ package enum GeneratedContent {
             skipWhitespace()
             while position < input.count {
                 if stoppingAtSlash, input[position] == "/" { break }
-                guard let item = parseItem(attribute: attribute) else { return nil }
+                guard let item = parseItem(attribute: attribute, allowQuotes: stoppingAtSlash) else {
+                    return nil
+                }
                 result.append(item)
                 skipWhitespace()
             }
             return result.isEmpty ? nil : result
         }
 
-        private mutating func parseItem(attribute: (String) -> String?) -> Item? {
+        private mutating func parseItem(
+            attribute: (String) -> String?,
+            allowQuotes: Bool = false
+        ) -> Item? {
             if input[position] == "\"" || input[position] == "'" {
                 return quoted().map(Item.text)
             }
@@ -189,6 +205,9 @@ package enum GeneratedContent {
             }
             if take("counters(") {
                 return counter(isNested: true)
+            }
+            if allowQuotes, let quote = takeQuoteKeyword() {
+                return .quote(quote)
             }
             return nil
         }
@@ -328,6 +347,15 @@ package enum GeneratedContent {
             return String(input[start..<position])
         }
 
+        private mutating func takeQuoteKeyword() -> Quote? {
+            let saved = position
+            guard let word = identifier()?.lowercased(), let quote = Quote(rawValue: word) else {
+                position = saved
+                return nil
+            }
+            return quote
+        }
+
         private mutating func take(_ string: String) -> Bool {
             let characters = Array(string)
             guard position + characters.count <= input.count,
@@ -356,9 +384,10 @@ extension Engine {
     func addText(_ items: [GeneratedContent.Item], to box: Box) {
         box.generatedContent = items
         let showsCounter = box.showsCounter
-        if showsCounter { usesCounters = true }
+        let showsQuote = box.showsQuote
+        if showsCounter || showsQuote { usesCounters = true }
         let text = items.map { if case .text(let text) = $0 { text } else { "" } }.joined()
-        guard showsCounter || !text.isEmpty else { return }
+        guard showsCounter || showsQuote || !text.isEmpty else { return }
         let node = Node(tag: "#text", data: text)
         node.parent = box.node
         let child = build(node, parent: box)

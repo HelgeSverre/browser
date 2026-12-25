@@ -255,6 +255,8 @@ enum CSSPropertyValue {
             return keyword(input, in: ["auto", "loose", "normal", "strict", "anywhere"])
         case "hyphens":
             return keyword(input, in: ["none", "manual", "auto"])
+        case "quotes":
+            return normalizedQuotes(input)
         case "hyphenate-limit-chars":
             return normalizedHyphenateLimitChars(input)
         case "hyphenate-character":
@@ -508,6 +510,27 @@ enum CSSPropertyValue {
     private static func normalizedInteger(_ input: String) -> String? {
         guard isASCIIInteger(input), let number = cssNumber(input) else { return nil }
         return serialize(number)
+    }
+
+    private static func normalizedQuotes(_ input: String) -> String? {
+        let lower = input.asciiLowercased
+        if lower == "auto" || lower == "none" { return lower }
+        var strings: [String] = []
+        var index = input.startIndex
+        while index < input.endIndex {
+            while index < input.endIndex, isCSSWhitespace(input[index]) {
+                index = input.index(after: index)
+            }
+            guard index < input.endIndex else { break }
+            let quote = input[index]
+            guard quote == "\"" || quote == "'",
+                let parsed = quotedString(in: input, from: index)
+            else { return nil }
+            strings.append(parsed.value)
+            index = parsed.end
+        }
+        guard !strings.isEmpty, strings.count.isMultiple(of: 2) else { return nil }
+        return strings.map(serializedCSSString).joined(separator: " ")
     }
 
     /// CSS Text 4 §5.3: `auto | [ auto | <integer [1,∞]> ]{1,3}`.

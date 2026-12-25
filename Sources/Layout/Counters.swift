@@ -72,6 +72,7 @@ private struct CounterPass {
     /// The number of counters with each name outside the innermost query container. Style containment
     /// lets its contents read these but not change them (CSS Containment 2 §3.4).
     var outer: [String: Int]
+    var quoteDepth = 0
     var uses: [(box: Box, parts: [Part])] = []
 
     enum Part {
@@ -105,8 +106,8 @@ private struct CounterPass {
         if let changes = box.counterChanges, box.display != "contents" {
             apply(changes, parent: parent, created: &created)
         }
-        if box.showsCounter {
-            uses.append((box, parts(of: box.generatedContent, parent: parent, created: &created)))
+        if box.showsCounter || box.showsQuote {
+            uses.append((box, parts(of: box.generatedContent, parent: parent, created: &created, for: box)))
         }
         guard box.isQueryContainer else { return visitChildren(of: box) }
         box.outerCounters = scopes
@@ -183,10 +184,26 @@ private struct CounterPass {
         }
     }
 
+    private static let defaultQuotes: [(open: String, close: String)] = [
+        ("\u{201C}", "\u{201D}"),
+        ("\u{2018}", "\u{2019}"),
+    ]
+
+    private static func quotePairs(for box: Box) -> [(open: String, close: String)]? {
+        let raw = box["quotes"].trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = raw.lowercased()
+        if lower == "none" { return nil }
+        if raw.isEmpty || lower == "auto" { return defaultQuotes }
+        let strings = cssStrings(in: raw)
+        guard !strings.isEmpty, strings.count.isMultiple(of: 2) else { return defaultQuotes }
+        return stride(from: 0, to: strings.count, by: 2).map { (strings[$0], strings[$0 + 1]) }
+    }
+
     private mutating func parts(
         of items: [GeneratedContent.Item],
         parent: ObjectIdentifier,
-        created: inout [String]
+        created: inout [String],
+        for box: Box
     ) -> [Part] {
         items.map { item in
             switch item {
@@ -199,6 +216,25 @@ private struct CounterPass {
                     separator: separator ?? "",
                     style: style
                 )
+            case .quote(let kind):
+                let pairs = Self.quotePairs(for: box)
+                switch kind {
+                case .open:
+                    let mark = pairs.map { $0[min(quoteDepth, $0.count - 1)].open } ?? ""
+                    quoteDepth += 1
+                    return .text(mark)
+                case .noOpen:
+                    quoteDepth += 1
+                    return .text("")
+                case .close:
+                    guard quoteDepth > 0 else { return .text("") }
+                    quoteDepth -= 1
+                    let mark = pairs.map { $0[min(quoteDepth, $0.count - 1)].close } ?? ""
+                    return .text(mark)
+                case .noClose:
+                    if quoteDepth > 0 { quoteDepth -= 1 }
+                    return .text("")
+                }
             }
         }
     }
@@ -249,6 +285,13 @@ extension Box {
     var showsCounter: Bool {
         generatedContent.contains {
             if case .counter = $0 { return true }
+            return false
+        }
+    }
+
+    var showsQuote: Bool {
+        generatedContent.contains {
+            if case .quote = $0 { return true }
             return false
         }
     }

@@ -786,6 +786,7 @@ extension CSSResolvedStyle {
             ("list-style-position", "outside"), ("list-style-type", "disc"),
             ("mask-composite", "add"), ("mask-mode", "match-source"), ("mask-type", "luminance"),
             ("object-fit", "fill"), ("paint-order", "normal"), ("position", "static"),
+            ("quotes", "auto"),
             ("stroke-linecap", "butt"),
             ("stroke-linejoin", "miter"), ("stroke-miterlimit", "4"), ("stroke-width", "1px"),
             ("tab-size", "8"), ("text-align-last", "auto"), ("text-decoration-skip-ink", "auto"),
