@@ -496,7 +496,12 @@ final class IDBStorageRegistry: Sendable {
     func commitSnapshot(_ snapshot: IDBDatabaseSnapshot, for key: LocalStorage.Key) throws {
         try Self.requireOrigin(key)
         let exact = IDBExactName(snapshot.name)
-        let encoded = (try? IndexedDBPersistence.encode(snapshot, origin: key.origin)) ?? Data()
+        let encoded: Data
+        do {
+            encoded = try IndexedDBPersistence.encode(snapshot, origin: key.origin)
+        } catch {
+            throw IDBEngineError.abort("Failed to encode IndexedDB database '\(snapshot.name)': \(error)")
+        }
         let externalUsage = ScriptFileSystem.usage(for: key) + ScriptCacheStorage.usage(for: key)
         let quota = ScriptStorageManager.quota(for: key)
         try stores.withLock { map in

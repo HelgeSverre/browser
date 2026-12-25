@@ -1235,6 +1235,24 @@ private final class CoordinationStubProtocol: URLProtocol, @unchecked Sendable {
                 };
                 """
         )
+        CoordinationStubProtocol.register(
+            "\(origin)truncate-worker.js",
+            headers: ["Content-Type": "application/javascript"],
+            body: """
+                onmessage = async ({ data }) => {
+                  try {
+                    const root = await navigator.storage.getDirectory();
+                    const file = await root.getFileHandle("f", { create: true });
+                    const h = await file.createSyncAccessHandle();
+                    h.truncate(data.size);
+                    h.flush();
+                    const size = h.getSize();
+                    h.close();
+                    postMessage("ok:" + size);
+                  } catch (e) { postMessage(e.name); }
+                };
+                """
+        )
         let summed = try await runPage(
             """
             const writeOpfs = count => new Promise(resolve => {
@@ -1314,5 +1332,22 @@ private final class CoordinationStubProtocol: URLProtocol, @unchecked Sendable {
             session: session
         )
         #expect(enforced == "ok", Comment(rawValue: enforced))
+
+        // 4. Shrinking an OPFS file must still succeed when the origin is already over quota.
+        ScriptStorageManager.setQuotaOverride(5, forOrigin: originString)
+        let shrunk = try await runPage(
+            """
+            const truncateOpfs = size => new Promise(resolve => {
+              const w = new Worker("/truncate-worker.js");
+              w.onmessage = e => { w.terminate(); resolve(e.data); };
+              w.postMessage({ size });
+            });
+            assertEq(await truncateOpfs(4), "ok:4", "shrink while over quota");
+            assertEq(await truncateOpfs(0), "ok:0", "truncate to 0 while over quota");
+            """,
+            url: origin,
+            session: session
+        )
+        #expect(shrunk == "ok", Comment(rawValue: shrunk))
     }
 }

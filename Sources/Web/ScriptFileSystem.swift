@@ -167,7 +167,7 @@ enum ScriptFileSystem {
         // Check the origin's shared quota before allocating any zero-filled gap.
         mutating func resize(_ entry: Entry, to size: Int, externalUsage: Int, quota: Int) throws {
             let delta = size - entry.data.count
-            guard delta <= quota - externalUsage - usage else {
+            guard delta <= 0 || delta <= quota - externalUsage - usage else {
                 throw JSHostException("QuotaExceededError", "The storage quota was exceeded")
             }
             entry.data.count = size
