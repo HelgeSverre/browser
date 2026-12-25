@@ -46,7 +46,7 @@ struct FontsTests {
     }
 
     @Test("a missing family moves through fallback list")
-    func fallsBack() {
+    func fallsBack() throws {
         let font = FontBook(fonts: [:]).font(
             family: "Definitely Missing Browser Face, Menlo",
             size: 13,
@@ -56,6 +56,53 @@ struct FontsTests {
         #expect(CTFontGetSize(font) == 13)
         #expect((CTFontCopyFamilyName(font) as String) == "Menlo")
         #expect(CTFontGetSymbolicTraits(font).contains([.traitBold, .traitItalic]))
+
+        let book = FontBook(fonts: [:])
+        let defaultFont = book.font(family: "serif", size: 16, weight: 400, italic: false)
+        let defaultFamily = CTFontCopyFamilyName(defaultFont) as String
+        for missing in ["Missing Font", "Missing One, Missing Two", ""] {
+            let resolved = book.font(family: missing, size: 16, weight: 400, italic: false)
+            #expect((CTFontCopyFamilyName(resolved) as String) == defaultFamily)
+            #expect(CTFontGetSize(resolved) == 16)
+        }
+
+        // Layout and painting use the default font metrics for missing families and unloaded @font-face rules.
+        func renderedRun(_ properties: String, extra: String = "") throws -> (family: String, width: Double) {
+            let doc = HTMLParser.parse("<!doctype html><p>mmmm</p>")
+            let engine = LayoutEngine(
+                doc,
+                css:
+                    "body { margin:0 } \(extra) p { margin:0; display:inline-block; font-size:16px; \(properties) }",
+                viewport: CGSize(width: 200, height: 60),
+                images: [:],
+                fonts: [:]
+            )
+            let p = try #require(doc.descendants.first { $0.tag == "p" })
+            let painted = engine.paint(scroll: 0)
+            let frame = try #require(painted.frames[ObjectIdentifier(p)])
+            let family = try #require(
+                painted.displayList.commands.compactMap { command -> String? in
+                    if case .text(_, let font, _, _, _) = command {
+                        return CTFontCopyFamilyName(font) as String
+                    }
+                    return nil
+                }.first
+            )
+            return (family, frame.width)
+        }
+        let baseline = try renderedRun("")
+        let singleMissing = try renderedRun("font-family: 'No Such Family'")
+        let multiMissing = try renderedRun("font-family: 'No Such One', 'No Such Two'")
+        let unloadedFace = try renderedRun(
+            "font-family: Unloaded",
+            extra: "@font-face { font-family: Unloaded; src: url(missing.woff2) }"
+        )
+        #expect(singleMissing.family == baseline.family)
+        #expect(singleMissing.width == baseline.width)
+        #expect(multiMissing.family == baseline.family)
+        #expect(multiMissing.width == baseline.width)
+        #expect(unloadedFace.family == baseline.family)
+        #expect(unloadedFace.width == baseline.width)
     }
 
     @Test("system UI aliases use native macOS weights at the requested CSS size")
