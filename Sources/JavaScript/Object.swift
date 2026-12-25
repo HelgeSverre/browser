@@ -337,6 +337,7 @@ public final class JSObject: CustomStringConvertible {
         case numberFormat(JSNumberFormatState)
         case dateTimeFormat(JSDateTimeFormatState)
         case intl(JSIntlRecord)
+        case disposableStack(JSDisposableStack)
         case regExpIteration(JSRegExpIteration)
         case arrayBuffer(JSArrayBuffer)
         case dataView(JSDataView)
@@ -379,6 +380,13 @@ public final class JSObject: CustomStringConvertible {
             return nil
         }
         set { builtinSlots = newValue.map(BuiltinSlots.intl) }
+    }
+    var disposableStack: JSDisposableStack? {
+        get {
+            if case .disposableStack(let record) = builtinSlots { return record }
+            return nil
+        }
+        set { builtinSlots = newValue.map(BuiltinSlots.disposableStack) }
     }
     var regExp: JSRegExpState?
     var regExpIteration: JSRegExpIteration? {

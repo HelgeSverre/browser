@@ -146,4 +146,25 @@ describe("Intl services", () => {
         expect(new Date(NaN).toLocaleString()).toBe("Invalid Date");
         expect(() => date.toLocaleTimeString("en", { dateStyle: "short" })).toThrow(TypeError);
     });
+
+    test("numbers carry units where the locale puts them", () => {
+        const format = (locale, unit, value, options) =>
+            new Intl.NumberFormat(locale, { style: "unit", unit, ...options }).format(value);
+        expect(format("en", "liter", 5)).toBe("5 L");
+        expect(format("en", "liter", 1, { unitDisplay: "long" })).toBe("1 liter");
+        expect(format("en", "liter", -2.5, { unitDisplay: "long" })).toBe("-2.5 liters");
+        expect(format("ja", "degree", 5, { unitDisplay: "narrow" })).toBe("5°");
+        expect(format("de", "kilometer-per-hour", 1234, { unitDisplay: "long" })).toBe("1.234 Kilometer pro Stunde");
+        expect(format("en", "meter", 12000, { notation: "compact" })).toBe("12K m");
+        const speed = new Intl.NumberFormat("ja", { style: "unit", unit: "kilometer-per-hour", unitDisplay: "long" });
+        expect(speed.formatToParts(8.5).map(part => part.type + ":" + part.value).join("|")).toBe(
+            "unit:時速|integer:8|decimal:.|fraction:5|unit:キロメートル"
+        );
+        const options = speed.resolvedOptions();
+        expect([options.style, options.unit, options.unitDisplay].join()).toBe("unit,kilometer-per-hour,long");
+        expect(() => new Intl.NumberFormat("en", { style: "unit" })).toThrow(TypeError);
+        for (const unit of ["parsec", "meter-per-", "meter-per-second-per-second"]) {
+            expect(() => new Intl.NumberFormat("en", { unit })).toThrow(RangeError);
+        }
+    });
 });

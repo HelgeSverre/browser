@@ -380,26 +380,11 @@ struct JSPluralRules {
 
     func category(of value: Double) throws -> JSString {
         guard value.isFinite else { return "other" }
-        typealias Status = UnicodeLibrary.StatusPointer
         typealias Handle = UnicodeLibrary.Handle
-        let open:
-            @convention(c) (UnicodeLibrary.ConstantUnits, Int32, UnicodeLibrary.Name, Status) -> Handle? =
-                UnicodeLibrary.function("unumf_openForSkeletonAndLocale")
-        let run: @convention(c) (Handle?, Double, Handle?, Status) -> Void =
-            UnicodeLibrary.function("unumf_formatDouble")
-        let select: @convention(c) (Handle?, Handle?, UnicodeLibrary.Units, Int32, Status) -> Int32 =
-            UnicodeLibrary.function("uplrules_selectFormatted")
-        let skeleton = Array(digits.skeleton.utf16)
-        let formatter = try UnicodeObject(close: "unumf_close") {
-            open(skeleton, Int32(skeleton.count), UnicodeLibrary.localeID(locale), $0)
-        }
-        let result = try UnicodeFormattedText(
-            open: "unumf_openResult",
-            close: "unumf_closeResult",
-            asValue: "unumf_resultAsValue"
-        )
-        var status: UnicodeLibrary.Status = 0
-        run(formatter.handle, value, result.handle, &status)
+        let select:
+            @convention(c) (Handle?, Handle?, UnicodeLibrary.Units, Int32, UnicodeLibrary.StatusPointer)
+                -> Int32 = UnicodeLibrary.function("uplrules_selectFormatted")
+        let result = try digits.unicodeText(of: value, skeleton: digits.skeleton, locale: locale)
         return UnicodeLibrary.text { select(rules.handle, result.handle, $0, $1, $2) } ?? "other"
     }
 
@@ -432,8 +417,31 @@ struct JSPluralRules {
 }
 
 extension JSNumberFormat {
+    /// The number as the Unicode library formats it for a skeleton.
+    func unicodeText(of value: Double, skeleton: String, locale: String) throws -> UnicodeFormattedText {
+        typealias Status = UnicodeLibrary.StatusPointer
+        typealias Handle = UnicodeLibrary.Handle
+        let open:
+            @convention(c) (UnicodeLibrary.ConstantUnits, Int32, UnicodeLibrary.Name, Status) -> Handle? =
+                UnicodeLibrary.function("unumf_openForSkeletonAndLocale")
+        let run: @convention(c) (Handle?, Double, Handle?, Status) -> Void =
+            UnicodeLibrary.function("unumf_formatDouble")
+        let units = Array(skeleton.utf16)
+        let formatter = try UnicodeObject(close: "unumf_close") {
+            open(units, Int32(units.count), UnicodeLibrary.localeID(locale), $0)
+        }
+        let result = try UnicodeFormattedText(
+            open: "unumf_openResult",
+            close: "unumf_closeResult",
+            asValue: "unumf_resultAsValue"
+        )
+        var status: UnicodeLibrary.Status = 0
+        run(formatter.handle, value, result.handle, &status)
+        return result
+    }
+
     /// The digit options as a number skeleton of the Unicode library.
-    fileprivate var skeleton: String {
+    var skeleton: String {
         var stems = ["integer-width/*" + String(repeating: "0", count: minimumInteger)]
         let significantText = significant.map {
             String(repeating: "@", count: $0.lowerBound)
@@ -614,6 +622,14 @@ enum JSIntlValues {
         "nanosecond", "ounce", "percent", "petabyte", "pound", "second", "stone", "terabit",
         "terabyte", "week", "yard", "year",
     ]
+
+    /// Whether the text is a sanctioned unit, or two of them joined as in `meter-per-second`.
+    static func isUnit(_ text: String) -> Bool {
+        if units.contains(text) { return true }
+        guard let separator = text.range(of: "-per-") else { return false }
+        return units.contains(String(text[..<separator.lowerBound]))
+            && units.contains(String(text[separator.upperBound...]))
+    }
 
     static func values(of key: String) -> [String]? {
         switch key {
