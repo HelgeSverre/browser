@@ -19,6 +19,7 @@ extension ScriptBridge {
         "cancel", "close", "beforetoggle", "toggle", "command",
         "selectionchange", "selectstart", "scroll", "scrollend", "securitypolicyviolation",
         "copy", "cut", "paste", "slotchange",
+        "drag", "dragend", "dragenter", "dragleave", "dragover", "dragstart", "drop",
         "compositionstart", "compositionupdate", "compositionend",
         "animationstart", "animationiteration", "animationend", "animationcancel",
         "transitionrun", "transitionstart", "transitionend", "transitioncancel",

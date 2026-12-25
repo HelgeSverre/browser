@@ -289,6 +289,7 @@ public final class DOMEvent {
     package var input: InputEventDetails?
     package var compositionData: String?
     package var clipboardData: DataTransfer?
+    package var dragData: DataTransfer?
     package var keyboard: KeyboardEventDetails?
     package var animation: AnimationEventDetails?
     package var transition: TransitionEventDetails?
