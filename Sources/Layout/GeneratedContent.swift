@@ -1,11 +1,17 @@
 import CSS
+import DOM
 import Foundation
 
-/// The textual subset of CSS Generated Content needed to form anonymous
-/// pseudo-element boxes. Unsupported images, counters and quotes decline to
-/// generate a box instead of fabricating a substitute value.
+/// The parts of CSS Generated Content that form text. Images and quotes decline
+/// to generate a box instead of fabricating a substitute value.
 package enum GeneratedContent {
-    static func text(from value: String?, attribute: (String) -> String?) -> String? {
+    enum Item: Equatable {
+        case text(String)
+        /// CSS Lists 3 §4.7. `counters()` has a separator. The style is a name, or `none` for no text.
+        case counter(name: String, separator: String?, style: String)
+    }
+
+    static func items(from value: String?, attribute: (String) -> String?) -> [Item]? {
         guard let value else { return nil }
         var parser = Parser(value)
         return parser.parse(attribute: attribute)
@@ -13,8 +19,17 @@ package enum GeneratedContent {
 
     /// CSSOM preserves the separate strings in the computed content list.
     package static func serialized(_ value: String, attribute: (String) -> String?) -> String? {
-        var parser = Parser(value)
-        return parser.parse(attribute: attribute, serializing: true)
+        items(from: value, attribute: attribute)?.map { item in
+            switch item {
+            case .text(let string): return serializedCSSString(string)
+            case .counter(let name, let separator, let style):
+                let function = separator == nil ? "counter" : "counters"
+                let arguments =
+                    [name] + (separator.map { [serializedCSSString($0)] } ?? [])
+                    + (style == "decimal" ? [] : [style])
+                return "\(function)(\(arguments.joined(separator: ", ")))"
+            }
+        }.joined(separator: " ")
     }
 
     private struct Parser {
@@ -23,31 +38,63 @@ package enum GeneratedContent {
 
         init(_ value: String) { input = Array(value) }
 
-        mutating func parse(attribute: (String) -> String?, serializing: Bool = false) -> String? {
+        mutating func parse(attribute: (String) -> String?) -> [Item]? {
             skipWhitespace()
             let remaining = String(input[position...]).lowercased()
             if remaining == "none" || remaining == "normal" { return nil }
-            var result = ""
-            var found = false
+            var result: [Item] = []
             while position < input.count {
-                skipWhitespace()
-                guard position < input.count else { break }
-                let text: String
                 if input[position] == "\"" || input[position] == "'" {
                     guard let string = quoted() else { return nil }
-                    text = string
+                    result.append(.text(string))
                 } else if take("attr(") {
                     guard let name = identifier(), take(")") else { return nil }
-                    text = attribute(name.lowercased()) ?? ""
+                    result.append(.text(attribute(name.lowercased()) ?? ""))
+                } else if take("counter(") {
+                    guard let item = counter(isNested: false) else { return nil }
+                    result.append(item)
+                } else if take("counters(") {
+                    guard let item = counter(isNested: true) else { return nil }
+                    result.append(item)
                 } else {
                     return nil
                 }
-                if serializing && found { result += " " }
-                result += serializing ? serializedCSSString(text) : text
-                found = true
                 skipWhitespace()
             }
-            return found ? result : nil
+            return result.isEmpty ? nil : result
+        }
+
+        /// The arguments of `counter()`, or of `counters()` with its separator.
+        private mutating func counter(isNested: Bool) -> Item? {
+            guard let name = counterIdentifier(argument()) else { return nil }
+            var separator: String?
+            if isNested {
+                guard take(",") else { return nil }
+                skipWhitespace()
+                guard position < input.count, input[position] == "\"" || input[position] == "'",
+                    let string = quoted()
+                else { return nil }
+                separator = string
+                skipWhitespace()
+            }
+            var style = "decimal"
+            if take(",") {
+                let token = argument()
+                guard let name = token.lowercased() == "none" ? "none" : counterStyleName(token) else {
+                    return nil
+                }
+                style = name
+            }
+            return take(")") ? .counter(name: name, separator: separator, style: style) : nil
+        }
+
+        private mutating func argument() -> String {
+            skipWhitespace()
+            let start = position
+            while position < input.count, input[position] != ",", input[position] != ")" { position += 1 }
+            var end = position
+            while end > start, input[end - 1].isWhitespace { end -= 1 }
+            return String(input[start..<end])
         }
 
         private mutating func quoted() -> String? {
@@ -108,5 +155,28 @@ package enum GeneratedContent {
         private mutating func skipWhitespace() {
             while position < input.count, input[position].isWhitespace { position += 1 }
         }
+    }
+}
+
+extension Engine {
+    func generatedContent(_ value: String?, on node: Node) -> [GeneratedContent.Item]? {
+        GeneratedContent.items(from: value) { name in
+            generatedAttributes.insert(name)
+            return node[name]
+        }
+    }
+
+    /// Gives a pseudo-element's box its text. Counters are written once the whole tree exists.
+    func addText(_ items: [GeneratedContent.Item], to box: Box) {
+        box.generatedContent = items
+        let showsCounter = box.showsCounter
+        if showsCounter { usesCounters = true }
+        let text = items.map { if case .text(let text) = $0 { text } else { "" } }.joined()
+        guard showsCounter || !text.isEmpty else { return }
+        let node = Node(tag: "#text", data: text)
+        node.parent = box.node
+        let child = build(node, parent: box)
+        child.isMarkerPart = box.isMarkerPart
+        box.children = [child]
     }
 }

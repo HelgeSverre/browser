@@ -153,7 +153,8 @@ extension Engine {
                 availableMain: availableMain,
                 cross: availableCross,
                 height: height,
-                stretched: stretched
+                stretched: stretched,
+                fitsContainer: box.isLegacyFlexbox
             )
             items[index].base = base.size
             // Flexbox §9.7 scales shrink by the inner base size.
@@ -460,7 +461,8 @@ extension Engine {
         availableMain: Double,
         cross: Double,
         height: Double?,
-        stretched: Double?
+        stretched: Double?,
+        fitsContainer: Bool
     ) -> (size: Double, definite: Bool) {
         let box = item.box
         if let basis { return (basis, true) }
@@ -474,11 +476,12 @@ extension Engine {
             ), box.dimension("width", availableMain, percentagesAreAuto: !mainIsDefinite) == nil {
                 return (filled, false)
             }
+            // The items of a legacy box do not shrink, but wrap at its width.
             return flexWidth(
                 of: box,
                 width: availableMain,
                 percentagesAreAuto: !mainIsDefinite,
-                maxContent: true
+                maxContent: !fitsContainer
             )
         }
         if let explicit = box.dimension("height", availableMain, percentagesAreAuto: !mainIsDefinite) {

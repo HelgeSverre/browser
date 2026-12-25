@@ -96,7 +96,7 @@ package struct CSSResolvedStyle {
             "min-block-size": "min-height", "max-block-size": "max-height",
             "overflow-inline": "overflow-x", "overflow-block": "overflow-y",
             "grid-row-gap": "row-gap", "grid-column-gap": "column-gap", "grid-gap": "gap",
-            "word-wrap": "overflow-wrap", "-webkit-appearance": "appearance",
+            "-webkit-appearance": "appearance",
             "-webkit-user-select": "user-select", "-webkit-box-decoration-break": "box-decoration-break",
         ]
         for (logical, side) in [
@@ -329,40 +329,6 @@ package struct CSSResolvedStyle {
             return declared("flex").flatMap { value in
                 CSSParser.flexLonghands(value).first { $0.name == property }?.value
             }
-        case "text-decoration-line", "text-decoration-style", "text-decoration-color",
-            "text-decoration-thickness":
-            guard let value = declared("text-decoration") else { return nil }
-            var parts: [String: [String]] = [:]
-            for token in splitWhitespace(value) {
-                let lower = token.asciiLowercased
-                let part =
-                    switch lower {
-                    case "none", "underline", "overline", "line-through", "blink": "line"
-                    case "solid", "double", "dotted", "dashed", "wavy": "style"
-                    case "auto", "from-font": "thickness"
-                    default: isLengthOrPercentage(token) ? "thickness" : "color"
-                    }
-                parts["text-decoration-" + part, default: []].append(part == "color" ? token : lower)
-            }
-            return parts[property]?.joined(separator: " ")
-        case "list-style-type", "list-style-position", "list-style-image":
-            guard let value = declared("list-style") else { return nil }
-            var type: String?
-            var place: String?
-            var image: String?
-            var nones = 0
-            for token in splitWhitespace(value) {
-                switch token.asciiLowercased {
-                case "none": nones += 1
-                case "inside", "outside": place = token.asciiLowercased
-                case let lower where lower.contains("(") && !lower.hasPrefix("symbols("): image = token
-                default: type = token
-                }
-            }
-            // One `none` applies to whichever of the type and image has no other value.
-            if nones > 0, type == nil { type = "none" }
-            return property == "list-style-type"
-                ? type : property == "list-style-position" ? place : image
         case "column-width", "column-count":
             guard let value = declared("columns") else { return nil }
             let count = splitWhitespace(value).first { Int($0) != nil }
@@ -647,6 +613,7 @@ extension CSSResolvedStyle {
             table-layout text-decoration-skip-ink text-decoration-thickness text-rendering
             text-underline-offset text-underline-position text-wrap-style top touch-action user-select
             width will-change z-index background-size font-kerning font-optical-sizing
+            hyphenate-character
             """
         )
         add(
@@ -668,7 +635,7 @@ extension CSSResolvedStyle {
             align-content align-items animation-direction background-blend-mode column-gap content
             font-feature-settings font-style font-variant font-variation-settings font-variant-caps
             font-variant-east-asian font-variant-ligatures font-variant-numeric font-variant-position
-            justify-content letter-spacing line-break line-height mix-blend-mode overflow-wrap row-gap
+            justify-content letter-spacing line-height mix-blend-mode overflow-wrap row-gap
             scroll-snap-stop transition-behavior unicode-bidi word-break color-scheme container-type
             """
         )
@@ -722,14 +689,18 @@ extension CSSResolvedStyle {
             ("display", "inline"), ("dominant-baseline", "auto"), ("empty-cells", "show"),
             ("flex-wrap", "nowrap"), ("font-family", "serif"), ("font-size", "16px"),
             ("font-synthesis-style", "auto"), ("font-synthesis-weight", "auto"), ("font-weight", "400"),
-            ("font-width", "100%"), ("hyphens", "manual"), ("justify-items", "legacy"),
+            ("font-width", "100%"), ("line-break", "auto"), ("hyphens", "manual"),
+            ("justify-items", "legacy"),
             ("list-style-position", "outside"), ("list-style-type", "disc"),
             ("mask-composite", "add"), ("mask-mode", "match-source"), ("mask-type", "luminance"),
             ("object-fit", "fill"), ("paint-order", "normal"), ("position", "static"),
             ("stroke-linecap", "butt"),
             ("stroke-linejoin", "miter"), ("stroke-miterlimit", "4"), ("stroke-width", "1px"),
             ("tab-size", "8"), ("text-align-last", "auto"), ("text-decoration-style", "solid"),
-            ("text-justify", "auto"), ("text-orientation", "mixed"), ("text-overflow", "clip"),
+            ("-webkit-line-clamp", "none"), ("-webkit-box-orient", "horizontal"),
+            ("-webkit-box-pack", "start"), ("-webkit-box-align", "stretch"), ("-webkit-box-flex", "0"),
+            ("-webkit-box-ordinal-group", "1"), ("text-justify", "auto"), ("text-orientation", "mixed"),
+            ("text-overflow", "clip"),
             ("text-wrap-mode", "wrap"), ("transform-box", "view-box"), ("transform-style", "flat"),
             ("transition-property", "all"), ("vertical-align", "baseline"), ("vector-effect", "none"),
             ("white-space-collapse", "collapse"), ("writing-mode", "horizontal-tb"), ("zoom", "1"),

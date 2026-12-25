@@ -144,7 +144,7 @@ func normalizedBackgroundImages(_ value: String) -> String? {
     return images.isEmpty ? nil : images.joined(separator: ", ")
 }
 
-private func normalizedBackgroundImage(_ token: String) -> String? {
+func normalizedBackgroundImage(_ token: String) -> String? {
     if token.lowercased() == "none" { return "none" }
     guard let start = token.firstIndex(of: "(") else { return nil }
     switch token[..<start].lowercased() {

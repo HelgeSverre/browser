@@ -1395,6 +1395,22 @@ final class BrowserSessionTests: XCTestCase {
         try cache.validate(refresh, for: check("x-new"), now: now + .seconds(6))
         XCTAssertFalse(cache.allows(check("x-other"), now: now + .seconds(6)))
         XCTAssertTrue(cache.allows(check("x-first"), now: now + .seconds(6)))
+
+        // An observed upload also needs a grant for its safelisted method. A server that lists
+        // other methods lets the request through but does not grant one.
+        let forced = CORSPreflight(
+            key: key,
+            method: "POST",
+            headers: [],
+            includeCredentials: false,
+            isForced: true
+        )
+        for (fields, isCached) in [(["access-control-allow-methods": ["PUT"]], false), ([:], true)] {
+            var cache = CORSPreflightCache()
+            let response = Response(data: Data(), url: url, status: 204, mimeType: nil, headers: fields)
+            try cache.validate(response, for: forced, now: now)
+            XCTAssertEqual(cache.allows(forced, now: now), isCached)
+        }
     }
 
     func testRedirectPreflightsUseTheCurrentURLAndTaintedOrigin() async throws {

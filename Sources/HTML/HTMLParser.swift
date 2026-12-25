@@ -870,6 +870,7 @@ final class Builder {
     /// boundaries for all open-element searches.
     private var templateRoots: [TemplateRoot] = []
     private var inertTemplateDepth = 0
+    private var ignoresLineBreak = false
     private var scope: ArraySlice<Node> { stack[(templateRoots.last?.stackIndex ?? 0)...] }
     private var html: Node?
     private var head: Node?
@@ -996,21 +997,37 @@ final class Builder {
             default: initial = false
             }
         }
+        let skipsLineBreak = ignoresLineBreak
+        ignoresLineBreak = false
         switch token {
         case .doctype: break
         case .startTag(let name, let attributes, let selfClosing, let sourceStart):
             let closesItself = selfClosing && (fragmentContext == nil || namespaceForStartTag(name) != .html)
             start(name, attributes, closesItself)
             if let sourceStart, current.tag == name { current.sourceStart = sourceStart }
+            // HTML §13.2.6.4.7. Authors can start the content of these elements on its own line.
+            switch name {
+            case "pre", "listing", "textarea":
+                ignoresLineBreak = current.tag == name && current.namespace == .html
+            default: break
+            }
         case .endTag(let name):
             let closed = current
             end(name)
             if inertTemplateDepth == 0, closed.tag == name, name == "script" || name == "style" {
                 insertion?.completed(closed)
             }
-        case .text(let value): text(value)
+        case .text(let value): text(skipsLineBreak ? withoutLeadingLineBreak(value) : value)
         case .comment(let value): append(makeNode(tag: "#comment", data: value), to: current)
         }
+    }
+
+    /// The input keeps CR LF pairs, which HTML §13.2.3.5 turns into a line feed.
+    private func withoutLeadingLineBreak(_ value: String) -> String {
+        var content = value.utf8[...]
+        if content.first == UInt8(ascii: "\r") { content.removeFirst() }
+        if content.first == UInt8(ascii: "\n") { content.removeFirst() }
+        return String(Substring(content))
     }
 
     private func makeNode(

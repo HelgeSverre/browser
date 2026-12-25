@@ -81,6 +81,26 @@ import Web
         #expect(page.title == "87.5%/expanded/125%/125%/75%")
     }
 
+    @Test func wordWrapNamesTheOverflowWrapProperty() async throws {
+        let page = Page(
+            html: """
+                <p style="word-wrap: anywhere"><span></span></p>
+                <script>
+                const { style } = document.querySelector('p');
+                const computed = getComputedStyle(document.querySelector('span'));
+                const values = [style.cssText, computed.wordWrap, computed.lineBreak, computed.hyphens,
+                  computed.hyphenateCharacter];
+                style.overflowWrap = 'break-word';
+                document.title = values.concat(style.wordWrap, computed.overflowWrap).join('/');
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "overflow-wrap: anywhere;/anywhere/auto/manual/auto/break-word/break-word")
+    }
+
     @Test func boxDecorationBreakNamesKeepTheirDeclarationsAndShareAComputedValue() async throws {
         let page = Page(
             html: """
@@ -449,5 +469,44 @@ import Web
         try await page.prepare(session: BrowserSession())
         #expect(page.diagnostics.isEmpty)
         #expect(page.title == "true,true,true,true,true,true")
+    }
+
+    @Test func listAndCounterStylesResolve() async throws {
+        let page = Page(
+            html: """
+                <style>
+                  li::before { content: counter(a) counters(b, '.', upper-roman) counter(c, decimal) }
+                  li::marker { color: red }
+                </style>
+                <ul id=list style="list-style: square"><li id=item style="counter-increment: a b 2"></ul>
+                <details id=details><summary>s</summary></details>
+                <script>
+                  const read = (element, property, pseudo) => getComputedStyle(element, pseudo)[property];
+                  const results = [
+                    read(list, 'listStyle'), read(item, 'counterIncrement'), read(item, 'counterSet'),
+                    read(item, 'content', '::before'), read(item, 'content', '::marker'),
+                    read(item, 'color', '::marker'), read(item, 'whiteSpace', '::marker'),
+                    read(item, 'display'), read(details.firstChild, 'listStyle'),
+                  ];
+                  list.style.listStyle = 'none';
+                  results.push(list.style.cssText, read(item, 'listStyleType'));
+                  document.title = results.join(' | ');
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(
+            session: BrowserSession(),
+            viewport: .init(size: CGSize(width: 200, height: 100))
+        )
+        #expect(
+            page.title.components(separatedBy: " | ") == [
+                "square", "a 1 b 2", "none",
+                #"counter(a) counters(b, ".", upper-roman) counter(c)"#, "normal",
+                "rgb(255, 0, 0)", "pre", "list-item", "inside disclosure-closed",
+                "list-style: none;", "none",
+            ]
+        )
     }
 }

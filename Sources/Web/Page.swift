@@ -348,7 +348,10 @@ public final class Page {
                     hiddenStyleRoots.contains(ObjectIdentifier($0))
                 }
             }
-            inherited = sheet.style(for: sheet.match(node, pseudoElement: pseudoElement), inheriting: origin)
+            inherited = sheet.style(
+                for: sheet.match(node, pseudoElement: pseudoElement),
+                inheriting: pseudoElement == "marker" ? styleInheritedByMarker(from: origin) : origin
+            )
             if pseudoElement == "before" || pseudoElement == "after" {
                 let parent = origin["display"] ?? "inline"
                 let position = inherited["position"] ?? "static"
@@ -524,6 +527,7 @@ public final class Page {
             )
         )
         location.windowDocument = windowDocument
+        location.document = document
         interaction.notifyActivation = { [weak self] input in
             guard let self else { return }
             windowDocument.notifyActivation(input, at: frameClock())
@@ -1626,6 +1630,7 @@ public final class Page {
             guard let self else { return }
             network.timing?.mark(.domInteractive, at: frameClock())
             bridge?.readyState = .interactive
+            location.indicateTarget()
             try document.dispatchEvent(DOMEvent(type: "readystatechange"))
         }
         if pendingFrameScripts.isEmpty { try await runTask(using: bridge, session: session, interactive) }
@@ -1936,6 +1941,8 @@ public final class Page {
         var refreshedLayout: ObjectIdentifier?
         package let styleAttributesChanged: Bool
         package let userActions: UserActionState
+        /// Fields whose text, selection or marked range changed.
+        var editedTextControls: Set<ObjectIdentifier> = []
         package let focus: FocusChange?
         package let canceled: Bool
         package let handledKeyboardActivation: Bool
@@ -1961,6 +1968,7 @@ public final class Page {
             let repaint = needsPaint || history.map { $0.current?.url != sourceEntry?.url } == true
             guard let current = layout else {
                 return styleAttributesChanged || animatedStylesChanged || repaint
+                    || !editedTextControls.isEmpty
             }
             var dirty = repaint
             if styleAttributesChanged {
@@ -1977,6 +1985,10 @@ public final class Page {
                 case .unchanged: break
                 case .paint, .rebuild: dirty = true
                 }
+            }
+            if !editedTextControls.isEmpty {
+                current.reflowTextControls(editedTextControls)
+                dirty = true
             }
             return current.updateUserActions(userActions) || dirty
         }
@@ -2535,6 +2547,7 @@ public final class Page {
             animationTickImpact: tickImpact,
             styleAttributesChanged: styleAttributesChanged,
             userActions: changes,
+            editedTextControls: document.takeEditedTextControls(),
             focus: focus,
             canceled: false,
             handledKeyboardActivation: false,
@@ -2703,6 +2716,7 @@ public final class Page {
             refreshedLayout: refreshedLayout,
             styleAttributesChanged: styleAttributesChanged,
             userActions: outcome.changes,
+            editedTextControls: document.takeEditedTextControls(),
             focus: focus,
             canceled: outcome.canceled,
             handledKeyboardActivation: outcome.handledKeyboardActivation,
@@ -2770,8 +2784,14 @@ public final class Page {
         let old = url
         location.history.commit(target.url, replacing: target, restoring: true)
         location.restoreScroll()
+        location.indicateTarget()
         scripts?.history.didTraverse(from: old)
         return true
+    }
+
+    /// The host can navigate within the document between tasks. Restyle a layout that it retains.
+    package func restyleTarget(in layout: LayoutEngine?) {
+        _ = layout?.updateUserActions(interaction.takePendingChanges())
     }
 
     private func loadAssets(using resources: Resources, viewport: LayoutViewport?, policy: ScriptPolicy)
@@ -3125,7 +3145,9 @@ public final class Page {
         result: Result<Response, Error>,
         using bridge: ScriptBridge
     ) throws {
-        guard node.nodeDocument === document, scripts === bridge else { return }
+        guard let options = bridge.loader.takeScriptOptions(for: node),
+            node.nodeDocument === document, scripts === bridge
+        else { return }
         switch result {
         case .failure(let error):
             recordScriptLoadFailure(error)
@@ -3136,7 +3158,8 @@ public final class Page {
                     try bridge.evaluate(
                         String(decoding: response.data, as: UTF8.self),
                         sourceName: response.url.absoluteString,
-                        sourceStart: bridge.scriptStart(response)
+                        sourceStart: bridge.scriptStart(response),
+                        options: options
                     )
                 }
             }
@@ -3198,19 +3221,23 @@ public final class Page {
                 bridge.processImportMap(script)
                 return true
             }
-            guard bridge.policy.allowsInlineScript(nonce: script.nonce, source: source) else {
+            guard bridge.policy.allowsInlineScript(source, options: script.options) else {
                 record(.scriptPolicyRejected)
                 bridge.reportInlineViolation(
                     of: "script-src-elem",
                     source: source,
-                    nonce: script.nonce,
+                    options: script.options,
                     element: node
                 )
                 return true
             }
             bridge.runWithCheckpoint(at: node) {
                 performScriptOperation {
-                    try bridge.evaluate(source, sourceName: bridge.documentBaseURL?.href)
+                    try bridge.evaluate(
+                        source,
+                        sourceName: bridge.documentBaseURL?.href,
+                        options: script.options
+                    )
                 }
             }
         default:
@@ -3351,12 +3378,12 @@ public final class Page {
                 return
             }
         case .inline(let text):
-            guard policy.allowsInlineScript(nonce: script.nonce, source: text) else {
+            guard policy.allowsInlineScript(text, options: script.options) else {
                 record(.scriptPolicyRejected)
                 bridge.reportInlineViolation(
                     of: "script-src-elem",
                     source: text,
-                    nonce: script.nonce,
+                    options: script.options,
                     element: node
                 )
                 return
@@ -3371,7 +3398,12 @@ public final class Page {
             try withInsertionPoint(insertion, of: bridge) {
                 bridge.runWithCheckpoint(at: node) {
                     performScriptOperation {
-                        try bridge.evaluate(source, sourceName: sourceName, sourceStart: start)
+                        try bridge.evaluate(
+                            source,
+                            sourceName: sourceName,
+                            sourceStart: start,
+                            options: script.options
+                        )
                     }
                 }
                 if script.isExternal { try node.dispatchEvent(DOMEvent(type: "load")) }
@@ -3409,8 +3441,7 @@ public final class Page {
             let identity = try prepared.get()
             try await moduleLoader.prepareDependencies(
                 of: identity,
-                integrity: script.integrity,
-                nonce: script.nonce,
+                options: script.options,
                 credentials: credentials,
                 policy: policy,
                 resources: &resources
