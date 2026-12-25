@@ -1,18 +1,29 @@
 import CoreGraphics
 import Foundation
 
-/// A `@property` custom property registration (CSS Properties and Values API Level 1).
-struct PropertyRegistration: Sendable, Equatable {
+/// A `@property` or `CSS.registerProperty()` custom property registration
+/// (CSS Properties and Values API Level 1).
+package struct PropertyRegistration: Sendable, Equatable {
     let syntax: PropertySyntax
     let inherits: Bool
     let initialValue: String?
 
     init?(syntax rawSyntax: String, inherits: Bool, initialValue rawInitial: String?) {
         guard let syntax = PropertySyntax(quoted: rawSyntax) else { return nil }
+        self.init(parsedSyntax: syntax, inherits: inherits, initialValue: rawInitial)
+    }
+
+    package init?(unquotedSyntax rawSyntax: String, inherits: Bool, initialValue rawInitial: String?) {
+        guard let syntax = PropertySyntax(unquoted: rawSyntax) else { return nil }
+        self.init(parsedSyntax: syntax, inherits: inherits, initialValue: rawInitial)
+    }
+
+    private init?(parsedSyntax syntax: PropertySyntax, inherits: Bool, initialValue rawInitial: String?) {
         self.syntax = syntax
         self.inherits = inherits
         switch syntax {
         case .universal:
+            if let rawInitial, !Self.hasValidUniversalValue(rawInitial) { return nil }
             initialValue = rawInitial
         case .typed:
             guard let rawInitial,
@@ -20,6 +31,71 @@ struct PropertyRegistration: Sendable, Equatable {
             else { return nil }
             initialValue = normalized
         }
+    }
+
+    /// Validates a `<custom-property-name>` for `CSS.registerProperty()`.
+    package static func isValidCustomPropertyName(_ name: String) -> Bool {
+        guard name.hasPrefix("--"), name.count > 2 else { return false }
+        return name.unicodeScalars.dropFirst(2).allSatisfy {
+            $0 == "-" || $0 == "_" || $0.properties.isAlphabetic || ($0 >= "0" && $0 <= "9")
+                || $0.value >= 0x80
+        }
+    }
+
+    /// Validates that a universal (`"*"`) `initialValue` has balanced blocks
+    /// and valid strings (no bad-string tokens or unmatched delimiters).
+    package static func hasValidUniversalValue(_ raw: String) -> Bool {
+        var brackets: [Character] = []
+        var quote: Character?
+        var inComment = false
+        let chars = Array(raw)
+        var i = 0
+        while i < chars.count {
+            let c = chars[i]
+            if inComment {
+                if c == "*", i + 1 < chars.count, chars[i + 1] == "/" {
+                    inComment = false
+                    i += 2
+                } else {
+                    i += 1
+                }
+                continue
+            }
+            if let q = quote {
+                if c == "\\" {
+                    i += 2
+                    continue
+                }
+                if c == "\n" || c == "\r" || c == "\u{000C}" {
+                    return false
+                }
+                if c == q { quote = nil }
+                i += 1
+                continue
+            }
+            if c == "/", i + 1 < chars.count, chars[i + 1] == "*" {
+                inComment = true
+                i += 2
+                continue
+            }
+            if c == "\\" {
+                i += 2
+                continue
+            }
+            switch c {
+            case "\"", "'":
+                quote = c
+            case "(": brackets.append(")")
+            case "[": brackets.append("]")
+            case "{": brackets.append("}")
+            case ")", "]", "}":
+                guard brackets.popLast() == c else { return false }
+            default:
+                break
+            }
+            i += 1
+        }
+        return quote == nil && brackets.isEmpty
     }
 
     func normalizedValue(_ raw: String, computationallyIndependent: Bool = false) -> String? {
@@ -34,18 +110,18 @@ struct PropertyRegistration: Sendable, Equatable {
     }
 }
 
-enum PropertySyntax: Sendable, Equatable {
+package enum PropertySyntax: Sendable, Equatable {
     case universal
     case typed([Component])
 
-    struct Component: Sendable, Equatable {
-        enum Multiplier: Sendable, Equatable {
+    package struct Component: Sendable, Equatable {
+        package enum Multiplier: Sendable, Equatable {
             case single
             case spaceList
             case commaList
         }
 
-        enum Kind: Sendable, Equatable {
+        package enum Kind: Sendable, Equatable {
             case length
             case number
             case percentage
@@ -72,7 +148,11 @@ enum PropertySyntax: Sendable, Equatable {
         guard raw.count >= 2, let quote = raw.first, quote == "\"" || quote == "'", raw.last == quote else {
             return nil
         }
-        let inner = raw.dropFirst().dropLast().trimmingCharacters(in: .cssWhitespace)
+        self.init(unquoted: String(raw.dropFirst().dropLast()))
+    }
+
+    package init?(unquoted raw: String) {
+        let inner = raw.trimmingCharacters(in: .cssWhitespace)
         guard !inner.isEmpty else { return nil }
         if inner == "*" {
             self = .universal

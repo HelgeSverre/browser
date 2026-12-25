@@ -120,7 +120,117 @@ struct OutlineTests {
         }
         #expect(result.overridesNativeFocus.contains(id("solid")))
         #expect(result.overridesNativeFocus.contains(id("none")))
-        #expect(!result.overridesNativeFocus.contains(id("dashed")))
+        #expect(result.overridesNativeFocus.contains(id("dashed")))
         #expect(!result.overridesNativeFocus.contains(id("color")))
+    }
+
+    @Test func allBorderStylesPaintDistinctly() {
+        func commands(for style: String, width: String = "6px", color: String = "#808080") -> [DrawCommand] {
+            LayoutEngine.render(
+                HTMLParser.parse("<body><div></div></body>"),
+                css: "body { margin:0 } div { width:40px; height:40px; border:\(width) \(style) \(color) }",
+                viewport: CGSize(width: 80, height: 80)
+            ).displayList.commands
+        }
+        // Double >= 3px draws two separate strokes; < 3px falls back to one solid stroke.
+        let doubleStrokes = commands(for: "double").compactMap { command -> (CGRect, Double)? in
+            if case .stroke(let rect, _, let width, _) = command { return (rect, width) }
+            return nil
+        }
+        #expect(doubleStrokes.count == 2)
+        #expect(doubleStrokes[0].1 == 2 && doubleStrokes[1].1 == 2)
+        #expect(doubleStrokes[1].0 == doubleStrokes[0].0.insetBy(dx: 4, dy: 4))
+
+        let thinDouble = commands(for: "double", width: "2px").filter {
+            if case .stroke = $0 { return true }
+            return false
+        }
+        #expect(thinDouble.count == 1)
+
+        // Groove/ridge draw two concentric shaded rings with opposite shading; inset/outset draw one.
+        func topStripColor(_ commands: [DrawCommand]) -> Color? {
+            commands.compactMap { command -> Color? in
+                if case .fill(let rect, let color, _) = command, rect.minY == 0, rect.width < 80 {
+                    return color
+                }
+                return nil
+            }.first
+        }
+        let inset = commands(for: "inset")
+        let outset = commands(for: "outset")
+        #expect(topStripColor(inset) != topStripColor(outset))
+
+        let groove = commands(for: "groove")
+        let ridge = commands(for: "ridge")
+        #expect(groove.count > inset.count)
+        #expect(topStripColor(groove) == topStripColor(inset))
+        #expect(topStripColor(ridge) == topStripColor(outset))
+
+        // Black and white remain visibly shaded on inset borders.
+        let blackInsetTop = topStripColor(commands(for: "inset", color: "#000000"))
+        let blackOutsetTop = topStripColor(commands(for: "outset", color: "#000000"))
+        #expect(blackInsetTop != blackOutsetTop)
+        let whiteInsetTop = topStripColor(commands(for: "inset", color: "#ffffff"))
+        let whiteOutsetTop = topStripColor(commands(for: "outset", color: "#ffffff"))
+        #expect(whiteInsetTop != whiteOutsetTop)
+    }
+
+    @Test func allOutlineStylesPaintDistinctlyAndSupportInline() {
+        func commands(for style: String, width: String = "6px") -> [DrawCommand] {
+            Array(
+                LayoutEngine.render(
+                    HTMLParser.parse("<body><div></div></body>"),
+                    css:
+                        "body { margin:0 } div { margin:16px; width:40px; height:40px; outline:\(width) \(style) #808080 }",
+                    viewport: CGSize(width: 100, height: 100)
+                ).displayList.commands.dropFirst()
+            )
+        }
+        let solid = commands(for: "solid")
+        let dotted = commands(for: "dotted")
+        let dashed = commands(for: "dashed")
+        let double = commands(for: "double")
+        let groove = commands(for: "groove")
+        let ridge = commands(for: "ridge")
+        let inset = commands(for: "inset")
+        let outset = commands(for: "outset")
+        let auto = commands(for: "auto")
+
+        func topColor(_ commands: [DrawCommand]) -> Color? {
+            commands.compactMap { command -> Color? in
+                if case .fill(let rect, let color, _) = command, rect.minY == 10 { return color }
+                return nil
+            }.first
+        }
+        #expect(solid.count == 1)
+        #expect(dotted.count > 4)
+        #expect(dashed.count > 4)
+        #expect(double.count == 2)
+        #expect(groove.count > inset.count)
+        #expect(ridge.count > outset.count)
+        #expect(topColor(inset) != topColor(outset))
+        #expect(topColor(groove) != topColor(ridge))
+        #expect(auto.count == 2)
+        let autoColors = auto.compactMap { command -> Color? in
+            if case .stroke(_, let color, _, _) = command { return color }
+            return nil
+        }
+        #expect(autoColors.count == 2)
+        #expect(autoColors[0].w < autoColors[1].w)
+
+        // Inline non-solid outline paints across wrapped fragments.
+        let inlineResult = LayoutEngine.render(
+            HTMLParser.parse("<body><span>alpha beta gamma delta</span></body>"),
+            css:
+                "body { margin:0; font:16px/20px monospace } span { outline:2px dashed #ff0000 }",
+            viewport: CGSize(width: 80, height: 100)
+        )
+        let dashYs = Set(
+            inlineResult.displayList.commands.compactMap { command -> CGFloat? in
+                if case .fill(let rect, Color(1, 0, 0, 1), _) = command { return rect.minY }
+                return nil
+            }
+        )
+        #expect(dashYs.count > 2)
     }
 }

@@ -28,10 +28,12 @@ extension Box {
         let corner = type == .radio ? radius : side / 5
         if type == .checkbox, marked {
             commands.append(.fill(rect, ink, radius: corner))
+            let useDarkMark = !node.isDisabledFormControl && ink.relativeLuminance > 0.35
             if mixed {
                 let bar = rect.insetBy(dx: side / 5, dy: side * 0.42)
-                commands.append(.fill(bar, paper, radius: bar.height / 2))
-            } else if let mark = Self.checkmark {
+                let markColor = useDarkMark ? Color(0, 0, 0, 1) : paper
+                commands.append(.fill(bar, markColor, radius: bar.height / 2))
+            } else if let mark = useDarkMark ? Self.darkCheckmark : Self.lightCheckmark {
                 commands.append(.image(mark, rect))
             }
             return
@@ -48,7 +50,10 @@ extension Box {
         }
     }
 
-    private static let checkmark: CGImage? = {
+    private static let lightCheckmark = makeCheckmark(gray: 1)
+    private static let darkCheckmark = makeCheckmark(gray: 0)
+
+    private static func makeCheckmark(gray: CGFloat) -> CGImage? {
         guard
             let context = CGContext(
                 data: nil,
@@ -60,7 +65,7 @@ extension Box {
                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
             )
         else { return nil }
-        context.setStrokeColor(gray: 1, alpha: 1)
+        context.setStrokeColor(gray: gray, alpha: 1)
         context.setLineCap(.round)
         context.setLineJoin(.round)
         context.setLineWidth(9)
@@ -69,5 +74,15 @@ extension Box {
         context.addLine(to: CGPoint(x: 50, y: 46))
         context.strokePath()
         return context.makeImage()
-    }()
+    }
+}
+
+extension Color {
+    /// WCAG 2.1 relative luminance of an opaque sRGB color in `0...1`.
+    fileprivate var relativeLuminance: Float {
+        func linearize(_ channel: Float) -> Float {
+            channel <= 0.04045 ? channel / 12.92 : pow((channel + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * linearize(x) + 0.7152 * linearize(y) + 0.0722 * linearize(z)
+    }
 }

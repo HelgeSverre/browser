@@ -189,6 +189,136 @@ struct InlineTests {
         #expect(radii == expected)
     }
 
+    @Test func tabSizeAdvancesTabStopsInMeasurementLayoutAndPaint() throws {
+        func glyphX(_ html: String, css: String) -> [(text: String, x: Double)] {
+            let result = LayoutEngine.render(
+                HTMLParser.parse("<!doctype html>" + html),
+                css: "body { margin:0 } pre { margin:0; font:16px/20px Menlo }" + css,
+                viewport: CGSize(width: 400, height: 100)
+            )
+            return result.displayList.commands.compactMap { command in
+                if case .text(let text, _, _, let origin, _) = command {
+                    return (text, origin.x)
+                }
+                return nil
+            }
+        }
+
+        // Fixed length tab stop: "a" starts at 0, tab snaps to 40px, second tab snaps to 80px.
+        let lengthTabs = glyphX("<pre>a\t\tb</pre>", css: "pre { tab-size: 40px }")
+        #expect(!lengthTabs.contains { $0.text.contains("\t") })
+        let bLength = try #require(lengthTabs.first { $0.text == "b" })
+        #expect(abs(bLength.x - 80) < 0.01)
+
+        // Exact multiple advances one full stop: width of "X" is < 40, tab1 -> 40, two tabs from 0 -> 80.
+        let leadingTabs = glyphX("<pre>\t\tZ</pre>", css: "pre { tab-size: 40px }")
+        let zLeading = try #require(leadingTabs.first { $0.text == "Z" })
+        #expect(abs(zLeading.x - 80) < 0.01)
+
+        // tab-size: 0 collapses tab advance to zero.
+        let zeroTab = glyphX("<pre>a\tb</pre>", css: "pre { tab-size: 0 }")
+        let zeroPlain = glyphX("<pre>ab</pre>", css: "pre { tab-size: 0 }")
+        let zeroAb = try #require(zeroPlain.first)
+        let zeroB = try #require(zeroTab.first { $0.text == "b" })
+        #expect(zeroB.x < zeroAb.x + 20)
+
+        // Number tab sizes: default 8 is strictly wider than 4, and inherits into inline span.
+        let default8 = try #require(glyphX("<pre>a\tb</pre>", css: "").first { $0.text == "b" })
+        let custom4 = try #require(
+            glyphX("<pre>a\t<span>b</span></pre>", css: "pre { tab-size: 4 }").first { $0.text == "b" }
+        )
+        #expect(default8.x > custom4.x)
+        #expect(abs(default8.x - custom4.x * 2) < 0.5)
+
+        // Measured preferred width matches length-based tab stop position for pre-wrap and break-spaces.
+        for mode in ["pre", "pre-wrap", "break-spaces"] {
+            let doc = HTMLParser.parse("<!doctype html><pre>\t\tX</pre>")
+            let engine = LayoutEngine(
+                doc,
+                css:
+                    "body { margin:0 } pre { margin:0; display:inline-block; white-space:\(mode); tab-size:40px; font:16px/20px Menlo }",
+                viewport: CGSize(width: 400, height: 100),
+                images: [:],
+                fonts: [:]
+            )
+            let pre = try #require(doc.descendants.first { $0.tag == "pre" })
+            let frame = try #require(engine.paint(scroll: 0).frames[ObjectIdentifier(pre)])
+            #expect(frame.width > 80 && frame.width < 100)
+        }
+    }
+
+    @Test func inlineBoxShadowPaintsOuterAndInsetFragments() throws {
+        // Inline box with only box-shadow (no background, border, padding, or margin).
+        let bareResult = LayoutEngine.render(
+            HTMLParser.parse("<div><span>hi</span></div>"),
+            css:
+                "body { margin:0 } div { font:16px/20px Menlo } span { box-shadow: 2px 3px 0 #ff0000, inset 0 1px 0 #0000ff }",
+            viewport: CGSize(width: 200, height: 100)
+        )
+        let bareShadows = bareResult.displayList.commands.compactMap { command -> BoxShadow? in
+            if case .shadow(let shadow) = command { return shadow }
+            return nil
+        }
+        #expect(bareShadows.count == 2)
+        #expect(bareShadows.contains { !$0.inset && $0.offset == CGSize(width: 2, height: 3) })
+        #expect(bareShadows.contains { $0.inset && $0.offset == CGSize(width: 0, height: 1) })
+
+        for mode in ["slice", "clone"] {
+            let result = LayoutEngine.render(
+                HTMLParser.parse("<div><span>ab<br>cd</span></div>"),
+                css: """
+                    body { margin: 0 }
+                    div { font: 16px/20px Menlo }
+                    span {
+                        background: #eeeeee;
+                        border: 4px solid #000000;
+                        border-radius: 6px;
+                        box-shadow: 2px 4px 0 #ff0000, inset 1px 2px 0 #00ff00;
+                        box-decoration-break: \(mode);
+                    }
+                    """,
+                viewport: CGSize(width: 200, height: 100)
+            )
+            let commands = result.displayList.commands
+            let outerIndices = commands.indices.filter {
+                if case .shadow(let s) = commands[$0], !s.inset { return true }
+                return false
+            }
+            let bgIndices = commands.indices.filter {
+                if case .fill(_, let color, _) = commands[$0], abs(color.x - 0.933) < 0.01 { return true }
+                return false
+            }
+            let insetIndices = commands.indices.filter {
+                if case .shadow(let s) = commands[$0], s.inset { return true }
+                return false
+            }
+            #expect(outerIndices.count == 2)
+            #expect(bgIndices.count == 2)
+            #expect(insetIndices.count == 2)
+            // Per fragment: outer shadow -> background -> inset shadow.
+            for index in 0..<2 {
+                #expect(outerIndices[index] < bgIndices[index])
+                #expect(bgIndices[index] < insetIndices[index])
+            }
+            if case .shadow(let firstOuter) = commands[outerIndices[0]],
+                case .shadow(let firstInset) = commands[insetIndices[0]],
+                case .shadow(let secondOuter) = commands[outerIndices[1]],
+                case .shadow(let secondInset) = commands[insetIndices[1]]
+            {
+                // First fragment always has left/top/bottom border; right border is omitted on slice.
+                #expect(firstInset.box.minX - firstOuter.box.minX == 4)
+                #expect(firstOuter.box.maxX - firstInset.box.maxX == (mode == "slice" ? 0 : 4))
+                #expect(firstInset.box.minY - firstOuter.box.minY == 4)
+                // Second fragment always has right/top/bottom border; left border is omitted on slice.
+                #expect(secondInset.box.minX - secondOuter.box.minX == (mode == "slice" ? 0 : 4))
+                #expect(secondOuter.box.maxX - secondInset.box.maxX == 4)
+                #expect(secondInset.box.minY - secondOuter.box.minY == 4)
+            } else {
+                Issue.record("expected shadow commands for both fragments")
+            }
+        }
+    }
+
     @Test(arguments: [
         ("ltr", "slice", [(0.0, 160.0), (-60.0, 160.0)], [70.0]),
         ("rtl", "slice", [(80.0, 160.0), (140.0, 160.0)], [210.0]),
@@ -427,6 +557,149 @@ struct InlineTests {
         #expect(result.frames[ObjectIdentifier(shadowMeter)]?.size == CGSize(width: 80, height: 16))
         // Fallback text inside <progress> and <meter> must not be painted.
         #expect(result.displayList.commands.allSatisfy { if case .text = $0 { false } else { true } })
+    }
+
+    @Test func progressAndMeterPaintBarsWithAccentColorAndRTL() throws {
+        let document = HTMLParser.parse(
+            """
+            <progress id="det" value="25" max="100" style="width:100px;height:16px;accent-color:red"></progress>
+            <progress id="indet" style="width:100px;height:16px;accent-color:blue"></progress>
+            <progress id="rtl" value="40" max="100" style="width:100px;height:16px;direction:rtl;accent-color:red"></progress>
+            <progress id="none" value="50" max="100" style="width:100px;height:16px;appearance:none"></progress>
+            <meter id="opt" min="0" max="100" low="30" high="70" optimum="20" value="20" style="width:100px;height:16px"></meter>
+            <meter id="sub" min="0" max="100" low="30" high="70" optimum="20" value="50" style="width:100px;height:16px"></meter>
+            <meter id="bad" min="0" max="100" low="30" high="70" optimum="20" value="80" style="width:100px;height:16px"></meter>
+            <meter id="acc" min="0" max="100" low="30" high="70" optimum="20" value="80" style="width:100px;height:16px;accent-color:blue"></meter>
+            <meter id="mrtl" value="0.25" style="width:100px;height:16px;direction:rtl;accent-color:red"></meter>
+            <meter id="mnone" value="0.5" style="width:100px;height:16px;-webkit-appearance:none"></meter>
+            """
+        )
+        let result = LayoutEngine.render(
+            document,
+            css: "body { margin: 0 } progress, meter { display: block }",
+            viewport: CGSize(width: 200, height: 300)
+        )
+        func frame(_ id: String) throws -> CGRect {
+            let node = try #require(document.descendants.first { $0["id"] == id })
+            return try #require(result.frames[ObjectIdentifier(node)])
+        }
+        func fills(in rect: CGRect) -> [(CGRect, SIMD4<Float>)] {
+            result.displayList.commands.compactMap { command in
+                guard case .fill(let r, let color, _) = command, rect.contains(CGPoint(x: r.midX, y: r.midY)),
+                    color != SIMD4<Float>(repeating: 1)
+                else { return nil }
+                return (r, color)
+            }
+        }
+        let red = SIMD4<Float>(1, 0, 0, 1)
+        let blue = SIMD4<Float>(0, 0, 1, 1)
+
+        let detFills = fills(in: try frame("det"))
+        try #require(detFills.count == 2)
+        #expect(detFills[0].0.width == 100)
+        #expect(detFills[1].0.width == 25)
+        #expect(detFills[1].0.minX == detFills[0].0.minX)
+        #expect(detFills[1].1 == red)
+
+        let indetFills = fills(in: try frame("indet"))
+        try #require(indetFills.count == 2)
+        #expect(indetFills[1].0.width == 30)
+        #expect(indetFills[1].1 == blue)
+
+        let rtlFills = fills(in: try frame("rtl"))
+        try #require(rtlFills.count == 2)
+        #expect(rtlFills[1].0.width == 40)
+        #expect(rtlFills[1].0.maxX == rtlFills[0].0.maxX)
+
+        #expect(fills(in: try frame("none")).isEmpty)
+        #expect(fills(in: try frame("mnone")).isEmpty)
+
+        let optBar = try #require(fills(in: try frame("opt")).last)
+        let subBar = try #require(fills(in: try frame("sub")).last)
+        let badBar = try #require(fills(in: try frame("bad")).last)
+        #expect(optBar.0.width == 20)
+        #expect(subBar.0.width == 50)
+        #expect(badBar.0.width == 80)
+        // Optimum is green-dominant, suboptimum is warm (red & green > blue), even-less-good is red-dominant.
+        #expect(optBar.1.y > optBar.1.x && optBar.1.y > optBar.1.z)
+        #expect(subBar.1.x > subBar.1.z && subBar.1.y > subBar.1.z)
+        #expect(badBar.1.x > badBar.1.y && badBar.1.x > badBar.1.z)
+
+        let accBar = try #require(fills(in: try frame("acc")).last)
+        #expect(accBar.1 == blue)
+
+        let mrtlFills = fills(in: try frame("mrtl"))
+        try #require(mrtlFills.count == 2)
+        #expect(mrtlFills[1].0.width == 25)
+        #expect(mrtlFills[1].0.maxX == mrtlFills[0].0.maxX)
+        #expect(mrtlFills[1].1 == red)
+    }
+
+    @Test func checkboxesChooseContrastingMarkAndDashColorForAccentColor() throws {
+        let document = HTMLParser.parse(
+            """
+            <input id="light" type="checkbox" checked style="accent-color:#ffff00">
+            <input id="dark" type="checkbox" checked style="accent-color:#000080">
+            <input id="default" type="checkbox" checked>
+            <input id="indet-light" type="checkbox" style="accent-color:#ffff00">
+            <input id="indet-dark" type="checkbox" style="accent-color:#000080">
+            """
+        )
+        let inputs = document.descendants.filter { $0.tag == "input" }
+        inputs[3].inputIndeterminate = true
+        inputs[4].inputIndeterminate = true
+        let result = LayoutEngine.render(
+            document,
+            css: "body { margin: 0 } input { display: block; margin: 0 }",
+            viewport: CGSize(width: 100, height: 200)
+        )
+        func frame(_ index: Int) throws -> CGRect {
+            try #require(result.frames[ObjectIdentifier(inputs[index])])
+        }
+        func checkmarkPixel(_ index: Int) throws -> UInt8 {
+            let rect = try frame(index)
+            let image = try #require(
+                result.displayList.commands.compactMap { command -> CGImage? in
+                    guard case .image(let img, let dest, _) = command,
+                        rect.contains(CGPoint(x: dest.midX, y: dest.midY))
+                    else { return nil }
+                    return img
+                }.first
+            )
+            // Sample the lower vertex of the checkmark stroke at (27, 18) in the 64x64 bitmap (flipped y = 45).
+            var pixel: [UInt8] = [0, 0, 0, 0]
+            let context = try #require(
+                CGContext(
+                    data: &pixel,
+                    width: 1,
+                    height: 1,
+                    bitsPerComponent: 8,
+                    bytesPerRow: 4,
+                    space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                )
+            )
+            context.draw(image, in: CGRect(x: -27, y: -18, width: 64, height: 64))
+            #expect(pixel[3] > 200)
+            return pixel[0]
+        }
+        func dashColor(_ index: Int) throws -> SIMD4<Float> {
+            let rect = try frame(index)
+            return try #require(
+                result.displayList.commands.compactMap { command -> SIMD4<Float>? in
+                    guard case .fill(let r, let color, _) = command,
+                        rect.contains(CGPoint(x: r.midX, y: r.midY)),
+                        r.height < rect.height / 2
+                    else { return nil }
+                    return color
+                }.first
+            )
+        }
+        #expect(try checkmarkPixel(0) == 0)
+        #expect(try checkmarkPixel(1) == 255)
+        #expect(try checkmarkPixel(2) == 255)
+        #expect(try dashColor(3) == SIMD4(0, 0, 0, 1))
+        #expect(try dashColor(4) == SIMD4(1, 1, 1, 1))
     }
 
     @Test func dateColorFileAndNumericInputsUseDefaultSizesAndYieldToAuthorOverrides() throws {

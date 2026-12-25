@@ -1625,6 +1625,51 @@ struct GridTests {
         #expect(pos3.frame.width == 30 && pos3.frame.height == 24)
     }
 
+    @Test func gridAutoMarginsAbsorbFreeSpaceAndSuppressStretch() throws {
+        let document = HTMLParser.parse(
+            """
+            <!DOCTYPE html>
+            <html><body>
+              <div id="grid">
+                <div id="center"></div>
+                <div id="end-x"></div>
+                <div id="end-y"></div>
+                <div id="auto-size">hi</div>
+                <div id="overflow"></div>
+              </div>
+            </body></html>
+            """
+        )
+        let css = """
+            body { margin: 0; }
+            #grid { display: grid; grid-template-columns: repeat(5, 100px); grid-auto-rows: 80px; }
+            #center { width: 40px; height: 20px; margin: auto; justify-self: start; align-self: start; }
+            #end-x { width: 40px; height: 20px; margin-left: auto; margin-right: 10px; justify-self: start; }
+            #end-y { width: 40px; height: 20px; margin-top: auto; margin-bottom: 5px; align-self: start; }
+            #auto-size { margin: auto; }
+            #overflow { width: 130px; height: 90px; margin: auto; }
+            """
+        let result = LayoutEngine.render(document, css: css, viewport: CGSize(width: 600, height: 200))
+        func frame(_ id: String) throws -> CGRect {
+            let node = try #require(document.descendants.first { $0["id"] == id })
+            return try #require(result.frames[ObjectIdentifier(node)])
+        }
+
+        // Dual-axis auto margins center inside (0, 0, 100, 80), beating justify-self/align-self: start.
+        #expect(try frame("center") == CGRect(x: 30, y: 30, width: 40, height: 20))
+        // Single-side margin-left: auto pushes against margin-right: 10px in cell (100, 0, 100, 80).
+        #expect(try frame("end-x") == CGRect(x: 150, y: 0, width: 40, height: 20))
+        // Single-side margin-top: auto pushes against margin-bottom: 5px in cell (200, 0, 100, 80).
+        #expect(try frame("end-y") == CGRect(x: 200, y: 55, width: 40, height: 20))
+        // Auto margins suppress stretch on both axes when width/height are auto.
+        let autoSized = try frame("auto-size")
+        #expect(autoSized.width < 100 && autoSized.height < 80)
+        #expect(abs((autoSized.minX - 300) - (400 - autoSized.maxX)) <= 1)
+        #expect(abs(autoSized.minY - (80 - autoSized.maxY)) <= 1)
+        // Negative free space collapses auto margins to 0 without shifting negative.
+        #expect(try frame("overflow") == CGRect(x: 400, y: 0, width: 130, height: 90))
+    }
+
     private func makeEngine() -> Engine {
         Engine(
             viewport: CGSize(width: 400, height: 300),

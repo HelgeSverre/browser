@@ -254,11 +254,17 @@ extension CSSParser {
                 } else {
                     return []
                 }
-            } else if basis == nil,
-                token.lowercased() == "auto" || token.lowercased() == "content"
-                    || isLengthOrPercentage(token, allowNegative: false)
-            {
-                basis = token
+            } else if basis == nil {
+                let tokenLower = token.asciiLowercased
+                if CSSPropertyValue.flexBasisKeywords.contains(tokenLower) {
+                    basis = tokenLower
+                } else if let fit = CSSPropertyValue.fitContentValue(token) {
+                    basis = fit
+                } else if isLengthOrPercentage(token, allowNegative: false) {
+                    basis = token
+                } else {
+                    return []
+                }
             } else {
                 return []
             }
@@ -338,6 +344,12 @@ private let transitionShorthandMap: [String: [String]] = [
         "border-top-width", "border-top-style", "border-top-color",
         "border-bottom-width", "border-bottom-style", "border-bottom-color",
     ],
+    "border-inline-width": ["border-left-width", "border-right-width"],
+    "border-inline-style": ["border-left-style", "border-right-style"],
+    "border-inline-color": ["border-left-color", "border-right-color"],
+    "border-block-width": ["border-top-width", "border-bottom-width"],
+    "border-block-style": ["border-top-style", "border-bottom-style"],
+    "border-block-color": ["border-top-color", "border-bottom-color"],
     "background": backgroundLonghands,
     "mask": maskLonghands,
     "font": fontLonghands,
