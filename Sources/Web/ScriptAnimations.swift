@@ -530,6 +530,7 @@ final class ScriptAnimation: ScriptEventTarget {
     var timing: ScriptEffectTiming = ScriptEffectTiming()
     var delegate: (any ScriptAnimationDelegate)?
     var effectObject: JSObject?
+    var effectDetached: Bool = false
     var timelineObject: JSObject?
     var hasNullTimeline: Bool = false
     var timelineOriginMs: Double = 0
@@ -930,6 +931,7 @@ final class ScriptAnimation: ScriptEventTarget {
     func detachEffect() {
         effect?.animation = nil
         effectObject = nil
+        effectDetached = true
         element = nil
         pseudoElement = nil
         keyframes = []
@@ -952,6 +954,7 @@ final class ScriptAnimation: ScriptEventTarget {
             }
             effect?.animation = nil
             effectObject = object
+            effectDetached = false
             newEffect.animation = self
             element = newEffect.target
             pseudoElement = newEffect.pseudoElement
@@ -1081,7 +1084,11 @@ final class ScriptAnimation: ScriptEventTarget {
 
     func setCurrentTime(_ ms: Double?) throws {
         if delegate == nil, ms != nil {
+            let wasPausedOrIdle = startTimeMs == nil
             attachToTimelineIfNeeded()
+            if wasPausedOrIdle, let delegate {
+                try delegate.pause()
+            }
         }
         if let delegate {
             try delegate.setCurrentTime(ms)
@@ -1857,7 +1864,7 @@ final class ScriptAnimations {
                 if let existing = state.effectObject { return .object(existing) }
                 // Lazily materialize KeyframeEffect for CSS animations/transitions and
                 // delegate-backed animations created by element.animate().
-                guard state.delegate != nil else {
+                guard !state.effectDetached, state.delegate != nil else {
                     return .null
                 }
                 let usesDelegate = state.delegate != nil && state.keyframes.isEmpty

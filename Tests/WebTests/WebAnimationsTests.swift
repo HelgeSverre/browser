@@ -1366,10 +1366,12 @@ import Testing
                 </style>
                 <div id="a"></div>
                 <div id="b"></div>
+                <div id="c"></div>
                 <div id="css"></div>
                 <script>
                   const a = document.getElementById("a");
                   const b = document.getElementById("b");
+                  const c = document.getElementById("c");
                   const css = document.getElementById("css");
                   const eff = new KeyframeEffect(
                     a,
@@ -1406,7 +1408,7 @@ import Testing
                     cssAnim.effect.getTiming().fill === "forwards" &&
                     cssAnim.effect.getKeyframes().length === 2;
 
-                  window.__state = { a, b, eff, anim, ref, shifted, sAnim, cssAnim, initialIdle, cssOk };
+                  window.__state = { a, b, c, eff, anim, ref, shifted, sAnim, cssAnim, initialIdle, cssOk };
                 </script>
                 """,
             url: url
@@ -1419,7 +1421,7 @@ import Testing
         _ = try await page.evaluateConsole(
             """
             (() => {
-              const { a, b, eff, anim, ref, shifted, sAnim, initialIdle, cssOk } = window.__state;
+              const { a, b, c, eff, anim, ref, shifted, sAnim, cssAnim, initialIdle, cssOk } = window.__state;
               const midOpacityA = getComputedStyle(a).opacity;
               const midOpacityB = getComputedStyle(b).opacity;
               const midComputed = eff.getComputedTiming();
@@ -1429,12 +1431,26 @@ import Testing
               const shiftedNow = shifted.currentTime;
 
               // setKeyframes and updateTiming on live effect update playback.
-              eff.setKeyframes([{ opacity: 0.2 }, { opacity: 0.8 }]);
+              eff.setKeyframes([{ opacity: 0.2 }, { opacity: 0.6 }]);
               const updatedOpacity = getComputedStyle(a).opacity;
+              eff.updateTiming({ duration: 2000 });
+              const retimedOpacity = getComputedStyle(a).opacity;
+
+              // Setting currentTime on an idle animation with a target keeps it paused.
+              const seekIdle = new Animation(new KeyframeEffect(c, [{ opacity: 0 }, { opacity: 1 }], 1000));
+              seekIdle.currentTime = 400;
+              const seekPausedOk = seekIdle.playState === "paused" &&
+                seekIdle.startTime === null &&
+                seekIdle.currentTime === 400 &&
+                getComputedStyle(c).opacity === "0.4";
 
               // Reassigning effect to another animation detaches it from the first.
               const other = new Animation(eff);
               const detached = anim.effect === null && other.effect === eff;
+
+              // Detaching effect from a CSS animation does not re-materialize it on read.
+              cssAnim.effect = null;
+              const cssDetached = cssAnim.effect === null;
 
               // Setting timeline to null pauses and preserves currentTime.
               ref.timeline = null;
@@ -1447,8 +1463,11 @@ import Testing
                 midComputed.localTime === 500 && midComputed.progress === 0.5 && midComputed.currentIteration === 0,
                 listMatch,
                 shiftedStart === -200 && shiftedCurrent === 500 && shiftedNow === 300,
-                updatedOpacity === "0.5",
+                updatedOpacity === "0.4",
+                retimedOpacity === "0.3",
+                seekPausedOk,
                 detached,
+                cssDetached,
                 nullTlOk,
               ].join("|");
             })();
@@ -1457,7 +1476,7 @@ import Testing
             session: session
         )
         #expect(page.diagnostics.isEmpty)
-        #expect(page.title == "true|true|true|true|true|true|true|true|true")
+        #expect(page.title == "true|true|true|true|true|true|true|true|true|true|true|true")
     }
 
     @Test func animationPersistAndCommitStyles() async throws {
