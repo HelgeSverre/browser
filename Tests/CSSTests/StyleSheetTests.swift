@@ -1902,6 +1902,38 @@ struct StyleSheetTests {
         #expect(StyleSheet.supports("not (unknown-fn(1))"))
     }
 
+    @Test("@container queries evaluate math functions, font-relative units, and negative lengths")
+    func containerQueriesEvaluateMathAndNegativeLengths() {
+        let sheet = StyleSheet(
+            """
+            @container (min-width: calc(100px + 10em)) { .a { color: green; } }
+            @container (max-width: min(350px, 20rem)) { .b { color: blue; } }
+            @container (calc(5em + 5rem) <= inline-size <= clamp(200px, 15em, 400px)) { .c { color: teal; } }
+            @container (min-width: -10px) { .d { color: lime; } }
+            @container (max-width: -1px) { .e { color: red; } }
+            @container not (max-width: -1px) { .f { color: navy; } }
+            @container (min-width: calc(10px + 50%)) { .g { color: red; } }
+            @container not (min-width: calc(10px + 50%)) { .h { color: red; } }
+            """,
+            viewportWidth: 800
+        )
+        let match = ContainerSnapshot(names: [], width: 300, height: nil, fontSize: 20)
+        // container fontSize = 20, rootFontSize = 16:
+        // calc(100px + 10em) = 300px; min(350px, 20rem) = 320px;
+        // calc(5em + 5rem) = 180px; clamp(200px, 15em, 400px) = 300px.
+        func color(_ cls: String) -> String? {
+            sheet.style(for: Node(tag: "div", attributes: ["class": cls]), containers: [match])["color"]
+        }
+        #expect(color("a") == "green")
+        #expect(color("b") == "blue")
+        #expect(color("c") == "teal")
+        #expect(color("d") == "lime")
+        #expect(color("e") == nil)
+        #expect(color("f") == "navy")
+        #expect(color("g") == nil)
+        #expect(color("h") == nil)
+    }
+
     /// The bound is far from both sides: copying the values to each element takes about 100 times longer.
     @Test func inheritedCustomPropertiesCostTheSameInAnyNumber() {
         let sheet = StyleSheet(":root { color: teal } p { margin-top: 1px }", viewportWidth: 320)
