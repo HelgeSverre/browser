@@ -69,6 +69,16 @@ struct DeclarationTests {
         #expect(!StyleSheet.supports(#"background-image: image-set("a.png" 1x,)"#))
     }
 
+    @Test func transformBoxValidation() {
+        for value in ["content-box", "border-box", "fill-box", "stroke-box", "view-box"] {
+            #expect(StyleSheet.supports("transform-box: \(value)"))
+        }
+        #expect(CSSParser.normalizedValue("FILL-BOX", for: "transform-box") == "fill-box")
+        for invalid in ["", "padding-box", "margin-box", "none", "fill-box view-box"] {
+            #expect(!StyleSheet.supports("transform-box: \(invalid)"))
+        }
+    }
+
     @Test func backgroundBlendModeValidation() {
         let modes = [
             "normal", "multiply", "screen", "overlay", "darken", "lighten",

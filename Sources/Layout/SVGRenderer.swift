@@ -206,7 +206,8 @@ struct SVGRenderer {
         guard stack.hasSpace, style["display"] != "none" else { return }
         context.saveGState()
         defer { context.restoreGState() }
-        if node["transform"] != nil { context.concatenate(SVGImage.transform(of: node)) }
+        let transform = fragment.elementTransform(of: node, style: style, viewport: viewport)
+        if !transform.isIdentity { context.concatenate(transform) }
         composite(svgOpacity(style["opacity"])) { drawContents(of: node, style: style) }
     }
 

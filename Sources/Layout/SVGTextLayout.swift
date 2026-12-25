@@ -525,7 +525,7 @@ extension Node {
                 lengths: fragment.lengths(of: shape, style: shapeStyle)
             )
         else { return nil }
-        var transform = SVGImage.transform(of: shape)
+        var transform = fragment.elementTransform(of: shape, style: shapeStyle)
         let measure = SVGPathMeasure(outline.copy(using: &transform) ?? outline)
         guard let start = self["startOffset"] else { return (measure, 0) }
         if let (number, unit) = svgDimension(start), unit == "%" {
