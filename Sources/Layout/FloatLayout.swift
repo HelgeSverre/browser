@@ -212,7 +212,9 @@ extension Engine {
                 prepare(child, width: width)
                 child.resolveInlineOffset(in: width, height: height)
                 child.inlineFragments = nil
-                let isContainingBlock = containsPositioned(in: child)
+                // Masks and clip shapes also need the place of the box.
+                let isContainingBlock =
+                    containsPositioned(in: child) || child.hasClipPath || child.hasImageMask
                 let inlineParent = InlineContext(
                     child,
                     parent: inlineContext,

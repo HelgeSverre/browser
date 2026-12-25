@@ -419,7 +419,8 @@ extension Box {
     }
 
     func includeInlineFragment(_ fragment: CGRect) {
-        inlineFragments = (inlineFragments?.first ?? fragment, fragment)
+        inlineFragments = inlineFragments ?? []
+        inlineFragments?.append(fragment)
     }
 
     /// The baseline of the first or last line, which relative offsets do not move.
@@ -441,7 +442,9 @@ extension Box {
     /// CSS 2 §10.1. The padding box that contains absolutely positioned descendants. For an
     /// inline box it runs from the start of the first fragment to the end of the last one.
     func containingPaddingBox(in frame: CGRect) -> CGRect {
-        guard let (first, last) = inlineFragments else { return frame.inset(by: border) }
+        guard let first = inlineFragments?.first, let last = inlineFragments?.last else {
+            return frame.inset(by: border)
+        }
         let origin = CGPoint(x: first.minX + border.left, y: first.minY + border.top)
         let size = CGSize(
             width: max(0, last.maxX - border.right - origin.x),

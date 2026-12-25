@@ -179,18 +179,34 @@ struct ScrollGeometry {
             bottom = rect.maxY
             for (fragment, _) in box.interactionFragments { include(fragment, offset: origin.y) }
             for source in box.textSources { include(source.bounds, offset: origin.y) }
-            for command in box.lines {
+            guard include(box.lines, offset: origin.y) else { return nil }
+        }
+
+        /// Adds the part of the lines that an inline stacking context paints. Returns false if its
+        /// extent is unknown.
+        mutating func include(_ layer: InlineLayer) -> Bool {
+            for (fragment, _) in layer.fragments { include(fragment, offset: 0) }
+            for source in layer.text { include(source.bounds, offset: 0) }
+            return include(layer.commands, offset: 0)
+        }
+
+        private mutating func include(_ commands: [DrawCommand], offset: CGFloat) -> Bool {
+            for command in commands {
                 switch command {
                 case .text(_, let font, _, let point, _):
-                    let y = point.y + origin.y
+                    let y = point.y + offset
                     let outset = CTFontGetSize(font) * 2
                     top = min(top, y - outset)
                     bottom = max(bottom, y + outset)
                 case .fill(let rect, _, _):
-                    include(rect, offset: origin.y)
-                default: return nil
+                    include(rect, offset: offset)
+                case .group(_, let effects, let children)
+                where effects.inlineLayer != nil && effects.isTrivial:
+                    guard include(children, offset: offset) else { return false }
+                default: return false
                 }
             }
+            return true
         }
 
         /// A stacking context may paint a positioned descendant long after

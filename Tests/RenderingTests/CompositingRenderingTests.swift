@@ -99,6 +99,52 @@ struct CompositingRenderingTests {
         #expect(color[0] == parent.color)
     }
 
+    @Test(
+        "The text, backgrounds and atomic children of an inline box form one group",
+        arguments: renderers,
+        [
+            // The page is yellow, the padding of the span cyan and the box in it magenta.
+            ("", "", [0, 255, 255], [255, 0, 255]),
+            ("mix-blend-mode:multiply", "", [0, 255, 0], [255, 0, 0]),
+            ("isolation:isolate", "mix-blend-mode:multiply", [0, 255, 255], [0, 0, 255]),
+            ("opacity:0.5", "", [128, 255, 128], [255, 128, 128]),
+            ("filter:invert(1)", "", [255, 0, 0], [0, 255, 0]),
+        ] as [(String, String, [Int], [Int])]
+    )
+    func inlineGroups(
+        metal: Bool,
+        example: (span: String, box: String, padding: [Int], overlap: [Int])
+    ) throws {
+        let result = try colors(
+            "<p><span><i></i></span></p>",
+            css: """
+                body { background:yellow } p { margin:0; font:20px/20px serif }
+                span { padding-left:20px; background:cyan; \(example.span) }
+                i { display:inline-block; width:20px; height:20px; background:magenta; \(example.box) }
+                """,
+            at: [(10, 14), (30, 14)],
+            metal: metal
+        )
+        #expect(isClose(result[0], example.padding), "\(result[0])")
+        #expect(isClose(result[1], example.overlap), "\(result[1])")
+    }
+
+    @Test("An inline stacking context limits the backdrop of blended text", arguments: renderers)
+    func inlineIsolation(metal: Bool) throws {
+        for (style, expected) in [("", [0, 255, 0]), ("isolation:isolate", [0, 255, 255])] {
+            let color = try colors(
+                "<p><span><b></b></span></p>",
+                css: """
+                    body { background:yellow } p { margin:0; font:20px/20px serif } span { \(style) }
+                    b { padding-left:20px; background:cyan; mix-blend-mode:multiply }
+                    """,
+                at: [(10, 14)],
+                metal: metal
+            )
+            #expect(color[0] == expected)
+        }
+    }
+
     @Test("A child blends with the planes behind it in a 3D context", arguments: renderers)
     func blendingIn3D(metal: Bool) throws {
         for transform in ["translateZ(10px)", "perspective(1000px) translateZ(10px) rotateX(1deg)"] {
@@ -117,6 +163,37 @@ struct CompositingRenderingTests {
                 #expect(isClose(color, expected), "\(transform): \(color)")
             }
         }
+    }
+
+    @Test("Masks and clip shapes apply to inline boxes", arguments: renderers)
+    func inlineMasksAndShapes(metal: Bool) throws {
+        for effect in [
+            "clip-path:inset(0 50% 0 0)", "clip-path:polygon(0 0, 50% 0, 50% 100%, 0 100%)",
+            "mask-image:linear-gradient(to right, black 50%, transparent 50%)",
+        ] {
+            let result = try colors(
+                "<p><span></span></p>",
+                css: """
+                    p { margin:0 0 0 10px; font:20px/20px serif }
+                    span { padding-left:40px; background:red; \(effect) }
+                    """,
+                at: [(5, 10), (20, 10), (40, 10)],
+                metal: metal
+            )
+            #expect(result == [[255, 255, 255], [255, 0, 0], [255, 255, 255]], "\(effect)")
+        }
+        // The mask continues from the first line to the second.
+        let result = try colors(
+            "<p><span><i></i><br><i></i></span></p>",
+            css: """
+                p { margin:0; font:20px/20px serif } i { display:inline-block; width:40px; height:20px }
+                i { background:red }
+                span { mask-image:linear-gradient(to right, black 50%, transparent 50%) }
+                """,
+            at: [(35, 10), (5, 32)],
+            metal: metal
+        )
+        #expect(result == [[255, 0, 0], [255, 255, 255]])
     }
 
     @Test("Filters, masks and clip shapes apply before blending", arguments: renderers)
@@ -244,7 +321,7 @@ struct CompositingRenderingTests {
     func scrollRecording() throws {
         let row = """
             <section><div class=back></div><div class=blend></div><div class=mask></div>
-            <div class=clip></div><div class=hidden><p></p></div></section>
+            <div class=clip></div><div class=hidden><p></p></div><b>ab<i>cd</i></b> ef</section>
             """
         let engine = LayoutEngine(
             HTMLParser.parse(String(repeating: row, count: 40)),
@@ -253,6 +330,7 @@ struct CompositingRenderingTests {
                 section { position:relative; height:100px } div { height:20px; background:cyan }
                 .back { position:absolute; z-index:-1; width:30px; height:90px; background:red }
                 .blend { mix-blend-mode:multiply } .clip { clip-path:circle() } .hidden { visibility:hidden }
+                b { position:relative; z-index:1; background:lime } i { isolation:isolate; color:red }
                 .mask { mask-image:linear-gradient(to right, black, transparent) } p { background:blue }
                 """,
             viewport: CGSize(width: 60, height: 200),
@@ -262,8 +340,8 @@ struct CompositingRenderingTests {
         let (snapshot, _) = try #require(engine.scrollSnapshot(near: 0, palette: .fallback))
         for offset in [0.0, 30, 950, 3800] {
             let recorded = try SoftwareRenderer.render(try #require(snapshot.displayList(at: offset)))
-            let fresh = try SoftwareRenderer.render(engine.paint(scroll: offset).displayList)
-            #expect(rgbaBytes(recorded) == rgbaBytes(fresh))
+            let scrolled = try SoftwareRenderer.render(engine.paint(scroll: offset).displayList)
+            #expect(rgbaBytes(recorded) == rgbaBytes(scrolled))
         }
     }
 
@@ -285,4 +363,5 @@ struct CompositingRenderingTests {
         let white = [255, 255, 255]
         #expect(result == [white, red, white, red, white])
     }
+
 }

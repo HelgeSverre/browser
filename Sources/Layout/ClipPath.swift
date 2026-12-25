@@ -47,6 +47,12 @@ extension Box {
     /// The shape of the `clip-path` in the coordinate system of the frame.
     func clipPath(in frame: CGRect) -> BoxClip? {
         guard hasClipPath, let value = style["clip-path"].flatMap(CSSClipPath.init) else { return nil }
+        var frame = frame
+        if isInlineContainer, frame.size == .zero {
+            // The first fragment is the reference box of an inline box.
+            guard let first = inlineFragments?.first else { return nil }
+            frame = first.offsetBy(dx: frame.minX, dy: frame.minY)
+        }
         let reference = referenceBox(value.reference, in: frame)
         let geometry = ShapeGeometry(reference: reference, lengths: lengths)
         switch value.shape {

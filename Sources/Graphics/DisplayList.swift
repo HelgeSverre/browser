@@ -397,6 +397,9 @@ public struct GroupEffects: Sendable {
     package var preserves3D = false
     /// The group paints nothing while its back faces the viewer.
     package var hidesBackface = false
+    /// The element of the inline stacking context that the commands belong to. Only the lines of a
+    /// block have such groups.
+    package var inlineLayer: ObjectIdentifier?
 
     package var needsRasterization: Bool {
         mask != nil || clipShape != nil || !transform.isIdentity || transformEffect != nil || preserves3D

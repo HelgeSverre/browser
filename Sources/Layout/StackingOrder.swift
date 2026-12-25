@@ -14,10 +14,8 @@ struct PositionedOrder {
 
     private(set) var contexts: [ObjectIdentifier: Context] = [:]
     private(set) var deferred: Set<ObjectIdentifier> = []
-    /// Lines paint the text of an inline box, so the block with those lines paints the negative
-    /// levels of an inline stacking context first.
-    private(set) var behindText: Set<ObjectIdentifier> = []
-    private(set) var linesWithContexts: Set<ObjectIdentifier> = []
+    /// The elements of inline stacking contexts. Each paints its own part of the lines of its block.
+    private(set) var inlineContexts: Set<ObjectIdentifier> = []
     /// Contexts below the root with blended descendants. They need a surface of their own, because an
     /// element blends only with the content of its stacking context.
     private(set) var isolated: Set<ObjectIdentifier> = []
@@ -25,31 +23,31 @@ struct PositionedOrder {
     init(root: Box) {
         // The root element is a stacking context, and its background covers the canvas.
         let first = root.children.count == 1 ? root.children[0] : root
-        var remaining = [(box: first, lines: first)]
-        while let (context, lines) = remaining.popLast() {
-            var pending = [(box: Box, allowStatic: Bool, lines: Box)]()
+        var remaining = [first]
+        while let context = remaining.popLast() {
+            var pending = [(box: Box, allowStatic: Bool)]()
             var entries = [(id: ObjectIdentifier, level: Int)]()
             var blends = false
-            func descend(_ box: Box, lines: Box) {
+            func descend(_ box: Box) {
                 guard !box.children.isEmpty else { return }
-                let lines = box.isInlineContainer ? lines : box
                 let allowStatic = box.allowsStaticIndex
-                for child in box.children.reversed() { pending.append((child, allowStatic, lines)) }
+                for child in box.children.reversed() { pending.append((child, allowStatic)) }
             }
-            descend(context, lines: lines)
-            while let (box, allowStatic, lines) = pending.popLast() {
+            descend(context)
+            while let (box, allowStatic) = pending.popLast() {
                 if box.children.isEmpty, box.node.tag == "#text", !box.isGenerated { continue }
                 // Top-layer boxes paint after the root stacking context in activation
                 // order, each establishing its own independent stacking context.
                 if box.isTopLayer {
-                    if !box.children.isEmpty { remaining.append((box, box)) }
+                    if !box.children.isEmpty { remaining.append(box) }
                     continue
                 }
                 let stacking = box.stacking(allowStatic: allowStatic)
                 if stacking?.isolates == true {
-                    if !box.children.isEmpty { remaining.append((box, lines)) }
+                    if !box.children.isEmpty { remaining.append(box) }
+                    if box.isInlineContainer { inlineContexts.insert(ObjectIdentifier(box.node)) }
                 } else {
-                    descend(box, lines: lines)
+                    descend(box)
                 }
                 if let stacking {
                     entries.append((ObjectIdentifier(box), stacking.level))
@@ -61,15 +59,10 @@ struct PositionedOrder {
             deferred.formUnion(entries.lazy.map(\.id))
             entries.sort { $0.level < $1.level }
             let split = entries.firstIndex { $0.level >= 0 } ?? entries.count
-            let order = Context(
+            contexts[ObjectIdentifier(context)] = Context(
                 behind: entries[..<split].map(\.id),
                 front: entries[split...].map(\.id)
             )
-            contexts[ObjectIdentifier(context)] = order
-            if split > 0, context.isInlineContainer {
-                behindText.formUnion(order.behind)
-                linesWithContexts.insert(ObjectIdentifier(lines))
-            }
         }
     }
 }
@@ -88,6 +81,11 @@ extension ComputedStyle {
 extension Box {
     var blendMode: BlendMode {
         style["mix-blend-mode"].flatMap { BlendMode(name: $0.lowercased()) } ?? .normal
+    }
+
+    /// Whether an inline box paints its text and backgrounds at a level of its own.
+    var isInlineStackingContext: Bool {
+        isInlineContainer && stacking(allowStatic: false)?.isolates == true
     }
 
     fileprivate var allowsStaticIndex: Bool { isFlex || isGrid }

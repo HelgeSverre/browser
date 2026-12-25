@@ -530,11 +530,49 @@ struct FocusTargetTests {
     }
 
     @Test(
+        "An inline stacking context paints and receives hits at its own level",
+        arguments: [
+            // The child covers the text after its stacking context, but not the text in it.
+            ("z-index:0", "z-index:-1", "b", "i"), ("z-index:0", "z-index:1", "i", "i"),
+            // Without a stacking context the child is behind all text and the background of the block.
+            ("", "z-index:-1", "b", "p"), ("z-index:-1", "display:none", "p", "p"),
+        ]
+    )
+    func inlineLevels(span: String, child: String, onSpan: String, onTail: String) {
+        let document = parse("<p><b>mmmm<i></i></b>mmmmmmmm</p>")
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body { margin:0 } p { margin:0; font:10px/20px serif; background:red }
+                b { position:relative; \(span) }
+                i { position:absolute; left:0; top:0; width:200px; height:20px; background:blue; \(child) }
+                """,
+            viewport: CGSize(width: 200, height: 40)
+        )
+        func top(_ x: Double) -> String? {
+            let id = result.hitRegions.last { $0.contains(CGPoint(x: x, y: 10)) }?.nodeID
+            return document.descendants.first { ObjectIdentifier($0) == id }?.tag
+        }
+        #expect(top(5) == onSpan)
+        #expect(top(60) == onTail)
+        let text = result.displayList.commands.compactMap { command -> String? in
+            switch command {
+            case .text(let text, _, _, _, _): text
+            case .fill(_, let color, _) where color == Color(0, 0, 1, 1): "child"
+            case .fill(_, let color, _) where color == Color(1, 0, 0, 1): "block"
+            default: nil
+            }
+        }
+        #expect(text.last == (onSpan == "i" ? "child" : onTail == "i" ? "mmmm" : "mmmmmmmm"), "\(text)")
+    }
+
+    @Test(
         "Properties that create a stacking context hold the levels of their descendants",
         arguments: [
             ("", false), ("will-change:top", false), ("contain:size; width:20px; height:20px", false),
             ("will-change:transform", true), ("will-change:opacity", true), ("contain:paint", true),
-            ("clip-path:circle(50%)", true), ("mask-image:linear-gradient(black, black)", true),
+            ("clip-path:circle(50%)", true),
+            ("mask-image:linear-gradient(black, black)", true),
             ("mix-blend-mode:multiply", true), ("view-transition-name:a", true),
         ]
     )

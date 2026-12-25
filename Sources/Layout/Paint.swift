@@ -123,8 +123,8 @@ private final class PaintPass {
     private var elidedAtomics = Set<ObjectIdentifier>()
     private var inlineBounds: [ObjectIdentifier: CGRect] = [:]
     private var deferred: [ObjectIdentifier: () -> Void] = [:]
-    /// Negative levels of inline stacking contexts that are already beneath the text.
-    private var paintedBehindText = Set<ObjectIdentifier>()
+    /// Parts of the painted lines that wait for the box of their inline stacking context.
+    private var inlineLayers: [ObjectIdentifier: InlineLayer] = [:]
 
     init(
         engine: Engine,
@@ -201,19 +201,7 @@ private final class PaintPass {
 
     func run(transparent: Bool) -> LayoutResult {
         if !transparent { result.displayList.commands.append(.fill(canvas, Color(repeating: 1), radius: 0)) }
-        if let source = canvasSource, let html {
-            // The propagated body background uses the root's positioning box.
-            let rootRect = html.frame.offsetBy(dx: 0, dy: -scroll)
-            engine.paintBackground(
-                source,
-                rect: rootRect,
-                in: viewportSpace,
-                radii: .zero,
-                root: html,
-                recording: recording,
-                commands: &result.displayList.commands
-            )
-        }
+        paintCanvasBackground()
         visit(root, at: CGPoint(x: 0, y: -scroll), in: viewportSpace, context: .root(canvas: canvas))
         // CSS Position 4 §Top Layer: paint top-layer boxes and their ::backdrop
         // pseudo-elements after the root stacking context in activation order,
@@ -257,6 +245,21 @@ private final class PaintPass {
             }
         }
         return result
+    }
+
+    private func paintCanvasBackground() {
+        guard let source = canvasSource, let html else { return }
+        // The propagated body background uses the root's positioning box.
+        let rootRect = html.frame.offsetBy(dx: 0, dy: -scroll)
+        engine.paintBackground(
+            source,
+            rect: rootRect,
+            in: viewportSpace,
+            radii: .zero,
+            root: html,
+            recording: recording,
+            commands: &result.displayList.commands
+        )
     }
 
     private struct ClipState {
@@ -485,8 +488,6 @@ private final class PaintPass {
         let inheritedVisibility: String
         let ancestorTextVisible: Bool
         let flow: FlowPaint?
-        /// Whether to paint only the negative levels of inline stacking contexts.
-        var behindText = false
 
         static func root(canvas: CGRect) -> Self {
             Self(
@@ -622,8 +623,7 @@ private final class PaintPass {
 
         let hitClip = ownHitBase.intersecting(pageClip)
         let radii = box.cornerRadii(in: rect.size)
-        let behindText = context.behindText
-        if !box.isGenerated && !ownPlaneHidden && !behindText && !isHidden {
+        if !box.isGenerated && !ownPlaneHidden && !isHidden {
             interactions.recordHit(
                 box.node,
                 bounds: rect,
@@ -733,7 +733,7 @@ private final class PaintPass {
                 isolated: effects != nil || clipPath != nil || scrollLayer != nil || box.ellipsized != nil
             )
         }
-        if !rect.isEmpty, !behindText, !isHidden {
+        if !rect.isEmpty, !isHidden {
             paintDecorations(
                 box,
                 local: local,
@@ -797,11 +797,6 @@ private final class PaintPass {
             skipHits: ownPlaneHidden
         )
         let paintContents = {
-            if self.order?.linesWithContexts.contains(ObjectIdentifier(box)) == true {
-                for child in box.children where child.isInlineContainer {
-                    paintChild(child, behindText: true)
-                }
-            }
             if !ownPlaneHidden && (in3DContext || effects?.preserves3D == true)
                 && self.interactions.needsActive3DPlane
             {
@@ -817,17 +812,13 @@ private final class PaintPass {
         func paintChild(
             _ child: Box,
             flow: FlowPaint? = nil,
-            bandChecked: Bool = false,
-            behindText: Bool = false
+            bandChecked: Bool = false
         ) {
             if child.isTopLayer { return }
             let fixed = child.isViewportFixed
             let id = ObjectIdentifier(child)
             if !childInTransform, !bandChecked, retained?.bands[id]?.misses(visible) == true { return }
-            let paintsLevel = order?.behindText.contains(id) == true
-            if paintsLevel, !paintedBehindText.isEmpty, paintedBehindText.contains(id) { return }
-            if behindText, paintsLevel { paintedBehindText.insert(id) }
-            let delayed = !behindText && order?.deferred.contains(id) == true
+            let delayed = order?.deferred.contains(id) == true
             let childClips = innerClips.applying(to: child)
             let replayClips = childClips.overflowCommands
             var childPort = fixed ? nil : port
@@ -839,8 +830,7 @@ private final class PaintPass {
                 enclosingPort: childPort,
                 inheritedVisibility: visibility,
                 ancestorTextVisible: textVisible,
-                flow: delayed ? nil : flow,
-                behindText: behindText && !paintsLevel
+                flow: delayed ? nil : flow
             )
             func paint() {
                 visit(
@@ -882,15 +872,6 @@ private final class PaintPass {
             for child in box.children { body(child, false) }
         }
 
-        if behindText {
-            for child in box.children
-            where child.isInlineContainer || order?.behindText.contains(ObjectIdentifier(child)) == true {
-                paintChild(child, behindText: true)
-            }
-            if clip { result.displayList.commands.append(.restore) }
-            return
-        }
-
         // Flex and grid items ignore float. In normal flow, let ordinary
         // blocks share the queues, keeping clips and effects self-contained.
         let layers =
@@ -901,6 +882,7 @@ private final class PaintPass {
         if let layers {
             if !box.lines.isEmpty || !box.interactionFragments.isEmpty || box.isReplaced
                 || box.select != nil || box.usesNativeRange
+                || inlineLayers[ObjectIdentifier(box.node)] != nil
             {
                 layers.inline.append(paintContents)
             }
@@ -929,7 +911,7 @@ private final class PaintPass {
         }
         if clip { result.displayList.commands.append(.restore) }
         if collecting, port == nil, layers == nil, effects == nil {
-            bands[ObjectIdentifier(box)] = ScrollGeometry.Band(box: box, rect: rect, origin: origin)
+            recordBand(box, rect: rect, origin: origin)
         }
         if let positioned, !deferred.isEmpty {
             // An auto-level ancestor can enqueue further entries in this order.
@@ -951,6 +933,12 @@ private final class PaintPass {
     private func recordListBox(_ box: Box, rect: CGRect) {
         guard box.select != nil, box.node.isListBox else { return }
         result.listBoxes.append(ListBoxSnapshot(box, rect: rect))
+    }
+
+    private func recordBand(_ box: Box, rect: CGRect, origin: CGPoint) {
+        guard var band = ScrollGeometry.Band(box: box, rect: rect, origin: origin) else { return }
+        if let layer = inlineLayers[ObjectIdentifier(box.node)], !band.include(layer) { return }
+        bands[ObjectIdentifier(box)] = band
     }
 
     private func canShow(_ effects: GroupEffects?) -> Bool { effects?.isAlwaysTransparent != true }
@@ -1132,14 +1120,15 @@ private final class PaintPass {
                 }
             }
             if !target.skipHits {
-                interactions.recordHit(
-                    node,
-                    bounds: rect,
-                    clippingTo: target.contentClip,
-                    cursor: target.cursor,
-                    pointerEvents: target.pointerEvents
-                )
+                if let layer = inlineLayer(of: node, in: box) {
+                    inlineLayers[layer, default: InlineLayer()].fragments.append((rect, node))
+                } else {
+                    recordHit(of: node, fragment: rect, in: target)
+                }
             }
+        }
+        if let layer = inlineLayers[ObjectIdentifier(box.node)], box.isInlineContainer {
+            paint(layer, in: target, textVisible: textVisible)
         }
         if !target.isHidden {
             paintReplacedContent(target)
@@ -1148,6 +1137,74 @@ private final class PaintPass {
             if !target.skipHits { recordVisibleShapes(target) }
         }
         paintLines(target, port: port, textVisible: textVisible, ellipsized: ellipsized)
+    }
+
+    /// The inline stacking context that paints an element in the lines of a block, if it has a level.
+    private func inlineLayer(of node: Node, in box: Box) -> ObjectIdentifier? {
+        box.inlineLayer(of: node).flatMap { order?.inlineContexts.contains($0) == true ? $0 : nil }
+    }
+
+    private func paint(_ layer: InlineLayer, in target: BoxPaintTarget, textVisible: Bool) {
+        if !target.skipHits {
+            for (rect, node) in layer.fragments { recordHit(of: node, fragment: rect, in: target) }
+            if textVisible {
+                for source in layer.text { recordHit(of: source, in: target) }
+            }
+        }
+        for command in layer.commands where !layer.canCull || isNear(command, viewport: target.viewport) {
+            appendLine(command, in: target.viewport)
+        }
+    }
+
+    /// Appends a command of a line in page coordinates. An inline stacking context gets its part.
+    private func appendLine(_ command: DrawCommand, in viewport: CGRect) {
+        guard case .group(_, var effects, let children) = command, let layer = effects.inlineLayer else {
+            if !command.isClearText { result.displayList.commands.append(command) }
+            return
+        }
+        effects.inlineLayer = nil
+        if order?.inlineContexts.contains(layer) == true {
+            inlineLayers[layer, default: InlineLayer()].commands += children
+            // A filter can move text into the viewport.
+            inlineLayers[layer]?.canCull = effects.isTrivial
+            return
+        }
+        let start = result.displayList.commands.count
+        for child in children { appendLine(child, in: viewport) }
+        if !effects.isTrivial { result.displayList.commands.isolate(effects, from: start) }
+    }
+
+    /// Whether a command of a line can show in the viewport.
+    private func isNear(_ command: DrawCommand, at origin: CGPoint = .zero, viewport: CGRect) -> Bool {
+        guard case .text(let text, let font, _, let point, _) = command else { return true }
+        if text == " " { return false }
+        if viewport.isInfinite { return true }
+        let outset = CTFontGetSize(font) * 2
+        let y = point.y + origin.y
+        return y >= -outset && y <= viewport.height + outset
+            && point.x + origin.x <= viewport.width + outset
+    }
+
+    private func recordHit(of node: Node, fragment: CGRect, in target: BoxPaintTarget) {
+        interactions.recordHit(
+            node,
+            bounds: fragment,
+            clippingTo: target.contentClip,
+            cursor: target.cursor,
+            pointerEvents: target.pointerEvents
+        )
+    }
+
+    private func recordHit(of text: TextSource, at origin: CGPoint = .zero, in target: BoxPaintTarget) {
+        guard let owner = text.owner else { return }
+        interactions.recordHit(
+            owner,
+            bounds: text.bounds.offsetBy(dx: origin.x, dy: origin.y),
+            clippingTo: target.contentClip,
+            cursor: text.cursor,
+            pointerEvents: text.pointerEvents,
+            selectableText: text.selectable
+        )
     }
 
     private func recordVisibleShapes(_ target: BoxPaintTarget) {
@@ -1341,39 +1398,27 @@ private final class PaintPass {
             for source in box.textSources where source.isVisible {
                 guard let owner = source.owner else { continue }
                 if let port { result.scrollPorts[ObjectIdentifier(owner)] = port }
-                interactions.recordHit(
-                    owner,
-                    bounds: source.bounds.offsetBy(dx: origin.x, dy: origin.y),
-                    clippingTo: target.contentClip,
-                    cursor: source.cursor,
-                    pointerEvents: source.pointerEvents,
-                    selectableText: source.selectable
-                )
+                if let node = source.styleSource?.node, let layer = inlineLayer(of: node, in: box) {
+                    var source = source
+                    source.offset(origin)
+                    inlineLayers[layer, default: InlineLayer()].text.append(source)
+                } else {
+                    recordHit(of: source, at: origin, in: target)
+                }
             }
-        }
-        func shouldPaintLine(_ command: DrawCommand) -> Bool {
-            if case .text(let text, let font, _, let point, _) = command {
-                if text == " " { return false }
-                if viewport.isInfinite { return true }
-                let outset = CTFontGetSize(font) * 2
-                let y = point.y + origin.y
-                return y >= -outset && y <= viewport.height + outset
-                    && point.x + origin.x <= viewport.width + outset
-            }
-            return true
         }
         if let commands = selection?.lines(
             in: box,
             origin: origin,
             scale: scale,
-            shouldPaint: shouldPaintLine
+            shouldPaint: { isNear($0, at: origin, viewport: viewport) }
         ) {
-            result.displayList.commands.append(contentsOf: commands)
+            for command in commands { appendLine(command, in: viewport) }
         } else {
             for command in ellipsized?.lines ?? box.lines
-            where shouldPaintLine(command) && !command.isClearText {
+            where isNear(command, at: origin, viewport: viewport) && !command.isClearText {
                 // Align decoration fills with the final glyph baseline, retaining fractional advances.
-                result.displayList.commands.append(command.offset(origin, snappingFillYTo: scale))
+                appendLine(command.offset(origin, snappingFillYTo: scale), in: viewport)
             }
         }
         if clipLabel { result.displayList.commands.append(.restore) }

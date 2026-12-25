@@ -702,7 +702,9 @@ final class InlineContext {
             ) : outer
         baselineRoot = box.changesBaseline ? box : parent?.baselineRoot
         var groups = parent?.groups ?? []
-        if let effects = box.groupEffects {
+        if box.isInlineStackingContext {
+            var effects = box.groupEffects ?? GroupEffects(opacity: 1)
+            effects.inlineLayer = ObjectIdentifier(box.node)
             groups.append(Group(box: box, effects: effects))
         }
         self.groups = groups
@@ -1198,13 +1200,16 @@ private struct InlineLineAccumulator {
         }
         while openGroups.count > shared {
             let (group, commandStart, sourceStart) = openGroups.removeLast()
-            container.lines.isolate(group.effects, from: commandStart)
-            if container.lines.count == commandStart {
+            if group.effects.isAlwaysTransparent {
+                container.lines.removeSubrange(commandStart...)
                 container.textSources.removeSubrange(sourceStart...)
+            } else {
+                container.lines.gatherInlineLayer(group.effects, from: commandStart)
             }
         }
         for group in groups.dropFirst(shared) {
             openGroups.append((group, container.lines.count, container.textSources.count))
+            container.inlineLayers.insert(ObjectIdentifier(group.box.node))
         }
     }
 

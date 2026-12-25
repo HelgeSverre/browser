@@ -41,13 +41,15 @@ extension Engine {
         let sizes = BackgroundValues(box["mask-size"], initial: "auto")
         let positions = BackgroundValues(box["mask-position"], initial: "0% 0%")
         let repeats = BackgroundValues(box["mask-repeat"], initial: "repeat")
-        func area(_ name: String) -> CGRect { space.snapped(box.backgroundBox(name, in: rect)) }
+        let areas = box.maskAreas(in: rect)
+        guard !areas.isEmpty else { return effects }
 
         var painted: [(command: DrawCommand, bounds: CGRect, clip: CGRect)] = []
-        for index in layers.indices.reversed() {
+        for (index, area) in layers.indices.reversed().flatMap({ index in areas.map { (index, $0) } }) {
             let layer = layers[index]
-            let clip = area(clips[index])
-            let origin = area(origins[index])
+            let clip = space.snapped(box.backgroundBox(clips[index], in: area.whole))
+                .intersection(space.snapped(area.fragment))
+            let origin = space.snapped(box.backgroundBox(origins[index], in: area.whole))
             let source = cssResourceURLs(in: layer).first.flatMap { images[$0.value] }
             // A layer without an image, such as one that failed to load, is transparent black.
             guard

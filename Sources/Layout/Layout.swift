@@ -887,8 +887,9 @@ final class Box {
     var isCapturedFixed = false
     /// The scroll containers between this box and its containing block, which do not scroll it.
     var bypassedScrollers: [ScrollerReference] = []
-    /// The first and last border box of an inline containing block, without relative offsets.
-    var inlineFragments: (first: CGRect, last: CGRect)?
+    /// The border boxes of an inline box on its lines, without relative offsets. Only a containing
+    /// block, a mask or a clip shape needs them.
+    var inlineFragments: [CGRect]?
     /// The relative offset of a box that its container's lines flatten.
     var inlineOffset = CGPoint.zero
     /// The unshifted baselines of the first and last text, when relative offsets move any of it.
@@ -915,6 +916,8 @@ final class Box {
     var visibleShapes: (size: CGSize, shapes: [(node: Node, path: CGPath)])?
     var interactionFragments: [(CGRect, Node)] = []
     var decoratedInlines = Set<ObjectIdentifier>()
+    /// The elements of the inline stacking contexts with a part in `lines`.
+    var inlineLayers = Set<ObjectIdentifier>()
     /// Offset from the top border edge to the first baseline of this formatting context.
     var firstBaseline: Double? {
         if let firstFlexBaseline { return firstFlexBaseline }
@@ -1588,6 +1591,7 @@ final class Engine {
         box.textSources.removeAll(keepingCapacity: true)
         box.interactionFragments.removeAll(keepingCapacity: true)
         box.decoratedInlines.removeAll(keepingCapacity: true)
+        box.inlineLayers.removeAll(keepingCapacity: true)
         box.unshiftedBaselines = nil
         if box.isTopLayer && box.display != "none" {
             topLayerBoxes[ObjectIdentifier(box.node)] = box
@@ -2505,6 +2509,7 @@ final class Engine {
         box.textSources.removeAll(keepingCapacity: true)
         box.interactionFragments.removeAll(keepingCapacity: true)
         box.decoratedInlines.removeAll(keepingCapacity: true)
+        box.inlineLayers.removeAll(keepingCapacity: true)
         box.unshiftedBaselines = nil
         let extra = box.extras
         let available = availableWidth ?? max(0, width - box.margin.horizontal)
