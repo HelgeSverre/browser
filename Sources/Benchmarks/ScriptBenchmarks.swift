@@ -319,6 +319,37 @@ enum ScriptBenchmarks {
                 """,
             expected: 40
         ),
+        // Neither the arrays nor the functions outlive their round.
+        ScriptWorkload(
+            name: "js.array-literals",
+            source: """
+                (function () {
+                    var sum = 0;
+                    for (var i = 0; i < 2000; i++) {
+                        var pair = [i, i + 1];
+                        sum += pair[1];
+                    }
+                    return sum;
+                })
+                """,
+            expected: 2_000 * 2_001 / 2
+        ),
+        ScriptWorkload(
+            name: "js.closures",
+            source: """
+                (function () {
+                    "use strict";
+                    var offset = 3;
+                    var sum = 0;
+                    for (var i = 0; i < 2000; i++) {
+                        var shift = x => x + offset;
+                        sum += shift(i);
+                    }
+                    return sum;
+                })
+                """,
+            expected: 1_999 * 2_000 / 2 + 3 * 2_000
+        ),
     ]
 
     /// Reads every UTF-16 code unit of a string that holds characters outside ASCII.

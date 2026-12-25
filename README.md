@@ -96,6 +96,7 @@ swift run js --test Tests/JavaScriptTests/Runtime/built-ins/promise.js
 | Coverage and cost of downloaded [filter lists](agent/research/content-blocking.md) | `FILTER_LISTS=<folder> agent/test FilterListReport` |
 | Benchmarks | `swift run -c release Benchmarks --help` |
 | [Language benchmark](agent/js-bench/compare.mjs) in this and other JavaScript engines | `node agent/js-bench/compare.mjs --engine ours=.build/release/js` |
+| Instructions and bytes for one [object, array or closure](agent/js-bench/objects.mjs) | `node agent/js-bench/objects.mjs ours=.build/release/js` |
 
 See the [project board](https://github.com/users/HelgeSverre/projects/3), [engineering notes](agent/README.md) and [release guide](agent/release.md). [Contributions](CONTRIBUTING.md) are closed for now.
 

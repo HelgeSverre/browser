@@ -415,6 +415,17 @@ final class JSActivation { var thisValue: JSValue?; var function, newTarget: JSO
 - `{}` at most 192 bytes (80 expected), `js.object-churn`, `js.construct-fields`, `js.tree-visitor`, `js.collect-cycles`, peak memory of the churn workload.
 - Host wrappers now need two allocations, so check memory on a DOM-heavy page.
 
+**Baseline.** `node agent/js-bench/objects.mjs before=<shell>` prints both columns; its header describes the method. These are the numbers of the release shell of 40e8ade0c, which has shapes and slots, on an Apple silicon Mac. The 6,000 instructions in #1534 predate shapes: the shell of de3d58e2e takes 5,777 for `{x: 1}`.
+
+| Value | Instructions to create and drop one | Bytes that one keeps allocated |
+|---|---:|---:|
+| `{}` | 2,298 | 362 |
+| `{x: 1}` | 3,387 | 410 |
+| `{a, b, c}` | 3,510 | 442 |
+| `[i, i + 1]` | 4,040 | 442 |
+| closure | 3,049 | 362 |
+| literal with one method | 9,618 | 773 |
+
 ---
 
 ## 3. #1658 Flat bytecode
