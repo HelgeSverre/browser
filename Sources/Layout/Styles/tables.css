@@ -1,0 +1,55 @@
+/* Tables. */
+
+table {
+    display: table;
+    box-sizing: border-box;
+    border-spacing: 2px;
+    text-indent: 0;
+}
+
+thead,
+tbody,
+tfoot,
+table > tr {
+    vertical-align: middle;
+}
+
+tr, td, th {
+    vertical-align: inherit;
+}
+
+th {
+    text-align: match-parent;
+}
+
+td, th {
+    display: table-cell;
+}
+
+tbody {
+    display: table-row-group;
+}
+
+thead {
+    display: table-header-group;
+}
+
+tfoot {
+    display: table-footer-group;
+}
+
+tr {
+    display: table-row;
+}
+
+col {
+    display: table-column;
+}
+
+colgroup {
+    display: table-column-group;
+}
+
+caption {
+    display: table-caption;
+}
