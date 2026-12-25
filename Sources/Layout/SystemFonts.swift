@@ -135,7 +135,7 @@ final class SystemFontCache: @unchecked Sendable {
     }
 
     /// Moves a variable font to the requested coordinates, unless it is already there. Returns the weight
-    /// if the font has such an axis.
+    /// that the family offers for the request if the font has such an axis, whatever the settings change.
     private static func varied(
         _ base: CTFont,
         _ descriptor: CTFontDescriptor,
@@ -160,6 +160,8 @@ final class SystemFontCache: @unchecked Sendable {
             if axis.tag == "wght" { variations.set("wght", to: request.weight) }
             if axis.tag == "wdth" { variations.set("wdth", to: request.width) }
         }
+        let hasWeightAxis = axes.contains { $0.tag == "wght" && $0.usesCSSUnits }
+        let matchedWeight = hasWeightAxis ? variations.value("wght", in: axes) : nil
         variations.set(settings)
         let font = variations.font(
             descriptor,
@@ -167,8 +169,7 @@ final class SystemFontCache: @unchecked Sendable {
             size: CTFontGetSize(base),
             hasOpticalSizing: hasOpticalSizing
         )
-        let hasWeightAxis = axes.contains { $0.tag == "wght" && $0.usesCSSUnits }
-        return (font ?? base, hasWeightAxis ? variations.value("wght", in: axes) : nil)
+        return (font ?? base, matchedWeight)
     }
 
     private static func systemWeight(_ cssWeight: Double) -> NSFont.Weight {
@@ -193,17 +194,20 @@ struct SystemFace {
     let width: Double
     let isItalic: Bool
 
-    /// The weight traits that macOS gives to faces with a CSS weight.
+    /// The weight traits of faces with a CSS weight. macOS uses one scale for its own fonts and another for
+    /// the rest. They agree on the order of the faces from the regular weight up.
     private static let weightStops: [(trait: Double, weight: Double)] = [
-        (-0.8, 100), (-0.6, 200), (-0.4, 300), (0, 400), (0.23, 500), (0.3, 600), (0.4, 700), (0.56, 800),
-        (0.62, 900),
+        (-0.8, 100), (-0.6, 200), (-0.4, 300), (0, 400), (0.2, 500), (0.23, 500), (0.3, 600), (0.4, 700),
+        (0.56, 800), (0.6, 800), (0.62, 900),
     ]
 
     init(_ descriptor: CTFontDescriptor) {
         self.descriptor = descriptor
         let traits = CTFontDescriptorCopyAttribute(descriptor, kCTFontTraitsAttribute) as? [CFString: Any]
         func value(_ key: CFString) -> Double { (traits?[key] as? NSNumber)?.doubleValue ?? 0 }
-        weight = Self.weight(trait: value(kCTFontWeightTrait))
+        let trait = value(kCTFontWeightTrait)
+        // The same trait can mean 200 on one scale and 300 on the other.
+        weight = (trait < 0 ? Self.lightWeight(of: descriptor) : nil) ?? Self.weight(trait: trait)
         width = 100 + 125 * (value(kCTFontWidthTrait) * 100).rounded() / 100
         let symbolic = (traits?[kCTFontSymbolicTrait] as? NSNumber)?.uint32Value ?? 0
         isItalic = CTFontSymbolicTraits(rawValue: symbolic).contains(.traitItalic)
@@ -221,6 +225,25 @@ struct SystemFace {
             actual.caseInsensitiveCompare(name) == .orderedSame
         else { return nil }
         return SystemFace(found)
+    }
+
+    /// The weight that the font file gives a light face, or nil if it has none below the regular weight.
+    private static func lightWeight(of descriptor: CTFontDescriptor) -> Double? {
+        let font = CTFontCreateWithFontDescriptor(descriptor, 0, nil)
+        let weight: Double
+        if let axis = VariationAxis.all(of: font).first(where: { $0.tag == "wght" }) {
+            guard axis.usesCSSUnits else { return nil }
+            let current = CTFontCopyVariation(font) as? [NSNumber: NSNumber]
+            weight = current?[axis.identifier]?.doubleValue ?? axis.initial
+        } else {
+            // `usWeightClass` is the third 16-bit field of the table.
+            guard let table = CTFontCopyTable(font, CTFontTableTag(kCTFontTableOS2), []) as Data?,
+                table.count >= 6
+            else { return nil }
+            weight = Double(UInt16(table[4]) << 8 | UInt16(table[5]))
+        }
+        // Some old fonts count the classes from 1 to 9.
+        return (100..<CSSFontWeight.normal).contains(weight) ? weight : nil
     }
 
     private static func weight(trait: Double) -> Double {

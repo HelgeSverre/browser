@@ -12,6 +12,7 @@ struct FontFeatureTests {
     private struct Run {
         let text: String
         let font: CTFont
+        var baseline = 0.0
 
         var width: Double {
             let line = CTLineCreateWithAttributedString(
@@ -43,8 +44,8 @@ struct FontFeatureTests {
             fonts: data.map { ["Web": [$0]] } ?? [:]
         ).paint(scroll: 0)
         let runs = result.displayList.commands.compactMap { command -> Run? in
-            guard case .text(let text, let font, _, _, _) = command else { return nil }
-            return Run(text: text, font: font)
+            guard case .text(let text, let font, _, let origin, _) = command else { return nil }
+            return Run(text: text, font: font, baseline: origin.y)
         }
         let spans = document.descendants.filter { $0.tag == "span" }
         let widths = spans.compactMap { result.frames[ObjectIdentifier($0)].map { Double($0.width) } }
@@ -100,6 +101,19 @@ struct FontFeatureTests {
             small[1].width
                 == Run(text: "TRA", font: CTFontCreateCopyWithAttributes(small[0].font, 28, nil, nil)).width
         )
+        // Two of the capitals that stand for one letter fit in three times their width.
+        let letter = Run(text: "SS", font: CTFontCreateCopyWithAttributes(small[0].font, 28, nil, nil)).width
+        for word in ["ßßßß", "xßßxß"] {
+            let broken = try runs(
+                "font-variant: small-caps; width: \(letter * 2.9)px; overflow-wrap: anywhere",
+                word
+            )
+            #expect(broken.map(\.text).joined() == word)
+            for line in Dictionary(grouping: broken, by: \.baseline).values {
+                #expect(line.map(\.width).reduce(0, +) <= letter * 2.9, "\(word)")
+            }
+            #expect(Set(broken.map(\.baseline)).count == 2)
+        }
         #expect(texts(try runs("font-variant-caps: all-small-caps", "Ab")) == ["Ab:caps"])
         #expect(texts(try runs("font-variant-caps: unicase", "Ab")) == ["A:caps", "b:"])
         #expect(texts(try runs("font-variant: small-caps; font-synthesis: weight style", "Ab")) == ["Ab:"])
@@ -148,6 +162,24 @@ struct FontFeatureTests {
         ).runs
         #expect(claimed.allSatisfy { $0.synthesis.slant == 0 && $0.synthesis.boldness == 0 })
 
+        // Settings that make a matched bold face lighter do not call for another one.
+        let light = "font-weight: 700; font-variation-settings: 'wght' 300"
+        for (descriptors, isBold) in [
+            ("", false), ("font-weight: 100 900", false), ("font-weight: 400", true),
+        ] {
+            let web = "@font-face { font-family: Web; src: url(a); \(descriptors) }"
+            let runs = try layout(
+                "<p>x</p>",
+                css: web + "p { font: 40px Web; \(light) }",
+                web: Self.variableFont
+            ).runs
+            #expect(runs.map { $0.synthesis.boldness > 0 } == [isBold], "\(descriptors)")
+        }
+        #expect(
+            try layout("<p>x</p>", css: "p { font: 40px system-ui; \(light) }").runs[0].synthesis
+                == FontSynthesis()
+        )
+
         let system = try layout(
             "<p style='font-style:oblique'>x</p>",
             css: "p { font: 40px Helvetica Neue }"
@@ -192,6 +224,10 @@ struct FontFeatureTests {
         #expect(widths == widths.sorted() && Set(widths).count == 4)
         #expect(run("Helvetica Neue", weight: 300).name == "HelveticaNeue-Light")
         #expect(run("Helvetica Neue", weight: 900, width: 75).name == "HelveticaNeue-CondensedBlack")
+        // The weight traits of this family are not in the order of its weights.
+        for (weight, name) in [(100.0, "Thin"), (200, "ExtraLight"), (300, "Light")] {
+            #expect(run("Noto Sans Kannada", weight: weight).name == "NotoSansKannada-" + name)
+        }
         #expect(run("helveticaneue-light").name == "HelveticaNeue-Light")
         #expect(run("HelveticaNeue-Light", weight: 700).name == "HelveticaNeue-Bold")
         #expect(run("Arial-BoldMT", style: .italic).name == "Arial-ItalicMT")

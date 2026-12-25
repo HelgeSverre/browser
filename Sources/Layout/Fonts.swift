@@ -180,6 +180,8 @@ final class FontBook {
             variations.set("slnt", to: -angle)
         case .normal?, nil: break
         }
+        // Synthesis depends on the matched face. Settings that move it do not make the family lack a style.
+        let axisWeight = variations.value("wght", in: axes)
         variations.set(rule?.variations ?? [])
         variations.set(details?.variations ?? [])
         // A file's first named instance can be condensed even when CSS requests
@@ -195,10 +197,10 @@ final class FontBook {
         }
         let descriptor = base == nil ? Self.nearestFace(descriptors, to: request) : first
         let font = base ?? CTFontCreateWithFontDescriptor(descriptor, size, nil)
-        var faceWeight = variations.value("wght", in: axes) ?? weight ?? CSSFontWeight.normal
+        var faceWeight = weight ?? axisWeight ?? CSSFontWeight.normal
         if request.weight >= FontSynthesis.boldWeight || request.style != .normal {
             let face = SystemFace(descriptor)
-            if rule == nil || CTFontGetSymbolicTraits(font).contains(.traitBold) {
+            if axisWeight == nil, rule == nil || CTFontGetSymbolicTraits(font).contains(.traitBold) {
                 faceWeight = max(faceWeight, face.weight)
             }
             isSlanted = isSlanted || face.isItalic

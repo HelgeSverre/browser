@@ -1915,20 +1915,37 @@ private struct InlineLineAccumulator {
     ) -> [String] {
         guard !text.isEmpty else { return [] }
         let attributed = NSMutableAttributedString(string: "")
+        // The edges of runs in the shaped text and in the source. They differ after a synthetic capital that
+        // is longer than its letter, which is a run of its own.
+        var edges = [(shaped: 0, source: 0)]
         box.fontCascade.forEachRun(in: text) { run, font in
-            attributed.append(attributedText(run, font: font, spacing: box.spacing, keepsLength: true))
+            attributed.append(attributedText(run, font: font, spacing: box.spacing))
+            edges.append((attributed.length, edges[edges.count - 1].source + run.utf16.count))
         }
         let typesetter = CTTypesetterCreateWithAttributedString(attributed)
         let length = attributed.length
-        var start = 0
+        var run = 0
+        var start = edges[0]
         var result: [String] = []
-        while start < length {
-            let available = max(0, width - (start == 0 ? indent : hangingIndent))
-            let count = max(1, CTTypesetterSuggestLineBreak(typesetter, start, available))
-            let end = min(length, start + count)
-            guard let range = Range(NSRange(location: start, length: end - start), in: text) else { break }
+        while start.shaped < length {
+            let available = max(0, width - (start.shaped == 0 ? indent : hangingIndent))
+            let count = max(1, CTTypesetterSuggestLineBreak(typesetter, start.shaped, available))
+            var end = min(length, start.shaped + count)
+            while edges[run + 1].shaped < end { run += 1 }
+            let (first, last) = (edges[run], edges[run + 1])
+            var sourceEnd = last.source - (last.shaped - end)
+            if end < last.shaped, last.shaped - first.shaped != last.source - first.source {
+                // The capitals of one letter stay together, even if they overflow.
+                (end, sourceEnd) = first.shaped > start.shaped ? first : last
+            }
+            guard
+                let range = Range(
+                    NSRange(location: start.source, length: sourceEnd - start.source),
+                    in: text
+                )
+            else { break }
             result.append(String(text[range]))
-            start = end
+            start = (end, sourceEnd)
         }
         return result
     }
