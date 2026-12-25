@@ -1061,18 +1061,27 @@ final class Box {
                 names: containerNames,
                 width: size.width,
                 height: size.height,
-                fontSize: fontSize
+                fontSize: fontSize,
+                customProperties: style.customProperties
             )
             return [snapshot] + ancestorContainers
         }
-        guard !isGenerated, display != "none", display != "contents", !containerNames.isEmpty else {
+        guard !isGenerated, display != "none" else {
+            return ancestorContainers
+        }
+        let names = display == "contents" ? [] : containerNames
+        // Skip redundant unnamed snapshots when custom properties match the nearest ancestor snapshot.
+        if names.isEmpty, let top = ancestorContainers.first,
+            top.customProperties == style.customProperties
+        {
             return ancestorContainers
         }
         let snapshot = ContainerSnapshot(
-            names: containerNames,
+            names: names,
             width: nil,
             height: nil,
-            fontSize: fontSize
+            fontSize: fontSize,
+            customProperties: style.customProperties
         )
         return [snapshot] + ancestorContainers
     }

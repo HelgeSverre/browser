@@ -2101,6 +2101,115 @@ struct StyleSheetTests {
         #expect(color("h") == nil)
     }
 
+    @Test("@container style() queries check custom property existence, value, casing, booleans, and names")
+    func containerStyleQueriesEvaluateCustomProperties() {
+        let sheet = StyleSheet(
+            """
+            @container style(--theme: dark) { .eq { color: white; } }
+            @container style(--theme:   dark  ) { .ws { background-color: black; } }
+            @container style(--empty: ) { .empty-eq { padding-top: 2px; } }
+            @container style(--flag) { .exists { display: block; } }
+            @container style(--empty) { .empty-exists { margin-top: 3px; } }
+            @container style(--missing) { .missing { color: red; } }
+            @container style(--Theme: Dark) { .case-match { border-top-width: 1px; } }
+            @container style(--theme: Dark) { .case-val-miss { border-right-width: 2px; } }
+            @container style(--Theme: dark) { .case-name-miss { border-bottom-width: 3px; } }
+            @container not style(--theme: light) { .neg-outer { outline-width: 4px; } }
+            @container style(not (--theme: light)) { .neg-inner { margin-left: 5px; } }
+            @container style((--theme: dark) and (--flag)) { .and-inner { margin-right: 6px; } }
+            @container style((--theme: light) or (--flag)) { .or-inner { padding-left: 7px; } }
+            @container style(--theme: dark) and style(--flag) { .and-outer { padding-right: 8px; } }
+            @container style(--theme: light) or style(--flag) { .or-outer { padding-bottom: 9px; } }
+            @container STYLE(--Theme: Dark) AND (MIN-WIDTH: 400PX) { .mixed-upper { border-left-width: 10px; } }
+            @container style(--phrase: black and white) { .value-and { z-index: 11; } }
+            @container style(--ratio: 16:9) { .value-colon { z-index: 12; } }
+            @container card style(--theme: light) { .named { color: teal; } }
+            @container style(--theme: dark) and (min-width: 400px) { .mixed { color: green; } }
+            @container style(--theme: dark) and style(color: red) { .unknown-and { color: red; } }
+            @container style(--theme: dark) or style(color: red) { .unknown-or { color: lime; } }
+            @container not style(color: red) { .unknown-not { color: red; } }
+            """,
+            viewportWidth: 800
+        )
+
+        let inner = ContainerSnapshot(
+            names: [],
+            width: nil,
+            height: nil,
+            customProperties: [
+                "--theme": "dark",
+                "--flag": "1",
+                "--empty": "",
+                "--Theme": "Dark",
+                "--phrase": "black and white",
+                "--ratio": "16:9",
+            ]
+        )
+        let card = ContainerSnapshot(
+            names: ["card"],
+            width: 500,
+            height: nil,
+            customProperties: ["--theme": "light"]
+        )
+        let wideDark = ContainerSnapshot(
+            names: [],
+            width: 500,
+            height: nil,
+            customProperties: ["--theme": "dark", "--Theme": "Dark"]
+        )
+
+        func prop(_ cls: String, _ name: String, in containers: [ContainerSnapshot]) -> String? {
+            sheet.style(for: Node(tag: "div", attributes: ["class": cls]), containers: containers)[name]
+        }
+
+        // Direct unnamed style container (width: nil, height: nil) satisfies pure style() queries.
+        #expect(prop("eq", "color", in: [inner, card]) == "white")
+        #expect(prop("ws", "background-color", in: [inner, card]) == "black")
+        #expect(prop("empty-eq", "padding-top", in: [inner, card]) == "2px")
+        #expect(prop("exists", "display", in: [inner, card]) == "block")
+        #expect(prop("empty-exists", "margin-top", in: [inner, card]) == "3px")
+        #expect(prop("missing", "color", in: [inner, card]) == nil)
+
+        // Custom property names and values are case-sensitive.
+        #expect(prop("case-match", "border-top-width", in: [inner]) == "1px")
+        #expect(prop("case-val-miss", "border-right-width", in: [inner]) == nil)
+        #expect(prop("case-name-miss", "border-bottom-width", in: [inner]) == nil)
+
+        // Boolean not/and/or both inside style(...) and across outer terms.
+        #expect(prop("neg-outer", "outline-width", in: [inner]) == "4px")
+        #expect(prop("neg-inner", "margin-left", in: [inner]) == "5px")
+        #expect(prop("and-inner", "margin-right", in: [inner]) == "6px")
+        #expect(prop("or-inner", "padding-left", in: [inner]) == "7px")
+        #expect(prop("and-outer", "padding-right", in: [inner]) == "8px")
+        #expect(prop("or-outer", "padding-bottom", in: [inner]) == "9px")
+
+        // Values containing `and` or `:` remain single feature values.
+        #expect(prop("value-and", "z-index", in: [inner]) == "11")
+        #expect(prop("value-colon", "z-index", in: [inner]) == "12")
+
+        // Named style query skips unnamed nearer container and matches `card`.
+        #expect(prop("named", "color", in: [inner, card]) == "teal")
+
+        // Mixed style + size skips unnamed width:nil snapshot and matches nearest size container.
+        #expect(prop("mixed", "color", in: [inner, card]) == nil)
+        #expect(prop("mixed", "color", in: [inner, wideDark]) == "green")
+        #expect(prop("mixed-upper", "border-left-width", in: [inner, wideDark]) == "10px")
+
+        // Unsupported style features evaluate to unknown under Kleene logic.
+        #expect(prop("unknown-and", "color", in: [inner]) == nil)
+        #expect(prop("unknown-or", "color", in: [inner]) == "lime")
+        #expect(prop("unknown-not", "color", in: [inner]) == nil)
+
+        // Round-tripping preserves original custom property casing.
+        let rules = StyleSheet.cssRules(
+            in: "@container card STYLE(--Theme: Dark) { .x { color: blue; } }",
+            viewportWidth: 800
+        )
+        #expect(rules.count == 1)
+        #expect(rules[0].containerName == "card")
+        #expect(rules[0].containerQuery == "STYLE(--Theme: Dark)")
+    }
+
     @Test func topLevelAndPseudoElementNestedAmpersandRules() {
         let document = Node(tag: "#document")
         let root = Node(tag: "html")
