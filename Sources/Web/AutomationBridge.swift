@@ -1456,10 +1456,7 @@ extension Page {
         _ = clientGeometry?.scrollIntoView(
             node,
             block: .center,
-            inline: .center,
-            computedStyle: { [weak self] target, pseudo in
-                self?.computedStyle(for: target, pseudoElement: pseudo) ?? [:]
-            }
+            inline: .center
         )
         return clientGeometry?.viewport?.scroll ?? 0
     }

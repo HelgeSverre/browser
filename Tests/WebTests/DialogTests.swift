@@ -33,6 +33,40 @@ import Testing
         }
     }
 
+    @Test func onlyBoxesOutsideTheTopLayerUseATransformedAncestorAsTheFixedContainingBlock() async throws {
+        let page = Page(
+            html: """
+                <style>
+                  body { margin: 0; height: 900px }
+                  section { transform: translate(10px, 300px); width: 80px; height: 60px; border: 2px solid }
+                  i { position: fixed; left: 5px; top: 6px; width: 8px; height: 8px }
+                  dialog { width: 20px; height: 10px; padding: 0; border: 0 }
+                </style>
+                <section><i id=outside></i><dialog><i id=inside></i></dialog></section>
+                <script>
+                  const dialog = document.querySelector("dialog");
+                  dialog.showModal();
+                  const at = element => {
+                    const { x, y } = element.getBoundingClientRect();
+                    return [x, y, element.offsetLeft, element.offsetTop, element.offsetParent?.localName];
+                  };
+                  const values = [...at(outside), ...at(inside), dialog.getBoundingClientRect().x];
+                  outside.scrollIntoView();
+                  values.push(scrollY);
+                  document.title = values.join();
+                </script>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        try await page.prepare(
+            session: BrowserSession(),
+            viewport: .init(size: CGSize(width: 100, height: 100))
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "17,308,5,6,section,5,6,5,6,,40,308")
+    }
+
     @Test func prototypeChainWindowOnlyExposureAndReceiverValidation() async throws {
         let worker = DedicatedWorkerRuntime()
         let inWorker = await worker.run(#"typeof HTMLDialogElement === "undefined""#)

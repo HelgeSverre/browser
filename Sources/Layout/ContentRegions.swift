@@ -23,7 +23,7 @@ extension LayoutEngine {
             guard !box.isGenerated, let frame = result.frames[ObjectIdentifier(box.node)],
                 box.groupEffects?.isAlwaysTransparent != true
             else { return }
-            var clip = box.positioning == .fixed ? screen : clip
+            var clip = box.isViewportFixed ? screen : clip
             if let shape = box.insetClip(in: frame) { clip = clip.intersection(shape.rect) }
             if let image = box.image, let source = box.node.imageSource, !box.isHidden {
                 let content = box.contentBox(in: frame)

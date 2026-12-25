@@ -298,6 +298,18 @@ struct TextSelectionTests {
         #expect(layout.textPosition(at: CGPoint(x: fixedRect.midX, y: fixedRect.midY), scroll: 60) != nil)
     }
 
+    @Test(arguments: [("absolute", true), ("fixed", true), ("relative", false)])
+    func overflowOnlyClipsTextItContains(position: String, isReachable: Bool) {
+        let layout = makeLayout(
+            "<section><div><span style='position:\(position)'>word</span></div></section>",
+            css:
+                "section { transform:translate(5px) } div { overflow:hidden; height:20px } span { top:40px }",
+            width: 200
+        )
+        let rect = layout.matches(for: "word").first?.rects.first
+        #expect((rect?.isEmpty == false) == isReachable)
+    }
+
     private func makeLayout(_ html: String, css: String = "", width: Int) -> LayoutEngine {
         LayoutEngine(
             HTMLParser.parse("<!doctype html><body>\(html)</body>"),

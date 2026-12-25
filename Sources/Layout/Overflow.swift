@@ -103,7 +103,8 @@ extension Box {
         let used = contentBox(in: frame).size
         for child in children {
             child.resolveOverflow(offsets: offsets)
-            if child.positioning == .fixed { continue }
+            // Overflow belongs to the containing block, outside the scroll containers it bypasses.
+            if child.isViewportFixed || !child.bypassedScrollers.isEmpty { continue }
             let right =
                 child.overflow.clipsX && !(child.propagatesOverflowToViewport && child.overflow.allowsWheelX)
                 ? 0 : max(0, child.overflowExtent.width - child.padding.right - child.border.right)
@@ -183,12 +184,18 @@ extension Box {
         contentBox(in: frame).offsetBy(dx: 0, dy: flowOffsetY)
     }
 
+    /// The distance from the initial position of the contents to the current one.
+    var contentScroll: CGPoint {
+        let origin = scrollOrigin
+        return CGPoint(x: origin.x + scrollOffset.x, y: origin.y + scrollOffset.y)
+    }
+
     func scrolledContent(in frame: CGRect) -> CGRect {
         // The line formatter already positions descendants of flattened inlines
         // in the containing block, including any start padding and border.
         if isInlineContainer, frame.size == .zero { return frame }
-        let origin = scrollOrigin
-        return flowContent(in: frame).offsetBy(dx: -origin.x - scrollOffset.x, dy: -origin.y - scrollOffset.y)
+        let scroll = contentScroll
+        return flowContent(in: frame).offsetBy(dx: -scroll.x, dy: -scroll.y)
     }
 }
 

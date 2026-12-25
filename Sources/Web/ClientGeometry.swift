@@ -299,8 +299,7 @@ final class ClientGeometry {
     func scrollIntoView(
         _ node: Node,
         block: ScrollLogicalPosition,
-        inline: ScrollLogicalPosition,
-        computedStyle: (Node, String?) -> ComputedStyle
+        inline: ScrollLogicalPosition
     ) -> Bool {
         guard let viewport, let targetBox = box(for: node) else { return false }
         let nonEmpty = targetBox.rects.reduce(CGRect.null) { $1.isEmpty ? $0 : $0.union($1) }
@@ -308,7 +307,7 @@ final class ClientGeometry {
 
         var targetRect = initialRect
         var scrolled = false
-        var stoppedByFixed = computedStyle(node, nil)["position"] == "fixed"
+        var stoppedByFixed = targetBox.isFixedToViewport
 
         var ancestor = node.flatTreeParent
         while !stoppedByFixed, let current = ancestor {
@@ -361,9 +360,7 @@ final class ClientGeometry {
                         targetRect = targetRect.offsetBy(dx: -appliedX, dy: -appliedY)
                     }
                 }
-                if computedStyle(current, nil)["position"] == "fixed" {
-                    stoppedByFixed = true
-                }
+                if ancestorBox.isFixedToViewport { stoppedByFixed = true }
             }
             ancestor = current.flatTreeParent
         }

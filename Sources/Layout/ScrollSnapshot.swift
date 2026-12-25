@@ -392,7 +392,7 @@ package struct ScrollSnapshot: Sendable {
         }
 
         func record(_ box: Box, commands: Range<Int>, isolated: Bool) {
-            if box.positioning == .fixed || box.isTopLayer {
+            if box.isViewportFixed || box.isTopLayer {
                 anchored.insert(integersIn: commands)
                 fixed.insert(ObjectIdentifier(box.node))
                 fixed.formUnion(box.node.flatTreeDescendants.map(ObjectIdentifier.init))

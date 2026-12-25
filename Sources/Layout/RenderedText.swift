@@ -221,6 +221,8 @@ final class RenderedText {
         func visit(
             _ box: Box,
             clip: CGRect,
+            absoluteClip: CGRect,
+            fixedClip: CGRect,
             fixed: Bool,
             paths inheritedPaths: ClipPaths = ClipPaths(),
             atom: OpenGroup? = nil
@@ -234,8 +236,13 @@ final class RenderedText {
             else { return }
             let blocked = box.node.isBlockedByModalDialog
             if blocked && !modalAncestors.contains(id) { return }
-            let fixed = fixed || box.positioning == .fixed
-            var clip = box.positioning == .fixed ? CGRect(origin: .zero, size: viewport) : clip
+            let fixed = fixed || box.isViewportFixed
+            var clip =
+                switch box.positioning {
+                case .fixed: box.isViewportFixed ? CGRect(origin: .zero, size: viewport) : fixedClip
+                case .absolute: absoluteClip
+                default: clip
+                }
             // A fixed run remains stationary while a clipping ancestor may scroll.
             var paths = inheritedPaths
             if let shape = box.insetClip(in: frame) { paths.intersect(shape.rect, fixed: fixed) }
@@ -285,7 +292,20 @@ final class RenderedText {
                 }
             }
             let group = !blocked && box.usedUserSelect == .all ? (atom ?? OpenGroup()) : nil
-            for child in box.children { visit(child, clip: clip, fixed: fixed, paths: paths, atom: group) }
+            // Overflow clips only the descendants whose containing block it encloses.
+            let containsFixed = box.establishesFixedContainingBlock
+            let nextAbsoluteClip = containsFixed || box.positioning != .static ? clip : absoluteClip
+            for child in box.children {
+                visit(
+                    child,
+                    clip: clip,
+                    absoluteClip: nextAbsoluteClip,
+                    fixedClip: containsFixed ? clip : fixedClip,
+                    fixed: fixed,
+                    paths: paths,
+                    atom: group
+                )
+            }
             guard initialRun < ordered.count else { return }
             let range = ordered[initialRun].0.location..<string.length
             // Include exceptions anywhere below an uninterrupted chain of `all` boxes.
@@ -295,7 +315,7 @@ final class RenderedText {
                 atom?.exceptions.append(range)
             }
         }
-        visit(root, clip: .infinite, fixed: false)
+        visit(root, clip: .infinite, absoluteClip: .infinite, fixedClip: .infinite, fixed: false)
         text = string
         runs = ordered
         self.viewport = CGRect(origin: .zero, size: viewport)

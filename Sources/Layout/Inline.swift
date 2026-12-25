@@ -336,7 +336,8 @@ extension Engine {
         in container: Box,
         y: Double,
         width: Double,
-        floats: FloatContext? = nil
+        floats: FloatContext? = nil,
+        lines: inout InlineLines?
     ) -> Double {
         var output = InlineLineAccumulator(
             engine: self,
@@ -345,6 +346,7 @@ extension Engine {
             width: max(0, width),
             floats: floats
         )
+        output.lines = lines
         var collapsingSpace = true
 
         func addText(_ box: Box, context: InlineContext?) {
@@ -391,6 +393,7 @@ extension Engine {
             switch child {
             case .float(let box):
                 output.addFloat(box)
+            case .outOfFlow: break
             case .edge(let edge, let context):
                 output.add(.edge(edge, context: context))
             case .box(let item, let context):
@@ -405,7 +408,10 @@ extension Engine {
                 }
             }
         }
+        // CSS Inline 3 §2.1. Empty inline boxes without edges do not make a line.
+        if output.items.allSatisfy(\.joinsText) { output.items.removeAll(keepingCapacity: true) }
         output.flush(.end)
+        lines = output.lines
         // Scroll overflow follows logical line advances, independent of glyph snapping.
         container.overflowExtent.width = max(container.overflowExtent.width, output.maxLineEnd - width)
         return output.cursor - y
@@ -500,13 +506,18 @@ extension Box {
     }
 
     var isInlineContainer: Bool {
-        display == "inline" && !isReplaced && !isTable && !usesNativeRange && node.tag != "#text"
+        display == "inline" && !outOfFlow && !isReplaced && !isTable && !usesNativeRange
+            && node.tag != "#text"
             && node.tag != "br" && !usesTextControl
     }
 
     var isWhitespaceOnlyText: Bool {
         node.tag == "#text"
             && node.data.utf8.allSatisfy({ $0 == 32 || $0 == 9 || $0 == 10 || $0 == 13 || $0 == 12 })
+    }
+
+    var preservesLineBreaks: Bool {
+        InlineWhitespace(collapse: self["white-space-collapse"], wrapMode: "").preservesNewlines
     }
 
     var isCollapsibleWhitespace: Bool {
@@ -617,6 +628,8 @@ enum InlineContent {
     case float(Box)
     case box(Box, InlineContext?)
     case edge(InlineEdge, InlineContext)
+    /// Takes no space on the line, which can still give the box its static position.
+    case outOfFlow(Box, InlineContext?)
 }
 
 /// Internal line breaks cut through the padding, border and rounded corners.
@@ -659,15 +672,24 @@ final class InlineContext {
     let groups: [Group]
     let decorated: Bool
     let clones: Bool
+    /// The boxes of an inline containing block for positioned descendants have to be known.
+    let isContainingBlock: Bool
+    /// CSS Position 3 §3.4. The relative offsets of this box and its inline ancestors.
+    let offset: CGPoint
     /// Total advances of the edges cloned by this box and its ancestors. Nil
     /// when none of them clones, even if the advances are zero.
     let clonedEdges: (start: Double, end: Double)?
 
-    init(_ box: Box, parent: InlineContext?) {
+    init(_ box: Box, parent: InlineContext?, isContainingBlock: Bool = false) {
         self.box = box
         self.parent = parent
+        self.isContainingBlock = isContainingBlock
+        offset = CGPoint(
+            x: (parent?.offset.x ?? 0) + box.inlineOffset.x,
+            y: (parent?.offset.y ?? 0) + box.inlineOffset.y
+        )
         decorated =
-            box.padding.horizontal != 0 || box.padding.vertical != 0
+            isContainingBlock || box.padding.horizontal != 0 || box.padding.vertical != 0
             || box.margin.left != 0 || box.margin.right != 0
             || box.border.horizontal != 0 || box.border.vertical != 0 || box.hasBackground
         clones = decorated && box.clonesDecoration
@@ -852,6 +874,8 @@ private struct InlineLineAccumulator {
     private var deferredFloats: [Box] = []
     private var left = 0.0
     private var width: Double
+    /// Records the painted lines when set.
+    var lines: InlineLines?
     private let wrapStyle: WrapStyle
     private var skipBalance = false
     var items: [InlineItem] = []
@@ -1477,6 +1501,7 @@ private struct InlineLineAccumulator {
                 let generated = box.node.parent?.tag == "#generated"
                 var remaining = string.utf8.count
                 let shadowStart = container.lines.count
+                let sourceStart = container.textSources.count
                 let advance = engine.textWidth(string, box: box, spacing: spacing, measured: advanceWidth) {
                     run,
                     font,
@@ -1525,6 +1550,13 @@ private struct InlineLineAccumulator {
                     baseline: baseline,
                     width: itemWidth
                 )
+                let offset = context?.offset ?? .zero
+                container.finishText(
+                    baseline: baseline,
+                    offset: offset,
+                    lines: shadowStart,
+                    sources: sourceStart
+                )
                 if visibleGroup {
                     let ink = container.lines[shadowStart...].map(\.opaqueSilhouette)
                     for stroke in ink {
@@ -1547,9 +1579,8 @@ private struct InlineLineAccumulator {
                 if let owner = boxOwner,
                     !container.decoratedInlines.contains(ObjectIdentifier(owner))
                 {
-                    container.interactionFragments.append(
-                        (CGRect(x: x, y: cursor, width: itemWidth, height: height), owner)
-                    )
+                    let line = CGRect(x: x, y: cursor, width: itemWidth, height: height)
+                    container.interactionFragments.append((line.offsetBy(dx: offset.x, dy: offset.y), owner))
                 }
                 x += itemWidth
                 // A separating edge already advances x and starts a new fragment.
@@ -1559,21 +1590,23 @@ private struct InlineLineAccumulator {
                     fragmentStart = x
                 }
                 leading = trailing
-            case .atomic(let box, _):
+            case .atomic(let box, let context):
                 separator = .block
+                let offset = context?.offset ?? .zero
                 let itemWidth = measure(item)
                 let outerTop = position.group.offset + position.top
                 box.frame.origin = CGPoint(x: x + box.margin.left, y: outerTop + box.margin.top)
                 var ancestor = clipsBackgroundsToText ? item.contextBefore : nil
                 while let inline = ancestor {
                     if let id = textFragments[ObjectIdentifier(inline.box)] {
-                        let local = box.positionedFrame(at: .zero, parentSize: container.frame.size)
+                        let local = box.positionedFrame(at: offset, parentSize: container.frame.size)
                         fragmentText[id] += box.textSilhouettes(at: box.scrolledContent(in: local).origin)
                     }
                     ancestor = inline.parent
                 }
                 if let owner = cachedInteractionOwner(for: box.node) {
-                    container.interactionFragments.append((box.frame, owner))
+                    let frame = box.frame.offsetBy(dx: offset.x, dy: offset.y)
+                    container.interactionFragments.append((frame, owner))
                 }
                 x += itemWidth
                 fragmentStart = x
@@ -1591,6 +1624,7 @@ private struct InlineLineAccumulator {
             container.ellipsized?.lines.append(contentsOf: container.lines[lineStart...])
         }
         maxLineEnd = max(maxLineEnd, x)
+        lines?.append(top: cursor, height: height, boxes: items.lazy.map(\.box))
         cursor += height
         items.removeAll(keepingCapacity: true)
         used = 0
@@ -1608,13 +1642,15 @@ private struct InlineLineAccumulator {
         transition(to: context.groups)
         let metrics = box.fontMetrics
         let baseline = position.group.offset + position.baseline
-        let rect = CGRect(
+        let fragment = CGRect(
             x: left,
             y: baseline - metrics.ascent - box.padding.top - box.border.top,
             width: max(0, right - left),
             height: metrics.ascent + metrics.descent + box.padding.vertical + box.border.vertical
         )
-        guard !rect.isEmpty else { return }
+        if context.isContainingBlock { box.includeInlineFragment(fragment) }
+        guard !fragment.isEmpty else { return }
+        let rect = fragment.offsetBy(dx: context.offset.x, dy: context.offset.y)
         if let owner = cachedInteractionOwner(for: box.node) {
             container.decoratedInlines.insert(ObjectIdentifier(box.node))
             container.interactionFragments.append((rect, owner))
@@ -1624,10 +1660,10 @@ private struct InlineLineAccumulator {
         let painted = rect.offsetBy(dx: shift, dy: 0)
         let radii = box.cornerRadii(in: painted.size, slice: slice)
         // The text of this fragment follows its background.
-        let fragment = fragmentText.count
+        let textMask = fragmentText.count
         if box["background-clip"].lowercased().contains("text") {
             fragmentText.append([])
-            textFragments[ObjectIdentifier(box)] = fragment
+            textFragments[ObjectIdentifier(box)] = textMask
         }
         engine.paintBackground(
             box,
@@ -1635,7 +1671,7 @@ private struct InlineLineAccumulator {
             in: space,
             radii: radii,
             slice: slice,
-            textMask: { GroupMask(commands: [], bounds: $0, clip: $0, fragment: fragment) },
+            textMask: { GroupMask(commands: [], bounds: $0, clip: $0, fragment: textMask) },
             commands: &container.lines
         )
         let bounds = space.snapped(painted)
@@ -1889,7 +1925,7 @@ private struct InlineLineAccumulator {
             return box.margin.top + first
         }
         if box.display == "inline-block", !box.overflow.clipsY {
-            if let baseline = box.lines.textBaseline(last: true) {
+            if let baseline = box.textBaseline(last: true) {
                 return box.margin.top + box.padding.top + box.border.top + box.flowOffsetY + baseline
             }
         }
@@ -1902,7 +1938,7 @@ private struct InlineLineAccumulator {
     }
 
     private var trailingCollapsedSpace: (index: Int, advance: Double)? {
-        guard let index = items.lastIndex(where: { !$0.isClosingEdge }),
+        guard let index = items.lastIndex(where: { !$0.isClosingEdge && !$0.joinsText }),
             items[index].isSpace, engine.whitespaceMode(of: items[index].box).collapses
         else { return nil }
         let last = items[index]
