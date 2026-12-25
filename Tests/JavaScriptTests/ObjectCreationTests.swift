@@ -1,0 +1,191 @@
+import Testing
+
+@testable import JavaScript
+
+@Suite("Creating objects with all of their properties")
+struct ObjectCreationTests {
+    /// A context with a function `disturb`, which frees unused shapes and unreachable objects.
+    private func context() -> JSContext {
+        let context = JSContext()
+        let disturb = JSObject(hostFunction: "disturb", length: 0) { [unowned context] _ in
+            let interpreter = context.interpreter
+            interpreter.realm.collectCycles(in: interpreter, cache: nil)
+            interpreter.realm.shapes.prune()
+            return .number(0)
+        }
+        context.setGlobal("disturb", value: .object(disturb))
+        return context
+    }
+
+    @Test("a literal that throws releases the values it has, and the next one is complete")
+    func throwingLiteral() throws {
+        let context = JSContext()
+        _ = try context.evaluate(
+            """
+            function make(first, fail) {
+                return { first, second: [first], third: fail ? null.x : 3, fourth: 4 };
+            }
+            make(1, false);
+            """
+        )
+        weak var held: JSObject?
+        do {
+            let object = context.makeHostObject(prototype: context.interpreter.objectPrototype)
+            held = object
+            context.setGlobal("held", value: .object(object))
+        }
+        _ = try context.evaluate("try { make(held, true); } catch {} held = null;")
+        context.collectCycles()
+        #expect(held == nil)
+        #expect(
+            try context.evaluate("JSON.stringify(make(1, false))").description
+                == #"{"first":1,"second":[1],"third":3,"fourth":4}"#
+        )
+    }
+
+    @Test("the values of a literal can create objects from the same literal")
+    func recursiveLiteral() throws {
+        let result = try JSContext().evaluate(
+            """
+            const make = (n) => ({ n, child: n > 0 ? make(n - 1) : null, after: -n });
+            JSON.stringify([make(2), make(0)]);
+            """
+        )
+        let none = #"{"n":0,"child":null,"after":0}"#
+        #expect(
+            result.description
+                == #"[{"n":2,"child":{"n":1,"child":\#(none),"after":-1},"after":-2},\#(none)]"#
+        )
+    }
+
+    @Test("the values of a literal survive a cycle pass and freed shapes")
+    func disturbedLiteral() throws {
+        let result = try context().evaluate(
+            """
+            const make = (i) => ({ first: { i }, ['x']: 0, second: disturb() });
+            const plain = (i) => ({ first: { i }, second: disturb(), third: [i, disturb()] });
+            const out = [];
+            for (let i = 0; i < 4; i++) {
+                const object = plain(i);
+                out.push(object.first.i, object.second, object.third.join('-'), make(i).first.i);
+            }
+            out.join();
+            """
+        )
+        #expect(result.description == "0,0,0-0,0,1,0,1-0,1,2,0,2-0,2,3,0,3-0,3")
+    }
+
+    @Test(
+        "a literal defines its properties in order, whatever they are",
+        arguments: [
+            ("({ a: 1, b: 2, a: 3 })", #"{"a":3,"b":2}2"#),
+            ("({ a: 1, __proto__: { b: 2 } })", #"{"a":1}2"#),
+            ("({ b: 1, __proto__() {} })", #"{"b":1}1own"#),
+            ("(() => { const __proto__ = 5; return { b: 1, __proto__ }; })()", #"{"b":1,"__proto__":5}1own"#),
+            ("({ b: 1, get a() { return this.b; }, c: 3 })", #"{"b":1,"a":1,"c":3}1"#),
+            ("({ b: 1, ...{ d: 1, b: 2 }, c: 3 })", #"{"b":2,"d":1,"c":3}2"#),
+            ("({ b: 1, 2: 'two', 1: 'one' })", #"{"1":"one","2":"two","b":1}1"#),
+            ("({ ['a' + 1]: 1, b: 1 })", #"{"a1":1,"b":1}1"#),
+            ("({})", "{}"),
+        ]
+    )
+    func literalForms(literal: String, expected: String) throws {
+        let result = try JSContext().evaluate(
+            """
+            const make = () => \(literal);
+            const out = [];
+            for (let i = 0; i < 3; i++) {
+                const object = make();
+                out.push(
+                    JSON.stringify(object) + (object.b ?? '')
+                        + (Object.hasOwn(object, '__proto__') ? 'own' : '')
+                );
+            }
+            out.join('|');
+            """
+        )
+        #expect(result.description == "\(expected)|\(expected)|\(expected)")
+    }
+
+    @Test("methods of a literal find the prototype of their object")
+    func methods() throws {
+        let result = try JSContext().evaluate(
+            """
+            const make = () => ({ a: 1, toString() { return 'own ' + super.toString(); }, b: function () {} });
+            const first = make(), second = make();
+            Object.setPrototypeOf(second, { toString: () => 'other' });
+            [first, second, first.toString.name, first.b.name].join();
+            """
+        )
+        #expect(result.description == "own [object Object],own other,toString,b")
+    }
+
+    @Test("a literal with very many properties is complete")
+    func largeLiteral() throws {
+        let properties = (0..<200).map { "k\($0): \($0)" }.joined(separator: ", ")
+        let result = try JSContext().evaluate(
+            """
+            const make = () => ({ \(properties) });
+            make();
+            Object.entries(make()).every(([key, value], index) => key === 'k' + index && value === index);
+            """
+        )
+        #expect(result.description == "true")
+    }
+
+    @Test("a function of another realm creates complete objects from its literals")
+    func otherRealm() throws {
+        let other = context()
+        let context = context()
+        let source = "globalThis.make = (value) => ({ value, more: [value] }); make(0); make;"
+        context.setGlobal("foreign", value: try other.evaluate(source))
+        for round in 0..<3 {
+            let expected = #"{"value":\#(round),"more":[\#(round)]}"#
+            #expect(try context.evaluate("JSON.stringify(foreign(\(round)))").description == expected)
+            _ = try context.evaluate("disturb()")
+            #expect(try other.evaluate("JSON.stringify(make(\(round)))").description == expected)
+            _ = try other.evaluate("disturb()")
+        }
+    }
+
+    @Test("constructed objects hold what their constructors add, whatever the last object held")
+    func constructors() throws {
+        let result = try JSContext().evaluate(
+            """
+            class Base { a = 1; constructor(count) { for (let i = 0; i < count; i++) this['n' + i] = i; } }
+            class Derived extends Base { b = 2; constructor(count) { super(count); this.c = 3; } }
+            class Default extends Derived { d = 4; }
+            function Plain(count) { if (count) { this.x = count; this.y = count; } }
+            const size = (object) => Object.keys(object).length;
+            const out = [];
+            for (const count of [0, 5, 40, 1]) {
+                out.push(size(new Base(count)), size(new Derived(count)), size(new Default(count)));
+                out.push(size(new Plain(count)), size(Reflect.construct(Base, [count], Plain)));
+            }
+            out.join();
+            """
+        )
+        #expect(result.description == "1,3,4,0,1,6,8,9,2,6,41,43,44,2,41,2,4,5,2,2")
+    }
+
+    @Test("results of iterators from scripts and from the engine have one shape")
+    func iteratorResults() throws {
+        let context = JSContext()
+        let shape = context.interpreter.realm.shapes.iteratorResult
+        let sources = [
+            "[1][Symbol.iterator]().next()", "(function* () { yield 1; })().next()",
+            "((value) => ({ value, done: false }))(1)",
+        ]
+        for source in sources {
+            guard case .object(let object) = try context.evaluate(source) else {
+                Issue.record("\(source) is no object")
+                continue
+            }
+            #expect(object.shape === shape)
+            context.setGlobal("result", value: .object(object))
+            #expect(
+                try context.evaluate("JSON.stringify(result)").description == #"{"value":1,"done":false}"#
+            )
+        }
+    }
+}

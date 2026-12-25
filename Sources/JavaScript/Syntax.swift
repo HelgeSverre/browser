@@ -126,6 +126,8 @@ final class JSFunctionNode {
     private(set) var directCodeRaw: UnsafeMutableRawPointer?
     /// Cleared when the syntax-tree evaluator has to run this function.
     var canCompile = true
+    /// The slots that the last object of this constructor used, to make room for the next one at once.
+    private(set) var instanceSlots: UInt8 = 0
     /// Cached call-shape flags computed when parsing finishes.
     var isDirectCallable = false
     var isReceiverIndependent = false
@@ -169,6 +171,14 @@ final class JSFunctionNode {
     }
 
     var isOrdinaryConstructor: Bool { !isArrow && !isMethod && !isGenerator && !isAsync }
+
+    /// Learns from an object that `new` returns for this constructor. One that is used like a map says
+    /// nothing about the next.
+    func noteInstance(_ value: JSValue) {
+        guard case .object(let object) = value, !object.shape.isDictionary else { return }
+        let count = UInt8(clamping: object.shape.slotCount)
+        if count != instanceSlots { instanceSlots = count }
+    }
 }
 
 struct JSClassMember {

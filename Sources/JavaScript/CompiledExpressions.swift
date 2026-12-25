@@ -1010,10 +1010,58 @@ final class JSObjectLiteral: JSCompiledExpression {
     }
 
     let properties: [Property]
+    private var plan: JSLiteralPlan?
+    /// The values of the properties, for a literal with a plan.
+    private let values: JSNodeList<JSCompiledExpression>
+    private let slotClass: UInt8
+    /// The properties whose values are methods, for a literal with a plan.
+    private let methods: [Int]
 
-    init(_ properties: [Property]) { self.properties = properties }
+    init(_ properties: [Property]) {
+        self.properties = properties
+        plan = JSLiteralPlan(properties.map(\.syntax))
+        values = JSNodeList(plan == nil ? [] : properties.map(\.value))
+        slotClass = JSSlotBuffer.sizeClass(for: values.count)
+        methods =
+            plan == nil
+            ? []
+            : properties.indices.filter { index in
+                if case .function(let node) = properties[index].syntax.value { return node.isMethod }
+                return false
+            }
+    }
 
     override func value(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
+        let count = values.count
+        guard count > 0 else { return try defineProperties(interpreter, frame) }
+        let slots = JSSlotBuffer.allocate(slotClass)
+        var filled = 0
+        do {
+            while filled < count {
+                (slots + filled).initialize(to: try values.value(filled, interpreter, frame))
+                filled += 1
+            }
+        } catch {
+            JSSlotBuffer.destroy(slots, slotClass, initialized: filled)
+            throw error
+        }
+        // The values can have run this literal, or freed the shape.
+        let object: JSObject
+        if let shape = plan?.shape(in: interpreter.realm.shapes) {
+            object = interpreter.makeObject(shape: shape, slots, slotClass)
+        } else {
+            object = interpreter.makeObject()
+            plan?.define(slots, on: object)
+            JSSlotBuffer.free(slots, slotClass)
+        }
+        for index in methods {
+            if case .object(let method) = object.storedValues[index] { method.homeObject = object }
+        }
+        return .object(object)
+    }
+
+    @inline(never)
+    private func defineProperties(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
         let object = interpreter.makeObject()
         object.reserveSlots(properties.count)
         for index in 0..<properties.count {

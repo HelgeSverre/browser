@@ -272,6 +272,17 @@ final class JSInterpreter {
 
     func makeObject() -> JSObject { makeObject(prototype: objectPrototype) }
 
+    /// An ordinary object with a shape of this realm and a buffer that has a value for each slot of it.
+    func makeObject(
+        shape: JSShape,
+        _ slots: UnsafeMutablePointer<JSValue>,
+        _ slotClass: UInt8
+    ) -> JSObject {
+        let object = JSObject(prototype: objectPrototype, shape: shape, slots, slotClass)
+        realm.register(object, duringScript: activations > 0)
+        return object
+    }
+
     private var scopePool: [JSScope] = []
 
     func makeScope(parent: JSScope?) -> JSScope {
@@ -1814,6 +1825,7 @@ final class JSInterpreter {
                     defer { callDepth -= 1 }
                     let result = try construct(parent, arguments, newTarget: target)
                     if case .object(let object) = result { try initializeInstance(object, of: constructor) }
+                    if target === constructor { node.noteInstance(result) }
                     return result
                 }
                 let (result, scope) = try runUserWithScope(
@@ -1831,6 +1843,7 @@ final class JSInterpreter {
                 guard let this = scope.thisValue else {
                     throw JSError.reference("'super' must be called before a derived constructor returns")
                 }
+                if target === constructor { node.noteInstance(this) }
                 return this
             }
             // An ordinary constructor has a non-configurable data prototype.
@@ -1848,6 +1861,7 @@ final class JSInterpreter {
                 )
             }
             let object = makeObject(prototype: try self.prototype(forNew: target, default: objectPrototype))
+            object.reserveSlots(target.instanceSlots)
             try initializeInstance(object, of: constructor)
             let result = try runUser(
                 node,
@@ -1858,6 +1872,7 @@ final class JSInterpreter {
                 newTarget: target
             )
             if case .object = result { return result }
+            if target === constructor { node.noteInstance(.object(object)) }
             return .object(object)
         case .builtin(let body, constructs: true, _):
             return try body(self, .undefined, arguments, target)

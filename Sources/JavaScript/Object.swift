@@ -815,6 +815,17 @@ public final class JSObject: CustomStringConvertible {
         prototypeRef = prototype.map(Unmanaged.passRetained)
     }
 
+    /// An ordinary object with a buffer that has a value for each slot of `shape`. The caller registers
+    /// it with the realm of the shape.
+    init(prototype: JSObject, shape: JSShape, _ slots: UnsafeMutablePointer<JSValue>, _ slotClass: UInt8) {
+        assert(shape.kindClass == .ordinary && !shape.flags.contains(.hasLazy))
+        kind = .ordinary
+        self.shape = shape
+        self.slots = slots
+        self.slotClass = slotClass
+        prototypeRef = .passRetained(prototype)
+    }
+
     /// A function defined through the public host API. It receives no `this` value.
     init(hostFunction name: String, length: Int, body: @escaping ([JSValue]) throws -> JSValue) {
         kind = .function
@@ -1861,6 +1872,9 @@ extension JSObject {
         if property.attributes.contains(.accessor) { swap(&values.1, &slots[Int(property.slot) + 1]) }
         return values
     }
+
+    /// The slots to expect in an object that this function constructs.
+    var instanceSlots: Int { lazyUserFunctionNode.map { Int($0.instanceSlots) } ?? 0 }
 
     /// Makes room for `count` more values.
     func reserveSlots(_ count: Int) {
