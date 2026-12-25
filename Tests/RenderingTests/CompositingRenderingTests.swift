@@ -613,4 +613,110 @@ struct CompositingRenderingTests {
             #expect(try center() == [255, 255, 255])
         }
     }
+
+    @Test(
+        "Gradients support color hints, single stops, zero radii, and carried-forward none channels",
+        arguments: renderers
+    )
+    func gradientEdgeCases(metal: Bool) throws {
+        let size = CGSize(width: 100, height: 20)
+
+        let hinted = try colors(
+            "<div></div>",
+            css: "div { width:100px; height:20px; background:linear-gradient(to right, red, 25%, blue) }",
+            at: [(25, 10), (50, 10)],
+            metal: metal,
+            size: size
+        )
+        #expect(isClose(hinted[0], [126, 0, 129], within: 4))
+        #expect(isClose(hinted[1], [74, 0, 181], within: 4))
+
+        let stepped = try colors(
+            "<div></div>",
+            css: "div { width:100px; height:20px; background:linear-gradient(to right, red, 0%, blue) }",
+            at: [(10, 10)],
+            metal: metal,
+            size: size
+        )
+        #expect(isClose(stepped[0], [0, 0, 255], within: 2))
+
+        let singleStop = try colors(
+            "<div></div>",
+            css: "div { width:100px; height:20px; background:linear-gradient(red) }",
+            at: [(10, 10), (90, 10)],
+            metal: metal,
+            size: size
+        )
+        #expect(singleStop == [[255, 0, 0], [255, 0, 0]])
+
+        let repeatingSingle = try colors(
+            "<div></div>",
+            css: "div { width:100px; height:20px; background:repeating-linear-gradient(rgb(0 128 0)) }",
+            at: [(50, 10)],
+            metal: metal,
+            size: size
+        )
+        #expect(isClose(repeatingSingle[0], [0, 128, 0], within: 2))
+
+        for gradient in [
+            "radial-gradient(circle 0px, red, blue)",
+            "radial-gradient(0px 30px, red, blue)",
+            "radial-gradient(30px 0px, red, blue)",
+            "radial-gradient(0px 0px, red, blue)",
+        ] {
+            let zeroRadius = try colors(
+                "<div></div>",
+                css: "div { width:100px; height:20px; background:\(gradient) }",
+                at: [(50, 10)],
+                metal: metal,
+                size: size
+            )
+            #expect(isClose(zeroRadius[0], [0, 0, 255], within: 2))
+        }
+
+        let carriedNone = try colors(
+            "<div></div>",
+            css:
+                "div { width:100px; height:20px; background:linear-gradient(to right, rgb(none 255 0), rgb(100 0 0)) }",
+            at: [(25, 10), (75, 10)],
+            metal: metal,
+            size: size
+        )
+        #expect(isClose(carriedNone[0], [100, 191, 0], within: 4))
+        #expect(isClose(carriedNone[1], [100, 64, 0], within: 4))
+
+        let middleNone = try colors(
+            "<div></div>",
+            css:
+                "div { width:100px; height:20px; background:linear-gradient(to right, rgb(100 0 0), rgb(none 255 0), rgb(200 0 255)) }",
+            at: [(25, 10), (75, 10)],
+            metal: metal,
+            size: size
+        )
+        #expect(isClose(middleNone[0], [100, 128, 0], within: 4))
+        #expect(isClose(middleNone[1], [200, 128, 128], within: 4))
+
+        let alphaNone = try colors(
+            "<div></div>",
+            css:
+                "body { background:white } div { width:100px; height:20px; background:linear-gradient(to right, rgb(none 0 0 / none), rgb(100 0 0 / 0.5)) }",
+            at: [(25, 10)],
+            metal: metal,
+            size: size
+        )
+        // Carried-forward red=100, alpha=0.5 composited over white(255) -> (178, 128, 128).
+        #expect(isClose(alphaNone[0], [178, 128, 128], within: 4))
+
+        let malformed = try colors(
+            "<div></div>",
+            css: """
+                div { width:100px; height:20px; background:green;
+                      background-image:linear-gradient(25%, red, blue) }
+                """,
+            at: [(50, 10)],
+            metal: metal,
+            size: size
+        )
+        #expect(isClose(malformed[0], [0, 128, 0], within: 2))
+    }
 }

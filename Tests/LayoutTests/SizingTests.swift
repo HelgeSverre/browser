@@ -726,6 +726,33 @@ import Testing
         let flexChildFrame = try #require(result.frames[ObjectIdentifier(flexChild)])
         #expect(flexChildFrame.width == 150)
         #expect(flexChildFrame.height == 48)
+
+        // Name-only @container matches a container-type: normal ancestor without hijacking cqw units.
+        let namedDoc = HTMLParser.parse(
+            """
+            <!DOCTYPE html>
+            <html><body>
+              <div id="region"><div id="item"></div></div>
+            </body></html>
+            """
+        )
+        let item = try #require(namedDoc.descendants.first { $0["id"] == "item" })
+        let namedCSS = """
+            body { margin: 0; }
+            #region { container-name: region; width: 300px; }
+            #item { width: 50cqw; height: 10px; }
+            @container region { #item { height: 24px; } }
+            @container region (min-width: 100px) { #item { margin-top: 9px; } }
+            """
+        let namedResult = LayoutEngine.render(
+            namedDoc,
+            css: namedCSS,
+            viewport: CGSize(width: 800, height: 600)
+        )
+        let itemFrame = try #require(namedResult.frames[ObjectIdentifier(item)])
+        #expect(itemFrame.width == 400)
+        #expect(itemFrame.height == 24)
+        #expect(itemFrame.minY == 0)
     }
 
     @Test func slottedAndPartRulesAffectShadowDOMLayoutGeometry() throws {
