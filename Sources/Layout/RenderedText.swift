@@ -21,6 +21,8 @@ struct TextSource {
     let separator: Separator
     let selectable: Bool
     let isVisible: Bool
+    /// A hyphen drawn at a line break is not part of the document's text.
+    var isHyphen = false
     // A hover change can re-cascade the box without reshaping this run.
     // Text laid out in its own box must not retain itself through its sources.
     weak var styleSource: Box?
@@ -257,7 +259,9 @@ final class RenderedText {
             if box.clipsContents { clip = clip.intersection(box.overflow.clip(frame.inset(by: box.border))) }
             let content = box.scrolledContent(in: frame)
             for (index, source) in box.textSources.enumerated()
-            where source.isVisible && (!blocked || source.owner?.isBlockedByModalDialog == false) {
+            where source.isVisible && !source.isHyphen
+                && (!blocked || source.owner?.isBlockedByModalDialog == false)
+            {
                 if let run = Run(
                     source,
                     container: id,

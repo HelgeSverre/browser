@@ -1307,6 +1307,7 @@ public struct StyleSheet: Sendable {
     private func storesNormalizedSubstitution(_ name: String) -> Bool {
         name == "image-rendering" || name == "overflow-x" || name == "overflow-y" || name == "text-overflow"
             || name.hasPrefix("animation-") || name.hasPrefix("transition-")
+            || CSSPropertyValue.lineBreaking.contains(name)
             || name.hasPrefix("counter-") || name.hasPrefix("list-style-")
     }
 
@@ -1708,7 +1709,7 @@ let inheritedProperties = svgPaintProperties.union([
     "font-weight", "font-width", "letter-spacing", "line-height", "text-align", "text-indent", "text-shadow",
     "text-transform", "visibility", "white-space-collapse", "text-wrap-mode", "text-wrap-style",
     "text-underline-offset", "text-underline-position",
-    "word-spacing", "word-break", "overflow-wrap",
+    "word-spacing", "word-break", "overflow-wrap", "line-break", "hyphens", "hyphenate-character",
     "list-style", "list-style-image", "list-style-position", "list-style-type", "quotes",
     "image-rendering", "text-anchor",
 ])

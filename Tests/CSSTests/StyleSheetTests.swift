@@ -197,6 +197,23 @@ struct StyleSheetTests {
         #expect(!StyleSheet.supports("box-decoration-break: none"))
     }
 
+    @Test(arguments: [
+        ("overflow-wrap", "ANYWHERE", "anywhere"), ("overflow-wrap", "break-all", ""),
+        ("word-wrap", "break-word", "break-word"), ("word-break", "Keep-All", "keep-all"),
+        ("word-break", "anywhere", ""), ("line-break", "loose", "loose"), ("line-break", "none", ""),
+        ("hyphens", "none", "none"), ("hyphens", "normal", ""), ("hyphenate-character", "AUTO", "auto"),
+        ("hyphenate-character", "'='", "\"=\""), ("hyphenate-character", "=", ""),
+        ("hyphenate-character", "'a' 'b'", ""),
+    ])
+    func lineBreakingPropertiesInheritValidValues(property: String, value: String, expected: String) {
+        let sheet = StyleSheet("p { \(property): \(value) }", viewportWidth: 100)
+        let parent = Node(tag: "p")
+        let child = Node(tag: "span")
+        let style = sheet.style(for: child, inheriting: sheet.style(for: parent))
+        #expect(style[property == "word-wrap" ? "overflow-wrap" : property] ?? "" == expected)
+        #expect(StyleSheet.supports("\(property): \(value)") == !expected.isEmpty)
+    }
+
     @Test func insetClipPathRejectsUnsupportedAndMalformedValues() {
         let sheet = StyleSheet(
             """

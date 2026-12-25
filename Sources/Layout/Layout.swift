@@ -2181,7 +2181,8 @@ final class Engine {
         "word-spacing", "line-height", "white-space-collapse", "text-wrap-mode", "text-wrap-style",
         "text-transform", "text-decoration", "text-decoration-line", "text-decoration-color",
         "text-decoration-thickness", "text-underline-offset", "text-underline-position", "text-shadow",
-        "-webkit-text-fill-color", "overflow-wrap", "word-break",
+        "-webkit-text-fill-color", "overflow-wrap", "word-break", "line-break", "hyphens",
+        "hyphenate-character",
         "cursor", "pointer-events", "visibility",
     ]
 

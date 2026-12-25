@@ -47,6 +47,7 @@ let userAgentCSS = """
     s,strike,del { text-decoration:line-through }
     pre,code,kbd,samp { font-family:monospace }
     pre { white-space:pre }
+    nobr { white-space:nowrap }
     table { display:table; box-sizing:border-box }
     td,th { display:table-cell }
     tbody { display:table-row-group }

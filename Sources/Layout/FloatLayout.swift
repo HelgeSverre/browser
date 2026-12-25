@@ -186,6 +186,10 @@ extension Engine {
             // CSS 2 §9.2.1.1: an in-flow block splits the surrounding inline
             // ancestors. Keep the original tree for painting and positioning,
             // and carry the inline context only for the runs on either side.
+            if child.isWordBreakOpportunity {
+                inlineRun.append(.wordBreak)
+                return
+            }
             if child.isInlineContainer {
                 prepare(child, width: width)
                 let inlineParent = InlineContext(child, parent: inlineContext)
