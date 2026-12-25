@@ -2,14 +2,14 @@ import Foundation
 import simd
 
 /// CSS Color 4 §12.4 hue interpolation methods for polar color spaces.
-enum HueInterpolationMethod: String {
+package enum HueInterpolationMethod: String {
     case shorter
     case longer
     case increasing
     case decreasing
 
     /// Normalizes a hue angle to `[0, 360)`. Preserves `NaN` (powerless / achromatic hue).
-    static func normalized(_ hue: Double) -> Double {
+    package static func normalized(_ hue: Double) -> Double {
         guard !hue.isNaN else { return .nan }
         let mod = hue.truncatingRemainder(dividingBy: 360)
         return mod < 0 ? mod + 360 : mod
@@ -17,7 +17,7 @@ enum HueInterpolationMethod: String {
 
     /// Interpolates two angles in degrees at fraction `t` in `[0, 1]`.
     /// A powerless (`NaN`) hue carries forward the other color's hue.
-    func interpolate(_ first: Double, _ second: Double, t: Double) -> Double {
+    package func interpolate(_ first: Double, _ second: Double, t: Double) -> Double {
         if first.isNaN && second.isNaN { return 0 }
         if first.isNaN { return Self.normalized(second) }
         if second.isNaN { return Self.normalized(first) }
@@ -47,7 +47,7 @@ enum HueInterpolationMethod: String {
 }
 
 /// All CSS Color 4 color interpolation spaces for `color-mix()`.
-enum ColorMixSpace: Equatable {
+package enum ColorMixSpace: Equatable {
     case srgb
     case srgbLinear
     case displayP3
@@ -65,7 +65,7 @@ enum ColorMixSpace: Equatable {
 
     /// Parses `in <colorspace> [<hue-interpolation-method> hue]`.
     /// Returns `nil` when invalid (including hue keywords on rectangular spaces).
-    init?(_ tokens: [String]) {
+    package init?(_ tokens: [String]) {
         guard tokens.count >= 2, tokens[0] == "in" else { return nil }
         let name = tokens[1]
         let hueMethod: HueInterpolationMethod?
@@ -123,7 +123,35 @@ enum ColorMixSpace: Equatable {
         }
     }
 
-    var hueMethod: HueInterpolationMethod? {
+    /// Strips an optional `in <colorspace> [<hue-method> hue]` clause from a gradient header.
+    /// Returns `(space: nil, remaining: words, valid: true)` when no `in` clause is present.
+    package static func extractFromGradientHeader(_ words: [String]) -> (
+        space: ColorMixSpace?, remaining: [String], valid: Bool
+    ) {
+        guard let inIndex = words.firstIndex(of: "in") else {
+            return (nil, words, true)
+        }
+        if inIndex + 3 < words.count, words[inIndex + 3] == "hue",
+            let space = ColorMixSpace(Array(words[inIndex..<(inIndex + 4)]))
+        {
+            var rest = words
+            rest.removeSubrange(inIndex..<(inIndex + 4))
+            return (space, rest, !rest.contains("in"))
+        }
+        if inIndex + 1 < words.count,
+            let space = ColorMixSpace(Array(words[inIndex..<(inIndex + 2)]))
+        {
+            if inIndex + 3 < words.count, words[inIndex + 3] == "hue" {
+                return (nil, words, false)
+            }
+            var rest = words
+            rest.removeSubrange(inIndex..<(inIndex + 2))
+            return (space, rest, !rest.contains("in"))
+        }
+        return (nil, words, false)
+    }
+
+    package var hueMethod: HueInterpolationMethod? {
         switch self {
         case .hsl(let method), .hwb(let method), .lch(let method), .oklch(let method): method
         default: nil
@@ -131,7 +159,7 @@ enum ColorMixSpace: Equatable {
     }
 
     /// Index of the hue channel for polar spaces (`nil` for rectangular spaces).
-    var hueChannel: Int? {
+    package var hueChannel: Int? {
         switch self {
         case .hsl, .hwb: 0
         case .lch, .oklch: 2
@@ -283,6 +311,56 @@ enum ColorMixSpace: Equatable {
             let radians = h * .pi / 180
             return gamutMappedSRGB(for: SIMD3(value.x, value.y * cos(radians), value.y * sin(radians)))
         }
+    }
+
+    /// Interpolates two unpremultiplied encoded-sRGB stops in this space at fraction `t` in `[0, 1]`,
+    /// returning premultiplied gamma-encoded sRGB per CSS Color 4 §12.
+    package func interpolateGradientStop(
+        _ first: SIMD4<Float>,
+        missingFirst: UInt8,
+        _ second: SIMD4<Float>,
+        missingSecond: UInt8,
+        t: Double
+    ) -> SIMD4<Float> {
+        var a0 = Double(first.w)
+        var a1 = Double(second.w)
+        let alphaBit: UInt8 = 1 << 3
+        if (missingFirst & alphaBit) != 0 && (missingSecond & alphaBit) == 0 { a0 = a1 }
+        if (missingSecond & alphaBit) != 0 && (missingFirst & alphaBit) == 0 { a1 = a0 }
+
+        let alpha = a0 * (1 - t) + a1 * t
+        guard alpha > 0 else { return .zero }
+
+        let rgb0 = SIMD3(Double(first.x), Double(first.y), Double(first.z))
+        let rgb1 = SIMD3(Double(second.x), Double(second.y), Double(second.z))
+        if self == .srgb {
+            var c0 = rgb0
+            var c1 = rgb1
+            for channel in 0..<3 {
+                let bit: UInt8 = 1 << channel
+                if (missingFirst & bit) != 0 && (missingSecond & bit) == 0 { c0[channel] = c1[channel] }
+                if (missingSecond & bit) != 0 && (missingFirst & bit) == 0 { c1[channel] = c0[channel] }
+            }
+            let pm = c0 * (a0 * (1 - t)) + c1 * (a1 * t)
+            return SIMD4(Float(pm.x), Float(pm.y), Float(pm.z), Float(alpha))
+        }
+
+        let raw0 = fromSRGB(rgb0)
+        let raw1 = fromSRGB(rgb1)
+        var nonHue0 = raw0
+        var nonHue1 = raw1
+        if let hueChannel {
+            // Avoid NaN * 0 poisoning premultiplied non-hue channels when a hue is powerless.
+            nonHue0[hueChannel] = 0
+            nonHue1[hueChannel] = 0
+        }
+        var components = (nonHue0 * a0 * (1 - t) + nonHue1 * a1 * t) / alpha
+        if let hueChannel, let hueMethod {
+            let hue = hueMethod.interpolate(raw0[hueChannel], raw1[hueChannel], t: t)
+            components[hueChannel] = hue.isNaN ? 0 : hue
+        }
+        let srgb = toSRGB(components)
+        return SIMD4(Float(srgb.x * alpha), Float(srgb.y * alpha), Float(srgb.z * alpha), Float(alpha))
     }
 
     /// Interpolates a list of `(encodedSRGB, alpha, weight)` samples in this space.
