@@ -651,14 +651,8 @@ public final class LayoutEngine {
     /// A missing indicated part leaves the viewport in place.
     package func fragmentScrollOffset(_ raw: String, from current: Double) -> Double {
         guard !raw.isEmpty else { return 0 }
-        let elements = root.node.descendants
-        func indicated(_ name: String) -> Node? {
-            elements.first { $0["id"] == name }
-                ?? elements.first { $0.namespace == .html && $0.tag == "a" && $0["name"] == name }
-        }
-        let decoded = raw.removingPercentEncoding ?? raw
-        guard let target = indicated(raw) ?? (decoded != raw ? indicated(decoded) : nil) else {
-            return decoded.lowercased() == "top" ? 0 : current
+        guard let target = root.node.elementIndicated(by: raw) else {
+            return (raw.removingPercentEncoding ?? raw).lowercased() == "top" ? 0 : current
         }
 
         // Use unclipped client rectangles so wrapped inlines and overflow descendants

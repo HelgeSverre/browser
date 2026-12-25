@@ -515,6 +515,7 @@ public final class Page {
             )
         )
         location.windowDocument = windowDocument
+        location.document = document
         interaction.notifyActivation = { [weak self] input in
             guard let self else { return }
             windowDocument.notifyActivation(input, at: frameClock())
@@ -1616,6 +1617,7 @@ public final class Page {
             guard let self else { return }
             network.timing?.mark(.domInteractive, at: frameClock())
             bridge?.readyState = .interactive
+            location.indicateTarget()
             try document.dispatchEvent(DOMEvent(type: "readystatechange"))
         }
         if pendingFrameScripts.isEmpty { try await runTask(using: bridge, session: session, interactive) }
@@ -2769,8 +2771,14 @@ public final class Page {
         let old = url
         location.history.commit(target.url, replacing: target, restoring: true)
         location.restoreScroll()
+        location.indicateTarget()
         scripts?.history.didTraverse(from: old)
         return true
+    }
+
+    /// The host can navigate within the document between tasks. Restyle a layout that it retains.
+    package func restyleTarget(in layout: LayoutEngine?) {
+        _ = layout?.updateUserActions(interaction.takePendingChanges())
     }
 
     private func loadAssets(using resources: Resources, viewport: LayoutViewport?, policy: ScriptPolicy)

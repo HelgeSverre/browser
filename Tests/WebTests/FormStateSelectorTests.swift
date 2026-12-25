@@ -39,7 +39,7 @@ import Testing
         ("input[min]:not(:in-range, :out-of-range)", "barred"),
         (":open", "shown dialog"),
         ("details:not(:open)", "folded"),
-        (":user-valid, :user-invalid", ""),
+        (":user-valid, :user-invalid, :target", ""),
     ])
     func stateSelectorsMatchTheControlsTheyDescribe(selector: String, expected: String) throws {
         let document = HTMLParser.parse(Self.controls)
@@ -145,5 +145,74 @@ import Testing
         try expectRetained(try await send(.focus(nil), to: page), paragraph: 50, field: 40)
         _ = try await send(.focus(ObjectIdentifier(field)), to: page)?.applyLayout(to: &layout)
         try expectRetained(try await type("Delete", into: page), paragraph: 30, field: 0)
+    }
+
+    @Test func targetFollowsFragmentNavigationButNotHistoryState() async throws {
+        let page = try await page(
+            """
+            <style>p { height: 10px } p:target { height: 30px }</style>
+            <main id=main><p id=one></p><p id="two words"></p><a id=named name=anchor></a></main>
+            <a id=link href="#one">link</a>
+            """,
+            at: "https://example.org/#one"
+        )
+        defer { page.close() }
+        #expect(matches(":target, main:has(:target)", in: page) == ["main", "one"])
+        let viewport = CGSize(width: 300, height: 200)
+        let one = try #require(page.document.elementByID("one"))
+        var layout: LayoutEngine? = page.makeLayout(viewport: viewport)
+        let retained = layout
+        func height() -> CGFloat? { retained?.paint(scroll: 0).frames[ObjectIdentifier(one)]?.height }
+        #expect(height() == 30)
+
+        for (fragment, target) in [
+            ("#two%20words", ["two words"]), ("#anchor", ["named"]), ("#missing", []), ("#top", []),
+            ("#one", ["one"]), ("#", []),
+        ] {
+            page.updateFragment(to: URL(string: "https://example.org/" + fragment)!)
+            page.restyleTarget(in: layout)
+            #expect(matches(":target", in: page) == target)
+            #expect(height() == (target == ["one"] ? 30 : 10))
+        }
+        #expect(matches("main:has(:target)", in: page) == [])
+
+        let first = try #require(page.history.entry(offset: -1))
+        #expect(page.traverse(to: first))
+        page.restyleTarget(in: layout)
+        #expect(height() == 30)
+
+        let link = ObjectIdentifier(try #require(page.document.elementByID("link")))
+        page.updateFragment(to: URL(string: "https://example.org/#missing")!)
+        for phase in [DocumentInput.PointerPhase.down, .up] {
+            let update = try await send(.pointer(phase, target: link, focus: nil, mouse: .init()), to: page)
+            _ = update?.applyLayout(to: &layout)
+            if let link = update?.link, let destination = link.destination {
+                page.updateFragment(to: destination)
+                page.restyleTarget(in: layout)
+            }
+        }
+        #expect(matches(":target", in: page) == ["one"])
+        #expect(layout === retained)
+        #expect(height() == 30)
+    }
+
+    @Test func scriptsMoveTheTargetWithTheFragmentAndBack() async throws {
+        let page = try await page(
+            """
+            <p id=a></p><p id=b></p><script>
+            const log = [], at = () => document.querySelector(":target")?.id ?? "none";
+            log.push(at());
+            location.hash = "a"; log.push(at());
+            location.hash = "b"; log.push(at());
+            history.pushState(null, "", "#a"); log.push(at());
+            b.id = "c"; log.push(at());
+            onpopstate = () => { log.push(at()); document.title = log.join(); };
+            history.go(-2);
+            </script>
+            """
+        )
+        defer { page.close() }
+        for _ in 0..<3 { _ = try await page.runDueTask(session: BrowserSession()) }
+        #expect(page.title == "none,a,b,b,c,a")
     }
 }

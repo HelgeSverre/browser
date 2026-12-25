@@ -15,6 +15,8 @@ package struct UserActionState: OptionSet, Sendable {
     package static let pickerOpen = Self(rawValue: 1 << 7)
     /// Only a dependency: the text of a field lives in its value.
     package static let controlValue = Self(rawValue: 1 << 8)
+    /// Only a dependency: the document holds its target element.
+    package static let target = Self(rawValue: 1 << 9)
 }
 
 extension Node {

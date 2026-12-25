@@ -264,6 +264,16 @@ public final class Node: DOMEventTarget {
         return editedTextControls
     }
 
+    /// A document's target element, which `:target` selects. Only navigation to a fragment sets it.
+    package weak var targetElement: Node? {
+        didSet {
+            guard targetElement !== oldValue else { return }
+            selectorRevision &+= 1
+            changedElementStates.insert(.target)
+            selectorStateDidChange?(false)
+        }
+    }
+
     package var userActionState: UserActionState = [] {
         didSet {
             guard userActionState != oldValue, let document = nodeDocument else { return }
