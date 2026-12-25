@@ -376,6 +376,47 @@ struct FlexTests {
         #expect(frames[2].width == frames[1].width + 7 + 10)
     }
 
+    /// The row is 40 high and the ratio is 2.
+    @Test(
+        "A row with a definite height transfers it through the ratio of a stretched item",
+        arguments: [
+            ("", "", 80, 40), ("width:50px", "", 80, 40), ("", "max-height:30px", 60, 30),
+            ("", "margin:5px 0", 60, 30), ("", "max-width:50px", 50, 40), ("", "width:10px", 10, 40),
+            ("align-items:start", "", 0, 0), ("flex-wrap:wrap", "", 0, 40), ("", "margin:auto 0", 0, 0),
+            ("height:auto", "", 0, 0),
+        ]
+    )
+    func stretchedRatio(row: String, item: String, width: Double, height: Double) throws {
+        let document = HTMLParser.parse("<main style='\(row)'><i style='\(item)'></i></main>")
+        let element = try #require(document.descendants.first { $0.tag == "i" })
+        let result = LayoutEngine.render(
+            document,
+            css: "main { display:flex; width:200px; height:40px } i { aspect-ratio:2 }",
+            viewport: CGSize(width: 400, height: 200)
+        )
+        #expect(result.frames[ObjectIdentifier(element)]?.size == CGSize(width: width, height: height))
+    }
+
+    @Test("Stretched items give their contents a definite height for measurement", arguments: [20, 60])
+    func stretchedContents(height: Int) throws {
+        let document = HTMLParser.parse("<main><div><p><i></i></p></div><section><i></i></section></main>")
+        let engine = LayoutEngine(
+            document,
+            css: """
+                main { display:flex; height:\(height)px } section { display:flex } p { height:50%; margin:0 }
+                i { display:inline-block; aspect-ratio:2 } p i { height:100% }
+                """,
+            viewport: CGSize(width: 400, height: 200),
+            images: [:],
+            fonts: [:]
+        )
+        let frames = engine.paint(scroll: 0).frames
+        let widths = ["div", "section"].compactMap { tag in
+            document.descendants.first { $0.tag == tag }.flatMap { frames[ObjectIdentifier($0)]?.width }
+        }
+        #expect(widths == [CGFloat(height), CGFloat(height * 2)])
+    }
+
     @Test("Non-stretched flex column items fit their contents", arguments: [280, 460])
     func columnCrossSize(width: Int) throws {
         let document = HTMLParser.parse(
@@ -493,6 +534,89 @@ struct FlexTests {
         let first = frame(of: fixture.items[0], in: result)
         let second = frame(of: fixture.items[1], in: result)
         #expect(second.minY - first.minY == 80)
+    }
+
+    @Test(
+        "The clamped sizes of the items decide whether a line grows or shrinks",
+        arguments: [
+            // 20 + 10 leave room, so the second item does not grow even though 90 + 10 fill the line.
+            ("flex:0 1 90px; max-width:20px", "flex:0 1 10px", [20, 10]),
+            // 90 + 50 overflow, so the second item does not grow and cannot shrink.
+            ("flex:0 1 0px; min-width:90px", "flex:1 0 50px", [90, 50]),
+        ]
+    )
+    func clampedSizesSelectFlexFactor(first: String, second: String, widths: [Double]) {
+        let fixture = flexFixture(container: "display:flex; width:100px", items: [first, second])
+        let result = LayoutEngine.render(
+            fixture.document,
+            css: fixture.css,
+            viewport: CGSize(width: 500, height: 200)
+        )
+        #expect(fixture.items.map { Double(frame(of: $0, in: result).width) } == widths)
+    }
+
+    /// The container is 60 wide and high and the items are 10 wide.
+    @Test(
+        "A reversed or overflowing axis keeps the side that its alignment names",
+        arguments: [
+            ("flex-wrap:wrap-reverse; align-content:start", ["40px"], [0, 0]),
+            ("flex-wrap:wrap-reverse; align-content:flex-start", ["40px"], [0, 20]),
+            ("flex-wrap:wrap-reverse; align-content:end", ["40px"], [0, 20]),
+            ("flex-wrap:wrap-reverse; align-content:flex-end", ["40px"], [0, 0]),
+            ("flex-wrap:wrap; align-content:center", ["80px"], [0, -10]),
+            ("flex-wrap:wrap; align-content:end", ["80px"], [0, -20]),
+            ("flex-wrap:wrap; align-content:safe center", ["80px"], [0, 0]),
+            ("flex-wrap:wrap; align-content:space-around", ["80px"], [0, 0]),
+            ("align-items:center", ["80px"], [0, -10]), ("align-items:safe end", ["80px"], [0, 0]),
+            ("flex-wrap:wrap-reverse; align-items:flex-start", ["40px"], [0, 20]),
+            ("flex-wrap:wrap-reverse; align-items:start", ["40px"], [0, 0]),
+            ("flex-direction:column; justify-content:center", ["80px"], [0, -10]),
+            ("flex-direction:column; justify-content:safe center", ["80px"], [0, 0]),
+            ("flex-direction:row-reverse", ["9px", "9px"], [50, 0, 40, 0]),
+            ("flex-direction:row-reverse; justify-content:start", ["9px", "9px"], [10, 0, 0, 0]),
+            ("flex-direction:row-reverse; justify-content:flex-end", ["9px", "9px"], [10, 0, 0, 0]),
+            ("flex-direction:row-reverse; justify-content:space-between", ["9px", "9px"], [50, 0, 0, 0]),
+            ("flex-direction:column-reverse", ["9px", "9px"], [0, 51, 0, 42]),
+        ]
+    )
+    func alignmentInReversedOrOverflowingAxis(
+        style: String,
+        heights: [String],
+        expected: [Double]
+    ) {
+        let fixture = flexFixture(
+            container: "display:flex; width:60px; height:60px; \(style)",
+            items: heights.map { "width:10px; height:\($0); flex:none" }
+        )
+        let result = LayoutEngine.render(
+            fixture.document,
+            css: "body { margin:0 } " + fixture.css,
+            viewport: CGSize(width: 500, height: 200)
+        )
+        let origins = fixture.items.flatMap { item -> [Double] in
+            let frame = frame(of: item, in: result)
+            return [frame.minX, frame.minY]
+        }
+        #expect(origins == expected)
+    }
+
+    @Test("A column that can wrap fits its line to the items before it stretches them")
+    func wrappingColumnFitsLine() {
+        let fixture = flexFixture(
+            container: """
+                display:flex; flex-flow:column wrap; width:100px; height:60px; align-content:center
+                """,
+            items: ["width:10px; height:10px", "height:10px"]
+        )
+        let result = LayoutEngine.render(
+            fixture.document,
+            css: "body { margin:0 } " + fixture.css,
+            viewport: CGSize(width: 500, height: 200)
+        )
+        for item in fixture.items {
+            let frame = frame(of: item, in: result)
+            #expect([frame.minX, frame.width] == [45, 10])
+        }
     }
 
     @Test("inline-flex uses its intrinsic main size inside inline flow")

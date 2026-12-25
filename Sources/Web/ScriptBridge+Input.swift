@@ -83,6 +83,25 @@ extension ScriptBridge {
             return
         }
         installSubmissionAttributes(prototype, kind: kind)
+        let readOnlyTypes: Set<String> = [
+            "text", "search", "url", "tel", "email", "password",
+            "date", "month", "week", "time", "datetime-local", "number",
+        ]
+        prototype.method("showPicker", length: 0) { [weak self] receiver, _ in
+            guard let self else { return .undefined }
+            let node = try input(self, receiver)
+            let readOnly = readOnlyTypes.contains(node.inputType) && node["readonly"] != nil
+            guard !node.isDisabledFormControl, !readOnly else {
+                throw JSHostException(
+                    "InvalidStateError",
+                    "Cannot show picker for a disabled or read-only input"
+                )
+            }
+            guard windowDocument.consumeActivation(at: timers.now()) else {
+                throw JSHostException("NotAllowedError", "showPicker() requires transient user activation")
+            }
+            return .undefined
+        }
         for (name, key) in [("checked", \Node.inputChecked), ("indeterminate", \Node.inputIndeterminate)] {
             property(
                 name,

@@ -1937,20 +1937,6 @@ struct ViewportTests {
             </script>
             """
         ) { viewport, _, _ in
-            func makeWheelEvent(deltaY: Int32) throws -> NSEvent {
-                let cg = try #require(
-                    CGEvent(
-                        scrollWheelEvent2Source: nil,
-                        units: .pixel,
-                        wheelCount: 1,
-                        wheel1: deltaY,
-                        wheel2: 0,
-                        wheel3: 0
-                    )
-                )
-                return try #require(NSEvent(cgEvent: cg))
-            }
-
             let initial = try #require(viewport.frameData)
             #expect(!initial.hasWheelListeners)
             #expect(!initial.hasNonPassiveWheelListeners)
@@ -1990,6 +1976,101 @@ struct ViewportTests {
             viewport.scroll(at: CGPoint(x: 20, y: 20), by: CGVector(dx: 0, dy: 25), event: wheelDown)
             await viewport.drawing?.value
             #expect(viewport.frameData?.request.scroll == 95)
+        }
+    }
+
+    private func makeWheelEvent(deltaY: Int32) throws -> NSEvent {
+        let cg = try #require(
+            CGEvent(
+                scrollWheelEvent2Source: nil,
+                units: .pixel,
+                wheelCount: 1,
+                wheel1: deltaY,
+                wheel2: 0,
+                wheel3: 0
+            )
+        )
+        return try #require(NSEvent(cgEvent: cg))
+    }
+
+    @Test(arguments: [("auto", 30.0), ("contain", 0), ("none", 0)])
+    func wheelAtTheEndOfAScrollerFollowsItsOverscrollBehavior(behavior: String, scroll: Double) async throws {
+        try await withSelectionPage(
+            """
+            <style>
+              body { margin:0 } div { height:60px; overflow:auto; overscroll-behavior:\(behavior) }
+              p { margin:0; height:80px } section { height:900px }
+            </style>
+            <div><p></p></div><section></section>
+            <script>
+              let count = 0;
+              document.querySelector("div").addEventListener("wheel", () => {
+                document.title = "wheel " + ++count;
+              }, { passive: true });
+            </script>
+            """
+        ) { viewport, _, _ in
+            let event = try makeWheelEvent(deltaY: -30)
+            var latestTitle = ""
+            viewport.onDocumentUpdate = { if let title = $0.title { latestTitle = title } }
+            // The inner contents move by 20, and the rest of the first movement ends there.
+            for (count, expected) in [(1, 0), (2, scroll)] {
+                viewport.scroll(at: CGPoint(x: 20, y: 20), by: CGVector(dx: 0, dy: 30), event: event)
+                try await waitFor { latestTitle == "wheel \(count)" }
+                await viewport.drawing?.value
+                #expect(viewport.frameData?.request.scroll == expected)
+            }
+            // The page itself scrolls outside the container.
+            viewport.scroll(at: CGPoint(x: 20, y: 90), by: CGVector(dx: 0, dy: 25), event: event)
+            await viewport.drawing?.value
+            #expect(viewport.frameData?.request.scroll == scroll + 25)
+        }
+    }
+
+    @Test func keyboardFocusKeepsScrollMarginsInsideTheScrollPadding() async throws {
+        try await withSelectionPage(
+            """
+            <style>
+              html { scroll-padding:10px 0 } body { margin:0; height:900px }
+              a { position:absolute; width:50px; font:10px/20px Menlo; scroll-margin:5px }
+            </style>
+            <a href="#a" style="top:300px">a</a><a href="#b" style="top:500px">b</a>
+            """
+        ) { viewport, _, _ in
+            // The viewport is 100 high, so an element shows between 10 and 90 with its margins.
+            for (direction, offset) in [
+                (KeyboardNavigation.FocusDirection.forward, 235.0), (.forward, 435), (.backward, 285),
+            ] {
+                viewport.moveFocus(direction)
+                await viewport.pageTasks?.value
+                let deadline = ContinuousClock.now + .seconds(2)
+                while viewport.frameData?.request.scroll != offset, ContinuousClock.now < deadline {
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                #expect(viewport.frameData?.request.scroll == offset)
+            }
+        }
+    }
+
+    @Test(arguments: [0, 90])
+    func focusInAFixedBoxLeavesThePageInPlace(top: Int) async throws {
+        try await withSelectionPage(
+            """
+            <style>
+              html { scroll-padding-top:40px } body { margin:0; height:900px }
+              div { position:fixed; top:\(top)px } a { font:10px/20px Menlo }
+            </style>
+            <div><a href="#a">a</a></div>
+            """
+        ) { viewport, _, _ in
+            viewport.scroll(by: 500)
+            await viewport.drawing?.value
+            #expect(viewport.frameData?.request.scroll == 500)
+            viewport.moveFocus(.forward)
+            await viewport.pageTasks?.value
+            await viewport.drawing?.value
+            #expect(viewport.focusedTargetID != nil)
+            #expect(viewport.frameData?.request.scroll == 500)
         }
     }
 }

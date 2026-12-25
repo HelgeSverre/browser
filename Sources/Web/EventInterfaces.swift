@@ -13,7 +13,7 @@ protocol ScriptEventTarget: JSReferenceHolder {
 /// script values it references. In particular, detail can point back to the event.
 final class EventInterfaces {
     let context: JSContext
-    private let clock: PerformanceClock
+    let clock: PerformanceClock
     private let installTrusted: (JSObject) -> Void
     private let detail = JSHostSlot("detail")
     private let timeStamp = JSHostSlot("timeStamp")
@@ -49,7 +49,8 @@ final class EventInterfaces {
     )
     var wrapNode: (DOMEventTarget?) -> JSValue = { _ in .null }
     var scrollOffset: () -> CGPoint = { .zero }
-    var targetOrigin: (Node) -> CGPoint? = { _ in nil }
+    /// A point of the viewport relative to the border edge of a node.
+    var targetOffset: (Node, CGPoint) -> CGPoint? = { _, _ in nil }
     var afterCallback: () -> Void = {}
     var reportException: (Error) -> Void = { _ in }
     var reportThrownValue: ((JSValue) -> Void)?
@@ -73,6 +74,7 @@ final class EventInterfaces {
     private lazy var submitPrototype = installEvent("SubmitEvent")
     private lazy var transferPrototype = ScriptDataTransfer.install(in: context)
     private lazy var mousePrototype = installEvent("MouseEvent")
+    private lazy var dragPrototype = installEvent("DragEvent")
     private lazy var pointerPrototype = installEvent("PointerEvent")
     private lazy var wheelPrototype = installEvent("WheelEvent")
     private lazy var messagePrototype = installEvent("MessageEvent")
@@ -167,6 +169,7 @@ final class EventInterfaces {
             _ = keyboardPrototype
             _ = inputPrototype
             _ = mousePrototype
+            _ = dragPrototype
             _ = pointerPrototype
             _ = wheelPrototype
             _ = animationPrototype
@@ -230,6 +233,7 @@ final class EventInterfaces {
         if event.compositionData != nil { return compositionPrototype }
         if event.keyboard != nil { return keyboardPrototype }
         if event.input != nil { return inputPrototype }
+        if event.dragData != nil { return dragPrototype }
         if event.pointer != nil { return pointerPrototype }
         if event.wheel != nil { return wheelPrototype }
         if event.mouse != nil { return mousePrototype }
@@ -266,6 +270,11 @@ final class EventInterfaces {
             let transfer = context.makeHostObject(prototype: transferPrototype)
             transfer.hostState = store
             clipboardData.slot[object] = .object(transfer)
+        }
+        if let store = event.dragData {
+            let transfer = context.makeHostObject(prototype: transferPrototype)
+            transfer.hostState = store
+            uiFields.setDragDataTransfer(.object(transfer), on: object)
         }
         if ui != nil {
             let window = (event.target as? Node)?.nodeDocument?.documentWindow
@@ -573,7 +582,7 @@ final class EventInterfaces {
         let storage = name == "StorageEvent"
         let inheritsUI = ["FocusEvent", "InputEvent", "MouseEvent", "CompositionEvent", "KeyboardEvent"]
             .contains(name)
-        let inheritsMouse = name == "PointerEvent" || name == "WheelEvent"
+        let inheritsMouse = name == "PointerEvent" || name == "WheelEvent" || name == "DragEvent"
         let ui = inheritsUI || name == "UIEvent" || inheritsMouse
         let parent =
             name == "Event"
@@ -750,7 +759,7 @@ final class EventInterfaces {
                     in: context,
                     wrap: { [weak self] in self?.wrapNode($0) ?? .null },
                     scrollOffset: { [weak self] in self?.scrollOffset() ?? .zero },
-                    targetOrigin: { [weak self] in self?.targetOrigin($0) }
+                    targetOffset: { [weak self] in self?.targetOffset($0, $1) }
                 )
             case "KeyboardEvent": uiFields.installKeyboard(on: interface, in: context)
             case "PointerEvent":
@@ -760,6 +769,7 @@ final class EventInterfaces {
                     wrap: { [weak self] event in self.map { .object($0.wrap(event)) } ?? .undefined }
                 )
             case "WheelEvent": uiFields.installWheel(on: interface)
+            case "DragEvent": uiFields.installDrag(on: interface)
             case "CompositionEvent": uiFields.installComposition(on: interface)
             default:
                 uiFields.install(on: interface)

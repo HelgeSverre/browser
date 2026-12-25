@@ -231,6 +231,8 @@ final class NodeInterfaces {
                 case .webHTMLTableCellElement: bridge.installTableCellPrototype(interface)
                 case .webHTMLImageElement: bridge.installImagePrototype(interface)
                 case .webHTMLMediaElement: bridge.installMediaPrototype(interface)
+                case .webHTMLAudioElement: bridge.installAudioPrototype(interface)
+                case .webHTMLTrackElement: bridge.textTracks.installTrackElement(on: interface, in: bridge)
                 case .webHTMLVideoElement: bridge.installVideoPrototype(interface)
                 case .webHTMLButtonElement:
                     bridge.installButtonPrototype(interface)

@@ -286,23 +286,46 @@ struct LinkedStyleSheetTests {
         )
     }
 
-    @Test("Credentialless documents load cross-origin sheets without cookies", arguments: [false, true])
-    func credentiallessSheets(credentialless: Bool) async throws {
+    @Test(
+        "Credentialless documents load cross-origin and sandboxed sheets without cookies",
+        arguments: [(false, false), (true, false), (true, true)] as [(Bool, Bool)]
+    )
+    func credentiallessSheets(credentialless: Bool, sandboxed: Bool) async throws {
+        let session = BrowserSession(
+            configuration: {
+                let config = URLSessionConfiguration.ephemeral
+                config.protocolClasses = [LinkedSheetProtocol.self]
+                return config
+            }()
+        )
         let page = try await prepareLinks(
             """
             <link rel=stylesheet href="/direct.css">
             <link rel=stylesheet href="/cross-return.css">
             <style>@import "https://other.example.test/opaque.css";</style>
             """,
+            sandboxed: sandboxed,
             embedderPolicy: credentialless ? "credentialless" : nil,
-            cookie: "sent=1; Domain=example.test"
+            cookie: "sent=1; Domain=example.test",
+            routes: [
+                "origin.example.test/direct.css": .init(
+                    "p { color: red }",
+                    headers: ["Set-Cookie": "stored=1; Path=/stored-check"]
+                )
+            ],
+            session: session
         )
         #expect(page.diagnostics.isEmpty)
         let cookies = LinkedSheetProtocol.cookies.withLock { $0 }
         #expect(LinkedSheetProtocol.requests.withLock { $0.count } == 5)
+        let sendsOwnHost = !(credentialless && sandboxed)
         for path in ["origin.example.test/direct.css", "origin.example.test/cross-return.css"] {
-            #expect(cookies[path] == "sent=1")
+            #expect(cookies[path] == (sendsOwnHost ? "sent=1" : nil))
         }
+        let stored = await session.documentCookie(
+            for: URL(string: "https://origin.example.test/stored-check")!
+        )
+        #expect(stored.contains("stored=1") == sendsOwnHost)
         // A redirect through another origin also taints the return to the first.
         for path in [
             "other.example.test/redirect-hop.css", "origin.example.test/returned.css",
@@ -382,6 +405,28 @@ struct LinkedStyleSheetTests {
         #expect(page.title == "1px|19px")
         #expect(page.diagnostics.isEmpty)
         #expect(LinkedSheetProtocol.requests.withLock { $0.count } == depth + 1)
+
+        // A sheet imported by multiple distinct parents is also downloaded once.
+        let shared = try await prepareLinks(
+            """
+            <link rel=stylesheet href='/a.css'>
+            <link rel=stylesheet href='/b.css'>
+            <p>sample</p>
+            """,
+            routes: [
+                "origin.example.test/a.css": .init("@import 'shared.css'; p { width: 12px }"),
+                "origin.example.test/b.css": .init("@import 'shared.css'; p { color: green }"),
+                "origin.example.test/shared.css": .init("p { height: 22px; color: red }"),
+            ],
+            beforeDelivery: """
+                const style = getComputedStyle(document.querySelector("p"));
+                document.title = [style.width, style.height, style.color].join("|");
+                """
+        )
+        #expect(shared.title == "12px|22px|rgb(0, 128, 0)")
+        #expect(shared.diagnostics.isEmpty)
+        let sharedRequests = LinkedSheetProtocol.requests.withLock { $0 }
+        #expect(sharedRequests.count { $0 == "origin.example.test/shared.css" } == 1)
     }
 
     @Test("Imports negotiate CSS, resolve against the final URL and survive failed siblings")
@@ -697,14 +742,20 @@ struct LinkedStyleSheetTests {
         cookie: String? = nil,
         routes: [String: LinkedSheetProtocol.Route] = [:],
         requestTimeout: TimeInterval? = nil,
-        beforeDelivery: String? = nil
+        beforeDelivery: String? = nil,
+        session existingSession: BrowserSession? = nil
     ) async throws -> Page {
         LinkedSheetProtocol.reset()
         LinkedSheetProtocol.routes.withLock { $0 = routes }
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [LinkedSheetProtocol.self]
-        if let requestTimeout { configuration.timeoutIntervalForRequest = requestTimeout }
-        let session = BrowserSession(configuration: configuration)
+        let session: BrowserSession
+        if let existingSession {
+            session = existingSession
+        } else {
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [LinkedSheetProtocol.self]
+            if let requestTimeout { configuration.timeoutIntervalForRequest = requestTimeout }
+            session = BrowserSession(configuration: configuration)
+        }
         let url = URL(string: url)!
         if let cookie { await session.setDocumentCookie(cookie, for: url) }
         let page = Page(

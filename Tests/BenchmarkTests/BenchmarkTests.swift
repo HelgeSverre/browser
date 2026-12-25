@@ -77,10 +77,17 @@ struct BenchmarkTests {
         let page = try #require(
             try Options.parse(["--page", "https://example.test/", "--chrome"], workloads: tasks)
         )
-        #expect(page.page?.host == "example.test" && page.selected.isEmpty && page.chrome)
+        #expect(
+            page.page?.host == "example.test" && page.selected.isEmpty && page.chrome && !page.traceLayouts
+        )
+        let traced = try #require(
+            try Options.parse(["--page", "https://example.test/", "--trace-layouts"], workloads: tasks)
+        )
+        #expect(traced.page?.host == "example.test" && traced.traceLayouts)
         for arguments in [
             ["--page", "missing"], ["--page", "file:///tmp"], ["--page", "https://example.test", "--list"],
             ["--page", "https://example.test", "-f", "js."],
+            ["--trace-layouts"], ["--trace-layouts", "-f", "js."],
             ["-n0"], ["--warmups", "-2"], ["--filter", "missing."],
             ["--profile", "5"], ["-f", "css.", "--chrome"], ["--list", "-o", "out"],
             ["--compare", "old", "new", "-n4"],

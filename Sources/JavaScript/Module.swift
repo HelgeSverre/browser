@@ -2,7 +2,9 @@ import Foundation
 
 /// The active script or module supplied to the host for a dynamic import request.
 package enum JSDynamicImportReferrer: Equatable {
-    case script(String?)
+    /// ECMA-262 §16.1.4. The host sets [[HostDefined]] to tell apart scripts with the same name.
+    /// The name is nil for a script without one, and when no script is active.
+    case script(String?, hostDefined: Int? = nil)
     case module(String?)
 }
 
@@ -91,9 +93,8 @@ package final class JSModuleRecord: JSReferenceHolder {
 
     fileprivate func execute(in interpreter: JSInterpreter) throws -> JSValue {
         guard let scope else { throw JSError.reference("module environment is unavailable") }
-        let savedStrict = interpreter.strict
-        interpreter.strict = true
-        defer { interpreter.strict = savedStrict }
+        let saved = interpreter.beginCode(strict: true, referrer: program.dynamicImportReferrer)
+        defer { interpreter.endCode(saved) }
         if !hasTopLevelAwait {
             if case .normal(let value) = try interpreter.executeList(program.body, in: scope) {
                 return value ?? .undefined
@@ -359,7 +360,6 @@ package final class JSModuleGraph {
         scope.isVarScope = true
         scope.thisValue = .undefined
         scope.importMeta = record.importMeta
-        scope.dynamicImportReferrer = .module(record.program.sourceName)
         context.interpreter.instantiateModuleDeclarations(of: record.program, in: scope)
         record.scope = scope
         for request in record.requestedModules {
@@ -516,7 +516,7 @@ package final class JSModuleGraph {
                 JSProperty(slot: .accessor(getter: getter, setter: nil), configurable: false)
             )
         }
-        namespace.extensible = false
+        namespace.restrictStored(.preventExtensions)
         completed = true
         return namespace
     }

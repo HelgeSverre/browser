@@ -99,7 +99,7 @@ final class JSObjectPattern: JSCompiledPattern {
             case .named(let name):
                 if rest != nil { used.insert(.string(name.name)) }
                 try properties[index].element.bind(interpreter, frame) {
-                    try name.read(value, interpreter, site: self)
+                    try name.read(value, interpreter)
                 }
             case .computed(let expression):
                 let key = try interpreter.toPropertyKey(try expression.value(interpreter, frame))

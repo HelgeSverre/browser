@@ -88,8 +88,7 @@ extension Box {
 
     var controlAccent: Color {
         let specified = self["accent-color"]
-        let accent =
-            specified.lowercased() == "currentcolor" ? color : parseColor(specified) ?? Color(0, 0.46, 1, 1)
+        let accent = parseColor(specified, currentColor: color) ?? Color(0, 0.46, 1, 1)
         // Accents on native widgets are opaque. Composite authored alpha over the canvas.
         let opaque = accent * accent.w + Color(repeating: 1 - accent.w)
         return Color(opaque.x, opaque.y, opaque.z, 1)

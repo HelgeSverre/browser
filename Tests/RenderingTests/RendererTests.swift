@@ -140,6 +140,32 @@ final class RendererTests: XCTestCase {
         check(try MetalRenderer().render(result.displayList))
     }
 
+    /// A wave keeps its middle on one row, and its crests reach the same distance above and
+    /// below it. Two pixels of thickness repeat every 1 + 2 * round(4.5) = 11 pixels.
+    func testWavyLinesRepeatWithoutSeamsInBothRenderers() throws {
+        try requireMetal()
+        for (color, ink) in [("red", 0), ("rgb(255 0 0 / 50%)", 128)] {
+            let list = LayoutEngine.render(
+                HTMLParser.parse("<a>abc<b>def</b> ghi</a>"),
+                css: """
+                    body { margin: 0; font: 20px/40px Menlo; color: transparent }
+                    a { text-decoration: underline wavy \(color) 2px }
+                    """,
+                viewport: CGSize(width: 140, height: 40)
+            ).displayList
+            for image in [try SoftwareRenderer.render(list), try MetalRenderer().render(list)] {
+                let columns = (0..<110).map { x in (0..<40).map { pixel(image, x: x, y: $0)[1] } }
+                for x in 0..<(columns.count - 11) { XCTAssertEqual(columns[x], columns[x + 11], "\(x)") }
+                let rows = (0..<40).map { y in columns.contains { $0[y] < 250 } }
+                let top = try XCTUnwrap(rows.firstIndex(of: true))
+                XCTAssertEqual(rows.lastIndex(of: true), top + 6)
+                XCTAssertEqual(rows.count { $0 }, 7)
+                let darkest = columns.joined().min() ?? 255
+                XCTAssertEqual(Double(darkest), Double(ink), accuracy: 3)
+            }
+        }
+    }
+
     /// A one-color background clipped to transparent text looks like text of that color.
     /// Padding keeps overhanging glyph edges inside the border box, which clips them.
     func testBackgroundsClippedToTextShowOnlyThroughGlyphsAndDecorations() throws {
@@ -770,12 +796,14 @@ final class RendererTests: XCTestCase {
     func testInlineSVGPaintVariablesFollowTheCascade() throws {
         let document = HTMLParser.parse(
             """
-            <svg width="24" height="8" fill="var(--base)">
+            <svg width="32" height="8" fill="var(--base)">
               <g style="--edge: lime" stroke-width="2">
                 <rect x="1" y="1" width="6" height="6" fill="var(--ink)" stroke="var(--missing, var(--edge))"/>
                 <rect x="9" y="1" width="6" height="6" fill="var(--missing)"/>
                 <rect x="17" y="1" width="6" height="6" fill="var(--ink)" stroke="var(--ink)" style="stroke:blue"/>
               </g>
+              <linearGradient id="g"><stop stop-color="lime"/></linearGradient>
+              <path d="M25 1h6v6h-6z" fill="url(#g)"/>
             </svg>
             """
         )
@@ -787,7 +815,7 @@ final class RendererTests: XCTestCase {
                 svg:hover g { --ink:blue }
                 rect:last-child { fill:var(--edge) }
                 """,
-            viewport: CGSize(width: 24, height: 8),
+            viewport: CGSize(width: 32, height: 8),
             images: [:],
             fonts: [:]
         )
@@ -799,6 +827,7 @@ final class RendererTests: XCTestCase {
         XCTAssertEqual(pixel(software, x: 12, y: 4), [0, 0, 255, 255])
         XCTAssertEqual(pixel(software, x: 20, y: 4), [0, 255, 0, 255])
         XCTAssertEqual(pixel(software, x: 17, y: 4), [0, 0, 255, 255])
+        XCTAssertEqual(pixel(software, x: 28, y: 4), [0, 255, 0, 255])
 
         let svg = try XCTUnwrap(document.descendants.first { $0.tag == "svg" })
         svg.userActionState.insert(.hover)
@@ -1451,6 +1480,51 @@ final class RendererTests: XCTestCase {
                 )
             }
         }
+    }
+
+    func testSyntheticStylesSlantAndThickenGlyphsInBothRenderers() throws {
+        func font(_ change: (inout FontSynthesis) -> Void) -> CTFont {
+            var synthesis = FontSynthesis()
+            change(&synthesis)
+            return attach(synthesis, to: CTFontCreateWithName("Arial" as CFString, 40, nil))
+        }
+        let renderer = MTLCreateSystemDefaultDevice() == nil ? nil : try MetalRenderer()
+        /// The horizontal extent of the ink in one row of pixels.
+        func ink(_ text: String, _ font: CTFont, row: Int, alpha: Float = 1) throws -> ClosedRange<Int> {
+            let list = DisplayList(
+                size: CGSize(width: 80, height: 60),
+                commands: [
+                    .text(
+                        text,
+                        font,
+                        SIMD4(0, 0, 0, alpha),
+                        origin: CGPoint(x: 20, y: 50),
+                        spacing: TextSpacing()
+                    )
+                ]
+            )
+            let bytes = rgbaBytes(try SoftwareRenderer.render(list))
+            if let renderer { XCTAssertTrue(bytes == rgbaBytes(try renderer.render(list)), text) }
+            let columns = (0..<80).filter { bytes[(row * 80 + $0) * 4 + 3] > UInt8(100 * alpha) }
+            return try XCTUnwrap(columns.first)...XCTUnwrap(columns.last)
+        }
+        // The stem of this letter is a vertical bar.
+        let plain = try ink("l", font { _ in }, row: 30)
+        let slanted = font { $0.slant = 0.5 }
+        // Ten rows apart, a slant of one half moves the stem by five pixels.
+        XCTAssertEqual(try ink("l", slanted, row: 30).lowerBound - ink("l", slanted, row: 40).lowerBound, 5)
+        XCTAssertEqual(try ink("l", slanted, row: 30).lowerBound, plain.lowerBound + 10)
+        for alpha: Float in [1, 0.6] {
+            let bold = try ink("l", font { $0.boldness = 4 }, row: 30, alpha: alpha)
+            XCTAssertEqual(bold.lowerBound, plain.lowerBound - 2)
+            XCTAssertEqual(bold.upperBound, plain.upperBound + 2)
+        }
+        // Core Text takes this character from another font.
+        let bar = "\u{4E28}"
+        let upright = try ink(bar, font { _ in }, row: 35)
+        let substituted = font { $0.fallbackSlant = 0.5 }
+        XCTAssertEqual(try ink("l", substituted, row: 30), plain)
+        XCTAssertGreaterThan(try ink(bar, substituted, row: 35).lowerBound, upright.lowerBound + 5)
     }
 
     func testOpaqueTextColorsUseTheGlyphMaskOverColoredBackgrounds() throws {

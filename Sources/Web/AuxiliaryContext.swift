@@ -60,7 +60,11 @@ package final class AuxiliaryContext: Sendable {
         allowWithoutActivation = parent.allowWithoutActivation
         send = parent.send
         openerID = parent.id
-        let window = WindowIdentity(context: self, creator: request.noopener ? nil : bridge.windowDocument)
+        let window = WindowIdentity(
+            context: self,
+            creator: request.noopener ? nil : bridge.windowDocument,
+            name: request.targetName
+        )
         state.withLock { $0.window = window }
         initial.withLock { $0 = Page.initialBlank(window: window, creator: bridge, request: request) }
     }
@@ -109,12 +113,31 @@ package final class AuxiliaryContext: Sendable {
     /// its first script runs. Retire the previous identity only at commit.
     func window(for response: Response) -> WindowIdentity {
         guard WindowOpenRequest.allowsAuxiliaryWindows(response) else { return WindowIdentity() }
-        if let origin = HTTPOrigin(response.url), let window = state.withLock({ $0.window }),
-            window.context === self, window.active?.origin.httpOrigin == origin
-        {
+        guard let origin = HTTPOrigin(response.url), let window = state.withLock({ $0.window }),
+            window.context === self
+        else {
+            return WindowIdentity(context: self)
+        }
+        if window.active?.origin.httpOrigin == origin {
             return window
         }
-        return WindowIdentity(context: self)
+        // HTML §7.4.2.2: clear window.name on cross-site top-level navigations with no peers,
+        // while preserving it across same-site navigations or when an opener/auxiliary exists.
+        let sameSite: Bool
+        if let previousOrigin = window.active?.origin.httpOrigin,
+            let previousOriginURL = URL(string: previousOrigin.serialized),
+            previousOriginURL.scheme?.lowercased() == response.url.scheme?.lowercased(),
+            let previousSite = ContentBlocker.site(of: previousOriginURL),
+            let nextSite = ContentBlocker.site(of: response.url)
+        {
+            sameSite = previousSite == nextSite
+        } else {
+            sameSite = false
+        }
+        return WindowIdentity(
+            context: self,
+            name: (sameSite || window.hasPeers) ? window.name : ""
+        )
     }
 
     func commit(

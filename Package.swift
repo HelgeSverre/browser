@@ -88,7 +88,11 @@ let package = Package(
             linkerSettings: [.linkedFramework("OpenGL")]
         ),
         .target(name: "Graphics", dependencies: ["COpenGL"]),
-        .target(name: "Layout", dependencies: ["CSS", "DOM", "Graphics", "Platform"]),
+        .target(
+            name: "Layout",
+            dependencies: ["CSS", "DOM", "Graphics", "Platform"],
+            resources: [.embedInCode("Styles")]
+        ),
         .target(name: "Rendering", dependencies: ["Graphics"]),
         .target(name: "PixelTest"),
         .target(
@@ -96,7 +100,8 @@ let package = Package(
             dependencies: [
                 "DOM", "HTML", "CSS", "JavaScript", "WebAssemblyBindings", "ContentBlocking", "Networking",
                 "Layout", "Graphics", "Platform", "WebRTC",
-            ]
+            ],
+            resources: [.embedInCode("Styles")]
         ),
         .target(
             name: "Automation",

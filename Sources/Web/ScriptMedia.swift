@@ -79,6 +79,7 @@ final class ScriptMediaCaptureLease {
     func observeEnd(in bridge: ScriptBridge) {
         guard let source, cancelObservation == nil else { return }
         let requests = bridge.mediaEndRequests
+        let now = bridge.timers.now
         let id = requests.register { [weak self, weak bridge] _ in
             guard let self, let bridge, !bridge.isClosed else { return }
             let live = tracks.allObjects.filter { !$0.ended }
@@ -91,7 +92,7 @@ final class ScriptMediaCaptureLease {
         }
         guard
             let observer = source.addEndHandler({ [weak requests] in
-                requests?.reply((), for: id, at: .now)
+                requests?.reply((), for: id, at: now())
             })
         else {
             requests.cancel(id)
