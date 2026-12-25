@@ -17,6 +17,7 @@ final class ScriptBridge {
     var dialogHandler: ((PageDialogRequest) -> PageDialogResponse)?
     var selectedFiles: ((Node) -> [SelectedFile])?
     var clearSelectedFiles: ((Node) -> Void)?
+    var openSelectPicker: ((Node) -> Void)?
     var cachedFileSnapshots: [ObjectIdentifier: [SelectedFile]] = [:]
     var emulatedMediaType: (() -> String?)?
     let loader: DocumentLoader

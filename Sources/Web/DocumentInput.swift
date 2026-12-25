@@ -595,7 +595,7 @@ final class DocumentInteraction {
         select.isDropDownSelect && focus.isFocusedAndEligible(select)
     }
 
-    private func openPicker(_ select: Node) -> SelectPicker? {
+    func openPicker(_ select: Node) -> SelectPicker? {
         guard !select.options.isEmpty else { return nil }
         let session = SelectSession(select)
         selectSession = session
