@@ -559,6 +559,149 @@ struct InlineTests {
         #expect(result.displayList.commands.allSatisfy { if case .text = $0 { false } else { true } })
     }
 
+    @Test func progressAndMeterPaintBarsWithAccentColorAndRTL() throws {
+        let document = HTMLParser.parse(
+            """
+            <progress id="det" value="25" max="100" style="width:100px;height:16px;accent-color:red"></progress>
+            <progress id="indet" style="width:100px;height:16px;accent-color:blue"></progress>
+            <progress id="rtl" value="40" max="100" style="width:100px;height:16px;direction:rtl;accent-color:red"></progress>
+            <progress id="none" value="50" max="100" style="width:100px;height:16px;appearance:none"></progress>
+            <meter id="opt" min="0" max="100" low="30" high="70" optimum="20" value="20" style="width:100px;height:16px"></meter>
+            <meter id="sub" min="0" max="100" low="30" high="70" optimum="20" value="50" style="width:100px;height:16px"></meter>
+            <meter id="bad" min="0" max="100" low="30" high="70" optimum="20" value="80" style="width:100px;height:16px"></meter>
+            <meter id="acc" min="0" max="100" low="30" high="70" optimum="20" value="80" style="width:100px;height:16px;accent-color:blue"></meter>
+            <meter id="mrtl" value="0.25" style="width:100px;height:16px;direction:rtl;accent-color:red"></meter>
+            <meter id="mnone" value="0.5" style="width:100px;height:16px;-webkit-appearance:none"></meter>
+            """
+        )
+        let result = LayoutEngine.render(
+            document,
+            css: "body { margin: 0 } progress, meter { display: block }",
+            viewport: CGSize(width: 200, height: 300)
+        )
+        func frame(_ id: String) throws -> CGRect {
+            let node = try #require(document.descendants.first { $0["id"] == id })
+            return try #require(result.frames[ObjectIdentifier(node)])
+        }
+        func fills(in rect: CGRect) -> [(CGRect, SIMD4<Float>)] {
+            result.displayList.commands.compactMap { command in
+                guard case .fill(let r, let color, _) = command, rect.contains(CGPoint(x: r.midX, y: r.midY)),
+                    color != SIMD4<Float>(repeating: 1)
+                else { return nil }
+                return (r, color)
+            }
+        }
+        let red = SIMD4<Float>(1, 0, 0, 1)
+        let blue = SIMD4<Float>(0, 0, 1, 1)
+
+        let detFills = fills(in: try frame("det"))
+        try #require(detFills.count == 2)
+        #expect(detFills[0].0.width == 100)
+        #expect(detFills[1].0.width == 25)
+        #expect(detFills[1].0.minX == detFills[0].0.minX)
+        #expect(detFills[1].1 == red)
+
+        let indetFills = fills(in: try frame("indet"))
+        try #require(indetFills.count == 2)
+        #expect(indetFills[1].0.width == 30)
+        #expect(indetFills[1].1 == blue)
+
+        let rtlFills = fills(in: try frame("rtl"))
+        try #require(rtlFills.count == 2)
+        #expect(rtlFills[1].0.width == 40)
+        #expect(rtlFills[1].0.maxX == rtlFills[0].0.maxX)
+
+        #expect(fills(in: try frame("none")).isEmpty)
+        #expect(fills(in: try frame("mnone")).isEmpty)
+
+        let optBar = try #require(fills(in: try frame("opt")).last)
+        let subBar = try #require(fills(in: try frame("sub")).last)
+        let badBar = try #require(fills(in: try frame("bad")).last)
+        #expect(optBar.0.width == 20)
+        #expect(subBar.0.width == 50)
+        #expect(badBar.0.width == 80)
+        // Optimum is green-dominant, suboptimum is warm (red & green > blue), even-less-good is red-dominant.
+        #expect(optBar.1.y > optBar.1.x && optBar.1.y > optBar.1.z)
+        #expect(subBar.1.x > subBar.1.z && subBar.1.y > subBar.1.z)
+        #expect(badBar.1.x > badBar.1.y && badBar.1.x > badBar.1.z)
+
+        let accBar = try #require(fills(in: try frame("acc")).last)
+        #expect(accBar.1 == blue)
+
+        let mrtlFills = fills(in: try frame("mrtl"))
+        try #require(mrtlFills.count == 2)
+        #expect(mrtlFills[1].0.width == 25)
+        #expect(mrtlFills[1].0.maxX == mrtlFills[0].0.maxX)
+        #expect(mrtlFills[1].1 == red)
+    }
+
+    @Test func checkboxesChooseContrastingMarkAndDashColorForAccentColor() throws {
+        let document = HTMLParser.parse(
+            """
+            <input id="light" type="checkbox" checked style="accent-color:#ffff00">
+            <input id="dark" type="checkbox" checked style="accent-color:#000080">
+            <input id="default" type="checkbox" checked>
+            <input id="indet-light" type="checkbox" style="accent-color:#ffff00">
+            <input id="indet-dark" type="checkbox" style="accent-color:#000080">
+            """
+        )
+        let inputs = document.descendants.filter { $0.tag == "input" }
+        inputs[3].inputIndeterminate = true
+        inputs[4].inputIndeterminate = true
+        let result = LayoutEngine.render(
+            document,
+            css: "body { margin: 0 } input { display: block; margin: 0 }",
+            viewport: CGSize(width: 100, height: 200)
+        )
+        func frame(_ index: Int) throws -> CGRect {
+            try #require(result.frames[ObjectIdentifier(inputs[index])])
+        }
+        func checkmarkPixel(_ index: Int) throws -> UInt8 {
+            let rect = try frame(index)
+            let image = try #require(
+                result.displayList.commands.compactMap { command -> CGImage? in
+                    guard case .image(let img, let dest, _) = command,
+                        rect.contains(CGPoint(x: dest.midX, y: dest.midY))
+                    else { return nil }
+                    return img
+                }.first
+            )
+            // Sample the lower vertex of the checkmark stroke at (27, 18) in the 64x64 bitmap (flipped y = 45).
+            var pixel: [UInt8] = [0, 0, 0, 0]
+            let context = try #require(
+                CGContext(
+                    data: &pixel,
+                    width: 1,
+                    height: 1,
+                    bitsPerComponent: 8,
+                    bytesPerRow: 4,
+                    space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                )
+            )
+            context.draw(image, in: CGRect(x: -27, y: -18, width: 64, height: 64))
+            #expect(pixel[3] > 200)
+            return pixel[0]
+        }
+        func dashColor(_ index: Int) throws -> SIMD4<Float> {
+            let rect = try frame(index)
+            return try #require(
+                result.displayList.commands.compactMap { command -> SIMD4<Float>? in
+                    guard case .fill(let r, let color, _) = command,
+                        rect.contains(CGPoint(x: r.midX, y: r.midY)),
+                        r.height < rect.height / 2
+                    else { return nil }
+                    return color
+                }.first
+            )
+        }
+        #expect(try checkmarkPixel(0) == 0)
+        #expect(try checkmarkPixel(1) == 255)
+        #expect(try checkmarkPixel(2) == 255)
+        #expect(try dashColor(3) == SIMD4(0, 0, 0, 1))
+        #expect(try dashColor(4) == SIMD4(1, 1, 1, 1))
+    }
+
     @Test func dateColorFileAndNumericInputsUseDefaultSizesAndYieldToAuthorOverrides() throws {
         let document = HTMLParser.parse(
             """

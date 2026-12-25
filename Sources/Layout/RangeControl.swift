@@ -77,8 +77,20 @@ struct RangeControl {
 }
 
 extension Box {
+    private var usesNativeAppearance: Bool {
+        self["appearance"].lowercased() != "none" && self["-webkit-appearance"].lowercased() != "none"
+    }
+
     var usesNativeRange: Bool {
-        node.isRangeInput && self["appearance"].lowercased() != "none"
+        node.isRangeInput && usesNativeAppearance
+    }
+
+    var usesNativeProgress: Bool {
+        node.namespace == .html && node.tag == "progress" && usesNativeAppearance
+    }
+
+    var usesNativeMeter: Bool {
+        node.namespace == .html && node.tag == "meter" && usesNativeAppearance
     }
 
     var nativeControlSize: CGSize? {
@@ -112,12 +124,18 @@ extension Box {
         node.namespace == .html && (node.tag == "progress" || node.tag == "meter")
     }
 
-    var controlAccent: Color {
+    private var explicitControlAccent: Color? {
         let specified = self["accent-color"]
-        let accent = parseColor(specified, currentColor: color) ?? Color(0, 0.46, 1, 1)
+        guard !specified.isEmpty, specified.lowercased() != "auto",
+            let accent = parseColor(specified, currentColor: color)
+        else { return nil }
         // Accents on native widgets are opaque. Composite authored alpha over the canvas.
         let opaque = accent * accent.w + Color(repeating: 1 - accent.w)
         return Color(opaque.x, opaque.y, opaque.z, 1)
+    }
+
+    var controlAccent: Color {
+        explicitControlAccent ?? Color(0, 0.46, 1, 1)
     }
 
     func rangeGeometry(in bounds: CGRect) -> RangeGeometry {
@@ -133,4 +151,117 @@ extension Box {
         )
         .paint(commands: &commands)
     }
+
+    func paintProgress(in bounds: CGRect, commands: inout [DrawCommand]) {
+        guard let track = barTrack(in: bounds) else { return }
+        let radius = track.height / 2
+        commands.append(.fill(track, Color(0.87, 0.87, 0.87, 1), radius: radius))
+        let accent = controlAccent
+        guard let rawValue = node["value"] else {
+            // Indeterminate <progress>: deterministic accent segment inside the track.
+            let width = track.width * 0.3
+            let bar = CGRect(
+                x: track.minX + (track.width - width) / 2,
+                y: track.minY,
+                width: width,
+                height: track.height
+            )
+            commands.append(.fill(bar, accent, radius: min(radius, width / 2)))
+            return
+        }
+        // HTML §4.10.13: max defaults to 1 (when missing/invalid/<=0); value defaults to 0.
+        let parsedMax = htmlFloat(node["max"])
+        let maximum = parsedMax.flatMap { $0 > 0 ? $0 : nil } ?? 1
+        let value = min(maximum, max(0, htmlFloat(rawValue) ?? 0))
+        let fraction = value / maximum
+        guard fraction > 0 else { return }
+        let width = track.width * fraction
+        let rightToLeft = self["direction"].lowercased() == "rtl"
+        let bar = CGRect(
+            x: rightToLeft ? track.maxX - width : track.minX,
+            y: track.minY,
+            width: width,
+            height: track.height
+        )
+        commands.append(.fill(bar, accent, radius: min(radius, width / 2)))
+    }
+
+    func paintMeter(in bounds: CGRect, commands: inout [DrawCommand]) {
+        guard let track = barTrack(in: bounds) else { return }
+        let radius = track.height / 2
+        commands.append(.fill(track, Color(0.87, 0.87, 0.87, 1), radius: radius))
+        let meter = MeterState(node: node)
+        guard meter.fraction > 0 else { return }
+        let ink =
+            explicitControlAccent
+            ?? {
+                switch meter.region {
+                case .optimum: Color(0.18, 0.67, 0.30, 1)
+                case .suboptimum: Color(0.95, 0.68, 0.08, 1)
+                case .evenLessGood: Color(0.88, 0.24, 0.22, 1)
+                }
+            }()
+        let width = track.width * meter.fraction
+        let rightToLeft = self["direction"].lowercased() == "rtl"
+        let bar = CGRect(
+            x: rightToLeft ? track.maxX - width : track.minX,
+            y: track.minY,
+            width: width,
+            height: track.height
+        )
+        commands.append(.fill(bar, ink, radius: min(radius, width / 2)))
+    }
+
+    private func barTrack(in bounds: CGRect) -> CGRect? {
+        guard bounds.width > 0, bounds.height > 0 else { return nil }
+        let height = min(bounds.height, max(6, bounds.height * 0.75))
+        return CGRect(x: bounds.minX, y: bounds.midY - height / 2, width: bounds.width, height: height)
+    }
+}
+
+private struct MeterState {
+    enum Region {
+        case optimum, suboptimum, evenLessGood
+    }
+
+    let fraction: Double
+    let region: Region
+
+    /// HTML §4.10.14 clamping and region classification for `<meter>`.
+    init(node: Node) {
+        let minimum = htmlFloat(node["min"]) ?? 0
+        let rawMax = htmlFloat(node["max"]) ?? max(1, minimum)
+        let maximum = max(minimum, rawMax)
+        let value = min(maximum, max(minimum, htmlFloat(node["value"]) ?? 0))
+        let low = min(maximum, max(minimum, htmlFloat(node["low"]) ?? minimum))
+        let high = min(maximum, max(low, htmlFloat(node["high"]) ?? maximum))
+        let optimum = min(maximum, max(minimum, htmlFloat(node["optimum"]) ?? (minimum + maximum) / 2))
+        fraction = maximum > minimum ? (value - minimum) / (maximum - minimum) : 0
+        if optimum < low {
+            if value <= low {
+                region = .optimum
+            } else if value <= high {
+                region = .suboptimum
+            } else {
+                region = .evenLessGood
+            }
+        } else if optimum > high {
+            if value >= high {
+                region = .optimum
+            } else if value >= low {
+                region = .suboptimum
+            } else {
+                region = .evenLessGood
+            }
+        } else {
+            region = value >= low && value <= high ? .optimum : .suboptimum
+        }
+    }
+}
+
+private func htmlFloat(_ raw: String?) -> Double? {
+    guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty,
+        let value = Double(trimmed), value.isFinite
+    else { return nil }
+    return value
 }
