@@ -81,6 +81,26 @@ import Web
         #expect(page.title == "87.5%/expanded/125%/125%/75%")
     }
 
+    @Test func wordWrapNamesTheOverflowWrapProperty() async throws {
+        let page = Page(
+            html: """
+                <p style="word-wrap: anywhere"><span></span></p>
+                <script>
+                const { style } = document.querySelector('p');
+                const computed = getComputedStyle(document.querySelector('span'));
+                const values = [style.cssText, computed.wordWrap, computed.lineBreak, computed.hyphens,
+                  computed.hyphenateCharacter];
+                style.overflowWrap = 'break-word';
+                document.title = values.concat(style.wordWrap, computed.overflowWrap).join('/');
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "overflow-wrap: anywhere;/anywhere/auto/manual/auto/break-word/break-word")
+    }
+
     @Test func boxDecorationBreakNamesKeepTheirDeclarationsAndShareAComputedValue() async throws {
         let page = Page(
             html: """

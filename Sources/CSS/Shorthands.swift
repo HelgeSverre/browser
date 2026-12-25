@@ -87,7 +87,8 @@ extension CSSParser {
             output.append(declaration("overflow-x", axes[0]))
             output.append(declaration("overflow-y", axes[axes.count - 1]))
         case "overflow-x", "overflow-y", "text-overflow", "float", "image-rendering", "object-position",
-            "object-fit", "box-decoration-break":
+            "object-fit", "box-decoration-break", "overflow-wrap", "word-break", "line-break", "hyphens",
+            "hyphenate-character":
             guard let value = CSSPropertyValue.normalized(value, for: name) else { return }
             output.append(declaration(name, value))
         case "filter", "aspect-ratio":

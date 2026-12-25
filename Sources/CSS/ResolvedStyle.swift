@@ -96,7 +96,7 @@ package struct CSSResolvedStyle {
             "min-block-size": "min-height", "max-block-size": "max-height",
             "overflow-inline": "overflow-x", "overflow-block": "overflow-y",
             "grid-row-gap": "row-gap", "grid-column-gap": "column-gap", "grid-gap": "gap",
-            "word-wrap": "overflow-wrap", "-webkit-appearance": "appearance",
+            "-webkit-appearance": "appearance",
             "-webkit-user-select": "user-select", "-webkit-box-decoration-break": "box-decoration-break",
         ]
         for (logical, side) in [
@@ -642,6 +642,7 @@ extension CSSResolvedStyle {
             table-layout text-decoration-skip-ink text-decoration-thickness text-rendering
             text-underline-offset text-underline-position text-wrap-style top touch-action user-select
             width will-change z-index background-size font-kerning font-optical-sizing
+            hyphenate-character
             """
         )
         add(
@@ -663,7 +664,7 @@ extension CSSResolvedStyle {
             align-content align-items animation-direction background-blend-mode column-gap content
             font-feature-settings font-style font-variant font-variation-settings font-variant-caps
             font-variant-east-asian font-variant-ligatures font-variant-numeric font-variant-position
-            justify-content letter-spacing line-break line-height mix-blend-mode overflow-wrap row-gap
+            justify-content letter-spacing line-height mix-blend-mode overflow-wrap row-gap
             scroll-snap-stop transition-behavior unicode-bidi word-break color-scheme container-type
             """
         )
@@ -717,7 +718,8 @@ extension CSSResolvedStyle {
             ("display", "inline"), ("dominant-baseline", "auto"), ("empty-cells", "show"),
             ("flex-wrap", "nowrap"), ("font-family", "serif"), ("font-size", "16px"),
             ("font-synthesis-style", "auto"), ("font-synthesis-weight", "auto"), ("font-weight", "400"),
-            ("font-width", "100%"), ("hyphens", "manual"), ("justify-items", "legacy"),
+            ("font-width", "100%"), ("line-break", "auto"), ("hyphens", "manual"),
+            ("justify-items", "legacy"),
             ("list-style-position", "outside"), ("list-style-type", "disc"),
             ("mask-composite", "add"), ("mask-mode", "match-source"), ("mask-type", "luminance"),
             ("object-fit", "fill"), ("position", "static"), ("stroke-linecap", "butt"),

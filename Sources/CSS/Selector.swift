@@ -1422,7 +1422,7 @@ private let xmlLangAttribute = QualifiedName("lang", namespace: QualifiedName.xm
 
 /// HTML §3.2.6.2: the language is that of the nearest inclusive ancestor in the
 /// flat tree with an XML-namespace `xml:lang` attribute or (on HTML elements) `lang`.
-private func contentLanguage(of node: Node) -> String? {
+package func contentLanguage(of node: Node) -> String? {
     var current: Node? = node
     while let element = current, element.isElement {
         if let value = element.attributeList[xmlLangAttribute] {

@@ -214,6 +214,21 @@ enum CSSPropertyValue {
         case "box-decoration-break", "-webkit-box-decoration-break":
             let keyword = input.asciiLowercased
             return keyword == "slice" || keyword == "clone" ? keyword : nil
+        case "overflow-wrap":
+            return keyword(input, in: ["normal", "break-word", "anywhere"])
+        case "word-break":
+            return keyword(input, in: ["normal", "break-all", "keep-all", "break-word"])
+        case "line-break":
+            return keyword(input, in: ["auto", "loose", "normal", "strict", "anywhere"])
+        case "hyphens":
+            return keyword(input, in: ["none", "manual", "auto"])
+        case "hyphenate-character":
+            if input.asciiLowercased == "auto" { return "auto" }
+            guard let quote = input.first, quote == "\"" || quote == "'",
+                let string = quotedString(in: input, from: input.startIndex),
+                string.end == input.endIndex
+            else { return nil }
+            return serializedCSSString(string.value)
         case "float":
             let keyword = input.asciiLowercased
             return ["left", "right", "none", "inline-start", "inline-end"].contains(keyword) ? keyword : nil
@@ -306,6 +321,16 @@ enum CSSPropertyValue {
         default:
             return input
         }
+    }
+
+    /// The properties that control where lines break.
+    static let lineBreaking: Set<String> = [
+        "overflow-wrap", "word-break", "line-break", "hyphens", "hyphenate-character",
+    ]
+
+    private static func keyword(_ input: String, in values: Set<String>) -> String? {
+        let keyword = input.asciiLowercased
+        return values.contains(keyword) ? keyword : nil
     }
 
     static let cssWideKeywords: Set<String> = [
