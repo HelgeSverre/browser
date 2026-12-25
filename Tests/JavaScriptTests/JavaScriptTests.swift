@@ -2693,6 +2693,22 @@ struct JavaScriptTests {
         _ = secondContext.collectCycles()
     }
 
+    @Test("the target of a WeakRef lives until the microtasks of its turn have run")
+    func weakRefTargetsOutliveMicrotasks() throws {
+        let context = JSContext()
+        try context.evaluate(
+            """
+            var log = [], refs = [new WeakRef({ x: 1 }), new WeakRef([]), new WeakRef(() => 1)];
+            const look = () => { log.push(refs.every(ref => ref.deref() !== undefined)); };
+            Promise.resolve().then(look).then(() => {}).then(look);
+            """
+        )
+        try context.performMicrotaskCheckpoint()
+        #expect(try context.evaluate("log.join()").description == "true,true")
+        context.collectCycles()
+        #expect(try context.evaluate("refs.some(ref => ref.deref())").description == "false")
+    }
+
     @Test(
         "WeakRef validates targets, supports subclassing, keeps targets for the turn, and clears on collection"
     )

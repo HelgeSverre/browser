@@ -190,7 +190,8 @@ final class JSInterpreter {
     private var jobs: [JSJob?] = []
     private var nextJobIndex = 0
     private var isPerformingMicrotaskCheckpoint = false
-    /// Objects and symbols kept strongly alive for the current execution turn (`[[KeptAlive]]`).
+    /// Objects and symbols kept strongly alive for the current execution turn (`[[KeptAlive]]`). The
+    /// microtasks that script has queued belong to its turn.
     private var keptObjects: [JSValue] = []
     var promiseRejectionTracker: ((JSPromiseRejectionEvent) -> Void)?
 
@@ -508,7 +509,7 @@ final class JSInterpreter {
         activations -= 1
         if activations == 0 {
             realm.finishRegistration()
-            clearKeptObjects()
+            if pendingJobCount == 0 { clearKeptObjects() }
         }
     }
 
