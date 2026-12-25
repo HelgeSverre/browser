@@ -559,9 +559,9 @@ actor Content {
         }
         var result = paint()
         if let id = request.revealTarget,
-            let rect = page.reveal(id, in: result, layout: layout)
+            let target = page.reveal(id, in: result, layout: layout)
         {
-            offset = range.clamped(offset + rect.verticalRevealOffset(in: layout.scrollArea(of: size)))
+            offset = range.clamped(offset + target.scrollDistance(in: layout.scrollArea(of: size)))
             result = paint()
         }
         // Matches in sticky boxes move with the scroll position.

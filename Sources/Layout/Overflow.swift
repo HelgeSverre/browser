@@ -264,6 +264,7 @@ final class ScrollPort {
 }
 
 extension CGRect {
+    /// CSSOM View nearest-edge alignment leaves a target spanning the viewport in place.
     package func verticalRevealOffset(in viewport: CGRect) -> Double {
         revealOffset(in: viewport).dy
     }

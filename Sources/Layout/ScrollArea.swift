@@ -26,11 +26,13 @@ extension Box {
         return (contains(self["overscroll-behavior-x"]), contains(self["overscroll-behavior-y"]))
     }
 
-    fileprivate func descendant(for id: ObjectIdentifier) -> Box? {
-        var pending = [self]
-        while let box = pending.popLast() {
-            if ObjectIdentifier(box.node) == id, !box.isGenerated { return box }
-            pending.append(contentsOf: box.children)
+    /// The box of an element, and whether scrolling the viewport leaves it in place.
+    fileprivate func descendant(for id: ObjectIdentifier) -> (box: Box, isFixed: Bool)? {
+        var pending = [(box: self, isFixed: false)]
+        while let (box, isInFixed) = pending.popLast() {
+            let isFixed = isInFixed || box.isViewportFixed || box.isTopLayer
+            if ObjectIdentifier(box.node) == id, !box.isGenerated { return (box, isFixed) }
+            for child in box.children { pending.append((child, isFixed)) }
         }
         return nil
     }
@@ -82,14 +84,39 @@ package struct RevealedElement {
     }
 }
 
+/// Where a focused element is in a document's viewport, after its scroll containers revealed it.
+package struct RevealedArea {
+    package let rect: CGRect
+    /// Scrolling the viewport cannot bring the element closer.
+    package let isFixed: Bool
+
+    package init(rect: CGRect, isFixed: Bool) {
+        self.rect = rect
+        self.isFixed = isFixed
+    }
+
+    /// How far the viewport scrolls down to show the element in the given part of it.
+    package func scrollDistance(in area: CGRect) -> Double {
+        isFixed ? 0 : rect.verticalRevealOffset(in: area)
+    }
+}
+
 extension LayoutEngine {
     package func revealedElement(_ node: Node, client: ClientBox) -> RevealedElement? {
-        RevealedElement(client, margin: root.descendant(for: ObjectIdentifier(node))?.scrollMargin ?? Edges())
+        RevealedElement(
+            client,
+            margin: root.descendant(for: ObjectIdentifier(node))?.box.scrollMargin ?? Edges()
+        )
     }
 
     /// The element's rectangle with its scroll margins.
     package func area(of id: ObjectIdentifier, rect: CGRect) -> CGRect {
-        root.descendant(for: id).map { rect.outset(by: $0.scrollMargin) } ?? rect
+        root.descendant(for: id).map { rect.outset(by: $0.box.scrollMargin) } ?? rect
+    }
+
+    /// Whether the element is in a box that stays in place when the viewport scrolls.
+    package func isFixedToViewport(_ id: ObjectIdentifier) -> Bool {
+        root.descendant(for: id)?.isFixed == true
     }
 
     /// The part of the viewport that shows an element scrolled into view. The scroll padding of the

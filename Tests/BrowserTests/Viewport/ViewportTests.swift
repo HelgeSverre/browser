@@ -2051,4 +2051,26 @@ struct ViewportTests {
             }
         }
     }
+
+    @Test(arguments: [0, 90])
+    func focusInAFixedBoxLeavesThePageInPlace(top: Int) async throws {
+        try await withSelectionPage(
+            """
+            <style>
+              html { scroll-padding-top:40px } body { margin:0; height:900px }
+              div { position:fixed; top:\(top)px } a { font:10px/20px Menlo }
+            </style>
+            <div><a href="#a">a</a></div>
+            """
+        ) { viewport, _, _ in
+            viewport.scroll(by: 500)
+            await viewport.drawing?.value
+            #expect(viewport.frameData?.request.scroll == 500)
+            viewport.moveFocus(.forward)
+            await viewport.pageTasks?.value
+            await viewport.drawing?.value
+            #expect(viewport.focusedTargetID != nil)
+            #expect(viewport.frameData?.request.scroll == 500)
+        }
+    }
 }
