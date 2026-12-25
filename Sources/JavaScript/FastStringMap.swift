@@ -29,33 +29,29 @@ protocol FastMapStoredValue {
 }
 
 extension PackedASCII {
-    /// Canonical decimal spelling of a non-negative integer index without allocating a string.
+    /// Canonical spelling of a non-negative integer, such as an index, without allocating a string.
+    /// Nil when it takes more than 16 digits.
     @inline(__always)
-    static func integer(_ value: Int) -> PackedASCII? {
+    static func integer(_ value: Int, radix: UInt64 = 10) -> PackedASCII? {
         guard value >= 0 else { return nil }
-        var temp = value
-        var digits = 1
-        while temp >= 10 {
-            temp /= 10
-            digits += 1
-        }
-        guard digits <= 16 else { return nil }
-        var word0: UInt64 = 0
-        var word1: UInt64 = 0
-        temp = value
-        var position = digits - 1
-        while true {
-            let digit = UInt64(temp % 10 + 48)
-            if position < 8 {
-                word0 |= digit << UInt64(position * 8)
-            } else {
-                word1 |= digit << UInt64((position - 8) * 8)
-            }
-            if position == 0 { break }
-            position -= 1
-            temp /= 10
-        }
-        return PackedASCII(word0: word0, word1: word1, length: UInt8(digits), state: 1)
+        var rest = UInt64(bitPattern: Int64(value))
+        var packed = PackedASCII(state: 1)
+        repeat {
+            guard packed.length < 16 else { return nil }
+            let digit = rest % radix
+            // The last digit comes first, and each one before it moves it up.
+            packed.prepend(UInt8(truncatingIfNeeded: digit < 10 ? 48 + digit : 87 + digit))
+            rest /= radix
+        } while rest > 0
+        return packed
+    }
+
+    /// Puts `byte` in front of the text, which has room for it.
+    @inline(__always)
+    mutating func prepend(_ byte: UInt8) {
+        word1 = word1 << 8 | word0 >> 56
+        word0 = word0 << 8 | UInt64(byte)
+        length &+= 1
     }
 
     @inline(__always)

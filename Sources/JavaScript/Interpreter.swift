@@ -201,8 +201,7 @@ final class JSInterpreter {
     var arrayPush: JSObject?
     /// The string that a script indexes repeatedly.
     var codeUnits = JSCodeUnitCache()
-    /// Emptied argument lists of calls to built-in functions, for the next such calls.
-    var argumentLists: [[JSValue]] = []
+    let argumentLists = JSArgumentLists()
     /// Initial `%ArrayIteratorPrototype%.next`, used to guard fast array destructuring.
     var initialArrayIteratorNext: JSObject?
     var generatorPrototypeObject = JSObject(prototype: nil)
@@ -408,7 +407,7 @@ final class JSInterpreter {
 
     func makeArray(_ values: [JSValue] = []) -> JSObject {
         let array = makeObject(prototype: arrayPrototype, kind: .array)
-        array.elements = values
+        array.elements = JSDenseElements(values)
         array.arrayLength = values.count
         return array
     }
@@ -442,7 +441,7 @@ final class JSInterpreter {
         arrayValues = nil
         arrayPush = nil
         codeUnits.removeAll()
-        argumentLists = []
+        argumentLists.removeAll()
         promiseConstructor = nil
         iteratorConstructor = nil
         regExpConstructor = nil
@@ -605,6 +604,22 @@ final class JSInterpreter {
             try checkPeriodicGuards(remaining)
         }
         executionState.pointee.stepsRemaining = remaining &- 1
+    }
+
+    /// The steps of an operation that visits `count` elements at once.
+    func step(count: Int) throws {
+        guard count > 0 else { return }
+        let remaining = executionState.pointee.stepsRemaining
+        guard remaining >= count else {
+            executionState.pointee.stepsRemaining = 0
+            throw JSError.budgetExceeded("maximumSteps reached")
+        }
+        // Each step polls at its interval. Together they poll once, at the widest interval they reach.
+        let rest = remaining - count
+        if remaining >> 6 != rest >> 6 {
+            try checkPeriodicGuards(remaining & (remaining >> 8 != rest >> 8 ? ~255 : ~63))
+        }
+        executionState.pointee.stepsRemaining = rest
     }
 
     /// Two steps with nothing between them.
@@ -1528,7 +1543,7 @@ final class JSInterpreter {
         case .null: return 0
         case .boolean(let value): return value ? 1 : 0
         case .number(let value): return value
-        case .string(let value): return JSNumber.parse(value.text)
+        case .string(let value): return value.withUTF8(JSNumber.parse)
         case .object: return try toNumber(try toPrimitive(value, hint: .number))
         case .symbol: throw JSError.type("cannot convert a Symbol to a number")
         case .bigInt: throw JSError.type("cannot implicitly convert a BigInt to a number")
@@ -1551,6 +1566,7 @@ final class JSInterpreter {
         case .string(let value): return value
         case .object: return try toJSString(try toPrimitive(value, hint: .string))
         case .symbol: throw JSError.type("cannot convert a Symbol to a string")
+        case .number(let number): return JSNumber.text(from: number)
         default: return JSString(value.description)
         }
     }
@@ -1566,7 +1582,7 @@ final class JSInterpreter {
             {
                 return .string(JSString.unpackPackedASCII(packed))
             }
-            return .string(JSNumber.string(from: value))
+            return .string(JSNumber.text(from: value))
         case .object:
             let primitive = try toPrimitive(value, hint: .string)
             if case .symbol(let symbol) = primitive { return .symbol(symbol) }
@@ -1593,11 +1609,18 @@ final class JSInterpreter {
         return wrapper
     }
 
-    func toInt32(_ value: JSValue) throws -> Int32 { JSNumber.toInt32(try toNumber(value)) }
-    func toUint32(_ value: JSValue) throws -> UInt32 { JSNumber.toUint32(try toNumber(value)) }
+    /// `toNumber` without a call for a number, which most arguments are.
+    @inline(__always)
+    private func toNumberInPlace(_ value: JSValue) throws -> Double {
+        if case .number(let number) = value { return number }
+        return try toNumber(value)
+    }
+
+    func toInt32(_ value: JSValue) throws -> Int32 { JSNumber.toInt32(try toNumberInPlace(value)) }
+    func toUint32(_ value: JSValue) throws -> UInt32 { JSNumber.toUint32(try toNumberInPlace(value)) }
 
     func toIntegerOrInfinity(_ value: JSValue) throws -> Double {
-        JSNumber.toIntegerOrInfinity(try toNumber(value))
+        JSNumber.toIntegerOrInfinity(try toNumberInPlace(value))
     }
 
     /// `ToLength`, clamped to 2^53 - 1.
@@ -1835,6 +1858,12 @@ final class JSInterpreter {
         }
         switch operation {
         case .add:
+            if case .string(let text) = left, case .number(let number) = right {
+                return try concatenate(text, JSNumber.text(from: number))
+            }
+            if case .number(let number) = left, case .string(let text) = right {
+                return try concatenate(JSNumber.text(from: number), text)
+            }
             let a = try toPrimitive(left)
             let b = try toPrimitive(right)
             if case .string(let text) = a { return try concatenate(text, try toJSString(b)) }

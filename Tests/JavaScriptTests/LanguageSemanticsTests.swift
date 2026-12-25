@@ -905,6 +905,12 @@ struct LanguageSemanticsTests {
         #expect(throws: JSError.budgetExceeded("maximumSteps reached")) {
             try limited.evaluate("new Array(4294967295).join()")
         }
+        #expect(throws: JSError.budgetExceeded("maximumSteps reached")) {
+            try limited.evaluate("new Array(4294967295).fill(0)")
+        }
+        #expect(throws: JSError.budgetExceeded("maximumSteps reached")) {
+            try limited.evaluate("const queue = new Array(300).fill(0); queue.shift(); queue.shift()")
+        }
         #expect(
             try limited.evaluate(
                 "function f(n) { return n ? f(n - 1) : 0; } try { f(20); } catch (e) { e instanceof RangeError; }"
