@@ -242,10 +242,10 @@ extension JSInterpreter {
             .boolean(try interpreter.toNumber(arguments.at(0)).isFinite)
         }
         method(globalObject, "parseFloat", 1) { interpreter, _, arguments, _ in
-            .number(JSInterpreter.parseFloat(try interpreter.toString(arguments.at(0))))
+            .number(JSInterpreter.parseFloat(try interpreter.toJSString(arguments.at(0))))
         }
         method(globalObject, "parseInt", 2) { interpreter, _, arguments, _ in
-            let text = try interpreter.toString(arguments.at(0))
+            let text = try interpreter.toJSString(arguments.at(0))
             return .number(JSInterpreter.parseInt(text, radix: try interpreter.toInt32(arguments.at(1))))
         }
         let eval = makeBuiltin("eval", 1) { interpreter, _, arguments, _ in
@@ -255,42 +255,27 @@ extension JSInterpreter {
         globalObject.defineOwn("eval", .hidden(.object(eval)))
     }
 
-    static func parseFloat(_ text: String) -> Double {
-        var scalars = Substring(text).unicodeScalars
-        while let first = scalars.first, JSNumber.isWhitespaceOrLineTerminator(first) {
-            scalars.removeFirst()
-        }
-        return JSNumber.decimalPrefix(Array(scalars), requireWhole: false) ?? .nan
+    static func parseFloat(_ text: JSString) -> Double {
+        text.withUTF8 { JSNumber.decimalPrefix(JSNumber.trim($0), requireWhole: false) } ?? .nan
     }
 
-    static func parseInt(_ text: String, radix requested: Int32) -> Double {
-        var scalars = Array(JSNumber.trim(text))
-        var negative = false
-        if let first = scalars.first, first == "+" || first == "-" {
-            negative = first == "-"
-            scalars.removeFirst()
+    static func parseInt(_ text: JSString, radix requested: Int32) -> Double {
+        text.withUTF8 { text in
+            var bytes = JSNumber.trim(text)[...]
+            let negative = bytes.first == UInt8(ascii: "-")
+            if negative || bytes.first == UInt8(ascii: "+") { bytes = bytes.dropFirst() }
+            var radix = requested == 0 ? 10 : Int(requested)
+            guard 2...36 ~= radix else { return .nan }
+            if requested == 0 || radix == 16, bytes.first == UInt8(ascii: "0"),
+                let marker = bytes.dropFirst().first, marker | 0x20 == UInt8(ascii: "x")
+            {
+                bytes = bytes.dropFirst(2)
+                radix = 16
+            }
+            let (value, count) = JSNumber.digits(bytes, radix: radix)
+            guard count > 0 else { return .nan }
+            return negative ? -value : value
         }
-        var radix = Int(requested)
-        var stripPrefix = true
-        if radix != 0 {
-            guard radix >= 2, radix <= 36 else { return .nan }
-            stripPrefix = radix == 16
-        } else {
-            radix = 10
-        }
-        if stripPrefix, scalars.count >= 2, scalars[0] == "0", scalars[1] == "x" || scalars[1] == "X" {
-            scalars.removeFirst(2)
-            radix = 16
-        }
-        var value = 0.0
-        var digits = 0
-        for scalar in scalars {
-            guard let digit = JSNumber.digitValue(scalar), digit < radix else { break }
-            value = value * Double(radix) + Double(digit)
-            digits += 1
-        }
-        guard digits > 0 else { return .nan }
-        return negative ? -value : value
     }
 
     // MARK: Object
@@ -1042,7 +1027,7 @@ extension JSInterpreter {
         method(numberPrototype, "toString", 1) { interpreter, this, arguments, _ in
             let value = try interpreter.thisNumber(this, "Number.prototype.toString")
             let radix = try interpreter.stringRadix(arguments.at(0))
-            return .string(JSNumber.string(from: value, radix: radix))
+            return .string(JSNumber.text(from: value, radix: radix))
         }
         method(numberPrototype, "toLocaleString", 0) { interpreter, this, arguments, _ in
             let value = try interpreter.thisNumber(this, "Number.prototype.toLocaleString")
@@ -1054,69 +1039,30 @@ extension JSInterpreter {
             guard digits >= 0, digits <= 100 else {
                 throw JSError.range("toFixed() digits must be between 0 and 100")
             }
-            guard value.isFinite, abs(value) < 1e21 else { return .string(JSNumber.string(from: value)) }
-            let (digitList, exponent) = JSNumber.rounded(
-                abs(value),
-                significantDigits: nil,
-                fraction: Int(digits)
-            )
-            var whole = exponent >= 0 ? String(decoding: digitList.prefix(exponent + 1), as: UTF8.self) : "0"
-            if exponent >= 0, digitList.count < exponent + 1 {
-                whole += String(repeating: "0", count: exponent + 1 - digitList.count)
-            }
-            var fraction = ""
-            if digits > 0 {
-                let leading = max(0, min(Int(digits), -exponent - 1))
-                fraction = String(repeating: "0", count: leading)
-                fraction += String(decoding: digitList.dropFirst(max(0, exponent + 1)), as: UTF8.self)
-                fraction += String(repeating: "0", count: max(0, Int(digits) - fraction.count))
-                fraction = "." + fraction.prefix(Int(digits))
-            }
-            return .string((value < 0 ? "-" : "") + whole + fraction)
-        }
-        func exponential(_ digitList: [UInt8], _ exponent: Int) -> String {
-            var text = String(decoding: digitList.prefix(1), as: UTF8.self)
-            if digitList.count > 1 { text += "." + String(decoding: digitList.dropFirst(), as: UTF8.self) }
-            return text + "e" + (exponent < 0 ? "-" : "+") + String(abs(exponent))
+            guard value.isFinite, abs(value) < 1e21 else { return .string(JSNumber.text(from: value)) }
+            return .string(JSNumber.fixed(value, fraction: Int(digits)))
         }
         method(numberPrototype, "toExponential", 1) { interpreter, this, arguments, _ in
             let value = try interpreter.thisNumber(this, "Number.prototype.toExponential")
             let digits = try interpreter.toIntegerOrInfinity(arguments.at(0))
-            guard value.isFinite else { return .string(JSNumber.string(from: value)) }
+            guard value.isFinite else { return .string(JSNumber.text(from: value)) }
             guard digits >= 0, digits <= 100 else {
                 throw JSError.range("toExponential() digits must be between 0 and 100")
             }
-            let digitList: [UInt8]
-            let exponent: Int
             if case .undefined = arguments.at(0) {
-                (digitList, exponent) = JSNumber.shortestDigits(abs(value))
-            } else {
-                (digitList, exponent) = JSNumber.rounded(
-                    abs(value),
-                    significantDigits: Int(digits) + 1,
-                    fraction: nil
-                )
+                return .string(JSNumber.exponential(value, fraction: nil))
             }
-            return .string((value < 0 ? "-" : "") + exponential(digitList, exponent))
+            return .string(JSNumber.exponential(value, fraction: Int(digits)))
         }
         method(numberPrototype, "toPrecision", 1) { interpreter, this, arguments, _ in
             let value = try interpreter.thisNumber(this, "Number.prototype.toPrecision")
-            if case .undefined = arguments.at(0) { return .string(JSNumber.string(from: value)) }
+            if case .undefined = arguments.at(0) { return .string(JSNumber.text(from: value)) }
             let precision = try interpreter.toIntegerOrInfinity(arguments.at(0))
-            guard value.isFinite else { return .string(JSNumber.string(from: value)) }
+            guard value.isFinite else { return .string(JSNumber.text(from: value)) }
             guard precision >= 1, precision <= 100 else {
                 throw JSError.range("toPrecision() precision must be between 1 and 100")
             }
-            let count = Int(precision)
-            let (digitList, exponent) = JSNumber.rounded(abs(value), significantDigits: count, fraction: nil)
-            let sign = value < 0 ? "-" : ""
-            if exponent < -6 || exponent >= count { return .string(sign + exponential(digitList, exponent)) }
-            let text = String(decoding: digitList, as: UTF8.self)
-            if exponent == count - 1 { return .string(sign + text) }
-            if exponent >= 0 {
-                return .string(sign + text.prefix(exponent + 1) + "." + text.dropFirst(exponent + 1))
-            }
-            return .string(sign + "0." + String(repeating: "0", count: -(exponent + 1)) + text)
+            return .string(JSNumber.precision(value, digits: Int(precision)))
         }
 
         let booleanPrototype = booleanPrototype

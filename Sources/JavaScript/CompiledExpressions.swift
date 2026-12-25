@@ -416,6 +416,7 @@ struct JSCompiledName {
                 return method
             }
         }
+        if isLength, case .string(let text) = base { return .number(Double(text.length)) }
         // A string has its length and its indexes itself, and a number has no property.
         if let packed, !isLength, !packed.startsWithDigit {
             if case .string = base {
