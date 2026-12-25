@@ -156,6 +156,8 @@ package struct CSSResolvedStyle {
         case "transform": return transform(value)
         case "font-weight":
             return value == "normal" ? "400" : value == "bold" ? "700" : value
+        case "font-style", "font-feature-settings", "font-variation-settings":
+            return CSSFontProperties.computed(value, for: property)
         default: break
         }
         return absolute(value, zero: Self.acceptsLength(initial, property))
@@ -480,7 +482,15 @@ package struct CSSResolvedStyle {
         case "container":
             let type = value(for: "container-type")
             return value(for: "container-name") + (type == "normal" ? "" : " / " + type)
+        case "font-variant": return CSSFontVariant.shorthand(value(for:))
+        case "font-synthesis": return CSSFontProperties.synthesisShorthand(value(for:))
         case "font":
+            // The shorthand resets these properties, and can only express small capitals.
+            let reset = (CSSFontVariant.longhands + CSSFontProperties.resetByFont).filter {
+                value(for: $0) != CSSFontProperties.initialValue(of: $0)
+            }
+            guard reset.isEmpty || reset == ["font-variant-caps"] && value(for: reset[0]) == "small-caps"
+            else { return "" }
             var parts = [("style", "normal"), ("variant", "normal"), ("weight", "400"), ("width", "100%")]
                 .map { (value(for: "font-" + $0.0), $0.1) }.filter { $0.0 != $0.1 }.map(\.0)
             // The shorthand accepts only keywords for the width.
@@ -661,8 +671,9 @@ extension CSSResolvedStyle {
             "normal",
             """
             align-content align-items animation-direction background-blend-mode column-gap content
-            font-feature-settings font-style font-variant font-variation-settings font-variant-caps
-            font-variant-east-asian font-variant-ligatures font-variant-numeric font-variant-position
+            font-feature-settings font-style font-variation-settings font-variant-alternates
+            font-variant-caps font-variant-east-asian font-variant-ligatures font-variant-numeric
+            font-variant-position
             justify-content letter-spacing line-break line-height mix-blend-mode overflow-wrap row-gap
             scroll-snap-stop transition-behavior unicode-bidi word-break color-scheme container-type
             """
@@ -716,7 +727,8 @@ extension CSSResolvedStyle {
             ("color-interpolation", "srgb"), ("column-fill", "balance"), ("direction", "ltr"),
             ("display", "inline"), ("dominant-baseline", "auto"), ("empty-cells", "show"),
             ("flex-wrap", "nowrap"), ("font-family", "serif"), ("font-size", "16px"),
-            ("font-synthesis-style", "auto"), ("font-synthesis-weight", "auto"), ("font-weight", "400"),
+            ("font-synthesis-small-caps", "auto"), ("font-synthesis-style", "auto"),
+            ("font-synthesis-weight", "auto"), ("font-weight", "400"),
             ("font-width", "100%"), ("hyphens", "manual"), ("justify-items", "legacy"),
             ("list-style-position", "outside"), ("list-style-type", "disc"),
             ("mask-composite", "add"), ("mask-mode", "match-source"), ("mask-type", "luminance"),

@@ -138,11 +138,48 @@ struct FontLoadingAndHitTestTests {
         #expect(page.title == "true,15,30,40,true,40,true,40,true")
     }
 
+    @Test func fontFaceUsesItsFirstSourceThatLoads() async throws {
+        let page = Page(
+            html: """
+                <span style="font: 40px First">0000</span><script>
+                  const results = [], sources = [
+                    "local(No Such Face), url(data:font/ttf,none), local('arial bold')",
+                    "local(No Such Face)", "url(a.eot) format('embedded-opentype')", "Arial"
+                  ];
+                  for (const source of sources) {
+                    const face = new FontFace("First", source, { featureSettings: "'tnum'" });
+                    face.load().then(
+                      () => { document.fonts.add(face); results.push(face.status) },
+                      error => results.push(error.name)
+                    );
+                  }
+                  try { new FontFace("First", "local(Arial)", { style: "italic 3deg" }) }
+                  catch (error) { results.push(error.name) }
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        let context = try #require(page.scripts?.context)
+        #expect(
+            try context.evaluate("results.sort().join()").description
+                == "NetworkError,SyntaxError,SyntaxError,SyntaxError,loaded"
+        )
+        let commands = page.makeLayout(viewport: CGSize(width: 300, height: 100))
+            .paint(scroll: 0).displayList.commands
+        let names = commands.compactMap { command -> String? in
+            guard case .text(_, let font, _, _, _) = command else { return nil }
+            return CTFontCopyPostScriptName(font) as String
+        }
+        #expect(names == ["Arial-BoldMT"])
+    }
+
     @Test func fontFaceWrappersSurviveCollectionOnlyWhileReachable() async throws {
         let page = Page(
             html: """
                 <script>
-                  const face = new FontFace("First", "local(Menlo)");
+                  const face = new FontFace("First", "local(Menlo-Regular)");
                   face.load();
                   document.fonts.add(new FontFace("Second", "local(Helvetica)"));
                   const cursor = document.fonts.values();
@@ -155,7 +192,7 @@ struct FontLoadingAndHitTestTests {
         let context = try #require(page.scripts?.context)
         weak var discarded: JSObject?
         do {
-            let value = try context.evaluate("new FontFace('Unused', 'local(Menlo)').load()")
+            let value = try context.evaluate("new FontFace('Unused', 'local(Menlo-Regular)').load()")
             guard case .object(let promise) = value else {
                 Issue.record("Expected a promise")
                 return

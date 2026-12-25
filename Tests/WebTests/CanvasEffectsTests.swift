@@ -455,6 +455,9 @@ import Web
               equal(value, width('Ab'), expected);
             }
             ctx.fontVariantCaps = 'normal';
+            ctx.font = 'small-caps 20px sans-serif';
+            const shorthand = width('Ab');
+            equal('font shorthand', shorthand, small('B') + width('A'));
 
             ctx.font = '20px system-ui';
             const regular = width('mmmm');

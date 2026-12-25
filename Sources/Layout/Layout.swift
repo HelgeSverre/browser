@@ -1187,23 +1187,17 @@ final class Box {
     static func cascade(style: ComputedStyle, size fontSize: Double, fonts: FontBook)
         -> FontCascade
     {
-        fonts.cascade(
-            family: style["font-family"] ?? "Times",
-            size: max(0.01, fontSize),
-            weight: style["font-weight"].flatMap(Double.init) ?? CSSFontWeight.normal,
-            width: style["font-width"].flatMap { Double($0.dropLast()) } ?? CSSFontWidth.normal,
-            italic: style["font-style"] == "italic"
-        )
+        fonts.cascade(for: FontRequest(style: style, size: fontSize))
     }
 
     func refreshFonts(using fonts: FontBook) {
         fontCascade = Self.cascade(style: style, size: fontSize, fonts: fonts)
     }
 
-    private static let typographyProperties: Set<String> = [
+    private static let typographyProperties = Set([
         "font-family", "font-size", "font-weight", "font-width", "font-style",
         "line-height", "letter-spacing", "word-spacing",
-    ]
+    ]).union(CSSFontProperties.details)
 
     static func isInheritedAnimatedProperty(_ key: String) -> Bool {
         key == "color" || key == "visibility" || key == "cursor" || key == "pointer-events"
@@ -1452,7 +1446,20 @@ final class Engine {
         let text: String
         let font: CTFont
         let spacing: TextSpacing
-        var isKerning = false
+        let isKerning: Bool
+        // Fonts can be equal and differ in these.
+        private let isCapitalized: Bool
+        private let isUnkerned: Bool
+
+        init(text: String, font: CTFont, spacing: TextSpacing, isKerning: Bool = false) {
+            self.text = text
+            self.font = font
+            self.spacing = spacing
+            self.isKerning = isKerning
+            let synthesis = fontSynthesis(of: font)
+            isCapitalized = synthesis?.capitalScale != nil
+            isUnkerned = synthesis?.disablesKerning == true
+        }
     }
 
     var viewport: CGSize
@@ -1847,7 +1854,7 @@ final class Engine {
             let inherited = parent?.unanimatedStyle ?? [:]
             var style: ComputedStyle = [:]
             for property in Self.textInheritedProperties {
-                style[property] = inherited[property]
+                if let value = inherited[property] { style[property] = value }
             }
             return style
         }
@@ -2138,14 +2145,15 @@ final class Engine {
         return true
     }
 
-    private static let textInheritedProperties = [
-        "font-family", "font-size", "font-weight", "font-width", "font-style", "color", "letter-spacing",
-        "word-spacing", "line-height", "white-space-collapse", "text-wrap-mode", "text-wrap-style",
-        "text-transform", "text-decoration", "text-decoration-line", "text-decoration-color",
-        "text-decoration-thickness", "text-underline-offset", "text-underline-position", "text-shadow",
-        "-webkit-text-fill-color", "overflow-wrap", "word-break",
-        "cursor", "pointer-events", "visibility",
-    ]
+    private static let textInheritedProperties =
+        [
+            "font-family", "font-size", "font-weight", "font-width", "font-style", "color", "letter-spacing",
+            "word-spacing", "line-height", "white-space-collapse", "text-wrap-mode", "text-wrap-style",
+            "text-transform", "text-decoration", "text-decoration-line", "text-decoration-color",
+            "text-decoration-thickness", "text-underline-offset", "text-underline-position", "text-shadow",
+            "-webkit-text-fill-color", "overflow-wrap", "word-break",
+            "cursor", "pointer-events", "visibility",
+        ] + CSSFontProperties.details
 
     private static let paintOnlyProperties: Set<String> = [
         "accent-color", "background-attachment", "background-blend-mode", "background-clip",

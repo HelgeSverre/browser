@@ -329,10 +329,9 @@ private let transitionShorthandMap: [String: [String]] = [
     ],
     "background": backgroundLonghands,
     "mask": maskLonghands,
-    "font": [
-        "font-style", "font-variant", "font-weight", "font-width",
-        "font-size", "line-height", "font-family",
-    ],
+    "font": fontLonghands,
+    "font-variant": CSSFontVariant.longhands,
+    "font-synthesis": CSSFontProperties.synthesis,
     "text-decoration": [
         "text-decoration-line", "text-decoration-style",
         "text-decoration-color", "text-decoration-thickness",

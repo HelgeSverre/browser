@@ -1502,6 +1502,39 @@ struct ResourceLoadingTests {
         #expect(!DynamicCSSImageProtocol.paths.contains("/denied.svg"))
     }
 
+    @Test("A font face uses its first source that loads and skips what it cannot use")
+    func fontSourceOrder() async throws {
+        ResourceSelectionProtocol.reset()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ResourceSelectionProtocol.self]
+        let page = Page(
+            html: """
+                <style>
+                @font-face { font-family: Next; src: local("No Such Face"), url(old.eot) format("embedded-opentype"),
+                    url(broken.woff2) format("woff2"), url(symbols.ttf), url(never.ttf) }
+                @font-face { font-family: Own; src: local("Arial Bold"), url(never.ttf); size-adjust: 200% }
+                </style>
+                <p style="font: 10px Next">\u{2701}</p><p style="font: 10px Own">b</p>
+                """,
+            url: URL(string: "https://resources.example.test/read/")!
+        )
+        defer { page.close() }
+        let size = CGSize(width: 300, height: 100)
+        try await page.prepare(
+            session: BrowserSession(configuration: configuration),
+            viewport: .init(size: size)
+        )
+        #expect(
+            ResourceSelectionProtocol.requested.withLock { $0 } == ["broken.woff2", "symbols.ttf"]
+        )
+        let fonts = page.makeLayout(viewport: size).paint(scroll: 0).displayList.commands.compactMap {
+            command -> String? in
+            guard case .text(_, let font, _, _, _) = command else { return nil }
+            return "\(CTFontCopyPostScriptName(font)) \(CTFontGetSize(font))"
+        }
+        #expect(fonts == ["ZapfDingbatsITC 10.0", "Arial-BoldMT 20.0"])
+    }
+
     @Test("Font preloads fetch independently of layout and feed late matching rules")
     func fontPreload() async throws {
         ResourceSelectionProtocol.reset()

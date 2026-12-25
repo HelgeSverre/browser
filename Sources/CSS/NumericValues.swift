@@ -304,7 +304,8 @@ enum CSSPropertyValue {
         case "transform":
             return normalizedTransform(input)
         default:
-            return input
+            guard name.hasPrefix("font-"), CSSFontProperties.validates(name) else { return input }
+            return CSSFontProperties.normalized(input, for: name)
         }
     }
 

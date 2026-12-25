@@ -341,7 +341,7 @@ private final class CanvasTextMetrics {
         let advance = CTLineGetTypographicBounds(line, nil, nil, nil)
         guard advance.isFinite else { return nil }
 
-        let glyphBounds = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+        let glyphBounds = outlineBounds(of: line)
         let baselines = CanvasBaselines(state)
         let baseline = baselines.offset
         let hasInk = !glyphBounds.isNull && !glyphBounds.isEmpty
