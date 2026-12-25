@@ -1958,7 +1958,9 @@ package final class DocumentTimeline {
             viewport: viewport,
             referenceBox: referenceBox,
             currentColor: currentColor,
-            zeroAdvance: box.zeroAdvance
+            zeroAdvance: box.zeroAdvance,
+            parentFontSize: parent?.unanimatedFontSize ?? 16,
+            fontFamily: box.cascadedStyle["font-family"]
         )
         let next = resolve(
             key,
@@ -2361,17 +2363,20 @@ package final class DocumentTimeline {
             viewport == .zero
             ? (previous?.context.viewport ?? CGSize(width: 800, height: 600))
             : viewport
-        let fontSize =
-            style["font-size"].flatMap {
+        func fontSize(of style: ComputedStyle?) -> Double? {
+            style?["font-size"].flatMap {
                 CSSLength(fontSize: 16, viewport: effectiveViewport, rootFontSize: 16).resolve($0, basis: 16)
-            } ?? previous?.context.fontSize ?? 16
+            }
+        }
         let context = CSSInterpolationContext(
-            fontSize: fontSize,
+            fontSize: fontSize(of: style) ?? previous?.context.fontSize ?? 16,
             rootFontSize: previous?.context.rootFontSize ?? 16,
             viewport: effectiveViewport,
             referenceBox: previous?.context.referenceBox ?? .zero,
             currentColor: parseColor(style["color"] ?? ""),
-            zeroAdvance: previous?.context.zeroAdvance
+            zeroAdvance: previous?.context.zeroAdvance,
+            parentFontSize: fontSize(of: parentStyle) ?? 16,
+            fontFamily: style["font-family"]
         )
         states[key] = resolve(
             key,

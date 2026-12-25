@@ -740,6 +740,48 @@ struct DocumentTimelinePipelineTests {
         #expect(inheritText?.style["cursor"] == "wait")
     }
 
+    @Test func fontSizesWithoutALengthOfTheirOwnFollowAnAnimatedParent() throws {
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        let timeline = DocumentTimeline(now: { clock.withLock { $0 } })
+        let (document, _, layout) = makeLayout(
+            html: "<div>x<code>x</code><small>x<tt>x</tt></small><i>x</i><b>x</b></div>",
+            css: """
+                @keyframes grow { to { font-size: 40px } }
+                div { animation: grow 1s linear 1s }
+                div[title] { background-color: red }
+                i { font: 2em monospace }
+                b { font-size: 20px }
+                """,
+            timeline: timeline
+        )
+        func expectSizes(_ expected: [String: Double], sourceLocation: SourceLocation = #_sourceLocation) {
+            layout.root.visitStyleTree { box in
+                guard let size = expected[box.node.tag] else { return }
+                for size in [box.fontSize - size, (box.styleChildren.first?.fontSize ?? 0) - size] {
+                    #expect(abs(size) < 1e-6, "\(box.node.tag)", sourceLocation: sourceLocation)
+                }
+            }
+        }
+        // A lone monospace family scales only a size that comes from the default.
+        let initial = ["div": 16, "code": 13, "small": 16 / 1.2, "tt": 13 / 1.2, "i": 26, "b": 20]
+        expectSizes(initial)
+
+        // Halfway from 16px to 40px.
+        clock.withLock { $0 = start + .milliseconds(1500) }
+        #expect(layout.refreshAnimatedStyles() == .rebuild)
+        let middle = ["div": 28, "code": 28, "small": 28 / 1.2, "tt": 28 / 1.2, "i": 56, "b": 20]
+        expectSizes(middle)
+        let host = try #require(document.descendants.first { $0.tag == "div" })
+        host.attributes["title"] = ""
+        #expect(layout.updateAttributeStyles() == .paint)
+        expectSizes(middle)
+
+        clock.withLock { $0 = start + .seconds(3) }
+        #expect(layout.refreshAnimatedStyles() == .rebuild)
+        expectSizes(initial)
+    }
+
     @Test func animatedFilterContainingBlockTriggersRelayoutAndClipPathInvalidatesTextIndex() throws {
         let start = ContinuousClock.now
         let clock = Mutex(start)

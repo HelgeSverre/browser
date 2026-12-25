@@ -834,6 +834,12 @@ final class Box {
         }
         return base
     }
+    /// The font size that the cascade gives descendants while an animation changes this one.
+    var unanimatedFontSize: Double {
+        guard animatedBaseStyle["font-size"] != nil || inheritedAnimatedBaseStyle["font-size"] != nil
+        else { return fontSize }
+        return resolvedFontSize(cascadedStyle["font-size"] ?? "", parentSize: 16) ?? 16
+    }
     let usedUserSelect: UsedUserSelect
     var children: [Box] = []
     // Keep the inheritance path through display:contents for paint-only
@@ -1324,6 +1330,7 @@ final class Box {
 
     func inheritsAnimatedProperty(_ key: String, from parent: Box, sheet: StyleSheet?) -> Bool {
         if node.tag == "#text" || key == "color" && cascadedStyle.hasDependentColor { return true }
+        if key == "font-size" { return cascadedStyle.followsParentFontSize }
         guard cascadedStyle[key] == parent.cascadedStyle[key] else { return false }
         guard let sheet, cascadedStyle[key] != nil else { return true }
         let source = isGenerated ? (node.parent ?? node) : node
@@ -1342,7 +1349,14 @@ final class Box {
 
     /// The value of a property that `inheritsAnimatedProperty` allows.
     func inheritedValue(of key: String, from parent: Box) -> String? {
-        key == "color" ? cascadedStyle.color(inheriting: parent.style[key]) : parent.style[key]
+        switch key {
+        case "color": return cascadedStyle.color(inheriting: parent.style[key])
+        case "font-size":
+            guard let size = cascadedStyle.declaredFontSize else { return parent.style[key] }
+            return resolvedFontSize(size, parentSize: parent.fontSize).map { "\(max(0, $0))px" }
+                ?? cascadedStyle[key]
+        default: return parent.style[key]
+        }
     }
 
     /// Apply main-thread animated style overrides without mutating `cascadedStyle`.
@@ -1515,18 +1529,20 @@ final class Box {
         return (anyChanged, anyNeedsLayout)
     }
 
+    private func resolvedFontSize(_ value: String, parentSize: Double) -> Double? {
+        CSSLength(
+            fontSize: parentSize,
+            viewport: viewport,
+            rootFontSize: rootFontSize,
+            containerWidth: ancestorContainerWidth,
+            containerHeight: ancestorContainerHeight
+        )
+        .resolve(value, basis: parentSize)
+    }
+
     private func refreshTypography(parent: Box?, fonts: FontBook?) {
         let parentSize = parent?.fontSize ?? 16
-        let resolved =
-            CSSLength(
-                fontSize: parentSize,
-                viewport: viewport,
-                rootFontSize: rootFontSize,
-                containerWidth: ancestorContainerWidth,
-                containerHeight: ancestorContainerHeight
-            )
-            .resolve(style["font-size"] ?? "", basis: parentSize) ?? parentSize
-        fontSize = max(resolved, 0)
+        fontSize = max(resolvedFontSize(style["font-size"] ?? "", parentSize: parentSize) ?? parentSize, 0)
         if let fonts {
             fontCascade = Self.cascade(style: style, size: fontSize, fonts: fonts)
         }
@@ -2084,15 +2100,16 @@ final class Engine {
     func resolvedFontSize(in original: ComputedStyle, parent: Box?) -> ComputedStyle {
         var style = original
         let containers = parent?.childContainers ?? []
+        let parentSize = parent?.unanimatedFontSize ?? 16
         if let size = style["font-size"],
             let pixels = CSSLength(
-                fontSize: parent?.fontSize ?? 16,
+                fontSize: parentSize,
                 viewport: viewport,
                 rootFontSize: parent?.rootFontSize ?? 16,
                 containerWidth: containers.first(where: { $0.width != nil })?.width,
                 containerHeight: containers.first(where: { $0.height != nil })?.height
             )
-            .resolve(size, basis: parent?.fontSize ?? 16)
+            .resolve(size, basis: parentSize)
         {
             // Only a calculation can be negative.
             style["font-size"] = "\(max(0, pixels))px"

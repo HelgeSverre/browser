@@ -11,6 +11,10 @@ package struct CSSInterpolationContext: Sendable, Equatable {
     package var referenceBox: CGSize
     package var currentColor: SIMD4<Float>?
     package var zeroAdvance: Double?
+    /// The size that relative values of `font-size` refer to.
+    package var parentFontSize: Double
+    /// The family decides the sizes of the `font-size` keywords.
+    package var fontFamily: String?
 
     package init(
         fontSize: Double = 16,
@@ -18,7 +22,9 @@ package struct CSSInterpolationContext: Sendable, Equatable {
         viewport: CGSize = CGSize(width: 800, height: 600),
         referenceBox: CGSize = .zero,
         currentColor: SIMD4<Float>? = nil,
-        zeroAdvance: Double? = nil
+        zeroAdvance: Double? = nil,
+        parentFontSize: Double = 16,
+        fontFamily: String? = nil
     ) {
         self.fontSize = fontSize
         self.rootFontSize = rootFontSize
@@ -26,6 +32,8 @@ package struct CSSInterpolationContext: Sendable, Equatable {
         self.referenceBox = referenceBox
         self.currentColor = currentColor
         self.zeroAdvance = zeroAdvance
+        self.parentFontSize = parentFontSize
+        self.fontFamily = fontFamily
     }
 
     package var cssLength: CSSLength {

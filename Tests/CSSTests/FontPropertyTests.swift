@@ -43,6 +43,11 @@ struct FontPropertyTests {
         ("font-family:monospace", "font-family:serif", 16), ("font-size:20px", "font-family:monospace", 20),
         ("font-size:20px", "font:2em monospace", 40), ("", "font:1rem monospace", 16),
         ("font-size:32px", "font-family:monospace; all:unset", 32),
+        // A size from a substitution is a size of its own, even if it is the one of the parent.
+        ("--size:16px", "font:var(--size) monospace", 16),
+        ("--size:16px; font-size:medium", "font-size:var(--size); font-family:monospace", 16),
+        ("", "font-size:var(--none); font-family:monospace", 13),
+        ("font-size:small", "font-size:var(--none, initial); font-family:monospace", 13),
     ])
     func fontSizeKeywordsBecomeLengths(parent: String, child: String, expected: Double) throws {
         let sheet = StyleSheet("p { \(parent) } i { \(child) }", viewportWidth: 320)

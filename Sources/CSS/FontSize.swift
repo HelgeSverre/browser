@@ -24,6 +24,7 @@ enum CSSFontSize {
     private static let monospaceSizes = [9, 10, 12, 13, 16, 20, 26, 39]
     private static let monospaceScale = 13.0 / 16
     static let mediumIndex = 3
+    static let initial = "medium"
 
     private static func isMonospace(_ family: String?) -> Bool {
         guard let family, family.utf8.count == 9 else { return false }
@@ -56,18 +57,19 @@ enum CSSFontSize {
         inheriting parent: ComputedStyle,
         declaration: Declaration?
     ) {
-        let isInherited: Bool
+        let declared: String?
         switch declaration?.wideKeyword {
-        case .initial?: isInherited = false
-        case .some: isInherited = true
+        case .initial?: declared = initial
+        case .some: declared = nil
+        // A substitution can fail or leave a keyword, so it has set the declared size.
         case nil:
-            // A substitution can fail or leave a keyword.
-            isInherited = declaration?.hasSubstitution != false && style["font-size"] == parent["font-size"]
+            declared = declaration?.hasSubstitution == true ? style.declaredFontSize : declaration?.value
         }
         let isMonospace = isMonospace(style["font-family"])
         let changesFamily = isMonospace != Self.isMonospace(parent["font-family"])
         let scale = !changesFamily ? 1 : isMonospace ? monospaceScale : 1 / monospaceScale
-        if isInherited {
+        guard let declared else {
+            style.declaredFontSize = nil
             style.fontSizeBasis = parent.fontSizeBasis
             guard changesFamily else { return }
             switch parent.fontSizeBasis {
@@ -77,19 +79,24 @@ enum CSSFontSize {
             }
             return
         }
-        // The initial value is absent.
-        let value = style["font-size"] ?? keywords[mediumIndex]
-        if let index = index(of: value) {
+        let length = length(declared, family: style["font-family"])
+        style.declaredFontSize = length
+        style["font-size"] = length
+        if let index = index(of: declared) {
             style.fontSizeBasis = .keyword(index)
-            style["font-size"] = pixels(index, isMonospace: isMonospace)
             return
         }
-        let length = length(value, family: nil)
-        style["font-size"] = length
         style.fontSizeBasis = .absolute
         guard parent.fontSizeBasis != .absolute, let factor = parentFactor(length) else { return }
         style.fontSizeBasis = .relative
         if changesFamily { style["font-size"] = "\(factor * scale)em" }
+    }
+
+    /// Whether a declared size changes with the font size of the parent. A calculation counts, because
+    /// evaluating one again does no harm.
+    static func dependsOnParent(_ value: String) -> Bool {
+        guard let length = CSSPropertyValue.primitive(value) else { return true }
+        return ["em", "%", "ex", "ch", "lh"].contains(length.unit)
     }
 
     /// The factor of a value that is a plain multiple of the font size of the parent.
@@ -100,5 +107,20 @@ enum CSSFontSize {
         case "%": return length.number / 100
         default: return nil
         }
+    }
+}
+
+extension ComputedStyle {
+    /// Whether an animation that changes the font size of the parent also changes this one.
+    package var followsParentFontSize: Bool { declaredFontSize.map(CSSFontSize.dependsOnParent) ?? true }
+}
+
+extension CSSInterpolationContext {
+    /// The pixels of `font-size` in a keyframe. Its relative values refer to the parent, not the element.
+    func computedFontSize(_ value: String) -> String {
+        let length = CSSFontSize.length(value, family: fontFamily)
+        let lengths = CSSLength(fontSize: parentFontSize, viewport: viewport, rootFontSize: rootFontSize)
+        guard let pixels = lengths.resolve(length, basis: parentFontSize) else { return length }
+        return CSSPropertyValue.serialize(max(0, pixels)) + "px"
     }
 }

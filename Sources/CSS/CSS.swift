@@ -1393,7 +1393,9 @@ public struct StyleSheet: Sendable {
                 }
                 switch value.flatMap(CSSWideKeyword.init(substituted:)) {
                 case .inherit: result[name] = parent[name]
-                case .initial: result[name] = nil
+                case .initial:
+                    result[name] = nil
+                    if name == "font-size" { result.declaredFontSize = CSSFontSize.initial }
                 case .unset: result[name] = inherited
                 case let keyword?:
                     if let next = rollback.next(name, keyword) {
@@ -1403,6 +1405,7 @@ public struct StyleSheet: Sendable {
                     result[name] = inherited
                 case nil:
                     result[name] = value ?? inherited
+                    if name == "font-size" { result.declaredFontSize = value }
                     if needsElement { needingElement.append(name) }
                 }
                 break
