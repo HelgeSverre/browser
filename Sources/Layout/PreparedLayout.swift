@@ -90,7 +90,7 @@ package final class PreparedLayout {
             if box.fontCascade.hasPendingFaces { box.refreshFonts(using: engine.fonts) }
             if box.select != nil { selects.append(box) }
         }
-        engine.textMeasurements.removeAll(keepingCapacity: true)
+        engine.clearTextMeasurements()
         for box in selects { box.select = SelectControl(box, engine: engine) }
     }
 
