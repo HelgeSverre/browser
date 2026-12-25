@@ -1348,7 +1348,7 @@ extension Page {
             if update?.canceled != true {
                 let remaining = self.scroll(
                     in: documentID,
-                    at: hit?.nodeID,
+                    at: hit?.wheelTarget,
                     by: CGVector(dx: deltaX, dy: deltaY),
                     layout: layout
                 )
