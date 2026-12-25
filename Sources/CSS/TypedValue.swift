@@ -187,6 +187,11 @@ extension CSSTypedValue {
     /// Whether scripts can name the property.
     package static func isProperty(_ name: String) -> Bool { isSupportedProperty(name) }
 
+    /// The least number that a property accepts. A smaller calculation takes this value.
+    static func minimum(for property: String) -> Double {
+        NumericGrammar.properties[property]?.range.lowerBound ?? -.infinity
+    }
+
     /// A number as the value of a property. A number outside the range of the property becomes a
     /// calculation, which is clamped when it is used. Nil if the type does not fit.
     package static func adapted(_ value: CSSTypedNumber, to property: String) -> CSSTypedNumber? {

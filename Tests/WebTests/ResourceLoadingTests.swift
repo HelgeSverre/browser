@@ -795,6 +795,109 @@ struct ResourceLoadingTests {
         }
     }
 
+    @Test(arguments: [false, true])
+    func uploadEventsFollowTheBytesOnTheWire(inWorker: Bool) async throws {
+        let script = #"""
+            const report = value => typeof document === "undefined" ? postMessage(value) : document.title = value;
+            const types = ["loadstart", "progress", "abort", "error", "timeout", "load", "loadend"];
+            function send(body, {method = "POST", url = "/small", late = false, stop} = {}) {
+              return new Promise(resolve => {
+                const x = new XMLHttpRequest(), seen = [];
+                x.open(method, url);
+                x.onreadystatechange = () => { if (x.readyState === 4) seen.push("done"); };
+                for (const type of types) if (type !== "progress") x.addEventListener(type, () => seen.push(type));
+                x.addEventListener("loadend", () => resolve(seen.join()));
+                const listen = () => {
+                  for (const type of types) x.upload.addEventListener(type, e => {
+                    if (e.target !== x.upload || !(e instanceof ProgressEvent) || !e.isTrusted ||
+                        e.lengthComputable !== e.total > 0) seen.push("event");
+                    if (type === "progress" && typeof body === "object") {
+                      if (!(0 < e.loaded && e.loaded < e.total && e.total === body.length)) seen.push("count");
+                      if (stop) stop(x);
+                      stop = null;
+                    } else seen.push(`^${type} ${e.loaded}/${e.total}`);
+                  });
+                };
+                if (!late) listen();
+                x.send(body);
+                if (late) listen();
+              });
+            }
+            (async () => {
+              const large = new Uint8Array(16 << 20);
+              report([
+                await send("café"),
+                await send("moved", {url: "/moved"}),
+                await send(""),
+                await send(null),
+                await send("ignored", {method: "GET"}),
+                await send("late", {late: true}),
+                await send(large, {url: "/stall", stop: x => x.abort()}),
+                await send(large, {url: "/stall", stop: x => x.timeout = 1}),
+                await send(large, {url: "/drop"}),
+              ].join("|"));
+            })().catch(e => report(String(e)));
+            """#
+        let entry = inWorker ? "new Worker('/worker.js').onmessage = e => document.title = e.data" : script
+        try await withLoopbackServer(stalledPath: "/stall") { line, _, _ in
+            if line.hasPrefix("GET / ") {
+                let html = "<title>pending</title><script>\(entry)</script>"
+                return ("200 OK\r\nContent-Type: text/html", html)
+            }
+            if line.hasPrefix("GET /worker.js ") {
+                return ("200 OK\r\nContent-Type: text/javascript; charset=utf-8", script)
+            }
+            if line.contains(" /moved ") { return ("303 See Other\r\nLocation: /small", "") }
+            return ("200 OK", "")
+        } run: { url in
+            let session = BrowserSession()
+            let page = try await Page.load(url, session: session)
+            defer { page.close() }
+            try await waitForResult(on: page, session: session)
+            #expect(
+                page.title.components(separatedBy: "|") == [
+                    "loadstart,^loadstart 0/5,^progress 5/5,^load 5/5,^loadend 5/5,done,load,loadend",
+                    "loadstart,^loadstart 0/5,^progress 5/5,^load 5/5,^loadend 5/5,done,load,loadend",
+                    "loadstart,^loadstart 0/0,^progress 0/0,^load 0/0,^loadend 0/0,done,load,loadend",
+                    "loadstart,done,load,loadend",
+                    "loadstart,done,load,loadend",
+                    "loadstart,done,load,loadend",
+                    "loadstart,^loadstart 0/16777216,done,^abort 0/0,^loadend 0/0,abort,loadend",
+                    "loadstart,^loadstart 0/16777216,done,^timeout 0/0,^loadend 0/0,timeout,loadend",
+                    "loadstart,^loadstart 0/16777216,done,^error 0/0,^loadend 0/0,error,loadend",
+                ]
+            )
+        }
+    }
+
+    @Test func uploadProgressWaitsBetweenEventsButAlwaysReportsTheEnd() async throws {
+        let size = 24 << 20
+        // URLSession counts about every 100 ms. The pauses make the body take several counts to send.
+        try await withLoopbackServer(limit: size + 8192, pause: .milliseconds(20)) { _, _, _ in
+            ("200 OK", "")
+        } run: { url in
+            let session = BrowserSession()
+            let page = Page(
+                html: """
+                    <title>pending</title><script>
+                    const x = new XMLHttpRequest(), counts = [];
+                    x.upload.onprogress = e => counts.push(e.loaded);
+                    x.onloadend = () => document.title = `${counts.length <= 2 || counts.length}/${counts.at(-1)}`;
+                    x.open("POST", "/");
+                    x.send(new Uint8Array(\(size)));
+                    </script>
+                    """,
+                url: url
+            )
+            defer { page.close() }
+            // No time passes for the page, so only the first count and the last can be due.
+            let start = ContinuousClock.now
+            try await page.prepare(session: session, now: { start })
+            try await waitForResult(on: page, session: session)
+            #expect(page.title == "true/\(size)")
+        }
+    }
+
     enum RequestAPI: CaseIterable { case fetch, xhr, workerXHR }
 
     @Test(arguments: [301, 302, 303], RequestAPI.allCases)
@@ -1337,10 +1440,12 @@ struct ResourceLoadingTests {
                 .absent { background-image: url(absent.png) }
                 button:hover { background-image: url(hover.png) }
                 aside::before { background-image: url(generated.png) }
+                ul { list-style: url(marker.png) }
                 @media (min-width: 1000px) { .responsive { background-image: url(responsive.png) } }
                 .scripted { background-image: url(scripted.png) }
                 </style>
                 <div class="visible variable"></div><button></button><aside></aside><div class="responsive"></div><i></i>
+                <ul><li></ul>
                 <script>document.querySelector('i').className = 'scripted'</script>
                 """,
             url: URL(string: "https://resources.example.test/")!
@@ -1350,7 +1455,8 @@ struct ResourceLoadingTests {
         let requested = Set(ResourceSelectionProtocol.requested.withLock { $0 })
         #expect(
             requested == [
-                "custom.png", "visible.png", "hover.png", "generated.png", "responsive.png", "scripted.png",
+                "custom.png", "visible.png", "hover.png", "generated.png", "marker.png", "responsive.png",
+                "scripted.png",
             ]
         )
     }
@@ -1533,6 +1639,41 @@ struct ResourceLoadingTests {
             return "\(CTFontCopyPostScriptName(font)) \(CTFontGetSize(font))"
         }
         #expect(fonts == ["ZapfDingbatsITC 10.0", "Arial-BoldMT 20.0"])
+    }
+
+    @Test("SVG content requests its fonts and images, and paints an image that arrives later")
+    func svgContentResources() async throws {
+        DynamicCSSImageProtocol.reset()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [DynamicCSSImageProtocol.self]
+        let session = BrowserSession(configuration: configuration)
+        let page = Page(
+            html: """
+                <style>@font-face { font-family: Face; src:url(/face.ttf) } svg { font-family: Face }</style>
+                <svg width="20" height="20"><text y="20">A</text><image href="/first.svg"/></svg>
+                <script>setTimeout(() => document.querySelector('image').setAttribute('href', '/later.svg'), 0)</script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        let viewport = LayoutViewport(size: CGSize(width: 120, height: 120))
+        try await page.prepare(session: session, viewport: viewport)
+        #expect(DynamicCSSImageProtocol.paths.sorted() == ["/face.ttf", "/first.svg"])
+
+        var layout: LayoutEngine? = page.makeLayout(viewport: viewport.size)
+        _ = layout?.paint(scroll: 0)
+        try await drainImports(on: page, session: session) { _ = $0.applyLayout(to: &layout) }
+        #expect(DynamicCSSImageProtocol.paths.contains("/later.svg"))
+        let list = (layout ?? page.makeLayout(viewport: viewport.size)).paint(scroll: 0).displayList
+        let bitmap = try #require(
+            list.commands.compactMap { command -> CGImage? in
+                guard case .image(let bitmap, _, _) = command else { return nil }
+                return bitmap
+            }.first
+        )
+        let bytes = try #require(bitmap.dataProvider?.data) as Data
+        let start = 5 * bitmap.bytesPerRow + 5 * 4
+        #expect(Array(bytes[start..<start + 4]) == [0, 170, 0, 255])
     }
 
     @Test("Font preloads fetch independently of layout and feed late matching rules")

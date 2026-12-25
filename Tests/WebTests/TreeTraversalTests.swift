@@ -1277,6 +1277,14 @@ import Testing
             root.hidden = false;
             root.style.setProperty("--case", "lowercase");
             check(label.innerText === "a b", "updated inherited transform");
+            root.style.setProperty("--case", "capitalize");
+            label.firstChild.after("c d");
+            label.lastChild.before(document.createElement("b"));
+            label.children[0].textContent = "x";
+            check(label.innerText === "A B Xc D", "capitals start words across elements");
+            label.innerHTML = "<div style='display:flex'><i>a</i><b>b</b>c<u style='display:contents'>d<i>e</i></u></div>";
+            check(label.innerText === "A\\nB\\nCd\\nE", "items of a flex container are blocks");
+            label.replaceChildren(" a   b ");
             root.remove();
             check(root.innerText === " a   b hidecdei {}f", "detached");
             """

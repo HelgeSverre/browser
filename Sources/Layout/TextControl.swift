@@ -403,7 +403,7 @@ final class TextControlGeometry {
         }
         if let selection, selection.isEmpty {
             let caret = caret(from: selection.lowerBound, origin: origin).rect.snapped(to: scale)
-            commands.append(.fill(caret, parseColor(box["caret-color"]) ?? box.color, radii: .zero))
+            commands.append(.fill(caret, box.resolvedColor("caret-color") ?? box.color, radii: .zero))
         }
         commands.append(.restore)
     }

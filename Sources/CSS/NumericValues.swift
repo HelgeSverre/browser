@@ -189,6 +189,14 @@ enum CSSPropertyValue {
         }
         guard !input.utf8.contains(where: { $0 < 9 || $0 == 11 || (14...31).contains($0) || $0 == 127 })
         else { return nil }
+        if name != "font-width", CSSMathReduction.containsMathFunction(input) {
+            // The plain value has to match the grammar, but script reads the specified calculation.
+            let lengths = CSSMathContext().lengths
+            guard let plain = CSSMathReduction.reduce(input, for: name, lengths: lengths)?.text else {
+                return nil
+            }
+            if plain != input { return normalized(plain, for: name) == nil ? nil : input }
+        }
 
         switch name {
         case "animation-duration", "animation-delay", "animation-iteration-count", "animation-name",
@@ -214,6 +222,27 @@ enum CSSPropertyValue {
         case "box-decoration-break", "-webkit-box-decoration-break":
             let keyword = input.asciiLowercased
             return keyword == "slice" || keyword == "clone" ? keyword : nil
+        case "overflow-wrap":
+            return keyword(input, in: ["normal", "break-word", "anywhere"])
+        case "word-break":
+            return keyword(input, in: ["normal", "break-all", "keep-all", "break-word"])
+        case "line-break":
+            return keyword(input, in: ["auto", "loose", "normal", "strict", "anywhere"])
+        case "hyphens":
+            return keyword(input, in: ["none", "manual", "auto"])
+        case "hyphenate-character":
+            if input.asciiLowercased == "auto" { return "auto" }
+            guard let quote = input.first, quote == "\"" || quote == "'",
+                let string = quotedString(in: input, from: input.startIndex),
+                string.end == input.endIndex
+            else { return nil }
+            return serializedCSSString(string.value)
+        case "text-decoration", "text-decoration-line", "text-decoration-style",
+            "text-decoration-thickness", "text-align", "text-align-last", "text-justify",
+            "text-indent", "text-transform",
+            "-webkit-line-clamp", "-webkit-box-orient", "-webkit-box-pack", "-webkit-box-align",
+            "-webkit-box-flex", "-webkit-box-ordinal-group":
+            return normalizedText(input, for: name)
         case "float":
             let keyword = input.asciiLowercased
             return ["left", "right", "none", "inline-start", "inline-end"].contains(keyword) ? keyword : nil
@@ -273,7 +302,8 @@ enum CSSPropertyValue {
                 return lower
             }
             if name == "caret-color", lower == "auto" { return lower }
-            return serializedCSSColor(input)
+            // A color that depends on the element keeps its specified form.
+            return serializedCSSColor(input) ?? (isCSSColor(input) ? input : nil)
         case "clip-path":
             if input.asciiLowercased == "none" { return "none" }
             return CSSInsetClipPath(input) == nil ? nil : input
@@ -303,10 +333,30 @@ enum CSSPropertyValue {
             return normalizedBackgroundImages(input)
         case "transform":
             return normalizedTransform(input)
+        case "list-style-type", "list-style-position", "list-style-image":
+            return normalizedListStyle(input, for: name)
+        case "counter-reset", "counter-increment", "counter-set":
+            return CounterChange.normalized(input, for: name)
         default:
-            guard name.hasPrefix("font-"), CSSFontProperties.validates(name) else { return input }
-            return CSSFontProperties.normalized(input, for: name)
+            if name.hasPrefix("font-"), CSSFontProperties.validates(name) {
+                return CSSFontProperties.normalized(input, for: name)
+            }
+            return containsInvalidColor(input) ? nil : normalizedSVG(input, for: name)
         }
+    }
+
+    /// The properties that break, align or decorate lines, whose readers expect the canonical spelling.
+    static let lineProperties: Set<String> = [
+        "overflow-wrap", "word-break", "line-break", "hyphens", "hyphenate-character",
+        "text-decoration-line", "text-decoration-style", "text-decoration-thickness", "text-align",
+        "text-align-last", "text-justify", "text-indent", "text-transform",
+        "-webkit-line-clamp", "-webkit-box-orient", "-webkit-box-pack", "-webkit-box-align",
+        "-webkit-box-flex", "-webkit-box-ordinal-group",
+    ]
+
+    static func keyword(_ input: String, in values: Set<String>) -> String? {
+        let keyword = input.asciiLowercased
+        return values.contains(keyword) ? keyword : nil
     }
 
     static let cssWideKeywords: Set<String> = [
@@ -320,7 +370,7 @@ enum CSSPropertyValue {
         "vb", "vh", "vi", "vmax", "vmin", "vw",
     ]
 
-    private static func isASCIIInteger(_ input: String) -> Bool {
+    static func isASCIIInteger(_ input: String) -> Bool {
         let bytes = input.utf8
         var i = bytes.startIndex
         let end = bytes.endIndex
@@ -341,10 +391,7 @@ enum CSSPropertyValue {
         return serialize(number)
     }
 
-    private static let mathFunctionNames: Set<String> = [
-        "calc", "min", "max", "clamp", "round", "mod", "rem", "abs", "sign", "hypot", "pow", "sqrt",
-        "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "log", "exp", "env",
-    ]
+    private static let mathFunctionNames = CSSMathReduction.mathFunctions.union(["env"])
 
     static func mathFunction(_ input: String) -> String? {
         guard let open = input.utf8.firstIndex(of: 0x28), input.utf8.last == 0x29,
@@ -536,6 +583,13 @@ package func cssAngle(_ text: String, allowingUnitless: Bool = false) -> Double?
 package enum CSSAspectRatio {
     case auto(fallback: Double? = nil)
     case ratio(Double)
+
+    package var value: Double? {
+        switch self {
+        case .auto(let ratio): ratio
+        case .ratio(let ratio): ratio
+        }
+    }
 
     package init?(_ text: String) {
         var tokens = text.split(whereSeparator: \.isWhitespace)[...]

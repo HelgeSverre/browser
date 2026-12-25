@@ -259,6 +259,7 @@ final class ScriptFontFace: JSReferenceHolder {
             .stream { [weak self, weak bridge] update in
                 guard let self, let bridge else { return }
                 switch update {
+                case .sent: break
                 case .headers(let head):
                     statusCode = head.status
                 case .bytes(let chunk):

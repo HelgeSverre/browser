@@ -18,8 +18,17 @@ extension CSSParser {
         into output: inout [Declaration]
     ) {
         if checkUnitless, rejectsNonzeroUnitlessLength(property: name, value: value) { return }
+        var value = value
+        var needsElement = false
+        if value.utf8.contains(UInt8(ascii: "(")) || name == "color", !containsSubstitutionFunction(value) {
+            guard let cascaded = CSSCascadedValue(value, for: name) else { return }
+            value = cascaded.text
+            needsElement = cascaded.needsElement
+        }
         func declaration(_ name: String, _ value: String) -> Declaration {
-            Declaration(name: name, value: value, important: important)
+            var declaration = Declaration(name: name, value: value, important: important)
+            declaration.needsElement = needsElement
+            return declaration
         }
         func quad(_ prefix: String, values: [String]) -> [Declaration] {
             guard !values.isEmpty else { return [] }
@@ -87,7 +96,9 @@ extension CSSParser {
             output.append(declaration("overflow-x", axes[0]))
             output.append(declaration("overflow-y", axes[axes.count - 1]))
         case "overflow-x", "overflow-y", "text-overflow", "float", "image-rendering", "object-position",
-            "object-fit", "box-decoration-break":
+            "object-fit", "box-decoration-break", "list-style-type", "list-style-position",
+            "list-style-image", "counter-reset", "counter-increment", "counter-set",
+            _ where CSSPropertyValue.lineProperties.contains(name):
             guard let value = CSSPropertyValue.normalized(value, for: name) else { return }
             output.append(declaration(name, value))
         case "filter", "aspect-ratio":
@@ -98,9 +109,18 @@ extension CSSParser {
                     || (name == "filter" ? CSSColorFilter.parse(value) != nil : CSSAspectRatio(value) != nil)
             else { return }
             output.append(declaration(name, value))
+        case "list-style":
+            if expandPendingOrWide(longhands: listStyleLonghands) { return }
+            guard let values = listStyleValues(value) else { return }
+            output.append(contentsOf: zip(listStyleLonghands, values).map(declaration))
         case "outline":
             if expandPendingOrWide(longhands: ["outline-width", "outline-style", "outline-color"]) { return }
             output.append(contentsOf: outline(values: splitWhitespace(value), make: declaration))
+        case "text-decoration":
+            if expandPendingOrWide(longhands: textDecorationLonghands) { return }
+            for (longhand, value) in CSSPropertyValue.textDecoration(value) ?? [] {
+                output.append(declaration(longhand, value))
+            }
         case "text-wrap", "white-space":
             if expandPendingOrWide(longhands: wrappingLonghands[name, default: []]) { return }
             output.append(contentsOf: wrapping(name, values: splitWhitespace(value), make: declaration))
@@ -185,7 +205,10 @@ extension CSSParser {
                     make: declaration
                 )
             )
-        case "padding-inline-start": output.append(declaration("padding-left", value))
+        case "padding-inline-start":
+            var start = declaration("padding-left", value)
+            start.isInlineStart = true
+            output.append(start)
         case "padding-inline-end": output.append(declaration("padding-right", value))
         case "padding-block-start": output.append(declaration("padding-top", value))
         case "padding-block-end": output.append(declaration("padding-bottom", value))
@@ -220,6 +243,17 @@ extension CSSParser {
             for (longhand, line) in zip(longhands, lines) {
                 output.append(declaration(longhand, line))
             }
+        case "grid", "grid-template":
+            let longhands = gridShorthandLonghands[name, default: []]
+            if expandPendingOrWide(longhands: longhands) { return }
+            guard let values = gridShorthandValues(name, value) else { return }
+            output.append(contentsOf: zip(longhands, values).map(declaration))
+        case "place-content", "place-items", "place-self":
+            let longhands = alignmentLonghands[name, default: []]
+            if expandPendingOrWide(longhands: longhands) { return }
+            guard let values = alignmentValues(name, value) else { return }
+            output.append(declaration(longhands[0], values.align))
+            output.append(declaration(longhands[1], values.justify))
         case "gap", "grid-gap":
             if expandPendingOrWide(longhands: ["row-gap", "column-gap"]) { return }
             let values = splitWhitespace(value)
@@ -530,9 +564,7 @@ private func lineShorthand(
         if lineStyles.contains(lower) || (allowAutoStyle && lower == "auto") {
             output.append(make("\(prefix)-style", value))
             hasStyle = true
-        } else if lineWidthKeywords.contains(lower)
-            || lengthComponent(value).map({ $0.number >= 0 && $0.unit != "%" }) == true
-        {
+        } else if lineWidthKeywords.contains(lower) || isLineWidth(value) {
             output.append(make("\(prefix)-width", value))
             hasWidth = true
         } else {
@@ -547,6 +579,11 @@ private func lineShorthand(
     if !hasStyle { output.append(make("\(prefix)-style", "none")) }
     if !hasColor { output.append(make("\(prefix)-color", "currentcolor")) }
     return output
+}
+
+private func isLineWidth(_ value: String) -> Bool {
+    if let length = lengthComponent(value) { return length.number >= 0 && length.unit != "%" }
+    return value.utf8.last == UInt8(ascii: ")") && CSSLength.acceptsCalculation(value)
 }
 
 private func border(prefix: String, values: [String], make: (String, String) -> Declaration)

@@ -10,6 +10,7 @@ package func canonicalCSSProperty(_ property: String) -> String {
     switch lower {
     case "font-stretch": return "font-width"
     case "-webkit-font-feature-settings": return "font-feature-settings"
+    case "word-wrap": return "overflow-wrap"
     default: return lower
     }
 }

@@ -69,6 +69,11 @@ final class FontBook {
         return changed
     }
 
+    /// Whether a face still waits for its file.
+    var hasPendingFaces: Bool {
+        pageFaces.values.contains { $0.contains { $0.file == nil } }
+    }
+
     func font(family: String, size: Double, weight: Double, italic: Bool) -> CTFont {
         cascade(
             for: FontRequest(family: family, size: size, weight: weight, style: italic ? .italic : .normal)

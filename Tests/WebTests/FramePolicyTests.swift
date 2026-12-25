@@ -1160,7 +1160,8 @@ struct FramePolicyTests {
         let page = Page(
             html: """
                 <style>
-                a:link {color:blue} a:visited {color:red; display:none}
+                a:link {color:blue; -webkit-text-fill-color:currentcolor}
+                a:visited {color:red; display:none}
                 </style>
                 <iframe src="/one?x"></iframe>
                 <a href="./one?x#part">seen</a> <a href="/one?y">new</a>
