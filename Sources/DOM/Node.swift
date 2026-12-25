@@ -228,9 +228,9 @@ public final class Node: DOMEventTarget {
     }
 
     private func invalidateSelectorState(requiresLayout: Bool = true) {
-        guard let document = nodeDocument, root(composed: true) === document else { return }
+        guard let document = nodeDocument else { return }
         document.selectorRevision &+= 1
-        document.selectorStateDidChange?(requiresLayout)
+        if root(composed: true) === document { document.selectorStateDidChange?(requiresLayout) }
     }
 
     // Tentative activation must already be visible to synchronous style and
@@ -1092,6 +1092,49 @@ public final class Node: DOMEventTarget {
         return index <= limit ? index : nil
     }
 
+    /// The position among the inclusive element siblings that `matches` accepts, or nil when this
+    /// element is not one of them. `filter` identifies the predicate. One pass over the siblings
+    /// serves them all until the document changes, unless `caches` is false.
+    package func elementSiblingPosition(
+        reversed: Bool,
+        filter: AnyObject,
+        caches: Bool,
+        matches: (Node) -> Bool
+    ) -> Int64? {
+        guard let parent else { return matches(self) ? 1 : nil }
+        let cache = parent.ensureElementSiblingCache()
+        let index = cachedElementIndex
+        guard index >= 0, index < cache.elementIndices.count,
+            parent.children[cache.elementIndices[index]] === self
+        else { return nil }
+        let siblings = parent.children
+        func accepts(_ position: Int) -> Bool { matches(siblings[cache.elementIndices[position]]) }
+        guard caches, let revision = nodeDocument?.selectorRevision else {
+            guard accepts(index) else { return nil }
+            let others = reversed ? (index + 1)..<cache.elementIndices.count : 0..<index
+            return Int64(others.count(where: accepts) + 1)
+        }
+        if cache.filteredRevision != revision {
+            cache.filtered.removeAll()
+            cache.filteredRevision = revision
+        }
+        let known = cache.filtered.first { $0.filter === filter }?.counts
+        let counts: [Int]
+        if let known {
+            counts = known
+        } else {
+            // Each entry counts the accepted siblings before that position.
+            counts = cache.elementIndices.indices.reduce(into: [0]) { counts, position in
+                counts.append(counts[position] + (accepts(position) ? 1 : 0))
+            }
+            // A script can parse the same selector for each call, so drop those that are gone.
+            cache.filtered.removeAll { $0.filter == nil }
+            cache.filtered.append(FilteredSiblings(filter: filter, counts: counts))
+        }
+        guard counts[index + 1] > counts[index] else { return nil }
+        return Int64(reversed ? counts[counts.count - 1] - counts[index] : counts[index + 1])
+    }
+
     package var isOnlyElementChild: Bool {
         guard let parent else { return true }
         let cache = parent.ensureElementSiblingCache()
@@ -1166,9 +1209,16 @@ private struct NodeTypeKey: Hashable {
     let tag: String
 }
 
+private struct FilteredSiblings {
+    weak var filter: AnyObject?
+    let counts: [Int]
+}
+
 private final class SiblingCache {
     var elementIndices: [Int]
     var typeCounts: [NodeTypeKey: Int]?
+    var filtered: [FilteredSiblings] = []
+    var filteredRevision: UInt64 = 0
 
     init(elementIndices: [Int]) {
         self.elementIndices = elementIndices

@@ -17,7 +17,8 @@ public struct ElementSelector: Sendable {
         let doubleColon = source.hasPrefix("::")
         let identifier = String(source.dropFirst(doubleColon ? 2 : 1))
         guard let name = cssUnescapeIdentifier(identifier)?.asciiLowercased,
-            pseudoElements.contains(name), doubleColon || legacyPseudoElements.contains(name)
+            pseudoElements.contains(name),
+            doubleColon || legacyPseudoElements.contains(name)
         else { return nil }
         return name
     }
@@ -44,14 +45,19 @@ public struct ElementSelector: Sendable {
         serializedList(source, parents: [Selector("*")])
     }
 
-    private static func serializedList(_ source: String, parents: [Selector]?) -> String? {
+    fileprivate static func serializedList(
+        _ source: String,
+        parents: [Selector]?,
+        depth: Int = 0,
+        allowsHas: Bool = true
+    ) -> String? {
         var selectors: [String] = []
         for component in Selector.components(of: source) {
-            let normalized = parents == nil ? component : Selector.normalizedNestedSource(component)
+            let isNested = parents != nil && depth == 0
             var parser = SelectorParser(
-                input: Array(normalized),
-                depth: 0,
-                allowsHas: true,
+                input: Array(isNested ? Selector.normalizedNestedSource(component) : component),
+                depth: depth,
+                allowsHas: allowsHas,
                 parents: parents,
                 serialized: ""
             )
@@ -125,6 +131,20 @@ private func containsSelectorToken(_ list: String, _ target: String) -> Bool {
 private struct AnB: Sendable {
     let a: Int64
     let b: Int64
+
+    init(a: Int64, b: Int64) {
+        self.a = a
+        self.b = b
+    }
+
+    func contains(_ position: Int64) -> Bool {
+        if a == 0 { return position == b }
+        let magnitude = a.magnitude
+        guard magnitude <= Int64.max.magnitude else { return false }
+        let divisor = Int64(magnitude)
+        guard positiveRemainder(position, divisor) == positiveRemainder(b, divisor) else { return false }
+        return a > 0 ? position >= b : position <= b
+    }
 
     init?(_ source: String) {
         let characters = Array(CSSInput.preprocess(source).trimmingASCIIWhitespace())
@@ -346,6 +366,8 @@ struct Selector: Sendable {
     let pseudoElement: String?
     let userActions: UserActionState
     let attributeNames: Set<String>
+    /// Whether the match depends on the scope or on the visited link as well as on the document.
+    fileprivate let isContextual: Bool
     /// Names that ancestors of a matching element have. A rule can need more than these.
     let ancestorKeys: [AncestorFilter.Key]
     var isSlotted: Bool { slottedCompound != nil }
@@ -427,6 +449,7 @@ struct Selector: Sendable {
         pseudoElement = parser.pseudoElement
         userActions = parser.userActions
         attributeNames = parser.attributeNames
+        isContextual = parser.isContextual
         bucketKey = parser.slottedCompound?.bucketKey ?? parts.last?.bucketKey ?? .universal
         specificity = parts.reduce(0) { addingSpecificity($0, $1.specificity) }
         ancestorKeys = Self.ancestorKeys(of: parts)
@@ -771,13 +794,37 @@ private struct Compound: Sendable {
     }
 }
 
+/// The selector list of `:nth-child(An+B of S)`. The instance identifies the list, so that all
+/// siblings share one count of the elements that match it.
+private final class SiblingFilter: Sendable {
+    let selectors: [Selector]
+    let isContextual: Bool
+
+    init(_ selectors: [Selector]) {
+        self.selectors = selectors
+        isContextual = selectors.contains(where: \.isContextual)
+    }
+
+    func position(of node: Node, reversed: Bool, context: inout MatchContext) -> Int64? {
+        node.elementSiblingPosition(
+            reversed: reversed,
+            filter: self,
+            caches: !isContextual,
+            matches: { sibling in
+                selectors.contains { $0.matches(sibling, context: &context) }
+            }
+        )
+    }
+}
+
 private enum Condition: Sendable {
     indirect case host(Compound?)
     case action(UserActionState)
     case attribute(String, String, String, insensitive: Bool)
     case alternatives([Selector], negated: Bool)
     case has([Selector])
-    case nth(Int64, Int64, reversed: Bool, sameType: Bool)
+    case nth(AnB, reversed: Bool, sameType: Bool)
+    case nthOf(AnB, reversed: Bool, SiblingFilter)
     case dir(String)
     case lang([String])
     case pseudo(String)
@@ -824,20 +871,15 @@ private enum Condition: Sendable {
             return negated
         case .has(let selectors):
             return selectors.contains { $0.matchesRelative(to: node, context: &context) }
-        case .nth(let a, let b, let reversed, let sameType):
-            guard
-                let n = node.elementSiblingPosition(
-                    reversed: reversed,
-                    sameType: sameType,
-                    limit: a <= 0 ? b : .max
-                )
-            else { return false }
-            if a == 0 { return n == b }
-            let magnitude = a.magnitude
-            guard magnitude <= Int64.max.magnitude else { return false }
-            let divisor = Int64(magnitude)
-            guard positiveRemainder(n, divisor) == positiveRemainder(b, divisor) else { return false }
-            return a > 0 ? n >= b : n <= b
+        case .nth(let pattern, let reversed, let sameType):
+            return node.elementSiblingPosition(
+                reversed: reversed,
+                sameType: sameType,
+                limit: pattern.a <= 0 ? pattern.b : .max
+            ).map(pattern.contains) ?? false
+        case .nthOf(let pattern, let reversed, let filter):
+            return filter.position(of: node, reversed: reversed, context: &context).map(pattern.contains)
+                ?? false
         case .dir(let expected):
             guard expected == "ltr" || expected == "rtl" else { return false }
             return htmlDirectionality(of: node) == expected
@@ -908,6 +950,7 @@ private struct SelectorParser {
     var partSelector: PartSelector?
     var userActions: UserActionState = []
     var attributeNames = Set<String>()
+    var isContextual = false
     var next: Character? { index < input.count ? input[index] : nil }
     var serialized: String?
 
@@ -938,7 +981,15 @@ private struct SelectorParser {
         for selector in selectors {
             userActions.formUnion(selector.userActions)
             attributeNames.formUnion(selector.attributeNames)
+            if selector.isContextual { isContextual = true }
         }
+    }
+
+    /// Takes over what a parser of a nested compound selector recorded.
+    private mutating func includeDependencies(of nested: SelectorParser) {
+        userActions.formUnion(nested.userActions)
+        attributeNames.formUnion(nested.attributeNames)
+        if nested.isContextual { isContextual = true }
     }
 
     mutating func parse(relative: Bool) -> [Compound] {
@@ -988,51 +1039,9 @@ private struct SelectorParser {
                     let pseudoElement = take(":")
                     guard let name = identifier()?.lowercased() else { return [] }
                     if pseudoElement && (name == "slotted" || name == "part") {
-                        guard depth == 0, slottedCompound == nil, partSelector == nil, take("("),
-                            let argument = argument()
+                        guard
+                            parseShadowPseudoElement(name, from: colon, after: &verbatim, into: &part)
                         else { return [] }
-                        if name == "slotted" {
-                            var nested = SelectorParser(
-                                input: Array(argument),
-                                depth: depth + 1,
-                                allowsHas: allowsHas,
-                                parents: parents,
-                                serialized: serialized != nil ? "" : nil
-                            )
-                            let nestedParts = nested.parse(relative: false)
-                            guard nestedParts.count == 1, nested.pseudoElement == nil,
-                                nested.slottedCompound == nil, nested.partSelector == nil
-                            else { return [] }
-                            slottedCompound = nestedParts[0]
-                            userActions.formUnion(nested.userActions)
-                            attributeNames.formUnion(nested.attributeNames)
-                            attributeNames.insert("slot")
-                            attributeNames.insert("name")
-                            part.addSpecificity(addingSpecificity(1, nestedParts[0].specificity))
-                            if let nestedText = nested.serialized {
-                                serialized?.append(contentsOf: input[verbatim..<colon])
-                                serialized?.append("::slotted(\(nestedText))")
-                                verbatim = index
-                            }
-                        } else {
-                            var argParser = SelectorParser(
-                                input: Array(argument),
-                                depth: depth + 1,
-                                allowsHas: false
-                            )
-                            var names: [String] = []
-                            argParser.skipWhitespace()
-                            while argParser.next != nil {
-                                guard let ident = argParser.identifier() else { return [] }
-                                names.append(ident)
-                                argParser.skipWhitespace()
-                            }
-                            guard !names.isEmpty else { return [] }
-                            partSelector = PartSelector(names: names)
-                            attributeNames.insert("part")
-                            attributeNames.insert("exportparts")
-                            part.addSpecificity(1)
-                        }
                     } else if pseudoElement || legacyPseudoElements.contains(name) {
                         guard depth == 0, pseudoElements.contains(name), next != "("
                         else { return [] }
@@ -1062,22 +1071,7 @@ private struct SelectorParser {
                                 part.addSpecificity(list.lazy.map(\.specificity).max() ?? 0)
                             }
                         } else if name == "host" || name == "host-context" {
-                            var nested = SelectorParser(
-                                input: Array(argument),
-                                depth: depth + 1,
-                                allowsHas: allowsHas,
-                                parents: parents
-                            )
-                            let parts = nested.parse(relative: false)
-                            guard parts.count == 1 else { return [] }
-                            if name == "host" {
-                                part.conditions.append(.host(parts[0]))
-                                userActions.formUnion(nested.userActions)
-                                attributeNames.formUnion(nested.attributeNames)
-                            } else {
-                                part.conditions.append(.never)
-                            }
-                            part.addSpecificity(addingSpecificity(100, parts[0].specificity))
+                            guard parseHost(name, argument, into: &part) else { return [] }
                         } else if name == "has" {
                             guard allowsHas else { return [] }
                             let list = Selector.list(
@@ -1114,18 +1108,10 @@ private struct SelectorParser {
                         } else {
                             guard
                                 ["nth-child", "nth-last-child", "nth-of-type", "nth-last-of-type"]
-                                    .contains(name), let value = AnB(argument)
+                                    .contains(name), let value = parseNth(name, argument, into: &part)
                             else { return [] }
-                            part.conditions.append(
-                                .nth(
-                                    value.a,
-                                    value.b,
-                                    reversed: name.contains("last"),
-                                    sameType: name.hasSuffix("type")
-                                )
-                            )
                             serialized?.append(contentsOf: input[verbatim..<colon])
-                            serialized?.append(":\(name)(\(value.serialized))")
+                            serialized?.append(":\(name)(\(value))")
                             verbatim = index
                             part.addSpecificity(100)
                         }
@@ -1134,7 +1120,11 @@ private struct SelectorParser {
                         case "host": part.conditions.append(.host(nil))
                         case "first-child", "last-child", "first-of-type", "last-of-type":
                             part.conditions.append(
-                                .nth(0, 1, reversed: name.hasPrefix("last"), sameType: name.hasSuffix("type"))
+                                .nth(
+                                    AnB(a: 0, b: 1),
+                                    reversed: name.hasPrefix("last"),
+                                    sameType: name.hasSuffix("type")
+                                )
                             )
                         default:
                             if let action = userActionClasses[name] {
@@ -1143,6 +1133,7 @@ private struct SelectorParser {
                             } else {
                                 guard pseudoClasses.contains(name) else { return [] }
                                 part.conditions.append(.pseudo(name))
+                                includeState(of: name)
                             }
                         }
                         part.addSpecificity(100)
@@ -1235,7 +1226,7 @@ private struct SelectorParser {
                 } else {
                     break
                 }
-            } else if isIdentifierCodePoint(c) {
+            } else if Self.isIdentifierCodePoint(c) {
                 name.append(c)
                 index += 1
             } else {
@@ -1260,7 +1251,7 @@ private struct SelectorParser {
         character == "_" || character == "\\" || character.isLetter || !character.isASCII
     }
 
-    private func isIdentifierCodePoint(_ character: Character) -> Bool {
+    private static func isIdentifierCodePoint(_ character: Character) -> Bool {
         guard character.isASCII else { return true }
         return character.isLetter || character.isNumber || character == "-" || character == "_"
     }
@@ -1414,7 +1405,123 @@ private struct SelectorParser {
             return (.action(action), 100)
         }
         guard pseudoClasses.contains(name), !partDisallowedPseudoClasses.contains(name) else { return nil }
+        includeState(of: name)
         return (.pseudo(name), 100)
+    }
+
+    // The methods below are apart from `parse`, whose stack frame repeats for each nested selector.
+
+    private mutating func parseShadowPseudoElement(
+        _ name: String,
+        from colon: Int,
+        after verbatim: inout Int,
+        into part: inout Compound
+    ) -> Bool {
+        guard depth == 0, slottedCompound == nil, partSelector == nil, take("("),
+            let argument = argument()
+        else { return false }
+        if name == "slotted" {
+            var nested = SelectorParser(
+                input: Array(argument),
+                depth: depth + 1,
+                allowsHas: allowsHas,
+                parents: parents,
+                serialized: serialized != nil ? "" : nil
+            )
+            let nestedParts = nested.parse(relative: false)
+            guard nestedParts.count == 1, nested.pseudoElement == nil,
+                nested.slottedCompound == nil, nested.partSelector == nil
+            else { return false }
+            slottedCompound = nestedParts[0]
+            includeDependencies(of: nested)
+            attributeNames.insert("slot")
+            attributeNames.insert("name")
+            part.addSpecificity(addingSpecificity(1, nestedParts[0].specificity))
+            if let nestedText = nested.serialized {
+                serialized?.append(contentsOf: input[verbatim..<colon])
+                serialized?.append("::slotted(\(nestedText))")
+                verbatim = index
+            }
+        } else {
+            var argParser = SelectorParser(
+                input: Array(argument),
+                depth: depth + 1,
+                allowsHas: false
+            )
+            var names: [String] = []
+            argParser.skipWhitespace()
+            while argParser.next != nil {
+                guard let ident = argParser.identifier() else { return false }
+                names.append(ident)
+                argParser.skipWhitespace()
+            }
+            guard !names.isEmpty else { return false }
+            partSelector = PartSelector(names: names)
+            attributeNames.insert("part")
+            attributeNames.insert("exportparts")
+            part.addSpecificity(1)
+        }
+        return true
+    }
+
+    private mutating func parseHost(_ name: String, _ argument: String, into part: inout Compound) -> Bool {
+        var nested = SelectorParser(
+            input: Array(argument),
+            depth: depth + 1,
+            allowsHas: allowsHas,
+            parents: parents
+        )
+        let parts = nested.parse(relative: false)
+        guard parts.count == 1 else { return false }
+        if name == "host" {
+            part.conditions.append(.host(parts[0]))
+            includeDependencies(of: nested)
+        } else {
+            part.conditions.append(.never)
+        }
+        part.addSpecificity(addingSpecificity(100, parts[0].specificity))
+        return true
+    }
+
+    /// Adds the condition and returns the serialized argument.
+    private mutating func parseNth(_ name: String, _ argument: String, into part: inout Compound) -> String? {
+        let sameType = name.hasSuffix("type")
+        let reversed = name.contains("last")
+        let split = sameType ? nil : Self.splitAtOf(argument)
+        guard let pattern = AnB(split?.pattern ?? argument) else { return nil }
+        guard let source = split?.selectors else {
+            part.conditions.append(.nth(pattern, reversed: reversed, sameType: sameType))
+            return pattern.serialized
+        }
+        let list = Selector.list(source, depth: depth + 1, allowsHas: allowsHas, parents: parents)
+        guard !list.isEmpty else { return nil }
+        includeDependencies(of: list)
+        part.conditions.append(.nthOf(pattern, reversed: reversed, SiblingFilter(list)))
+        part.addSpecificity(list.lazy.map(\.specificity).max() ?? 0)
+        guard serialized != nil else { return "" }
+        let text = ElementSelector.serializedList(
+            source,
+            parents: parents,
+            depth: depth + 1,
+            allowsHas: allowsHas
+        )
+        return text.map { "\(pattern.serialized) of \($0)" }
+    }
+
+    private mutating func includeState(of pseudoClass: String) {
+        if ["scope", "link", "visited"].contains(pseudoClass) { isContextual = true }
+    }
+
+    /// Splits `An+B of S`. The An+B part has no word `of`, so the first one starts the selectors.
+    private static func splitAtOf(_ argument: String) -> (pattern: String, selectors: String)? {
+        let text = Array(argument)
+        for index in text.indices.dropFirst().dropLast() where isCSSSelectorWhitespace(text[index - 1]) {
+            guard text[index].lowercased() == "o", text[index + 1].lowercased() == "f" else { continue }
+            let rest = text[(index + 2)...]
+            if let following = rest.first, following == "\\" || isIdentifierCodePoint(following) { continue }
+            return (String(text[..<index]), String(rest))
+        }
+        return nil
     }
 }
 

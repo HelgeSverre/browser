@@ -407,6 +407,47 @@ import Testing
         #expect(ElementSelector(":nth-child(2n + 1)").matches(third))
     }
 
+    @Test func filteredNthCountsOnlyMatchingSiblings() throws {
+        let document = Node(tag: "#document")
+        let list = Node(tag: "ul")
+        document.append(list)
+        for name in ["a", "b", "a", "a", "b"] {
+            list.append(Node(tag: "li", attributes: ["class": name]))
+        }
+        func matches(_ source: String) throws -> [Int] {
+            let selector = try #require(ElementSelector(validating: source))
+            return list.children.indices.filter { selector.matches(list.children[$0]) }
+        }
+        #expect(try matches(":nth-child(odd of .a)") == [0, 3])
+        #expect(try matches(":nth-last-child(1 OF .a)") == [3])
+        #expect(try matches(":nth-child(n+2 of .a, ul > .b)") == [1, 2, 3, 4])
+        #expect(try matches(".a:not(:nth-child(1 of .a))") == [2, 3])
+        #expect(try matches(":nth-child(1 of :nth-child(even of .a))") == [2])
+
+        list.children[0].setAttribute("class", value: "b")
+        #expect(try matches(":nth-child(odd of .a)") == [2])
+        list.append(list.children[2])
+        #expect(try matches(":nth-child(odd of .a)") == [2])
+        #expect(try matches(":nth-last-child(1 of .a)") == [4])
+
+        let sheet = StyleSheet(
+            ":nth-child(n of li, .b) { color: red } li.b { color: blue } li:first-child { color: green }",
+            viewportWidth: 100
+        )
+        #expect(sheet.style(for: list.children[0])["color"] == "red")
+        for (source, expected) in [
+            (":nth-child(odd of .a)", ":nth-child(2n+1 of .a)"),
+            (":nth-last-child(+3 of  *,b>i )", ":nth-last-child(3 of *, b > i)"),
+            (":nth-child(n of.a)", ":nth-child(n of .a)"),
+        ] {
+            #expect(ElementSelector.serialized(source) == expected)
+        }
+        for source in ["2 of", "2 of ,", "2of .a", "of .a", "2 of .a, :unknown", "2 of ::before"] {
+            #expect(ElementSelector(validating: ":nth-child(\(source))") == nil, "\(source)")
+        }
+        #expect(ElementSelector(validating: ":nth-of-type(2 of .a)") == nil)
+    }
+
     @Test func structuralSelectorsCountLiveElementSiblingsByNamespaceAndType() {
         let parent = Node(tag: "div")
         let first = Node(tag: "a")
