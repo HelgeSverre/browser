@@ -361,6 +361,7 @@ extension ScriptBridge {
             || children.contains { !$0.isDocumentFragment || !$0.children.isEmpty }
         // Moving a connected child can invalidate a second parent.
         let detached = children.allSatisfy { $0.parent == nil && !$0.isDocumentFragment }
+        let isRendered = isInRenderedDocument(parent) || children.contains(where: isInRenderedDocument)
         let reactions = customElements.insertionReactions(children, into: parent, removing: removed)
         do {
             let inserted = try parent.insertChildren(children, at: position)
@@ -372,7 +373,11 @@ extension ScriptBridge {
         } catch {
             throw error.exception
         }
-        if changed { invalidateLayout(changingChildrenOf: detached ? parent : nil) }
+        if changed, isRendered {
+            invalidateLayout(changingChildrenOf: detached ? parent : nil)
+        } else if changed {
+            changedOutsideDocument()
+        }
         reactions?()
     }
 

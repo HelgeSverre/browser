@@ -1,3 +1,4 @@
+import CSS
 import DOM
 import Foundation
 
@@ -71,7 +72,7 @@ enum AccessibleName {
         for node: Node,
         role: String,
         index: LookupIndex,
-        computedStyle: ((Node) -> [String: String])? = nil,
+        computedStyle: ((Node) -> ComputedStyle)? = nil,
         inPreformatted: Bool = false
     ) -> (name: String, source: String)? {
         guard
@@ -91,7 +92,7 @@ enum AccessibleName {
         for node: Node,
         role: String,
         index: LookupIndex,
-        computedStyle: ((Node) -> [String: String])? = nil,
+        computedStyle: ((Node) -> ComputedStyle)? = nil,
         inPreformatted: Bool = false
     ) -> ComputationResult? {
         if node.tag == "#document" {
@@ -134,7 +135,7 @@ enum AccessibleName {
     static func hasExplicitLabelOrTitle(
         for node: Node,
         index: LookupIndex,
-        computedStyle: ((Node) -> [String: String])? = nil
+        computedStyle: ((Node) -> ComputedStyle)? = nil
     ) -> Bool {
         if nameFromLabelledByOrLabel(for: node, index: index, computedStyle: computedStyle) != nil {
             return true
@@ -150,7 +151,7 @@ enum AccessibleName {
         for node: Node,
         usedTitleAsName: Bool,
         index: LookupIndex,
-        computedStyle: ((Node) -> [String: String])? = nil
+        computedStyle: ((Node) -> ComputedStyle)? = nil
     ) -> String? {
         guard HTMLAAM.isElement(node) else { return nil }
 
@@ -186,7 +187,7 @@ enum AccessibleName {
     private static func nameFromLabelledByOrLabel(
         for node: Node,
         index: LookupIndex,
-        computedStyle: ((Node) -> [String: String])?,
+        computedStyle: ((Node) -> ComputedStyle)?,
         visited: inout Set<ObjectIdentifier>
     ) -> (name: String, source: String)? {
         guard HTMLAAM.isElement(node) else { return nil }
@@ -218,7 +219,7 @@ enum AccessibleName {
     private static func nameFromLabelledByOrLabel(
         for node: Node,
         index: LookupIndex,
-        computedStyle: ((Node) -> [String: String])?
+        computedStyle: ((Node) -> ComputedStyle)?
     ) -> (name: String, source: String)? {
         var visited = Set<ObjectIdentifier>()
         return nameFromLabelledByOrLabel(
@@ -233,7 +234,7 @@ enum AccessibleName {
         for node: Node,
         role: String,
         index: LookupIndex,
-        computedStyle: ((Node) -> [String: String])?,
+        computedStyle: ((Node) -> ComputedStyle)?,
         allowLabelledBy: Bool,
         includeHidden: Bool,
         skippingControl: Node?,
@@ -331,7 +332,7 @@ enum AccessibleName {
         _ targets: [Node],
         from origin: Node,
         index: LookupIndex,
-        computedStyle: ((Node) -> [String: String])?,
+        computedStyle: ((Node) -> ComputedStyle)?,
         visited: inout Set<ObjectIdentifier>,
         allowSelfReference: Bool = false
     ) -> [String] {
@@ -378,7 +379,7 @@ enum AccessibleName {
     private static func nativeLabelName(
         for node: Node,
         index: LookupIndex,
-        computedStyle: ((Node) -> [String: String])?,
+        computedStyle: ((Node) -> ComputedStyle)?,
         visited: inout Set<ObjectIdentifier>
     ) -> ComputationResult? {
         let tag = HTMLAAM.asciiLowercased(node.tag)
@@ -557,7 +558,7 @@ enum AccessibleName {
     private static func collectSubtreeText(
         of root: Node,
         index: LookupIndex,
-        computedStyle: ((Node) -> [String: String])?,
+        computedStyle: ((Node) -> ComputedStyle)?,
         includeHiddenRoot: Bool,
         skippingControl: Node?,
         visited: inout Set<ObjectIdentifier>
@@ -726,7 +727,7 @@ enum AccessibleName {
 
     private static func isHiddenForNameCalculation(
         _ node: Node,
-        computedStyle: ((Node) -> [String: String])?
+        computedStyle: ((Node) -> ComputedStyle)?
     ) -> Bool {
         guard HTMLAAM.isElement(node) else { return false }
         if node.ariaValue("aria-hidden").map(HTMLAAM.asciiLowercased) == "true" { return true }

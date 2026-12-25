@@ -517,15 +517,15 @@ public struct StyleSheet: Sendable {
     }
 
     /// Returns computed textual values. Custom properties are included so a caller can inherit them.
-    public func style(for node: Node, inheriting parent: [String: String] = [:]) -> [String: String] {
+    public func style(for node: Node, inheriting parent: ComputedStyle = [:]) -> ComputedStyle {
         style(for: match(node), inheriting: parent, containers: [])
     }
 
     package func style(
         for node: Node,
-        inheriting parent: [String: String] = [:],
+        inheriting parent: ComputedStyle = [:],
         containers: [ContainerSnapshot]
-    ) -> [String: String] {
+    ) -> ComputedStyle {
         style(for: match(node), inheriting: parent, containers: containers)
     }
 
@@ -534,9 +534,9 @@ public struct StyleSheet: Sendable {
     /// cascade declaration (which suppresses only those properties' animations).
     package func cssAnimations(
         for node: Node,
-        style: [String: String],
+        style: ComputedStyle,
         pseudoElement: String? = nil,
-        parentStyle: [String: String] = [:]
+        parentStyle: ComputedStyle = [:]
     ) -> (rules: [CSSAnimationEffect], importantProperties: Set<String>) {
         guard let names = style["animation-name"], names.asciiLowercased != "none",
             style["display"]?.asciiLowercased != "none"
@@ -652,7 +652,7 @@ public struct StyleSheet: Sendable {
     /// resource discovery and the ordinary matched-rule cache.
     package func visitedTextColor(
         for node: Node,
-        inheriting parent: [String: String],
+        inheriting parent: ComputedStyle,
         containers: [ContainerSnapshot]
     ) -> String? {
         let rules = match(node, pseudoElement: nil, visited: true)
@@ -768,8 +768,11 @@ public struct StyleSheet: Sendable {
         }
         guard !buckets.isEmpty else { return [] }
         var matches: [SelectorRule] = []
+        var ancestors = AncestorCheck(node, shadowHost: host)
         buckets.forEachCandidate(for: node) { rule in
-            if rule.selector.matchesOriginating(node, shadowHost: host, visited: visited) {
+            if ancestors.mayMatch(rule.selector),
+                rule.selector.matchesOriginating(node, shadowHost: host, visited: visited)
+            {
                 matches.append(rule)
             }
         }
@@ -866,7 +869,7 @@ public struct StyleSheet: Sendable {
     /// Resolve highlight colors for a DOM element after its ordinary style.
     package func selectionStyle(
         for node: Node,
-        originatingStyle: [String: String],
+        originatingStyle: ComputedStyle,
         inheriting parent: SelectionStyle = SelectionStyle()
     ) -> SelectionStyle {
         let matched = match(node, pseudoElement: "selection")
@@ -961,7 +964,7 @@ public struct StyleSheet: Sendable {
     private func applyAll(
         _ declarations: [Candidate],
         to candidates: inout [String: [Candidate]],
-        inheriting parent: [String: String],
+        inheriting parent: ComputedStyle,
         highlight: Bool = false
     ) {
         var resets = declarations
@@ -971,7 +974,10 @@ public struct StyleSheet: Sendable {
             let custom = candidates.filter { $0.key.hasPrefix("--") }
             let values = cascadedValues(custom, inheriting: parent)
             for index in resets.indices where resets[index].declaration.value.contains("(") {
-                var resolver = CustomPropertyResolver(values: values, registrations: registeredProperties)
+                var resolver = CustomPropertyResolver(
+                    values: values.customProperties,
+                    registrations: registeredProperties
+                )
                 let value = resolver.substituting(resets[index].declaration.value)?.lowercased() ?? ""
                 resets[index].declaration = Declaration(
                     name: "all",
@@ -982,7 +988,7 @@ public struct StyleSheet: Sendable {
         }
         let properties: Set<String> =
             highlight
-            ? ["color", "background-color"] : Set(candidates.keys).union(parent.keys)
+            ? ["color", "background-color"] : Set(candidates.keys).union(parent.names)
         for name in properties
         where name != "direction" && name != "unicode-bidi" && !name.hasPrefix("--") {
             candidates[name, default: []] += resets
@@ -1088,8 +1094,8 @@ public struct StyleSheet: Sendable {
         return (winners, hasAll)
     }
 
-    private func cascadedValues(_ candidates: [String: [Candidate]], inheriting parent: [String: String])
-        -> [String: String]
+    private func cascadedValues(_ candidates: [String: [Candidate]], inheriting parent: ComputedStyle)
+        -> ComputedStyle
     {
         var winners: [String: Candidate] = [:]
         winners.reserveCapacity(candidates.count)
@@ -1102,24 +1108,18 @@ public struct StyleSheet: Sendable {
     /// `history` supplies every candidate of a property, for a substitution that rolls back.
     private func cascadedValues(
         winners: [String: Candidate],
-        inheriting parent: [String: String],
+        inheriting parent: ComputedStyle,
         history: (String) -> [Candidate]
-    ) -> [String: String] {
+    ) -> ComputedStyle {
         let hasRegistrations = !registeredProperties.isEmpty
         // Unregistered custom properties inherit universally. A registration can
         // opt out while still exposing its initial value to var().
-        var result: [String: String] = [:]
-        result.reserveCapacity(parent.count + winners.count)
-        if !parent.isEmpty {
-            for (name, value) in parent {
-                if name.hasPrefix("--") {
-                    if !hasRegistrations || registeredProperties[name]?.inherits ?? true {
-                        result[name] = value
-                    }
-                } else if inheritedProperties.contains(name) {
-                    result[name] = value
-                }
-            }
+        var result = ComputedStyle(
+            properties: parent.properties.filter { inheritedProperties.contains($0.key) },
+            customProperties: parent.customProperties
+        )
+        for (name, registration) in registeredProperties where !registration.inherits {
+            result[name] = nil
         }
         var deferred: [Declaration] = []
         for (name, winner) in winners {
@@ -1164,16 +1164,16 @@ public struct StyleSheet: Sendable {
         return result
     }
 
-    public func style(for matched: MatchedRules, inheriting parent: [String: String]) -> [String: String] {
+    public func style(for matched: MatchedRules, inheriting parent: ComputedStyle) -> ComputedStyle {
         style(for: matched, inheriting: parent, containers: [])
     }
 
     package func style(
         for matched: MatchedRules,
-        inheriting parent: [String: String],
+        inheriting parent: ComputedStyle,
         containers: [ContainerSnapshot],
         rootFontSize: Double = 16
-    ) -> [String: String] {
+    ) -> ComputedStyle {
         if let scope = matched.scope, let sheet = shadowSheets[scope] {
             return sheet.style(
                 for: matched,
@@ -1182,7 +1182,7 @@ public struct StyleSheet: Sendable {
                 rootFontSize: rootFontSize
             )
         }
-        var result: [String: String]
+        var result: ComputedStyle
         let (winners, hasAll) = cascadeWinners(
             for: matched,
             containers: containers,
@@ -1230,13 +1230,13 @@ public struct StyleSheet: Sendable {
 
     private func resolveVariables(
         _ deferred: [Declaration],
-        in result: inout [String: String],
-        inheriting parent: [String: String],
+        in result: inout ComputedStyle,
+        inheriting parent: ComputedStyle,
         rollback: SubstitutedRollback
     ) {
         var resolver = CustomPropertyResolver(
-            values: result,
-            inherited: parent,
+            values: result.customProperties,
+            inherited: parent.customProperties,
             registrations: registeredProperties,
             rollBack: rollback.next
         )
@@ -1297,7 +1297,7 @@ public struct StyleSheet: Sendable {
             || name.hasPrefix("animation-") || name.hasPrefix("transition-")
     }
 
-    private func resolvingFloat(in style: [String: String]) -> [String: String] {
+    private func resolvingFloat(in style: ComputedStyle) -> ComputedStyle {
         guard let value = style["float"] else { return style }
         var result = style
         switch style["position"]?.asciiLowercased {
@@ -1318,9 +1318,11 @@ public struct StyleSheet: Sendable {
         while let (root, sheet) = roots.popLast() {
             let host = root.documentFragmentHost
             func collect(_ element: Node) {
+                var ancestors = AncestorCheck(element, shadowHost: host)
                 sheet.forEachCandidateIncludingPseudoElements(for: element) { rule in
                     guard !rule.selector.userActions.isEmpty,
-                        rule.mediaMatches(viewportWidth, height: viewportHeight)
+                        rule.mediaMatches(viewportWidth, height: viewportHeight),
+                        ancestors.mayMatch(rule.selector)
                     else { return }
                     candidates.append(.init(node: element, selector: rule.selector, host: host))
                 }

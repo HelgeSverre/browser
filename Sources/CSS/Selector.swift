@@ -242,6 +242,85 @@ private struct MatchContext {
     }
 }
 
+/// The tags, classes and IDs of an element's ancestors, as a Bloom filter. Most rules of a large
+/// sheet name an ancestor that is absent, which this shows without walking the tree for each rule.
+/// A name that is present is always reported, so a rule that passes still needs its full match.
+struct AncestorFilter {
+    /// A hash of one name that an ancestor must have.
+    struct Key: Hashable, Sendable {
+        enum Kind: UInt32 {
+            case tag = 1
+            case id, `class`
+        }
+
+        private let hash: UInt32
+
+        init(_ kind: Kind, _ name: some StringProtocol) {
+            var hash = (2_166_136_261 ^ kind.rawValue) &* 16_777_619
+            for byte in name.utf8 {
+                // SVG and XML names keep their case, so compare tags without it.
+                let isUppercaseTag = kind == .tag && (UInt8(ascii: "A")...UInt8(ascii: "Z")).contains(byte)
+                hash = (hash ^ UInt32(isUppercaseTag ? byte | 0x20 : byte)) &* 16_777_619
+            }
+            self.hash = hash ^ (hash >> 15)
+        }
+
+        fileprivate var bits: (Int, Int) { (Int(hash & 1023), Int((hash >> 10) & 1023)) }
+    }
+
+    private var words = SIMD16<UInt64>()
+
+    init(ancestorsOf node: Node, shadowHost: Node?) {
+        let context = MatchContext(scope: nil, shadowHost: shadowHost)
+        var ancestor = context.parent(of: node)
+        while let current = ancestor {
+            if current.isElement { insert(current) }
+            ancestor = context.parent(of: current)
+        }
+    }
+
+    private mutating func insert(_ element: Node) {
+        insert(Key(.tag, element.tag))
+        if let id = element.attributeList["id"] { insert(Key(.id, id)) }
+        if let list = element.attributeList["class"] {
+            forEachSelectorToken(list) { insert(Key(.class, $0)) }
+        }
+    }
+
+    private mutating func insert(_ key: Key) {
+        let (first, second) = key.bits
+        words[first >> 6] |= 1 << UInt64(first & 63)
+        words[second >> 6] |= 1 << UInt64(second & 63)
+    }
+
+    func mayContain(_ key: Key) -> Bool {
+        let (first, second) = key.bits
+        return words[first >> 6] & (1 << UInt64(first & 63)) != 0
+            && words[second >> 6] & (1 << UInt64(second & 63)) != 0
+    }
+}
+
+/// Checks rules against the ancestors of one element. Many elements have no rule that names an
+/// ancestor, so the filter is built for the first one that does.
+struct AncestorCheck {
+    let node: Node
+    let shadowHost: Node?
+    private var filter: AncestorFilter?
+
+    init(_ node: Node, shadowHost: Node?) {
+        self.node = node
+        self.shadowHost = shadowHost
+    }
+
+    /// False when an ancestor that the selector names is missing, whatever state the element is in.
+    mutating func mayMatch(_ selector: Selector) -> Bool {
+        guard !selector.ancestorKeys.isEmpty else { return true }
+        let ancestors = filter ?? AncestorFilter(ancestorsOf: node, shadowHost: shadowHost)
+        filter = ancestors
+        return selector.ancestorKeys.allSatisfy(ancestors.mayContain)
+    }
+}
+
 enum RuleBucketKey: Hashable, Sendable {
     case universal
     case id(String)
@@ -257,7 +336,7 @@ struct PartSelector: Sendable {
 /// Compile selectors once. A restyle only checks the predicates and relationships
 /// against tree nodes, without reparsing pseudo-classes or attribute expressions.
 struct Selector: Sendable {
-    private let components: [Compound]
+    fileprivate let components: [Compound]
     private let slottedCompound: Compound?
     let partSelector: PartSelector?
     fileprivate var canMatchHost: Bool { components.last?.canMatchHost == true }
@@ -267,6 +346,8 @@ struct Selector: Sendable {
     let pseudoElement: String?
     let userActions: UserActionState
     let attributeNames: Set<String>
+    /// Names that ancestors of a matching element have. A rule can need more than these.
+    let ancestorKeys: [AncestorFilter.Key]
     var isSlotted: Bool { slottedCompound != nil }
     var isPart: Bool { partSelector != nil }
 
@@ -348,6 +429,18 @@ struct Selector: Sendable {
         attributeNames = parser.attributeNames
         bucketKey = parser.slottedCompound?.bucketKey ?? parts.last?.bucketKey ?? .universal
         specificity = parts.reduce(0) { addingSpecificity($0, $1.specificity) }
+        ancestorKeys = Self.ancestorKeys(of: parts)
+    }
+
+    /// Kept out of the initializer, whose stack frame repeats for each nested selector.
+    private static func ancestorKeys(of parts: [Compound]) -> [AncestorFilter.Key] {
+        var keys = Set(parts.last?.ancestorKeys ?? [])
+        for (compound, next) in zip(parts, parts.dropFirst()) {
+            // A sibling combinator leads to an element with the same ancestors.
+            if next.relation != "+", next.relation != "~" { keys.formUnion(compound.keys) }
+            keys.formUnion(compound.ancestorKeys)
+        }
+        return Array(keys)
     }
 
     func matches(_ node: Node, scope: Node? = nil) -> Bool {
@@ -631,6 +724,32 @@ private struct Compound: Sendable {
         }
         return .universal
     }
+
+    /// The selector of a nesting selector or an `:is()` with one branch, which the element must match.
+    private var requiredSelectors: [Selector] {
+        conditions.compactMap { condition in
+            guard case .alternatives(let selectors, negated: false) = condition, selectors.count == 1 else {
+                return nil
+            }
+            return selectors[0]
+        }
+    }
+
+    /// Names that a matching element has. Other scripts can spell one name with different
+    /// bytes, so only ASCII names have a key.
+    var keys: [AncestorFilter.Key] {
+        var keys: [AncestorFilter.Key] = []
+        func add(_ kind: AncestorFilter.Key.Kind, _ name: String) {
+            if name.utf8.allSatisfy({ $0 < 0x80 }) { keys.append(.init(kind, name)) }
+        }
+        if let rawType { add(.tag, rawType) }
+        if let id { add(.id, id) }
+        for name in classes { add(.class, name) }
+        return requiredSelectors.reduce(into: keys) { $0 += $1.components.last?.keys ?? [] }
+    }
+
+    /// Names that ancestors of a matching element have.
+    var ancestorKeys: [AncestorFilter.Key] { requiredSelectors.flatMap(\.ancestorKeys) }
 
     func matches(_ node: Node, context: inout MatchContext) -> Bool {
         guard node.isElement else { return false }

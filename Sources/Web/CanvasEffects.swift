@@ -17,7 +17,7 @@ struct CanvasFontStyleSource {
     init() {}
 
     init(_ element: Node, in bridge: ScriptBridge) {
-        func pixels(_ style: [String: String]) -> Double? {
+        func pixels(_ style: ComputedStyle) -> Double? {
             style["font-size"].flatMap { cssNumber($0.replacingOccurrences(of: "px", with: "")) }
         }
         let style = bridge.computedStyle(element, nil)

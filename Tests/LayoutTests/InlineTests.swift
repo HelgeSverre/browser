@@ -17,7 +17,7 @@ struct InlineTests {
             images: [:],
             fonts: FontBook(fonts: [:])
         )
-        func sample(_ style: [String: String]) -> Box {
+        func sample(_ style: ComputedStyle) -> Box {
             Box(node: Node(tag: "span"), style: style, parent: nil, engine: engine)
         }
         let plain = sample([:])
