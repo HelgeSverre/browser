@@ -243,11 +243,20 @@ public final class LayoutEngine {
 
     /// Rebuild the edited element's boxes to bind the new text nodes. Other
     /// elements keep their cascade, but line breaks can affect the whole flow.
-    package func reflowText(in element: Node) {
+    package func reflowText(in element: Node) { reflowText(in: [ObjectIdentifier(element)]) }
+
+    private func reflowText(in elements: Set<ObjectIdentifier>) {
         textIndex = nil
         engine.textMeasurements.removeAll(keepingCapacity: true)
-        root = engine.reflow(root, rebuilding: element)
+        root = engine.reflow(root, rebuilding: elements)
         engine.layoutDocument(root)
+    }
+
+    /// Shape fields again after an edit or a caret move. Selectors that depend on a value go
+    /// through `updateUserActions`, so typing never restyles the document.
+    package func reflowTextControls(_ controls: Set<ObjectIdentifier>) {
+        reflowText(in: controls)
+        didLayoutEmbeddedViewports?(embeddedViewports())
     }
 
     /// Image arrivals don't change selector matches. Keep the cascade even
@@ -642,14 +651,8 @@ public final class LayoutEngine {
     /// A missing indicated part leaves the viewport in place.
     package func fragmentScrollOffset(_ raw: String, from current: Double) -> Double {
         guard !raw.isEmpty else { return 0 }
-        let elements = root.node.descendants
-        func indicated(_ name: String) -> Node? {
-            elements.first { $0["id"] == name }
-                ?? elements.first { $0.namespace == .html && $0.tag == "a" && $0["name"] == name }
-        }
-        let decoded = raw.removingPercentEncoding ?? raw
-        guard let target = indicated(raw) ?? (decoded != raw ? indicated(decoded) : nil) else {
-            return decoded.lowercased() == "top" ? 0 : current
+        guard let target = root.node.elementIndicated(by: raw) else {
+            return (raw.removingPercentEncoding ?? raw).lowercased() == "top" ? 0 : current
         }
 
         // Use unclipped client rectangles so wrapped inlines and overflow descendants
@@ -1552,9 +1555,11 @@ final class Engine {
         value.isFinite && value > 0 ? value : 1
     }
 
-    func reflow(_ box: Box, parent: Box? = nil, rebuilding element: Node? = nil) -> Box {
+    func reflow(_ box: Box, parent: Box? = nil, rebuilding elements: Set<ObjectIdentifier> = []) -> Box {
         let flattened = box.childrenBeforeFlattening != nil
-        if box.node === element || (element == nil && (box.hasViewportTypography || flattened)) {
+        if elements.contains(ObjectIdentifier(box.node))
+            || (elements.isEmpty && (box.hasViewportTypography || flattened))
+        {
             return build(box.node, parent: parent)
         }
         if parent == nil { topLayerBoxes.removeAll(keepingCapacity: true) }
@@ -1569,7 +1574,7 @@ final class Engine {
         if box.isTopLayer && box.display != "none" {
             topLayerBoxes[ObjectIdentifier(box.node)] = box
             if let backdrop = box.backdrop {
-                if element == nil && backdrop.hasViewportTypography {
+                if elements.isEmpty && backdrop.hasViewportTypography {
                     box.backdrop = buildBackdrop(for: box.node, parent: box)
                 } else {
                     backdrop.viewport = viewport
@@ -1585,7 +1590,11 @@ final class Engine {
             box.childrenBeforeFlattening = nil
         }
         for index in box.children.indices {
-            box.children[index] = reflow(box.children[index], parent: box, rebuilding: element)
+            box.children[index] = reflow(
+                box.children[index],
+                parent: box.isAnonymousTableBox ? parent : box,
+                rebuilding: elements
+            )
         }
         if flattened { prepareFormattingChildren(of: box) }
         return box
@@ -1971,12 +1980,11 @@ final class Engine {
         let shouldRecascade: Bool
         let isAncestor: Bool
         if let changedIDs = update.changedIDs, let ancestorIDs = update.ancestorIDs {
-            let isAnonymous = box.node.tag == "#anonymous-table-box"
             let isGeneratedChanged =
                 box.isGenerated
                 && box.node.parent.map { changedIDs.contains(ObjectIdentifier($0)) } == true
             let isSelfChanged = changedIDs.contains(nodeID) || isGeneratedChanged
-            isAncestor = ancestorIDs.contains(nodeID) || isAnonymous
+            isAncestor = ancestorIDs.contains(nodeID) || box.isAnonymousTableBox
             if parent != nil, !parentInheritedChanged, !isSelfChanged, !isSVGInvalidated, !isAncestor {
                 return true
             }
@@ -1994,6 +2002,18 @@ final class Engine {
             return false
         }
         if box.backdrop != nil, shouldRecascade { return false }
+        if box.isAnonymousTableBox {
+            for child in box.styleChildren
+            where !updatePaintStyles(
+                child,
+                parent: parent,
+                parentInheritedChanged: parentInheritedChanged,
+                update: &update
+            ) {
+                return false
+            }
+            return true
+        }
 
         var styleChanged = false
         if shouldRecascade {
