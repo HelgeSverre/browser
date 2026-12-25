@@ -2200,10 +2200,8 @@ final class JSInterpreter {
         scope.varScopeRaw = Unmanaged.passUnretained(scope).toOpaque()
         setStaticLayout(scope, raw: Unmanaged.passUnretained(node).toOpaque(), dynamic: node.usesDirectEval)
         if !node.isArrow {
-            if node.usesFunctionObject || node.isMethod || node.kind == .derivedConstructor {
-                scope.function = function
-            }
             if node.usesFunctionObject || node.kind == .derivedConstructor {
+                scope.function = function
                 scope.newTarget = nil
             }
             if node.usesThis || node.usesFunctionObject || node.kind == .derivedConstructor {
@@ -2327,10 +2325,8 @@ final class JSInterpreter {
         scope.varScopeRaw = Unmanaged.passUnretained(scope).toOpaque()
         setStaticLayout(scope, raw: Unmanaged.passUnretained(node).toOpaque(), dynamic: node.usesDirectEval)
         if !node.isArrow {
-            if node.usesFunctionObject || node.isMethod || node.kind == .derivedConstructor {
-                scope.function = function
-            }
             if node.usesFunctionObject || node.kind == .derivedConstructor {
+                scope.function = function
                 scope.newTarget = newTarget
             }
             if node.usesThis || node.usesFunctionObject || node.kind == .derivedConstructor {
@@ -2384,9 +2380,7 @@ final class JSInterpreter {
         scope.varScopeRaw = Unmanaged.passUnretained(scope).toOpaque()
         setStaticLayout(scope, raw: Unmanaged.passUnretained(node).toOpaque(), dynamic: node.usesDirectEval)
         if !node.isArrow {
-            if node.usesFunctionObject || node.usesArguments || node.isMethod
-                || node.kind == .derivedConstructor
-            {
+            if node.usesFunctionObject || node.usesArguments || node.kind == .derivedConstructor {
                 scope.function = function
             }
             if node.usesFunctionObject || node.kind == .derivedConstructor {

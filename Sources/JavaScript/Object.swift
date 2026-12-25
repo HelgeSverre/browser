@@ -696,7 +696,8 @@ public final class JSObject: CustomStringConvertible {
     /// The script values a builtin function works with. Its closure reaches them through this
     /// record, which the cycle pass can enumerate, and holds no strong reference of its own.
     var captures: (any JSReferenceHolder)?
-    /// The `[[HomeObject]]` of a method, where its `super` references start their lookup.
+    /// The `[[HomeObject]]` of a method, where its `super` references start their lookup. Set only for
+    /// a function that `needsHomeObject`.
     var homeObject: JSObject?
     /// The function environment whose parameters a non-strict arguments object mirrors.
     var parameterScope: JSScope?
@@ -1481,7 +1482,8 @@ final class JSScope {
     var importMeta: JSObject?
     /// The script or module record that dynamic import expressions report to their host.
     var dynamicImportReferrer: JSDynamicImportReferrer?
-    /// The function this scope was created to call. Arrow functions and blocks leave it unset.
+    /// The function this scope was created to call. Arrow functions and blocks leave it unset, and so
+    /// do functions that cannot observe it.
     var function: JSObject?
     /// The `new.target` of the call.
     var newTarget: JSObject?

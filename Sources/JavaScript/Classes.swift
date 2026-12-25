@@ -208,7 +208,7 @@ extension JSInterpreter {
         let prototype = makeObject(prototype: prototypeParent)
         let constructor = makeFunction(node.constructor, scope: classScope)
         constructor.prototype = constructorParent
-        constructor.homeObject = prototype
+        if node.constructor.needsHomeObject { constructor.homeObject = prototype }
         constructor.defineOwn(
             "name",
             JSProperty(
@@ -248,7 +248,7 @@ extension JSInterpreter {
             var function: JSObject?
             if let body = member.function {
                 let created = makeFunction(body, scope: classScope)
-                created.homeObject = target
+                if body.needsHomeObject { created.homeObject = target }
                 function = created
             }
             if member.kind == .staticBlock {

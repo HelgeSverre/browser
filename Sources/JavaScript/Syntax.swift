@@ -103,6 +103,9 @@ final class JSFunctionNode {
     /// The body, or an arrow function inside it, observes the function object
     /// (`new.target`, `super`, direct `eval` or `arguments`).
     var usesFunctionObject = false
+    /// Whether code in this function can look up a `super` property. The home object of any other
+    /// method would only form a cycle between the method and the object that has it.
+    var needsHomeObject: Bool { isMethod && usesFunctionObject }
     /// The body contains a dynamic `import()` expression.
     var usesDynamicImport = false
     /// Annex B.3.3: a sloppy block-level declaration that also assigns the `var` of its function.

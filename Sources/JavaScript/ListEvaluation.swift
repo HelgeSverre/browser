@@ -220,7 +220,8 @@ extension JSInterpreter {
     }
 
     func define(_ property: JSPropertyNode, on object: JSObject, key: JSPropertyKey, value: JSValue) throws {
-        if case .function(let node) = property.value, node.isMethod, case .object(let function) = value {
+        if case .function(let node) = property.value, node.needsHomeObject, case .object(let function) = value
+        {
             function.homeObject = object
         }
         if case .computed = property.key, case .object(let function) = value,

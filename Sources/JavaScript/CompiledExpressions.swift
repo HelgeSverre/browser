@@ -1014,7 +1014,7 @@ final class JSObjectLiteral: JSCompiledExpression {
     /// The values of the properties, for a literal with a plan.
     private let values: JSNodeList<JSCompiledExpression>
     private let slotClass: UInt8
-    /// The properties whose values are methods, for a literal with a plan.
+    /// The properties whose values are methods with a home object, for a literal with a plan.
     private let methods: [Int]
 
     init(_ properties: [Property]) {
@@ -1026,7 +1026,7 @@ final class JSObjectLiteral: JSCompiledExpression {
             plan == nil
             ? []
             : properties.indices.filter { index in
-                if case .function(let node) = properties[index].syntax.value { return node.isMethod }
+                if case .function(let node) = properties[index].syntax.value { return node.needsHomeObject }
                 return false
             }
     }

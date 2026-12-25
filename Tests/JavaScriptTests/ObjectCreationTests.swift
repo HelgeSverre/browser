@@ -108,6 +108,67 @@ struct ObjectCreationTests {
     }
 
     @Test(
+        "an object whose methods do not use `super` is freed without a cycle pass",
+        arguments: [
+            "({ method() { return this; } })",
+            "({ get value() { return 1; }, set value(value) {} })",
+            "({ ['meth' + 'od']() { return new Date(0); } })",
+            "({ async *method() { yield () => this; } })",
+            "(() => { const object = { method() { return 1; } }; object.method(); return object; })()",
+        ]
+    )
+    func methodsWithoutHomeObject(literal: String) throws {
+        let context = JSContext()
+        weak var tracked: JSObject?
+        let track = JSObject(hostFunction: "track", length: 1) { arguments in
+            guard case .object(let object) = arguments.first else { return .boolean(false) }
+            tracked = object
+            return .boolean(true)
+        }
+        context.setGlobal("track", value: .object(track))
+        #expect(try context.evaluate("(() => track(\(literal)))()").description == "true")
+        #expect(tracked == nil)
+    }
+
+    @Test("`super` finds its home object from every place in a method that can use it")
+    func superPlaces() throws {
+        let result = try JSContext().evaluate(
+            """
+            class Base {
+                static name() { return 'S'; }
+                name() { return 'B'; }
+            }
+            const parent = { name() { return 'P'; } };
+            const literal = {
+                __proto__: parent,
+                direct() { return super.name(); },
+                arrow() { return (() => () => super.name())()(); },
+                parameter(value = super.name()) { return value; },
+                evaluated() { return eval('(() => super.name())()'); },
+                nested() { return { __proto__: { name: () => 'N' }, m() { return super.name(); } }.m(); },
+                key() { return Object.keys({ [super.name()]() {} })[0]; },
+                get getter() { return super.name(); },
+                *generator() { yield super.name(); },
+            };
+            class Derived extends Base {
+                field = super.name();
+                lazy = () => super.name();
+                static field = super.name();
+                static { this.block = super.name(); }
+                constructor() { super(); this.own = super.name(); }
+            }
+            const made = new Derived();
+            [
+                literal.direct(), literal.arrow(), literal.parameter(), literal.evaluated(), literal.nested(),
+                literal.key(), literal.getter, literal.generator().next().value,
+                made.field, made.lazy(), Derived.field, Derived.block, made.own,
+            ].join('');
+            """
+        )
+        #expect(result.description == "PPPPNPPPBBSSB")
+    }
+
+    @Test(
         "a copy made by a spread has the enumerable properties of its source as plain data",
         arguments: [
             ("{ b: 1, a: { c: 2 } }", "b,a"),
