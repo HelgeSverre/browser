@@ -284,6 +284,34 @@ struct TextDecorationTests {
         let none = textCommands("<p>ab</p>", css: "p { text-emphasis: none }")
         #expect(none.count == 1)
         #expect(none[0].text == "ab")
+
+        // Emphasis marks live outside box.lines so textBaseline(last:) and textSources stay intact.
+        let doc = HTMLParser.parse(
+            "<!doctype html><body><p class='emph'><span>ab</span><b>cd</b></p><p class='plain'><span>ab</span><b>cd</b></p></body>"
+        )
+        let engine = LayoutEngine(
+            doc,
+            css:
+                "body, p { margin:0 } body { font:20px/40px Menlo } .emph span { text-emphasis: filled dot red }",
+            viewport: CGSize(width: 400, height: 240),
+            images: [:],
+            fonts: [:]
+        )
+        var boxes: [String: Box] = [:]
+        var stack = [engine.root]
+        while let box = stack.popLast() {
+            if let cls = box.node["class"] { boxes[cls] = box }
+            stack.append(contentsOf: box.children)
+        }
+        let emph = try #require(boxes["emph"])
+        let plain = try #require(boxes["plain"])
+        let emphTexts = emph.lines.filter {
+            if case .text = $0 { return true }
+            return false
+        }
+        #expect(emph.textBaseline(last: true) == plain.textBaseline(last: true))
+        #expect(emphTexts.count == emph.textSources.count)
+        #expect(emph.emphasisMarks.count == 2)
     }
 }
 

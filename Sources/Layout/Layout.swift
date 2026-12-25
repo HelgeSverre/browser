@@ -1032,6 +1032,8 @@ final class Box {
     var ellipsized: EllipsizedContent?
     /// Opaque underlines and strikethroughs, which `lines` holds among other fills.
     var textStrokes: [DrawCommand] = []
+    /// Emphasis marks kept separate from `lines` so `.text` commands stay 1-to-1 with `textSources`.
+    var emphasisMarks: [DrawCommand] = []
     var textSources: [TextSource] = []
     /// The visible shapes of a hidden `svg` element at a content size.
     var visibleShapes: (size: CGSize, shapes: [(node: Node, path: CGPath)])?
@@ -1898,6 +1900,7 @@ final class Engine {
         box.legendLayout = nil
         box.lines.removeAll(keepingCapacity: true)
         box.textStrokes.removeAll(keepingCapacity: true)
+        box.emphasisMarks.removeAll(keepingCapacity: true)
         box.textSources.removeAll(keepingCapacity: true)
         box.interactionFragments.removeAll(keepingCapacity: true)
         box.decoratedInlines.removeAll(keepingCapacity: true)
@@ -3007,6 +3010,7 @@ final class Engine {
         box.firstLineBaseline = nil
         box.lines.removeAll(keepingCapacity: true)
         box.textStrokes.removeAll(keepingCapacity: true)
+        box.emphasisMarks.removeAll(keepingCapacity: true)
         box.textSources.removeAll(keepingCapacity: true)
         box.interactionFragments.removeAll(keepingCapacity: true)
         box.decoratedInlines.removeAll(keepingCapacity: true)

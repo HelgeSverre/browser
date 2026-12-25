@@ -2246,7 +2246,7 @@ private struct InlineLineAccumulator {
                                 font: font,
                                 spacing: spacing,
                                 origin: origin,
-                                into: &container.lines
+                                into: &container.emphasisMarks
                             )
                         }
                     }
