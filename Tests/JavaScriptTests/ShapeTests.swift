@@ -397,7 +397,10 @@ struct ShapeTests {
         // The table no longer owns the children, so neither an old nor a new transition is used.
         #expect(try table.child(of: #require(ancestor), .add(key("b"), .plain)) == nil)
         #expect(table.child(of: shape, .add(key("d"), .plain)) == nil)
-        #expect(table.root(.ordinary).flags.contains(.isDetachedRoot))
+        // A start still has no properties, but no cache may rely on it.
+        #expect(names(table.root(.ordinary)).isEmpty)
+        #expect(table.root(.ordinary).id == 0)
+        #expect(table.functionRoot.id == 0)
         #expect(names(table.iteratorResult) == ["value", "done"])
         #expect(table.iteratorResult !== table.iteratorResult, "each object owns its dictionary")
         do {

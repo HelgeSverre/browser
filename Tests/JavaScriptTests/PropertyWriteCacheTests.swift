@@ -124,7 +124,7 @@ struct PropertyWriteCacheTests {
     @Test("a site keeps the shape that its property leads to while pruning frees others")
     func prunedShapes() throws {
         let context = try context(after: "function add() { return write({ y: 1 }, 2).x; }")
-        let prune = JSObject(hostFunction: "prune", length: 0) { _ in
+        let prune = JSNativeFunction(hostFunction: "prune", length: 0) { _ in
             context.interpreter.realm.shapes.prune()
             return .undefined
         }

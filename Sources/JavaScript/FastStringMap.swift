@@ -558,26 +558,20 @@ extension FastStringMap where Key == JSString, Value == JSScope.Binding {
         mutable: Bool,
         _ value: inout JSValue
     ) {
+        let flags: JSScope.Binding.Flags =
+            mutable
+            ? [.initialized, .mutable, .throwsOnAssignment, .lexical]
+            : [.initialized, .throwsOnAssignment, .lexical]
         if let packed {
             let index = ensurePackedSlot(packed)
             let slot = table!.values.advanced(by: index)
             swap(&slot.pointee.value, &value)
-            slot.pointee.initialized = true
-            slot.pointee.mutable = mutable
-            slot.pointee.throwsOnAssignment = true
-            slot.pointee.lexical = true
-            slot.pointee.deletable = false
-            slot.pointee.imported = nil
+            slot.pointee.flags = flags
             return
         }
         var binding = self[name] ?? .fastMapEmpty
         swap(&binding.value, &value)
-        binding.initialized = true
-        binding.mutable = mutable
-        binding.throwsOnAssignment = true
-        binding.lexical = true
-        binding.deletable = false
-        binding.imported = nil
+        binding.flags = flags
         self[name] = binding
     }
 
@@ -593,16 +587,8 @@ extension FastStringMap where Key == JSString, Value == JSScope.Binding {
 
     @inline(__always)
     private static func inspectBindingLookup(_ binding: UnsafePointer<JSScope.Binding>) -> JSBindingLookup {
-        if binding.pointee.imported != nil { return .imported }
-        guard binding.pointee.initialized else { return .uninitialized }
-        return .value(binding.pointee.value)
-    }
-
-    @inline(__always)
-    private static func inspectBindingLookup(_ binding: inout JSScope.Binding) -> JSBindingLookup {
-        if binding.imported != nil { return .imported }
-        guard binding.initialized else { return .uninitialized }
-        return .value(binding.value)
+        if binding.pointee.isReadable { return .value(binding.pointee.value) }
+        return binding.pointee.flags.contains(.imported) ? .imported : .uninitialized
     }
 
     @inline(__always)
@@ -627,7 +613,7 @@ extension FastStringMap where Key == JSString, Value == JSScope.Binding {
 
     @inline(__always)
     private static func readCachedBinding(_ binding: UnsafePointer<JSScope.Binding>) -> JSValue? {
-        guard binding.pointee.imported == nil, binding.pointee.initialized else { return nil }
+        guard binding.pointee.isReadable else { return nil }
         return binding.pointee.value
     }
 
@@ -643,7 +629,7 @@ extension FastStringMap where Key == JSString, Value == JSScope.Binding {
             entry.word1 == packed.word1
         else { return nil }
         let binding = table.values.advanced(by: slot)
-        guard binding.pointee.imported == nil, binding.pointee.initialized else { return nil }
+        guard binding.pointee.isReadable else { return nil }
         return body(binding)
     }
 
@@ -699,7 +685,7 @@ extension FastStringMap where Key == JSString, Value == JSScope.Binding {
                 entry.pointee.word0 == packed.word0, entry.pointee.word1 == packed.word1
             else { return nil }
             let binding = table.values + slot
-            guard binding.pointee.initialized, binding.pointee.imported == nil else { return nil }
+            guard binding.pointee.isReadable else { return nil }
             return binding
         }
     }
@@ -711,9 +697,7 @@ extension FastStringMap where Key == JSString, Value == JSScope.Binding {
         guard entry.state == 1, entry.length == packed.length, entry.word0 == packed.word0,
             entry.word1 == packed.word1
         else { return false }
-        guard table!.values[slot].imported == nil, table!.values[slot].initialized,
-            table!.values[slot].mutable
-        else { return false }
+        guard table!.values[slot].isWritable else { return false }
         ensureUniqueTable()
         table!.values[slot].value = value
         return true
@@ -731,8 +715,7 @@ extension FastStringMap where Key == JSString, Value == JSScope.Binding {
         guard entry.state == 1, entry.length == packed.length, entry.word0 == packed.word0,
             entry.word1 == packed.word1
         else { return nil }
-        guard table!.values[slot].imported == nil, table!.values[slot].initialized,
-            table!.values[slot].mutable, case .number(let old) = table!.values[slot].value
+        guard table!.values[slot].isWritable, case .number(let old) = table!.values[slot].value
         else { return nil }
         ensureUniqueTable()
         let newValue = JSValue.number(old + delta)

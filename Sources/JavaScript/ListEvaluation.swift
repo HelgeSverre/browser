@@ -198,17 +198,15 @@ extension JSInterpreter {
         case (.call, .arguments):
             frame.arguments.append(contentsOf: try iterate(value))
         case (.array(let array, _), .element):
-            if array.elements.count == array.arrayLength {
+            if array.elements.isComplete {
                 array.elements.append(value)
-                array.arrayLength += 1
             } else {
                 array.defineOwn(String(array.arrayLength), JSProperty(slot: .data(value)))
             }
         case (.array(let array, _), .elements):
             for item in try iterate(value) {
-                if array.elements.count == array.arrayLength {
+                if array.elements.isComplete {
                     array.elements.append(item)
-                    array.arrayLength += 1
                 } else {
                     array.defineOwn(String(array.arrayLength), JSProperty(slot: .data(item)))
                 }
@@ -220,11 +218,12 @@ extension JSInterpreter {
     }
 
     func define(_ property: JSPropertyNode, on object: JSObject, key: JSPropertyKey, value: JSValue) throws {
-        if case .function(let node) = property.value, node.isMethod, case .object(let function) = value {
+        if case .function(let node) = property.value, node.needsHomeObject, case .object(let function) = value
+        {
             function.homeObject = object
         }
-        if case .computed = property.key, case .object(let function) = value,
-            case .user(let node, _) = function.callable, node.name == nil, case .function = property.value
+        if case .computed = property.key, case .function = property.value, case .object(let function) = value,
+            let node = function.asFunction?.node, node.name == nil
         {
             // `SetFunctionName` for a key that is only known when the literal is evaluated.
             let prefix = property.kind == .getter ? "get " : property.kind == .setter ? "set " : ""

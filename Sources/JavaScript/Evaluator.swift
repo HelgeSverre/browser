@@ -545,7 +545,7 @@ extension JSInterpreter {
     func pristineArray(_ value: JSValue, reading count: Int) -> JSObject? {
         guard case .object(let array) = value,
             array.kind == .array,
-            array.proxy == nil,
+            !array.isProxy,
             array.prototype === arrayPrototype,
             !array.hasStoredSymbols,
             let arrayValues,
@@ -562,7 +562,7 @@ extension JSInterpreter {
                 &executionState.pointee.arrayIteratorNext
             ),
             nextMethod === initialArrayIteratorNext,
-            count <= array.elements.count || array.elements.count == array.arrayLength
+            count <= array.elements.count || array.elements.isComplete
         else { return nil }
         return array
     }
@@ -1185,7 +1185,6 @@ extension JSInterpreter {
             let value = try evaluate(element, in: scope)
             if dense {
                 array.elements.append(value)
-                array.arrayLength += 1
             } else {
                 array.defineOwn(String(array.arrayLength), JSProperty(slot: .data(value)))
             }
@@ -1292,7 +1291,7 @@ extension JSInterpreter {
                     guard case .object(let baseObject) = pointer.pointee.value,
                         let index = self.numericElementIndexBorrowed(key, in: scope)
                     else { return nil }
-                    if baseObject.kind == .array, baseObject.proxy == nil,
+                    if baseObject.kind == .array, !baseObject.isProxy,
                         index < baseObject.elements.count
                     {
                         return baseObject.elements[index]
@@ -1342,14 +1341,13 @@ extension JSInterpreter {
         {
             let borrowed: JSObject?? = withCachedIdentifierValue(identifier, in: scope) {
                 pointer -> JSObject? in
-                guard case .object(let baseObject) = pointer.pointee.value, baseObject.proxy == nil,
+                guard case .object(let baseObject) = pointer.pointee.value, !baseObject.isProxy,
                     baseObject.kind == .array,
                     let index = self.numericElementIndexBorrowed(keyExpr, in: scope),
                     index < baseObject.elements.count,
                     case .object(let fnObj) = baseObject.elements[index],
-                    let nodeRaw = fnObj.userNodeRaw
+                    let node = fnObj.scriptFunction?.node.takeUnretainedValue()
                 else { return nil }
-                let node = Unmanaged<JSFunctionNode>.fromOpaque(nodeRaw).takeUnretainedValue()
                 guard node.isDirectCallable, node.isReceiverIndependent else { return nil }
                 return fnObj
             }
@@ -1370,11 +1368,11 @@ extension JSInterpreter {
         let arguments = operands.expressions
         if operands.canPassDirectly,
             case .object(let object) = function,
-            let nodeRaw = object.userNodeRaw, let closureRaw = object.userClosureRaw
+            let target = object.scriptFunction
         {
-            let node = Unmanaged<JSFunctionNode>.fromOpaque(nodeRaw).takeUnretainedValue()
+            let node = target.node.takeUnretainedValue()
             if node.isDirectCallable, !(object === evalFunction && isEvalCallee(callee)) {
-                let closure = Unmanaged<JSScope>.fromOpaque(closureRaw).takeUnretainedValue()
+                let closure = target.closure.takeUnretainedValue()
                 if !closure.hasWith, let code = compiledCode(for: node) {
                     return try callCompiled(
                         code,
@@ -1548,7 +1546,7 @@ extension JSInterpreter {
         }
         // A resolved intrinsic already carries its entry point. Direct eval
         // above and the proxy, bound and user call paths stay distinct.
-        if case .object(let object) = function, case .builtin(let body, _, _) = object.callable {
+        if case .object(let object) = function, let body = object.builtinBody {
             try checkStack()
             return try body(self, receiver, values, nil)
         }
@@ -1713,7 +1711,9 @@ extension JSInterpreter {
         case .identifier(let identifier):
             guard let holder = try lookup(identifier, in: scope) else { return true }
             guard let object = holder.object else {
-                guard holder.bindings[identifier.name]?.deletable == true else { return false }
+                guard holder.bindings[identifier.name]?.flags.contains(.deletable) == true else {
+                    return false
+                }
                 holder.bindings[identifier.name] = nil
                 return true
             }
@@ -1836,7 +1836,7 @@ extension JSInterpreter {
                             let index = self.numericElementIndexBorrowed(keyExpression, in: scope),
                             let value = self.evaluatePureValue(expression, in: scope)
                         else { return nil }
-                        if baseObject.kind == .array, baseObject.proxy == nil,
+                        if baseObject.kind == .array, !baseObject.isProxy,
                             index < baseObject.elements.count
                         {
                             baseObject.elements[index] = value

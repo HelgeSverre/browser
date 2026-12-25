@@ -438,6 +438,44 @@ struct LanguageSemanticsTests {
         #expect(try context.evaluate("count").description == "2")
     }
 
+    @Test("an import reads the present value of its module, which lives and dies with the importer")
+    func importsAcrossCyclePasses() throws {
+        let context = JSContext()
+        weak var tracked: JSObject?
+        do {
+            let object = JSObject(prototype: nil)
+            tracked = object
+            context.setGlobal("payload", value: .object(object))
+            let source = try context.parseModule(
+                "export let count = 1, held = payload; export const add = () => { count++; }; payload = null;",
+                sourceName: "source.js",
+                importMeta: JSObject()
+            )
+            let entry = try context.parseModule(
+                """
+                import { count, count as again, held as aNameOfMoreThanSixteenBytes, add } from 'source';
+                globalThis.read = () => { add(); return [count, again, typeof aNameOfMoreThanSixteenBytes]; };
+                globalThis.assign = () => { count = 5; };
+                """,
+                sourceName: "entry.js",
+                importMeta: JSObject()
+            )
+            let graph = try context.makeModuleGraph(records: ["source": source, "entry": entry]) { $1 }
+            _ = try graph.evaluate("entry")
+        }
+        for count in 2...3 {
+            context.collectCycles()
+            #expect(try context.evaluate("read().join()").description == "\(count),\(count),object")
+        }
+        #expect(
+            try context.evaluate("try { assign(); } catch (error) { error.name }").description == "TypeError"
+        )
+        #expect(tracked != nil)
+        _ = try context.evaluate("read = assign = null")
+        context.collectCycles()
+        #expect(tracked == nil)
+    }
+
     @Test(
         "default exports infer names before class static initialization",
         arguments: [

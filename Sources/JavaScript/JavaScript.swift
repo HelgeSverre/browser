@@ -422,7 +422,7 @@ public final class JSContext {
     public func callback(from value: JSValue) throws -> JSCallback {
         try requireLive()
         guard case .object(let function) = value, function.realm === interpreter.realm,
-            function.callable != nil
+            function.isCallable
         else {
             throw JSError.type("value is not a callable from this context")
         }
@@ -575,16 +575,14 @@ public final class JSContext {
             }
             try interpreter.withActivation {
                 let promise = try promise()
-                let fulfilled = interpreter.makeBuiltin("", 1) { _, _, arguments, _ in
+                let fulfilled = interpreter.makeBuiltin("", 1, capturing: captures) { _, _, arguments, _ in
                     try reaction(.success(arguments.at(0)))
                     return .undefined
                 }
-                let rejected = interpreter.makeBuiltin("", 1) { _, _, arguments, _ in
+                let rejected = interpreter.makeBuiltin("", 1, capturing: captures) { _, _, arguments, _ in
                     try reaction(.failure(JSThrow(value: arguments.at(0))))
                     return .undefined
                 }
-                fulfilled.captures = captures
-                rejected.captures = captures
                 try interpreter.performPromiseThen(
                     promise,
                     onFulfilled: .object(fulfilled),
@@ -691,8 +689,10 @@ public final class JSContext {
     public func setHostFunction(_ name: String, body: @escaping ([JSValue]) throws -> JSValue) {
         guard !invalidated else { return }
         interpreter.hostFunctions[name] = body
-        let function = interpreter.makeObject(prototype: interpreter.functionPrototype, kind: .function)
-        function.callable = .host(name)
+        let function = interpreter.makeFunction(
+            .host(name),
+            prototype: interpreter.functionPrototype
+        )
         function.defineOwn("name", .hidden(.string(name)))
         interpreter.globalObject.defineOwn(name, JSProperty(slot: .data(.object(function))))
     }
@@ -746,7 +746,7 @@ public final class JSContext {
         func setDefaults(_ object: JSObject, _ exception: JSHostException) {
             parent?.initialize(object, exception)
             for (key, read) in slots {
-                object.privateElements[key] = .constant(read(exception))
+                object.setHostSlot(key, read(exception))
             }
         }
 
@@ -766,7 +766,7 @@ public final class JSContext {
             let (exception, values) = try initialize(arguments, vm.toString)
             let instance = make(vm, exception, instancePrototype)
             for (key, _) in slots {
-                if let value = values[key.name] { instance.privateElements[key] = .constant(value) }
+                if let value = values[key.name] { instance.setHostSlot(key, value) }
             }
             return .object(instance)
         }

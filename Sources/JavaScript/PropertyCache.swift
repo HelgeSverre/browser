@@ -307,7 +307,7 @@ extension JSInterpreter {
         packed: PackedASCII,
         receiver: JSValue
     ) throws -> JSValue {
-        if object.kind == .array, Self.packedEqual(packed, .length), object.proxy == nil {
+        if object.kind == .array, Self.packedEqual(packed, .length), !object.isProxy {
             return .number(Double(object.arrayLength))
         }
         return try finish(lookUp(object, name, packed), name, packed, receiver: receiver)

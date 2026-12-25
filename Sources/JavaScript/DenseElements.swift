@@ -1,19 +1,47 @@
-/// The values of an array's dense prefix, in index order.
+/// The length of an array, and the values of its dense prefix in index order.
 ///
 /// Removing from the front only marks slots as vacant, so a long queue does not move its elements
 /// each time one leaves. Vacant slots hold `undefined` and keep no script value alive.
+///
+/// Only an array without holes at its end has vacant slots. All slots beyond its length are vacant
+/// ones at the front, so no count of them is kept: every object has room for this value.
 struct JSDenseElements: RandomAccessCollection, MutableCollection {
     private var slots: [JSValue]
-    /// The number of vacant slots before the first element, in half a word: every object holds this value.
-    private var vacantCount: UInt32 = 0
-    private var vacant: Int { @inline(__always) get { Int(vacantCount) } }
+    /// ECMAScript limits the length of an array to 2^32 - 1.
+    private var storedLength: UInt32
 
-    init(_ values: [JSValue] = []) { slots = values }
+    init(_ values: [JSValue] = []) {
+        slots = values
+        storedLength = UInt32(values.count)
+    }
+
+    /// The elements of an array that is `length` long and has none of them.
+    init(holes length: Int) {
+        slots = []
+        storedLength = UInt32(length)
+    }
+
+    /// The length of the array, which is at least `count`. Shortening it takes `truncate(to:)`.
+    var length: Int {
+        @inline(__always) get { Int(storedLength) }
+        set {
+            assert(newValue >= count, "an element is beyond the length")
+            if newValue != length { dropVacantSlots() }
+            storedLength = UInt32(newValue)
+        }
+    }
+
+    @inline(__always)
+    private var vacant: Int { Swift.max(slots.count &- length, 0) }
 
     var startIndex: Int { 0 }
     var endIndex: Int { count }
-    var count: Int { @inline(__always) get { slots.count &- vacant } }
+    /// The number of elements in the dense prefix.
+    var count: Int { @inline(__always) get { Swift.min(slots.count, length) } }
     var isEmpty: Bool { @inline(__always) get { count == 0 } }
+    /// Whether the elements are the whole array.
+    @inline(__always)
+    var isComplete: Bool { slots.count >= length }
 
     /// The elements as an array of their own.
     var values: [JSValue] { vacant == 0 ? slots : Array(slots[vacant...]) }
@@ -44,14 +72,19 @@ struct JSDenseElements: RandomAccessCollection, MutableCollection {
 
     mutating func reserveCapacity(_ capacity: Int) { slots.reserveCapacity(vacant + capacity) }
 
+    /// Adds an element behind the last one. The array gets longer if it had no hole there.
     @inline(__always)
     mutating func append(_ value: JSValue) {
-        if vacant != 0 { reclaimVacantSlots(for: 1) }
+        if slots.count >= length {
+            if slots.count > length { reclaimVacantSlots(for: 1) }
+            storedLength += 1
+        }
         slots.append(value)
     }
 
     mutating func append(contentsOf values: some Collection<JSValue>) {
-        if vacant != 0 { reclaimVacantSlots(for: values.count) }
+        if slots.count > length { reclaimVacantSlots(for: values.count) }
+        storedLength = UInt32(Swift.max(length, count + values.count))
         slots.append(contentsOf: values)
     }
 
@@ -60,44 +93,57 @@ struct JSDenseElements: RandomAccessCollection, MutableCollection {
     @inline(never)
     private mutating func reclaimVacantSlots(for added: Int) {
         guard slots.capacity - slots.count < added, vacant >= count else { return }
-        slots.removeSubrange(..<vacant)
-        vacantCount = 0
+        dropVacantSlots()
     }
 
-    mutating func popLast() -> JSValue? { isEmpty ? nil : slots.removeLast() }
+    private mutating func dropVacantSlots() {
+        if vacant != 0 { slots.removeSubrange(..<vacant) }
+    }
 
-    mutating func removeLast() { slots.removeLast() }
+    /// Removes and returns the last element of an array without a hole behind it, which gets shorter.
+    mutating func popLast() -> JSValue? {
+        assert(isComplete)
+        guard !isEmpty else { return nil }
+        storedLength -= 1
+        return slots.removeLast()
+    }
 
-    /// Removes and returns the first element of a list that is not empty.
+    /// Removes and returns the first element of an array that is complete and not empty. The array
+    /// gets shorter.
     mutating func removeFirst() -> JSValue {
+        assert(isComplete)
         var first = JSValue.undefined
         swap(&first, &slots[vacant])
-        vacate(1)
+        storedLength -= 1
+        clearIfEmpty()
         return first
     }
 
-    /// Counts `added` more slots, which hold `undefined`, as vacant. A negative number returns slots to use.
-    private mutating func vacate(_ added: Int) {
-        let total = vacant + added
-        if total == slots.count {
-            slots.removeAll(keepingCapacity: true)
-            vacantCount = 0
-        } else if let total = UInt32(exactly: total) {
-            vacantCount = total
-        } else {
-            slots.removeSubrange(..<total)
-            vacantCount = 0
-        }
+    private mutating func clearIfEmpty() {
+        if storedLength == 0, !slots.isEmpty { slots.removeAll(keepingCapacity: true) }
     }
 
-    mutating func removeSubrange(_ range: PartialRangeFrom<Int>) {
-        slots.removeSubrange((vacant + range.lowerBound)...)
+    /// Removes the elements from `index` on, which leaves holes: the length stays the same.
+    mutating func removeElements(from index: Int) {
+        dropVacantSlots()
+        slots.removeSubrange(index...)
     }
 
-    /// Replaces the elements in `range`, moving those behind it. At the front, the elements behind the
-    /// range stay in place when the vacant slots have room for `values`.
+    /// Shortens the array, together with its dense prefix.
+    mutating func truncate(to newLength: Int) {
+        assert(newLength <= length)
+        if newLength < count { slots.removeSubrange((vacant + newLength)...) }
+        storedLength = UInt32(newLength)
+        clearIfEmpty()
+    }
+
+    /// Replaces the elements in `range`, moving those behind it. The length changes with the number of
+    /// elements, which takes an array that is complete. At the front, the elements behind the range stay
+    /// in place when the vacant slots have room for `values`.
     mutating func replaceSubrange(_ range: Range<Int>, with values: some Collection<JSValue>) {
         let added = values.count
+        assert(range.count == added || isComplete)
+        let newLength = UInt32(length + added - range.count)
         let first: Int
         if range.count == added {
             first = vacant + range.lowerBound
@@ -106,6 +152,7 @@ struct JSDenseElements: RandomAccessCollection, MutableCollection {
             if first > vacant { for slot in vacant..<first { slots[slot] = .undefined } }
         } else {
             slots.replaceSubrange((vacant + range.lowerBound)..<(vacant + range.upperBound), with: values)
+            storedLength = newLength
             return
         }
         var slot = first
@@ -113,7 +160,8 @@ struct JSDenseElements: RandomAccessCollection, MutableCollection {
             slots[slot] = value
             slot += 1
         }
-        if range.lowerBound == 0 { vacate(first - vacant) }
+        storedLength = newLength
+        clearIfEmpty()
     }
 
     mutating func reverse() {
@@ -128,18 +176,17 @@ struct JSDenseElements: RandomAccessCollection, MutableCollection {
 extension JSObject {
     /// Whether elements `0..<end` exist as plain data in `elements`, so that reading them runs no script.
     func hasDenseElements(upTo end: Double) -> Bool {
-        kind == .array && proxy == nil && end <= Double(elements.count)
+        kind == .array && !isProxy && end <= Double(elements.count)
     }
 
     /// Whether `CreateDataProperty` for `count` indexes from `position` on only extends `elements`.
     func acceptsDenseElements(_ count: Double, at position: Double) -> Bool {
-        kind == .array && proxy == nil && extensible && lengthWritable && !hasStoredNames
+        kind == .array && !isProxy && extensible && lengthWritable && !hasStoredNames
             && position == Double(elements.count) && position + count <= 4_294_967_295
     }
 
     func appendDenseElements(_ values: some Collection<JSValue>) {
         elements.append(contentsOf: values)
-        arrayLength = max(arrayLength, elements.count)
     }
 }
 
@@ -164,7 +211,6 @@ extension JSInterpreter {
     func appendElements(_ values: [JSValue], to array: JSObject) -> Bool {
         guard appendsPlainly(values.count, to: array) else { return false }
         array.elements.append(contentsOf: values)
-        array.arrayLength += values.count
         return true
     }
 
@@ -172,7 +218,6 @@ extension JSInterpreter {
     func appendElement(_ value: JSValue, to array: JSObject) -> Bool {
         guard appendsPlainly(1, to: array) else { return false }
         array.elements.append(value)
-        array.arrayLength += 1
         return true
     }
 
@@ -191,7 +236,6 @@ extension JSInterpreter {
         else { return false }
         if growth != 0 { try step(count: Int(length - start - count) + max(-growth, 0)) }
         array.elements.replaceSubrange(Int(start)..<Int(start + count), with: items)
-        array.arrayLength += growth
         return true
     }
 

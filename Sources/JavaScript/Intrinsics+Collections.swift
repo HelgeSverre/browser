@@ -19,7 +19,7 @@ extension JSInterpreter {
 
     /// `Set(O, "length", length, true)`. Storing the length that an array already has changes nothing.
     func setLength(_ object: JSObject, _ length: Double) throws {
-        if object.kind == .array, object.proxy == nil, object.lengthWritable,
+        if object.kind == .array, !object.isProxy, object.lengthWritable,
             Double(object.arrayLength) == length
         {
             return
@@ -97,7 +97,6 @@ extension JSInterpreter {
                 result.arrayLength = Int(length)
             } else {
                 result.elements = JSDenseElements(arguments)
-                result.arrayLength = arguments.count
             }
             return .object(result)
         }
@@ -125,10 +124,7 @@ extension JSInterpreter {
         if case .data(.object(let push))? = arrayPrototype.ownProperty("push")?.slot { arrayPush = push }
         method(arrayPrototype, "pop", 0) { interpreter, this, _, _ in
             let object = try interpreter.toObject(this)
-            if object.isPlainArray, let last = object.elements.popLast() {
-                object.arrayLength -= 1
-                return last
-            }
+            if object.isPlainArray, let last = object.elements.popLast() { return last }
             let length = try interpreter.lengthOfArrayLike(object)
             guard length > 0 else {
                 try interpreter.setLength(object, 0)
@@ -144,7 +140,6 @@ extension JSInterpreter {
             let object = try interpreter.toObject(this)
             if object.isPlainArray, object.arrayLength > 0 {
                 try interpreter.step(count: object.arrayLength - 1)
-                object.arrayLength -= 1
                 return object.elements.removeFirst()
             }
             let length = try interpreter.lengthOfArrayLike(object)

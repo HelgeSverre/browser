@@ -804,6 +804,48 @@ struct JavaScriptTests {
         }
     }
 
+    @Test("scripts read the attributes of a host exception through the getters of its prototype only")
+    func hostExceptionAttributes() throws {
+        let context = JSContext()
+        context.installHostException("HostError", attributes: [("code", { .string($0.name) })]) { _, _ in
+            (JSHostException("LimitError", "too long"), [:])
+        }
+        let result = try context.evaluate(
+            """
+            const error = new HostError(), names = Reflect.ownKeys(error);
+            let foreign;
+            try { Object.create(error).code; } catch (failure) { foreign = failure.name; }
+            [error.code, names.includes('code'), foreign].join();
+            """
+        )
+        #expect(result.description == "LimitError,false,TypeError")
+    }
+
+    @Test("a value that the host keeps for an object lives as long as the object, also in a cycle")
+    func hostSlotLifetime() throws {
+        let context = JSContext()
+        let slot = JSHostSlot("partner")
+        let other = JSHostSlot("partner")
+        weak var kept: JSObject?
+        do {
+            guard case .object(let owner) = try context.evaluate("globalThis.owner = { name: 'owner' }"),
+                case .object(let value) = try context.evaluate("({ owner })")
+            else {
+                Issue.record("expected objects")
+                return
+            }
+            slot[owner] = .object(value)
+            kept = value
+            #expect(other[owner] == nil)
+        }
+        context.collectCycles()
+        #expect(kept != nil)
+        #expect(try context.evaluate("Reflect.ownKeys(owner).join()").description == "name")
+        _ = try context.evaluate("owner = null")
+        context.collectCycles()
+        #expect(kept == nil)
+    }
+
     @Test("source and token budgets apply when requested")
     func hostileSourceLimits() throws {
         let smallSourceBudget = JSContext(limits: .init(maximumSourceLength: 4))
@@ -895,6 +937,107 @@ struct JavaScriptTests {
             from: context.evaluate("function fail() { throw new TypeError('listener'); } fail")
         )
         #expect(throws: JSError.type("listener")) { try context.invoke(throwing) }
+    }
+
+    @Test("an object that outlives its context belongs to no other one")
+    func objectsOfInvalidatedContext() throws {
+        weak var released: JSRealm?
+        do {
+            var survivors: [JSObject] = []
+            do {
+                let context = JSContext()
+                released = context.interpreter.realm
+                let host = JSObject()
+                context.setGlobal("host", value: .object(host))
+                survivors.append(host)
+                for source in [
+                    "({ a: 1 })", "[1, 2]", "(function () {})", "new Proxy({}, {})", "Array.prototype",
+                ] {
+                    guard case .object(let object) = try context.evaluate(source) else {
+                        Issue.record("expected an object")
+                        return
+                    }
+                    survivors.append(object)
+                }
+                context.invalidate()
+            }
+            #expect(released != nil)
+            // Many realms, because one of them could get the memory that another has given back.
+            for _ in 0..<8 {
+                let context = JSContext()
+                for object in survivors {
+                    #expect(object.realm === released)
+                    #expect(object.ownProperty("a") == nil)
+                    #expect(throws: JSError.self) { try context.makeArray([.object(object)]) }
+                    // What the embedding application still adds does not change that.
+                    object["late"] = .number(1)
+                    #expect(throws: JSError.self) { try context.makeArray([.object(object)]) }
+                    object.removeOwn("late")
+                }
+                context.invalidate()
+            }
+        }
+        #expect(released == nil)
+    }
+
+    @Test("a host object gets the realm and the shapes of the context it is first given to")
+    func hostObjectsEnterRealm() throws {
+        let context = JSContext()
+        let realm = context.interpreter.realm
+        let empty = JSObject()
+        let function = JSNativeFunction(hostFunction: "missing", length: 1) { _ in .undefined }
+        let filled = JSObject()
+        filled["a"] = .number(1)
+        for object in [empty, function, filled] {
+            #expect(object.realm == nil)
+            #expect(object.shapeID == 0)
+            context.setGlobal("host", value: .object(object))
+            #expect(object.realm === realm)
+        }
+        #expect(empty.shape === realm.shapes.root(.ordinary))
+        #expect(function.shape === realm.shapes.functionRoot)
+        #expect(filled.shape.isDictionary)
+        context.setGlobal("empty", value: .object(empty))
+        context.setGlobal("filled", value: .object(filled))
+        #expect(
+            try context.evaluate("empty.b = 2; filled.b = 3; [empty.b, filled.a, filled.b].join()")
+                .description
+                == "2,1,3"
+        )
+        #expect(empty.shape.realm === realm)
+    }
+
+    @Test(
+        "an array keeps its length and elements in step when both of its ends change",
+        arguments: [
+            ("q.shift(); q.push(6); return q", "2,3,4,5,6|5"),
+            ("q.shift(); q.shift(); q.pop(); return q", "3,4|2"),
+            ("q.shift(); q.length = 6; return q", "2,3,4,5,,|6"),
+            ("q.shift(); q.length = 6; q.push(7); return q", "2,3,4,5,,,7|7"),
+            ("q.shift(); q.length = 6; q[4] = 6; q[5] = 7; q.push(8); return q", "2,3,4,5,6,7,8|7"),
+            ("q.shift(); q.length = 2; q.push(9); return q", "2,3,9|3"),
+            ("q.shift(); q.length = 0; q.push(1); return q", "1|1"),
+            ("q.shift(); delete q[3]; return q", "2,3,4,|4"),
+            ("q.shift(); delete q[1]; q.shift(); return q", ",4,5|3"),
+            ("q.shift(); q[6] = 1; q.shift(); return q", "3,4,5,,,1|6"),
+            ("q.shift(); q.unshift(8, 9); return q", "8,9,2,3,4,5|6"),
+            ("q.shift(); q.shift(); q.splice(1, 1, 6, 7); return q", "3,6,7,5|4"),
+            ("q.shift(); q.splice(0, 3); q.shift(); q.push(1); return q", "1|1"),
+            ("q.shift(); q.reverse(); q.fill(0, 3); return q", "5,4,3,0|4"),
+            ("while (q.shift()); q[0] = 1; return q", "1|1"),
+            ("while (q.shift()); q.length = 2; q[0] = 1; return q", "1,|2"),
+            ("const h = [1, , 3]; h[1] = 2; h.push(4); h.shift(); return h", "2,3,4|3"),
+            ("const h = Array(3); h.fill(1); h.shift(); h.push(2); return h", "1,1,2|3"),
+            (
+                "for (let i = 6; i < 5000; i++) { q.push(i); q.shift() } return q",
+                "4995,4996,4997,4998,4999|5"
+            ),
+        ]
+    )
+    func arrayEnds(body: String, expected: String) throws {
+        let source =
+            "(() => { const q = [1, 2, 3, 4, 5]; const r = (() => { \(body) })(); return r + '|' + r.length })()"
+        #expect(try JSContext().evaluate(source).description == expected)
     }
 
     @Test("callbacks stay within their realm and invalidate with the context")
@@ -1326,6 +1469,8 @@ struct JavaScriptTests {
         arguments: [
             "const node = {}; node.self = node; return node",
             "const list = [1, 2]; list.push({ list }); return list",
+            "const owner = { method() { return super.toString() } }; return owner",
+            "const owner = {}; (function (value) { owner.arguments = arguments; return () => value })(owner); return owner",
             "function counter() { return counter.calls++ } counter.calls = 0; return counter",
             "class Pair { #twin = this; index = new Map([[this, new Set([this])]]) } return new Pair",
             "const key = {}; key.cache = new WeakMap([[key, key]]); return key",
@@ -1344,6 +1489,7 @@ struct JavaScriptTests {
             "const owner = {}; owner.get = (function () { return owner }).bind(owner); return owner",
             "const owner = {}; (function () { owner.arguments = arguments })(owner); return owner",
             "const owner = {}; owner.get = (function () {}).bind(null, 1, owner); return owner",
+            "const owner = () => 1; owner.bound = owner.bind(); return owner",
             "const owner = {}; owner.pair = Proxy.revocable(owner, {}); return owner",
             "const owner = {}; new Promise(resolve => { owner.resolve = resolve }).owner = owner; return owner",
             "const owner = {}; owner.source = new Promise(() => {}); owner.source.finally(() => owner); return owner",
@@ -1385,6 +1531,7 @@ struct JavaScriptTests {
             "new Map([[0, chain]])",
             "Promise.resolve(chain)",
             "(function (inner) { return function () { return inner; }; })(chain)",
+            "(() => 1).bind(null, chain)",
         ]
     )
     func releasingLongChainsStaysShallow(link: String) throws {
@@ -1393,6 +1540,102 @@ struct JavaScriptTests {
         try context.evaluate("var chain = null; for (let i = 0; i < 50000; i++) chain = \(link);")
         try context.evaluate("chain = null;")
         #expect(try context.evaluate("[1, 2, 3].map(value => value * 2).join()").description == "2,4,6")
+    }
+
+    @Test(
+        "a cycle pass during a call of a bound function leaves its receiver and arguments intact",
+        arguments: [
+            "bound(collect(), 'end')",
+            "bound.call(collect(), 'middle', 'end')",
+            "bound.apply(null, [collect(), 'end'])",
+            "Reflect.apply(bound, null, [collect(), 'end'])",
+            "bound(...[collect(), 'end'])",
+            "bound((bound = null, collect()), 'end')",
+            "bound.bind(null, 'middle')(collect())",
+        ]
+    )
+    func cyclePassDuringBoundCall(call: String) throws {
+        let context = JSContext()
+        let collect = JSNativeFunction(hostFunction: "collect", length: 0) { [unowned context] _ in
+            let interpreter = context.interpreter
+            interpreter.realm.collectCycles(in: interpreter, cache: nil)
+            return .string("middle")
+        }
+        context.setGlobal("collect", value: .object(collect))
+        let result = try context.evaluate(
+            """
+            (() => {
+                const make = (label) => { const made = { label }; made.self = made; return made; };
+                const target = function (first, middle) { return this.self.label + first.self.label + middle; };
+                let bound = target.bind(make('this'), make('first'));
+                return \(call);
+            })()
+            """
+        )
+        #expect(result.description == "thisfirstmiddle")
+    }
+
+    @Test("a bound function constructs what the end of its chain constructs")
+    func constructingBoundChains() throws {
+        let context = JSContext()
+        try context.evaluate(
+            """
+            function bindOften(target, links) {
+                for (let link = 0; link < links; link++) {
+                    target = target.bind(null);
+                    Object.defineProperty(target, 'name', { value: '' });
+                }
+                return target;
+            }
+            function attempt(action) { try { return action(); } catch (error) { return error.name; } }
+            function Pair(...values) { this.text = values.join(); this.target = new.target; }
+            """
+        )
+        let short = try context.evaluate(
+            """
+            const Bound = bindOften(Pair.bind(null, 1), 3).bind(null, 2), pair = new Bound(3);
+            [
+                pair.text, pair.target === Pair, pair instanceof Bound, Reflect.construct(Bound, [], Map).target === Map,
+                ...[() => 1, { method() {} }.method, async function () {}, Math.max].map((target) =>
+                    attempt(() => new (bindOften(target, 3))())),
+            ].join()
+            """
+        )
+        #expect(short.description == "1,2,3,true,true,true" + String(repeating: ",TypeError", count: 4))
+        // Far past what a thread stack holds when each link nests a native call.
+        let long = try context.evaluate(
+            """
+            const Long = bindOften(Pair, 50000);
+            [
+                typeof Reflect.construct(Pair, [], Long),
+                ['object', 'RangeError'].includes(attempt(() => typeof new Long())),
+                attempt(() => Reflect.construct(Pair, [], bindOften(() => 1, 50000))),
+            ].join()
+            """
+        )
+        #expect(long.description == "object,true,TypeError")
+    }
+
+    @Test("values of an invalidated context lose their properties and stay the kind of object they were")
+    func valuesOfInvalidatedContext() throws {
+        let closed = JSContext()
+        let values = try closed.evaluate(
+            "[[1, 2, , 4], [], /b+/gi, new Date(5), new RangeError('out')].map(value => (value.own = {}, value))"
+        )
+        let kept = try (0..<5).map { try closed.property(String($0), of: values) }
+        closed.invalidate()
+        let context = JSContext()
+        for (index, value) in kept.enumerated() { context.setGlobal("value\(index)", value: value) }
+        let result = try context.evaluate(
+            """
+            [
+                value0.length, 0 in value0, value1.length, RegExp.prototype.exec.call(value2, 'aBb')[0],
+                Date.prototype.getTime.call(value3), Error.isError(value4),
+                [value0, value1, value2, value3, value4].some(value => 'own' in value),
+            ].join()
+            """
+        )
+        #expect(result.description == "4,false,0,Bb,5,true,false")
     }
 
     @Test("live property callbacks release every link when their owning object goes away")

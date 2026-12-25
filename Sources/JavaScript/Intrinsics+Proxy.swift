@@ -347,7 +347,7 @@ extension JSInterpreter {
 
     /// The own string keys of an object, in property order.
     func ownStringKeys(_ object: JSObject) throws -> [JSString] {
-        guard object.proxy != nil else { return object.ownStringKeys() }
+        guard object.isProxy else { return object.ownStringKeys() }
         return try ownPropertyKeys(object).compactMap {
             if case .string(let name) = $0 { return name }
             return nil
@@ -400,8 +400,8 @@ extension JSInterpreter {
         }
         let object = makeObject(prototype: nil)
         object.proxy = JSProxy(target: targetObject, handler: handlerObject, isView: isView)
-        if targetObject.callable != nil {
-            object.callable = .proxy(constructs: JSInterpreter.isConstructor(targetObject))
+        if targetObject.isCallable {
+            object.becomeCallableProxy(constructs: JSInterpreter.isConstructor(targetObject))
         }
         return object
     }

@@ -47,7 +47,7 @@ extension JSContext {
         if path.isEmpty { interpreter.globalScope.bindings.keys.forEach(collect) }
         var cursor: JSObject? = target
         var seen = Set<ObjectIdentifier>()
-        while let object = cursor, object.proxy == nil, seen.insert(ObjectIdentifier(object)).inserted {
+        while let object = cursor, !object.isProxy, seen.insert(ObjectIdentifier(object)).inserted {
             object.forEachStored { key, _ in
                 if case .string(let name) = key { collect(name) }
             }
@@ -58,13 +58,13 @@ extension JSContext {
         func kind(of name: String) -> Completion.Kind {
             if path.isEmpty, let binding = interpreter.globalScope.bindings[name] {
                 guard binding.initialized, case .object(let value) = binding.value,
-                    value.proxy == nil, value.kind == .function
+                    !value.isProxy, value.kind == .function
                 else { return .binding }
                 return .function
             }
             switch target.storedSlot(name) {
             case .accessor, .host: return .accessor
-            case .data(.object(let value)) where value.proxy == nil && value.kind == .function:
+            case .data(.object(let value)) where !value.isProxy && value.kind == .function:
                 return path.isEmpty ? .function : .method
             default: return .property
             }
@@ -118,7 +118,7 @@ extension JSObject {
     fileprivate func storedSlot(_ name: String) -> JSProperty.Slot? {
         var cursor: JSObject? = self
         var seen = Set<ObjectIdentifier>()
-        while let object = cursor, object.proxy == nil, seen.insert(ObjectIdentifier(object)).inserted {
+        while let object = cursor, !object.isProxy, seen.insert(ObjectIdentifier(object)).inserted {
             if let slot = object.storedProperty(.string(name))?.slot { return slot }
             cursor = object.prototype
         }
@@ -128,14 +128,14 @@ extension JSObject {
     /// An attribute of a host exception, such as DOMException, which its prototype reads through a
     /// getter.
     private func hostString(_ name: String) -> String? {
-        guard let attribute = privateElements.first(where: { $0.key.name == name }),
-            case .data(.string(let text)) = attribute.value.slot
-        else { return nil }
+        guard case .string(let text)? = extra?.hostSlots.first(where: { $0.key.name == name })?.value else {
+            return nil
+        }
         return text.text
     }
 
     fileprivate var inspection: JSValue.Inspection {
-        if proxy != nil { return .proxy }
+        if isProxy { return .proxy }
         switch kind {
         case .function: return .function(dataString("name") ?? "")
         case .array: return .array(arrayLength)
@@ -150,7 +150,7 @@ extension JSObject {
             if weakRef != nil { return .object("WeakRef") }
             if finalizationRegistry != nil { return .object("FinalizationRegistry") }
             if case .data(.object(let constructor)) = prototype?.storedProperty("constructor")?.slot,
-                constructor.proxy == nil, let name = constructor.dataString("name"), !name.isEmpty
+                !constructor.isProxy, let name = constructor.dataString("name"), !name.isEmpty
             {
                 return .object(name)
             }
@@ -172,7 +172,7 @@ extension JSObject {
 
     /// A nil value marks an accessor. Apply the caller's limit in property order.
     package func inspectProperties(limit: Int = .max) -> [(name: String, value: JSValue?)] {
-        guard proxy == nil else { return [] }
+        guard !isProxy else { return [] }
         let count = max(0, limit)
         var result: [(String, JSValue?)] = []
         for (i, value) in elements.prefix(count).enumerated() {

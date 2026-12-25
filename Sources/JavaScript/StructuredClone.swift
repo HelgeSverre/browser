@@ -416,7 +416,7 @@ final class JSStructuredCloneSerializer {
         guard records.count < limits.maximumNodes else {
             throw JSStructuredCloneError.maximumNodeCountExceeded
         }
-        guard object.proxy == nil, object.callable == nil, !(object.hostState is any JSHostTransferable)
+        guard !object.isProxy, !object.isCallable, !(object.hostState is any JSHostTransferable)
         else {
             throw JSStructuredCloneError.unsupportedValue
         }

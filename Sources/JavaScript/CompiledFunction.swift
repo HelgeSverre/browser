@@ -508,8 +508,10 @@ extension JSInterpreter {
         let token = Unmanaged.passUnretained(code).toOpaque()
         setStaticLayout(scope, raw: token)
         if !code.isArrow {
-            if node.usesFunctionObject || node.isMethod { scope.function = function }
-            if node.usesFunctionObject { scope.newTarget = newTarget }
+            if node.usesFunctionObject {
+                scope.function = function
+                scope.newTarget = newTarget
+            }
             if code.needsReceiver { scope.thisValue = this }
         }
         if !layout.isEmpty { scope.install(layout, token: token) }

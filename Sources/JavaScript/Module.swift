@@ -387,11 +387,7 @@ package final class JSModuleGraph {
                 guard let target = try resolved(importedName, from: target) else {
                     throw JSError.syntax("module does not export '\(importedName)'")
                 }
-                scope.bindings[entry.localName] = JSScope.Binding(
-                    value: .undefined,
-                    mutable: false,
-                    imported: target
-                )
+                scope.declareImport(entry.localName, of: target)
             case .namespace:
                 scope.bindings[entry.localName] = JSScope.Binding(
                     value: .object(try namespace(for: target)),
@@ -404,9 +400,7 @@ package final class JSModuleGraph {
         return record
     }
 
-    private func resolved(_ name: String, from record: JSModuleRecord) throws -> (
-        scope: JSScope, name: String
-    )? {
+    private func resolved(_ name: String, from record: JSModuleRecord) throws -> JSScope.ImportTarget? {
         var seen: Set<ExportResolutionKey> = []
         return try resolved(name, from: record, seen: &seen)
     }
@@ -415,7 +409,7 @@ package final class JSModuleGraph {
         _ name: String,
         from record: JSModuleRecord,
         seen: inout Set<ExportResolutionKey>
-    ) throws -> (scope: JSScope, name: String)? {
+    ) throws -> JSScope.ImportTarget? {
         try context.interpreter.checkStack()
         guard let identity = record.identity, let scope = record.scope else { return nil }
         guard
@@ -427,7 +421,7 @@ package final class JSModuleGraph {
             if case .local(let exportedName, let localName) = entry,
                 exportedName.utf16.elementsEqual(name.utf16)
             {
-                return (scope, localName)
+                return JSScope.ImportTarget(scope: scope, name: localName)
             }
             if case .indirect(let exportedName, let request, let importedName) = entry,
                 exportedName.utf16.elementsEqual(name.utf16),
@@ -447,11 +441,11 @@ package final class JSModuleGraph {
                         mutable: false
                     )
                 }
-                return (scope, binding)
+                return JSScope.ImportTarget(scope: scope, name: binding)
             }
         }
         guard name != "default", record.state != .linking else { return nil }
-        var candidate: (scope: JSScope, name: String)?
+        var candidate: JSScope.ImportTarget?
         for case .all(let request) in record.exports {
             let target = try link(request, from: identity)
             guard let found = try resolved(name, from: target, seen: &seen) else {

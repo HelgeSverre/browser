@@ -85,6 +85,8 @@ extension JSInterpreter {
 
     func privateGet(_ base: JSValue, _ name: JSPrivateName) throws -> JSValue {
         guard case .object(let object) = base, let property = object.privateElements[name] else {
+            // The prototype of a host exception reads the attributes of the exception by such a name.
+            if case .object(let object) = base, let value = object.hostSlot(name) { return value }
             throw JSError.type("cannot read private member '#\(name.name)' of a value that does not have it")
         }
         switch property.slot {
@@ -208,7 +210,7 @@ extension JSInterpreter {
         let prototype = makeObject(prototype: prototypeParent)
         let constructor = makeFunction(node.constructor, scope: classScope)
         constructor.prototype = constructorParent
-        constructor.homeObject = prototype
+        if node.constructor.needsHomeObject { constructor.homeObject = prototype }
         constructor.defineOwn(
             "name",
             JSProperty(
@@ -248,7 +250,7 @@ extension JSInterpreter {
             var function: JSObject?
             if let body = member.function {
                 let created = makeFunction(body, scope: classScope)
-                created.homeObject = target
+                if body.needsHomeObject { created.homeObject = target }
                 function = created
             }
             if member.kind == .staticBlock {
