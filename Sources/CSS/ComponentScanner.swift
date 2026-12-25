@@ -259,15 +259,42 @@ enum CSSComponentScanner {
     static func strippingComments(_ text: String, separator: String = " ") -> String {
         let slice = text[...]
         guard containsCommentStart(slice.utf8) else { return text }
-        return String(strippingCommentsSlow(slice, separator: separator))
+        return String(strippingCommentsSlow(slice) { _, _ in separator })
     }
 
     static func strippingComments(_ text: Substring, separator: String = " ") -> Substring {
         guard containsCommentStart(text.utf8) else { return text }
-        return strippingCommentsSlow(text, separator: separator)[...]
+        return strippingCommentsSlow(text) { _, _ in separator }[...]
     }
 
-    private static func strippingCommentsSlow(_ text: Substring, separator: String) -> String {
+    /// CSS Syntax §4.3.2. A comment in a selector is no descendant combinator, but the tokens beside it
+    /// stay apart. No selector contains the slash that keeps them so.
+    static func strippingSelectorComments(_ text: Substring) -> Substring {
+        guard containsCommentStart(text.utf8) else { return text }
+        func isName(_ character: Character) -> Bool {
+            !character.isASCII || character.isLetter || character.isNumber || character == "-"
+                || character == "_"
+        }
+        return strippingCommentsSlow(text) { previous, next in
+            guard let previous, let next else { return "" }
+            let joins =
+                isName(previous) && (isName(next) || next == "\\" || next == "(")
+                || previous == "#" && (isName(next) || next == "\\")
+            return joins ? "/" : ""
+        }[...]
+    }
+
+    /// The text before the block of a rule.
+    static func rulePrelude(_ text: Substring) -> String {
+        let prelude = strippingComments(text).trimmingCSSWhitespace()
+        guard prelude.utf8.first != 0x40, containsCommentStart(text.utf8) else { return prelude }
+        return strippingSelectorComments(text).trimmingCSSWhitespace()
+    }
+
+    private static func strippingCommentsSlow(
+        _ text: Substring,
+        separator: (_ previous: Character?, _ next: Character?) -> String
+    ) -> String {
         let bytes = text.utf8
         let end = bytes.endIndex
         var result = ""
@@ -279,8 +306,8 @@ enum CSSComponentScanner {
             if let close = state.commentEnd {
                 result += text[start..<index]
                 if close == end { return result }
-                result += separator
                 index = bytes.index(after: close)
+                result += separator(result.last, index < end ? text[index] : nil)
                 start = index
                 state.commentEnd = nil
             } else {

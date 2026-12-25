@@ -99,7 +99,7 @@ final class CSSParser {
     }
 
     static func topLevelPrelude(_ source: Substring) -> String {
-        var prelude = CSSComponentScanner.strippingComments(source).trimmingCSSWhitespace()
+        var prelude = CSSComponentScanner.rulePrelude(source)
         while prelude.hasPrefix("<!--") || prelude.hasPrefix("-->") {
             prelude = prelude.dropFirst(prelude.hasPrefix("<!--") ? 4 : 3).trimmingCSSWhitespace()
         }
@@ -148,7 +148,7 @@ final class CSSParser {
             let prelude =
                 frame.depth == 0
                 ? Self.topLevelPrelude(text)
-                : CSSComponentScanner.strippingComments(text).trimmingCSSWhitespace()
+                : CSSComponentScanner.rulePrelude(text)
             var nextIndex = source.index(after: boundary)
             let isAtRule = prelude.utf8.first == 0x40
             let keyword = isAtRule ? String(prelude.prefix(6)).asciiLowercased : ""
