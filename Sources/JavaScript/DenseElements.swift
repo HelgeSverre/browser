@@ -128,12 +128,12 @@ struct JSDenseElements: RandomAccessCollection, MutableCollection {
 extension JSObject {
     /// Whether elements `0..<end` exist as plain data in `elements`, so that reading them runs no script.
     func hasDenseElements(upTo end: Double) -> Bool {
-        kind == .array && proxy == nil && end <= Double(elements.count)
+        kind == .array && !isProxy && end <= Double(elements.count)
     }
 
     /// Whether `CreateDataProperty` for `count` indexes from `position` on only extends `elements`.
     func acceptsDenseElements(_ count: Double, at position: Double) -> Bool {
-        kind == .array && proxy == nil && extensible && lengthWritable && !hasStoredNames
+        kind == .array && !isProxy && extensible && lengthWritable && !hasStoredNames
             && position == Double(elements.count) && position + count <= 4_294_967_295
     }
 

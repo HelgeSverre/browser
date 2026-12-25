@@ -545,7 +545,7 @@ extension JSInterpreter {
     func pristineArray(_ value: JSValue, reading count: Int) -> JSObject? {
         guard case .object(let array) = value,
             array.kind == .array,
-            array.proxy == nil,
+            !array.isProxy,
             array.prototype === arrayPrototype,
             !array.hasStoredSymbols,
             let arrayValues,
@@ -1293,7 +1293,7 @@ extension JSInterpreter {
                     guard case .object(let baseObject) = pointer.pointee.value,
                         let index = self.numericElementIndexBorrowed(key, in: scope)
                     else { return nil }
-                    if baseObject.kind == .array, baseObject.proxy == nil,
+                    if baseObject.kind == .array, !baseObject.isProxy,
                         index < baseObject.elements.count
                     {
                         return baseObject.elements[index]
@@ -1343,7 +1343,7 @@ extension JSInterpreter {
         {
             let borrowed: JSObject?? = withCachedIdentifierValue(identifier, in: scope) {
                 pointer -> JSObject? in
-                guard case .object(let baseObject) = pointer.pointee.value, baseObject.proxy == nil,
+                guard case .object(let baseObject) = pointer.pointee.value, !baseObject.isProxy,
                     baseObject.kind == .array,
                     let index = self.numericElementIndexBorrowed(keyExpr, in: scope),
                     index < baseObject.elements.count,
@@ -1840,7 +1840,7 @@ extension JSInterpreter {
                             let index = self.numericElementIndexBorrowed(keyExpression, in: scope),
                             let value = self.evaluatePureValue(expression, in: scope)
                         else { return nil }
-                        if baseObject.kind == .array, baseObject.proxy == nil,
+                        if baseObject.kind == .array, !baseObject.isProxy,
                             index < baseObject.elements.count
                         {
                             baseObject.elements[index] = value

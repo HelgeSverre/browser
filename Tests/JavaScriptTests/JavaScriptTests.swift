@@ -804,6 +804,48 @@ struct JavaScriptTests {
         }
     }
 
+    @Test("scripts read the attributes of a host exception through the getters of its prototype only")
+    func hostExceptionAttributes() throws {
+        let context = JSContext()
+        context.installHostException("HostError", attributes: [("code", { .string($0.name) })]) { _, _ in
+            (JSHostException("LimitError", "too long"), [:])
+        }
+        let result = try context.evaluate(
+            """
+            const error = new HostError(), names = Reflect.ownKeys(error);
+            let foreign;
+            try { Object.create(error).code; } catch (failure) { foreign = failure.name; }
+            [error.code, names.includes('code'), foreign].join();
+            """
+        )
+        #expect(result.description == "LimitError,false,TypeError")
+    }
+
+    @Test("a value that the host keeps for an object lives as long as the object, also in a cycle")
+    func hostSlotLifetime() throws {
+        let context = JSContext()
+        let slot = JSHostSlot("partner")
+        let other = JSHostSlot("partner")
+        weak var kept: JSObject?
+        do {
+            guard case .object(let owner) = try context.evaluate("globalThis.owner = { name: 'owner' }"),
+                case .object(let value) = try context.evaluate("({ owner })")
+            else {
+                Issue.record("expected objects")
+                return
+            }
+            slot[owner] = .object(value)
+            kept = value
+            #expect(other[owner] == nil)
+        }
+        context.collectCycles()
+        #expect(kept != nil)
+        #expect(try context.evaluate("Reflect.ownKeys(owner).join()").description == "name")
+        _ = try context.evaluate("owner = null")
+        context.collectCycles()
+        #expect(kept == nil)
+    }
+
     @Test("source and token budgets apply when requested")
     func hostileSourceLimits() throws {
         let smallSourceBudget = JSContext(limits: .init(maximumSourceLength: 4))
@@ -1326,6 +1368,8 @@ struct JavaScriptTests {
         arguments: [
             "const node = {}; node.self = node; return node",
             "const list = [1, 2]; list.push({ list }); return list",
+            "const owner = { method() { return super.toString() } }; return owner",
+            "const owner = {}; (function (value) { owner.arguments = arguments; return () => value })(owner); return owner",
             "function counter() { return counter.calls++ } counter.calls = 0; return counter",
             "class Pair { #twin = this; index = new Map([[this, new Set([this])]]) } return new Pair",
             "const key = {}; key.cache = new WeakMap([[key, key]]); return key",

@@ -735,7 +735,7 @@ public final class JSContext {
         func setDefaults(_ object: JSObject, _ exception: JSHostException) {
             parent?.initialize(object, exception)
             for (key, read) in slots {
-                object.privateElements[key] = .constant(read(exception))
+                object.setHostSlot(key, read(exception))
             }
         }
 
@@ -755,7 +755,7 @@ public final class JSContext {
             let (exception, values) = try initialize(arguments, vm.toString)
             let instance = make(vm, exception, instancePrototype)
             for (key, _) in slots {
-                if let value = values[key.name] { instance.privateElements[key] = .constant(value) }
+                if let value = values[key.name] { instance.setHostSlot(key, value) }
             }
             return .object(instance)
         }

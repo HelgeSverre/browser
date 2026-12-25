@@ -799,7 +799,7 @@ final class JSInterpreter {
         guard let index = integerElementIndex(key) else { return nil }
         switch base {
         case .object(let object):
-            if object.proxy != nil { return nil }
+            if object.isProxy { return nil }
             if object.kind == .array, index < object.elements.count { return object.elements[index] }
             if object.kind == .typedArray, let view = object.typedArray {
                 guard !view.isOutOfBounds, index < view.length else { return .undefined }
@@ -822,7 +822,7 @@ final class JSInterpreter {
 
     /// Returns nil when the ordinary property path must handle the assignment.
     func fastPutElement(_ base: JSValue, _ key: JSValue, _ value: JSValue) throws -> Bool? {
-        guard let index = integerElementIndex(key), case .object(let object) = base, object.proxy == nil
+        guard let index = integerElementIndex(key), case .object(let object) = base, !object.isProxy
         else { return nil }
         if object.kind == .array, index < object.elements.count {
             object.elements[index] = value
@@ -1449,7 +1449,7 @@ final class JSInterpreter {
 
     func lengthOfArrayLike(_ object: JSObject) throws -> Double {
         if object.kind == .array { return Double(object.arrayLength) }
-        if object.proxy == nil, object.kind == .ordinary || object.kind == .arguments,
+        if !object.isProxy, object.kind == .ordinary || object.kind == .arguments,
             let value = object.storedData(packed: .length)
         {
             return try toLength(value)
@@ -1462,7 +1462,7 @@ final class JSInterpreter {
     /// the ordinary property path to decide.
     @inline(__always)
     func fastArrayLikeElement(_ object: JSObject, index: Int) throws -> JSValue? {
-        guard object.proxy == nil else { return nil }
+        guard !object.isProxy else { return nil }
         switch object.kind {
         case .array:
             return index < object.elements.count ? object.elements[index] : nil

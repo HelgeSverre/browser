@@ -19,7 +19,7 @@ extension JSInterpreter {
 
     /// `Set(O, "length", length, true)`. Storing the length that an array already has changes nothing.
     func setLength(_ object: JSObject, _ length: Double) throws {
-        if object.kind == .array, object.proxy == nil, object.lengthWritable,
+        if object.kind == .array, !object.isProxy, object.lengthWritable,
             Double(object.arrayLength) == length
         {
             return

@@ -592,7 +592,7 @@ extension JSInterpreter {
         while let candidate = current {
             if candidate === target { return false }
             // The search for a cycle ends at a proxy, whose prototype is not a stored value.
-            if candidate.proxy != nil { break }
+            if candidate.isProxy { break }
             current = self.prototype(of: candidate)
         }
         target.usesIntrinsicPrototype = false
@@ -629,7 +629,7 @@ extension JSInterpreter {
         guard try preventExtensions(object) else {
             throw JSError.type("cannot prevent extensions of this object")
         }
-        if object.proxy != nil {
+        if object.isProxy {
             for key in try ownPropertyKeys(object) {
                 try step()
                 var descriptor = JSPropertyDescriptor(configurable: false)

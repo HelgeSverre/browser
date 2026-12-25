@@ -85,6 +85,8 @@ extension JSInterpreter {
 
     func privateGet(_ base: JSValue, _ name: JSPrivateName) throws -> JSValue {
         guard case .object(let object) = base, let property = object.privateElements[name] else {
+            // The prototype of a host exception reads the attributes of the exception by such a name.
+            if case .object(let object) = base, let value = object.hostSlot(name) { return value }
             throw JSError.type("cannot read private member '#\(name.name)' of a value that does not have it")
         }
         switch property.slot {

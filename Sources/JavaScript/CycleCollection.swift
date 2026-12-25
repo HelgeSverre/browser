@@ -358,19 +358,13 @@ extension Dictionary {
 extension JSObject: JSReferenceHolder {
     package func visitReferences(_ graph: inout JSReferenceGraph) {
         graph.visit(prototype)
-        graph.visit(homeObject)
         graph.visit(lazyPrototypeBase)
-        graph.visit(parameterScope)
-        graph.visit(primitive)
+        extra?.visitReferences(&graph)
         if !elements.isEmpty {
             elements.claimStorage()
             for element in elements { graph.visit(element) }
         }
         visitStored(&graph)
-        if !privateElements.isEmpty {
-            privateElements.claimStorage()
-            for property in privateElements.values { graph.visit(property) }
-        }
         switch callable {
         case .user(_, let scope): graph.visit(scope)
         case .bound(let target, let thisValue, var arguments):
@@ -383,7 +377,6 @@ extension JSObject: JSReferenceHolder {
             callable = .bound(target: target, thisValue: thisValue, arguments: arguments)
         case .host, .builtin, .proxy, nil: break
         }
-        if let hostState, let record = hostState as? any JSReferenceHolder { graph.visit(record: record) }
         if let captures { graph.visit(record: captures) }
         switch builtinSlots {
         case .numberFormat(let state): graph.visit(state.boundFormat)
@@ -399,10 +392,10 @@ extension JSObject: JSReferenceHolder {
         case .dataView(let state): graph.visit(record: state)
         case .iteratorHelper(let state): graph.visit(record: state)
         case .wrappedIterator(let state): graph.visit(record: state)
-        case .arrayBuffer, .dateTimeFormat, .weakRef, nil: break
+        case .typedArray(let state): graph.visit(record: state)
+        case .proxy(let state): graph.visit(record: state)
+        case .arrayBuffer, .dateTimeFormat, .weakRef, .regExp, nil: break
         }
-        graph.visit(record: typedArray)
-        graph.visit(record: proxy)
     }
 }
 

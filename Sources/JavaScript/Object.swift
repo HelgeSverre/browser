@@ -198,9 +198,6 @@ public final class JSObject: CustomStringConvertible {
         case dataView
     }
 
-    let kind: Kind
-    /// Assigned by native constructors. A script can change both the prototype
-    /// and the name of an error without changing its original class.
     enum NativeError: String {
         case syntax = "SyntaxError"
         case reference = "ReferenceError"
@@ -211,15 +208,30 @@ public final class JSObject: CustomStringConvertible {
         case aggregate = "AggregateError"
         case suppressed = "SuppressedError"
     }
-    var nativeError: NativeError?
-    /// Intrinsic prototypes are retained by the interpreter, so releasing a
-    /// reference to one cannot trigger nested object destruction.
-    var isIntrinsicPrototype = false
-    /// ECMAScript B.3.6, the [[IsHTMLDDA]] slot: the object acts like `undefined` in conditions,
-    /// `typeof` and loose comparisons.
-    var isHTMLDDA = false
-    /// The position that the cycle pass `graphPass` gave this object. The fields above and
-    /// this one share a word, which keeps the object the size it had without them.
+
+    struct Flags: OptionSet {
+        let rawValue: UInt16
+        static let lengthWritable = Flags(rawValue: 1)
+        /// ECMAScript B.3.6, the [[IsHTMLDDA]] slot: the object acts like `undefined` in conditions,
+        /// `typeof` and loose comparisons.
+        static let htmlDDA = Flags(rawValue: 2)
+        static let usesIntrinsicPrototype = Flags(rawValue: 4)
+        static let refusesPrivateElements = Flags(rawValue: 8)
+        static let weakCollectionIsSet = Flags(rawValue: 16)
+        /// The interpreter retains the object, so releasing a reference to it cannot trigger nested
+        /// object destruction.
+        static let permanent = Flags(rawValue: 32)
+    }
+
+    let kind: Kind
+    /// Shares the word of `kind`.
+    var forwarding = Forwarding.none
+    private var flags: Flags = .lengthWritable
+    /// The identity of `shape`, or 0 while a cache must not remember where this object has a property.
+    private(set) var shapeID: UInt32 = 0
+    private(set) var slotClass: UInt8 = 0
+    private var lazyBuiltinLength: UInt16 = 0
+    /// The position that the cycle pass `graphPass` gave this object.
     var graphPosition: Int32 = 0
     var graphPass: UInt64 = 0
     private(set) var realm: JSRealm?
@@ -233,15 +245,25 @@ public final class JSObject: CustomStringConvertible {
             previous?.release()
         }
     }
-    private var hostProperties: HostProperties? {
-        didSet { refreshShapeID() }
-    }
-    /// Internal data for a native wrapper, independent of its mutable JavaScript prototype.
-    package var hostState: AnyObject?
     /// HostEnsureCanAddPrivateElement allows an exotic host object to reject private brands.
-    package var allowsPrivateElements = true
+    package var allowsPrivateElements: Bool {
+        get { !flags.contains(.refusesPrivateElements) }
+        set { setFlag(.refusesPrivateElements, !newValue) }
+    }
+    var isIntrinsicPrototype: Bool {
+        get { flags.contains(.permanent) }
+        set { setFlag(.permanent, newValue) }
+    }
+    var isHTMLDDA: Bool {
+        get { flags.contains(.htmlDDA) }
+        set { setFlag(.htmlDDA, newValue) }
+    }
 
-    private final class LazyPropertyTable {
+    private func setFlag(_ flag: Flags, _ isSet: Bool) {
+        if isSet { flags.insert(flag) } else { flags.remove(flag) }
+    }
+
+    final class LazyPropertyTable {
         let schema: JSLazyPropertySchema
         let sequenceBase: Int32
         /// Bitset of slots resolved (materialized or deleted).
@@ -271,7 +293,7 @@ public final class JSObject: CustomStringConvertible {
         }
     }
 
-    private final class HostProperties {
+    final class HostProperties {
         let keys: (() -> [String])?
         let value: ((String) -> JSValue?)?
         let writable: Bool
@@ -345,21 +367,20 @@ public final class JSObject: CustomStringConvertible {
     var hostOperations: HostOperations? { hostProperties?.operations }
 
     /// Objects created by the host inherit from the intrinsic prototype of the context that reads them.
-    var usesIntrinsicPrototype = false {
-        didSet { refreshShapeID() }
+    var usesIntrinsicPrototype: Bool {
+        get { flags.contains(.usesIntrinsicPrototype) }
+        set {
+            setFlag(.usesIntrinsicPrototype, newValue)
+            refreshShapeID()
+        }
     }
     /// The keys, attributes and slots of the stored properties.
     private(set) var shape: JSShape
     /// The values. If there is a buffer, the first `shape.slotCount` slots of it are initialized.
     /// Without one, every slot belongs to a lazy property.
     private var slots: UnsafeMutablePointer<JSValue>?
-    /// The identity of `shape`, or 0 while a cache must not remember where this object has a property.
-    private(set) var shapeID: UInt32 = 0
-    private(set) var slotClass: UInt8 = 0
-    /// Private fields, methods and accessors. Methods are data properties that are not writable.
-    var privateElements = [JSPrivateName: JSProperty]()
-    /// The time value of a `Date`.
-    package internal(set) var dateValue: Double?
+    /// The values that few objects have.
+    var extra: JSObjectExtra?
     /// A built-in constructor creates one of these records. Sharing a discriminated
     /// slot avoids reserving a pointer per built-in on every plain object and closure.
     enum BuiltinSlots {
@@ -379,11 +400,18 @@ public final class JSObject: CustomStringConvertible {
         case promise(JSPromise)
         case iteratorHelper(JSIteratorHelper)
         case wrappedIterator(JSIteratorRecord)
+        case regExp(JSRegExpState)
+        case typedArray(JSTypedArray)
+        case proxy(JSProxy)
     }
 
     private(set) var builtinSlots: BuiltinSlots? {
         willSet {
-            assert(builtinSlots == nil || newValue == nil, "a built-in record is already installed")
+            // `RegExp.prototype.compile` gives an object another pattern.
+            assert(
+                builtinSlots == nil || newValue == nil || regExp != nil,
+                "a built-in record is already installed"
+            )
         }
     }
 
@@ -409,7 +437,13 @@ public final class JSObject: CustomStringConvertible {
         }
         set { builtinSlots = newValue.map(BuiltinSlots.intl) }
     }
-    var regExp: JSRegExpState?
+    var regExp: JSRegExpState? {
+        get {
+            if case .regExp(let record) = builtinSlots { return record }
+            return nil
+        }
+        set { builtinSlots = newValue.map(BuiltinSlots.regExp) }
+    }
     var regExpIteration: JSRegExpIteration? {
         get {
             if case .regExpIteration(let record) = builtinSlots { return record }
@@ -442,7 +476,14 @@ public final class JSObject: CustomStringConvertible {
     }
     /// The backing range for an integer-indexed typed array.
     var typedArray: JSTypedArray? {
-        didSet { refreshShapeID() }
+        get {
+            if case .typedArray(let record) = builtinSlots { return record }
+            return nil
+        }
+        set {
+            builtinSlots = newValue.map(BuiltinSlots.typedArray)
+            refreshShapeID()
+        }
     }
     /// The backing range for a DataView.
     var dataView: JSDataView? {
@@ -462,10 +503,11 @@ public final class JSObject: CustomStringConvertible {
     }
     /// The dense prefix of an array. Indexes past it are stored properties.
     var elements = JSDenseElements()
-    var lengthWritable = true
     var arrayLength = 0
-    /// The `[[BooleanData]]`, `[[NumberData]]` or `[[StringData]]` of a wrapper object.
-    var primitive: JSValue?
+    var lengthWritable: Bool {
+        get { flags.contains(.lengthWritable) }
+        set { setFlag(.lengthWritable, newValue) }
+    }
     var callable: JSCallable?
     /// Non-owning mirrors of a `.user` callable's node and closure for the call fast path.
     var userNodeRaw: UnsafeMutableRawPointer?
@@ -481,11 +523,7 @@ public final class JSObject: CustomStringConvertible {
         /// `Reflect.apply`.
         case reflectApply
     }
-    /// Shares the padding before `lazyBuiltinLength`.
-    var forwarding = Forwarding.none
-    private var lazyBuiltinLength: UInt16 = 0
     var lazyPrototypeBase: JSObject?
-    private var lazyFunctionNameValue: JSString?
     private static let lazyLengthKey: JSString = "length"
     private static let lazyNameKey: JSString = "name"
     private static let lazyPrototypeKey: JSString = "prototype"
@@ -505,7 +543,7 @@ public final class JSObject: CustomStringConvertible {
     }
 
     @inline(__always) private func lazyNameValue() -> JSString? {
-        if let override = lazyFunctionNameValue { return override }
+        if let override = extra?.functionName { return override }
         if let node = lazyUserFunctionNode {
             return JSString(node.name ?? node.inferredName ?? "")
         }
@@ -586,7 +624,7 @@ public final class JSObject: CustomStringConvertible {
     /// Drops what only the value of a lazy property needs, once the property has another value or is
     /// deleted.
     private func forgetLazyValue(of key: JSShapeKey) {
-        if key == .string(Self.lazyNameKey) { lazyFunctionNameValue = nil }
+        if key == .string(Self.lazyNameKey) { extra?.functionName = nil }
         if key == .string(Self.lazyPrototypeKey) { lazyPrototypeBase = nil }
     }
 
@@ -594,7 +632,7 @@ public final class JSObject: CustomStringConvertible {
         guard shape.flags.contains(.hasLazy), let index = shape.index(of: .string(Self.lazyNameKey)),
             shape.property(at: index).attributes.contains(.lazy)
         else { return false }
-        lazyFunctionNameValue = name
+        ensureExtra().functionName = name
         return true
     }
 
@@ -696,13 +734,6 @@ public final class JSObject: CustomStringConvertible {
     /// The script values a builtin function works with. Its closure reaches them through this
     /// record, which the cycle pass can enumerate, and holds no strong reference of its own.
     var captures: (any JSReferenceHolder)?
-    /// The `[[HomeObject]]` of a method, where its `super` references start their lookup. Set only for
-    /// a function that `needsHomeObject`.
-    var homeObject: JSObject?
-    /// The function environment whose parameters a non-strict arguments object mirrors.
-    var parameterScope: JSScope?
-    /// Maps an index key of a non-strict arguments object to the parameter it mirrors.
-    var mappedParameters = [Int: String]()
     /// The internal slots of an Array Iterator or String Iterator.
     var iteration: JSIterationState? {
         get {
@@ -734,7 +765,10 @@ public final class JSObject: CustomStringConvertible {
         }
         set { builtinSlots = newValue.map(BuiltinSlots.weakCollection) }
     }
-    var weakCollectionIsSet = false
+    var weakCollectionIsSet: Bool {
+        get { flags.contains(.weakCollectionIsSet) }
+        set { setFlag(.weakCollectionIsSet, newValue) }
+    }
     /// The `[[WeakRefTarget]]` slot of a WeakRef.
     var weakRef: JSWeakRef? {
         get {
@@ -761,12 +795,25 @@ public final class JSObject: CustomStringConvertible {
     }
     /// Set for a proxy exotic object, which stores no properties of its own.
     var proxy: JSProxy? {
-        didSet { refreshShapeID() }
+        get {
+            if case .proxy(let record) = builtinSlots { return record }
+            return nil
+        }
+        set {
+            builtinSlots = newValue.map(BuiltinSlots.proxy)
+            refreshShapeID()
+        }
+    }
+
+    @inline(__always)
+    var isProxy: Bool {
+        if case .proxy = builtinSlots { return true }
+        return false
     }
 
     /// An array whose elements all are plain data in `elements` and whose length can change.
     var isPlainArray: Bool {
-        kind == .array && proxy == nil && !hasStoredNames && lengthWritable && elements.count == arrayLength
+        kind == .array && !isProxy && !hasStoredNames && lengthWritable && elements.count == arrayLength
     }
 
     deinit {
@@ -777,12 +824,10 @@ public final class JSObject: CustomStringConvertible {
             if case .object = value { return true }
             return false
         }
-        if privateElements.isEmpty, mappedParameters.isEmpty,
-            homeObject == nil, parameterScope == nil, hostState == nil, captures == nil,
-            builtinSlots == nil, hostProperties == nil, typedArray == nil, proxy == nil,
+        if captures == nil, builtinSlots == nil, extra == nil || extra!.holdsNoReferences,
             prototype == nil || prototype!.isIntrinsicPrototype,
             lazyPrototypeBase == nil || lazyPrototypeBase!.isIntrinsicPrototype,
-            primitive.map(holdsObject) != true, !elements.contains(where: holdsObject)
+            !elements.contains(where: holdsObject)
         {
             if callable != nil || storedValues.contains(where: holdsObject) {
                 JSRelease.discardProperties(of: self)
@@ -800,7 +845,7 @@ public final class JSObject: CustomStringConvertible {
     public init() {
         kind = .ordinary
         shape = JSShapeTable.detachedRoot(.ordinary)
-        usesIntrinsicPrototype = true
+        flags.insert(.usesIntrinsicPrototype)
     }
 
     package convenience init(prototype: JSObject?) {
@@ -829,7 +874,7 @@ public final class JSObject: CustomStringConvertible {
     init(hostFunction name: String, length: Int, body: @escaping ([JSValue]) throws -> JSValue) {
         kind = .function
         shape = JSShapeTable.detachedRoot(.function)
-        self.usesIntrinsicPrototype = true
+        flags.insert(.usesIntrinsicPrototype)
         self.callable = .builtin(
             { interpreter, _, arguments, _ in try interpreter.callHost(body, arguments: arguments) },
             constructs: false,
@@ -882,7 +927,7 @@ public final class JSObject: CustomStringConvertible {
     package func inheritsStoredProperty(_ name: String) -> Bool {
         let key = JSString(name)
         var current = prototype
-        while let holder = current, holder.proxy == nil {
+        while let holder = current, !holder.isProxy {
             if holder.shape.index(of: .string(key)) != nil || holder.hasUnresolvedLazyProperty(key) {
                 return true
             }
@@ -1179,7 +1224,8 @@ public final class JSObject: CustomStringConvertible {
             arrayLength = max(arrayLength, index + 1)
         }
         setStored(.string(key), property, origin: origin)
-        if !mappedParameters.isEmpty, let index = JSObject.arrayIndex(key), let name = mappedParameters[index]
+        if extra != nil, !mappedParameters.isEmpty, let index = JSObject.arrayIndex(key),
+            let name = mappedParameters[index]
         {
             if case .data(let value) = property.slot {
                 _ = parameterScope?.withBinding(named: name) { $0.value = value }
@@ -1202,7 +1248,7 @@ public final class JSObject: CustomStringConvertible {
             return
         }
         removeStored(.string(key))
-        if let index = JSObject.arrayIndex(key) { mappedParameters[index] = nil }
+        if extra != nil, let index = JSObject.arrayIndex(key) { mappedParameters[index] = nil }
     }
 
     /// Moves dense elements from `index` onwards into stored properties.
@@ -1289,15 +1335,12 @@ public final class JSObject: CustomStringConvertible {
 
     /// Drops every reference this object holds so that reference cycles in its graph can be freed.
     package func releaseReferences() {
-        // Fields with an observer are written only when they hold something: most objects hold none,
-        // and a realm releases all of its objects at once.
-        if hostProperties != nil { hostProperties = nil }
-        hostState = nil
         let storedValues = StoredValues(taking: self)
+        let previousExtra = extra
+        extra = previousExtra?.withoutReferences
         shape = JSShapeTable.detachedRoot(kind.shapeClass)
         refreshShapeID()
         storedValues.destroy()
-        privateElements = [:]
         elements = JSDenseElements()
         prototype = nil
         callable = nil
@@ -1305,21 +1348,15 @@ public final class JSObject: CustomStringConvertible {
         userClosureRaw = nil
         lazyBuiltinLength = 0
         lazyPrototypeBase = nil
-        lazyFunctionNameValue = nil
         captures = nil
-        homeObject = nil
-        primitive = nil
-        parameterScope = nil
-        if typedArray != nil { typedArray = nil }
         collection?.removeAll()
         weakCollection?.removeAll()
         weakRef?.clear()
         finalizationRegistry?.releaseReferences()
         dateTimeFormat?.releaseReferences()
         promise?.releaseReferences()
-        builtinSlots = nil
-        if proxy != nil { proxy = nil }
-        mappedParameters = [:]
+        if builtinSlots != nil { builtinSlots = nil }
+        withExtendedLifetime(previousExtra) {}
     }
 }
 
@@ -1819,10 +1856,10 @@ extension JSObject {
     /// Whether a cache may remember where objects with this shape have a property. Every property that
     /// this reads has an observer which refreshes `shapeID`.
     private var isCacheable: Bool {
-        proxy == nil && !usesIntrinsicPrototype && realm != nil && hostProperties?.value == nil
+        !flags.contains(.usesIntrinsicPrototype) && !isProxy && realm != nil && hostProperties?.value == nil
     }
 
-    private func refreshShapeID() { shapeID = isCacheable ? shape.id : 0 }
+    func refreshShapeID() { shapeID = isCacheable ? shape.id : 0 }
 
     /// The identity of the shape for a cache that is about to store it, or nil if it must not.
     ///
@@ -2027,7 +2064,7 @@ extension JSObject {
         guard let index = shape.index(of: key) else { return nil }
         if case .string(let name) = key {
             guard exposesStored(name.packedASCII) else { return nil }
-        } else if proxy != nil {
+        } else if isProxy {
             return nil
         }
         return shape.property(at: index)
@@ -2107,7 +2144,7 @@ extension JSObject {
     /// `packed` is the packed form of the name, or nil when it has none.
     @inline(__always)
     private func exposesStored(_ packed: PackedASCII?) -> Bool {
-        guard proxy == nil else { return false }
+        guard !isProxy else { return false }
         if storesIntegerNames { return true }
         // A name without a packed form is no index and not `length`.
         guard let packed else { return shape.kindClass != .typedArray }
@@ -2135,7 +2172,7 @@ extension JSObject {
 
     /// Whether a string key that is not stored is not an own property either.
     var storesEveryNamedProperty: Bool {
-        proxy == nil && storesIntegerNames && hostProperties?.value == nil && hostProperties?.lazy == nil
+        !isProxy && storesIntegerNames && hostProperties?.value == nil && hostProperties?.lazy == nil
     }
 
     /// Whether the object has an own property. Nil when the ordinary property machinery must decide.
@@ -2419,45 +2456,28 @@ extension JSObject {
     /// same constant depth.
     struct Remains {
         private var storedValues: StoredValues
-        var privateElements = [JSPrivateName: JSProperty]()
         var elements = JSDenseElements()
-        private var hostProperties: HostProperties?
         var prototype: JSObject?
-        var homeObject: JSObject?
-        var primitive: JSValue?
         var callable: JSCallable?
-        var parameterScope: JSScope?
-        var hostState: AnyObject?
+        var extra: JSObjectExtra?
         var captures: (any JSReferenceHolder)?
         var builtinSlots: BuiltinSlots?
-        var typedArray: JSTypedArray?
-        var proxy: JSProxy?
 
         /// Takes the references out of `object`. Returns nil for an object that holds none.
         init?(taking object: JSObject) {
             guard
-                object.slots != nil || !object.privateElements.isEmpty || !object.elements.isEmpty
-                    || object.prototype != nil || object.homeObject != nil || object.primitive != nil
-                    || object.callable != nil || object.parameterScope != nil
-                    || object.hostState != nil || object.captures != nil
-                    || object.builtinSlots != nil || object.hostProperties != nil
-                    || object.typedArray != nil || object.proxy != nil
+                object.slots != nil || !object.elements.isEmpty || object.prototype != nil
+                    || object.callable != nil || object.extra != nil || object.captures != nil
+                    || object.builtinSlots != nil
             else { return nil }
             storedValues = StoredValues(taking: object)
-            swap(&privateElements, &object.privateElements)
             swap(&elements, &object.elements)
             prototype = object.prototypeRef?.takeRetainedValue()
             object.prototypeRef = nil
-            swap(&homeObject, &object.homeObject)
-            swap(&primitive, &object.primitive)
             swap(&callable, &object.callable)
-            swap(&parameterScope, &object.parameterScope)
-            swap(&hostState, &object.hostState)
+            swap(&extra, &object.extra)
             swap(&captures, &object.captures)
-            swap(&hostProperties, &object.hostProperties)
             swap(&builtinSlots, &object.builtinSlots)
-            swap(&typedArray, &object.typedArray)
-            swap(&proxy, &object.proxy)
         }
 
         /// Releases the stored values, which nothing does when this value goes away.

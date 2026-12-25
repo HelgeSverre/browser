@@ -328,10 +328,7 @@ package struct JSHostSlot: Sendable {
     }
 
     package subscript(_ object: JSObject) -> JSValue? {
-        get {
-            guard case .data(let value) = object.privateElements[key]?.slot else { return nil }
-            return value
-        }
-        nonmutating set { object.privateElements[key] = newValue.map(JSProperty.constant) }
+        get { object.hostSlot(key) }
+        nonmutating set { object.setHostSlot(key, newValue) }
     }
 }
