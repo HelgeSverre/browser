@@ -1017,6 +1017,9 @@ private final class PaintPass {
         if let type = box.nativeCheckable {
             box.paintCheckable(type, in: bounds, commands: &result.displayList.commands)
         }
+        if case .shape(let shape) = box.markerContent {
+            box.paintMarker(shape, in: bounds, commands: &result.displayList.commands)
+        }
     }
 
     private func paintBoxContents(

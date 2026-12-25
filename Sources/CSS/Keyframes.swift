@@ -337,6 +337,7 @@ private let transitionShorthandMap: [String: [String]] = [
         "text-decoration-line", "text-decoration-style",
         "text-decoration-color", "text-decoration-thickness",
     ],
+    "list-style": listStyleLonghands,
     "scroll-margin": [
         "scroll-margin-top", "scroll-margin-right", "scroll-margin-bottom", "scroll-margin-left",
     ],

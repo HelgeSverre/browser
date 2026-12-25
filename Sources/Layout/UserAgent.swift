@@ -1,6 +1,7 @@
 /// Initial HTML presentation. Author declarations can override these rules.
 let userAgentCSS = """
-    html,body,article,aside,section,main,nav,header,footer,div,figure,figcaption,hgroup,address,pre,blockquote,form,fieldset,p,hr,h1,h2,h3,h4,h5,h6,ol,ul,li,dl,dt,dd,details,summary,center { display:block }
+    html,body,article,aside,section,main,nav,header,footer,div,figure,figcaption,hgroup,address,pre,blockquote,form,fieldset,p,hr,h1,h2,h3,h4,h5,h6,dir,menu,ol,ul,dl,dt,dd,details,summary,center { display:block }
+    li { display:list-item }
     base,head,link,meta,script,style,template,title { display:none }
     body { margin:8px }
     dialog { display:block; position:absolute; inset-inline-start:0; inset-inline-end:0; width:fit-content; height:fit-content; margin:auto; border:solid; padding:1em; background-color:white; color:black }
@@ -22,8 +23,17 @@ let userAgentCSS = """
     [dir=ltr i] { direction:ltr }
     [dir=rtl i] { direction:rtl }
     center { text-align:center }
-    p,ol,ul,dl,pre,blockquote { margin-top:1em; margin-bottom:1em }
-    ul,ol { padding-left:40px }
+    p,dir,menu,ol,ul,dl,pre,blockquote,figure { margin-top:1em; margin-bottom:1em }
+    :is(dir,dl,menu,ol,ul) dir,:is(dir,dl,menu,ol,ul) dl,:is(dir,dl,menu,ol,ul) menu,:is(dir,dl,menu,ol,ul) ol,:is(dir,dl,menu,ol,ul) ul { margin-top:0; margin-bottom:0 }
+    blockquote,figure { margin-left:40px; margin-right:40px }
+    dir,menu,ol,ul { padding-left:40px; counter-reset:list-item }
+    dir:dir(rtl),menu:dir(rtl),ol:dir(rtl),ul:dir(rtl) { padding-left:0; padding-right:40px }
+    ol { list-style-type:decimal }
+    dir,menu,ul { list-style-type:disc }
+    :is(dir,menu,ol,ul) dir,:is(dir,menu,ol,ul) menu,:is(dir,menu,ol,ul) ul { list-style-type:circle }
+    :is(dir,menu,ol,ul) :is(dir,menu,ol,ul) dir,:is(dir,menu,ol,ul) :is(dir,menu,ol,ul) menu,:is(dir,menu,ol,ul) :is(dir,menu,ol,ul) ul { list-style-type:square }
+    details > summary:first-of-type { display:list-item; counter-increment:list-item 0; list-style:disclosure-closed inside }
+    details[open] > summary:first-of-type { list-style-type:disclosure-open }
     dd { margin-left:40px }
     h1 { font-size:2em; margin-top:.67em; margin-bottom:.67em }
     h2 { font-size:1.5em; margin-top:.83em; margin-bottom:.83em }

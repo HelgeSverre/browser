@@ -1337,10 +1337,12 @@ struct ResourceLoadingTests {
                 .absent { background-image: url(absent.png) }
                 button:hover { background-image: url(hover.png) }
                 aside::before { background-image: url(generated.png) }
+                ul { list-style: url(marker.png) }
                 @media (min-width: 1000px) { .responsive { background-image: url(responsive.png) } }
                 .scripted { background-image: url(scripted.png) }
                 </style>
                 <div class="visible variable"></div><button></button><aside></aside><div class="responsive"></div><i></i>
+                <ul><li></ul>
                 <script>document.querySelector('i').className = 'scripted'</script>
                 """,
             url: URL(string: "https://resources.example.test/")!
@@ -1350,7 +1352,8 @@ struct ResourceLoadingTests {
         let requested = Set(ResourceSelectionProtocol.requested.withLock { $0 })
         #expect(
             requested == [
-                "custom.png", "visible.png", "hover.png", "generated.png", "responsive.png", "scripted.png",
+                "custom.png", "visible.png", "hover.png", "generated.png", "marker.png", "responsive.png",
+                "scripted.png",
             ]
         )
     }

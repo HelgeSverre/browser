@@ -1,0 +1,232 @@
+import CoreGraphics
+import CoreText
+import DOM
+import Foundation
+import Graphics
+import HTML
+import Layout
+import Testing
+
+/// CSS Lists 3. At 16px, Times has an ascent of 14px, which makes a bullet 5px wide and puts it 7px
+/// below the top of the line.
+@Suite("List markers and counters")
+struct ListMarkerTests {
+    private let base = "body { margin:0; font:16px Times } ul, ol { margin:0 }"
+
+    private func commands(
+        _ html: String,
+        css: String = "",
+        images: [String: CGImage] = [:]
+    ) -> [DrawCommand] {
+        LayoutEngine.render(
+            HTMLParser.parse("<body>\(html)</body>"),
+            css: base + css,
+            viewport: CGSize(width: 200, height: 200),
+            images: images
+        ).displayList.commands
+    }
+
+    /// The runs of text in reading order.
+    private func texts(_ commands: [DrawCommand]) -> [(text: String, color: Color, origin: CGPoint)] {
+        let texts = commands.compactMap { command -> (text: String, color: Color, origin: CGPoint)? in
+            guard case .text(let text, _, let color, let origin, _) = command,
+                !text.allSatisfy(\.isWhitespace)
+            else { return nil }
+            return (text, color, origin)
+        }
+        return texts.sorted { ($0.origin.y, $0.origin.x) < ($1.origin.y, $1.origin.x) }
+    }
+
+    /// The text on the page without its white space.
+    private func written(_ commands: [DrawCommand]) -> String {
+        String(texts(commands).map(\.text).joined().filter { !$0.isWhitespace })
+    }
+
+    private func fills(_ commands: [DrawCommand]) -> [CGRect] {
+        commands.compactMap {
+            if case .fill(let rect, Color(0, 0, 0, 1), _) = $0 { return rect }
+            return nil
+        }
+    }
+
+    @Test(arguments: [
+        ("<ol><li>a<li>b</ol>", "1.a2.b"),
+        ("<ol start=-1><li>a<li>b</ol>", "-1.a0.b"),
+        ("<ol><li>a<li value=7>b<li>c</ol>", "1.a7.b8.c"),
+        ("<ol reversed><li>a<li>b<li>c</ol>", "3.a2.b1.c"),
+        ("<ol reversed start=9><li>a<li>b</ol>", "9.a8.b"),
+        ("<ol reversed><li>a<li value=7>b<li>c</ol>", "8.a7.b6.c"),
+        ("<ol><li>a<ol><li>b<li>c</ol><li>d</ol>", "1.a1.b2.c2.d"),
+        ("<ol><li>a<li hidden>b<li>c</ol>", "1.a2.c"),
+        ("<ol><li>a</ol><ol><li>b</ol>", "1.a1.b"),
+        ("<ol><li>a<div><li>b</div><li>c</ol>", "1.a2.b3.c"),
+        ("<ol type=A start=27><li>a<li type=i>b</ol>", "AA.axxviii.b"),
+        ("<menu style='list-style:decimal'><li>a</menu>", "1.a"),
+    ])
+    func itemsAreNumbered(html: String, expected: String) {
+        #expect(written(commands(html)) == expected)
+    }
+
+    @Test(arguments: [
+        ("counter-reset:section 4; counter-increment:section", "counter(section)", "5a5b"),
+        ("counter-reset:section 4", "counter(section) counter(other, lower-roman)", "40a40b"),
+        ("counter-increment:section", "counter(section, upper-alpha)", "AaBb"),
+        ("counter-reset:section; counter-set:section 3", "'<' counter(section, none) '>'", "<>a<>b"),
+    ])
+    func countersShowInGeneratedContent(changes: String, content: String, expected: String) {
+        let css = "p { \(changes) } p::before { content:\(content) }"
+        #expect(written(commands("<p>a</p><p>b</p>", css: css)) == expected)
+    }
+
+    @Test func nestedCountersAreJoined() {
+        let html = "<ol><li>a<ol><li>b<li>c<ol><li>d</ol></ol><li>e</ol>"
+        let css = "li::marker { content:counters(list-item, '.') ')' }"
+        #expect(written(commands(html, css: css)) == "1)a1.1)b1.2)c1.2.1)d2)e")
+    }
+
+    @Test func countersContinueAroundAndInsideQueryContainers() {
+        let html = "<ol><li>a<li class=c>b<p>x</p><p>y</p><li>d</ol>"
+        let css = """
+            .c { container-type:inline-size; counter-reset:part }
+            p { counter-increment:part }
+            @container (min-width:50px) { p::before { content:counter(list-item) '-' counter(part) } }
+            """
+        #expect(written(commands(html, css: css)) == "1.a2.b2-1x2-2y3.d")
+    }
+
+    @Test(
+        arguments: [
+            ("outside", "ltr", CGRect(x: 24, y: 7, width: 5, height: 5), 40),
+            ("inside", "ltr", CGRect(x: 40, y: 7, width: 5, height: 5), 62),
+            ("outside", "rtl", CGRect(x: 171, y: 7, width: 5, height: 5), nil),
+        ] as [(String, String, CGRect, CGFloat?)]
+    )
+    func bulletsStandBesideTheFirstLine(
+        position: String,
+        direction: String,
+        bullet: CGRect,
+        text: CGFloat?
+    ) {
+        let result = commands(
+            "<ul dir=\(direction)><li>a</ul>",
+            css: "ul { list-style-position:\(position) }"
+        )
+        #expect(fills(result) == [bullet])
+        if let text { #expect(texts(result).first?.origin.x == text) }
+    }
+
+    @Test func nestedListsUseOtherShapes() {
+        let result = commands("<ul><li>a<ul><li>b<ul><li>c</ul></ul></ul>")
+        let circles = result.filter { if case .stroke = $0 { return true } else { return false } }
+        #expect(circles.count == 1)
+        let square = result.contains {
+            if case .fill(let rect, _, let radii) = $0 { return rect.width == 5 && radii == .zero }
+            return false
+        }
+        #expect(square)
+    }
+
+    @Test(arguments: [
+        "", "li::marker { font-size:32px }", "li { line-height:40px } li::marker { line-height:10px }",
+        "p { margin-top:30px }", "li { padding-top:9px; border-top:3px solid red }",
+    ])
+    func outsideMarkersShareTheBaselineOfTheFirstLine(css: String) throws {
+        for content in ["a", "<p>a</p>", "<section><p>a</p></section>"] {
+            let result = texts(commands("<ol><li>\(content)</ol>", css: "p { margin:0 }" + css))
+            let marker = try #require(result.first)
+            let text = try #require(result.last)
+            #expect(marker.text.hasPrefix("1") && text.text == "a")
+            #expect(marker.origin.y == text.origin.y, "\(content)")
+            #expect(marker.origin.x < 40 && text.origin.x == 40)
+        }
+    }
+
+    @Test(arguments: ["outside", "inside"])
+    func anEmptyItemHasRoomForItsMarker(position: String) throws {
+        let result = texts(
+            commands("<ol><li><li>b</ol>", css: "li { line-height:30px; list-style-position:\(position) }")
+        )
+        #expect(result.count == 3)
+        #expect(result[1].origin.y - result[0].origin.y == 30)
+        let bare = commands("<ol><li><li>b</ol>", css: "ol { list-style:none } li { line-height:30px }")
+        #expect(texts(bare).first?.origin.y == result[0].origin.y)
+    }
+
+    @Test func markerRulesSetItsContentColorAndFont() throws {
+        let css = """
+            li { color:blue; text-decoration:underline }
+            li::marker { content:counter(list-item) ') '; color:red; font-size:20px; margin:50px }
+            .plain::marker { content:none }
+            """
+        let result = commands("<ol><li>a<li class=plain>b</ol>", css: css)
+        #expect(written(result) == "1)ab")
+        let marker = try #require(texts(result).first)
+        #expect(marker.color == Color(1, 0, 0, 1) && marker.origin.x < 40)
+        let sizes = result.compactMap { command -> CGFloat? in
+            if case .text("a", _, _, _, _) = command { return nil }
+            if case .text("b", _, _, _, _) = command { return nil }
+            if case .text(_, let font, _, _, _) = command { return CTFontGetSize(font) }
+            return nil
+        }
+        #expect(Set(sizes) == [20])
+    }
+
+    @Test(arguments: [
+        ("list-style:none", "a"), ("list-style:'-' inside", "-a"), ("list-style-type:'x '", "xa"),
+        ("list-style-type:lower-greek", "\u{3B1}.a"), ("list-style-type:unknown", "1.a"),
+        ("list-style:url(missing) lower-roman", "i.a"), ("display:block", "a"),
+    ])
+    func theTypeSelectsTheMarker(declaration: String, expected: String) {
+        let result = commands("<ul><li>a</ul>", css: "li { \(declaration) }")
+        #expect(written(result) == expected)
+        #expect(fills(result).isEmpty)
+    }
+
+    @Test(arguments: [
+        ("outside", CGRect(x: 23, y: 8, width: 10, height: 6)),
+        ("inside", CGRect(x: 40, y: 8, width: 10, height: 6)),
+    ])
+    func imagesStandOnTheBaseline(position: String, expected: CGRect) throws {
+        let context = try #require(
+            CGContext(
+                data: nil,
+                width: 10,
+                height: 6,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )
+        )
+        let image = try #require(context.makeImage())
+        let result = commands(
+            "<ul><li>a</ul>",
+            css: "ul { list-style:url(sample) \(position) }",
+            images: ["sample": image]
+        )
+        let images = result.compactMap { command -> CGRect? in
+            if case .image(_, let rect, _) = command { return rect }
+            return nil
+        }
+        #expect(images == [expected])
+        #expect(fills(result).isEmpty)
+    }
+
+    @Test func aMarkerStaysBesideItsItemNextToAFloat() {
+        let result = commands(
+            "<div style='float:left;width:50px;height:90px'></div><ul><li>a</ul>"
+        )
+        #expect(fills(result).map(\.minX) == [34])
+        #expect(texts(result).first?.origin.x == 50)
+    }
+
+    @Test func quotesAndFiguresAreIndentedOnBothSides() throws {
+        let document = HTMLParser.parse("<body><blockquote>a</blockquote><figure>b</figure></body>")
+        let result = LayoutEngine.render(document, css: base, viewport: CGSize(width: 200, height: 200))
+        for tag in ["blockquote", "figure"] {
+            let node = try #require(document.descendants.first { $0.tag == tag })
+            let frame = try #require(result.frames[ObjectIdentifier(node)])
+            #expect(frame.minX == 40 && frame.width == 120)
+        }
+    }
+}

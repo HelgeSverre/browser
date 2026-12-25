@@ -531,4 +531,55 @@ struct DeclarationTests {
         let parentStyle = shadowSheet.style(for: parent)
         #expect(shadowSheet.style(for: child, inheriting: parentStyle)["text-shadow"] == "1px 2px black")
     }
+
+    @Test(
+        arguments: [
+            ("none", "outside", "none", "none"),
+            ("inside", "inside", "none", "disc"),
+            ("none url(a.png)", "outside", #"url("a.png")"#, "none"),
+            ("none none", "outside", "none", "none"),
+            ("'- ' inside", "inside", "none", #""- ""#),
+            ("LOWER-Roman", "outside", "none", "lower-roman"),
+            ("Custom", "outside", "none", "Custom"),
+            ("none square none", "", "", ""),
+            ("inside outside", "", "", ""),
+            ("4px", "", "", ""),
+        ]
+    )
+    func listStyle(value: String, position: String, image: String, type: String) {
+        let style = StyleSheet("p { list-style: \(value) }", viewportWidth: 800).style(for: Node(tag: "p"))
+        #expect(style["list-style-position"] ?? "" == position)
+        #expect(style["list-style-image"] ?? "" == image)
+        #expect(style["list-style-type"] ?? "" == type)
+    }
+
+    @Test(
+        arguments: [
+            ("counter-reset", "a b 2", "a 0 b 2"),
+            ("counter-increment", "a b -2", "a 1 b -2"),
+            ("counter-set", "NONE", "none"),
+            ("counter-reset", "reversed( a ) b", "reversed(a) b 0"),
+            ("counter-increment", "reversed(a)", nil),
+            ("counter-reset", "3", nil),
+            ("counter-reset", "none a", nil),
+            ("counter-reset", "a 1.5", nil),
+        ] as [(String, String, String?)]
+    )
+    func counterChanges(property: String, value: String, expected: String?) {
+        #expect(CSSParser.normalizedValue(value, for: property) == expected)
+    }
+
+    @Test(
+        arguments: [
+            ("decimal", -5, "-5"), ("decimal-leading-zero", 7, "07"), ("decimal-leading-zero", -7, "-7"),
+            ("lower-alpha", 26, "z"), ("lower-alpha", 27, "aa"), ("lower-alpha", 703, "aaa"),
+            ("lower-alpha", 0, "0"), ("upper-roman", 1994, "MCMXCIV"), ("upper-roman", 4000, "4000"),
+            ("lower-greek", 24, "\u{3C9}"), ("arabic-indic", 10, "\u{661}\u{660}"),
+            ("georgian", 11, "\u{10D8}\u{10D0}"), ("hebrew", 15, "\u{5D8}\u{5D5}"),
+            ("unknown", 3, "3"),
+        ]
+    )
+    func predefinedCounterStyles(name: String, value: Int, expected: String) {
+        #expect(CounterStyle.text(for: value, in: name) == expected)
+    }
 }

@@ -50,6 +50,7 @@ extension Engine {
         var runStart = 0.0
         var pendingSpace: Double?
         var previous: InlineText?
+        var followsMarkerSpace = false
         // Decoration of the open inline boxes that repeat it on every line.
         var cloned = (start: 0.0, end: 0.0)
         var reopensClones = false
@@ -94,6 +95,7 @@ extension Engine {
             if startsTextFragment(previous, text) { startRun() }
             line += advance + kerning(from: previous, to: text)
             previous = text
+            followsMarkerSpace = text?.box.isMarkerPart == true && text?.text.last == " "
         }
         func visit(_ item: Box, baselineRoot: Box? = nil) {
             if item.node.tag == "#text" {
@@ -101,7 +103,7 @@ extension Engine {
                     switch piece {
                     case .break: finishLine(isForced: true)
                     case .space(let left, let right):
-                        if line > 0, pendingSpace == nil {
+                        if line > 0, pendingSpace == nil, !followsMarkerSpace {
                             if previous?.box !== item { startRun() }
                             let spacing = spaceSpacing(in: item, left: left, right: right)
                             let space = (" ", item, baselineRoot)
@@ -163,6 +165,7 @@ extension Engine {
                     }
                 } else if item.display.hasPrefix("inline") {
                     append(advance)
+                    followsMarkerSpace = item.isMarkerPart
                 } else {
                     finishLine()
                     maximum = max(maximum, advance)
@@ -386,12 +389,14 @@ extension Engine {
             case .box(let item, let context):
                 if item.node.tag == "#text" {
                     addText(item, context: context)
+                    if item.isMarkerPart, item.node.data.last == " " { collapsingSpace = true }
                 } else if item.node.tag == "br" {
                     output.forceBreak(in: context)
                     collapsingSpace = true
                 } else {
                     output.add(.atomic(item, context: context))
-                    collapsingSpace = false
+                    // The space beside a marker replaces collapsible space before the contents.
+                    collapsingSpace = item.isMarkerPart
                 }
             }
         }
@@ -1374,6 +1379,7 @@ private struct InlineLineAccumulator {
 
     private mutating func paintCurrentLine() {
         let (positions, height, baseline) = alignLine()
+        if container.firstLineBaseline == nil { container.firstLineBaseline = baseline }
         let elide = used > width && container.overflow.clipsX && container["text-overflow"] == "ellipsis"
         if elide { transition(to: []) }
         let lineStart = container.lines.count

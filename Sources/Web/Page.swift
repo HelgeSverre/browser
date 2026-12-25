@@ -339,7 +339,10 @@ public final class Page {
                     hiddenStyleRoots.contains(ObjectIdentifier($0))
                 }
             }
-            inherited = sheet.style(for: sheet.match(node, pseudoElement: pseudoElement), inheriting: origin)
+            inherited = sheet.style(
+                for: sheet.match(node, pseudoElement: pseudoElement),
+                inheriting: pseudoElement == "marker" ? styleInheritedByMarker(from: origin) : origin
+            )
             if pseudoElement == "before" || pseudoElement == "after" {
                 let parent = origin["display"] ?? "inline"
                 let position = inherited["position"] ?? "static"

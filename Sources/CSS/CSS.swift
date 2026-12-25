@@ -304,7 +304,7 @@ public struct StyleSheet: Sendable {
         func collect(_ declarations: [Declaration], for selector: Selector? = nil) {
             for declaration in declarations {
                 let name = declaration.name
-                if name == "background-image" || name == "mask-image" || name.hasPrefix("--") {
+                if imageProperties.contains(name) || name.hasPrefix("--") {
                     let value = declaration.value
                     guard value.utf8.contains(0x28) else { continue }
                     guard declaration.hasSubstitution || value.asciiLowercased.contains("url(") else {
@@ -356,7 +356,7 @@ public struct StyleSheet: Sendable {
         // A URL in a custom property only becomes a potential image through
         // substitution. Consume each property once, even for cyclic definitions.
         var images = Set<String>()
-        var needed = ["background-image", "mask-image"]
+        var needed = imageProperties
         while let name = needed.popLast() {
             guard let values = imageValues.removeValue(forKey: name) else { continue }
             for value in values {
@@ -680,7 +680,7 @@ public struct StyleSheet: Sendable {
             scope: local == nil ? nil : scope,
             rules: ownRules,
             inline: pseudoElement == nil ? node.attributeList["style"].map(CSSParser.declarations) ?? [] : [],
-            presentation: node.namespace == .svg && pseudoElement == nil ? svgPresentation(node) : []
+            presentation: pseudoElement == nil ? presentationDeclarations(node) : []
         )
         if !node.hidingReasons.isEmpty {
             result.isHidden = pseudoElement == nil
@@ -1295,6 +1295,7 @@ public struct StyleSheet: Sendable {
     private func storesNormalizedSubstitution(_ name: String) -> Bool {
         name == "image-rendering" || name == "overflow-x" || name == "overflow-y" || name == "text-overflow"
             || name.hasPrefix("animation-") || name.hasPrefix("transition-")
+            || name.hasPrefix("counter-") || name.hasPrefix("list-style-")
     }
 
     private func resolvingFloat(in style: ComputedStyle) -> ComputedStyle {
@@ -1652,6 +1653,16 @@ private let svgPresentationProperties = svgPaintProperties.union([
     "letter-spacing", "word-spacing", "direction",
 ])
 private let svgViewportProperties = svgPresentationProperties.union(["width", "height"])
+
+private let imageProperties = ["background-image", "mask-image", "list-style-image"]
+
+private func presentationDeclarations(_ node: Node) -> [Declaration] {
+    switch node.namespace {
+    case .html: listPresentation(node)
+    case .svg: svgPresentation(node)
+    default: []
+    }
+}
 
 private func svgPresentation(_ node: Node) -> [Declaration] {
     let properties = node.tag == "svg" ? svgViewportProperties : svgPresentationProperties
