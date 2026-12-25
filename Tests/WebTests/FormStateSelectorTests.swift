@@ -37,6 +37,7 @@ import Testing
         (":out-of-range", "low noon"),
         ("fieldset:has(:placeholder-shown) :default", "early"),
         ("input[min]:not(:in-range, :out-of-range)", "barred"),
+        (":user-valid, :user-invalid", ""),
     ])
     func stateSelectorsMatchTheControlsTheyDescribe(selector: String, expected: String) throws {
         let document = HTMLParser.parse(Self.controls)
@@ -68,12 +69,50 @@ import Testing
         try await send(.key(KeyboardEventDetails(key: key, code: key), down: true), to: page)
     }
 
+    @Test func userValidityStartsWithACommittedEditOrASubmission() async throws {
+        let page = try await page(
+            """
+            <form id=form onsubmit="return false"><input id=mail type=email>
+            <input id=name required><input id=box type=checkbox required><button id=send></button>
+            </form><input id=other form=form value=x><button id=reset form=form type=reset></button>
+            <script>box.click(); box.click(); form.checkValidity()</script>
+            """
+        )
+        defer { page.close() }
+        func element(_ id: String) throws -> Node { try #require(page.document.elementByID(.unicode(id))) }
+        func click(_ id: String) async throws {
+            let target = ObjectIdentifier(try element(id))
+            for phase in [DocumentInput.PointerPhase.down, .up] {
+                _ = try await send(.pointer(phase, target: target, focus: nil, mouse: .init()), to: page)
+            }
+        }
+        #expect(matches(":user-valid, :user-invalid", in: page) == [])
+
+        _ = try await send(.focus(ObjectIdentifier(try element("mail"))), to: page)
+        _ = try await type("a", into: page)
+        #expect(matches(":user-invalid", in: page) == [])
+        _ = try await send(.focus(nil), to: page)
+        #expect(matches(":user-invalid", in: page) == ["mail"])
+        #expect(matches(":user-valid", in: page) == [])
+        _ = try await send(.focus(ObjectIdentifier(try element("mail"))), to: page)
+        _ = try await type("Backspace", into: page)
+        #expect(matches(":user-valid", in: page) == ["mail"])
+
+        try await click("box")
+        #expect(matches(":user-valid", in: page) == ["mail", "box"])
+        try await click("send")
+        #expect(matches(":user-invalid", in: page) == ["name"])
+        #expect(matches(":user-valid", in: page) == ["mail", "box", "other"])
+        try await click("reset")
+        #expect(matches(":user-valid, :user-invalid", in: page) == [])
+    }
+
     @Test func typingKeepsTheCascadeAndRestylesOnlyDependentElements() async throws {
         let page = try await page(
             """
             <style>
             p { height: 10px } form:has(:placeholder-shown) p { height: 30px }
-            input:invalid { width: 40px }
+            input:invalid { width: 40px } form:has(:user-invalid) p { height: 50px }
             </style>
             <form><input type=email placeholder=p><p></p></form><footer>end</footer>
             """
@@ -101,6 +140,7 @@ import Testing
         _ = try #require(focused).applyLayout(to: &layout)
         try expectRetained(try await type("a", into: page), paragraph: 10, field: 40)
         try expectRetained(try await type("Home", into: page), paragraph: 10, field: 40)
+        try expectRetained(try await send(.focus(nil), to: page), paragraph: 50, field: 40)
         _ = try await send(.focus(ObjectIdentifier(field)), to: page)?.applyLayout(to: &layout)
         try expectRetained(try await type("Delete", into: page), paragraph: 30, field: 0)
     }

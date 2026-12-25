@@ -11,9 +11,11 @@ extension Node {
             switch control.tag {
             case "input", "textarea":
                 guard control.formOwner === self else { continue }
+                control.userActionState.remove(.interacted)
                 control.resetControlValue()
                 if control.tag == "input" { control.resetCheckedness() }
             case "select" where control.formOwner === self:
+                control.userActionState.remove(.interacted)
                 control.resetOptions()
             default:
                 if control.isFormAssociatedCustomElement, control.formOwner === self {

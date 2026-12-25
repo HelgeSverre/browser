@@ -60,6 +60,24 @@ extension Node {
         else { return nil }
         return constraintFailures.isDisjoint(with: [.rangeUnderflow, .rangeOverflow])
     }
+
+    /// HTML §4.10.18.4: whether the user changed the control or tried to submit it since the last reset.
+    package var userValidity: Bool? {
+        userActionState.contains(.interacted) ? constraintValidity : nil
+    }
+
+    /// A user's committed choice counts for `:user-valid` before its events run.
+    package func dispatchUserInputAndChange() throws(DOMEventError) {
+        userActionState.insert(.interacted)
+        try dispatchInputAndChange()
+    }
+
+    /// A submission attempt lets every control of the form report its validity.
+    package func markControlsInteracted() {
+        for control in allFormControls where ["input", "select", "textarea"].contains(control.tag) {
+            control.userActionState.insert(.interacted)
+        }
+    }
 }
 
 /// HTML §6.8.1: the keywords of `contenteditable`.

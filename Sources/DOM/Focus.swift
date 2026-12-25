@@ -10,6 +10,8 @@ package struct UserActionState: OptionSet, Sendable {
     package static let focus = Self(rawValue: 1 << 2)
     package static let focusVisible = Self(rawValue: 1 << 3)
     package static let focusWithin = Self(rawValue: 1 << 4)
+    /// The user committed a change to a control or tried to submit it.
+    package static let interacted = Self(rawValue: 1 << 6)
     /// Only a dependency: the text of a field lives in its value.
     package static let controlValue = Self(rawValue: 1 << 8)
 }

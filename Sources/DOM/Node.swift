@@ -268,6 +268,9 @@ public final class Node: DOMEventTarget {
         didSet {
             guard userActionState != oldValue, let document = nodeDocument else { return }
             document.selectorRevision &+= 1
+            document.changedElementStates.formUnion(
+                userActionState.symmetricDifference(oldValue).intersection(.interacted)
+            )
             // Listeners can read geometry before the retained layout processes this action.
             document.selectorStateDidChange?(false)
         }

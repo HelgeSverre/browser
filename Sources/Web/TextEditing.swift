@@ -118,6 +118,7 @@ final class TextEditing {
         dragAnchor = nil
         guard let original = uncommittedValue else { return }
         uncommittedValue = nil
+        field.userActionState.insert(.interacted)
         guard original != field.domControlValue else { return }
         _ = try? field.dispatchEvent(DOMEvent(type: "change", bubbles: true))
     }

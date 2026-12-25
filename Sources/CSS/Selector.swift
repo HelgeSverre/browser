@@ -918,6 +918,7 @@ private enum Condition: Sendable {
             case "popover-open": return node.isPopoverOpen
             case "fullscreen": return node.isFullscreenElement
             case "valid", "invalid": return node.constraintValidity == (name == "valid")
+            case "user-valid", "user-invalid": return node.userValidity == (name == "user-valid")
             case "required", "optional": return node.isRequiredControl == (name == "required")
             case "read-write": return node.isReadWrite
             case "read-only": return node.namespace == .html && !node.isReadWrite
@@ -1735,7 +1736,9 @@ private let userActionClasses: [String: UserActionState] = [
 
 /// The states whose change can alter the match without a change to the tree.
 private let elementStates: [String: UserActionState] = [
-    "invalid": .controlValue, "placeholder-shown": .controlValue, "valid": .controlValue,
+    "invalid": .controlValue, "placeholder-shown": .controlValue,
+    "user-invalid": [.controlValue, .interacted],
+    "user-valid": [.controlValue, .interacted], "valid": .controlValue,
 ]
 
 private let pseudoClasses: Set<String> = [
@@ -1745,7 +1748,7 @@ private let pseudoClasses: Set<String> = [
     "last-of-type", "link", "local-link", "modal", "muted", "only-child", "only-of-type", "open",
     "optional", "out-of-range", "paused", "picture-in-picture", "placeholder-shown", "playing",
     "popover-open", "read-only", "read-write", "required", "root", "scope", "seeking", "stalled",
-    "target", "target-within", "user-invalid", "valid", "visited", "volume-locked",
+    "target", "target-within", "user-invalid", "user-valid", "valid", "visited", "volume-locked",
 ]
 
 private let legacyPseudoElements: Set<String> = ["before", "after", "first-line", "first-letter"]
