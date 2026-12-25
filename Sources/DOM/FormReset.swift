@@ -29,6 +29,6 @@ extension Node {
         // A clean value follows the latest default through the usual sanitizer.
         valueState = nil
         clampTextSelection()
-        if prior != domControlValue { formControlStateChanged() }
+        if prior != domControlValue { textControlChanged() }
     }
 }

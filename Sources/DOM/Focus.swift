@@ -1,14 +1,17 @@
-/// Live element state shared by selector matching and user input.
+/// Live element state shared by selector matching and user input. Selectors record the states
+/// they depend on, so a change restyles only the elements whose matches can differ.
 package struct UserActionState: OptionSet, Sendable {
-    package let rawValue: UInt8
+    package let rawValue: UInt16
 
-    package init(rawValue: UInt8) { self.rawValue = rawValue }
+    package init(rawValue: UInt16) { self.rawValue = rawValue }
 
     package static let hover = Self(rawValue: 1 << 0)
     package static let active = Self(rawValue: 1 << 1)
     package static let focus = Self(rawValue: 1 << 2)
     package static let focusVisible = Self(rawValue: 1 << 3)
     package static let focusWithin = Self(rawValue: 1 << 4)
+    /// Only a dependency: the text of a field lives in its value.
+    package static let controlValue = Self(rawValue: 1 << 8)
 }
 
 extension Node {

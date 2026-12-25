@@ -604,7 +604,7 @@ final class DocumentInteraction {
 
     func takePendingChanges() -> UserActionState {
         defer { pendingChanges = [] }
-        return pendingChanges
+        return pendingChanges.union(document.takeChangedElementStates())
     }
 
     private func click(_ node: Node, mouse: MouseEventDetails, byPointer: Bool) throws -> (

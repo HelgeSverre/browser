@@ -1926,6 +1926,8 @@ public final class Page {
         var refreshedLayout: ObjectIdentifier?
         package let styleAttributesChanged: Bool
         package let userActions: UserActionState
+        /// Fields whose text, selection or marked range changed.
+        var editedTextControls: Set<ObjectIdentifier> = []
         package let focus: FocusChange?
         package let canceled: Bool
         package let handledKeyboardActivation: Bool
@@ -1951,6 +1953,7 @@ public final class Page {
             let repaint = needsPaint || history.map { $0.current?.url != sourceEntry?.url } == true
             guard let current = layout else {
                 return styleAttributesChanged || animatedStylesChanged || repaint
+                    || !editedTextControls.isEmpty
             }
             var dirty = repaint
             if styleAttributesChanged {
@@ -1967,6 +1970,10 @@ public final class Page {
                 case .unchanged: break
                 case .paint, .rebuild: dirty = true
                 }
+            }
+            if !editedTextControls.isEmpty {
+                current.reflowTextControls(editedTextControls)
+                dirty = true
             }
             return current.updateUserActions(userActions) || dirty
         }
@@ -2525,6 +2532,7 @@ public final class Page {
             animationTickImpact: tickImpact,
             styleAttributesChanged: styleAttributesChanged,
             userActions: changes,
+            editedTextControls: document.takeEditedTextControls(),
             focus: focus,
             canceled: false,
             handledKeyboardActivation: false,
@@ -2693,6 +2701,7 @@ public final class Page {
             refreshedLayout: refreshedLayout,
             styleAttributesChanged: styleAttributesChanged,
             userActions: outcome.changes,
+            editedTextControls: document.takeEditedTextControls(),
             focus: focus,
             canceled: outcome.canceled,
             handledKeyboardActivation: outcome.handledKeyboardActivation,

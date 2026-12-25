@@ -239,6 +239,31 @@ public final class Node: DOMEventTarget {
         invalidateSelectorState(requiresLayout: committed)
     }
 
+    /// The text, selection or marked range of a field changed. No other box depends on them, so
+    /// the layout keeps its cascade and only shapes this field again.
+    func textControlChanged() {
+        guard isTextEntryControl else { return formControlStateChanged() }
+        if let document = nodeDocument, root(composed: true) === document {
+            document.changedElementStates.insert(.controlValue)
+            document.editedTextControls.insert(ObjectIdentifier(self))
+        }
+        invalidateSelectorState(requiresLayout: false)
+    }
+
+    /// Element states that changed outside the pointer and focus paths, until a layout takes them.
+    private var changedElementStates: UserActionState = []
+    private var editedTextControls = Set<ObjectIdentifier>()
+
+    package func takeChangedElementStates() -> UserActionState {
+        defer { changedElementStates = [] }
+        return changedElementStates
+    }
+
+    package func takeEditedTextControls() -> Set<ObjectIdentifier> {
+        defer { editedTextControls = [] }
+        return editedTextControls
+    }
+
     package var userActionState: UserActionState = [] {
         didSet {
             guard userActionState != oldValue, let document = nodeDocument else { return }

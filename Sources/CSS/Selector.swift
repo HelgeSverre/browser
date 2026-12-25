@@ -918,6 +918,12 @@ private enum Condition: Sendable {
             case "popover-open": return node.isPopoverOpen
             case "fullscreen": return node.isFullscreenElement
             case "valid", "invalid": return node.constraintValidity == (name == "valid")
+            case "required", "optional": return node.isRequiredControl == (name == "required")
+            case "read-write": return node.isReadWrite
+            case "read-only": return node.namespace == .html && !node.isReadWrite
+            case "placeholder-shown": return node.showsPlaceholder
+            case "default": return node.isDefaultControl
+            case "in-range", "out-of-range": return node.isInRange == (name == "in-range")
             case "disabled", "enabled":
                 guard node.namespace == .html else { return false }
                 switch node.tag {
@@ -1558,6 +1564,7 @@ private struct SelectorParser {
     }
 
     private mutating func includeState(of pseudoClass: String) {
+        userActions.formUnion(elementStates[pseudoClass] ?? [])
         if ["scope", "link", "visited"].contains(pseudoClass) { isContextual = true }
     }
 
@@ -1724,6 +1731,11 @@ private let partDisallowedPseudoClasses: Set<String> = [
 private let userActionClasses: [String: UserActionState] = [
     "hover": .hover, "active": .active, "focus": .focus,
     "focus-within": .focusWithin, "focus-visible": .focusVisible,
+]
+
+/// The states whose change can alter the match without a change to the tree.
+private let elementStates: [String: UserActionState] = [
+    "invalid": .controlValue, "placeholder-shown": .controlValue, "valid": .controlValue,
 ]
 
 private let pseudoClasses: Set<String> = [

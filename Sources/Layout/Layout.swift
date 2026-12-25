@@ -243,11 +243,20 @@ public final class LayoutEngine {
 
     /// Rebuild the edited element's boxes to bind the new text nodes. Other
     /// elements keep their cascade, but line breaks can affect the whole flow.
-    package func reflowText(in element: Node) {
+    package func reflowText(in element: Node) { reflowText(in: [ObjectIdentifier(element)]) }
+
+    private func reflowText(in elements: Set<ObjectIdentifier>) {
         textIndex = nil
         engine.textMeasurements.removeAll(keepingCapacity: true)
-        root = engine.reflow(root, rebuilding: element)
+        root = engine.reflow(root, rebuilding: elements)
         engine.layoutDocument(root)
+    }
+
+    /// Shape fields again after an edit or a caret move. Selectors that depend on a value go
+    /// through `updateUserActions`, so typing never restyles the document.
+    package func reflowTextControls(_ controls: Set<ObjectIdentifier>) {
+        reflowText(in: controls)
+        didLayoutEmbeddedViewports?(embeddedViewports())
     }
 
     /// Image arrivals don't change selector matches. Keep the cascade even
@@ -1552,9 +1561,11 @@ final class Engine {
         value.isFinite && value > 0 ? value : 1
     }
 
-    func reflow(_ box: Box, parent: Box? = nil, rebuilding element: Node? = nil) -> Box {
+    func reflow(_ box: Box, parent: Box? = nil, rebuilding elements: Set<ObjectIdentifier> = []) -> Box {
         let flattened = box.childrenBeforeFlattening != nil
-        if box.node === element || (element == nil && (box.hasViewportTypography || flattened)) {
+        if elements.contains(ObjectIdentifier(box.node))
+            || (elements.isEmpty && (box.hasViewportTypography || flattened))
+        {
             return build(box.node, parent: parent)
         }
         if parent == nil { topLayerBoxes.removeAll(keepingCapacity: true) }
@@ -1569,7 +1580,7 @@ final class Engine {
         if box.isTopLayer && box.display != "none" {
             topLayerBoxes[ObjectIdentifier(box.node)] = box
             if let backdrop = box.backdrop {
-                if element == nil && backdrop.hasViewportTypography {
+                if elements.isEmpty && backdrop.hasViewportTypography {
                     box.backdrop = buildBackdrop(for: box.node, parent: box)
                 } else {
                     backdrop.viewport = viewport
@@ -1585,7 +1596,7 @@ final class Engine {
             box.childrenBeforeFlattening = nil
         }
         for index in box.children.indices {
-            box.children[index] = reflow(box.children[index], parent: box, rebuilding: element)
+            box.children[index] = reflow(box.children[index], parent: box, rebuilding: elements)
         }
         if flattened { prepareFormattingChildren(of: box) }
         return box
