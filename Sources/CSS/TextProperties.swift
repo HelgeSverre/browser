@@ -26,6 +26,8 @@ extension CSSPropertyValue {
         case "text-justify":
             // CSS Text 3 §6.4: `distribute` is a legacy name for `inter-character`.
             return keyword(input, in: ["auto", "none", "inter-word", "inter-character", "distribute"])
+        case "text-transform":
+            return keyword(input, in: ["none", "capitalize", "uppercase", "lowercase"])
         case "text-indent":
             let keywords = ["hanging", "each-line"].filter(tokens.contains)
             let lengths = splitWhitespace(input).filter { !keywords.contains($0.asciiLowercased) }

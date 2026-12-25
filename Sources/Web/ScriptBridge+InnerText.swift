@@ -27,7 +27,7 @@ extension ScriptBridge {
             case .visit(let node, let parentStyle):
                 if node.isText {
                     if (parentStyle["visibility"] ?? "visible") == "visible" {
-                        text.append(node.data, style: parentStyle)
+                        text.append(node, style: parentStyle)
                     }
                     continue
                 }
@@ -38,12 +38,15 @@ extension ScriptBridge {
                 let visible = (childStyle["visibility"] ?? "visible") == "visible"
                 if node.tag == "br" {
                     if visible { text.newline() }
+                    text.insideWord = false
                     continue
                 }
+                if display != "inline", display != "contents" { text.insideWord = false }
                 if visible {
                     let lines: Int
                     switch display {
-                    case "block", "flow-root", "list-item", "flex", "grid", "table", "table-caption",
+                    case "block", "flow-root", "list-item", "flex", "grid", "-webkit-box", "table",
+                        "table-caption",
                         "table-row", "table-row-group", "table-header-group", "table-footer-group":
                         lines = node.tag == "p" ? 2 : 1
                     default: lines = node.tag == "p" ? 2 : 0
@@ -64,9 +67,11 @@ private struct InnerTextBuffer {
     var value = ""
     var breaks = 0
     var space = false
+    var insideWord = false
 
     mutating func boundary(_ count: Int) {
         space = false
+        insideWord = false
         if !value.isEmpty { breaks = max(breaks, count) }
     }
 
@@ -86,10 +91,12 @@ private struct InnerTextBuffer {
         space = false
     }
 
-    mutating func append(_ source: String, style: ComputedStyle) {
+    mutating func append(_ node: Node, style: ComputedStyle) {
         let mode = style["white-space-collapse"] ?? "collapse"
         let preserve = mode == "preserve" || mode == "break-spaces"
-        let text = textTransform(source, style: style["text-transform"] ?? "")
+        let transform = TextTransform(style["text-transform"] ?? "", of: node.elementAncestors.first)
+        let text = transform.apply(to: node.data, continuesWord: insideWord)
+        insideWord = TextTransform.endsInsideWord(node.data, after: insideWord)
         for character in text {
             let lineBreak = character == "\r" || character == "\n" || character == "\r\n"
             if lineBreak && (preserve || mode == "preserve-breaks") {

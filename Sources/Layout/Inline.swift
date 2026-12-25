@@ -20,19 +20,6 @@ private func startsTextFragment(_ left: InlineText?, _ right: InlineText?) -> Bo
     return false
 }
 
-package func textTransform(_ text: String, style: String) -> String {
-    guard !style.isEmpty, style != "none" else { return text }
-    switch style.lowercased() {
-    case "uppercase": return text.uppercased()
-    case "lowercase": return text.lowercased()
-    case "capitalize":
-        return text.split(whereSeparator: \.isWhitespace).map { word in
-            word.prefix(1).uppercased() + word.dropFirst()
-        }.joined(separator: " ")
-    default: return text
-    }
-}
-
 extension Engine {
     /// Measure lines without soft breaks, as for max-content or nowrap. Defer a collapsed
     /// space until the next run, including across inline element boundaries.
@@ -527,16 +514,17 @@ extension Engine {
 
     private func inlinePieces(_ box: Box, mode: InlineWhitespace) -> [InlinePiece] {
         let source = box.node.data
-        let transform = box["text-transform"]
+        let transform = box.textTransform
         let rules = LineBreakRules(box, wraps: mode.wraps, breaksSpaces: mode.breaksSpaces)
         if let cached = box.inlineTextCache, cached.cascade === box.fontCascade,
-            cached.spacing == box.spacing, cached.transform == transform, cached.mode == mode,
+            cached.spacing == box.spacing, cached.transform == transform,
+            cached.continuesWord == box.continuesWord, cached.mode == mode,
             cached.rules == rules,
             cached.source.utf8.elementsEqual(source.utf8)
         {
             return cached.pieces
         }
-        let input = textTransform(source, style: transform)
+        let input = transform.apply(to: source, continuesWord: box.continuesWord)
         var result: [InlinePiece] = []
         var word = ""
         var space = ""
@@ -673,7 +661,8 @@ private struct InlineWhitespace: Equatable {
 /// collapsed spaces still depend on the surrounding line each time.
 final class InlineTextCache {
     fileprivate let source: String
-    fileprivate let transform: String
+    fileprivate let transform: TextTransform
+    fileprivate let continuesWord: Bool
     fileprivate let mode: InlineWhitespace
     fileprivate let rules: LineBreakRules
     fileprivate let cascade: FontCascade
@@ -682,13 +671,14 @@ final class InlineTextCache {
 
     fileprivate init(
         box: Box,
-        transform: String,
+        transform: TextTransform,
         mode: InlineWhitespace,
         rules: LineBreakRules,
         pieces: [InlinePiece]
     ) {
         source = box.node.data
         self.transform = transform
+        continuesWord = box.continuesWord
         self.mode = mode
         self.rules = rules
         cascade = box.fontCascade

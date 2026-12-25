@@ -231,7 +231,7 @@ enum CSSPropertyValue {
             return serializedCSSString(string.value)
         case "text-decoration", "text-decoration-line", "text-decoration-style",
             "text-decoration-thickness", "text-align", "text-align-last", "text-justify",
-            "text-indent":
+            "text-indent", "text-transform":
             return normalizedText(input, for: name)
         case "float":
             let keyword = input.asciiLowercased
@@ -331,7 +331,7 @@ enum CSSPropertyValue {
     static let lineProperties: Set<String> = [
         "overflow-wrap", "word-break", "line-break", "hyphens", "hyphenate-character",
         "text-decoration-line", "text-decoration-style", "text-decoration-thickness", "text-align",
-        "text-align-last", "text-justify", "text-indent",
+        "text-align-last", "text-justify", "text-indent", "text-transform",
     ]
 
     static func keyword(_ input: String, in values: Set<String>) -> String? {

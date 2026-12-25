@@ -824,6 +824,8 @@ final class Box {
     var lineHeight: Double { specifiedLineHeight ?? fontMetrics.normalHeight }
     private(set) var spacing: TextSpacing
     var inlineTextCache: InlineTextCache?
+    /// Whether the text before this one ends inside a word.
+    var continuesWord = false
     var color: Color
     private(set) var visitedInk: Color?
     var image: DecodedImage?
@@ -1103,6 +1105,7 @@ final class Box {
                 style: style,
                 outOfFlow: positioning == .absolute || positioning == .fixed
             ) ? parent : nil
+        if node.tag == "#text", style["text-transform"] == "capitalize" { engine.capitalizesText = true }
         let parentSize = parent?.fontSize ?? 16
         let size =
             CSSLength(
@@ -1480,6 +1483,7 @@ final class Engine {
     let scrollOffsets: ElementScrollOffsets
     private(set) var hasScrollContainers = false
     fileprivate(set) var hasQueryContainers = false
+    fileprivate(set) var capitalizesText = false
     fileprivate(set) var hasFixedBoxes = false
     fileprivate var hasAbsoluteBoxes = false
     fileprivate var hasPositionedBoxes = false
@@ -1701,6 +1705,7 @@ final class Engine {
         box.hiddenChildren.removeAll(keepingCapacity: true)
         box.childrenBeforeFlattening = nil
         buildChildren(of: box)
+        if capitalizesText { markWordStarts(in: box) }
     }
 
     private func resizeContainer(_ box: Box, to size: (width: Double, height: Double?)) {
@@ -2428,6 +2433,7 @@ final class Engine {
         columnMinimums.removeAll(keepingCapacity: true)
         intrinsicWidths.removeAll(keepingCapacity: true)
         minimumWidths.removeAll(keepingCapacity: true)
+        if capitalizesText { markWordStarts(in: root) }
         layout(root, width: viewport.width, height: viewport.height)
         if hasAbsoluteBoxes || hasFixedBoxes { positionOutOfFlowBoxes(in: root) }
         positionedOrder = hasPositionedBoxes ? PositionedOrder(root: root) : nil

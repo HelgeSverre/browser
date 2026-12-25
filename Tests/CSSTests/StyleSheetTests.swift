@@ -208,6 +208,7 @@ struct StyleSheetTests {
         ("text-align", "match-parent", "left"), ("text-align", "-webkit-center", "-webkit-center"),
         ("text-align-last", "AUTO", "auto"), ("text-align-last", "match-parent", ""),
         ("text-justify", "inter-word", "inter-word"), ("text-justify", "justify", ""),
+        ("text-transform", "Capitalize", "capitalize"), ("text-transform", "title-case", ""),
         ("text-indent", "0", "0px"), ("text-indent", "-3EM", "-3em"), ("text-indent", "hanging", ""),
         ("text-indent", "Each-Line 5% hanging", "5% hanging each-line"),
         ("text-indent", "hanging 1px hanging", ""), ("text-indent", "calc(1px + 5%)", "calc(1px + 5%)"),
