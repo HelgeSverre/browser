@@ -516,41 +516,76 @@ extension Engine {
             let cellHeight = trackSpan(rowSizes, range: placement.rows, gap: rowOrigin.gap)
             let horizontal = gridSelf(item, axis: .column, container: box)
             let vertical = gridSelf(item, axis: .row, container: box)
-            let measured = measuredItems[index] && !item.usesPercentageHeight
+            let autoLeft = item["margin-left"] == "auto"
+            let autoRight = item["margin-right"] == "auto"
+            let autoTop = item["margin-top"] == "auto"
+            let autoBottom = item["margin-bottom"] == "auto"
+            let stretchesX = horizontal == "stretch" && !autoLeft && !autoRight
+            let stretchesY = vertical == "stretch" && !autoTop && !autoBottom
+            let measured =
+                measuredItems[index] && !item.usesPercentageHeight
+                && !(horizontal == "stretch" && (autoLeft || autoRight))
+                && !(vertical == "stretch" && (autoTop || autoBottom))
             if !measured
-                || (vertical == "stretch"
+                || (stretchesY
                     && !item.reuseLayoutIfPossible(atHeight: max(0, cellHeight - item.margin.vertical)))
             {
                 layout(
                     item,
                     width: cellWidth,
                     height: cellHeight,
-                    stretch: (horizontal == "stretch", vertical == "stretch"),
-                    fitContentWidth: horizontal != "stretch",
-                    forcedWidth: gridFilledWidth(
-                        of: item,
-                        in: cellWidth,
-                        height: cellHeight,
-                        container: box
-                    )
+                    stretch: (stretchesX, stretchesY),
+                    fitContentWidth: !stretchesX,
+                    forcedWidth: (autoLeft || autoRight)
+                        ? nil
+                        : gridFilledWidth(
+                            of: item,
+                            in: cellWidth,
+                            height: cellHeight,
+                            container: box
+                        )
                 )
             }
-            item.frame.origin.x = CGFloat(
-                x
-                    + gridAlignOffset(
-                        horizontal,
-                        available: cellWidth - item.margin.horizontal,
-                        used: Double(item.frame.width)
-                    ) + item.margin.left
-            )
-            item.frame.origin.y = CGFloat(
-                y
-                    + gridAlignOffset(
-                        vertical,
-                        available: cellHeight - item.margin.vertical,
-                        used: Double(item.frame.height)
-                    ) + item.margin.top
-            )
+            var resolvedMargin = item.margin
+            let freeX = max(0, cellWidth - Double(item.frame.width) - resolvedMargin.horizontal)
+            if autoLeft && autoRight {
+                let half = (freeX / 2).layoutUnit()
+                resolvedMargin.left = half
+                resolvedMargin.right = freeX - half
+            } else if autoLeft {
+                resolvedMargin.left = freeX
+            } else if autoRight {
+                resolvedMargin.right = freeX
+            }
+            let freeY = max(0, cellHeight - Double(item.frame.height) - resolvedMargin.vertical)
+            if autoTop && autoBottom {
+                let half = (freeY / 2).layoutUnit()
+                resolvedMargin.top = half
+                resolvedMargin.bottom = freeY - half
+            } else if autoTop {
+                resolvedMargin.top = freeY
+            } else if autoBottom {
+                resolvedMargin.bottom = freeY
+            }
+            item.margin = resolvedMargin
+            let offsetX =
+                (autoLeft || autoRight)
+                ? 0
+                : gridAlignOffset(
+                    horizontal,
+                    available: cellWidth - resolvedMargin.horizontal,
+                    used: Double(item.frame.width)
+                )
+            let offsetY =
+                (autoTop || autoBottom)
+                ? 0
+                : gridAlignOffset(
+                    vertical,
+                    available: cellHeight - resolvedMargin.vertical,
+                    used: Double(item.frame.height)
+                )
+            item.frame.origin.x = CGFloat(x + offsetX + resolvedMargin.left)
+            item.frame.origin.y = CGFloat(y + offsetY + resolvedMargin.top)
         }
         box.resolvedGridColumns = serializeGridTracks(columnSizes, axis: columnAxis)
         box.resolvedGridRows = serializeGridTracks(rowSizes, axis: rowAxis)
