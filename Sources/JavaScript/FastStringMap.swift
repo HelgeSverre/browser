@@ -151,6 +151,10 @@ extension Int: FastMapStoredValue {
     static var fastMapEmpty: Int { 0 }
 }
 
+extension Int32: FastMapStoredValue {
+    static var fastMapEmpty: Int32 { 0 }
+}
+
 /// A copy-on-write string map with inline storage for short ASCII keys and a
 /// dictionary fallback for longer or non-ASCII keys.
 ///

@@ -328,7 +328,7 @@ extension JSInterpreter {
             let target = try interpreter.requireObject(arguments.at(0), "Object.defineProperty")
             let key = try interpreter.toPropertyKey(arguments.at(1))
             let descriptor = try interpreter.toPropertyDescriptor(arguments.at(2))
-            guard try interpreter.defineOwnProperty(target, key, descriptor) else {
+            guard try interpreter.defineOwnProperty(target, key, descriptor, origin: .data) else {
                 throw JSError.type("cannot redefine property '\(key)'")
             }
             return arguments.at(0)
@@ -517,7 +517,7 @@ extension JSInterpreter {
                     (descriptor.setter, descriptor.hasSetter) = (function, true)
                 }
                 let key = try interpreter.toPropertyKey(arguments.at(0))
-                guard try interpreter.defineOwnProperty(target, key, descriptor) else {
+                guard try interpreter.defineOwnProperty(target, key, descriptor, origin: .data) else {
                     throw JSError.type("cannot redefine property '\(key)'")
                 }
                 return .undefined
@@ -619,7 +619,7 @@ extension JSInterpreter {
             descriptors.append((key, try toPropertyDescriptor(try get(source, key))))
         }
         for (key, descriptor) in descriptors {
-            guard try defineOwnProperty(target, key, descriptor) else {
+            guard try defineOwnProperty(target, key, descriptor, origin: .data) else {
                 throw JSError.type("cannot redefine property '\(key)'")
             }
         }

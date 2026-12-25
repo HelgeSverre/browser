@@ -319,9 +319,13 @@ public final class JSObject: CustomStringConvertible {
             return accessors.count - 1
         }
 
-        func removeAccessor(at index: Int) {
-            accessors[index] = nil
-            freeAccessors.append(index)
+        /// The caller releases the accessor when the object is consistent again: that can run code of
+        /// the embedding application, which can use the object.
+        func removeAccessor(at index: Int) -> JSAccessor? {
+            defer { freeAccessors.append(index) }
+            var accessor: JSAccessor?
+            swap(&accessor, &accessors[index])
+            return accessor
         }
     }
 
@@ -574,7 +578,7 @@ public final class JSObject: CustomStringConvertible {
             realm?.register(prototype)
             if !node.isGenerator { prototype.defineOwn("constructor", .hidden(.object(self))) }
             value = .object(prototype)
-            storeSlot(configureStored(index, stored.attributes.subtracting(.lazy)), value)
+            configureStored(index, stored.attributes.subtracting(.lazy), value)
         } else {
             return nil
         }
@@ -1736,20 +1740,21 @@ extension JSPropertyAttributes {
         if property.enumerable { insert(.enumerable) }
         if property.configurable { insert(.configurable) }
         switch property.slot {
-        case .data: if property.writable { insert(.writable) }
-        case .accessor: insert(.accessor)
+        case .data: break
+        case .accessor:
+            insert(.accessor)
+            return
         case .host: insert(.host)
         }
+        if property.writable { insert(.writable) }
     }
 }
 
 extension JSProperty {
-    /// The attribute `writable` has no meaning for an accessor. The property of an embedding
-    /// application keeps the one it starts with.
     fileprivate init(slot: Slot, attributes: JSPropertyAttributes, sequence: Int) {
         self.init(
             slot: slot,
-            writable: !attributes.isDisjoint(with: [.writable, .host]),
+            writable: attributes.contains(.writable),
             enumerable: attributes.contains(.enumerable),
             configurable: attributes.contains(.configurable),
             sequence: sequence
@@ -1830,8 +1835,13 @@ extension JSObject {
     /// Replaces the value of a slot in use. The old value is released last.
     @inline(__always)
     private func storeSlot(_ index: UInt32, _ value: JSValue) {
-        assert(slots != nil && index < shape.slotCount, "the slot is not in use")
         var value = value
+        exchangeSlot(index, &value)
+    }
+
+    @inline(__always)
+    private func exchangeSlot(_ index: UInt32, _ value: inout JSValue) {
+        assert(slots != nil && index < shape.slotCount, "the slot is not in use")
         swap(&value, &slots.unsafelyUnwrapped[Int(index)])
     }
 
@@ -1934,20 +1944,16 @@ extension JSObject {
         return property.attributes.isData ? slot(property.slot) : nil
     }
 
-    /// The value of the own data property that `storedData` finds, unless the object has another value
-    /// for it: an arguments object can store the outdated value of a parameter.
+    /// The value of the own data property that `storedData` finds, if the object exposes that one.
     @inline(__always)
     func ownData(packed: PackedASCII) -> JSValue? {
-        guard let index = shape.index(packed: packed),
-            shape.kindClass != .arguments || !packed.startsWithDigit
-        else { return nil }
+        guard let index = shape.index(packed: packed), exposesStored(packed) else { return nil }
         return storedData(at: index)
     }
 
-    /// As `ownData(packed:)`. No identifier is an index.
     @inline(__always)
     func fastOwnDataValue(_ identifier: JSIdentifier) -> JSValue? {
-        guard let index = storedIndex(identifier) else { return nil }
+        guard let index = storedIndex(identifier), exposesStored(identifier.packed) else { return nil }
         return storedData(at: index)
     }
 
@@ -1971,10 +1977,7 @@ extension JSObject {
     /// or none, is stored there now.
     @inline(__always)
     func storedData(at index: Int, expecting packed: PackedASCII) -> JSValue? {
-        guard index < Int(shape.count), case .string(let name) = shape.key(at: index),
-            let words = name.packedWords, words.length == packed.length, words.word0 == packed.word0,
-            words.word1 == packed.word1
-        else { return nil }
+        guard index < Int(shape.count), shape.key(at: index).isString(packed) else { return nil }
         return storedData(at: index)
     }
 
@@ -1985,17 +1988,31 @@ extension JSObject {
     @inline(__always)
     var storesIntegerNames: Bool { shape.kindClass == .ordinary || shape.kindClass == .function }
 
-    /// Whether the own property with a name, if there is one, is a stored one or a lazy one, which is
-    /// stored on its first use. Otherwise a trap, the host or the kind of the object can supply it.
+    /// Whether a property that is stored under a name is the one that scripts see. A proxy asks its
+    /// traps instead. Some kinds have their elements and length, or the present value of a parameter,
+    /// in another place.
     ///
     /// `packed` is the packed form of the name, or nil when it has none.
     @inline(__always)
-    func storesName(_ packed: PackedASCII?) -> Bool {
-        guard proxy == nil, hostProperties?.value == nil else { return false }
+    private func exposesStored(_ packed: PackedASCII?) -> Bool {
+        guard proxy == nil else { return false }
         if storesIntegerNames { return true }
         // A name without a packed form is no index and not `length`.
         guard let packed else { return shape.kindClass != .typedArray }
-        return !packed.mayBeNumeric && !JSInterpreter.packedEqual(packed, .length)
+        switch shape.kindClass {
+        case .ordinary, .function: return true
+        case .array, .string:
+            return !packed.startsWithDigit && !JSInterpreter.packedEqual(packed, .length)
+        case .arguments: return !packed.startsWithDigit
+        case .typedArray: return !packed.mayBeNumeric
+        }
+    }
+
+    /// Whether the own property with a name, if there is one, is a stored one or a lazy one, which is
+    /// stored on its first use. Otherwise a trap, the host or the kind of the object can supply it.
+    @inline(__always)
+    func storesName(_ packed: PackedASCII?) -> Bool {
+        hostProperties?.value == nil && exposesStored(packed)
     }
 
     /// Whether a name that is not stored is not an own property either.
@@ -2105,31 +2122,43 @@ extension JSObject {
         refreshShapeID()
     }
 
-    /// Gives a stored property other attributes and returns its slot, whose value the caller replaces.
-    private func configureStored(_ index: Int, _ attributes: JSPropertyAttributes) -> UInt32 {
+    /// Gives a stored property other attributes and another value. The second value is the setter of an
+    /// accessor.
+    private func configureStored(
+        _ index: Int,
+        _ attributes: JSPropertyAttributes,
+        _ value: JSValue,
+        _ second: JSValue = .undefined
+    ) {
         let previous = shape.property(at: index)
-        releaseSource(of: previous, at: index)
-        guard previous.attributes != attributes else { return previous.slot }
-        let count = Int(shape.slotCount)
-        if let next = sharedShape(after: .configure(index: Int32(index), attributes)) {
-            shape = next
-        } else {
-            useDictionaryProperties()
-            shape.configure(index, attributes)
+        let source = takeSource(of: previous, at: index)
+        if previous.attributes != attributes {
+            let count = Int(shape.slotCount)
+            if let next = sharedShape(after: .configure(index: Int32(index), attributes)) {
+                shape = next
+            } else {
+                useDictionaryProperties()
+                shape.configure(index, attributes)
+            }
+            fillSlots(from: count)
+            refreshShapeID()
         }
-        fillSlots(from: count)
-        refreshShapeID()
         let slot = shape.property(at: index).slot
-        if slot != previous.slot { _ = takeSlots(of: previous) }
-        return slot
+        let moved = slot == previous.slot ? (.undefined, .undefined) : takeSlots(of: previous)
+        var replaced = (value, second)
+        exchangeSlot(slot, &replaced.0)
+        if attributes.contains(.accessor) { exchangeSlot(slot + 1, &replaced.1) }
+        // Released when the object is consistent again.
+        withExtendedLifetime((source, moved, replaced)) {}
     }
 
-    /// Drops what the object keeps for a property outside its slots.
-    private func releaseSource(of property: JSShapeProperty, at index: Int) {
+    /// Takes what the object keeps for a property outside its slots.
+    private func takeSource(of property: JSShapeProperty, at index: Int) -> JSAccessor? {
         if property.attributes.contains(.lazy) { forgetLazyValue(of: shape.key(at: index)) }
-        if property.attributes.contains(.host), case .number(let accessor) = slot(property.slot) {
-            hostProperties?.removeAccessor(at: Int(accessor))
+        guard property.attributes.contains(.host), case .number(let accessor) = slot(property.slot) else {
+            return nil
         }
+        return hostProperties?.removeAccessor(at: Int(accessor))
     }
 
     /// Adds or replaces a stored property. A property that exists keeps its place in creation order.
@@ -2156,17 +2185,15 @@ extension JSObject {
             addStored(key, attributes, sequence: sequence, origin: origin, value, second)
             return
         }
-        let slot = configureStored(index, attributes)
         let (value, second) = values()
-        storeSlot(slot, value)
-        if attributes.contains(.accessor) { storeSlot(slot + 1, second) }
+        configureStored(index, attributes, value, second)
     }
 
     func removeStored(_ key: JSPropertyKey) {
         guard let index = shape.index(of: JSShapeKey(key)) else { return }
         let property = shape.property(at: index)
-        releaseSource(of: property, at: index)
         // Released when the object is consistent again.
+        let source = takeSource(of: property, at: index)
         let values = takeSlots(of: property)
         if let previous = shape.parent(removing: index) {
             if let slots {
@@ -2179,7 +2206,7 @@ extension JSObject {
             shape.remove(index)
         }
         refreshShapeID()
-        withExtendedLifetime(values) {}
+        withExtendedLifetime((source, values)) {}
     }
 
     // MARK: Enumeration

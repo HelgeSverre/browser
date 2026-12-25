@@ -2988,6 +2988,119 @@ struct JavaScriptTests {
         #expect(object["b"]?.description == "2" && object["d"]?.description == "4")
     }
 
+    @Test("releasing a host accessor can use the object it belonged to", arguments: [true, false])
+    func hostAccessorReleaseUsesObject(replaces: Bool) {
+        final class Observer {
+            let body: () -> Void
+            init(_ body: @escaping () -> Void) { self.body = body }
+            deinit { body() }
+        }
+        let context = JSContext()
+        let object = context.makeHostObject(prototype: context.interpreter.objectPrototype)
+        var seen: [String?] = []
+        do {
+            let observer = Observer { [unowned object] in
+                seen = ["a", "b"].map { object[$0]?.description }
+                object["c"] = .number(3)
+            }
+            object.defineAccessor("a", getter: { withExtendedLifetime(observer) { .null } })
+        }
+        object.defineAccessor("b", getter: { .number(2) })
+        #expect(seen.isEmpty)
+        if replaces { object.defineAccessor("a", getter: { .number(1) }) } else { object.removeOwn("a") }
+        #expect(seen == [replaces ? "1" : nil, "2"])
+        #expect(object.ownKeys() == (replaces ? ["a", "b", "c"] : ["b", "c"]))
+    }
+
+    @Test("a host accessor that a script locks cannot be redefined")
+    func lockedHostAccessor() throws {
+        let context = JSContext()
+        let host = context.makeHostObject(prototype: context.interpreter.objectPrototype)
+        var current = 1.0
+        for name in ["open", "locked", "frozen"] {
+            host.defineAccessor(name, getter: { .number(current) }, setter: { _ in current += 1 })
+        }
+        context.setGlobal("host", value: .object(host))
+        let result = try context.evaluate(
+            """
+            (() => {
+                const define = (name, descriptor) => Reflect.defineProperty(host, name, descriptor);
+                const out = [define('locked', { writable: false, configurable: false })];
+                out.push(define('locked', { value: 9 }), define('locked', { writable: true }));
+                out.push(define('locked', { value: 1 }), host.locked);
+                out.push(define('open', { value: 9 }), host.open);
+                Object.freeze(host);
+                host.frozen = 5;
+                out.push(host.frozen);
+                return out.join();
+            })()
+            """
+        )
+        #expect(result.description == "true,false,false,true,1,true,9,2")
+    }
+
+    @Test("values that the host stores do not hide a trap or the length of an array")
+    func hostWritesToExoticObjects() throws {
+        let context = JSContext()
+        guard
+            case .object(let proxy) = try context.evaluate(
+                "globalThis.proxy = new Proxy({ c: 'target' }, { get: (_, key) => 'trap ' + String(key) })"
+            ), case .object(let array) = try context.evaluate("globalThis.array = [1, 2, 3]")
+        else {
+            Issue.record("expected objects")
+            return
+        }
+        proxy["c"] = .string("host")
+        array["length"] = .number(1)
+        array["name"] = .string("host")
+        let result = try context.evaluate(
+            """
+            (() => {
+                const out = [];
+                for (let i = 0; i < 3; i++) out.push(proxy.c, proxy['c'], array.length, array['length'], array.name);
+                with (Object.create(proxy)) out.push(typeof c);
+                return out.join();
+            })()
+            """
+        )
+        let round = "trap c,trap c,3,3,host"
+        #expect(result.description == "\(round),\(round),\(round),string")
+    }
+
+    @Test(
+        "names that a script computes do not each leave a shape",
+        arguments: [
+            "Object.defineProperty(object, name, { value: 1 })",
+            "Object.defineProperties(object, { [name]: { value: 1, enumerable: true } })",
+            "Reflect.defineProperty(object, name, { get() {} })",
+            "object.__defineGetter__(name, () => 1)",
+            "Reflect.set(object, name, 1)",
+            "new Proxy(object, {})[name] = 1",
+        ]
+    )
+    func computedNamesShareNoShapes(statement: String) throws {
+        let context = JSContext()
+        let shapes = context.interpreter.realm.shapes
+        let before = shapes.count
+        let result = try context.evaluate(
+            """
+            (() => {
+                globalThis.kept = [];
+                for (let i = 0; i < 100; i++) {
+                    const object = {};
+                    for (let j = 0; j < 40; j++) { const name = `n${i}_${j}`; \(statement); }
+                    kept.push(object);
+                }
+                return kept.every((object, i) =>
+                    Reflect.ownKeys(object).every((key, j) => key === `n${i}_${j}`) && `n${i}_39` in object);
+            })()
+            """
+        )
+        #expect(result.description == "true")
+        // At most 64 objects share the start of their keys, each with at most 32 of them.
+        #expect(shapes.count - before < 64 * 32 + 200)
+    }
+
     @Test("an arguments object mirrors its parameters in both directions")
     func argumentsMirrorParameters() throws {
         let result = try JSContext().evaluate(

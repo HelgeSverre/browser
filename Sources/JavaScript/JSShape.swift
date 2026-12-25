@@ -3,7 +3,8 @@ import Synchronization
 struct JSPropertyAttributes: OptionSet, Hashable {
     let rawValue: UInt8
 
-    /// Only meaningful for data properties, and clear on every other kind.
+    /// Clear on accessors. On a property of the embedding application it says whether a script may
+    /// redefine the property, not whether the application accepts a new value.
     static let writable = Self(rawValue: 1)
     static let enumerable = Self(rawValue: 2)
     static let configurable = Self(rawValue: 4)
@@ -22,12 +23,28 @@ struct JSPropertyAttributes: OptionSet, Hashable {
     /// Whether the slot holds the value of a data property.
     @inline(__always)
     var isData: Bool { isDisjoint(with: [.accessor, .host, .lazy, .removed]) }
+
+    /// The attributes after an object with the property gets an integrity level. The value of a
+    /// property of the embedding application is not frozen, because the application can change it.
+    func restricted(by integrity: JSIntegrity) -> Self {
+        switch integrity {
+        case .preventExtensions: self
+        case .seal: subtracting(.configurable)
+        case .freeze: subtracting(contains(.host) ? .configurable : [.configurable, .writable])
+        }
+    }
 }
 
 enum JSShapeKey: Hashable {
     case string(JSString)
     case symbol(JSSymbol)
     case privateName(JSPrivateName)
+
+    @inline(__always)
+    func isString(_ packed: PackedASCII) -> Bool {
+        guard case .string(let name) = self, let words = name.packedWords else { return false }
+        return words.length == packed.length && words.word0 == packed.word0 && words.word1 == packed.word1
+    }
 }
 
 struct JSShapeProperty {
@@ -90,13 +107,21 @@ final class JSPropertyTable {
     private(set) var keys = ContiguousArray<JSShapeKey>()
     private(set) var properties = ContiguousArray<JSShapeProperty>()
     /// The index of each key. Short names are found without hashing a string.
-    private var strings = FastStringMap<JSString, Int>()
-    private var others: [JSShapeKey: Int] = [:]
-    private var symbolCount = 0
+    private var strings = FastStringMap<JSString, Int32>()
+    private var others: [JSShapeKey: Int32] = [:]
+    private var nameCount: Int32 = 0
+    private var symbolCount: Int32 = 0
     /// The properties with the attribute `lazy`.
-    private var lazyCount = 0
+    private var lazyCount: Int32 = 0
     /// The properties whose attributes are not `plain`.
-    private var otherThanPlainCount = 0
+    private var otherThanPlainCount: Int32 = 0
+
+    /// The most entries of a dictionary without an index of its keys.
+    private static let maximumUnindexedEntries = 8
+    /// Whether `strings` and `others` hold the keys. A lineage always has them, because many objects
+    /// share it. In a small dictionary they would take more memory than the keys, so a lookup goes
+    /// through the entries, none of which belongs to a deleted key.
+    private var isIndexed = true
 
     // The rest changes in a dictionary only.
 
@@ -104,7 +129,7 @@ final class JSPropertyTable {
     private var freeSlots: [UInt32] = []
     private var freePairs: [UInt32] = []
     /// Entries of deleted keys.
-    private(set) var removed = 0
+    private(set) var removed: Int32 = 0
     private var nextSequence: Int32 = 0
     /// Sequences below this one can belong to properties that have not been added.
     private var reservedSequences: Int32 = 0
@@ -114,12 +139,16 @@ final class JSPropertyTable {
     fileprivate init() {}
 
     /// Copies the first `count` entries of a table that a lineage shares.
-    fileprivate init(copying other: JSPropertyTable, count: Int) {
+    fileprivate init(copying other: JSPropertyTable, count: Int, forDictionary: Bool = false) {
+        isIndexed = !forDictionary || count > Self.maximumUnindexedEntries
         if count == other.keys.count {
             keys = other.keys
             properties = other.properties
-            strings = other.strings
-            others = other.others
+            if isIndexed {
+                strings = other.strings
+                others = other.others
+            }
+            nameCount = other.nameCount
             symbolCount = other.symbolCount
             lazyCount = other.lazyCount
             otherThanPlainCount = other.otherThanPlainCount
@@ -131,29 +160,51 @@ final class JSPropertyTable {
     }
 
     @inline(__always)
-    func index(packed: PackedASCII) -> Int? { strings.lookupPacked(packed) }
+    func index(packed: PackedASCII) -> Int? {
+        if let index = strings.lookupPacked(packed) { return Int(index) }
+        return isIndexed ? nil : search { $0.isString(packed) }
+    }
 
     @inline(__always)
     func index(of key: JSShapeKey) -> Int? {
-        if case .string(let name) = key { return strings[name] }
-        return others[key]
+        guard isIndexed else { return search { $0 == key } }
+        if case .string(let name) = key { return strings[name].map(Int.init) }
+        return others[key].map(Int.init)
     }
 
-    fileprivate var hasNames: Bool { !strings.isEmpty }
+    /// The entry of a dictionary without an index whose key passes a test.
+    private func search(_ matches: (JSShapeKey) -> Bool) -> Int? {
+        assert(removed == 0, "a deleted key is still an entry")
+        return keys.withUnsafeBufferPointer { $0.firstIndex(where: matches) }
+    }
+
+    fileprivate var hasNames: Bool { nameCount > 0 }
     fileprivate var hasSymbols: Bool { symbolCount > 0 }
-    fileprivate var hasPrivateNames: Bool { others.count > symbolCount }
+    fileprivate var hasPrivateNames: Bool { keys.count > Int(removed + nameCount + symbolCount) }
     fileprivate var hasLazy: Bool { lazyCount > 0 }
     fileprivate var allPlain: Bool { otherThanPlainCount == 0 }
 
     fileprivate func append(_ key: JSShapeKey, _ property: JSShapeProperty) {
+        if !isIndexed, keys.count == Self.maximumUnindexedEntries {
+            isIndexed = true
+            for (index, key) in keys.enumerated() { setIndex(index, of: key) }
+        }
         setIndex(keys.count, of: key)
-        if case .symbol = key { symbolCount += 1 }
+        adjustCounts(for: key, by: 1)
         keys.append(key)
         properties.append(property)
         adjustCounts(for: property.attributes, by: 1)
     }
 
-    private func adjustCounts(for attributes: JSPropertyAttributes, by change: Int) {
+    private func adjustCounts(for key: JSShapeKey, by change: Int32) {
+        switch key {
+        case .string: nameCount += change
+        case .symbol: symbolCount += change
+        case .privateName: break
+        }
+    }
+
+    private func adjustCounts(for attributes: JSPropertyAttributes, by change: Int32) {
         if attributes.contains(.lazy) { lazyCount += change }
         if attributes != .plain { otherThanPlainCount += change }
     }
@@ -165,12 +216,14 @@ final class JSPropertyTable {
     }
 
     private func setIndex(_ index: Int?, of key: JSShapeKey) {
+        guard isIndexed else { return }
+        let index = index.map(Int32.init)
         if case .string(let name) = key { strings[name] = index } else { others[key] = index }
     }
 
     private func forget(_ key: JSShapeKey) {
         setIndex(nil, of: key)
-        if case .symbol = key { symbolCount -= 1 }
+        adjustCounts(for: key, by: -1)
     }
 
     /// Removes the entries from `count` on.
@@ -195,9 +248,7 @@ final class JSPropertyTable {
         guard integrity != .preventExtensions else { return }
         for index in keys.indices {
             if case .privateName = keys[index] { continue }
-            let excluded: JSPropertyAttributes =
-                integrity == .freeze ? [.configurable, .writable] : .configurable
-            setAttributes(properties[index].attributes.subtracting(excluded), at: index)
+            setAttributes(properties[index].attributes.restricted(by: integrity), at: index)
         }
     }
 
@@ -271,8 +322,8 @@ final class JSPropertyTable {
         adjustCounts(for: properties[index].attributes, by: -1)
         properties[index].attributes = .removed
         removed += 1
-        // Each pass over the entries is paid for by the deletions since the one before it.
-        if removed >= 8, removed * 2 > keys.count { compact() }
+        // Each pass over many entries is paid for by the deletions since the one before it.
+        if !isIndexed || (removed >= 8 && Int(removed) * 2 > keys.count) { compact() }
     }
 
     /// Drops the entries of deleted keys and closes the gaps in the sequences after the reserved
@@ -380,7 +431,7 @@ final class JSShape {
     var isDictionary: Bool { flags.contains(.dictionary) }
     /// Whether this is a shared shape that describes a new object without properties.
     var isEmptyRoot: Bool { count == 0 && depth == 0 && !isDictionary }
-    var propertyCount: Int { Int(count) - table.removed }
+    var propertyCount: Int { Int(count) - Int(table.removed) }
 
     @inline(__always)
     func index(of key: JSShapeKey) -> Int? {
@@ -427,11 +478,10 @@ final class JSShape {
     func has(_ integrity: JSIntegrity) -> Bool {
         guard flags.contains(.nonExtensible) else { return false }
         guard integrity != .preventExtensions else { return true }
-        let excluded: JSPropertyAttributes =
-            integrity == .freeze ? [.configurable, .writable] : .configurable
         return (0..<Int(count)).allSatisfy { index in
             if case .privateName = table.keys[index] { return true }
-            return table.properties[index].attributes.isDisjoint(with: excluded)
+            let attributes = table.properties[index].attributes
+            return attributes.restricted(by: integrity) == attributes
         }
     }
 
@@ -877,7 +927,7 @@ final class JSShapeTable {
     /// so an object without a realm can have one.
     static func makeDictionary(from shape: JSShape) -> JSShape {
         assert(!shape.isDictionary, "the object has a dictionary")
-        let table = JSPropertyTable(copying: shape.table, count: Int(shape.count))
+        let table = JSPropertyTable(copying: shape.table, count: Int(shape.count), forDictionary: true)
         table.beginDictionary(slotCount: shape.slotCount)
         return JSShape(
             id: 0,

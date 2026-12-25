@@ -217,7 +217,7 @@ struct JSLiteralPlan {                                // fixed, distinct, non-in
   - depth above 256
   - the object has no realm, or the realm's table is closed
   - `useDictionaryProperties()` is called: permanent objects, `makeConstructor`, host interface prototypes, objects with lazy schemas, the global object
-- **Origin `.data`:** computed member writes, `JSON.parse` (Intrinsics+JSON.swift:99), `Object.fromEntries`, grouping, object spread and rest, `Object.assign`, `super[key] = value`, structured clone, keyed iterator helpers. An array of records with equal keys still shares shapes through `lastChild`.
+- **Origin `.data`:** computed member writes, `JSON.parse` (Intrinsics+JSON.swift:99), `Object.fromEntries`, grouping, object spread and rest, `Object.assign`, `super[key] = value`, the built-in functions that define or set a property by key, keys that pass through a proxy, structured clone, keyed iterator helpers. An array of records with equal keys still shares shapes through `lastChild`.
 - **Dictionary IDs** are issued only when a cache wants to fill.
   - Delete, reconfigure and integrity change reset the ID. An add resets it only if absence was observed. A value write never does.
   - A new ID needs `quietLookups >= observations`. The first is immediate. A dictionary that keeps changing waits up to 255 lookups per ID, and one that settles becomes cacheable again. This matters for the global object, which changes often while a page loads.

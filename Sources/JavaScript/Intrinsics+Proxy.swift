@@ -195,7 +195,9 @@ extension JSInterpreter {
         -> Bool
     {
         try withTrap(proxy, "defineProperty") { trap in
-            guard trap.function != nil else { return try defineOwnProperty(trap.target, key, descriptor) }
+            guard trap.function != nil else {
+                return try defineOwnProperty(trap.target, key, descriptor, origin: .data)
+            }
             guard JSInterpreter.toBoolean(try trap.call(self, [key.value, descriptorObject(descriptor)]))
             else { return false }
             if proxy.isView { return true }
@@ -259,7 +261,9 @@ extension JSInterpreter {
     /// `[[Set]]` of a proxy.
     func set(proxy: JSProxy, _ key: JSPropertyKey, _ value: JSValue, receiver: JSValue) throws -> Bool {
         try withTrap(proxy, "set") { trap in
-            guard trap.function != nil else { return try set(trap.target, key, value, receiver: receiver) }
+            guard trap.function != nil else {
+                return try set(trap.target, key, value, receiver: receiver, origin: .data)
+            }
             guard JSInterpreter.toBoolean(try trap.call(self, [key.value, value, receiver])) else {
                 return false
             }

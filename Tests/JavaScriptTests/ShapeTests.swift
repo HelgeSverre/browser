@@ -572,6 +572,60 @@ struct ShapeTests {
         #expect(usedSlots(dictionary) == Set(0..<5))
     }
 
+    @Test("a dictionary finds the keys it has at every size", arguments: [0, 3, 12])
+    func dictionaryLookup(sharedCount: Int) throws {
+        let table = JSShapeTable()
+        let shared = try shape(table, (0..<sharedCount).map { "shared\($0)" })
+        let dictionary = JSShapeTable.makeDictionary(from: shared)
+        var expected = (0..<sharedCount).map { key("shared\($0)") }
+        let added: [JSShapeKey] = (0..<12).map { index in
+            switch index % 4 {
+            case 0: key("k\(index)")
+            case 1: key("a name longer than sixteen \(index)")
+            case 2: .symbol(JSSymbol("s"))
+            default: .privateName(JSPrivateName("p"))
+            }
+        }
+        func check() throws {
+            #expect(dictionary.propertyCount == expected.count)
+            for key in added where !expected.contains(key) { #expect(dictionary.index(of: key) == nil) }
+            for key in expected {
+                let index = try #require(dictionary.index(of: key))
+                #expect(dictionary.key(at: index) == key)
+                guard case .string(let name) = key, let packed = name.packedASCII else { continue }
+                #expect(dictionary.index(packed: packed) == index)
+            }
+            func has(_ isKind: (JSShapeKey) -> Bool) -> Bool { expected.contains(where: isKind) }
+            #expect(
+                dictionary.flags.contains(.hasNames) == has { if case .string = $0 { true } else { false } }
+            )
+            #expect(
+                dictionary.flags.contains(.hasSymbols) == has { if case .symbol = $0 { true } else { false } }
+            )
+            #expect(
+                dictionary.flags.contains(.hasPrivateNames)
+                    == has { if case .privateName = $0 { true } else { false } }
+            )
+        }
+        for key in added {
+            dictionary.add(key, .plain)
+            expected.append(key)
+            try check()
+            guard expected.count > 2 else { continue }
+            // The key in the middle goes and comes back as the newest one.
+            let moved = expected.remove(at: expected.count / 2)
+            dictionary.remove(try #require(dictionary.index(of: moved)))
+            try check()
+            dictionary.add(moved, .plain)
+            expected.append(moved)
+        }
+        for key in expected.shuffled() {
+            dictionary.remove(try #require(dictionary.index(of: key)))
+            expected.removeAll { $0 == key }
+            try check()
+        }
+    }
+
     @Test("keys that come and go need no more slots, entries or sequences than are in use")
     func dictionaryChurnIsBounded() throws {
         let table = JSShapeTable()
