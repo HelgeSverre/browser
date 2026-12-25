@@ -23,7 +23,6 @@ final class JSStatementList: JSCompiledStatement {
 
     override func run(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSFlow {
         for index in 0..<statements.count {
-            try interpreter.step()
             let flow = try statements.nodes[index]._withUnsafeGuaranteedRef { try $0.run(interpreter, frame) }
             if flow != .normal { return flow }
         }
@@ -210,7 +209,6 @@ final class JSIfChain: JSCompiledStatement {
             if try branches[index].condition.test(interpreter, frame) {
                 return try branches[index].body.run(interpreter, frame)
             }
-            try interpreter.step()
         }
         return try alternative?.run(interpreter, frame) ?? .normal
     }
@@ -294,6 +292,8 @@ final class JSBlockStatement: JSCompiledStatement {
 final class JSWhileStatement: JSCompiledStatement {
     let condition: JSCompiledExpression
     let body: JSCompiledStatement
+    /// What `JSInterpreter.charge` takes before the body runs again.
+    let steps: Int
     let labels: [Int32]
     /// A `do` loop runs its body before the first test.
     let testsFirst: Bool
@@ -301,22 +301,24 @@ final class JSWhileStatement: JSCompiledStatement {
     init(
         _ condition: JSCompiledExpression,
         _ body: JSCompiledStatement,
+        steps: Int,
         labels: [Int32],
         testsFirst: Bool
     ) {
         self.condition = condition
         self.body = body
+        self.steps = steps
         self.labels = labels
         self.testsFirst = testsFirst
     }
 
     override func run(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSFlow {
         if testsFirst, try !condition.test(interpreter, frame) { return .normal }
-        repeat {
-            try interpreter.step()
+        while true {
             if case .exit(let flow) = try body.run(interpreter, frame).step(labels, frame) { return flow }
-        } while try condition.test(interpreter, frame)
-        return .normal
+            guard try condition.test(interpreter, frame) else { return .normal }
+            try interpreter.charge(steps)
+        }
     }
 }
 
@@ -326,6 +328,8 @@ final class JSForStatement: JSCompiledStatement {
     let condition: JSCompiledExpression?
     let update: JSCompiledExpression?
     let body: JSCompiledStatement
+    /// What `JSInterpreter.charge` takes before the body runs again.
+    let steps: Int
     let labels: [Int32]
 
     init(
@@ -334,6 +338,7 @@ final class JSForStatement: JSCompiledStatement {
         condition: JSCompiledExpression?,
         update: JSCompiledExpression?,
         body: JSCompiledStatement,
+        steps: Int,
         labels: [Int32]
     ) {
         self.environment = environment
@@ -341,20 +346,22 @@ final class JSForStatement: JSCompiledStatement {
         self.condition = condition
         self.update = update
         self.body = body
+        self.steps = steps
         self.labels = labels
     }
 
     override func run(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSFlow {
         guard let environment else {
             _ = try initializer?.run(interpreter, frame)
-            while try condition?.test(interpreter, frame) ?? true {
-                try interpreter.step()
+            guard try condition?.test(interpreter, frame) ?? true else { return .normal }
+            while true {
                 if case .exit(let flow) = try body.run(interpreter, frame).step(labels, frame) {
                     return flow
                 }
                 try update?.discard(interpreter, frame)
+                guard try condition?.test(interpreter, frame) ?? true else { return .normal }
+                try interpreter.charge(steps)
             }
-            return .normal
         }
         return try run(interpreter, frame, in: environment)
     }
@@ -381,13 +388,14 @@ final class JSForStatement: JSCompiledStatement {
         }
         _ = try initializer?.run(interpreter, frame)
         advance()
-        while try condition?.test(interpreter, frame) ?? true {
-            try interpreter.step()
+        guard try condition?.test(interpreter, frame) ?? true else { return .normal }
+        while true {
             if case .exit(let flow) = try body.run(interpreter, frame).step(labels, frame) { return flow }
             advance()
             try update?.discard(interpreter, frame)
+            guard try condition?.test(interpreter, frame) ?? true else { return .normal }
+            try interpreter.charge(steps)
         }
-        return .normal
     }
 }
 
@@ -398,6 +406,8 @@ final class JSForInStatement: JSCompiledStatement {
     let subject: JSCompiledExpression
     let isOf: Bool
     let body: JSCompiledStatement
+    /// What `JSInterpreter.charge` takes before the body runs again.
+    let steps: Int
     let labels: [Int32]
 
     init(
@@ -406,6 +416,7 @@ final class JSForInStatement: JSCompiledStatement {
         subject: JSCompiledExpression,
         isOf: Bool,
         body: JSCompiledStatement,
+        steps: Int,
         labels: [Int32]
     ) {
         self.environment = environment
@@ -413,6 +424,7 @@ final class JSForInStatement: JSCompiledStatement {
         self.subject = subject
         self.isOf = isOf
         self.body = body
+        self.steps = steps
         self.labels = labels
     }
 
@@ -421,16 +433,17 @@ final class JSForInStatement: JSCompiledStatement {
         let value = try withEnvironment(interpreter, frame) { try subject.value(interpreter, frame) }
         let source = try JSIterationSource(value, isOf: isOf, using: interpreter)
         while let item = try source.next(using: interpreter) {
-            try interpreter.step()
-            guard case .values(let record) = source else {
+            if case .values(let record) = source {
+                let flow = try interpreter.closingOnThrow(record) { try iterate(item, interpreter, frame) }
+                if case .exit(let exit) = flow.step(labels, frame) {
+                    try interpreter.iteratorClose(record)
+                    return exit
+                }
+            } else {
                 let flow = try iterate(item, interpreter, frame)
                 if case .exit(let exit) = flow.step(labels, frame) { return exit }
-                continue
             }
-            let flow = try interpreter.closingOnThrow(record) { try iterate(item, interpreter, frame) }
-            guard case .exit(let exit) = flow.step(labels, frame) else { continue }
-            try interpreter.iteratorClose(record)
-            return exit
+            try interpreter.charge(steps)
         }
         return .normal
     }

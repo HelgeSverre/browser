@@ -24,6 +24,9 @@ struct JSFunctionCompiler {
     private var nextRegister = 0
     private var registerCount = 0
     private var thisRegister = -1
+    /// The steps of the function or loop being compiled: one, and one for each statement that every
+    /// run of it reaches in order. The statements in a branch or in an inner loop do not count.
+    private var steps = 1
     /// Nested nodes since the function's entry, which checks the native stack.
     private var depth = 0
     private static let checkedDepth = 32
@@ -79,6 +82,7 @@ struct JSFunctionCompiler {
         var result: JSCompiledExpression?
         var body: JSCompiledStatement = JSEmptyStatement()
         if node.body.count == 1, case .return(let expression?) = node.body[0] {
+            steps += 1
             result = try self.expression(expression)
         } else {
             body = try list(node.body)
@@ -96,6 +100,7 @@ struct JSFunctionCompiler {
             needsArguments: isFull || hasRest,
             thisRegister: thisRegister,
             environment: environment,
+            entrySteps: steps,
             prologue: prologue,
             body: body,
             result: result,
@@ -367,9 +372,22 @@ struct JSFunctionCompiler {
         return depth.isMultiple(of: Self.checkedDepth) ? JSCheckedStatement(compiled) : compiled
     }
 
+    /// Compiles statements that not every run of the function or loop reaches, and returns the steps
+    /// that a loop with these statements takes.
+    private mutating func apart<T>(_ compile: (inout JSFunctionCompiler) throws -> T) rethrows -> (T, Int) {
+        let enclosing = steps
+        steps = 1
+        defer { steps = enclosing }
+        return (try compile(&self), steps)
+    }
+
     private mutating func uncheckedStatement(_ statement: JSStatement, labels: [Int32]) throws
         -> JSCompiledStatement?
     {
+        switch statement {
+        case .located, .empty, .debugger, .function, .block, .labeled: break
+        default: steps += 1
+        }
         switch statement {
         case .located(let position, let body):
             guard let compiled = try optionalStatement(body, labels: labels) else { return nil }
@@ -389,15 +407,18 @@ struct JSFunctionCompiler {
         case .throw(let expression): return JSThrowStatement(try self.expression(expression))
         case .if: return try conditional(statement)
         case .while(let condition, let body):
+            let condition = try expression(condition)
+            let (body, steps) = try apart { try $0.statement(body) }
+            return JSWhileStatement(condition, body, steps: steps, labels: labels, testsFirst: true)
+        case .doWhile(let body, let condition):
+            let (body, steps) = try apart { try $0.statement(body) }
             return JSWhileStatement(
                 try expression(condition),
-                try self.statement(body),
+                body,
+                steps: steps,
                 labels: labels,
-                testsFirst: true
+                testsFirst: false
             )
-        case .doWhile(let body, let condition):
-            let body = try self.statement(body)
-            return JSWhileStatement(try expression(condition), body, labels: labels, testsFirst: false)
         case .for(let initializer, let test, let update, let body, let perIteration, _):
             if initializer?.isResourceDeclaration == true { throw Unsupported() }
             let layout = perIteration.first?.layout ?? JSLayoutToken()
@@ -406,7 +427,7 @@ struct JSFunctionCompiler {
                     try initializer.map { try compiler.statement($0) },
                     try test.map { try compiler.expression($0) },
                     try update.map { try compiler.expression($0) },
-                    try compiler.statement(body)
+                    try compiler.apart { try $0.statement(body) }
                 )
             }
             return JSForStatement(
@@ -414,7 +435,8 @@ struct JSFunctionCompiler {
                 initializer: parts.0,
                 condition: parts.1,
                 update: parts.2,
-                body: parts.3,
+                body: parts.3.0,
+                steps: parts.3.1,
                 labels: labels
             )
         case .forIn(let kind, let target, let object, let body, let iteration, let layout):
@@ -429,7 +451,7 @@ struct JSFunctionCompiler {
                 (
                     try compiler.expression(object),
                     try compiler.binding(target, isLexical ? .lexical(mutable: kind == .let) : .assign),
-                    try compiler.statement(body)
+                    try compiler.apart { try $0.statement(body) }
                 )
             }
             return JSForInStatement(
@@ -437,7 +459,8 @@ struct JSFunctionCompiler {
                 binding: parts.1,
                 subject: parts.0,
                 isOf: iteration == .of,
-                body: parts.2,
+                body: parts.2.0,
+                steps: parts.2.1,
                 labels: labels
             )
         case .break(let label):
@@ -468,7 +491,7 @@ struct JSFunctionCompiler {
                 (
                     try compiler.functions(declarations),
                     try cases.map { clause in try clause.test.map { try compiler.expression($0) } },
-                    try cases.map { try compiler.list($0.body) }
+                    try cases.map { clause in try compiler.apart { try $0.list(clause.body) }.0 }
                 )
             }
             return JSSwitchStatement(
@@ -492,14 +515,15 @@ struct JSFunctionCompiler {
         var branches: [(condition: JSCompiledExpression, body: JSCompiledStatement)] = []
         var current = statement
         while case .if(let condition, let consequent, let alternative) = current {
-            branches.append((try expression(condition), try self.statement(consequent)))
+            let condition = try expression(condition)
+            branches.append((condition, try apart { try $0.statement(consequent) }.0))
             guard let alternative else {
                 return branches.count == 1
                     ? JSIfStatement(branches[0].condition, branches[0].body, nil) : JSIfChain(branches, nil)
             }
             current = alternative
         }
-        let last = try self.statement(current)
+        let (last, _) = try apart { try $0.statement(current) }
         if branches.count == 1 { return JSIfStatement(branches[0].condition, branches[0].body, last) }
         return JSIfChain(branches, last)
     }
@@ -511,7 +535,7 @@ struct JSFunctionCompiler {
         let (environment, parts) = try scoped(handler.catchLayout(), lexicals) { compiler in
             (
                 try parameter.map { try compiler.binding($0, .parameter) },
-                try compiler.block(handler)
+                try compiler.apart { try $0.block(handler) }.0
             )
         }
         return .init(environment: environment, binding: parts.0, body: parts.1)

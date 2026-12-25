@@ -18,6 +18,8 @@ final class JSCompiledFunction: JSCode {
     let environment: JSCompiledEnvironment
     /// The call needs no receiver and no environment record of its own.
     let entersPlainly: Bool
+    /// What `JSInterpreter.charge` takes when the body starts.
+    let entrySteps: Int
     /// Runs the parameter list and instantiates declarations.
     let prologue: JSNodeList<JSCompiledStatement>
     let body: JSCompiledStatement
@@ -38,6 +40,7 @@ final class JSCompiledFunction: JSCode {
         needsArguments: Bool,
         thisRegister: Int,
         environment: JSCompiledEnvironment,
+        entrySteps: Int,
         prologue: [JSCompiledStatement],
         body: JSCompiledStatement,
         result: JSCompiledExpression?,
@@ -56,6 +59,7 @@ final class JSCompiledFunction: JSCode {
         } else {
             entersPlainly = false
         }
+        self.entrySteps = entrySteps
         self.prologue = JSNodeList(prologue)
         self.body = body
         self.result = result
@@ -330,7 +334,7 @@ extension JSInterpreter {
     @inline(__always)
     private func runBody(_ code: JSCompiledFunction, _ frame: JSFramePointer) throws -> JSValue {
         if code.prologue.count > 0 { try runPrologue(code, frame) }
-        try step()
+        try charge(code.entrySteps)
         if let result = code.result {
             return try result.value(self, frame)
         }

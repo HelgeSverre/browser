@@ -493,6 +493,27 @@ struct FunctionBodyTests {
         #expect(result.description == "ReferenceError,1,1,2,got,ReferenceError,3")
     }
 
+    @Test(
+        "A function charges its unconditional statements when it starts, and a loop when it repeats",
+        arguments: [
+            ("function () {}", 1),
+            ("() => 1", 2),
+            ("function () { ; { let a = 1; a++; } if (this) { var b; b = 1; } else ; return b; }", 5),
+            ("function () { var n = 0; while (n < 3) { n++; ; n++; } }", 6),
+            ("function () { var n = 0; do n++; while (n < 3); }", 7),
+            ("function () { for (var i = 0; i < 3; i++) for (var j = 0; j < 2; j++) ; }", 12),
+            ("function () { a: for (let i = 0; i < 3; i++) { for (;;) { continue a; } } }", 7),
+            ("function () { for (const x in { a: 1, b: 1, c: 1 }) { if (x > 'a') break; } }", 6),
+            ("function () { switch (1) { case 1: 1; 2; } try { 1; } finally { 2; } }", 5),
+        ]
+    )
+    func steps(source: String, expected: Int) throws {
+        let context = JSContext(limits: .init(maximumSteps: 1000))
+        let function = try context.callback(from: context.evaluate("(\(source))"))
+        _ = try context.invoke(function)
+        #expect(1000 - context.interpreter.stepsRemaining == expected)
+    }
+
     @Test("Deep recursion throws and leaves the engine usable", arguments: [false, true])
     func depth(traced: Bool) throws {
         let context = JSContext()

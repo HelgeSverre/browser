@@ -566,15 +566,14 @@ final class JSInterpreter {
         executionState.pointee.stepsRemaining = rest
     }
 
-    /// Two steps with nothing between them.
-    @inline(__always) func stepTwice() throws {
+    /// The steps of a group of statements or operations, before any of them has an effect. A
+    /// compiled function charges its unconditional statements and one step more when it starts, and
+    /// a loop does the same each time it jumps back.
+    @inline(__always) func charge(_ steps: Int) throws {
         let remaining = executionState.pointee.stepsRemaining
-        // Each step alone ends the budget and polls at its interval.
-        guard remaining > 1, remaining & 63 > 1 else {
-            try step()
-            return try step()
-        }
-        executionState.pointee.stepsRemaining = remaining &- 2
+        // Otherwise the group reaches the next poll or the end of the budget.
+        guard remaining & 63 >= steps else { return try step(count: steps) }
+        executionState.pointee.stepsRemaining = remaining &- steps
     }
 
     @inline(never) private func checkPeriodicGuards(_ remaining: Int) throws {

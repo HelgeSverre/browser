@@ -256,7 +256,7 @@ final class JSFunctionCall: JSCompiledExpression {
             function = object.takeUnretainedValue()
             // Reading the variable ran no code, so the step before it and the one after it
             // are taken together.
-            try interpreter.stepTwice()
+            try interpreter.charge(2)
         } else {
             try interpreter.step()
             let value = try self.function.value(interpreter, frame)
