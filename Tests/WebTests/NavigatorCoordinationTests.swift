@@ -1417,4 +1417,132 @@ private final class CoordinationStubProtocol: URLProtocol, @unchecked Sendable {
         )
         #expect(shrunk == "ok", Comment(rawValue: shrunk))
     }
+
+    @Test func permissionStatusUpdatesStateAndFiresChangeEvents() async throws {
+        final class ObservableProvider: ScriptPermissionProvider, @unchecked Sendable {
+            private let lock = NSLock()
+            private var states: [String: ScriptPermissionState]
+            private var observers: [UUID: @Sendable () -> Void] = [:]
+            private(set) var removedTokens = 0
+
+            init(_ states: [String: ScriptPermissionState]) {
+                self.states = states
+            }
+
+            func permissionState(for name: String, site: String) -> ScriptPermissionState? {
+                lock.withLock { states[name] }
+            }
+
+            func requestPermission(
+                _ request: ScriptPermissionRequest,
+                completion: @escaping @Sendable (ScriptPermissionState) -> Void
+            ) {
+                completion(lock.withLock { states[request.name] ?? .prompt })
+            }
+
+            func addPermissionObserver(_ handler: @escaping @Sendable () -> Void) -> UUID {
+                let token = UUID()
+                lock.withLock { observers[token] = handler }
+                return token
+            }
+
+            func removePermissionObserver(_ token: UUID) {
+                lock.withLock {
+                    if observers.removeValue(forKey: token) != nil { removedTokens += 1 }
+                }
+            }
+
+            func setState(_ state: ScriptPermissionState, for name: String) {
+                let handlers = lock.withLock { () -> [@Sendable () -> Void] in
+                    states[name] = state
+                    return Array(observers.values)
+                }
+                for handler in handlers { handler() }
+            }
+
+            func notifyOnly() {
+                let handlers = lock.withLock { Array(observers.values) }
+                for handler in handlers { handler() }
+            }
+        }
+
+        let first = ObservableProvider(["geolocation": .prompt])
+        let second = ObservableProvider(["geolocation": .granted])
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <script>
+                window.events = [];
+                window.ready = navigator.permissions.query({ name: "geolocation" }).then(status => {
+                  window.statusObj = status;
+                  status.onchange = e => window.events.push("on:" + e.type + ":" + status.state);
+                  status.addEventListener("change", e => window.events.push("add:" + e.type + ":" + status.state));
+                  return status.state;
+                });
+                </script>
+                """,
+            url: uniqueOrigin(prefix: "perm-change")
+        )
+        page.permissions = first
+        try await page.prepare(session: session)
+        let initial = try await page.automationEvaluate(
+            expression: "window.ready",
+            awaitPromise: true,
+            returnByValue: true,
+            session: session,
+            timeout: .seconds(5)
+        )
+        #expect(initial.result.value == .string("prompt"))
+
+        // Notification with unchanged state does not fire change.
+        first.notifyOnly()
+        _ = try await page.runDueTask(session: session, input: nil)
+        let unchanged = try await page.automationEvaluate(
+            expression: "window.events.join(',') + '|' + window.statusObj.state",
+            awaitPromise: false,
+            returnByValue: true,
+            session: session,
+            timeout: .seconds(5)
+        )
+        #expect(unchanged.result.value == .string("|prompt"))
+
+        // State change fires both onchange and addEventListener.
+        first.setState(.granted, for: "geolocation")
+        _ = try await page.runDueTask(session: session, input: nil)
+        let granted = try await page.automationEvaluate(
+            expression: "window.events.join(',') + '|' + window.statusObj.state",
+            awaitPromise: false,
+            returnByValue: true,
+            session: session,
+            timeout: .seconds(5)
+        )
+        #expect(granted.result.value == .string("on:change:granted,add:change:granted|granted"))
+
+        // Swapping to a new provider with a different state fires change and detaches the old observer.
+        first.setState(.denied, for: "geolocation")
+        _ = try await page.runDueTask(session: session, input: nil)
+        page.updateProviders(mediaCapture: nil, permissions: second)
+        _ = try await page.runDueTask(session: session, input: nil)
+        #expect(first.removedTokens == 1)
+
+        // Mutating the old provider no longer affects the page.
+        first.setState(.denied, for: "geolocation")
+        _ = try await page.runDueTask(session: session, input: nil)
+        let afterSwap = try await page.automationEvaluate(
+            expression: "window.events.join(',') + '|' + window.statusObj.state",
+            awaitPromise: false,
+            returnByValue: true,
+            session: session,
+            timeout: .seconds(5)
+        )
+        #expect(
+            afterSwap.result.value
+                == .string(
+                    "on:change:granted,add:change:granted,on:change:denied,add:change:denied,on:change:granted,add:change:granted|granted"
+                )
+        )
+
+        page.close()
+        #expect(second.removedTokens == 1)
+    }
 }

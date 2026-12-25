@@ -1,8 +1,9 @@
 import Foundation
 
 let backgroundLonghands = [
-    "background-image", "background-position", "background-size", "background-repeat",
-    "background-attachment", "background-origin", "background-clip", "background-color",
+    "background-image", "background-position-x", "background-position-y", "background-size",
+    "background-repeat", "background-attachment", "background-origin", "background-clip",
+    "background-color",
 ]
 
 func background(_ value: String, make: (String, String) -> Declaration) -> [Declaration] {
@@ -22,7 +23,8 @@ func background(_ value: String, make: (String, String) -> Declaration) -> [Decl
     }
     return [
         make("background-image", values(\.image)),
-        make("background-position", values(\.position)),
+        make("background-position-x", values(\.positionX)),
+        make("background-position-y", values(\.positionY)),
         make("background-size", values(\.size)),
         make("background-repeat", values(\.repeatStyle)),
         make("background-attachment", values(\.attachment)),
@@ -33,7 +35,8 @@ func background(_ value: String, make: (String, String) -> Declaration) -> [Decl
 }
 
 let maskLonghands = [
-    "mask-image", "mask-position", "mask-size", "mask-repeat", "mask-origin", "mask-clip",
+    "mask-image", "-webkit-mask-position-x", "-webkit-mask-position-y", "mask-size",
+    "mask-repeat", "mask-origin", "mask-clip",
 ]
 
 /// The layers of an image mask share background positioning and repeat syntax.
@@ -49,7 +52,8 @@ func mask(_ value: String, make: (String, String) -> Declaration) -> [Declaratio
     }
     return [
         make("mask-image", values(\.image)),
-        make("mask-position", values(\.position)),
+        make("-webkit-mask-position-x", values(\.positionX)),
+        make("-webkit-mask-position-y", values(\.positionY)),
         make("mask-size", values(\.size)),
         make("mask-repeat", values(\.repeatStyle)),
         make("mask-origin", values(\.origin)),
@@ -59,7 +63,8 @@ func mask(_ value: String, make: (String, String) -> Declaration) -> [Declaratio
 
 private struct BackgroundLayer {
     var image = "none"
-    var position = "0% 0%"
+    var positionX = "0%"
+    var positionY = "0%"
     var size = "auto"
     var repeatStyle = "repeat"
     var attachment = "scroll"
@@ -125,7 +130,10 @@ private struct BackgroundLayer {
                 sizeParts.count == 1 || !sizeParts.contains(where: { $0 == "cover" || $0 == "contain" })
             else { return nil }
         }
-        if !positionParts.isEmpty { position = positionParts.joined(separator: " ") }
+        if !positionParts.isEmpty {
+            guard let parsed = CSSPosition(positionParts, background: true) else { return nil }
+            (positionX, positionY) = parsed.axisValues
+        }
         if !sizeParts.isEmpty { size = sizeParts.joined(separator: " ") }
         if !repeatParts.isEmpty { repeatStyle = repeatParts.joined(separator: " ") }
         if let first = boxes.first {
@@ -174,10 +182,9 @@ private func isColorToken(_ token: String) -> Bool {
     }
     if let start = token.firstIndex(of: "("), token.last == ")" {
         switch token[..<start] {
-        case "rgb", "rgba", "hsl", "hsla", "hwb", "oklab", "oklch", "color", "color-mix", "light-dark":
+        case "rgb", "rgba", "hsl", "hsla", "hwb", "lab", "lch", "oklab", "oklch", "color", "color-mix",
+            "light-dark":
             return isCSSColor(token)
-        case "lab", "lch":
-            return true
         default:
             return false
         }

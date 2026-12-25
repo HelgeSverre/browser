@@ -206,4 +206,41 @@ struct DefaultStyleTests {
         )
         #expect(elidedArea.contains { $0.text == "…" })
     }
+
+    @Test(arguments: [
+        ("color: initial", SIMD4<Float>(0, 0, 0, 1)),
+        ("all: initial", SIMD4<Float>(0, 0, 0, 1)),
+        ("color: var(--absent, initial)", SIMD4<Float>(0, 0, 0, 1)),
+        ("all: var(--absent, initial)", SIMD4<Float>(0, 0, 0, 1)),
+        ("color: inherit", SIMD4<Float>(1, 0, 0, 1)),
+        ("color: unset", SIMD4<Float>(1, 0, 0, 1)),
+    ])
+    func colorWideKeywordsResetOrInherit(declaration: String, expected: SIMD4<Float>) throws {
+        let document = HTMLParser.parse(
+            "<!doctype html><div><p style='\(declaration)'><span>x</span></p></div>"
+        )
+        let layout = LayoutEngine(
+            document,
+            css: "body { margin:0 } div { color:red } p { margin:0 }",
+            viewport: CGSize(width: 200, height: 100),
+            images: [:],
+            fonts: [:]
+        )
+        var found: [String: Box] = [:]
+        func visit(_ box: Box) {
+            if found[box.node.tag] == nil { found[box.node.tag] = box }
+            box.children.forEach(visit)
+        }
+        visit(layout.root)
+        let paragraph = try #require(found["p"])
+        let span = try #require(found["span"])
+        #expect(paragraph.color == expected)
+        #expect(span.color == expected)
+        let paint = layout.paint(scroll: 0)
+        let textColor = paint.displayList.commands.compactMap { command -> SIMD4<Float>? in
+            if case .text("x", _, let color, _, _) = command { return color }
+            return nil
+        }.first
+        #expect(textColor == expected)
+    }
 }

@@ -1,3 +1,4 @@
+import CSS
 import CoreText
 import DOM
 import Foundation
@@ -131,5 +132,159 @@ struct GeneratedContentTests {
         )
         #expect(document.descendants.filter { $0.tag == "#generated" }.isEmpty)
         #expect(try #require(wide.frames[ObjectIdentifier(paragraph)]?.height) == paragraphFrame.height + 6)
+    }
+
+    @Test func quotesPropertyAndQuoteKeywordsTrackNestingDepth() throws {
+        for valid in ["auto", "none", #""[" "]""#, #""«" "»" "‹" "›""#, #"'"' '"'"#] {
+            #expect(StyleSheet.supports("quotes: \(valid)"))
+        }
+        for invalid in [#""only-one""#, #""a" "b" "c""#, "", "123", "bogus"] {
+            #expect(!StyleSheet.supports("quotes: \(invalid)"))
+        }
+        let sheet = StyleSheet(#"p { quotes: "[" "]"; quotes: "odd"; }"#, viewportWidth: 400)
+        #expect(sheet.style(for: Node(tag: "p"))["quotes"] == #""[" "]""#)
+
+        func renderedTexts(_ html: String, css: String = "") -> [String] {
+            LayoutEngine.render(
+                HTMLParser.parse(html),
+                css: "body { margin:0; font:16px Times } " + css,
+                viewport: CGSize(width: 300, height: 100)
+            ).displayList.commands.compactMap { command in
+                if case .text(let value, _, _, _, _) = command { return value }
+                return nil
+            }
+        }
+
+        // Default <q> quotes alternate typographic marks.
+        #expect(renderedTexts("<p><q>a<q>b</q>c</q></p>").joined() == "\u{201C}a\u{2018}b\u{2019}c\u{201D}")
+
+        // Custom quote pairs clamp to the last pair when nested deeper.
+        #expect(
+            renderedTexts(
+                "<p><q>a<q>b<q>c</q></q></q></p>",
+                css: #"p { quotes: "[" "]" "<" ">" }"#
+            ).joined() == "[a<b<c>>]"
+        )
+
+        // no-open-quote / no-close-quote advance depth without emitting marks.
+        #expect(
+            renderedTexts(
+                "<p><i>x</i></p>",
+                css: """
+                    p { quotes: "[" "]" "<" ">" }
+                    p::before { content: no-open-quote }
+                    i::before { content: open-quote }
+                    i::after { content: close-quote }
+                    p::after { content: no-close-quote }
+                    """
+            ).joined() == "<x>"
+        )
+
+        // quotes: none suppresses marks while still advancing quote depth for descendants.
+        #expect(
+            renderedTexts(
+                "<p><q class='outer'><q class='inner'>mid</q></q></p>",
+                css: """
+                    .outer { quotes: none }
+                    .inner { quotes: "{" "}" "(" ")" }
+                    """
+            ).joined() == "(mid)"
+        )
+    }
+
+    @Test func alternativeTextIsPreservedInSerializationAndIgnoredVisually() throws {
+        #expect(StyleSheet.supports(#"content: "x" / "alt""#))
+        #expect(
+            GeneratedContent.serialized(#""x" / "alt""#) { _ in nil } == #""x" / "alt""#
+        )
+        #expect(
+            GeneratedContent.serialized(#""a" counter(c) / "item" attr(data-alt)"#) {
+                $0 == "data-alt" ? "two" : nil
+            } == #""a" counter(c) / "item" "two""#
+        )
+        #expect(GeneratedContent.serialized(#""x" / """#) { _ in nil } == #""x" / """#)
+        #expect(GeneratedContent.serialized(#"/ "alt""#) { _ in nil } == nil)
+        #expect(GeneratedContent.serialized(#""x" /"#) { _ in nil } == nil)
+        #expect(GeneratedContent.serialized(#""x" / "a" / "b""#) { _ in nil } == nil)
+        #expect(GeneratedContent.serialized(#""x" / bogus"#) { _ in nil } == nil)
+
+        let document = HTMLParser.parse("<p>body</p>")
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body { margin:0; font:16px Times; counter-reset:step 2 }
+                p::before { content:"(" counter(step) ") " / "step description" }
+                p::after { content:"!" / "exclamation" }
+                """,
+            viewport: CGSize(width: 240, height: 80)
+        )
+        let texts = result.displayList.commands.compactMap { command -> String? in
+            if case .text(let value, _, _, _, _) = command { return value }
+            return nil
+        }
+        #expect(texts == ["(2)", "body", "!"])
+    }
+
+    @Test func attrSupportsWhitespaceFallbacksAndTypes() throws {
+        let attributes = ["data-label": "ok", "data-empty": "", "data-size": "12", "data-bad": "abc"]
+        let lookup: (String) -> String? = { attributes[$0] }
+
+        #expect(GeneratedContent.serialized(#"attr( data-label )"#, attribute: lookup) == #""ok""#)
+        #expect(
+            GeneratedContent.serialized(#"attr(data-label, "fallback")"#, attribute: lookup) == #""ok""#
+        )
+        #expect(
+            GeneratedContent.serialized(#"attr(data-empty, "fallback")"#, attribute: lookup) == #""""#
+        )
+        #expect(
+            GeneratedContent.serialized(#"attr(data-missing, "a, b (c)")"#, attribute: lookup)
+                == #""a, b (c)""#
+        )
+        #expect(
+            GeneratedContent.serialized(#"attr(data-missing, attr(data-label, "inner"))"#, attribute: lookup)
+                == #""ok""#
+        )
+        #expect(
+            GeneratedContent.serialized(#"attr(data-size px, "0px")"#, attribute: lookup) == #""12px""#
+        )
+        #expect(
+            GeneratedContent.serialized(#"attr(data-size %, "0%")"#, attribute: lookup) == #""12%""#
+        )
+        #expect(
+            GeneratedContent.serialized(#"attr(data-bad px, "fallback")"#, attribute: lookup)
+                == #""fallback""#
+        )
+        #expect(
+            GeneratedContent.serialized(#"attr(data-size type(<integer>), "0")"#, attribute: lookup)
+                == #""12""#
+        )
+        #expect(
+            GeneratedContent.serialized(#"attr(data-bad type(<number>), "0")"#, attribute: lookup)
+                == #""0""#
+        )
+        #expect(
+            GeneratedContent.serialized(#"attr(data-label raw-string, "fallback")"#, attribute: lookup)
+                == #""ok""#
+        )
+        #expect(GeneratedContent.serialized(#"attr(data-missing, )"#, attribute: lookup) == nil)
+        #expect(GeneratedContent.serialized(#"attr(data-missing, bogus)"#, attribute: lookup) == nil)
+        #expect(GeneratedContent.serialized(#"attr(data-size bogusunit)"#, attribute: lookup) == nil)
+        #expect(GeneratedContent.serialized(#"attr(data-size type(<bogus>))"#, attribute: lookup) == nil)
+
+        let document = HTMLParser.parse(#"<p data-empty=""></p>"#)
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body { margin:0; font:16px Times }
+                p::before { content:attr(data-missing, "fb") }
+                p::after { content:attr(data-empty, "unused") }
+                """,
+            viewport: CGSize(width: 180, height: 80)
+        )
+        let texts = result.displayList.commands.compactMap { command -> String? in
+            if case .text(let value, _, _, _, _) = command { return value }
+            return nil
+        }
+        #expect(texts == ["fb"])
     }
 }
