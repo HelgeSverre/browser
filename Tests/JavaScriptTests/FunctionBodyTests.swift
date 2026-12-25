@@ -80,6 +80,34 @@ struct FunctionBodyTests {
         )
     }
 
+    @Test("A parameter list does not see what the body declares", arguments: [false, true])
+    func parameterListsLookPastBody(traced: Bool) throws {
+        let context = JSContext()
+        if traced { context.enableSourceTracking() }
+        let result = try context.evaluate(
+            """
+            (function () {
+              const name = 'outer', show = value => typeof value === 'function' ? value.name : value;
+              return [
+                (a = name) => { let name = 1; return a; },
+                (a = name) => { var name = 1; return a; },
+                (a = () => name) => { const name = 1; return a(); },
+                ({ a = `${name}` } = {}, [b] = [a]) => { function name() {} return b; },
+                (a = new (class { value = name })().value) => { class name {} return a; },
+                (name, a = () => name) => { var name = 1; return a(); },
+                function own(a = own) { var own = 1; return a; },
+                function own(a = () => own) { let own = 1; return a(); },
+                function own(a = () => own) { { function own() { return 1; } } return a(); },
+                function own(a = class { static value = own }) { class own {} return a.value; },
+                function own(a = () => own) { return [...function* own(b = a()) { var own; yield b; }()][0]; },
+                function () { return [...function* own(a = () => own) { var own = 1; yield a(); }()][0]; },
+              ].map(f => show(f())).join();
+            })()
+            """
+        )
+        #expect(result.description == "outer,outer,outer,outer,outer,,own,own,own,own,own,own")
+    }
+
     @Test("A function expression reaches its own name from everywhere inside it", arguments: [false, true])
     func ownNames(traced: Bool) throws {
         let context = JSContext()
