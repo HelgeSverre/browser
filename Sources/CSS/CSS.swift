@@ -652,9 +652,10 @@ public struct StyleSheet: Sendable {
     package func style(
         for node: Node,
         inheriting parent: ComputedStyle = [:],
-        containers: [ContainerSnapshot]
+        containers: [ContainerSnapshot],
+        rootFontSize: Double = 16
     ) -> ComputedStyle {
-        style(for: match(node), inheriting: parent, containers: containers)
+        style(for: match(node), inheriting: parent, containers: containers, rootFontSize: rootFontSize)
     }
 
     /// Returns all matched multi-property CSS Animations 1 effects on `node`
@@ -1407,6 +1408,7 @@ public struct StyleSheet: Sendable {
         for (name, registration) in registeredProperties {
             if !registration.inherits || result[name] == nil {
                 result[name] = registration.initialValue
+                if registration.needsElement(result[name]) { needingElement.append(name) }
             }
         }
         var deferred: [Declaration] = []
@@ -1416,16 +1418,29 @@ public struct StyleSheet: Sendable {
             case .inherit:
                 result[name] =
                     parent[name] ?? (hasRegistrations ? registeredProperties[name]?.initialValue : nil)
+                if hasRegistrations, let registration = registeredProperties[name],
+                    registration.needsElement(result[name])
+                {
+                    needingElement.append(name)
+                }
             case .initial:
                 result[name] =
                     name == "color"
                     ? "black"
                     : (hasRegistrations ? registeredProperties[name]?.initialValue : nil)
+                if hasRegistrations, let registration = registeredProperties[name],
+                    registration.needsElement(result[name])
+                {
+                    needingElement.append(name)
+                }
             case .unset:
                 let registration = hasRegistrations ? registeredProperties[name] : nil
                 let inherits =
                     registration?.inherits ?? (name.hasPrefix("--") || inheritedProperties.contains(name))
                 result[name] = (inherits ? parent[name] : nil) ?? registration?.initialValue
+                if let registration, registration.needsElement(result[name]) {
+                    needingElement.append(name)
+                }
             case .revert, .revertLayer, .revertRule:
                 break
             case nil:
@@ -1521,7 +1536,26 @@ public struct StyleSheet: Sendable {
                 containers: containers,
                 rootFontSize: rootFontSize
             )
-            for name in needingElement { element.compute(name, in: &result) }
+            // Compute `color` before registered custom properties so `<color>` values using `currentColor`
+            // observe the element's final computed color (e.g. after `light-dark()`).
+            var computedColor = false
+            for name in needingElement where name == "color" && !computedColor {
+                element.compute(name, in: &result)
+                computedColor = true
+            }
+            for name in needingElement where name != "color" && !name.hasPrefix("--") {
+                element.compute(name, in: &result)
+            }
+            var computedCustom = Set<String>()
+            for name in needingElement where name.hasPrefix("--") && computedCustom.insert(name).inserted {
+                if let registration = registeredProperties[name], let value = result[name] {
+                    result[name] = registration.computedValue(
+                        value,
+                        using: element,
+                        elementColor: result["color"]
+                    )
+                }
+            }
         }
         result["font-width"] = CSSFontWidth.computed(result["font-width"], inheriting: parent["font-width"])
         result["font-weight"] = CSSFontWeight.computed(
@@ -1593,8 +1627,17 @@ public struct StyleSheet: Sendable {
         let initial = lengths(fontSize: 16)
         let parentSize = parent["font-size"].flatMap { initial.resolve($0, basis: 16) } ?? 16
         let size = style["font-size"].flatMap { lengths(fontSize: parentSize).resolve($0, basis: parentSize) }
+        let elementSize = size ?? parentSize
+        let effectiveRoot = parent.isEmpty ? elementSize : rootFontSize
+        let elementLengths = CSSLength(
+            fontSize: elementSize,
+            viewport: CGSize(width: viewportWidth, height: viewportHeight ?? 0),
+            rootFontSize: effectiveRoot,
+            containerWidth: containers.first { $0.width != nil }?.width,
+            containerHeight: containers.first { $0.height != nil }?.height
+        )
         return CSSElementContext(
-            lengths: lengths(fontSize: size ?? parentSize),
+            lengths: elementLengths,
             isDark: CSSElementContext.usesDarkScheme(style["color-scheme"], prefersDark: prefersDark),
             inheritedColor: parent["color"]
         )

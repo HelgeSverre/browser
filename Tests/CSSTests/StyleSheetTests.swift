@@ -803,15 +803,15 @@ struct StyleSheetTests {
         let childStyle = sheet.style(for: child, inheriting: parentStyle)
         let invalidStyle = sheet.style(for: invalid, inheriting: parentStyle)
         #expect(parentStyle["width"] == "calc(1px + 4px)")
-        #expect(childStyle["box-shadow"] == "inset 0 0 0 calc(1px + 0px) red")
-        #expect(childStyle["color"] == "red")
+        #expect(childStyle["box-shadow"] == "inset 0 0 0 calc(1px + 0px) rgb(255, 0, 0)")
+        #expect(childStyle["color"] == "rgb(255, 0, 0)")
         #expect(childStyle["opacity"] == "100%")
         #expect(childStyle["left"] == "25%")
         #expect(childStyle["width"] == "auto")
         #expect(childStyle["--angle-out"] == "0deg")
         #expect(invalidStyle["width"] == "calc(2px + 0px)")
         #expect(invalidStyle["left"] == "25%")
-        #expect(invalidStyle["color"] == "red")
+        #expect(invalidStyle["color"] == "rgb(255, 0, 0)")
     }
 
     @Test("registered properties compute calculations and hand on the color of the declaring element")
@@ -838,11 +838,11 @@ struct StyleSheetTests {
         #expect(section["--count"] == "3")
         #expect(section["--share"] == "10% 1%")
         let div = sheet.style(for: Node(tag: "div"), inheriting: section)
-        #expect(div["background-color"] == "red")
+        #expect(div["background-color"] == "rgb(255, 0, 0)")
         #expect(div["color"] == "lime")
         let p = sheet.style(for: Node(tag: "p"), inheriting: section)
         #expect(p["--wait"] == "2.5s")
-        #expect(p["--tone"] == "lime")
+        #expect(p["--tone"] == "rgb(0, 255, 0)")
     }
 
     @Test("invalid and initial-less registrations leave normal variables usable")
@@ -2327,6 +2327,66 @@ struct StyleSheetTests {
         let updatedParent = updated.style(for: parent)
         #expect(updatedParent["--gap"] == "12px")
         #expect(updated.style(for: child, inheriting: updatedParent)["--gap"] == "8px")
+    }
+
+    @Test("registered custom properties compute absolute values on the declaring element")
+    func registeredCustomPropertiesComputeValues() {
+        let sheet = StyleSheet(
+            """
+            @property --space { syntax: "<length>"; inherits: true; initial-value: 0px; }
+            @property --root-space { syntax: "<length>"; inherits: true; initial-value: 0px; }
+            @property --mixed { syntax: "<length-percentage>"; inherits: true; initial-value: 0px; }
+            @property --angle { syntax: "<angle>"; inherits: true; initial-value: 0deg; }
+            @property --delay { syntax: "<time>"; inherits: true; initial-value: 0s; }
+            @property --ink { syntax: "<color>"; inherits: true; initial-value: black; }
+            @property --raw { syntax: "*"; inherits: true; initial-value: 1em; }
+            .root { font-size: 20px; }
+            .parent {
+                font-size: 10px;
+                color: rgb(10, 20, 200);
+                --space: 2em;
+                --root-space: calc(1rem + 4px);
+                --mixed: calc(2em + 10%);
+                --angle: 0.5turn;
+                --delay: 250ms;
+                --ink: currentColor;
+                --raw: 2em;
+            }
+            .child {
+                font-size: 30px;
+                color: red;
+            }
+            """,
+            viewportWidth: 800
+        )
+        let rootStyle = sheet.style(for: Node(tag: "html", attributes: ["class": "root"]))
+        let parentStyle = sheet.style(
+            for: Node(tag: "div", attributes: ["class": "parent"]),
+            inheriting: rootStyle,
+            containers: [],
+            rootFontSize: 20
+        )
+        let childStyle = sheet.style(
+            for: Node(tag: "div", attributes: ["class": "child"]),
+            inheriting: parentStyle,
+            containers: [],
+            rootFontSize: 20
+        )
+        #expect(parentStyle["--space"] == "20px")
+        #expect(childStyle["--space"] == "20px")
+        #expect(parentStyle["--root-space"] == "24px")
+        #expect(childStyle["--root-space"] == "24px")
+        #expect(parentStyle["--mixed"] == "calc(20px + 10%)")
+        #expect(childStyle["--mixed"] == "calc(20px + 10%)")
+        #expect(parentStyle["--angle"] == "180deg")
+        #expect(childStyle["--angle"] == "180deg")
+        #expect(parentStyle["--delay"] == "0.25s")
+        #expect(childStyle["--delay"] == "0.25s")
+        #expect(parentStyle["--ink"] == "rgb(10, 20, 200)")
+        #expect(childStyle["--ink"] == "rgb(10, 20, 200)")
+        // Universal `"*"` stays uncomputed.
+        #expect(parentStyle["--raw"] == "2em")
+        #expect(childStyle["--raw"] == "2em")
     }
 }
 
