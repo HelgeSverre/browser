@@ -97,7 +97,7 @@ private struct CounterPass {
     private mutating func visit(_ box: Box, parent: ObjectIdentifier, created: inout [String]) {
         if box.node.tag == "#text" { return }
         // An anonymous box is not a parent in the element tree.
-        if box.node.tag == "#anonymous-table-box" {
+        if box.isAnonymousBox {
             for child in box.styleChildren { visit(child, parent: parent, created: &created) }
             return
         }

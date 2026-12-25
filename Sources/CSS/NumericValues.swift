@@ -229,6 +229,12 @@ enum CSSPropertyValue {
                 string.end == input.endIndex
             else { return nil }
             return serializedCSSString(string.value)
+        case "text-decoration", "text-decoration-line", "text-decoration-style",
+            "text-decoration-thickness", "text-align", "text-align-last", "text-justify",
+            "text-indent", "text-transform",
+            "-webkit-line-clamp", "-webkit-box-orient", "-webkit-box-pack", "-webkit-box-align",
+            "-webkit-box-flex", "-webkit-box-ordinal-group":
+            return normalizedText(input, for: name)
         case "float":
             let keyword = input.asciiLowercased
             return ["left", "right", "none", "inline-start", "inline-end"].contains(keyword) ? keyword : nil
@@ -327,12 +333,16 @@ enum CSSPropertyValue {
         }
     }
 
-    /// The properties that control where lines break.
-    static let lineBreaking: Set<String> = [
+    /// The properties that break, align or decorate lines, whose readers expect the canonical spelling.
+    static let lineProperties: Set<String> = [
         "overflow-wrap", "word-break", "line-break", "hyphens", "hyphenate-character",
+        "text-decoration-line", "text-decoration-style", "text-decoration-thickness", "text-align",
+        "text-align-last", "text-justify", "text-indent", "text-transform",
+        "-webkit-line-clamp", "-webkit-box-orient", "-webkit-box-pack", "-webkit-box-align",
+        "-webkit-box-flex", "-webkit-box-ordinal-group",
     ]
 
-    private static func keyword(_ input: String, in values: Set<String>) -> String? {
+    static func keyword(_ input: String, in values: Set<String>) -> String? {
         let keyword = input.asciiLowercased
         return values.contains(keyword) ? keyword : nil
     }

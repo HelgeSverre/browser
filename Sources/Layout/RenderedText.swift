@@ -23,6 +23,8 @@ struct TextSource {
     let isVisible: Bool
     /// A hyphen drawn at a line break is not part of the document's text.
     var isHyphen = false
+    /// The number of draw commands between the text and the start of its decorations below it.
+    var underlay = 0
     // A hover change can re-cascade the box without reshaping this run.
     // Text laid out in its own box must not retain itself through its sources.
     weak var styleSource: Box?

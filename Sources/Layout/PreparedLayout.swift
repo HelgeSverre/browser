@@ -46,7 +46,7 @@ package final class PreparedLayout {
             guard box.fontCascade.hasPendingFaces else { return }
             let text: String
             if box.node.tag == "#text", !box.isCollapsibleWhitespace {
-                text = textTransform(box.node.data, style: box["text-transform"])
+                text = box.textTransform.apply(to: box.node.data)
             } else if box.usesTextControl {
                 text = box.textControlContent.text
             } else {

@@ -775,12 +775,15 @@ final class Box {
     var backdrop: Box?
     private(set) lazy var isFlex = display.contains("flex")
     private(set) lazy var isGrid = display.contains("grid")
+    private(set) lazy var isLegacyFlexbox = isFlex && LegacyFlexbox(style) != nil
     var hasBorderRadius: Bool {
         style["border-top-left-radius"] != nil || style["border-top-right-radius"] != nil
             || style["border-bottom-right-radius"] != nil || style["border-bottom-left-radius"] != nil
     }
 
     let pseudoElement: String?
+    /// The box whose text decorations also cross this one.
+    private(set) unowned var decorationParent: Box?
     var opacityEffect: (sample: OpacityEffect, release: ContinuousClock.Instant?)?
     var transformEffect:
         (
@@ -838,6 +841,8 @@ final class Box {
     var lineHeight: Double { specifiedLineHeight ?? fontMetrics.normalHeight }
     private(set) var spacing: TextSpacing
     var inlineTextCache: InlineTextCache?
+    /// Whether the text before this one ends inside a word.
+    var continuesWord = false
     var color: Color
     private(set) var visitedInk: Color?
     var image: DecodedImage?
@@ -898,6 +903,8 @@ final class Box {
     var flowOffsetY = 0.0
     let overflow: Overflow
     var overflowExtent = CGSize.zero
+    /// How far lines that start at the right edge continue past the left one.
+    var startOverflow = 0.0
     var scrollOffset = CGPoint.zero
     var propagatesOverflowToViewport = false
     /// Retain subpixel wheel input between events without shifting painted content.
@@ -1084,7 +1091,7 @@ final class Box {
         ancestorContainers = containers
         ancestorContainerWidth = containers.first(where: { $0.width != nil })?.width
         ancestorContainerHeight = containers.first(where: { $0.height != nil })?.height
-        (display, isListItem) = Self.usedDisplay(style["display"])
+        (display, isListItem) = Self.usedDisplay(LegacyFlexbox.usedDisplay(style))
         let resolvedPositioning: Positioning
         switch style["position"] {
         case nil, "", "static": resolvedPositioning = .static
@@ -1111,6 +1118,13 @@ final class Box {
             positioning = resolvedPositioning
             if positioning != .static || style["z-index"] != nil { engine.hasPositionedBoxes = true }
         }
+        decorationParent = Self.decorationParent(
+            parent,
+            display: display,
+            style: style,
+            outOfFlow: positioning == .absolute || positioning == .fixed
+        )
+        if node.tag == "#text", style["text-transform"] == "capitalize" { engine.capitalizesText = true }
         let parentSize = parent?.fontSize ?? 16
         let size =
             CSSLength(
@@ -1155,6 +1169,12 @@ final class Box {
             }
             computed[property] = "\(pixels)px"
             return pixels
+        }
+        LegacyFlexbox(style)?.apply(to: &computed)
+        if parent?.isLegacyFlexbox == true { LegacyFlexbox.applyItem(to: &computed) }
+        if let indent = style["text-indent"] {
+            // A descendant with a different font inherits the length it has here.
+            computed["text-indent"] = lengths.computedTextIndent(indent)
         }
         spacing = TextSpacing(
             letter: resolvedSpacing("letter-spacing"),
@@ -1223,7 +1243,8 @@ final class Box {
 
     static func isInheritedAnimatedProperty(_ key: String) -> Bool {
         key == "color" || key == "visibility" || key == "cursor" || key == "pointer-events"
-            || typographyProperties.contains(key) || key.hasPrefix("text-")
+            || typographyProperties.contains(key)
+            || key.hasPrefix("text-") && !key.hasPrefix("text-decoration")
     }
 
     func inheritsAnimatedProperty(_ key: String, from parent: Box, sheet: StyleSheet?) -> Bool {
@@ -1302,7 +1323,7 @@ final class Box {
         }
 
         if changedKeys.contains("display") || changedKeys.contains("position") {
-            (display, isListItem) = Self.usedDisplay(style["display"])
+            (display, isListItem) = Self.usedDisplay(LegacyFlexbox.usedDisplay(style))
             return (true, true, true)
         }
 
@@ -1484,6 +1505,7 @@ final class Engine {
     let scrollOffsets: ElementScrollOffsets
     private(set) var hasScrollContainers = false
     fileprivate(set) var hasQueryContainers = false
+    fileprivate(set) var capitalizesText = false
     fileprivate(set) var hasFixedBoxes = false
     fileprivate var hasAbsoluteBoxes = false
     fileprivate var hasPositionedBoxes = false
@@ -1608,7 +1630,7 @@ final class Engine {
         for index in box.children.indices {
             box.children[index] = reflow(
                 box.children[index],
-                parent: box.isAnonymousTableBox ? parent : box,
+                parent: box.isAnonymousBox ? parent : box,
                 rebuilding: elements
             )
         }
@@ -1722,6 +1744,7 @@ final class Engine {
         box.hiddenChildren.removeAll(keepingCapacity: true)
         box.childrenBeforeFlattening = nil
         buildChildren(of: box)
+        if capitalizesText { markWordStarts(in: box) }
     }
 
     private func resizeContainer(_ box: Box, to size: (width: Double, height: Double?)) {
@@ -1805,10 +1828,11 @@ final class Engine {
             box.children = box.children.flatMap { $0.display == "contents" ? $0.children : [$0] }
         }
         if box.display != "contents" { fixupTableChildren(of: box) }
+        if box.isLegacyFlexbox { wrapInlineChildren(of: box) }
     }
 
     func hasViewportTypography(_ cascaded: ComputedStyle) -> Bool {
-        ["font-size", "line-height", "letter-spacing", "word-spacing"].contains { key in
+        ["font-size", "line-height", "letter-spacing", "word-spacing", "text-indent"].contains { key in
             guard let value = cascaded[key]?.lowercased() else { return false }
             // Skip substring searches for absolute and font-relative lengths.
             guard value.utf8.contains(where: { $0 == UInt8(ascii: "v") || $0 == UInt8(ascii: "q") })
@@ -1874,6 +1898,10 @@ final class Engine {
             var style: ComputedStyle = [:]
             for property in Self.textInheritedProperties {
                 style[property] = inherited[property]
+            }
+            // Text in a flex or grid container lays out its own lines.
+            if let parent, parent.isFlex || parent.isGrid || parent.display == "contents" {
+                for property in Self.blockInheritedProperties { style[property] = inherited[property] }
             }
             return style
         }
@@ -2002,7 +2030,7 @@ final class Engine {
                 box.isGenerated
                 && box.node.parent.map { changedIDs.contains(ObjectIdentifier($0)) } == true
             let isSelfChanged = changedIDs.contains(nodeID) || isGeneratedChanged
-            isAncestor = ancestorIDs.contains(nodeID) || box.isAnonymousTableBox
+            isAncestor = ancestorIDs.contains(nodeID) || box.isAnonymousBox
             if parent != nil, !parentInheritedChanged, !isSelfChanged, !isSVGInvalidated, !isAncestor {
                 return true
             }
@@ -2020,7 +2048,7 @@ final class Engine {
             return false
         }
         if box.backdrop != nil, shouldRecascade { return false }
-        if box.isAnonymousTableBox {
+        if box.isAnonymousBox {
             for child in box.styleChildren
             where !updatePaintStyles(
                 child,
@@ -2179,11 +2207,14 @@ final class Engine {
     static let textInheritedProperties = [
         "font-family", "font-size", "font-weight", "font-width", "font-style", "color", "letter-spacing",
         "word-spacing", "line-height", "white-space-collapse", "text-wrap-mode", "text-wrap-style",
-        "text-transform", "text-decoration", "text-decoration-line", "text-decoration-color",
-        "text-decoration-thickness", "text-underline-offset", "text-underline-position", "text-shadow",
+        "text-transform", "text-shadow",
         "-webkit-text-fill-color", "overflow-wrap", "word-break", "line-break", "hyphens",
         "hyphenate-character",
         "cursor", "pointer-events", "visibility",
+    ]
+
+    private static let blockInheritedProperties = [
+        "text-align", "text-align-last", "text-justify", "text-indent", "direction",
     ]
 
     private static let paintOnlyProperties: Set<String> = [
@@ -2374,7 +2405,8 @@ final class Engine {
         if let cached = minimumWidths[key] { return cached }
         let result: Double
         if isText {
-            result = minimumTextWidth(box)
+            var start = TextIndent.LineStart.first
+            result = minimumTextWidth(box, indent: TextIndent(box, basis: 0), start: &start)
             minimumWidths[key] = result
             return result
         }
@@ -2418,6 +2450,9 @@ final class Engine {
                 percentagesAreAuto: true,
                 constraint: .minContent
             )
+        } else if let indent = TextIndent(box, basis: 0) {
+            var start = TextIndent.LineStart.first
+            content = minimumIndentedWidth(of: box, width: available, indent: indent, start: &start)
         } else {
             for child in box.children where !child.outOfFlow {
                 let childWidth = minimumIntrinsicWidth(of: child, width: available)
@@ -2443,6 +2478,7 @@ final class Engine {
         columnMinimums.removeAll(keepingCapacity: true)
         intrinsicWidths.removeAll(keepingCapacity: true)
         minimumWidths.removeAll(keepingCapacity: true)
+        if capitalizesText { markWordStarts(in: root) }
         layout(root, width: viewport.width, height: viewport.height)
         if hasAbsoluteBoxes || hasFixedBoxes { positionOutOfFlowBoxes(in: root) }
         positionedOrder = hasPositionedBoxes ? PositionedOrder(root: root) : nil
@@ -2487,6 +2523,7 @@ final class Engine {
         guard NativeStackLimit().hasSpace else { return }
         prepare(box, width: width)
         box.overflowExtent = .zero
+        box.startOverflow = 0
         box.ellipsized = nil
         box.firstLineBaseline = nil
         box.lines.removeAll(keepingCapacity: true)
@@ -2591,7 +2628,9 @@ final class Engine {
         // HTML buttons center their anonymous flow box when it fits. Flex and
         // grid buttons distribute the available space in their own layout.
         if flowButton { box.flowOffsetY = max(0, (used - natural) / 2) }
-        box.overflowExtent.height = box.select != nil && box.node.isListBox ? 0 : max(0, natural - used)
+        // A block that clamps its lines has reported where the rest of them end.
+        let bottom = max(natural, box.overflowExtent.height)
+        box.overflowExtent.height = box.select != nil && box.node.isListBox ? 0 : max(0, bottom - used)
         if box.overflow.scrollable { hasScrollContainers = true }
     }
 

@@ -87,9 +87,9 @@ extension CSSParser {
             output.append(declaration("overflow-x", axes[0]))
             output.append(declaration("overflow-y", axes[axes.count - 1]))
         case "overflow-x", "overflow-y", "text-overflow", "float", "image-rendering", "object-position",
-            "object-fit", "box-decoration-break", "overflow-wrap", "word-break", "line-break", "hyphens",
-            "hyphenate-character", "list-style-type", "list-style-position", "list-style-image", "counter-reset",
-            "counter-increment", "counter-set":
+            "object-fit", "box-decoration-break", "list-style-type", "list-style-position",
+            "list-style-image", "counter-reset", "counter-increment", "counter-set",
+            _ where CSSPropertyValue.lineProperties.contains(name):
             guard let value = CSSPropertyValue.normalized(value, for: name) else { return }
             output.append(declaration(name, value))
         case "filter", "aspect-ratio":
@@ -107,6 +107,11 @@ extension CSSParser {
         case "outline":
             if expandPendingOrWide(longhands: ["outline-width", "outline-style", "outline-color"]) { return }
             output.append(contentsOf: outline(values: splitWhitespace(value), make: declaration))
+        case "text-decoration":
+            if expandPendingOrWide(longhands: textDecorationLonghands) { return }
+            for (longhand, value) in CSSPropertyValue.textDecoration(value) ?? [] {
+                output.append(declaration(longhand, value))
+            }
         case "text-wrap", "white-space":
             if expandPendingOrWide(longhands: wrappingLonghands[name, default: []]) { return }
             output.append(contentsOf: wrapping(name, values: splitWhitespace(value), make: declaration))

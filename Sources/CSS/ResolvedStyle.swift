@@ -317,22 +317,6 @@ package struct CSSResolvedStyle {
             guard let value = declared("place-" + property.drop { $0 != "-" }.dropFirst()) else { return nil }
             let parts = splitWhitespace(value)
             return property.hasPrefix("align") ? parts.first : parts.last
-        case "text-decoration-line", "text-decoration-style", "text-decoration-color",
-            "text-decoration-thickness":
-            guard let value = declared("text-decoration") else { return nil }
-            var parts: [String: [String]] = [:]
-            for token in splitWhitespace(value) {
-                let lower = token.asciiLowercased
-                let part =
-                    switch lower {
-                    case "none", "underline", "overline", "line-through", "blink": "line"
-                    case "solid", "double", "dotted", "dashed", "wavy": "style"
-                    case "auto", "from-font": "thickness"
-                    default: isLengthOrPercentage(token) ? "thickness" : "color"
-                    }
-                parts["text-decoration-" + part, default: []].append(part == "color" ? token : lower)
-            }
-            return parts[property]?.joined(separator: " ")
         case "column-width", "column-count":
             guard let value = declared("columns") else { return nil }
             let count = splitWhitespace(value).first { Int($0) != nil }
@@ -707,7 +691,10 @@ extension CSSResolvedStyle {
             ("object-fit", "fill"), ("position", "static"), ("stroke-linecap", "butt"),
             ("stroke-linejoin", "miter"), ("stroke-miterlimit", "4"), ("stroke-width", "1px"),
             ("tab-size", "8"), ("text-align-last", "auto"), ("text-decoration-style", "solid"),
-            ("text-justify", "auto"), ("text-orientation", "mixed"), ("text-overflow", "clip"),
+            ("-webkit-line-clamp", "none"), ("-webkit-box-orient", "horizontal"),
+            ("-webkit-box-pack", "start"), ("-webkit-box-align", "stretch"), ("-webkit-box-flex", "0"),
+            ("-webkit-box-ordinal-group", "1"), ("text-justify", "auto"), ("text-orientation", "mixed"),
+            ("text-overflow", "clip"),
             ("text-wrap-mode", "wrap"), ("transform-box", "view-box"), ("transform-style", "flat"),
             ("transition-property", "all"), ("vertical-align", "baseline"), ("vector-effect", "none"),
             ("white-space-collapse", "collapse"), ("writing-mode", "horizontal-tb"), ("zoom", "1"),

@@ -143,7 +143,7 @@ extension Engine {
         if !rules.isEmpty { result["content"] = style["content"] }
         result["direction"] = style["direction"]
         // A decoration of the list item belongs to its lines, not to its marker.
-        for property in Self.textInheritedProperties where !property.hasPrefix("text-decoration") {
+        for property in Self.textInheritedProperties {
             result[property] = style[property]
         }
         return result

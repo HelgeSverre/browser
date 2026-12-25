@@ -1214,6 +1214,17 @@ public struct StyleSheet: Sendable {
             result["font-weight"],
             inheriting: parent["font-weight"]
         )
+        if result["text-align"] == "match-parent" {
+            // CSS Text 3 §6.1. The direction of the parent decides the side.
+            let inherited = parent["text-align"] ?? "start"
+            let rtl = parent["direction"] == "rtl"
+            result["text-align"] =
+                switch inherited {
+                case "start": rtl ? "right" : "left"
+                case "end": rtl ? "left" : "right"
+                default: inherited
+                }
+        }
         if result["overflow-x"] != nil || result["overflow-y"] != nil {
             // CSS Overflow §3. A scrollable axis prevents visible or clip on its opposite axis.
             let x = result["overflow-x"] ?? "visible"
@@ -1307,7 +1318,7 @@ public struct StyleSheet: Sendable {
     private func storesNormalizedSubstitution(_ name: String) -> Bool {
         name == "image-rendering" || name == "overflow-x" || name == "overflow-y" || name == "text-overflow"
             || name.hasPrefix("animation-") || name.hasPrefix("transition-")
-            || CSSPropertyValue.lineBreaking.contains(name)
+            || CSSPropertyValue.lineProperties.contains(name)
             || name.hasPrefix("counter-") || name.hasPrefix("list-style-")
     }
 
@@ -1707,7 +1718,8 @@ let inheritedProperties = svgPaintProperties.union([
     "font-style",
     "font-variant",
     "font-weight", "font-width", "letter-spacing", "line-height", "text-align", "text-indent", "text-shadow",
-    "text-transform", "visibility", "white-space-collapse", "text-wrap-mode", "text-wrap-style",
+    "text-align-last", "text-justify", "text-transform", "visibility", "white-space-collapse",
+    "text-wrap-mode", "text-wrap-style",
     "text-underline-offset", "text-underline-position",
     "word-spacing", "word-break", "overflow-wrap", "line-break", "hyphens", "hyphenate-character",
     "list-style", "list-style-image", "list-style-position", "list-style-type", "quotes",

@@ -1,4 +1,5 @@
 import DOM
+import Foundation
 import Testing
 
 @testable import CSS
@@ -204,14 +205,87 @@ struct StyleSheetTests {
         ("hyphens", "none", "none"), ("hyphens", "normal", ""), ("hyphenate-character", "AUTO", "auto"),
         ("hyphenate-character", "'='", "\"=\""), ("hyphenate-character", "=", ""),
         ("hyphenate-character", "'a' 'b'", ""),
+        ("text-align", "Justify", "justify"), ("text-align", "middle", ""),
+        ("text-align", "match-parent", "left"), ("text-align", "-webkit-center", "-webkit-center"),
+        ("text-align-last", "AUTO", "auto"), ("text-align-last", "match-parent", ""),
+        ("text-justify", "inter-word", "inter-word"), ("text-justify", "justify", ""),
+        ("text-justify", "Distribute", "inter-character"),
+        ("text-transform", "Capitalize", "capitalize"), ("text-transform", "title-case", ""),
+        ("text-indent", "0", "0px"), ("text-indent", "-3EM", "-3em"), ("text-indent", "hanging", ""),
+        ("text-indent", "Each-Line 5% hanging", "5% hanging each-line"),
+        ("text-indent", "hanging 1px hanging", ""), ("text-indent", "calc(1px + 5%)", "calc(1px + 5%)"),
     ])
-    func lineBreakingPropertiesInheritValidValues(property: String, value: String, expected: String) {
+    func linePropertiesInheritValidValues(property: String, value: String, expected: String) {
         let sheet = StyleSheet("p { \(property): \(value) }", viewportWidth: 100)
         let parent = Node(tag: "p")
         let child = Node(tag: "span")
         let style = sheet.style(for: child, inheriting: sheet.style(for: parent))
         #expect(style[property == "word-wrap" ? "overflow-wrap" : property] ?? "" == expected)
         #expect(StyleSheet.supports("\(property): \(value)") == !expected.isEmpty)
+    }
+
+    @Test(arguments: [
+        ("-webkit-line-clamp", "3", "3"), ("-webkit-line-clamp", "NONE", "none"),
+        ("-webkit-line-clamp", "0", nil), ("-webkit-line-clamp", "1.5", nil),
+        ("-webkit-box-orient", "Vertical", "vertical"), ("-webkit-box-orient", "column", nil),
+        ("-webkit-box-pack", "justify", "justify"), ("-webkit-box-pack", "stretch", nil),
+        ("-webkit-box-align", "baseline", "baseline"), ("-webkit-box-align", "flex-end", nil),
+        ("-webkit-box-flex", "1.5", "1.5"), ("-webkit-box-flex", "-1", nil),
+        ("-webkit-box-ordinal-group", "2", "2"), ("-webkit-box-ordinal-group", "0", nil),
+    ])
+    func legacyBoxPropertiesAcceptValidValues(property: String, value: String, expected: String?) {
+        let style = StyleSheet("p { \(property): \(value) }", viewportWidth: 100).style(for: Node(tag: "p"))
+        #expect(style[property] == expected)
+        #expect(StyleSheet.supports("\(property): \(value)") == (expected != nil))
+    }
+
+    /// One em is 20px, and one percent of the viewport is 2px.
+    @Test(arguments: [
+        ("2em", "40px"), ("calc(1em + 4px) hanging", "24px hanging"), ("max(1em, 2vw)", "20px"),
+        ("10%", "10%"), ("calc(1.5em + 10%) each-line", "calc(30px + 10%) each-line"),
+        ("min(1e1vw, 5%)", "min(20px, 5%)"), ("5cqw", "5cqw"),
+    ])
+    func textIndentInheritsAnAbsoluteLength(value: String, expected: String) {
+        var style: ComputedStyle = ["font-size": "20px", "text-indent": value]
+        absolutizeInheritedLengths(
+            in: &style,
+            parentFontSize: "10px",
+            rootFontSize: "10px",
+            viewport: CGSize(width: 200, height: 100)
+        )
+        #expect(style["text-indent"] == expected)
+    }
+
+    /// CSS Text Decoration 4 §2.6: the components come in any order, and an omitted one resets.
+    @Test(arguments: [
+        ("underline wavy red 2px", ["underline", "wavy", "red", "2px"]),
+        ("10% DOTTED Line-Through UNDERLINE", ["underline line-through", "dotted", nil, "10%"]),
+        ("rgb(1 2 3) from-font overline", ["overline", nil, "rgb(1 2 3)", "from-font"]),
+        ("none", ["none", nil, nil, nil]), ("dashed", ["none", "dashed", nil, nil]),
+        ("var(--line) double", ["overline", "double", nil, nil]),
+        ("initial", [nil, nil, nil, nil]),
+        // Invalid declarations leave the earlier one in place.
+        ("underline none", ["blink", "wavy", "blue", "9px"]),
+        ("underline underline", ["blink", "wavy", "blue", "9px"]),
+        ("underline solid dotted", ["blink", "wavy", "blue", "9px"]),
+        ("underline sample", ["blink", "wavy", "blue", "9px"]),
+    ])
+    func textDecorationExpandsIntoItsLonghands(value: String, expected: [String?]) {
+        let sheet = StyleSheet(
+            "p { --line: overline; text-decoration: blink wavy blue 9px; text-decoration: \(value) }",
+            viewportWidth: 100
+        )
+        let style = sheet.style(for: Node(tag: "p"))
+        #expect(["line", "style", "color", "thickness"].map { style["text-decoration-\($0)"] } == expected)
+        #expect(style["text-decoration"] == nil)
+        // Decorations propagate through boxes instead of inheriting.
+        #expect(sheet.style(for: Node(tag: "b"), inheriting: style)["text-decoration-line"] == nil)
+
+        let later = StyleSheet(
+            "p { text-decoration: underline; text-decoration-line: line-through }",
+            viewportWidth: 100
+        )
+        #expect(later.style(for: Node(tag: "p"))["text-decoration-line"] == "line-through")
     }
 
     @Test func insetClipPathRejectsUnsupportedAndMalformedValues() {

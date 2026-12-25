@@ -120,7 +120,8 @@ extension Engine {
                 isColumn: isColumn,
                 mainIsDefinite: mainIsDefinite,
                 availableMain: availableMain,
-                cross: availableCross
+                cross: availableCross,
+                fitsContainer: box.isLegacyFlexbox
             )
             items[index].base = base.size
             // Flexbox §9.7 scales shrink by the inner base size.
@@ -398,18 +399,20 @@ extension Engine {
         isColumn: Bool,
         mainIsDefinite: Bool,
         availableMain: Double,
-        cross: Double
+        cross: Double,
+        fitsContainer: Bool
     ) -> (size: Double, definite: Bool) {
         let box = item.box
         if let basis { return (basis, true) }
         if !isColumn {
             // Shrink factors scale by the full inner base, even when one
             // item alone would overflow the row (Flexbox §9.2 and §9.7).
+            // The items of a legacy box do not shrink, but wrap at its width.
             return flexWidth(
                 of: box,
                 width: availableMain,
                 percentagesAreAuto: !mainIsDefinite,
-                maxContent: true
+                maxContent: !fitsContainer
             )
         }
         if let explicit = box.dimension("height", availableMain, percentagesAreAuto: !mainIsDefinite) {
