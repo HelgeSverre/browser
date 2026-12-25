@@ -40,13 +40,20 @@ let userAgentCSS = """
     h4 { margin-top:1.33em; margin-bottom:1.33em }
     h5 { font-size:.83em; margin-top:1.67em; margin-bottom:1.67em }
     h6 { font-size:.67em; margin-top:2.33em; margin-bottom:2.33em }
-    strong,b,th,h1,h2,h3,h4,h5,h6 { font-weight:bold }
-    i,em,address { font-style:italic }
+    th,h1,h2,h3,h4,h5,h6 { font-weight:bold }
+    strong,b { font-weight:bolder }
+    i,em,address,cite,dfn,var { font-style:italic }
+    small { font-size:smaller }
+    big { font-size:larger }
+    sub { font-size:smaller; vertical-align:sub }
+    sup { font-size:smaller; vertical-align:super }
+    mark { background-color:yellow; color:black }
     a[href] { color:#0000ee; text-decoration:underline }
     svg a[href] { color:inherit; text-decoration:none }
     u,ins { text-decoration:underline }
     s,strike,del { text-decoration:line-through }
-    pre,code,kbd,samp { font-family:monospace }
+    abbr[title],acronym[title] { text-decoration:underline dotted }
+    pre,code,kbd,samp,tt { font-family:monospace }
     pre { white-space:pre }
     nobr { white-space:nowrap }
     table { display:table; box-sizing:border-box; text-indent:0 }
@@ -60,7 +67,7 @@ let userAgentCSS = """
     caption { display:table-caption }
     iframe { border:2px inset }
     button,input[type=submit i],input[type=reset i],input[type=button i],meter,progress,select { user-select:none }
-    button,input,select,textarea { display:inline-block; box-sizing:border-box; font:13.3333px Arial; color:black; background-color:#efefef; border:2px solid #767676; padding:1px 6px; text-align:center; text-indent:0 }
+    button,input,select,textarea { display:inline-block; box-sizing:border-box; font:13.3333px Arial; color:black; background-color:#efefef; border:2px solid #767676; padding:1px 6px; text-align:center; text-indent:0; letter-spacing:normal; word-spacing:0px; text-transform:none; text-shadow:none }
     input:not(:is([type=hidden i],[type=date i],[type=month i],[type=week i],[type=time i],[type=datetime-local i],[type=number i],[type=range i],[type=color i],[type=checkbox i],[type=radio i],[type=file i],[type=submit i],[type=image i],[type=reset i],[type=button i])),textarea { box-sizing:content-box; background-color:white; padding:1px 2px; text-align:start; cursor:text }
     ::placeholder { color:#545454 }
     textarea { font-family:monospace; border-width:1px; padding:2px; white-space:pre-wrap }
