@@ -59,6 +59,8 @@ public struct LayoutResult {
     package var programmaticFocusTargets: [FocusTarget] = []
     /// The painted embedded documents. Their content is also part of `displayList`.
     package var embeddedDisplayLists: [DisplayList] = []
+    /// Set when painting stopped early because the executing thread's stack was nearly full.
+    package internal(set) var stoppedForLowStack = false
 }
 
 /// Native popup controls reserve different space for overlay and classic scrollbars.
@@ -348,6 +350,14 @@ public final class LayoutEngine {
         paintFrame(scroll: scroll, transparent: true)
     }
 
+    func paint(
+        scroll: Double,
+        hasStackSpace: (() -> Bool)?,
+        reportLowStack: ((String) -> Void)?
+    ) -> LayoutResult {
+        paintFrame(scroll: scroll, hasStackSpace: hasStackSpace, reportLowStack: reportLowStack)
+    }
+
     private func paintFrame(
         scroll: Double,
         stickyScroll: Double? = nil,
@@ -355,7 +365,9 @@ public final class LayoutEngine {
         selection: SelectionPaint? = nil,
         palette: SelectionPalette = .fallback,
         transparent: Bool = false,
-        publishesGeometry: Bool = true
+        publishesGeometry: Bool = true,
+        hasStackSpace: (() -> Bool)? = nil,
+        reportLowStack: ((String) -> Void)? = nil
     ) -> LayoutResult {
         expireEffects()
         let observer = publishesGeometry ? paintObserver?() : nil
@@ -370,7 +382,9 @@ public final class LayoutEngine {
             selection: selection,
             controlSelectionPalette: palette,
             transparent: transparent,
-            observesGeometry: observer != nil
+            observesGeometry: observer != nil,
+            hasStackSpace: hasStackSpace,
+            reportLowStack: reportLowStack
         )
         if publishesGeometry {
             scrollPorts = result.scrollPorts
@@ -552,6 +566,11 @@ public final class LayoutEngine {
 
     package func textPosition(at point: CGPoint, scroll: Double) -> Int? {
         renderedText(scroll: scroll).position(at: point, scroll: scroll)
+    }
+
+    package func caretPosition(at point: CGPoint, scroll: Double) -> (node: Node, offset: Int, rect: CGRect)?
+    {
+        renderedText(scroll: scroll).caretPosition(at: point, scroll: scroll)
     }
 
     package func textPosition(at point: CGPoint, scroll: Double, extendingFrom anchor: Int) -> Int? {

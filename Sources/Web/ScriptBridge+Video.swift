@@ -2,7 +2,308 @@ import DOM
 import Foundation
 import JavaScript
 
+/// Host state for `MediaError`.
+final class ScriptMediaError {
+    let code: Int
+    let message: String
+
+    init(code: Int, message: String = "") {
+        self.code = code
+        self.message = message
+    }
+}
+
+/// Host state for `VideoPlaybackQuality`.
+final class ScriptVideoPlaybackQuality {
+    let creationTime: Double
+    let totalVideoFrames: UInt64
+    let droppedVideoFrames: UInt64
+    let corruptedVideoFrames: UInt64
+
+    init(
+        creationTime: Double,
+        totalVideoFrames: UInt64,
+        droppedVideoFrames: UInt64,
+        corruptedVideoFrames: UInt64
+    ) {
+        self.creationTime = creationTime
+        self.totalVideoFrames = totalVideoFrames
+        self.droppedVideoFrames = droppedVideoFrames
+        self.corruptedVideoFrames = corruptedVideoFrames
+    }
+}
+
+/// Host state for `PictureInPictureWindow`.
+final class ScriptPictureInPictureWindow: ScriptEventTarget {
+    let target = DOMEventTarget()
+    let listeners: ScriptEventListeners
+    var width: Double
+    var height: Double
+
+    init(width: Double, height: Double, events: EventInterfaces) {
+        self.width = width
+        self.height = height
+        self.listeners = events.listeners.forSingleTarget()
+    }
+
+    func visitReferences(_ graph: inout JSReferenceGraph) {
+        listeners.visitReferences(&graph)
+    }
+
+    func releaseReferences() {
+        listeners.removeAll()
+    }
+}
+
+/// Manages `HTMLVideoElement.requestVideoFrameCallback` / `cancelVideoFrameCallback`.
+final class ScriptVideoFrameCallbacks {
+    private struct Entry {
+        let id: Int
+        let callback: JSCallback
+    }
+
+    private var nextID = 0
+    private var entries: [ObjectIdentifier: [Entry]] = [:]
+
+    func schedule(_ callback: JSCallback, for node: Node) -> Int {
+        nextID &+= 1
+        let id = nextID
+        entries[ObjectIdentifier(node), default: []].append(Entry(id: id, callback: callback))
+        return id
+    }
+
+    func cancel(_ id: Int, for node: Node) {
+        let key = ObjectIdentifier(node)
+        guard var list = entries[key] else { return }
+        list.removeAll { $0.id == id }
+        entries[key] = list.isEmpty ? nil : list
+    }
+
+    func hasPending(for node: Node) -> Bool {
+        !(entries[ObjectIdentifier(node)]?.isEmpty ?? true)
+    }
+
+    func notifyFrame(
+        for node: Node,
+        mediaTime: Double,
+        width: Int,
+        height: Int,
+        presentedFrames: UInt64,
+        in bridge: ScriptBridge
+    ) {
+        let key = ObjectIdentifier(node)
+        guard let list = entries.removeValue(forKey: key), !list.isEmpty else { return }
+        let now = bridge.events.clock.timestamp(at: bridge.timers.now())
+        for entry in list {
+            do {
+                let metadata = try bridge.context.makeObject()
+                metadata["presentationTime"] = .number(now)
+                metadata["expectedDisplayTime"] = .number(now)
+                metadata["mediaTime"] = .number(mediaTime)
+                metadata["width"] = .number(Double(max(0, width)))
+                metadata["height"] = .number(Double(max(0, height)))
+                metadata["presentedFrames"] = .number(Double(presentedFrames))
+                metadata["processingDuration"] = .number(0)
+                _ = try bridge.context.invoke(
+                    entry.callback,
+                    this: .undefined,
+                    arguments: [.number(now), .object(metadata)]
+                )
+            } catch {
+                bridge.reportException(error)
+            }
+        }
+    }
+
+    func close() {
+        entries.removeAll()
+    }
+}
+
 extension ScriptBridge {
+    func installMediaErrorPrototype() -> JSObject {
+        let constants: [(String, JSValue)] = [
+            ("MEDIA_ERR_ABORTED", .number(1)),
+            ("MEDIA_ERR_NETWORK", .number(2)),
+            ("MEDIA_ERR_DECODE", .number(3)),
+            ("MEDIA_ERR_SRC_NOT_SUPPORTED", .number(4)),
+        ]
+        let prototype = context.installHostInterface("MediaError") { interface in
+            interface.defineConstants(constants)
+            interface.getter("code") { receiver in
+                guard case .object(let object) = receiver,
+                    let state = object.hostState as? ScriptMediaError
+                else { throw JSError.type("Expected a MediaError") }
+                return .number(Double(state.code))
+            }
+            interface.getter("message") { receiver in
+                guard case .object(let object) = receiver,
+                    let state = object.hostState as? ScriptMediaError
+                else { throw JSError.type("Expected a MediaError") }
+                return .string(state.message)
+            }
+        }
+        return prototype
+    }
+
+    func installVideoPlaybackQualityPrototype() -> JSObject {
+        context.installHostInterface("VideoPlaybackQuality") { interface in
+            interface.getter("creationTime") { receiver in
+                guard case .object(let object) = receiver,
+                    let state = object.hostState as? ScriptVideoPlaybackQuality
+                else { throw JSError.type("Expected a VideoPlaybackQuality") }
+                return .number(state.creationTime)
+            }
+            interface.getter("totalVideoFrames") { receiver in
+                guard case .object(let object) = receiver,
+                    let state = object.hostState as? ScriptVideoPlaybackQuality
+                else { throw JSError.type("Expected a VideoPlaybackQuality") }
+                return .number(Double(state.totalVideoFrames))
+            }
+            interface.getter("droppedVideoFrames") { receiver in
+                guard case .object(let object) = receiver,
+                    let state = object.hostState as? ScriptVideoPlaybackQuality
+                else { throw JSError.type("Expected a VideoPlaybackQuality") }
+                return .number(Double(state.droppedVideoFrames))
+            }
+            interface.getter("corruptedVideoFrames") { receiver in
+                guard case .object(let object) = receiver,
+                    let state = object.hostState as? ScriptVideoPlaybackQuality
+                else { throw JSError.type("Expected a VideoPlaybackQuality") }
+                return .number(Double(state.corruptedVideoFrames))
+            }
+        }
+    }
+
+    private static let pipWindowSlot = JSHostSlot("pictureInPictureWindow")
+
+    func installPictureInPictureInterfaces() -> (window: JSObject, event: JSObject) {
+        let windowProto = context.installHostInterface(
+            "PictureInPictureWindow",
+            inheriting: events.targetPrototype
+        ) { interface in
+            interface.getter("width") { receiver in
+                guard case .object(let object) = receiver,
+                    let state = object.hostState as? ScriptPictureInPictureWindow
+                else { throw JSError.type("Expected a PictureInPictureWindow") }
+                return .number(state.width)
+            }
+            interface.getter("height") { receiver in
+                guard case .object(let object) = receiver,
+                    let state = object.hostState as? ScriptPictureInPictureWindow
+                else { throw JSError.type("Expected a PictureInPictureWindow") }
+                return .number(state.height)
+            }
+            interface.accessor(
+                "onresize",
+                get: { receiver in
+                    guard case .object(let object) = receiver,
+                        let state = object.hostState as? ScriptPictureInPictureWindow
+                    else { throw JSError.type("Expected a PictureInPictureWindow") }
+                    return state.listeners.handler("resize", on: state.target)
+                },
+                set: { receiver, value in
+                    guard case .object(let object) = receiver,
+                        let state = object.hostState as? ScriptPictureInPictureWindow
+                    else { throw JSError.type("Expected a PictureInPictureWindow") }
+                    state.listeners.setHandler("resize", on: state.target, to: value)
+                }
+            )
+        }
+        let pipWindowSlot = Self.pipWindowSlot
+        let eventInterface = context.installHostInterface(
+            "PictureInPictureEvent",
+            length: 2,
+            inheriting: events.eventPrototype
+        ) { [weak self] object, arguments in
+            guard let self else { throw JSError.host("Context closed") }
+            let options = try events.initializeConstructedEvent(object, arguments: arguments)
+            guard case .object = options else {
+                throw JSError.type("PictureInPictureEvent requires an init dictionary")
+            }
+            let winValue = try context.property("pictureInPictureWindow", of: options)
+            guard case .object(let winObj) = winValue,
+                winObj.hostState is ScriptPictureInPictureWindow
+            else {
+                throw JSError.type("pictureInPictureWindow must be a PictureInPictureWindow")
+            }
+            pipWindowSlot[object] = .object(winObj)
+        }
+        eventInterface.getter("pictureInPictureWindow") { receiver in
+            guard case .object(let object) = receiver,
+                let value = pipWindowSlot[object]
+            else { throw JSError.type("Expected a PictureInPictureEvent") }
+            return value
+        }
+        return (windowProto, eventInterface.prototype)
+    }
+
+    func installDocumentPictureInPicture(on prototype: JSHostInterface) {
+        prototype.getter("pictureInPictureEnabled") { [weak self] receiver in
+            guard let self else { return .boolean(false) }
+            let owner = try wrappedParent(receiver, as: .document)
+            return .boolean(owner === document && !isClosed)
+        }
+        prototype.getter("pictureInPictureElement") { [weak self] receiver in
+            guard let self else { return .null }
+            let owner = try wrappedParent(receiver, as: .document)
+            guard owner === document else { return .null }
+            return wrap(pictureInPictureElement)
+        }
+        prototype.method("exitPictureInPicture", length: 0) { [weak self] receiver, _ in
+            guard let self else { return .undefined }
+            let owner = try wrappedParent(receiver, as: .document)
+            let promise = try context.makePromise()
+            guard owner === document, let element = pictureInPictureElement else {
+                try context.reject(
+                    promise,
+                    because: JSHostException(
+                        "InvalidStateError",
+                        "No active picture-in-picture element"
+                    )
+                )
+                return promise.value
+            }
+            let windowObj = pipWindowObject
+            pictureInPictureElement = nil
+            pipWindowObject = nil
+            if let windowObj, case .object(let targetObj) = wrap(element) {
+                try dispatchPiPEvent("leavepictureinpicture", windowObject: windowObj, on: targetObj)
+            }
+            try context.resolve(promise, with: .undefined)
+            return promise.value
+        }
+    }
+
+    private func dispatchPiPEvent(
+        _ type: String,
+        windowObject: JSObject,
+        on target: JSObject
+    ) throws {
+        try events.dispatch(
+            DOMEvent(type: type, bubbles: true, cancelable: false),
+            on: target,
+            prototype: pipInterfaces.event
+        ) { eventObj in
+            Self.pipWindowSlot[eventObj] = .object(windowObject)
+        }
+    }
+
+    func installAudioPrototype(_ prototype: JSHostInterface) {
+        context.installHostFactory("Audio", prototype: prototype.prototype) { [weak self] arguments in
+            guard let self else { return .undefined }
+            let node = Node(tag: "audio", namespace: .html)
+            node.setAttribute("preload", value: "auto")
+            if let first = arguments.first {
+                if case .undefined = first {
+                } else {
+                    node.setAttribute("src", value: try context.string(first))
+                }
+            }
+            return wrapNewNode(node)
+        }
+    }
+
     private func videoElement(_ receiver: JSValue) throws -> VideoElement {
         let node = try wrappedElement(receiver, as: .webHTMLVideoElement)
         return video.element(for: node)
@@ -67,16 +368,20 @@ extension ScriptBridge {
         }
         prototype.getter("error") { [weak self] receiver in
             guard let self else { return .undefined }
-            guard let element = try videoElementIfVideo(receiver), let code = element.errorCode else {
-                return .null
+            let code: Int
+            let message: String
+            if let element = try videoElementIfVideo(receiver) {
+                guard let errCode = element.errorCode else { return .null }
+                code = errCode
+                message = element.errorMessage
+            } else {
+                let element = audio.element(for: try mediaNode(receiver))
+                guard let errCode = element.errorCode else { return .null }
+                code = errCode
+                message = element.errorMessage
             }
-            let error = try context.makeObject()
-            error.defineInterfaceConstants([
-                ("MEDIA_ERR_ABORTED", .number(1)), ("MEDIA_ERR_NETWORK", .number(2)),
-                ("MEDIA_ERR_DECODE", .number(3)), ("MEDIA_ERR_SRC_NOT_SUPPORTED", .number(4)),
-            ])
-            error["code"] = .number(Double(code))
-            error["message"] = .string("")
+            let error = context.makeHostObject(prototype: mediaErrorPrototype)
+            error.hostState = ScriptMediaError(code: code, message: message)
             return .object(error)
         }
         for name in ["buffered", "played", "seekable"] {
@@ -315,6 +620,8 @@ extension ScriptBridge {
             _ = try mediaNode(receiver)
             return .string(VideoElement.canPlayType(try context.string(arguments.first ?? .undefined)))
         }
+        reflectString("preload", on: prototype, kind: .webHTMLMediaElement)
+        textTracks.installMediaElementMembers(on: prototype, in: self)
         ScriptAudioOutput.installMediaElement(on: prototype, in: self)
     }
 
@@ -344,6 +651,96 @@ extension ScriptBridge {
         }
         reflectURL("poster", on: prototype, kind: .webHTMLVideoElement)
         reflectBoolean("playsInline", attribute: "playsinline", on: prototype, kind: .webHTMLVideoElement)
+        reflectBoolean(
+            "disablePictureInPicture",
+            attribute: "disablepictureinpicture",
+            on: prototype,
+            kind: .webHTMLVideoElement
+        )
+        prototype.method("getVideoPlaybackQuality", length: 0) { [weak self] receiver, _ in
+            guard let self else { return .undefined }
+            let element = try videoElement(receiver)
+            let quality = context.makeHostObject(prototype: videoPlaybackQualityPrototype)
+            quality.hostState = ScriptVideoPlaybackQuality(
+                creationTime: events.clock.timestamp(at: timers.now()),
+                totalVideoFrames: element.totalVideoFrames,
+                droppedVideoFrames: element.droppedVideoFrames,
+                corruptedVideoFrames: element.corruptedVideoFrames
+            )
+            return .object(quality)
+        }
+        prototype.method("requestVideoFrameCallback", length: 1) { [weak self] receiver, arguments in
+            guard let self else { return .undefined }
+            let node = try wrappedElement(receiver, as: .webHTMLVideoElement)
+            guard let first = arguments.first, first.isCallable else {
+                throw JSError.type("requestVideoFrameCallback requires a callback function")
+            }
+            let callback = try context.callback(from: first)
+            return .number(Double(videoFrames.schedule(callback, for: node)))
+        }
+        prototype.method("cancelVideoFrameCallback", length: 1) { [weak self] receiver, arguments in
+            guard let self else { return .undefined }
+            let node = try wrappedElement(receiver, as: .webHTMLVideoElement)
+            guard let first = arguments.first else {
+                throw JSError.type("cancelVideoFrameCallback requires a handle")
+            }
+            videoFrames.cancel(Int(try context.int32(first)), for: node)
+            return .undefined
+        }
+        for type in ["enterpictureinpicture", "leavepictureinpicture"] {
+            prototype.accessor(
+                "on" + type,
+                get: { [weak self] receiver in
+                    guard let self else { return .null }
+                    let node = try wrappedElement(receiver, as: .webHTMLVideoElement)
+                    return eventListeners.handler(type, on: node)
+                },
+                set: { [weak self] receiver, value in
+                    guard let self else { return }
+                    let node = try wrappedElement(receiver, as: .webHTMLVideoElement)
+                    eventListeners.setHandler(type, on: node, to: value)
+                }
+            )
+        }
+        prototype.method("requestPictureInPicture", length: 0) { [weak self] receiver, _ in
+            guard let self else { return .undefined }
+            let node = try wrappedElement(receiver, as: .webHTMLVideoElement)
+            let element = video.element(for: node)
+            let promise = try context.makePromise()
+            if node["disablepictureinpicture"] != nil {
+                try context.reject(
+                    promise,
+                    because: JSHostException(
+                        "InvalidStateError",
+                        "Picture-in-picture is disabled on this element"
+                    )
+                )
+                return promise.value
+            }
+            guard element.readyState > 0 else {
+                try context.reject(
+                    promise,
+                    because: JSHostException("InvalidStateError", "Video metadata is not loaded")
+                )
+                return promise.value
+            }
+            if let previous = pictureInPictureElement, previous !== node, let prevWin = pipWindowObject,
+                case .object(let prevObj) = wrap(previous)
+            {
+                try dispatchPiPEvent("leavepictureinpicture", windowObject: prevWin, on: prevObj)
+            }
+            let width = element.naturalSize.width > 0 ? element.naturalSize.width : 300
+            let height = element.naturalSize.height > 0 ? element.naturalSize.height : 150
+            let winObj = context.makeHostObject(prototype: pipInterfaces.window)
+            winObj.hostState = ScriptPictureInPictureWindow(width: width, height: height, events: events)
+            pictureInPictureElement = node
+            pipWindowObject = winObj
+            if case .object(let targetObj) = wrap(node) {
+                try dispatchPiPEvent("enterpictureinpicture", windowObject: winObj, on: targetObj)
+            }
+            try context.resolve(promise, with: .object(winObj))
+            return promise.value
+        }
         installSourceObject(on: prototype)
     }
 }

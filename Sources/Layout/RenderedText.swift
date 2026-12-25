@@ -440,6 +440,36 @@ final class RenderedText {
         return position(in: index, at: point.x, extendingFrom: anchor)
     }
 
+    /// CSSOM View §5: hit-test a point in viewport CSS coordinates and return
+    /// the DOM text node, UTF-16 offset within that node, and viewport caret rect.
+    func caretPosition(at point: CGPoint, scroll: Double) -> (node: Node, offset: Int, rect: CGRect)? {
+        guard let index = run(at: point, scroll: scroll, nearest: false) else { return nil }
+        let hit = runs[index].run
+        guard let node = hit.source.styleSource?.node ?? hit.source.owner else { return nil }
+        let localOffset = hit.offset(at: point.x)
+        var nodeOffset = localOffset
+        for prior in runs[..<index] where prior.run.source.node == hit.source.node {
+            nodeOffset += prior.run.length
+        }
+        if node.tag == "#text" {
+            nodeOffset = min(nodeOffset, node.data.utf16.count)
+        }
+        let caretX = hit.origin.x + hit.offset(ofCharacterAt: localOffset)
+        let (ascent, descent) = lineExtent(of: hit.font)
+        let yOffset = hit.fixed ? 0 : -scroll
+        var caretY = hit.origin.y - ascent + yOffset
+        var caretHeight = ascent + descent
+        if let scrollingClip = hit.scrollingClip {
+            let clipY = scrollingClip.minY - scroll
+            let clipMaxY = scrollingClip.maxY - scroll
+            let top = max(caretY, clipY)
+            let bottom = min(caretY + caretHeight, clipMaxY)
+            caretY = top
+            caretHeight = max(0, bottom - top)
+        }
+        return (node, nodeOffset, CGRect(x: caretX, y: caretY, width: 0, height: caretHeight))
+    }
+
     private func position(in index: Int, at x: Double, extendingFrom anchor: Int?) -> Int? {
         if runs[index].run.source.selectable { return position(in: index, at: x) }
         guard let anchor else { return nil }

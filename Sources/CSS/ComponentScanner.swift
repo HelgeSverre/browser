@@ -259,15 +259,62 @@ enum CSSComponentScanner {
     static func strippingComments(_ text: String, separator: String = " ") -> String {
         let slice = text[...]
         guard containsCommentStart(slice.utf8) else { return text }
-        return String(strippingCommentsSlow(slice, separator: separator))
+        return String(strippingCommentsSlow(slice) { _, _, _ in separator })
     }
 
     static func strippingComments(_ text: Substring, separator: String = " ") -> Substring {
         guard containsCommentStart(text.utf8) else { return text }
-        return strippingCommentsSlow(text, separator: separator)[...]
+        return strippingCommentsSlow(text) { _, _, _ in separator }[...]
     }
 
-    private static func strippingCommentsSlow(_ text: Substring, separator: String) -> String {
+    /// CSS Syntax §4.3.2. A comment in a selector is no descendant combinator, but the tokens beside it
+    /// stay apart. No selector contains the slash that keeps them so.
+    static func strippingSelectorComments(_ text: Substring) -> Substring {
+        guard containsCommentStart(text.utf8) else { return text }
+        func isName(_ character: Character) -> Bool {
+            !character.isASCII || character.isLetter || character.isNumber || character == "-"
+                || character == "_"
+        }
+        return strippingCommentsSlow(text) { stripped, next, block in
+            guard let previous = stripped.last, let next else { return "" }
+            let joins =
+                isName(previous) && (isName(next) || next == "\\" || next == "(")
+                || previous == "#" && (isName(next) || next == "\\")
+            guard joins else { return "" }
+            return block == 0x5D || block == 0x29 && endsInTokenList(stripped) ? " " : "/"
+        }[...]
+    }
+
+    /// Whether the open parenthesis takes a list of tokens, which whitespace may separate: the formula of
+    /// an `:nth-*()` selector or the names of `::part()`.
+    private static func endsInTokenList(_ text: String) -> Bool {
+        var depth = 0
+        guard
+            let open = text.lastIndex(where: { character in
+                if character == ")" { depth += 1 }
+                if character == "(" { depth -= 1 }
+                return depth < 0
+            })
+        else { return false }
+        let name = text[..<open].reversed().prefix { $0.isLetter || $0 == "-" || $0 == ":" }
+        let function = String(name.reversed()).asciiLowercased
+        if function.hasSuffix("::part") { return true }
+        guard function.contains(":nth-") else { return false }
+        let words = text[text.index(after: open)...].split(whereSeparator: \.isWhitespace)
+        return !words.dropLast().contains { $0.lowercased() == "of" }
+    }
+
+    /// The text before the block of a rule. `clean` removes what may precede the rule.
+    static func rulePrelude(_ text: Substring, clean: (String) -> String = { $0 }) -> String {
+        let prelude = clean(strippingComments(text).trimmingCSSWhitespace())
+        guard prelude.utf8.first != 0x40, containsCommentStart(text.utf8) else { return prelude }
+        return clean(strippingSelectorComments(text).trimmingCSSWhitespace())
+    }
+
+    private static func strippingCommentsSlow(
+        _ text: Substring,
+        separator: (_ stripped: String, _ next: Character?, _ block: UInt8?) -> String
+    ) -> String {
         let bytes = text.utf8
         let end = bytes.endIndex
         var result = ""
@@ -279,8 +326,8 @@ enum CSSComponentScanner {
             if let close = state.commentEnd {
                 result += text[start..<index]
                 if close == end { return result }
-                result += separator
                 index = bytes.index(after: close)
+                result += separator(result, index < end ? text[index] : nil, state.blocks.last)
                 start = index
                 state.commentEnd = nil
             } else {

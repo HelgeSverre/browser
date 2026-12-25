@@ -131,6 +131,44 @@ package enum TimingFunction: Equatable, Sendable {
         return .piecewise(points)
     }
 
+    package var cssText: String {
+        switch self {
+        case .linear:
+            return "linear"
+        case .cubicBezier(0.25, 0.1, 0.25, 1):
+            return "ease"
+        case .cubicBezier(0.42, 0, 1, 1):
+            return "ease-in"
+        case .cubicBezier(0, 0, 0.58, 1):
+            return "ease-out"
+        case .cubicBezier(0.42, 0, 0.58, 1):
+            return "ease-in-out"
+        case .cubicBezier(let x1, let y1, let x2, let y2):
+            return
+                "cubic-bezier(\(CSSInterpolation.formatNumber(x1)), \(CSSInterpolation.formatNumber(y1)), \(CSSInterpolation.formatNumber(x2)), \(CSSInterpolation.formatNumber(y2)))"
+        case .steps(1, .start):
+            return "step-start"
+        case .steps(1, .end):
+            return "step-end"
+        case .steps(let count, let position):
+            let pos: String
+            switch position {
+            case .start: pos = "jump-start"
+            case .end: pos = "end"
+            case .both: pos = "jump-both"
+            case .none: pos = "jump-none"
+            }
+            return position == .end
+                ? "steps(\(CSSInterpolation.formatNumber(count)))"
+                : "steps(\(CSSInterpolation.formatNumber(count)), \(pos))"
+        case .piecewise(let points):
+            let parts = points.map { point in
+                "\(CSSInterpolation.formatNumber(point.output)) \(CSSInterpolation.formatNumber(point.input * 100))%"
+            }
+            return "linear(\(parts.joined(separator: ", ")))"
+        }
+    }
+
     package func value(at progress: Double, before: Bool = false) -> Double {
         switch self {
         case .linear: return progress

@@ -32,9 +32,11 @@ struct StyleDeclarationBinding {
     }
 
     func remove(property: String) -> String {
-        let old = read().value(for: property)
-        if !old.isEmpty || read().propertyNames.contains(property) {
-            write(read().removing(property: property))
+        let current = read()
+        let old = current.value(for: property)
+        let updated = current.removing(property: property)
+        if updated != current {
+            write(updated)
         }
         return old
     }

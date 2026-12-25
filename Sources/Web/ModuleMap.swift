@@ -15,6 +15,7 @@ final class ModuleMap {
     struct Request: Sendable {
         let url: URL
         let referrer: Referrer
+        var integrity = ""
     }
 
     struct Reply: Sendable {
@@ -43,6 +44,8 @@ final class ModuleMap {
 
     let context: JSContext
     let resolver: ModuleResolver
+    /// Receives each request that a policy stopped, with the address it stopped at.
+    var didReject: ((Request, URL) -> Void)?
     private var failures: [String: Error] = [:]
     private var records: [String: JSModuleRecord] = [:]
     private var referrers: [String: Referrer] = [:]
@@ -99,6 +102,8 @@ final class ModuleMap {
 
     func register(_ result: Result<Response, Error>, for request: Request) throws {
         let key = request.url.absoluteString
+        // The parser and an inserted script can fetch one module at the same time. The first reply counts.
+        guard records[key] == nil else { return }
         do {
             let response = try result.get()
             try register(
@@ -110,6 +115,7 @@ final class ModuleMap {
                 options: request.referrer.options
             )
         } catch {
+            if let rejection = error as? ScriptRequestRejection { didReject?(request, rejection.url) }
             failures[key] = error
             throw error
         }
@@ -152,8 +158,7 @@ final class ModuleMap {
     /// or fails, settle the original promise and stop requesting dependencies.
     func advance(_ pending: DynamicImport, with reply: Reply?) throws -> Request? {
         do {
-            if let reply { try register(reply.response, for: reply.request) }
-            if let request = try nextRequest(in: pending.graph) { return request }
+            if let request = try advance(pending.graph, with: reply) { return request }
             try moduleGraph().evaluate(pending.graph.entry, resolving: pending.promise)
         } catch {
             let reason: JSError
@@ -165,6 +170,12 @@ final class ModuleMap {
             try context.reject(pending.promise, because: reason)
         }
         return nil
+    }
+
+    /// Returns the request to make next, or nil once the graph is complete.
+    func advance(_ graph: Graph, with reply: Reply?) throws -> Request? {
+        if let reply { try register(reply.response, for: reply.request) }
+        return try nextRequest(in: graph)
     }
 
     func pendingFetch(in graph: Graph) -> Request? {

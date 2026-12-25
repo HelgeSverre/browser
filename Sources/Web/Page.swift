@@ -127,6 +127,7 @@ public final class Page {
     private var linkedSheetPreparation: LinkedSheetPreparation?
     /// A scriptless document may get its first realm from a parent frame or the console.
     private var pendingResourceTimings: [PerformanceTimeline.ResourceTiming] = []
+    private var pendingSelectPicker: SelectPicker?
     private(set) var displayPreferences: ClientHintPreferences?
     private var mediaPreferences: MediaPreferences {
         (displayPreferences?.mediaPreferences ?? .init())
@@ -547,6 +548,10 @@ public final class Page {
         interaction.requestCloseDialog = { [weak self] dialog in
             try self?.requestCloseDialog(dialog)
         }
+        interaction.dialogContains = { [weak self] dialog, point in
+            guard let rects = self?.clientGeometry?.box(for: dialog)?.rects else { return true }
+            return rects.contains { $0.contains(point) }
+        }
         document.performDialogCommand = { [weak self] dialog, command, button in
             self?.performDialogCommand(command, on: dialog, button: button)
         }
@@ -687,6 +692,23 @@ public final class Page {
         windowRealm?.detach()
     }
 
+    /// HTML §7.2.2 `window.stop()`: cancel pending document loads and navigations without closing
+    /// the script realm or aborting independent `fetch()`/`XHR` transfers.
+    func stopDocumentLoading() {
+        linkedSheetPreparation = nil
+        documentIcons?.close()
+        documentIcons = nil
+        documentFonts?.close()
+        loader.cancelAll()
+        location.pending = nil
+        navigation = nil
+        plannedSubmissions.removeAll()
+        windowDocument.window.context?.cancelPendingNavigation()
+        for frame in inlineFrames.values {
+            frame.stopLoading()
+        }
+    }
+
     private func stop() {
         documentNetwork = nil
         document.submitForm = nil
@@ -772,6 +794,12 @@ public final class Page {
         interaction.focus.textEditing.geometry = geometry
         interaction.rangeInteraction.geometry = geometry
         interaction.focus.textEditing.scrollOffsets = scrollOffsets
+        interaction.focus.textEditing.onHostEdit = { [weak self] in
+            guard let self else { return }
+            self.scripts?.needsLayout = true
+            self.preparedLayout = nil
+            self.clientGeometry?.invalidate()
+        }
         scrollOffsets.didScroll = { [weak geometry] node in geometry?.elementDidScroll(node) }
     }
 
@@ -1889,6 +1917,10 @@ public final class Page {
         bridge.clearSelectedFiles = { [weak self] node in
             self?.selectedFiles.removeValue(forKey: ObjectIdentifier(node))
         }
+        bridge.openSelectPicker = { [weak self] select in
+            guard let self else { return }
+            self.pendingSelectPicker = self.interaction.openPicker(select)
+        }
         bridge.emulatedMediaType = { [weak self] in
             self?.automationOptions.emulatedMediaType
         }
@@ -1908,6 +1940,7 @@ public final class Page {
         try console.install(in: bridge.context)
         bridge.reportHandlerDiagnostic = { [weak self] in self?.record($0) }
         bridge.reportFailure = { [weak self] in self?.recordRuntimeFailure($0, details: $1, origin: $2) }
+        bridge.onStop = { [weak self] in self?.stopDocumentLoading() }
         windowRealm = bridge
         for timing in pendingResourceTimings { bridge.performance.recordResource(timing) }
         pendingResourceTimings.removeAll()
@@ -2317,6 +2350,26 @@ public final class Page {
         return (nextTaskDeadline, fetching)
     }
 
+    package var pendingTaskSummary: String {
+        var items: [String] = []
+        if documentFonts?.isLoading == true { items.append("fonts") }
+        if loader.hasPending { items.append("loader") }
+        if let scripts {
+            if scripts.fetches.hasPending { items.append("fetches") }
+            if let workers = scripts.workers, workers.hasPending {
+                items.append("workers(events:\(workers.hasEvents),blocked:\(workers.hasBlockedWorker))")
+            }
+            if scripts.webAudio.hasPending { items.append("webAudio") }
+        }
+        let loadingFrames = inlineFrames.values.filter(\.isLoading).count
+        if loadingFrames > 0 { items.append("frames(\(loadingFrames))") }
+        for child in inlineFrames.values {
+            let summary = child.page.pendingTaskSummary
+            if summary != "none" { items.append("child[\(summary)]") }
+        }
+        return items.isEmpty ? "none" : items.joined(separator: ", ")
+    }
+
     private func observePendingWork(_ wake: AsyncStream<Void>.Continuation, waitForPaint: Bool) -> Bool {
         documentFonts?.observe(wake)
         loader.observe(wake)
@@ -2335,9 +2388,11 @@ public final class Page {
             scripts.canvases.observe { wake.yield() }
             let hasAudio = audio.observeTasks(wake)
             let hasVideo = scripts.video.observeTasks(wake)
+            let hasTracks = scripts.textTracks.observeTasks(wake)
             fetching =
                 fetching || scripts.fetches.hasPending
                 || scripts.workers?.hasPending == true || scripts.webAudio.hasPending || hasAudio || hasVideo
+                || hasTracks
             if waitForPaint {
                 scripts.scrollWake = wake
                 scripts.intersectionObservers.wake = wake
@@ -2548,7 +2603,7 @@ public final class Page {
         if bridge.location.rejected { record(.navigationPolicyRejected) }
         try await commit(writes, using: bridge, session: session)
         guard scripts === bridge else { return nil }
-        if bridge.needsLayout || !plannedSubmissions.isEmpty {
+        if bridge.needsLayout || bridge.scrollChanged || !plannedSubmissions.isEmpty {
             startFrameNavigations(using: session)
         }
         var changes = interaction.takePendingChanges()
@@ -2568,7 +2623,7 @@ public final class Page {
             focus: focus,
             canceled: false,
             handledKeyboardActivation: false,
-            selectPicker: nil,
+            selectPicker: takePendingSelectPicker(),
             clipboardText: nil,
             title: bridge.titleChanged ? title : nil,
             navigation: location.takeRequest(),
@@ -2669,7 +2724,11 @@ public final class Page {
                 } else if input != nil || arrival != nil || preload != nil {
                     try runDirectTask()
                 } else {
-                    try bridge.runNextTask(session: session) { node, result in
+                    try bridge.runNextTask(session: session) { node, delivery in
+                        guard case .resource(let result) = delivery else {
+                            try executeInsertedScript(node, delivery: delivery, using: bridge)
+                            return
+                        }
                         if node.tag == "link" {
                             try finishStyleSheet(node, result: result, using: bridge)
                         } else if node.tag == "img" {
@@ -2679,7 +2738,7 @@ public final class Page {
                                 needsLayout: &imagesNeedLayout
                             )
                         } else {
-                            try executeInsertedScript(node, result: result, using: bridge)
+                            try executeInsertedScript(node, delivery: delivery, using: bridge)
                         }
                     }
                 }
@@ -2700,13 +2759,15 @@ public final class Page {
                 imageUpdate = nil
                 imagesNeedLayout = updateImages(resources: resources, policy: framePolicy)
             } else {
-                _ = try loader.deliver(before: nil, now: frameClock()) { node, result in
+                _ = try loader.deliver(before: nil, now: frameClock()) { node, delivery in
+                    guard case .resource(let result) = delivery else { return }
                     refreshedLayout = finishImage(node, result: result, needsLayout: &imagesNeedLayout)
                 }
             }
             loader.startPending(policy: framePolicy, now: frameClock)
         }
-        if scripts?.needsLayout == true || !plannedSubmissions.isEmpty {
+        let scrolled = scripts?.scrollChanged == true
+        if scripts?.needsLayout == true || scrolled || !plannedSubmissions.isEmpty {
             startFrameNavigations(using: session)
         }
         let followed = outcome.link.map { follow($0, from: input, session: session) }
@@ -2714,7 +2775,6 @@ public final class Page {
         if focus != nil { outcome.changes.formUnion([.focus, .focusVisible, .focusWithin]) }
         let styleAttributesChanged = scripts?.styleAttributesChanged == true
         scripts?.styleAttributesChanged = false
-        let scrolled = scripts?.scrollChanged == true
         // A write measured after a mutation may have updated only a provisional
         // layout. Reflow the retained tree from the shared offsets in that case.
         let measuredScroll = scrolled && clientGeometry?.hasPresentedLayout != true
@@ -2737,7 +2797,7 @@ public final class Page {
             focus: focus,
             canceled: outcome.canceled,
             handledKeyboardActivation: outcome.handledKeyboardActivation,
-            selectPicker: outcome.selectPicker,
+            selectPicker: outcome.selectPicker ?? takePendingSelectPicker(),
             clipboardText: outcome.clipboardText,
             title: scripts?.titleChanged == true ? title : nil,
             navigation: location.takeRequest(),
@@ -2789,6 +2849,11 @@ public final class Page {
             hasNonPassiveWheelListeners: hasNonPassiveWheelListeners,
             download: update.download
         )
+    }
+
+    private func takePendingSelectPicker() -> SelectPicker? {
+        defer { pendingSelectPicker = nil }
+        return pendingSelectPicker
     }
 
     package func updateFragment(to destination: URL, replace: Bool = false) {
@@ -3053,7 +3118,7 @@ public final class Page {
             focus: nil,
             canceled: false,
             handledKeyboardActivation: false,
-            selectPicker: nil,
+            selectPicker: takePendingSelectPicker(),
             clipboardText: nil,
             title: nil,
             navigation: nil,
@@ -3159,17 +3224,33 @@ public final class Page {
 
     private func executeInsertedScript(
         _ node: Node,
-        result: Result<Response, Error>,
+        delivery: DocumentLoader.Delivery,
         using bridge: ScriptBridge
     ) throws {
-        guard let options = bridge.loader.takeScriptOptions(for: node),
+        guard let inserted = bridge.loader.takeInsertedScript(for: node),
             node.nodeDocument === document, scripts === bridge
         else { return }
-        switch result {
-        case .failure(let error):
+        let options = inserted.script.options
+        switch delivery {
+        case .module(let result):
+            try runModule(
+                result,
+                event: moduleEvent(after: result, isExternal: inserted.script.isExternal),
+                at: node,
+                using: bridge
+            )
+        case .resource(.failure(let error)):
             recordScriptLoadFailure(error)
+            if let rejection = error as? ScriptRequestRejection {
+                bridge.reportScriptViolation(
+                    of: inserted.url ?? rejection.url,
+                    at: rejection.url,
+                    options: options,
+                    under: inserted.policy
+                )
+            }
             try node.dispatchEvent(DOMEvent(type: "error"))
-        case .success(let response):
+        case .resource(.success(let response)):
             bridge.runWithCheckpoint(at: node) {
                 performScriptOperation {
                     try bridge.evaluate(
@@ -3186,7 +3267,7 @@ public final class Page {
 
     private func recordScriptLoadFailure(_ error: Error) {
         switch error {
-        case BrowserSessionError.policyRejected, BrowserSessionError.corsRejected:
+        case BrowserSessionError.policyRejected, BrowserSessionError.corsRejected, is ScriptRequestRejection:
             record(.scriptPolicyRejected)
         default: record(.resourceLoadFailure)
         }
@@ -3389,6 +3470,14 @@ public final class Page {
                 recordScriptLoadFailure(error)
                 try await runTask(using: bridge, session: resources.session) {
                     try withInsertionPoint(insertion, of: bridge) {
+                        if let rejection = error as? ScriptRequestRejection {
+                            bridge.reportScriptViolation(
+                                of: URL(string: path) ?? rejection.url,
+                                at: rejection.url,
+                                options: script.options,
+                                under: policy
+                            )
+                        }
                         try node.dispatchEvent(DOMEvent(type: "error"))
                     }
                 }
@@ -3451,37 +3540,60 @@ public final class Page {
         policy: ScriptPolicy,
         resources: inout Resources
     ) async throws {
-        let moduleLoader = bridge.modules
-        var event = script.isExternal ? "load" : nil
-        var entry: String?
+        // Policy stops an inline module during preparation, which fires nothing.
+        if case .inline(let text) = script.source, !policy.allowsInlineScript(text, options: script.options) {
+            record(.scriptPolicyRejected)
+            bridge.reportInlineViolation(
+                of: "script-src-elem",
+                source: text,
+                options: script.options,
+                element: node
+            )
+            return
+        }
+        var result = prepared
         do {
             let identity = try prepared.get()
-            try await moduleLoader.prepareDependencies(
+            try await bridge.modules.prepareDependencies(
                 of: identity,
-                options: script.options,
+                for: script,
                 credentials: credentials,
                 policy: policy,
                 resources: &resources
             )
-            entry = identity
         } catch {
             if error is CancellationError { throw error }
             try Task.checkCancellation()
-            if !recordScriptSyntaxOrBudgetFailure(error) { recordScriptLoadFailure(error) }
-            // A module that cannot be parsed or resolved still counts as loaded. Policy
-            // stops an inline module during preparation, which fires nothing.
-            let isLoaded = error is JSSyntaxDiagnostic || error is JSError
-            if !isLoaded, script.isExternal || (try? prepared.get()) != nil { event = "error" }
+            result = .failure(error)
         }
-        guard entry != nil || event != nil else { return }
+        let event = moduleEvent(after: result, isExternal: script.isExternal)
+        if case .failure = result, event == nil { return }
         try await runTask(using: bridge, session: resources.session) {
-            if let entry {
-                bridge.runWithCheckpoint(at: nil) {
-                    performScriptOperation { try moduleLoader.evaluate(entry) }
-                }
-            }
-            if let event { try node.dispatchEvent(DOMEvent(type: event)) }
+            try runModule(result, event: event, at: node, using: bridge)
         }
+    }
+
+    /// The event that a module script fires. A module that cannot be parsed or resolved still counts as loaded.
+    private func moduleEvent(after result: Result<String, Error>, isExternal: Bool) -> String? {
+        if case .failure(let error) = result {
+            if !recordScriptSyntaxOrBudgetFailure(error) { recordScriptLoadFailure(error) }
+            if !(error is JSSyntaxDiagnostic || error is JSError) { return "error" }
+        }
+        return isExternal ? "load" : nil
+    }
+
+    private func runModule(
+        _ result: Result<String, Error>,
+        event: String?,
+        at node: Node,
+        using bridge: ScriptBridge
+    ) throws {
+        if case .success(let entry) = result {
+            bridge.runWithCheckpoint(at: nil) {
+                performScriptOperation { try bridge.modules.evaluate(entry) }
+            }
+        }
+        if let event { try node.dispatchEvent(DOMEvent(type: event)) }
     }
 
     func runTask(

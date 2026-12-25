@@ -461,6 +461,18 @@ struct HTMLParserTests {
     #expect(style.sourceStart?.column == 8)
 }
 
+@Test func lineBreaksInInputBecomeLineFeeds() throws {
+    let markup = "<p title='a\r\nb\rc'>x\r\n\ry&#13;z</p><!--1\r2-->"
+    let parsed = HTMLParser.parse("<body>" + markup)
+    let fragment = HTMLParser.parseInert(markup, fragmentContext: Node(tag: "div"))
+    for root in [parsed, fragment] {
+        let p = try #require(root.descendants.first { $0.tag == "p" })
+        #expect(p["title"] == "a\nb\nc")
+        #expect(p.textContent == "x\n\ny\rz")
+        #expect(root.descendants.first { $0.tag == "#comment" }?.data == "1\n2")
+    }
+}
+
 @Test func decodesWindows1252AndLiteralAmpersands() throws {
     let doc = HTMLParser.parse(
         "<p data-q='a&copy=1&copy;=2'>x & y &#128; &#x99; &#0; &#xD800; &#999999999999999999999; &amp; z</p>"

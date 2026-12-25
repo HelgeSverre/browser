@@ -174,9 +174,9 @@ private func isColorToken(_ token: String) -> Bool {
     }
     if let start = token.firstIndex(of: "("), token.last == ")" {
         switch token[..<start] {
-        case "rgb", "rgba", "hsl", "hsla", "hwb", "oklab", "oklch", "color-mix", "light-dark":
+        case "rgb", "rgba", "hsl", "hsla", "hwb", "oklab", "oklch", "color", "color-mix", "light-dark":
             return isCSSColor(token)
-        case "lab", "lch", "color":
+        case "lab", "lch":
             return true
         default:
             return false

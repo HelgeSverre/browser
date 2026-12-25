@@ -149,6 +149,7 @@ enum CSSPropertyValue {
             $0.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         guard let last = items.popLast(), cursorKeywords.contains(last.asciiLowercased) else { return nil }
+        var normalizedImages: [String] = []
         for image in items {
             let lower = image.asciiLowercased
             let prefixLength: Int
@@ -163,13 +164,27 @@ enum CSSPropertyValue {
             }
             let open = image.index(image.startIndex, offsetBy: prefixLength)
             guard let close = matchingParen(in: image, from: open) else { return nil }
+            let functionSlice = String(image[...close])
+            let serializedFunction: String
+            if lower.hasPrefix("url(") {
+                guard let url = cssSerializedURL(functionSlice) else { return nil }
+                serializedFunction = url
+            } else {
+                serializedFunction = functionSlice
+            }
             let trailing = image[image.index(after: close)...].trimmingCharacters(in: .whitespacesAndNewlines)
             if !trailing.isEmpty {
                 let coords = splitWhitespace(trailing)
                 guard coords.count == 2, coords.allSatisfy({ cssNumber($0) != nil }) else { return nil }
+                normalizedImages.append(
+                    serializedFunction + " "
+                        + coords.compactMap { cssNumber($0).map(serialize) }.joined(separator: " ")
+                )
+            } else {
+                normalizedImages.append(serializedFunction)
             }
         }
-        return (items + [last.asciiLowercased]).joined(separator: ", ")
+        return (normalizedImages + [last.asciiLowercased]).joined(separator: ", ")
     }
 
     /// Properties whose grammar gives calculations their specified form.
@@ -194,13 +209,16 @@ enum CSSPropertyValue {
         }
         guard !input.utf8.contains(where: { $0 < 9 || $0 == 11 || (14...31).contains($0) || $0 == 127 })
         else { return nil }
+        var input = input
         if !serializesOwnMath.contains(name), CSSMathReduction.containsMathFunction(input) {
             // The plain value has to match the grammar, but script reads the specified calculation.
             let lengths = CSSMathContext().lengths
             guard let plain = CSSMathReduction.reduce(input, for: name, lengths: lengths)?.text else {
                 return nil
             }
-            if plain != input { return normalized(plain, for: name) == nil ? nil : input }
+            let simplified = CSSMathReduction.simplifySpecified(input)
+            if plain != input { return normalized(plain, for: name) == nil ? nil : simplified }
+            input = simplified
         }
 
         switch name {
@@ -208,7 +226,7 @@ enum CSSPropertyValue {
             "animation-direction", "animation-fill-mode", "animation-play-state", "animation-timing-function",
             "transition-property", "transition-duration", "transition-delay", "transition-timing-function",
             "transition-behavior":
-            return MotionShorthand.validList(input, for: name) ? input : nil
+            return MotionShorthand.normalizedList(input, for: name)
         case "cursor":
             return normalizedCursor(input)
         case "all":
@@ -262,6 +280,16 @@ enum CSSPropertyValue {
                 return nil
             }
             return count
+        case "font-family":
+            return CSSFontProperties.normalizedFontFamily(input)
+        case "font-size":
+            let lower = input.asciiLowercased
+            if CSSFontSize.isKeyword(lower) { return lower }
+            if input.utf8.contains(0x28) { return mathFunction(input) }
+            guard let value = primitive(input), value.number >= 0 else { return nil }
+            if value.number == 0 && value.unit.isEmpty { return "0px" }
+            guard value.unit == "%" || lengthUnits.contains(value.unit) else { return nil }
+            return serialize(value.number) + value.unit
         case "font-width":
             return CSSFontWidth.specified(input)
         case "font-weight":
@@ -300,15 +328,58 @@ enum CSSPropertyValue {
             if value.number == 0 && value.unit.isEmpty { return "0px" }
             guard value.unit == "%" || lengthUnits.contains(value.unit) else { return nil }
             return serialize(value.number) + value.unit
+        case "row-gap", "column-gap":
+            if input.asciiLowercased == "normal" { return "normal" }
+            if input.utf8.contains(0x28) { return mathFunction(input) }
+            guard let value = primitive(input), value.number >= 0 else { return nil }
+            if value.number == 0 && value.unit.isEmpty { return "0px" }
+            guard value.unit == "%" || lengthUnits.contains(value.unit) else { return nil }
+            return serialize(value.number) + value.unit
+        case "border-top-width", "border-right-width", "border-bottom-width", "border-left-width",
+            "outline-width":
+            let lower = input.asciiLowercased
+            if ["thin", "medium", "thick"].contains(lower) { return lower }
+            if input.utf8.contains(0x28) { return mathFunction(input) }
+            guard let value = primitive(input), value.number >= 0 else { return nil }
+            if value.number == 0 && value.unit.isEmpty { return "0px" }
+            guard lengthUnits.contains(value.unit) else { return nil }
+            return serialize(value.number) + value.unit
+        case "border-top-style", "border-right-style", "border-bottom-style", "border-left-style",
+            "outline-style":
+            let lower = input.asciiLowercased
+            let valid: Set<String> = [
+                "none", "hidden", "dotted", "dashed", "solid", "double", "groove", "ridge", "inset", "outset",
+            ]
+            if valid.contains(lower) || (name == "outline-style" && lower == "auto") { return lower }
+            return nil
+        case "border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius",
+            "border-bottom-left-radius":
+            let parts = splitWhitespace(input)
+            guard (1...2).contains(parts.count) else { return nil }
+            var normalizedParts: [String] = []
+            for part in parts {
+                if part.utf8.contains(0x28) {
+                    guard let math = mathFunction(part) else { return nil }
+                    normalizedParts.append(math)
+                } else {
+                    guard let value = primitive(part), value.number >= 0 else { return nil }
+                    if value.number == 0 && value.unit.isEmpty {
+                        normalizedParts.append("0px")
+                    } else {
+                        guard value.unit == "%" || lengthUnits.contains(value.unit) else { return nil }
+                        normalizedParts.append(serialize(value.number) + value.unit)
+                    }
+                }
+            }
+            if normalizedParts.count == 2, normalizedParts[0] == normalizedParts[1] {
+                return normalizedParts[0]
+            }
+            return normalizedParts.joined(separator: " ")
         case "color", "background-color", "border-top-color", "border-left-color", "border-right-color",
             "border-bottom-color", "outline-color", "caret-color":
             let lower = input.asciiLowercased
-            if lower == "transparent" || lower == "currentcolor" || CSSNamedColors.rgb[lower] != nil {
-                return lower
-            }
             if name == "caret-color", lower == "auto" { return lower }
-            // A color that depends on the element keeps its specified form.
-            return serializedCSSColor(input) ?? (isCSSColor(input) ? input : nil)
+            return serializedSpecifiedCSSColor(input)
         case "clip-path":
             if input.asciiLowercased == "none" { return "none" }
             return CSSClipPath(input)?.text

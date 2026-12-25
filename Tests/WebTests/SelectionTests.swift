@@ -137,9 +137,11 @@ import Testing
         )
         defer { page.close() }
         let session = BrowserSession()
+        let now = ContinuousClock.now
         try await page.prepare(
             session: session,
-            viewport: LayoutViewport(size: CGSize(width: 300, height: 200))
+            viewport: LayoutViewport(size: CGSize(width: 300, height: 200)),
+            now: { now }
         )
         #expect(page.diagnostics.isEmpty)
         #expect(page.title == "init:false:true")
@@ -185,9 +187,11 @@ import Testing
         )
         defer { page.close() }
         let session = BrowserSession()
+        let now = ContinuousClock.now
         try await page.prepare(
             session: session,
-            viewport: LayoutViewport(size: CGSize(width: 300, height: 200))
+            viewport: LayoutViewport(size: CGSize(width: 300, height: 200)),
+            now: { now }
         )
         let cutButton = try #require(page.document.descendants.first { $0["id"] == "cut" })
         try await clickElement(cutButton, on: page, session: session)

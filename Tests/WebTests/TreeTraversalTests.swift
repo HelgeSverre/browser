@@ -1940,4 +1940,32 @@ import Testing
             """
         )
     }
+
+    @Test func xpathEvaluatorAndExpressionInterfacesSupportCompilationAndBrandChecks() async throws {
+        try await check(
+            "<section><p data-k='1'>One</p><p data-k='2'>Two</p></section>",
+            """
+            const evaluator = new XPathEvaluator();
+            check(evaluator instanceof XPathEvaluator && XPathEvaluator.length === 0, "evaluator ctor");
+            check(rejects("TypeError", () => new XPathExpression()), "expression non-constructible");
+
+            const expr = evaluator.createExpression(".//p[@data-k='2']");
+            const docExpr = document.createExpression("count(.//p)");
+            check(expr instanceof XPathExpression && docExpr instanceof XPathExpression, "expression instances");
+            check(evaluator.createNSResolver(root) === root && document.createNSResolver(root) === root, "ns resolver");
+
+            const single = expr.evaluate(root, XPathResult.FIRST_ORDERED_NODE_TYPE, null);
+            const direct = evaluator.evaluate("string(.//p[@data-k='1'])", root, null, XPathResult.STRING_TYPE, null);
+            const count = docExpr.evaluate(root, XPathResult.NUMBER_TYPE, null);
+            check(single instanceof XPathResult && single.singleNodeValue.textContent === "Two", "compiled eval");
+            check(direct.stringValue === "One" && count.numberValue === 2, "evaluator and doc expression");
+
+            check(rejects("TypeError", () => XPathExpression.prototype.evaluate.call({}, root)) &&
+              rejects("TypeError", () => XPathEvaluator.prototype.createExpression.call({}, "/")) &&
+              rejects("TypeError", () => XPathEvaluator.prototype.evaluate.call({}, "/", root)) &&
+              rejects("SyntaxError", () => evaluator.createExpression("//p[")),
+              "brand and syntax checks");
+            """
+        )
+    }
 }

@@ -21,6 +21,10 @@ final class VideoElement {
     var readyState = 0
     var networkState = 0
     var errorCode: Int?
+    var errorMessage = ""
+    var totalVideoFrames: UInt64 = 0
+    var droppedVideoFrames: UInt64 = 0
+    var corruptedVideoFrames: UInt64 = 0
     var pendingSeek: Double?
     var player: (any VideoPlayback)?
 

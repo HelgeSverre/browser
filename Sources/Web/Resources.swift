@@ -267,6 +267,21 @@ struct Resources: Sendable {
         return try await load(url, as: .video, inspector: inspector, policy: policy, video: true)
     }
 
+    func textTrack(_ source: String, policy: ResourceRequestPolicy) async throws -> String {
+        guard !source.isEmpty,
+            let url = URL(string: source, relativeTo: base)?.absoluteURL, policy.allows(url)
+        else { throw BrowserSessionError.policyRejected }
+        let inspector = network?.source(.other, from: base)
+        let response = try await load(
+            url,
+            as: .empty,
+            inspector: inspector,
+            policy: policy,
+            textTrack: true
+        )
+        return String(decoding: response.data, as: UTF8.self)
+    }
+
     func script(
         _ path: String,
         script: DocumentScript,
@@ -284,9 +299,8 @@ struct Resources: Sendable {
                 let blobResponse = resolved.response(url: url, range: nil),
                 policy.allowsResolvedBlobScript(blobResponse, options: script.options)
             else {
-                let error = BrowserSessionError.policyRejected
-                hop?.fail(error)
-                throw error
+                hop?.fail(BrowserSessionError.policyRejected)
+                throw ScriptRequestRejection(url: url)
             }
             hop?.finish(blobResponse)
             response = blobResponse
@@ -305,19 +319,17 @@ struct Resources: Sendable {
 
     /// Modules arrive with absolute request URLs, resolved from their referrer.
     /// The document module map performs identity reuse before this request is made.
-    func module(_ request: ModuleMap.Request, policy: ScriptPolicy, integrity: String) async throws
-        -> Response
-    {
+    func module(_ request: ModuleMap.Request, policy: ScriptPolicy) async throws -> Response {
         let parent = request.referrer
         let response = try await loadScript(
             request.url,
             kind: .module(parent.credentials),
             policy: policy,
-            options: parent.options.descendant(integrity: integrity),
+            options: parent.options.descendant(integrity: request.integrity),
             initiator: parent.base,
             referrer: (parent.base, parent.policy)
         )
-        try response.verifyScriptIntegrity(integrity, from: base)
+        try response.verifyScriptIntegrity(request.integrity, from: base)
         return response
     }
 
@@ -329,22 +341,38 @@ struct Resources: Sendable {
         initiator: URL? = nil,
         referrer: (source: URL, policy: ReferrerPolicy)? = nil
     ) async throws -> Response {
-        let boundary = policy.externalScriptRequestPolicy(for: kind, options: options)
+        let rules = policy.externalScriptRequestPolicy(for: kind, options: options)
         let inspector = network?.source(.script, from: initiator ?? base, policy: "Script policy")
-        guard boundary.allows(url) else {
+        guard rules.allows(url) else {
             inspector?.begin(url).fail(BrowserSessionError.policyRejected)
+            throw ScriptRequestRejection(url: url)
+        }
+        let rejected = RejectedAddress()
+        let boundary = ResourceRequestPolicy(
+            checkRequest: { address in
+                let allowed = rules.allows(address)
+                if !allowed { rejected.url.withLock { $0 = address } }
+                return allowed
+            },
+            checkResponse: { rules.allows($0) },
+            documentURL: rules.documentURL,
+            filter: rules.filter
+        )
+        do {
+            return try await load(
+                url,
+                as: .script,
+                inspector: inspector,
+                policy: boundary,
+                credentials: kind.corsCredentials(for: url),
+                collectTiming: true,
+                referrer: referrer,
+                hints: policy.network?.clientHints
+            )
+        } catch BrowserSessionError.policyRejected {
+            if let address = rejected.url.withLock({ $0 }) { throw ScriptRequestRejection(url: address) }
             throw BrowserSessionError.policyRejected
         }
-        return try await load(
-            url,
-            as: .script,
-            inspector: inspector,
-            policy: boundary,
-            credentials: kind.corsCredentials(for: url),
-            collectTiming: true,
-            referrer: referrer,
-            hints: policy.network?.clientHints
-        )
     }
 
     private func load(
@@ -354,6 +382,7 @@ struct Resources: Sendable {
         policy: ResourceRequestPolicy? = nil,
         audio: Bool = false,
         video: Bool = false,
+        textTrack: Bool = false,
         credentials: ScriptCredentials? = nil,
         collectTiming: Bool = false,
         referrer: (source: URL, policy: ReferrerPolicy)? = nil,
@@ -380,7 +409,13 @@ struct Resources: Sendable {
         } else if base.isFileURL || url.scheme?.lowercased() == "data" {
             let hop = inspector?.begin(url)
             do {
-                response = try localResponse(url, policy: policy, audio: audio, video: video)
+                response = try localResponse(
+                    url,
+                    policy: policy,
+                    audio: audio,
+                    video: video,
+                    textTrack: textTrack
+                )
                 hop?.finish(response)
             } catch {
                 hop?.fail(error)
@@ -395,6 +430,7 @@ struct Resources: Sendable {
                 referrerPolicy: referrer?.policy ?? .strictOriginWhenCrossOrigin,
                 destination: destination,
                 inspector: inspector,
+                opaqueInitiator: opaqueOrigin && credentialless,
                 clientHints: hints,
                 timingForDocument: collectTiming,
                 credentialless: credentialless
@@ -404,11 +440,15 @@ struct Resources: Sendable {
         return response
     }
 
-    private func localResponse(_ url: URL, policy: ResourceRequestPolicy?, audio: Bool, video: Bool) throws
-        -> Response
-    {
+    private func localResponse(
+        _ url: URL,
+        policy: ResourceRequestPolicy?,
+        audio: Bool,
+        video: Bool,
+        textTrack: Bool = false
+    ) throws -> Response {
         if url.scheme?.lowercased() == "data" {
-            let response = try dataResponse(url, audio: audio, video: video)
+            let response = try dataResponse(url, audio: audio, video: video, textTrack: textTrack)
             guard policy?.allows(response) ?? true else { throw BrowserSessionError.policyRejected }
             return response
         }
@@ -423,7 +463,12 @@ struct Resources: Sendable {
         return Response(data: bytes, url: file, status: 200, mimeType: nil)
     }
 
-    private func dataResponse(_ url: URL, audio: Bool = false, video: Bool = false) throws -> Response {
+    private func dataResponse(
+        _ url: URL,
+        audio: Bool = false,
+        video: Bool = false,
+        textTrack: Bool = false
+    ) throws -> Response {
         let response = try dataURLResponse(url)
         let type = response.mimeType ?? "text/plain"
         guard
@@ -431,8 +476,10 @@ struct Resources: Sendable {
                 ? type.hasPrefix("audio/")
                 : video
                     ? type.hasPrefix("video/")
-                    : type == "text/css" || type.hasPrefix("image/") || type.hasPrefix("font/")
-                        || ScriptPolicy.javaScriptTypes.contains(type)
+                    : textTrack
+                        ? (type == "text/vtt" || type == "text/plain")
+                        : type == "text/css" || type.hasPrefix("image/") || type.hasPrefix("font/")
+                            || ScriptPolicy.javaScriptTypes.contains(type)
         else { throw URLError(.unsupportedURL) }
         return response
     }
@@ -505,3 +552,12 @@ func forgivingBase64(_ encoded: Data) -> Data? {
 }
 
 private let asciiSpaces = CharacterSet(charactersIn: " ")
+
+/// The request policy of a script refused `url`, which can be the target of a redirect.
+struct ScriptRequestRejection: Error {
+    let url: URL
+}
+
+private final class RejectedAddress: Sendable {
+    let url = Mutex<URL?>(nil)
+}

@@ -1,7 +1,38 @@
 import DOM
+import Foundation
 import JavaScript
 
 extension ScriptBridge {
+    /// CSP §4.1.2. Reports each policy that blocks the request for an external script, whose violation has
+    /// no element. The policies are those of the script's preparation. After a redirect to a blocked
+    /// `address`, the violation still names the requested URL.
+    func reportScriptViolation(
+        of url: URL,
+        at address: URL,
+        options: ScriptFetchOptions,
+        under policies: ScriptPolicy
+    ) {
+        for (policy, elements, _) in policies.scriptPolicies {
+            guard let elements,
+                !elements.allowsScript(
+                    address,
+                    documentURL: policies.documentURL,
+                    options: options,
+                    resolvedBlob: address.scheme?.lowercased() == "blob"
+                )
+            else { continue }
+            fetches.reporting?.recordCSPViolation(
+                documentURL: location.documentURL.absoluteString,
+                referrer: documentReferrer.isEmpty ? nil : documentReferrer,
+                blockedURL: url.absoluteString,
+                effectiveDirective: "script-src-elem",
+                originalPolicy: policy,
+                sample: "",
+                element: nil
+            )
+        }
+    }
+
     /// CSP §4.2.3. Reports each policy that blocks an inline script or event handler.
     /// Only a script element has fetch options.
     func reportInlineViolation(

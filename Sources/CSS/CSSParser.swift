@@ -30,6 +30,7 @@ final class CSSParser {
         let layer: Layer
         let media: MediaQuery?
         let containers: [ContainerQuery]
+        let scopes: [ScopeCondition]
         let depth: Int
     }
 
@@ -38,19 +39,25 @@ final class CSSParser {
         origin: Origin = .author,
         layers: inout LayerRegistry,
         media: String = "",
-        imports: (sequence: ImportSequence, sheets: [ParsedAuthorStyleSheet])? = nil
+        imports: (sequence: ImportSequence, sheets: [ParsedAuthorStyleSheet])? = nil,
+        implicitScopeRoot: ObjectIdentifier? = nil,
+        namespaces initialNamespaces: NamespaceMap = NamespaceMap()
     ) -> ParsedStyleSheet {
         var parsed = ParsedStyleSheet()
         let media = mediaQuery(media)
         if let imports {
             compose(imports.sequence, sheets: imports.sheets, media: media, layers: &layers, into: &parsed)
         }
+        var namespaces = initialNamespaces
         parseRules(
             input[...],
             layer: .unlayered,
             media: media,
             containers: [],
+            scopes: [],
             layers: &layers,
+            namespaces: &namespaces,
+            implicitScopeRoot: implicitScopeRoot,
             origin: origin,
             depth: 0,
             into: &parsed
@@ -99,11 +106,13 @@ final class CSSParser {
     }
 
     static func topLevelPrelude(_ source: Substring) -> String {
-        var prelude = CSSComponentScanner.strippingComments(source).trimmingCSSWhitespace()
-        while prelude.hasPrefix("<!--") || prelude.hasPrefix("-->") {
-            prelude = prelude.dropFirst(prelude.hasPrefix("<!--") ? 4 : 3).trimmingCSSWhitespace()
+        CSSComponentScanner.rulePrelude(source) { text in
+            var prelude = text
+            while prelude.hasPrefix("<!--") || prelude.hasPrefix("-->") {
+                prelude = prelude.dropFirst(prelude.hasPrefix("<!--") ? 4 : 3).trimmingCSSWhitespace()
+            }
+            return prelude
         }
-        return prelude
     }
 
     /// The names of an `@layer` statement, or nil if any of them is invalid.
@@ -121,12 +130,17 @@ final class CSSParser {
         layer: Layer,
         media: MediaQuery?,
         containers: [ContainerQuery],
+        scopes: [ScopeCondition],
         layers: inout LayerRegistry,
+        namespaces: inout NamespaceMap,
+        implicitScopeRoot: ObjectIdentifier?,
         origin: Origin,
         depth: Int,
         into parsed: inout ParsedStyleSheet
     ) {
         guard stack.hasSpace else { return }
+        var acceptsNamespaces = depth == 0
+        var seenNamespace = false
         var frames = [
             RuleFrame(
                 source: source,
@@ -135,6 +149,7 @@ final class CSSParser {
                 layer: layer,
                 media: media,
                 containers: containers,
+                scopes: scopes,
                 depth: depth
             )
         ]
@@ -148,17 +163,35 @@ final class CSSParser {
             let prelude =
                 frame.depth == 0
                 ? Self.topLevelPrelude(text)
-                : CSSComponentScanner.strippingComments(text).trimmingCSSWhitespace()
+                : CSSComponentScanner.rulePrelude(text)
             var nextIndex = source.index(after: boundary)
             let isAtRule = prelude.utf8.first == 0x40
             let keyword = isAtRule ? String(prelude.prefix(6)).asciiLowercased : ""
             let suffix = isAtRule ? prelude.dropFirst(6) : prelude[...]
             let isLayer =
                 isAtRule && keyword == "@layer" && (suffix.isEmpty || suffix.first?.isWhitespace == true)
+            let isImport =
+                isAtRule && prelude.count >= 7 && String(prelude.prefix(7)).asciiLowercased == "@import"
+            let isCharset =
+                isAtRule && prelude.count >= 8 && String(prelude.prefix(8)).asciiLowercased == "@charset"
+            let isNamespace =
+                isAtRule && prelude.count >= 10
+                && String(prelude.prefix(10)).asciiLowercased == "@namespace"
+                && (prelude.count == 10
+                    || isCSSWhitespace(prelude[prelude.index(prelude.startIndex, offsetBy: 10)]))
             if source.utf8[boundary] == 0x3B {
                 // Statements and blocks establish order at their first appearance.
-                if isLayer {
+                if isNamespace {
+                    if frame.depth == 0, acceptsNamespaces, let rule = CSSNamespaceRuleValue.parse(prelude) {
+                        seenNamespace = true
+                        namespaces.register(rule)
+                        if purpose == .cssOM {
+                            parsed.styleRules.append(CSSRule(rule))
+                        }
+                    }
+                } else if isLayer {
                     if let names = Self.layerNames(String(suffix)) {
+                        if frame.depth == 0 && seenNamespace { acceptsNamespaces = false }
                         if purpose == .cssOM {
                             var statement = CSSRule(kind: .layerStatement, selectorText: "", style: nil)
                             statement.layerNames = names
@@ -167,7 +200,10 @@ final class CSSParser {
                             for name in names { _ = layers.resolve(name, in: frame.layer) }
                         }
                     }
+                } else if isImport || isCharset {
+                    // Valid prelude at-rules before @namespace (imports are handled separately).
                 } else if !isAtRule {
+                    if frame.depth == 0 { acceptsNamespaces = false }
                     if let open = nextBlockBoundary(in: source, from: nextIndex),
                         let close = CSSComponentScanner.matching(
                             in: source,
@@ -194,12 +230,15 @@ final class CSSParser {
             // The qualified-rule algorithm discards a dashed identifier
             // followed by a colon to avoid interpreting a custom property as a rule.
             if Selector.startsWithCustomProperty(prelude) { continue }
+            if frame.depth == 0 { acceptsNamespaces = false }
             if purpose == .cssOM {
                 parseCSSOMRule(
                     prelude: prelude,
                     body: body,
                     layer: frame.layer,
                     layers: &layers,
+                    namespaces: namespaces,
+                    inScope: !frame.scopes.isEmpty,
                     origin: origin,
                     depth: frame.depth,
                     into: &parsed
@@ -219,6 +258,7 @@ final class CSSParser {
                             layer: frame.layer,
                             media: combined,
                             containers: frame.containers,
+                            scopes: frame.scopes,
                             depth: frame.depth + 1
                         )
                     )
@@ -231,6 +271,7 @@ final class CSSParser {
                             layer: frame.layer,
                             media: frame.media,
                             containers: frame.containers + [query],
+                            scopes: frame.scopes,
                             depth: frame.depth + 1
                         )
                     )
@@ -245,6 +286,7 @@ final class CSSParser {
                             layer: child,
                             media: frame.media,
                             containers: frame.containers,
+                            scopes: frame.scopes,
                             depth: frame.depth + 1
                         )
                     )
@@ -260,6 +302,24 @@ final class CSSParser {
                             layer: frame.layer,
                             media: frame.media,
                             containers: frame.containers,
+                            scopes: frame.scopes,
+                            depth: frame.depth + 1
+                        )
+                    )
+                } else if let scope = Self.scopeCondition(
+                    in: prelude,
+                    namespaces: namespaces,
+                    implicitRoot: implicitScopeRoot
+                ) {
+                    frames.append(
+                        RuleFrame(
+                            source: body,
+                            index: body.startIndex,
+                            offset: bodyOffset,
+                            layer: frame.layer,
+                            media: frame.media,
+                            containers: frame.containers,
+                            scopes: frame.scopes + [scope],
                             depth: frame.depth + 1
                         )
                     )
@@ -275,7 +335,10 @@ final class CSSParser {
                     )
                 }
             } else {
-                let selectors = Selector.list(prelude)
+                let selectors =
+                    frame.scopes.isEmpty
+                    ? Selector.list(prelude, namespaces: namespaces)
+                    : Selector.scopedList(prelude, namespaces: namespaces)
                 guard !selectors.isEmpty else { continue }
                 appendStyleRules(
                     in: body,
@@ -285,6 +348,9 @@ final class CSSParser {
                     layer: frame.layer,
                     media: frame.media,
                     containers: frame.containers,
+                    scopes: frame.scopes,
+                    namespaces: namespaces,
+                    implicitScopeRoot: implicitScopeRoot,
                     origin: origin,
                     depth: frame.depth
                 )
@@ -297,19 +363,35 @@ final class CSSParser {
         body: Substring,
         layer: Layer,
         layers: inout LayerRegistry,
+        namespaces: NamespaceMap,
+        inScope: Bool,
         origin: Origin,
         depth: Int,
         into parsed: inout ParsedStyleSheet
     ) {
-        guard var rule = Self.declarationRule(prelude: prelude, body: String(body)) else { return }
+        guard
+            var rule = Self.declarationRule(
+                prelude: prelude,
+                body: String(body),
+                namespaces: namespaces,
+                inScope: inScope
+            )
+        else { return }
         if rule.kind.isGroup {
             var nested = ParsedStyleSheet()
+            var nestedNamespaces = namespaces
+            let childScopes: [ScopeCondition] =
+                rule.kind == .scope || inScope
+                ? [ScopeCondition(start: nil, end: nil, implicitRoot: nil)] : []
             parseRules(
                 body,
                 layer: layer,
                 media: nil,
                 containers: [],
+                scopes: childScopes,
                 layers: &layers,
+                namespaces: &nestedNamespaces,
+                implicitScopeRoot: nil,
                 origin: origin,
                 depth: depth + 1,
                 into: &nested
@@ -361,6 +443,9 @@ final class CSSParser {
         layer: Layer,
         media: MediaQuery?,
         containers: [ContainerQuery],
+        scopes: [ScopeCondition],
+        namespaces: NamespaceMap,
+        implicitScopeRoot: ObjectIdentifier?,
         origin: Origin,
         depth: Int
     ) {
@@ -381,6 +466,7 @@ final class CSSParser {
                             layer: layer,
                             media: media,
                             containers: containers,
+                            scopes: scopes,
                             origin: origin
                         )
                     )
@@ -400,6 +486,9 @@ final class CSSParser {
                             layer: layer,
                             media: combined,
                             containers: containers,
+                            scopes: scopes,
+                            namespaces: namespaces,
+                            implicitScopeRoot: implicitScopeRoot,
                             origin: origin,
                             depth: depth + 1
                         )
@@ -413,6 +502,9 @@ final class CSSParser {
                             layer: layer,
                             media: media,
                             containers: containers + [query],
+                            scopes: scopes,
+                            namespaces: namespaces,
+                            implicitScopeRoot: implicitScopeRoot,
                             origin: origin,
                             depth: depth + 1
                         )
@@ -427,12 +519,35 @@ final class CSSParser {
                             layer: layer,
                             media: media,
                             containers: containers,
+                            scopes: scopes,
+                            namespaces: namespaces,
+                            implicitScopeRoot: implicitScopeRoot,
+                            origin: origin,
+                            depth: depth + 1
+                        )
+                    } else if let scope = Self.scopeCondition(
+                        in: prelude,
+                        namespaces: namespaces,
+                        implicitRoot: implicitScopeRoot
+                    ) {
+                        appendStyleRules(
+                            in: content,
+                            offset: offset
+                                + body.utf8.distance(from: body.startIndex, to: content.startIndex),
+                            selectors: selectors,
+                            to: &rules,
+                            layer: layer,
+                            media: media,
+                            containers: containers,
+                            scopes: scopes + [scope],
+                            namespaces: namespaces,
+                            implicitScopeRoot: implicitScopeRoot,
                             origin: origin,
                             depth: depth + 1
                         )
                     }
                 } else {
-                    let children = Selector.nestedList(prelude, parents: selectors)
+                    let children = Selector.nestedList(prelude, parents: selectors, namespaces: namespaces)
                     guard !children.isEmpty else { continue }
                     appendStyleRules(
                         in: content,
@@ -442,12 +557,73 @@ final class CSSParser {
                         layer: layer,
                         media: media,
                         containers: containers,
+                        scopes: scopes,
+                        namespaces: namespaces,
+                        implicitScopeRoot: implicitScopeRoot,
                         origin: origin,
                         depth: depth + 1
                     )
                 }
             }
         }
+    }
+
+    /// Parses `@scope [ ( <scope-start> ) ]? [ to ( <scope-end> ) ]?` raw clauses.
+    private static func scopePreludeClauses(_ prelude: String) -> (start: String?, end: String?)? {
+        let name = "@scope"
+        guard String(prelude.prefix(name.count)).asciiLowercased == name else { return nil }
+        let afterName = prelude.dropFirst(name.count)
+        if let first = afterName.first, !isCSSWhitespace(first), first != "(" { return nil }
+        var rest = String(afterName).trimmingCSSWhitespace()
+        var startText: String? = nil
+        var endText: String? = nil
+        if rest.first == "(" {
+            guard let close = matchingParen(in: rest, from: rest.startIndex) else { return nil }
+            startText = String(rest[rest.index(after: rest.startIndex)..<close]).trimmingCSSWhitespace()
+            rest = String(rest[rest.index(after: close)...]).trimmingCSSWhitespace()
+        }
+        if !rest.isEmpty {
+            guard rest.count >= 2, String(rest.prefix(2)).asciiLowercased == "to" else { return nil }
+            let afterTo = rest.dropFirst(2)
+            guard let first = afterTo.first, isCSSWhitespace(first) || first == "(" else { return nil }
+            let limit = String(afterTo).trimmingCSSWhitespace()
+            guard limit.first == "(",
+                let close = matchingParen(in: limit, from: limit.startIndex),
+                limit.index(after: close) == limit.endIndex
+            else { return nil }
+            endText = String(limit[limit.index(after: limit.startIndex)..<close]).trimmingCSSWhitespace()
+        }
+        return (startText, endText)
+    }
+
+    private static func scopeCondition(
+        in prelude: String,
+        namespaces: NamespaceMap,
+        implicitRoot: ObjectIdentifier?
+    ) -> ScopeCondition? {
+        guard let clauses = scopePreludeClauses(prelude) else { return nil }
+        let start = clauses.start.map { Selector.list($0, forgiving: true, namespaces: namespaces) }
+        let end = clauses.end.map { Selector.scopedList($0, forgiving: true, namespaces: namespaces) }
+        return ScopeCondition(start: start, end: end, implicitRoot: implicitRoot)
+    }
+
+    private static func serializedForgivingScopeList(
+        _ source: String,
+        namespaces: NamespaceMap,
+        relative: Bool
+    ) -> String {
+        let trimmed = source.trimmingCSSWhitespace()
+        guard !trimmed.isEmpty else { return "" }
+        let parts = CSSComponentScanner.splitTopLevel(
+            CSSInput.preprocess(trimmed),
+            separator: ",",
+            keepEmptyLast: true
+        )
+        return parts.compactMap { component -> String? in
+            let item = component.trimmingCSSWhitespace()
+            guard !item.isEmpty else { return nil }
+            return ElementSelector.serialized(item, namespaces: namespaces, relative: relative)
+        }.joined(separator: ", ")
     }
 
     private static func containerPrelude(_ prelude: String) -> ContainerQuery? {
@@ -545,11 +721,19 @@ final class CSSParser {
         return output
     }
 
-    static func declarationRule(prelude: String, body: String, depth: Int = 0) -> CSSRule? {
+    static func declarationRule(
+        prelude: String,
+        body: String,
+        depth: Int = 0,
+        namespaces: NamespaceMap = NamespaceMap(),
+        inScope: Bool = false
+    ) -> CSSRule? {
         guard NativeStackLimit().hasSpace else { return nil }
         if prelude.hasPrefix("@") {
             let name = prelude.prefix { $0.isLetter || $0 == "-" || $0 == "@" }.lowercased()
-            if depth > 0 && !["@media", "@container", "@supports", "@layer"].contains(name) { return nil }
+            if depth > 0 && !["@media", "@container", "@supports", "@layer", "@scope"].contains(name) {
+                return nil
+            }
             switch name {
             case "@font-face" where name == prelude.lowercased():
                 return CSSRule(
@@ -570,26 +754,37 @@ final class CSSParser {
                 var rule = CSSRule(kind: .media, selectorText: "", style: nil)
                 rule.mediaQueries = CSSRule.parseMediaQueries(String(prelude.dropFirst(name.count)))
                 // A group inside a style rule may also contain bare declarations.
-                if depth > 0 { parseStyleBlock(body, into: &rule, depth: depth) }
+                if depth > 0 { parseStyleBlock(body, into: &rule, depth: depth, namespaces: namespaces) }
                 return rule
             case "@container":
                 guard let query = ContainerQuery(String(prelude.dropFirst(name.count))) else { return nil }
                 var rule = CSSRule(kind: .container, selectorText: query.preludeText, style: nil)
                 rule.containerName = query.name ?? ""
                 rule.containerQuery = query.queryText
-                if depth > 0 { parseStyleBlock(body, into: &rule, depth: depth) }
+                if depth > 0 { parseStyleBlock(body, into: &rule, depth: depth, namespaces: namespaces) }
                 return rule
             case "@supports":
                 let condition = String(prelude.dropFirst(name.count)).trimmingCSSWhitespace()
                 guard StyleSheet.supportsCondition(condition) != nil else { return nil }
                 var rule = CSSRule(kind: .supports, selectorText: condition, style: nil)
-                if depth > 0 { parseStyleBlock(body, into: &rule, depth: depth) }
+                if depth > 0 { parseStyleBlock(body, into: &rule, depth: depth, namespaces: namespaces) }
                 return rule
             case "@layer":
                 let layer = String(prelude.dropFirst(name.count)).trimmingCSSWhitespace()
                 guard layer.isEmpty || LayerRegistry.validName(layer) else { return nil }
                 var rule = CSSRule(kind: .layerBlock, selectorText: layer, style: nil)
-                if depth > 0 { parseStyleBlock(body, into: &rule, depth: depth) }
+                if depth > 0 { parseStyleBlock(body, into: &rule, depth: depth, namespaces: namespaces) }
+                return rule
+            case "@scope":
+                guard let clauses = scopePreludeClauses(prelude) else { return nil }
+                var rule = CSSRule(kind: .scope, selectorText: "", style: nil)
+                rule.scopeStart = clauses.start.map {
+                    serializedForgivingScopeList($0, namespaces: namespaces, relative: false)
+                }
+                rule.scopeEnd = clauses.end.map {
+                    serializedForgivingScopeList($0, namespaces: namespaces, relative: true)
+                }
+                if depth > 0 { parseStyleBlock(body, into: &rule, depth: depth, namespaces: namespaces) }
                 return rule
             case "@property":
                 guard let property = registeredPropertyName(in: prelude),
@@ -615,14 +810,21 @@ final class CSSParser {
             }
         }
         let serialized =
-            depth == 0 ? ElementSelector.serialized(prelude) : ElementSelector.serializedNested(prelude)
+            depth == 0
+            ? ElementSelector.serialized(prelude, namespaces: namespaces, relative: inScope)
+            : ElementSelector.serializedNested(prelude, namespaces: namespaces)
         guard let serialized else { return nil }
         var rule = CSSRule(kind: .style, selectorText: serialized, style: nil)
-        parseStyleBlock(body, into: &rule, depth: depth + 1)
+        parseStyleBlock(body, into: &rule, depth: depth + 1, namespaces: namespaces)
         return rule
     }
 
-    private static func parseStyleBlock(_ body: String, into rule: inout CSSRule, depth: Int) {
+    private static func parseStyleBlock(
+        _ body: String,
+        into rule: inout CSSRule,
+        depth: Int,
+        namespaces: NamespaceMap = NamespaceMap()
+    ) {
         var leading: [CSSSpecifiedDeclaration] = []
         for item in CSSComponentScanner.styleBlock(body) {
             switch item {
@@ -640,7 +842,13 @@ final class CSSParser {
                     )
                 }
             case .rule(let child, let content):
-                if let nested = declarationRule(prelude: child, body: String(content), depth: depth) {
+                if let nested = declarationRule(
+                    prelude: child,
+                    body: String(content),
+                    depth: depth,
+                    namespaces: namespaces,
+                    inScope: rule.kind == .scope
+                ) {
                     rule.children.append(nested)
                 }
             }
@@ -708,8 +916,26 @@ final class CSSParser {
     static func normalizedValue(_ value: String, for name: String, validateShorthand: Bool = true) -> String?
     {
         guard let normalized = CSSPropertyValue.normalized(value, for: name) else { return nil }
-        guard validateShorthand, validatedShorthands.contains(name),
-            !CSSPropertyValue.cssWideKeywords.contains(normalized)
+        guard validateShorthand else { return normalized }
+        if CSSStyleDeclaration.isExpandedShorthand(name) {
+            if CSSPropertyValue.cssWideKeywords.contains(normalized)
+                || containsSubstitutionFunction(normalized)
+            {
+                return normalized
+            }
+            guard
+                let expanded = CSSStyleDeclaration.expandShorthand(
+                    name: name,
+                    value: normalized,
+                    important: false
+                ),
+                !expanded.isEmpty
+            else { return nil }
+            let declaration = CSSStyleDeclaration(expanded)
+            let serialized = declaration.value(for: name)
+            return serialized.isEmpty ? normalized : serialized
+        }
+        guard validatedShorthands.contains(name), !CSSPropertyValue.cssWideKeywords.contains(normalized)
         else {
             return normalized
         }

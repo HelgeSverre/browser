@@ -123,10 +123,14 @@ public final class Node: DOMEventTarget {
     /// tree order. Modal dialogs and fullscreen elements both participate.
     var topLayerNodes: [WeakNode] = []
     var isFullscreen = false
+    package var designMode = false
     weak var storedFullscreenElement: Node?
     var popoverState: PopoverState?
     /// The popover under the pointer when its button went down.
     weak var pressedPopover: Node?
+    /// The open dialog under the pointer when its button went down.
+    weak var pressedDialog: Node?
+    var dialogOpenings = 0
     var explicitReferences: [String: [WeakNode]] = [:]
     package var customElementState: CustomElementState?
     private var storedChildren: [Node] = []
@@ -1001,6 +1005,7 @@ public final class Node: DOMEventTarget {
                 clearModalState()
                 dialogState?.previouslyFocused = nil
             }
+            if key == "open", oldValue == nil, isHTMLDialog { recordDialogOpening() }
             if key == "open", isHTMLDetails {
                 detailsOpenAttributeChanged(wasOpen: oldValue != nil)
             }

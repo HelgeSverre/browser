@@ -418,12 +418,28 @@ final class ClientGeometry {
     }
 
     func scroll(_ node: Node, axis: WritableKeyPath<CGPoint, CGFloat>, to value: Double) -> Bool {
-        guard let box = box(for: node, reader: "scroll"), let layout = currentLayout(reader: "scroll")
+        if axis == \.x { return scroll(node, toLeft: value, top: nil) }
+        return scroll(node, toLeft: nil, top: value)
+    }
+
+    func scroll(_ node: Node, toLeft left: Double?, top: Double?, relative: Bool = false) -> Bool {
+        guard left != nil || top != nil,
+            let box = box(for: node, reader: "scroll"),
+            let layout = currentLayout(reader: "scroll")
         else { return false }
         var point = box.scrollOffset
-        point[keyPath: axis] = value
-        if box.scrollsViewport { return scrollViewport(to: point.y) }
-        if !value.isFinite { point[keyPath: axis] = 0 }
+        if let left {
+            let value = left.isFinite ? left : 0
+            point.x = relative ? point.x + value : value
+        }
+        if let top {
+            let value = top.isFinite ? top : 0
+            point.y = relative ? point.y + value : value
+        }
+        if box.scrollsViewport {
+            guard top != nil else { return false }
+            return scrollViewport(to: point.y)
+        }
         let changed = layout.scroll(box, to: point)
         if changed {
             boxes = nil
@@ -485,6 +501,21 @@ final class ClientGeometry {
 
     func element(at point: CGPoint, in document: Node, retargetTo scope: Node) -> Node? {
         elements(at: point, in: document, retargetTo: scope).first
+    }
+
+    /// CSSOM View §5 `document.caretPositionFromPoint(x, y)`.
+    func caretPosition(at point: CGPoint, in document: Node) -> (node: Node, offset: Int, rect: CGRect?)? {
+        guard let viewport,
+            point.x.isFinite, point.y.isFinite,
+            point.x >= 0, point.y >= 0,
+            point.x < viewport.size.width, point.y < viewport.size.height
+        else { return nil }
+        if let hit = currentLayout()?.caretPosition(at: point, scroll: viewport.scroll) {
+            return (hit.node, hit.offset, hit.rect)
+        }
+        guard let target = element(at: point, in: document, retargetTo: document) else { return nil }
+        let frame = box(for: target)?.rects.first
+        return (target, 0, frame.map { CGRect(x: $0.minX, y: $0.minY, width: 0, height: $0.height) })
     }
 
     enum ScrollLogicalPosition: String {

@@ -6,7 +6,10 @@ extension DocumentVideo {
     /// A value snapshot for Layout. Calling this creates the element state when
     /// controls are visible before preload or source selection begins.
     func controlsState(for node: Node, in bridge: ScriptBridge? = nil) -> VideoControlsViewState? {
-        guard node.namespace == .html, node.tag == "video", node["controls"] != nil else { return nil }
+        guard node.namespace == .html, node.tag == "video" else { return nil }
+        let showControls = node["controls"] != nil
+        let captions = bridge?.textTracks.activeCaptionLines(for: node) ?? []
+        guard showControls || !captions.isEmpty else { return nil }
         let element = element(for: node)
         let fullscreenAvailable =
             bridge.map {
@@ -19,7 +22,9 @@ extension DocumentVideo {
             duration: element.duration,
             bufferedTime: element.buffered.last?.upperBound ?? 0,
             canEnterFullscreen: fullscreenAvailable,
-            isFullscreen: bridge?.document.fullscreenElement === node
+            isFullscreen: bridge?.document.fullscreenElement === node,
+            showControls: showControls,
+            captions: captions
         )
     }
 
