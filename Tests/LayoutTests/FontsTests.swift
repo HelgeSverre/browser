@@ -1,6 +1,7 @@
 import AppKit
 import CSS
 import CoreText
+import DOM
 import Foundation
 import Graphics
 import HTML
@@ -459,5 +460,108 @@ struct FontsTests {
             return try fallbackFamily(text, font: font)
         }
         #expect(renderedFamilies == sansFamilies)
+    }
+
+    @Test func fontSizeAdjustScalesMetricsKeysCachesAndValidatesValues() throws {
+        // Validation & canonical normalization (CSS Fonts 5 §5.5).
+        #expect(StyleSheet.propertyValue("none", for: "font-size-adjust") == "none")
+        #expect(StyleSheet.propertyValue("0.5", for: "font-size-adjust") == "0.5")
+        #expect(StyleSheet.propertyValue("ex-height 0.5", for: "font-size-adjust") == "0.5")
+        #expect(StyleSheet.propertyValue("CAP-HEIGHT 0.7", for: "font-size-adjust") == "cap-height 0.7")
+        #expect(
+            StyleSheet.propertyValue("ch-width from-font", for: "font-size-adjust") == "ch-width from-font"
+        )
+        #expect(StyleSheet.propertyValue("ic-width 1", for: "font-size-adjust") == "ic-width 1")
+        #expect(StyleSheet.propertyValue("ic-height 1", for: "font-size-adjust") == "ic-height 1")
+        #expect(StyleSheet.propertyValue("from-font", for: "font-size-adjust") == "from-font")
+        #expect(StyleSheet.propertyValue("0", for: "font-size-adjust") == "0")
+        #expect(StyleSheet.propertyValue("-0.5", for: "font-size-adjust") == nil)
+        #expect(StyleSheet.propertyValue("cap-height -1", for: "font-size-adjust") == nil)
+        #expect(StyleSheet.propertyValue("bogus 0.5", for: "font-size-adjust") == nil)
+        #expect(StyleSheet.propertyValue("0.5 0.6", for: "font-size-adjust") == nil)
+        #expect(StyleSheet.propertyValue("cap-height", for: "font-size-adjust") == nil)
+
+        // Inheritance.
+        let sheet = StyleSheet(".parent { font-size-adjust: cap-height 0.7; }", viewportWidth: 200)
+        let parent = sheet.style(for: Node(tag: "div", attributes: ["class": "parent"]))
+        let child = sheet.style(for: Node(tag: "span"), inheriting: parent)
+        #expect(child["font-size-adjust"] == "cap-height 0.7")
+
+        let book = FontBook(fonts: [:])
+        let requested = 20.0
+        let base = book.cascade(for: FontRequest(family: "sans-serif", size: requested)).primary
+        let baseSize = Double(CTFontGetSize(base))
+        #expect(abs(baseSize - requested) < 0.01)
+
+        // `none` leaves the font unscaled.
+        var noneDetails = FontDetails()
+        noneDetails.sizeAdjust = CSSFontSizeAdjust.parse("none")
+        let noneFont = book.cascade(
+            for: FontRequest(family: "sans-serif", size: requested, details: noneDetails)
+        ).primary
+        #expect(noneFont === base)
+
+        // Numeric ex-height (default), cap-height, and ch-width scale metric to requested * targetAspect.
+        for (spec, metric, target): (String, CSSFontSizeAdjust.Metric, Double) in [
+            ("0.5", .exHeight, 0.5),
+            ("cap-height 0.7", .capHeight, 0.7),
+            ("ch-width 0.5", .chWidth, 0.5),
+        ] {
+            var details = FontDetails()
+            details.sizeAdjust = try #require(CSSFontSizeAdjust.parse(spec))
+            let adjusted = book.cascade(
+                for: FontRequest(family: "sans-serif", size: requested, details: details)
+            ).primary
+            let baseAspect = try #require(StyledFont.aspectRatio(of: base, metric: metric))
+            let expectedSize = requested * (target / baseAspect)
+            #expect(abs(Double(CTFontGetSize(adjusted)) - expectedSize) < 0.05, "\(spec)")
+        }
+
+        // `from-font` keeps the primary font at its own requested size.
+        var fromFontDetails = FontDetails()
+        fromFontDetails.sizeAdjust = try #require(CSSFontSizeAdjust.parse("from-font"))
+        let fromFont = book.cascade(
+            for: FontRequest(family: "sans-serif", size: requested, details: fromFontDetails)
+        ).primary
+        #expect(abs(Double(CTFontGetSize(fromFont)) - requested) < 0.05)
+
+        // `from-font` scales a secondary fallback face to match the first loaded face's metric.
+        let primaryFont = book.cascade(for: FontRequest(family: "serif", size: requested)).primary
+        let fallbackFont = book.cascade(for: FontRequest(family: "monospace", size: requested)).primary
+        let primaryEx = try #require(StyledFont.aspectRatio(of: primaryFont, metric: .exHeight))
+        let fallbackEx = try #require(StyledFont.aspectRatio(of: fallbackFont, metric: .exHeight))
+        let scaledFallback = StyledFont(fallbackFont, details: nil, synthesis: FontSynthesis()).adjusted(
+            requestedSize: requested,
+            targetAspect: primaryEx,
+            metric: .exHeight
+        ).font
+        #expect(abs(Double(CTFontGetSize(scaledFallback)) - requested * (primaryEx / fallbackEx)) < 0.05)
+
+        // End-to-end FontCascade with `from-font` on mixed primary + fallback faces.
+        let primaryStyled = StyledFont(primaryFont, details: nil, synthesis: FontSynthesis())
+        let fallbackStyled = StyledFont(fallbackFont, details: nil, synthesis: FontSynthesis())
+        let mixedCascade = FontCascade(
+            faces: [
+                .init(source: .loaded(primaryStyled, CharacterSet(charactersIn: "A")), ranges: nil),
+                .init(source: .loaded(fallbackStyled, CharacterSet(charactersIn: "B")), ranges: nil),
+            ],
+            fallback: fallbackStyled,
+            requestedSize: requested,
+            sizeAdjust: fromFontDetails.sizeAdjust
+        )
+        var resolvedSizes: [String: Double] = [:]
+        mixedCascade.forEachRun(in: "AB") { text, font in
+            resolvedSizes[text] = Double(CTFontGetSize(font))
+        }
+        #expect(abs((resolvedSizes["A"] ?? 0) - requested) < 0.05)
+        #expect(abs((resolvedSizes["B"] ?? 0) - requested * (primaryEx / fallbackEx)) < 0.05)
+
+        // Zero requested size leaves font unscaled (no NaN / division by zero).
+        let unscaled = StyledFont(base, details: nil, synthesis: FontSynthesis()).adjusted(
+            requestedSize: 0,
+            targetAspect: 0.5,
+            metric: .exHeight
+        ).font
+        #expect(unscaled === base)
     }
 }

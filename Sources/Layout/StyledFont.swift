@@ -8,7 +8,7 @@ struct StyledFont {
     /// CSS Fonts leaves the size of synthetic small capitals to the browser. Other engines use this ratio.
     private static let capitalScale: CGFloat = 0.7
 
-    let font: CTFont
+    private(set) var font: CTFont
     private var reduced: CTFont?
     private var reducesLowercase = false
     private var reducesUppercase = false
@@ -81,6 +81,80 @@ struct StyledFont {
             [kCTFontFeatureSettingsAttribute: settings] as CFDictionary
         )
         return CTFontCreateCopyWithAttributes(base, 0, nil, descriptor)
+    }
+
+    /// Computes the CSS Fonts 5 §5.5 metric aspect ratio (`metric / fontSize`) of `font`.
+    static func aspectRatio(of font: CTFont, metric: CSSFontSizeAdjust.Metric) -> Double? {
+        let size = Double(CTFontGetSize(font))
+        guard size > 0, size.isFinite else { return nil }
+        let value: Double
+        switch metric {
+        case .exHeight:
+            value = Double(CTFontGetXHeight(font))
+        case .capHeight:
+            value = Double(CTFontGetCapHeight(font))
+        case .chWidth:
+            var zero: UniChar = 48  // '0'
+            var glyph: CGGlyph = 0
+            guard CTFontGetGlyphsForCharacters(font, &zero, &glyph, 1), glyph != 0 else {
+                return 0.5
+            }
+            value = CTFontGetAdvancesForGlyphs(font, .horizontal, &glyph, nil, 1)
+        case .icWidth:
+            var water: UniChar = 0x6C34  // '水'
+            var glyph: CGGlyph = 0
+            guard CTFontGetGlyphsForCharacters(font, &water, &glyph, 1), glyph != 0 else {
+                return 1.0
+            }
+            value = CTFontGetAdvancesForGlyphs(font, .horizontal, &glyph, nil, 1)
+        case .icHeight:
+            var water: UniChar = 0x6C34  // '水'
+            var glyph: CGGlyph = 0
+            guard CTFontGetGlyphsForCharacters(font, &water, &glyph, 1), glyph != 0 else {
+                return 1.0
+            }
+            var rect = CGRect.zero
+            CTFontGetBoundingRectsForGlyphs(font, .vertical, &glyph, &rect, 1)
+            value =
+                rect.height > 0 ? rect.height : CTFontGetAdvancesForGlyphs(font, .vertical, &glyph, nil, 1)
+        }
+        guard value > 0, value.isFinite else { return nil }
+        let ratio = value / size
+        return ratio > 0 && ratio.isFinite ? ratio : nil
+    }
+
+    /// Scales this font so its `metric` aspect matches `targetAspect` at `requestedSize`.
+    /// Leaves the font unscaled when `fontAspect <= 0`, `requestedSize <= 0`, or non-finite.
+    func adjusted(
+        requestedSize: Double,
+        targetAspect: Double,
+        metric: CSSFontSizeAdjust.Metric
+    ) -> StyledFont {
+        let baseSize = Double(CTFontGetSize(font))
+        guard requestedSize > 0, requestedSize.isFinite, baseSize > 0, baseSize.isFinite,
+            targetAspect >= 0, targetAspect.isFinite
+        else { return self }
+        let adjustedSize: Double
+        if targetAspect == 0 {
+            // Core Text treats size 0 as "keep current size", so match FontRequest's floor.
+            adjustedSize = 0.01
+        } else {
+            guard let fontAspect = Self.aspectRatio(of: font, metric: metric), fontAspect > 0 else {
+                return self
+            }
+            adjustedSize = requestedSize * (targetAspect / fontAspect)
+        }
+        guard adjustedSize > 0, adjustedSize.isFinite, abs(adjustedSize - baseSize) > 1e-4 else {
+            return self
+        }
+        let ratio = adjustedSize / baseSize
+        var copy = self
+        copy.font = CTFontCreateCopyWithAttributes(font, CGFloat(adjustedSize), nil, nil)
+        if let reduced {
+            let reducedSize = Double(CTFontGetSize(reduced)) * ratio
+            copy.reduced = CTFontCreateCopyWithAttributes(reduced, CGFloat(reducedSize), nil, nil)
+        }
+        return copy
     }
 
     /// The font for a character, and whether its capital takes up another number of UTF-16 units.

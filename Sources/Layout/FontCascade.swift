@@ -140,7 +140,44 @@ package final class FontCascade {
     /// The font of all text, if there is no choice.
     private let single: CTFont?
 
-    init(faces: [Face], fallback: StyledFont) {
+    init(
+        faces: [Face],
+        fallback: StyledFont,
+        requestedSize: Double? = nil,
+        sizeAdjust: CSSFontSizeAdjust? = nil
+    ) {
+        var faces = faces
+        var fallback = fallback
+        if let sizeAdjust, let requestedSize, requestedSize > 0, requestedSize.isFinite {
+            let targetAspect: Double?
+            switch sizeAdjust.value {
+            case .number(let n):
+                targetAspect = n
+            case .fromFont:
+                let firstFont = faces.compactMap { $0.font?.font }.first ?? fallback.font
+                targetAspect = StyledFont.aspectRatio(of: firstFont, metric: sizeAdjust.metric)
+            }
+            if let targetAspect {
+                faces = faces.map { face in
+                    guard case .loaded(let styled, let coverage) = face.source else { return face }
+                    let adjusted = styled.adjusted(
+                        requestedSize: requestedSize,
+                        targetAspect: targetAspect,
+                        metric: sizeAdjust.metric
+                    )
+                    return Face(
+                        source: .loaded(adjusted, coverage),
+                        ranges: face.ranges,
+                        metrics: face.metrics
+                    )
+                }
+                fallback = fallback.adjusted(
+                    requestedSize: requestedSize,
+                    targetAspect: targetAspect,
+                    metric: sizeAdjust.metric
+                )
+            }
+        }
         hasPendingFaces = faces.contains { $0.font == nil }
         self.faces = faces
         self.fallback = fallback
