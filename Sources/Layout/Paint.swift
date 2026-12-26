@@ -1634,6 +1634,7 @@ private final class PaintPass {
                     radii: radii,
                     viewport: viewport,
                     scale: scale,
+                    images: engine.images,
                     commands: &result.displayList.commands
                 )
                 result.displayList.commands.append(.restore)
@@ -1643,6 +1644,7 @@ private final class PaintPass {
                     radii: radii,
                     viewport: viewport,
                     scale: scale,
+                    images: engine.images,
                     commands: &result.displayList.commands
                 )
             }
