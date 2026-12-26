@@ -1646,4 +1646,89 @@ struct ClipAndFilterRenderingTests {
             #expect(maxChannelDifference(software, metal) == 0)
         }
     }
+
+    @Test(
+        "SVG <filter href>, <feGaussianBlur edgeMode>, and kernelUnitLength render with Software and Metal parity"
+    )
+    func svgFilterHrefEdgeModeAndKernelUnitLengthParity() throws {
+        let size = CGSize(width: 160, height: 80)
+        let html = """
+            <svg width="0" height="0" style="position:absolute">
+              <defs>
+                <filter id="BaseSwap" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
+                  <feColorMatrix type="matrix" values="0 0 0 0 0  0 0 0 0 0  1 0 0 0 0  0 0 0 1 0"/>
+                </filter>
+                <filter id="DerivedSwap" href="#BaseSwap"/>
+                <filter id="BlurNone" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
+                  <feGaussianBlur stdDeviation="3" edgeMode="none"/>
+                </filter>
+                <filter id="BlurDup" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
+                  <feGaussianBlur stdDeviation="3" edgeMode="duplicate"/>
+                </filter>
+                <filter id="BlurWrap" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
+                  <feGaussianBlur stdDeviation="3" edgeMode="wrap"/>
+                </filter>
+                <filter id="ConvKul" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
+                  <feConvolveMatrix order="3 1" kernelMatrix="0 0 1" targetX="1" targetY="0" edgeMode="wrap" kernelUnitLength="4 1"/>
+                </filter>
+                <filter id="DiffKul" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
+                  <feDiffuseLighting surfaceScale="4" diffuseConstant="1" lighting-color="white" kernelUnitLength="4">
+                    <feDistantLight azimuth="0" elevation="45"/>
+                  </feDiffuseLighting>
+                </filter>
+                <filter id="SpecKul" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
+                  <feSpecularLighting surfaceScale="4" specularConstant="1" specularExponent="4" lighting-color="blue" kernelUnitLength="4">
+                    <feDistantLight azimuth="0" elevation="45"/>
+                  </feSpecularLighting>
+                </filter>
+              </defs>
+            </svg>
+            <div id="derived"></div>
+            <div id="blur-none"></div>
+            <div id="blur-dup"></div>
+            <div id="blur-wrap"></div>
+            <div id="conv-kul"></div>
+            <div id="diff-kul"><span class="half"></span></div>
+            <div id="spec-kul"><span class="half"></span></div>
+            """
+        let css = """
+            body { margin: 0; background: white; }
+            div { position: absolute; width: 20px; height: 20px; }
+            #derived { left: 4px; top: 4px; background: rgb(255, 0, 0); filter: url(#DerivedSwap); }
+            #blur-none { left: 28px; top: 4px; background: rgb(255, 0, 0); filter: url(#BlurNone); }
+            #blur-dup { left: 52px; top: 4px; background: rgb(255, 0, 0); filter: url(#BlurDup); }
+            #blur-wrap { left: 76px; top: 4px; background: linear-gradient(to right, rgb(255, 0, 0) 50%, rgb(0, 0, 255) 50%); filter: url(#BlurWrap); }
+            #conv-kul { left: 100px; top: 4px; background: linear-gradient(to right, rgb(255, 0, 0) 50%, rgb(0, 0, 255) 50%); filter: url(#ConvKul); }
+            #diff-kul { left: 4px; top: 36px; background: rgba(0, 0, 0, 0.02); filter: url(#DiffKul); }
+            #spec-kul { left: 32px; top: 36px; background: rgba(0, 0, 0, 0.02); filter: url(#SpecKul); }
+            .half { display: block; margin-left: 10px; width: 10px; height: 20px; background: black; }
+            """
+
+        func verify(_ img: CGImage) {
+            // DerivedSwap inherits BaseSwap's R->B matrix: red -> blue.
+            #expect(pixel(img, x: 14, y: 14) == [0, 0, 255, 255])
+            // BlurNone fades edge against white background; BlurDup stays solid red at the edge.
+            let noneEdge = pixel(img, x: 28, y: 14)
+            #expect(noneEdge[1] > 40 && noneEdge[1] < 210)
+            #expect(pixel(img, x: 52, y: 14) == [255, 0, 0, 255])
+            // BlurWrap wraps blue from right edge into left edge (x=76) and red into right edge (x=95).
+            #expect(pixel(img, x: 76, y: 14)[2] > 60 && pixel(img, x: 76, y: 14)[0] > 60)
+            #expect(pixel(img, x: 95, y: 14)[0] > 60 && pixel(img, x: 95, y: 14)[2] > 60)
+            // ConvKul wraps by -4px: x=102 samples wrapped right side (blue), x=112 samples x=108 (red).
+            #expect(pixel(img, x: 102, y: 14) == [0, 0, 255, 255])
+            #expect(pixel(img, x: 112, y: 14) == [255, 0, 0, 255])
+            // DiffKul bevel extends 3px left of the x=14 step (at x=11), darker than flat region at x=5.
+            #expect(pixel(img, x: 11, y: 46)[0] < pixel(img, x: 5, y: 46)[0] - 40)
+            // SpecKul (blue specular over white bg): bevel at x=39 is dimmer (higher red channel) than flat at x=33.
+            #expect(pixel(img, x: 39, y: 46)[0] > pixel(img, x: 33, y: 46)[0] + 40)
+        }
+
+        let software = try render(html, css: css, size: size, metal: false)
+        verify(software)
+        if MTLCreateSystemDefaultDevice() != nil {
+            let metal = try render(html, css: css, size: size, metal: true)
+            verify(metal)
+            #expect(maxChannelDifference(software, metal) == 0)
+        }
+    }
 }
