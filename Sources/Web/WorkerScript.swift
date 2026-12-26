@@ -269,8 +269,10 @@ struct WorkerScript: Sendable {
         }
         let graph = try map.moduleGraph()
         try graph.link(identity)
-        try context.reportingExceptions(to: report) { try graph.evaluateScript(identity) }
-        return .undefined
+        return try context.reportingExceptions(to: report) {
+            try graph.evaluateScript(identity)
+            return .undefined
+        }
     }
 
     private func installLocation(in context: JSContext) {
