@@ -300,6 +300,67 @@ package enum CSSFontVariant {
     }
 }
 
+/// CSS Fonts 5 §5.5: metric-based scaling specification for `font-size-adjust`.
+package struct CSSFontSizeAdjust: Hashable, Sendable {
+    package enum Metric: String, Hashable, Sendable {
+        case exHeight = "ex-height"
+        case capHeight = "cap-height"
+        case chWidth = "ch-width"
+        case icWidth = "ic-width"
+        case icHeight = "ic-height"
+    }
+
+    package enum Value: Hashable, Sendable {
+        case number(Double)
+        case fromFont
+    }
+
+    package let metric: Metric
+    package let value: Value
+
+    package init(metric: Metric = .exHeight, value: Value) {
+        self.metric = metric
+        self.value = value
+    }
+
+    package var cssText: String {
+        let valueText: String
+        switch value {
+        case .fromFont: valueText = "from-font"
+        case .number(let n): valueText = CSSPropertyValue.serialize(n)
+        }
+        return metric == .exHeight ? valueText : "\(metric.rawValue) \(valueText)"
+    }
+
+    /// Parses `none | [ex-height | cap-height | ch-width | ic-width | ic-height]? [from-font | <number [0,∞]>]`.
+    package static func parse(_ raw: String) -> CSSFontSizeAdjust? {
+        let tokens = splitWhitespace(raw).map(\.asciiLowercased)
+        guard !tokens.isEmpty, tokens.count <= 2 else { return nil }
+        if tokens == ["none"] { return nil }
+        let metric: Metric
+        let valueToken: String
+        if tokens.count == 2 {
+            guard let parsed = Metric(rawValue: tokens[0]) else { return nil }
+            metric = parsed
+            valueToken = tokens[1]
+        } else {
+            metric = .exHeight
+            valueToken = tokens[0]
+        }
+        if valueToken == "from-font" {
+            return CSSFontSizeAdjust(metric: metric, value: .fromFont)
+        }
+        guard let number = cssNumber(valueToken), number.isFinite, number >= 0 else { return nil }
+        return CSSFontSizeAdjust(metric: metric, value: .number(number))
+    }
+
+    package static func normalized(_ raw: String) -> String? {
+        let tokens = splitWhitespace(raw).map(\.asciiLowercased)
+        if tokens == ["none"] { return "none" }
+        return parse(raw)?.cssText
+    }
+}
+
 /// The properties that select glyphs or adjust a font after its family, size, weight, width and style.
 package enum CSSFontProperties {
     static let synthesis = ["font-synthesis-weight", "font-synthesis-style", "font-synthesis-small-caps"]
@@ -308,13 +369,15 @@ package enum CSSFontProperties {
         "font-kerning", "font-optical-sizing", "font-feature-settings", "font-variation-settings",
     ]
     /// Every longhand. All of them inherit.
-    package static let details = CSSFontVariant.longhands + resetByFont + synthesis
+    package static let details =
+        CSSFontVariant.longhands + resetByFont + synthesis + ["font-size-adjust"]
     private static let validated = Set(details).union(["font-style", "font-variant", "font-synthesis"])
 
     static func validates(_ name: String) -> Bool { validated.contains(name) }
 
     static func initialValue(of longhand: String) -> String {
-        longhand.hasPrefix("font-synthesis-") || longhand == "font-kerning"
+        if longhand == "font-size-adjust" { return "none" }
+        return longhand.hasPrefix("font-synthesis-") || longhand == "font-kerning"
             || longhand == "font-optical-sizing" ? "auto" : "normal"
     }
 
@@ -326,6 +389,7 @@ package enum CSSFontProperties {
         }
         switch name {
         case "font-style": return CSSFontStyle.normalized(text)
+        case "font-size-adjust": return CSSFontSizeAdjust.normalized(text)
         case "font-kerning": return keyword(["auto", "normal", "none"])
         case "font-optical-sizing", "font-synthesis-weight", "font-synthesis-style",
             "font-synthesis-small-caps":

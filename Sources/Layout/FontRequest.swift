@@ -79,6 +79,7 @@ package struct FontDetails: Hashable {
     var synthesizesWeight = true
     var synthesizesStyle = true
     var synthesizesCapitals = true
+    var sizeAdjust: CSSFontSizeAdjust? = nil
 
     package init() {}
 
@@ -94,6 +95,7 @@ package struct FontDetails: Hashable {
             case "font-synthesis-weight": synthesizesWeight = value != "none"
             case "font-synthesis-style": synthesizesStyle = value != "none"
             case "font-synthesis-small-caps": synthesizesCapitals = value != "none"
+            case "font-size-adjust": sizeAdjust = CSSFontSizeAdjust.parse(value)
             case "font-kerning":
                 if value != "auto" {
                     variants.append(CSSFontSetting(tag: "kern", value: value == "none" ? 0 : 1))

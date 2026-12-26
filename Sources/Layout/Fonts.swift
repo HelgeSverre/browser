@@ -112,12 +112,22 @@ final class FontBook {
                 }
             }
             if let systemFont = Self.systemCache.font(named: key, for: request) {
-                return FontCascade(faces: faces, fallback: systemFont)
+                return FontCascade(
+                    faces: faces,
+                    fallback: systemFont,
+                    requestedSize: request.size,
+                    sizeAdjust: request.details?.sizeAdjust
+                )
             }
         }
         let fallback =
             Self.systemCache.font(named: "serif", for: request) ?? Self.systemCache.systemUI(for: request)
-        return FontCascade(faces: faces, fallback: fallback)
+        return FontCascade(
+            faces: faces,
+            fallback: fallback,
+            requestedSize: request.size,
+            sizeAdjust: request.details?.sizeAdjust
+        )
     }
 
     private static func rank(_ rule: FontFaceRule?, for request: FontRequest) -> (Int, Double, Int, Double) {
