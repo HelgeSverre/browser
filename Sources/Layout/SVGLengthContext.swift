@@ -84,7 +84,20 @@ extension SVGImage {
         style: ComputedStyle,
         lengths: @autoclosure () -> SVGLengthContext
     ) -> CGPath? {
-        if node.tag == "path", let data = style["d"] { return cssPathData(data).flatMap(svgPathData) }
+        if node.tag == "path", let data = style["d"] {
+            return svgPathData(cssPathData(data) ?? data)
+        }
+        if node.tag == "polyline" || node.tag == "polygon", let points = style["points"] {
+            let numbers = SVGNumbers(points).values
+            guard numbers.count >= 4, numbers.count.isMultiple(of: 2) else { return nil }
+            let path = CGMutablePath()
+            path.move(to: CGPoint(x: numbers[0], y: numbers[1]))
+            for index in stride(from: 2, to: numbers.count, by: 2) {
+                path.addLine(to: CGPoint(x: numbers[index], y: numbers[index + 1]))
+            }
+            if node.tag == "polygon" { path.closeSubpath() }
+            return path
+        }
         var context: SVGLengthContext?
         return path(for: node) { name, axis in
             guard let text = style[name] ?? node[name] else { return nil }

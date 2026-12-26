@@ -147,26 +147,37 @@ struct SVGRenderer {
         guard node.tag == "svg", scale > 0, scale.isFinite, size.width > 0, size.height > 0 else {
             return nil
         }
-        if SVGViewBox.disablesRendering(node["viewBox"]) {
+        let animations = SVGAnimationState(fragment: fragment, time: animationTime)
+        var style = fragment.rootStyle
+        if !appliesRootOpacity { style["opacity"] = nil }
+        let rootTransform = animations.apply(
+            to: node,
+            style: &style,
+            currentColor: currentColor
+        )
+        let viewBoxRaw = style["viewBox"] ?? node["viewBox"]
+        if SVGViewBox.disablesRendering(viewBoxRaw) {
             guard let context = makeContext(size, scaleX: scale, scaleY: scale) else { return nil }
             return context.makeImage().map { ($0, false, .zero) }
         }
         // Without a viewBox a standalone image is scaled from its declared dimensions.
         let content = contentSize ?? size
-        let declared = SVGViewBox(node["viewBox"])
+        let declared = SVGViewBox(viewBoxRaw)
         let viewBox = declared ?? SVGViewBox(x: 0, y: 0, width: content.width, height: content.height)
         guard viewBox.width > 0, viewBox.height > 0 else { return nil }
         let viewportTransform = SVGImage.viewportTransform(
             viewBox,
             to: size,
-            preserveAspectRatio: declared == nil && stretches ? "none" : node["preserveAspectRatio"]
+            preserveAspectRatio: declared == nil && stretches
+                ? "none"
+                : (style["preserveAspectRatio"] ?? node["preserveAspectRatio"])
         )
 
         var originOffset = CGPoint.zero
         let context: CGContext?
         let overflow =
             allowsOverflow
-            ? Self.overflowVisibility(of: node, style: fragment.rootStyle)
+            ? Self.overflowVisibility(of: node, style: style)
             : (x: false, y: false)
         if overflow.x || overflow.y,
             let painted = fragment.paintedBounds(in: viewportTransform, viewport: viewBox.size)
@@ -225,7 +236,6 @@ struct SVGRenderer {
         if originOffset != .zero {
             context.translateBy(x: -originOffset.x, y: -originOffset.y)
         }
-        let animations = SVGAnimationState(fragment: fragment, time: animationTime)
         let resources = Resources(
             currentColor: currentColor,
             animations: animations,
@@ -240,9 +250,7 @@ struct SVGRenderer {
             fragment: fragment,
             viewport: viewBox.size
         )
-        var style = fragment.rootStyle
-        if !appliesRootOpacity { style["opacity"] = nil }
-        renderer.render(node, style: style)
+        renderer.render(node, style: style, preAppliedTransform: rootTransform)
         return context.makeImage().map { ($0, resources.hasImages, originOffset) }
     }
 
@@ -392,14 +400,23 @@ struct SVGRenderer {
 
     // MARK: Structure
 
-    private func render(_ node: Node, style: ComputedStyle) {
+    private func render(
+        _ node: Node,
+        style: ComputedStyle,
+        preAppliedTransform: SVGAnimationState.TransformOverride? = nil
+    ) {
         guard stack.hasSpace, node.passesSVGConditions else { return }
         var effectiveStyle = style
-        let animatedTransform = resources.animations.apply(
-            to: node,
-            style: &effectiveStyle,
-            currentColor: resources.currentColor
-        )
+        let animatedTransform: SVGAnimationState.TransformOverride
+        if let preAppliedTransform {
+            animatedTransform = preAppliedTransform
+        } else {
+            animatedTransform = resources.animations.apply(
+                to: node,
+                style: &effectiveStyle,
+                currentColor: resources.currentColor
+            )
+        }
         guard !effectiveStyle.displayKind.isNone else { return }
         context.saveGState()
         defer { context.restoreGState() }
@@ -1492,15 +1509,36 @@ struct SVGRenderer {
 
     /// SVG 2 §8.2. A nested viewport clips its contents unless they may overflow.
     private func drawViewport(_ node: Node, style: ComputedStyle) {
-        guard !SVGViewBox.disablesRendering(node["viewBox"]) else { return }
+        let viewBoxRaw = style["viewBox"] ?? node["viewBox"]
+        guard !SVGViewBox.disablesRendering(viewBoxRaw) else { return }
         let nested = fragment.viewport(of: node, style: style, in: viewport)
         guard nested.frame.width > 0, nested.frame.height > 0 else { return }
         if clipsOverflow(node, style: style) {
             context.clip(to: nested.frame)
         }
-        context.concatenate(fragment.contentTransform(of: node, in: nested))
+        let contentTransform: CGAffineTransform
+        let contentSize: CGSize
+        if let animatedRaw = style["viewBox"] {
+            let viewBox = SVGViewBox(animatedRaw)
+            let contents =
+                viewBox.map {
+                    SVGImage.viewportTransform(
+                        $0,
+                        to: nested.frame.size,
+                        preserveAspectRatio: style["preserveAspectRatio"] ?? node["preserveAspectRatio"]
+                    )
+                } ?? .identity
+            contentTransform = contents.concatenating(
+                CGAffineTransform(translationX: nested.frame.minX, y: nested.frame.minY)
+            )
+            contentSize = viewBox?.size ?? nested.frame.size
+        } else {
+            contentTransform = fragment.contentTransform(of: node, in: nested)
+            contentSize = nested.contentSize
+        }
+        context.concatenate(contentTransform)
         var inner = self
-        inner.viewport = nested.contentSize
+        inner.viewport = contentSize
         inner.drawChildren(of: node, style: style)
     }
 
