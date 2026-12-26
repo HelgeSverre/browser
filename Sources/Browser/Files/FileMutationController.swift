@@ -76,6 +76,14 @@ struct FileUndoEntry: Equatable, Sendable {
     let title: String
     let change: FileChange
     let folderURL: URL
+    let affectedFolders: [URL]
+
+    init(title: String, change: FileChange, folderURL: URL, affectedFolders: [URL]? = nil) {
+        self.title = title
+        self.change = change
+        self.folderURL = folderURL
+        self.affectedFolders = affectedFolders ?? [folderURL]
+    }
 }
 
 /// Protocol-agnostic coordinator that executes `FileChange` values through a `FileMutationBackend`,
@@ -229,8 +237,23 @@ final class FileMutationController {
         from sourceFolder: URL,
         to destinationFolder: URL
     ) async -> Bool {
-        let items = entries.map { (url: Self.itemURL(for: $0, in: sourceFolder, place: place), entry: $0) }
-        return await transferItems(items, to: destinationFolder, copy: false, sourceFolder: sourceFolder)
+        await move(items: entries.map { (entry: $0, directoryURL: sourceFolder) }, to: destinationFolder)
+    }
+
+    @discardableResult
+    func move(
+        items: [(entry: FileListing.Entry, directoryURL: URL)],
+        to destinationFolder: URL
+    ) async -> Bool {
+        let resolved = items.map {
+            (url: Self.itemURL(for: $0.entry, in: $0.directoryURL, place: place), entry: $0.entry)
+        }
+        return await transferItems(
+            resolved,
+            to: destinationFolder,
+            copy: false,
+            sourceFolders: Self.uniqueFolders(items.map(\.directoryURL))
+        )
     }
 
     @discardableResult
@@ -239,45 +262,77 @@ final class FileMutationController {
         from sourceFolder: URL,
         to destinationFolder: URL
     ) async -> Bool {
-        let items = entries.map { (url: Self.itemURL(for: $0, in: sourceFolder, place: place), entry: $0) }
-        return await transferItems(items, to: destinationFolder, copy: true, sourceFolder: sourceFolder)
+        await copy(items: entries.map { (entry: $0, directoryURL: sourceFolder) }, to: destinationFolder)
+    }
+
+    @discardableResult
+    func copy(
+        items: [(entry: FileListing.Entry, directoryURL: URL)],
+        to destinationFolder: URL
+    ) async -> Bool {
+        let resolved = items.map {
+            (url: Self.itemURL(for: $0.entry, in: $0.directoryURL, place: place), entry: $0.entry)
+        }
+        return await transferItems(
+            resolved,
+            to: destinationFolder,
+            copy: true,
+            sourceFolders: Self.uniqueFolders(items.map(\.directoryURL))
+        )
     }
 
     @discardableResult
     func duplicate(entries: [FileListing.Entry], in folderURL: URL) async -> Bool {
-        guard !entries.isEmpty else { return false }
+        await duplicate(items: entries.map { (entry: $0, directoryURL: folderURL) })
+    }
+
+    @discardableResult
+    func duplicate(items: [(entry: FileListing.Entry, directoryURL: URL)]) async -> Bool {
+        guard !items.isEmpty else { return false }
         var undos: [FileChange] = []
         var errors: [String] = []
+        var succeededFolders: [URL] = []
         var succeededCount = 0
 
-        for entry in entries {
-            let itemURL = Self.itemURL(for: entry, in: folderURL, place: place)
+        for item in items {
+            let itemURL = Self.itemURL(for: item.entry, in: item.directoryURL, place: place)
             let change = FileChange.copy(
                 item: itemURL,
-                toFolder: folderURL,
-                name: entry.name,
+                toFolder: item.directoryURL,
+                name: item.entry.name,
                 onConflict: .keepBoth
             )
             switch await backend.perform(change) {
             case .done(let undo):
                 succeededCount += 1
+                succeededFolders.append(item.directoryURL)
                 if let undo { undos.append(undo) }
             case .exists:
-                errors.append("Could not find a free name for “\(FileBrowserModel.decodeName(entry.name))”.")
+                errors.append(
+                    "Could not find a free name for “\(FileBrowserModel.decodeName(item.entry.name))”."
+                )
             case .refused(let reason):
                 errors.append(reason)
             }
         }
 
+        let uniqueFolders = Self.uniqueFolders(succeededFolders)
         if !undos.isEmpty {
             let combined: FileChange = undos.count == 1 ? undos[0] : .sequence(undos.reversed())
-            undoStack.append(FileUndoEntry(title: "Duplicate", change: combined, folderURL: folderURL))
+            undoStack.append(
+                FileUndoEntry(
+                    title: "Duplicate",
+                    change: combined,
+                    folderURL: uniqueFolders.first ?? items[0].directoryURL,
+                    affectedFolders: uniqueFolders
+                )
+            )
         }
         if succeededCount > 0 {
-            onRefreshNeeded?(folderURL)
+            for folder in uniqueFolders { onRefreshNeeded?(folder) }
             let msg =
                 succeededCount == 1
-                ? "Duplicated “\(FileBrowserModel.decodeName(entries[0].name))”"
+                ? "Duplicated “\(FileBrowserModel.decodeName(items[0].entry.name))”"
                 : "Duplicated \(succeededCount) items"
             onNotice?(
                 FileMutationNotice(
@@ -297,52 +352,84 @@ final class FileMutationController {
     /// Moves items to Trash when the volume supports it; otherwise prompts before permanent delete.
     @discardableResult
     func trashOrDelete(entries: [FileListing.Entry], in folderURL: URL) async -> Bool {
-        guard !entries.isEmpty else { return false }
-        let hasTrash = await backend.hasTrash(at: folderURL)
-        if !hasTrash {
-            let confirmed = await onConfirmPermanentDelete?(entries) ?? false
+        await trashOrDelete(items: entries.map { (entry: $0, directoryURL: folderURL) })
+    }
+
+    /// Moves items across one or more folders to Trash when supported; prompts once before permanent delete.
+    @discardableResult
+    func trashOrDelete(items: [(entry: FileListing.Entry, directoryURL: URL)]) async -> Bool {
+        guard !items.isEmpty else { return false }
+        let uniqueSourceFolders = Self.uniqueFolders(items.map(\.directoryURL))
+        var folderHasTrash: [String: Bool] = [:]
+        for folder in uniqueSourceFolders {
+            folderHasTrash[Self.normalizedURLPath(folder)] = await backend.hasTrash(at: folder)
+        }
+        let trashableItems = items.filter {
+            folderHasTrash[Self.normalizedURLPath($0.directoryURL)] == true
+        }
+        let permanentItems = items.filter {
+            folderHasTrash[Self.normalizedURLPath($0.directoryURL)] != true
+        }
+
+        if !permanentItems.isEmpty {
+            let confirmed = await onConfirmPermanentDelete?(permanentItems.map(\.entry)) ?? false
             guard confirmed else { return false }
-            return await deletePermanently(entries: entries, in: folderURL)
+            if trashableItems.isEmpty {
+                return await deletePermanently(items: permanentItems)
+            }
         }
 
         var undos: [FileChange] = []
         var errors: [String] = []
+        var touchedFolders: [URL] = []
         var trashedCount = 0
 
-        for entry in entries {
-            let itemURL = Self.itemURL(for: entry, in: folderURL, place: place)
+        for item in trashableItems {
+            let itemURL = Self.itemURL(for: item.entry, in: item.directoryURL, place: place)
             let expected = await backend.stamp(at: itemURL)
             switch await backend.perform(.trash(item: itemURL, expectedSource: expected)) {
             case .done(let undo):
                 trashedCount += 1
+                touchedFolders.append(item.directoryURL)
                 if let undo { undos.append(undo) }
             case .exists:
-                errors.append("Could not move “\(FileBrowserModel.decodeName(entry.name))” to Trash.")
+                errors.append("Could not move “\(FileBrowserModel.decodeName(item.entry.name))” to Trash.")
             case .refused(let reason):
                 errors.append(reason)
             }
         }
 
+        var permanentSucceeded = true
+        if !permanentItems.isEmpty {
+            permanentSucceeded = await deletePermanently(items: permanentItems)
+        }
+
+        let uniqueTouched = Self.uniqueFolders(touchedFolders)
         if !undos.isEmpty {
             let combined: FileChange = undos.count == 1 ? undos[0] : .sequence(undos.reversed())
             undoStack.append(
-                FileUndoEntry(title: "Move to Trash", change: combined, folderURL: folderURL)
+                FileUndoEntry(
+                    title: "Move to Trash",
+                    change: combined,
+                    folderURL: uniqueTouched.first ?? items[0].directoryURL,
+                    affectedFolders: uniqueTouched
+                )
             )
         }
         if trashedCount > 0 {
-            onRefreshNeeded?(folderURL)
+            for folder in uniqueTouched { onRefreshNeeded?(folder) }
             let msg =
                 trashedCount == 1
-                ? "Moved “\(FileBrowserModel.decodeName(entries[0].name))” to Trash"
+                ? "Moved “\(FileBrowserModel.decodeName(trashableItems[0].entry.name))” to Trash"
                 : "Moved \(trashedCount) items to Trash"
             onNotice?(
                 FileMutationNotice(
                     message: errors.first ?? msg,
                     isError: !errors.isEmpty,
-                    offersUndo: !undos.isEmpty && errors.isEmpty
+                    offersUndo: !undos.isEmpty && errors.isEmpty && permanentItems.isEmpty
                 )
             )
-            return errors.isEmpty
+            return errors.isEmpty && permanentSucceeded
         }
         if let error = errors.first {
             onNotice?(FileMutationNotice(message: error, isError: true, offersUndo: false))
@@ -352,8 +439,14 @@ final class FileMutationController {
 
     @discardableResult
     func deletePermanently(entries: [FileListing.Entry], in folderURL: URL) async -> Bool {
-        guard !entries.isEmpty else { return false }
-        let itemURLs = entries.map { Self.itemURL(for: $0, in: folderURL, place: place) }
+        await deletePermanently(items: entries.map { (entry: $0, directoryURL: folderURL) })
+    }
+
+    @discardableResult
+    func deletePermanently(items: [(entry: FileListing.Entry, directoryURL: URL)]) async -> Bool {
+        guard !items.isEmpty else { return false }
+        let itemURLs = items.map { Self.itemURL(for: $0.entry, in: $0.directoryURL, place: place) }
+        let sourceFolders = Self.uniqueFolders(items.map(\.directoryURL))
         let token = RemoteOperationStopToken()
         activeDeleteStop = token
         defer {
@@ -371,16 +464,16 @@ final class FileMutationController {
             }
         ) {
             if report.deletedCount > 0 {
-                onRefreshNeeded?(folderURL)
+                for folder in sourceFolders { onRefreshNeeded?(folder) }
             }
             if !report.failures.isEmpty {
-                onRefusalSyncNeeded?(folderURL)
+                for folder in sourceFolders { onRefusalSyncNeeded?(folder) }
             }
             if report.succeeded {
                 let msg =
-                    entries.count == 1
-                    ? "Deleted “\(FileBrowserModel.decodeName(entries[0].name))”"
-                    : "Deleted \(entries.count) items"
+                    items.count == 1
+                    ? "Deleted “\(FileBrowserModel.decodeName(items[0].entry.name))”"
+                    : "Deleted \(items.count) items"
                 onNotice?(FileMutationNotice(message: msg, isError: false, offersUndo: false))
                 return true
             }
@@ -391,13 +484,15 @@ final class FileMutationController {
         }
 
         var errors: [String] = []
+        var deletedFolders: [URL] = []
         var deletedCount = 0
 
-        for itemURL in itemURLs {
+        for (item, itemURL) in zip(items, itemURLs) {
             let expected = await backend.stamp(at: itemURL)
             switch await backend.perform(.delete(item: itemURL, expectedSource: expected)) {
             case .done:
                 deletedCount += 1
+                deletedFolders.append(item.directoryURL)
             case .exists:
                 errors.append("Could not delete “\(itemURL.lastPathComponent)”.")
             case .refused(let reason):
@@ -406,10 +501,10 @@ final class FileMutationController {
         }
 
         if deletedCount > 0 {
-            onRefreshNeeded?(folderURL)
+            for folder in Self.uniqueFolders(deletedFolders) { onRefreshNeeded?(folder) }
             let msg =
                 deletedCount == 1
-                ? "Deleted “\(FileBrowserModel.decodeName(entries[0].name))”"
+                ? "Deleted “\(FileBrowserModel.decodeName(items[0].entry.name))”"
                 : "Deleted \(deletedCount) items"
             onNotice?(
                 FileMutationNotice(
@@ -477,7 +572,7 @@ final class FileMutationController {
             items,
             to: destinationFolder,
             copy: copy,
-            sourceFolder: currentFolderURL
+            sourceFolders: [currentFolderURL]
         )
     }
 
@@ -485,9 +580,11 @@ final class FileMutationController {
         _ items: [(url: URL, entry: FileListing.Entry?)],
         to destinationFolder: URL,
         copy: Bool,
-        sourceFolder: URL
+        sourceFolders: [URL]
     ) async -> Bool {
         guard !items.isEmpty else { return false }
+        let uniqueSources = Self.uniqueFolders(sourceFolders)
+        let primarySource = uniqueSources.first ?? destinationFolder
         var stickyResolution: ConflictResolution?
         var undos: [FileChange] = []
         var errors: [String] = []
@@ -532,17 +629,22 @@ final class FileMutationController {
             if outcome.cancelled { break }
         }
 
+        let affectedFolders = Self.uniqueFolders(uniqueSources + [destinationFolder])
         if !undos.isEmpty {
             lastUsedDestination = destinationFolder
             let verb = copy ? "Copy" : "Move"
             let combined: FileChange = undos.count == 1 ? undos[0] : .sequence(undos.reversed())
-            undoStack.append(FileUndoEntry(title: verb, change: combined, folderURL: sourceFolder))
+            undoStack.append(
+                FileUndoEntry(
+                    title: verb,
+                    change: combined,
+                    folderURL: primarySource,
+                    affectedFolders: affectedFolders
+                )
+            )
         }
         if mutatedCount > 0 {
-            onRefreshNeeded?(sourceFolder)
-            if destinationFolder != sourceFolder {
-                onRefreshNeeded?(destinationFolder)
-            }
+            for folder in affectedFolders { onRefreshNeeded?(folder) }
             let verb = copy ? "Copied" : "Moved"
             let destName = Self.folderLabel(for: destinationFolder, place: place)
             let summary =
@@ -557,7 +659,7 @@ final class FileMutationController {
                 )
             )
         } else if let error = errors.first {
-            onRefusalSyncNeeded?(sourceFolder)
+            for folder in uniqueSources { onRefusalSyncNeeded?(folder) }
             onNotice?(FileMutationNotice(message: error, isError: true, offersUndo: false))
         }
         return errors.isEmpty
@@ -570,7 +672,9 @@ final class FileMutationController {
         guard let entry = undoStack.popLast() else { return false }
         switch await backend.perform(entry.change) {
         case .done:
-            onRefreshNeeded?(entry.folderURL)
+            for folder in Self.uniqueFolders(entry.affectedFolders) {
+                onRefreshNeeded?(folder)
+            }
             onNotice?(
                 FileMutationNotice(
                     message: "Undid \(entry.title)",
@@ -854,5 +958,18 @@ final class FileMutationController {
             ? url.standardizedFileURL.path(percentEncoded: false)
             : url.absoluteString
         return raw.count > 1 && raw.hasSuffix("/") ? String(raw.dropLast()) : raw
+    }
+
+    static func uniqueFolders(_ urls: [URL]) -> [URL] {
+        var seen = Set<String>()
+        var result: [URL] = []
+        result.reserveCapacity(urls.count)
+        for url in urls {
+            let key = normalizedURLPath(url)
+            if seen.insert(key).inserted {
+                result.append(url)
+            }
+        }
+        return result
     }
 }

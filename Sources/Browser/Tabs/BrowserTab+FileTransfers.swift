@@ -133,7 +133,7 @@ extension BrowserTab {
                 localURLs: localURLs,
                 to: destinationURL,
                 options: options,
-                onConflict: { [weak view] conflict in
+                onConflict: { @MainActor [weak view] conflict in
                     guard let view else {
                         return FileTransferConflictDecision(resolution: .ask)
                     }
@@ -214,7 +214,7 @@ extension BrowserTab {
             _ = await session.downloadFromFileServer(
                 remoteURLs: remoteURLs,
                 to: localFolder,
-                onConflict: { [weak view] conflict in
+                onConflict: { @MainActor [weak view] conflict in
                     guard let view else {
                         return FileTransferConflictDecision(resolution: .keepBoth)
                     }
