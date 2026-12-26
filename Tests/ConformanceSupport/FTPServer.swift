@@ -455,7 +455,7 @@ private final class FTPServerSession: @unchecked Sendable {
                 }
             }
         }
-        return Data(lines.map { $0 + "\r\n" }.joined().utf8)
+        return Data(lines.sorted().map { $0 + "\r\n" }.joined().utf8)
     }
 
     // MARK: Data connection
