@@ -266,6 +266,12 @@ final class MessagePorts {
         BroadcastChannel.install(in: context, events: events, ports: self)
     }
 
+    func adopt(_ queue: PortQueue) -> JSObject {
+        let port = wrap(queue)
+        active.append(Registration(port))
+        return port
+    }
+
     private func wrap(_ queue: PortQueue) -> JSObject {
         let object = context.makeHostObject(prototype: prototype)
         object.hostState = MessagePort(queue, events: events)

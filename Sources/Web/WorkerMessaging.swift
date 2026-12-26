@@ -264,11 +264,12 @@ private final class WorkerEndpoint {
 }
 
 final class WorkerHost {
-    private let context: JSContext
-    private let events: EventInterfaces
-    private let hasDocumentOwner: @Sendable () -> Bool
+    let context: JSContext
+    let events: EventInterfaces
+    let hasDocumentOwner: @Sendable () -> Bool
     private let propagate: ((ScriptErrorInfo) -> Void)?
     private var endpoints: [WorkerEndpoint] = []
+    var sharedClients: [SharedWorkerClient] = []
 
     init(
         context: JSContext,
@@ -300,7 +301,13 @@ final class WorkerHost {
 
     /// A blob worker keeps its opaque base for relative URLs and referrers,
     /// but uses its creator's origin for network requests.
-    func install(base: URL, client: URL, policy: (() -> ScriptPolicy)?, loader: WorkerScriptLoader?) {
+    func install(
+        base: URL,
+        client: URL,
+        policy: (() -> ScriptPolicy)?,
+        loader: WorkerScriptLoader?,
+        includeSharedWorker: Bool = true
+    ) {
         let interface = context.installHostInterface(
             "Worker",
             length: 1,
@@ -342,11 +349,15 @@ final class WorkerHost {
             return .undefined
         }
         interface.eventHandlers(["message", "messageerror", "error"], WorkerHandle.from)
+        if includeSharedWorker {
+            installSharedWorker(base: base, client: client, policy: policy, loader: loader)
+        }
     }
 
     /// Start after the owner task and any synchronous cookie writes finish.
     func startPending(session: BrowserSession) {
         for endpoint in endpoints { endpoint.start(session: session) }
+        for shared in sharedClients { shared.start(session: session) }
     }
 
     func observe(_ wake: AsyncStream<Void>.Continuation) {
@@ -355,26 +366,43 @@ final class WorkerHost {
 
     func observe(_ wake: @escaping @Sendable () -> Void) {
         for endpoint in endpoints { endpoint.mailbox.observe(wake) }
+        for shared in sharedClients { shared.observe(wake) }
         events.ports.observe(wake)
     }
 
-    var hasPending: Bool { endpoints.contains { !$0.mailbox.finished } || events.ports.hasBroadcastListeners }
-    var hasEvents: Bool { endpoints.contains { $0.mailbox.hasEvents } || events.ports.hasEvents }
+    var hasPending: Bool {
+        endpoints.contains { !$0.mailbox.finished }
+            || sharedClients.contains { $0.isPending }
+            || events.ports.hasBroadcastListeners
+    }
+    var hasEvents: Bool {
+        endpoints.contains { $0.mailbox.hasEvents }
+            || sharedClients.contains { $0.hasEvents }
+            || events.ports.hasEvents
+    }
     var hasBlockedWorker: Bool { endpoints.contains { $0.mailbox.isBackpressured } }
 
     func deliverNext() throws -> Bool {
-        guard let index = endpoints.firstIndex(where: { $0.mailbox.hasEvents }) else {
-            return try events.ports.deliverNext()
+        if let index = endpoints.firstIndex(where: { $0.mailbox.hasEvents }) {
+            let endpoint = endpoints.remove(at: index)
+            endpoints.append(endpoint)
+            try endpoint.deliver(in: context, propagate: propagate)
+            return true
         }
-        let endpoint = endpoints.remove(at: index)
-        endpoints.append(endpoint)
-        try endpoint.deliver(in: context, propagate: propagate)
-        return true
+        if let index = sharedClients.firstIndex(where: { $0.hasEvents }) {
+            let shared = sharedClients.remove(at: index)
+            sharedClients.append(shared)
+            try shared.deliver()
+            return true
+        }
+        return try events.ports.deliverNext()
     }
 
     func close() {
         for endpoint in endpoints { endpoint.terminate() }
         endpoints.removeAll()
+        for shared in sharedClients { shared.disconnect() }
+        sharedClients.removeAll()
         events.ports.close()
     }
 
