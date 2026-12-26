@@ -84,6 +84,9 @@ extension JSInterpreter {
                         .assumingMemoryBound(to: JSValue.self)
                     switch handler.kind {
                     case .close:
+                        // A `return` method of a script runs statements, which would leave their own
+                        // frames in place of those of the error.
+                        let unwinding = state.pointee.hasSourceStack ? sourceStack?.unwinding : nil
                         do {
                             try closeIteration(register, afterThrow: true)
                         } catch let failure {
@@ -91,6 +94,7 @@ extension JSInterpreter {
                             error = failure
                             return abandon(frame)
                         }
+                        if state.pointee.hasSourceStack { sourceStack?.unwinding = unwinding }
                         continue
                     case .catch: register.store(thrown)
                     case .finally:
@@ -119,11 +123,17 @@ extension JSInterpreter {
 
     /// Keeps an error for the `endFinally` of the block that it enters.
     private func hold(_ error: (any Error)?, _ frame: JSFramePointer, _ register: Int32) {
-        // The functions above this one have ended, and so has an earlier run of the block.
-        while let last = pendingErrors.last,
-            last.frame > frame || last.frame == frame && last.register == register
-        {
-            pendingErrors.removeLast()
+        // The functions above this one have ended. What is left is in the order of the frames, so the
+        // entries of this function are the last ones.
+        while let last = pendingErrors.last, last.frame > frame { pendingErrors.removeLast() }
+        // An earlier run of the block has ended too, whichever blocks an error has entered since. A
+        // jump out of a block leaves its entry behind, so there is at most one for each block.
+        var index = pendingErrors.count
+        while index > 0, pendingErrors[index - 1].frame == frame {
+            index -= 1
+            guard pendingErrors[index].register == register else { continue }
+            pendingErrors.remove(at: index)
+            break
         }
         pendingErrors.append(
             PendingError(

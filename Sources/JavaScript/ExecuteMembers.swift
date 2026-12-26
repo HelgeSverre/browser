@@ -11,19 +11,6 @@ extension JSInterpreter {
         bytecode(of: frame).names[pc[index]]
     }
 
-    /// Whether an object still has the property that a cache found for objects of its shape.
-    func ownPropertyIsCurrent(
-        _ object: UnsafeMutablePointer<JSValue>,
-        name index: Int,
-        _ slot: UInt32,
-        _ frame: JSFramePointer,
-        _ pc: UnsafePointer<Int32>
-    ) -> Bool {
-        guard case .object(let object) = object.pointee else { return false }
-        _ = object.cachedValue(at: slot, of: name(index, frame, pc).pointee.text)
-        return true
-    }
-
     @inline(never)
     func getNamed(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
         _ = begin(frame, pc)

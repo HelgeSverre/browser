@@ -508,16 +508,16 @@ extension JSInterpreter {
             guard case .bound(let target, let this) = native.callee else { break }
             return try callBound(native, target, this, window, count, frame, pc)
         case .call where window[1].isCallable:
-            // The receiver is the function to call, and the first argument is its receiver.
+            // The receiver is the function to call, and the first argument is its receiver. Without an
+            // argument the function moves down instead: a receiver above the registers of the caller
+            // would outlive the call, where nothing ends it.
+            guard count > 0 else { return try callInPlace(window, frame, pc) }
             window.store(.undefined)
-            try executionState.pointee.frameStack.grow(to: arguments + 1)
-            if count == 0 { arguments.store(.undefined) }
-            return try enter(window + 1, max(count - 1, 0), frame, pc, steps: 0)
+            return try enter(window + 1, count - 1, frame, pc, steps: 0)
         case .apply where window[1].isCallable:
+            guard count > 0 else { return try callInPlace(window, frame, pc) }
             let list = count > 1 && !JSInterpreter.isNullish(arguments[1]) ? (arguments + 1).take() : nil
             window.store(.undefined)
-            try executionState.pointee.frameStack.grow(to: arguments + 1)
-            if count == 0 { arguments.store(.undefined) }
             if count > 2 { clear(arguments + 2, count: count - 2) }
             return try call(window + 1, elementsOf: list, frame, pc)
         case .reflectApply where count == 3 && arguments[0].isCallable:
@@ -527,6 +527,16 @@ extension JSInterpreter {
         case .call, .apply, .reflectApply: break
         }
         return try callWithList(window, count, frame, pc)
+    }
+
+    /// Calls the receiver of a window as a function without a receiver and without arguments.
+    private func callInPlace(
+        _ window: UnsafeMutablePointer<JSValue>,
+        _ frame: JSFramePointer,
+        _ pc: UnsafePointer<Int32>
+    ) throws -> JSFramePointer {
+        window.store((window + 1).take())
+        return try enter(window, 0, frame, pc, steps: 0)
     }
 
     /// Calls the function of a window whose receiver is in place with the elements of an array-like object, or

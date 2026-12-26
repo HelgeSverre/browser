@@ -154,11 +154,11 @@ final class JSPropertyEnumeration: JSReferenceHolder {
 }
 
 extension JSObject {
-    /// Whether the string keys of the object are the names in its shape: it has no elements and no
-    /// characters, and neither the host nor a proxy answers for it.
+    /// Whether the string keys of the object are the names in its shape: it has no elements, no
+    /// characters and no `length` of an array, and neither the host nor a proxy answers for it.
     fileprivate var storesAllNames: Bool {
         !isProxy && hostProperties == nil && elements.length == 0 && kind != .string && kind != .typedArray
-            && !shape.flags.contains(.hasLazy)
+            && kind != .array && !shape.flags.contains(.hasLazy)
     }
 }
 
@@ -1653,7 +1653,8 @@ extension JSInterpreter {
     /// Converts a member key after checking that the base can have properties.
     func propertyKey(_ key: JSValue, of base: JSValue) throws -> JSPropertyKey {
         if JSInterpreter.isNullish(base) {
-            let name = (try? toPropertyKey(key))?.description ?? "?"
+            // The key of an object is not converted, which could run a function of a script.
+            let name = if case .object = key { "?" } else { (try? toPropertyKey(key))?.description ?? "?" }
             throw JSError.type("cannot read property '\(name)' of \(base.description)")
         }
         return try toPropertyKey(key)
@@ -1765,6 +1766,13 @@ extension JSInterpreter {
             let base = try evaluate(object, in: scope)
             let keyValue = try evaluate(key, in: scope)
             return try deleteMember(base, keyValue)
+        case .optionalChain(let chain):
+            // Without an object there is nothing to delete, which counts as done.
+            do { return try evaluateDelete(chain, in: scope) } catch is JSOptionalChainExit { return true }
+        case .optionalMember(let object, let key):
+            let base = try evaluate(object, in: scope)
+            if JSInterpreter.isNullish(base) { throw JSOptionalChainExit() }
+            return try deleteMember(base, try evaluate(key, in: scope))
         case .superMember(let key):
             _ = try thisValue(in: scope)
             _ = try evaluate(key, in: scope)

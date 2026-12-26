@@ -32,6 +32,10 @@ final class JSParser {
         var isStaticBlock = false
         var varNames: [String] = []
         var varSet: Set<JSString> = []
+        /// The names in `varSet` that a `var` statement declares.
+        var declaredVars: Set<JSString> = []
+        /// How many functions in blocks declare each name as a variable too.
+        var hoistedCounts: [JSString: Int] = [:]
         var parameters: Set<JSString> = []
         var labels: [(name: JSString, isLoop: Bool)] = []
         var loopDepth = 0
@@ -57,6 +61,8 @@ final class JSParser {
         var lexicalFunctionNames: Set<JSString> = []
         /// `var` names declared in this block or in a block nested inside it.
         var varNames: Set<JSString> = []
+        /// The functions of blocks nested inside this one that also declare a variable of the function.
+        var hoistedFunctions: [JSString: [JSFunctionNode]] = [:]
 
         init(isFunctionTop: Bool = false, catchParameters: [String] = [], catchIsSimple: Bool = true) {
             self.isFunctionTop = isFunctionTop
@@ -482,6 +488,7 @@ final class JSParser {
             }
             block.varNames.insert(key)
         }
+        state.declaredVars.insert(key)
         if state.varSet.insert(key).inserted { state.varNames.append(name) }
     }
 
@@ -494,6 +501,15 @@ final class JSParser {
             || (block.isFunctionTop && state.isFunction && state.parameters.contains(key))
         {
             throw JSSyntaxFailure("'\(name)' has already been declared")
+        }
+        // A function in a block inside this one declares no variable that this name would collide with.
+        for node in block.hoistedFunctions.removeValue(forKey: key) ?? [] where node.hoistsToVarScope {
+            node.hoistsToVarScope = false
+            state.hoistedCounts[key, default: 1] -= 1
+        }
+        if state.hoistedCounts[key] == 0, !state.declaredVars.contains(key), state.varSet.remove(key) != nil {
+            state.hoistedCounts[key] = nil
+            state.varNames.removeAll { $0 == name }
         }
         block.lexicalNames.insert(key)
         block.declarations.lexicals.append(
@@ -523,11 +539,14 @@ final class JSParser {
             block.functionNames.insert(key)
             if isLexical { block.lexicalFunctionNames.insert(key) }
             // Annex B.3.3 only applies to ordinary block-level function declarations.
+            // A variable can have the name of a catch parameter that is a plain identifier.
             let conflicts = state.blocks.dropLast().contains {
-                $0.lexicalNames.contains(key) || $0.catchParameters.contains(key)
+                $0.lexicalNames.contains(key) || !$0.catchIsSimple && $0.catchParameters.contains(key)
             }
             if !isLexical, !conflicts, !state.parameters.contains(key) {
                 node.hoistsToVarScope = true
+                state.hoistedCounts[key, default: 0] += 1
+                for outer in state.blocks.dropLast() { outer.hoistedFunctions[key, default: []].append(node) }
                 if state.varSet.insert(key).inserted { state.varNames.append(name) }
             }
         }

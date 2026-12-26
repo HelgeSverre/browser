@@ -1525,12 +1525,11 @@ private func enter(isMethod: Bool, _ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c
     } else {
         guard code.isCalledPlainly else { return runCallSlowly(s, pc, r, f, k, c, v, t) }
     }
-    // The registers for the receiver and for the value of the call can hold a value that has to end
-    // first, which takes a call.
+    // The register for the receiver can hold a value that has to end first, which takes a call. The
+    // one for the value of the call keeps what it holds until the function returns: it can be the
+    // register of a name, which still has its old value if the function throws.
     let result = pc.register(1, r)
-    guard result.isPlain, isMethod || (window + 1).isPlain else {
-        return runClearingWindow(s, pc, r, f, k, c, v, t)
-    }
+    guard isMethod || (window + 1).isPlain else { return runClearingWindow(s, pc, r, f, k, c, v, t) }
     let state = state(s)
     let count = Int(pc[3])
     let registers = window - JSBytecode.functionRegister
@@ -1604,14 +1603,13 @@ private func runCallMethod(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v
     enter(isMethod: true, s, pc, r, f, k, c, v, t)
 }
 
-/// Ends the values that a call found in the registers that it stores in, and carries out the call
-/// again.
+/// Ends the values that a call found in the registers that the function starts with, and carries out
+/// the call again.
 @inline(never)
 private func runClearingWindow(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
     frame(f).pointee.instruction = pc
     let window = pc.register(2, r)
     let isMethod = UInt8(truncatingIfNeeded: pc.pointee) == JSOpcode.callMethod.rawValue
-    pc.register(1, r).end()
     if !isMethod { (window + 1).end() }
     if window.isObject, let code = window.knownObject._withUnsafeGuaranteedRef({ $0.codeToEnter }) {
         let count = Int(pc[3])

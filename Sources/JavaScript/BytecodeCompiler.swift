@@ -110,6 +110,18 @@ struct JSBytecodeCompiler {
         case privateName(object: Int, String)
     }
 
+    /// A member or a call in a chain of them.
+    private struct Link {
+        let expression: JSExpression
+        /// Where its value goes.
+        let result: Destination
+        /// The first register of the window of a call.
+        var function = 0
+        /// The temporaries from here on are its own.
+        let firstTemporary: Int
+        var position: JSBytecodeAssembler.Position?
+    }
+
     private typealias Label = JSBytecodeAssembler.Label
 
     private let node: JSFunctionNode
@@ -226,12 +238,14 @@ struct JSBytecodeCompiler {
         var environment: JSFunctionEnvironment?
         if !captured.isEmpty || holdsReceiver {
             // The parameters of a list with expressions have no value before their turn.
+            // A variable of the body with the name of one of them is that parameter.
             let late = node.formals == nil ? [] : node.parameters
             let block = enterRecord(
                 captured,
                 late.map { JSLexicalName(name: $0, isConstant: false) } + ownDeclarations.lexicals,
                 ownDeclarations.functions,
-                variables: (node.formals == nil ? node.parameters : []) + ownVariables
+                variables: (node.formals == nil ? node.parameters : [])
+                    + ownVariables.filter { !late.contains($0) }
                     + (entry.takesArguments ? ["arguments"] : [])
             )
             environment = JSFunctionEnvironment(
@@ -299,8 +313,12 @@ struct JSBytecodeCompiler {
         var copies: [(name: String, value: Int)] = []
         var copied: Set<JSString> = []
         for name in node.varNames where copied.insert(JSString(name)).inserted {
-            guard let parameter = resolve(name) else { continue }
             let own = declared[JSString(name)]?.register
+            guard let parameter = resolve(name) else {
+                // The parameter list has used the register of a variable that the body alone has.
+                if let own { assembler.emit(.loadUndefined, .register(own)) }
+                continue
+            }
             if let register = parameter.register {
                 if let own { move(register, into: own) }
                 copies.append((name, own ?? register))
@@ -420,8 +438,9 @@ struct JSBytecodeCompiler {
     }
 
     /// The name in the innermost scope that has it, or nil for one from outside of the function.
-    private func resolve(_ name: String) -> Name? {
-        let name = JSString(name)
+    private func resolve(_ name: String) -> Name? { resolve(JSString(name)) }
+
+    private func resolve(_ name: JSString) -> Name? {
         for scope in scopes.reversed() { if let found = scope[name] { return found } }
         return nil
     }
@@ -1247,6 +1266,8 @@ struct JSBytecodeCompiler {
     /// The register that has the value of an expression: the one of a name that the expression reads or
     /// assigns, or else the scratch register, or else a new temporary.
     private mutating func operand(_ expression: JSExpression, scratch: Destination? = nil) throws -> Int {
+        // An assignment goes on from here without passing `value`.
+        try checkStack()
         switch expression {
         case _ where expression.staysEvaluated: break
         case .this: if !node.isArrow { return JSBytecode.thisRegister }
@@ -1295,7 +1316,14 @@ struct JSBytecodeCompiler {
     /// Whether running the expression can assign the name in a register.
     private func assigns(_ expression: JSExpression, _ register: Int) -> Bool {
         var rest = [expression]
+        var visited = 0
         while let expression = rest.popLast() {
+            // A long expression is walked to its end only for a name that the function assigns somewhere.
+            // Otherwise each level of a deep expression would walk all levels inside it.
+            visited += 1
+            if visited == 64, !names.assigned.contains(where: { resolve($0)?.register == register }) {
+                return false
+            }
             switch expression {
             // No other code can reach a name in a register, neither closures nor evaluated syntax.
             case .spread(let operand): rest.append(operand)
@@ -1371,16 +1399,8 @@ struct JSBytecodeCompiler {
             guard let last = items.last else { return load(.undefined, into: result.register) }
             for item in items.dropLast() { try effect(item) }
             try value(last, into: result)
-        case .member, .privateMember:
-            read(try reference(to: expression, scratch: result), into: result.register)
-        case .optionalMember(let object, let key):
-            let base = try operand(object, before: key, scratch: result)
-            assembler.emit(.jumpIfNullish, .register(base), .label(chainExits[chainExits.count - 1]))
-            read(try reference(to: base, key, packed: nil), into: result.register)
-        case .optionalPrivateMember(let object, let name):
-            let base = try operand(object, scratch: result)
-            assembler.emit(.jumpIfNullish, .register(base), .label(chainExits[chainExits.count - 1]))
-            read(.privateName(object: base, name), into: result.register)
+        case .member, .privateMember, .optionalMember, .optionalPrivateMember, .call, .optionalCall:
+            try chain(expression, into: result)
         case .optionalChain(let chain):
             let exit = assembler.makeLabel()
             let end = assembler.makeLabel()
@@ -1398,10 +1418,6 @@ struct JSBytecodeCompiler {
         case .function(let node): assembler.emit(.newFunction, .register(result.register), .function(node))
         case .regExp(let pattern):
             assembler.emit(.newRegExp, .register(result.register), .pattern(pattern))
-        case .call(let callee, let arguments, let position):
-            try at(position) { try $0.call(callee, arguments.expressions, into: result) }
-        case .optionalCall(let callee, let arguments, let position):
-            try at(position) { try $0.call(callee, arguments, isOptional: true, into: result) }
         case .new(let callee, let arguments): try construct(callee, arguments, into: result)
         case .destructure(let pattern, let source):
             // The value of the expression is the one that the pattern takes apart.
@@ -1560,15 +1576,21 @@ struct JSBytecodeCompiler {
         }
         if operation == .delete {
             switch operand {
-            case .member(let object, let key, _):
-                let base = try self.operand(object, before: key, scratch: result)
-                let name = try self.operand(key)
-                assembler.emit(
-                    .deleteMember,
-                    .register(result.register),
-                    .register(base),
-                    .register(name)
-                )
+            case .member(let object, let key, _): return try delete(object, key, into: result)
+            case .optionalChain(.member(let object, let key, _)),
+                .optionalChain(.optionalMember(let object, let key)):
+                // Without an object there is nothing to delete, which counts as done.
+                let exit = assembler.makeLabel()
+                let end = assembler.makeLabel()
+                chainExits.append(exit)
+                var isOptional = false
+                if case .optionalChain(.optionalMember) = operand { isOptional = true }
+                try delete(object, key, isOptional: isOptional, into: result)
+                chainExits.removeLast()
+                assembler.emit(.jump, .label(end))
+                assembler.bind(exit)
+                assembler.emit(.loadTrue, .register(result.register))
+                assembler.bind(end)
                 return
             default: break
             }
@@ -1612,6 +1634,21 @@ struct JSBytecodeCompiler {
         defer { nextRegister = firstTemporary }
         let second = try operand(right)
         assembler.emit(opcode, .register(register), .register(left), .register(second))
+    }
+
+    /// Deletes a property. An optional member leaves the chain if there is no object.
+    private mutating func delete(
+        _ object: JSExpression,
+        _ key: JSExpression,
+        isOptional: Bool = false,
+        into result: Destination
+    ) throws {
+        let base = try operand(object, before: key, scratch: result)
+        if isOptional {
+            assembler.emit(.jumpIfNullish, .register(base), .label(chainExits[chainExits.count - 1]))
+        }
+        let name = try operand(key)
+        assembler.emit(.deleteMember, .register(result.register), .register(base), .register(name))
     }
 
     // MARK: Members
@@ -1660,6 +1697,37 @@ struct JSBytecodeCompiler {
         return .element(object: object, key: register)
     }
 
+    /// The same for a target in a chain of assignments, all of which runs before the reference is used.
+    /// `assigned` remembers which registers the chain assigns, so that its targets do not each walk it.
+    private mutating func reference(
+        to target: JSExpression,
+        in chain: JSExpression,
+        _ assigned: inout [Int: Bool]
+    ) throws -> Reference {
+        switch target {
+        case .member(let object, let key, let packed):
+            let base = kept(try operand(object, before: key), in: chain, &assigned)
+            let reference = try reference(to: base, key, packed: packed)
+            guard case .element(let object, let key) = reference else { return reference }
+            return .element(object: object, key: kept(key, in: chain, &assigned))
+        case .privateMember(let object, let name):
+            return .privateName(object: kept(try operand(object), in: chain, &assigned), name)
+        default: throw Failure.unsupportedSyntax
+        }
+    }
+
+    /// `register`, or a copy of it if the chain can assign the name that lives there.
+    private mutating func kept(_ register: Int, in chain: JSExpression, _ assigned: inout [Int: Bool]) -> Int
+    {
+        guard register >= 0, register < nameLimit else { return register }
+        let isAssigned = assigned[register] ?? assigns(chain, register)
+        assigned[register] = isAssigned
+        guard isAssigned else { return register }
+        let copy = temporary().register
+        assembler.emit(.move, .register(copy), .register(register))
+        return copy
+    }
+
     private mutating func read(_ reference: Reference, into register: Int) {
         switch reference {
         case .named(let object, let name, let packed):
@@ -1696,9 +1764,20 @@ struct JSBytecodeCompiler {
         scratch: Destination?
     ) throws -> Int {
         if operation == .assign {
-            let reference = try reference(to: target, before: value)
+            // The length of a chain such as `a.x = b.y = c` does not add to the nesting.
+            let chain = value
+            var assigned: [Int: Bool] = [:]
+            var references = [try reference(to: target, in: chain, &assigned)]
+            var value = value
+            targets: while case .assignment(let next, .assign, let inner) = value {
+                switch next {
+                case .member, .privateMember: references.append(try reference(to: next, in: chain, &assigned))
+                default: break targets
+                }
+                value = inner
+            }
             let source = try operand(value, scratch: scratch)
-            write(source, to: reference)
+            for reference in references.reversed() { write(source, to: reference) }
             return source
         }
         let reference = try reference(to: target, before: value, convertsKey: true)
@@ -1748,28 +1827,101 @@ struct JSBytecodeCompiler {
 
     // MARK: Calls
 
-    /// Compiles an expression that has a source position of its own.
-    private mutating func at(
-        _ position: JSSourcePosition?,
-        _ compile: (inout JSBytecodeCompiler) throws -> Void
-    ) rethrows {
-        guard let position else { return try compile(&self) }
+    /// Compiles a member or a call. The length of a chain such as `a.b(c).d(e)` does not add to the
+    /// nesting: its links are listed from the last one to the first, which runs first.
+    private mutating func chain(_ expression: JSExpression, into result: Destination) throws {
+        var links: [Link] = []
         let enclosing = assembler.position
-        assembler.position = assembler.makePosition(position)
-        try compile(&self)
+        var position = enclosing
+        var destination = result
+        var next = Optional(expression)
+        while let current = next, current.isLink {
+            var link = Link(expression: current, result: destination, firstTemporary: nextRegister)
+            switch current {
+            case .call(let callee, _, let site), .optionalCall(let callee, _, let site):
+                // A call has a source position of its own, which is also that of what it starts from.
+                if let site { position = assembler.makePosition(site) }
+                link.function = register()
+                let receiver = register()
+                destination = Destination(
+                    register: callee.isMember ? receiver : link.function,
+                    isScratch: true
+                )
+                next = callee.calledObject
+            case .member(let object, _, _), .optionalMember(let object, _), .privateMember(let object, _),
+                .optionalPrivateMember(let object, _):
+                if object.isLink, !destination.isScratch { destination = temporary() }
+                next = object
+            default: next = nil
+            }
+            link.position = position
+            links.append(link)
+        }
+        for (index, link) in links.enumerated().reversed() {
+            // The link before this one has left its value where this one starts from.
+            let start = index == links.count - 1 ? nil : Optional(links[index + 1].result.register)
+            let result = link.result
+            assembler.position = link.position
+            switch link.expression {
+            case .member(let object, let key, let packed):
+                let base =
+                    if let start {
+                        try preserved(start, from: key, scratch: result)
+                    } else {
+                        try operand(object, before: key, scratch: result)
+                    }
+                read(try reference(to: base, key, packed: packed), into: result.register)
+            case .optionalMember(let object, let key):
+                let base =
+                    if let start {
+                        try preserved(start, from: key, scratch: result)
+                    } else {
+                        try operand(object, before: key, scratch: result)
+                    }
+                assembler.emit(.jumpIfNullish, .register(base), .label(chainExits[chainExits.count - 1]))
+                read(try reference(to: base, key, packed: nil), into: result.register)
+            case .privateMember(let object, let name):
+                let base = try start ?? operand(object, scratch: result)
+                read(.privateName(object: base, name), into: result.register)
+            case .optionalPrivateMember(let object, let name):
+                let base = try start ?? operand(object, scratch: result)
+                assembler.emit(.jumpIfNullish, .register(base), .label(chainExits[chainExits.count - 1]))
+                read(.privateName(object: base, name), into: result.register)
+            case .call(let callee, let arguments, _):
+                try call(callee, arguments.expressions, link.function, isStarted: start != nil, into: result)
+            case .optionalCall(let callee, let arguments, _):
+                try call(
+                    callee,
+                    arguments,
+                    isOptional: true,
+                    link.function,
+                    isStarted: start != nil,
+                    into: result
+                )
+            default: break
+            }
+            nextRegister = link.firstTemporary
+        }
         assembler.position = enclosing
     }
 
-    /// The function and the receiver of a call are the first registers of its window.
+    /// Compiles a call whose window starts at the register `function`. If the call is `isStarted`,
+    /// its receiver is in the window, or its function if it has no receiver.
     private mutating func call(
         _ callee: JSExpression,
         _ arguments: [JSExpression],
         isOptional: Bool = false,
+        _ function: Int,
+        isStarted: Bool,
         into result: Destination
     ) throws {
-        let function = register()
-        let receiver = register()
-        let hasReceiver = try self.callee(callee, function, receiver)
+        let receiver = function + 1
+        let hasReceiver =
+            if isStarted {
+                try method(callee, function, receiver)
+            } else {
+                try self.callee(callee, function, receiver)
+            }
         // The arguments follow the receiver, where the callee can have had temporary values.
         nextRegister = receiver + 1
         if isOptional {
@@ -1847,24 +1999,10 @@ struct JSBytecodeCompiler {
     /// Stores the function of a call and its receiver. Returns false if it has no receiver, and then leaves
     /// that register as it is.
     private mutating func callee(_ callee: JSExpression, _ function: Int, _ receiver: Int) throws -> Bool {
-        let base = Destination(register: receiver, isScratch: true)
         switch callee {
         case .superMember:
             assembler.emit(.evaluateCallee, .register(function), .count(2), .expression(callee))
-        case .member(let object, let key, let packed):
-            try value(object, into: base)
-            read(try reference(to: receiver, key, packed: packed), into: function)
-        case .privateMember(let object, let name):
-            try value(object, into: base)
-            read(.privateName(object: receiver, name), into: function)
-        case .optionalMember(let object, let key):
-            try value(object, into: base)
-            assembler.emit(.jumpIfNullish, .register(receiver), .label(chainExits[chainExits.count - 1]))
-            read(try reference(to: receiver, key, packed: nil), into: function)
-        case .optionalPrivateMember(let object, let name):
-            try value(object, into: base)
-            assembler.emit(.jumpIfNullish, .register(receiver), .label(chainExits[chainExits.count - 1]))
-            read(.privateName(object: receiver, name), into: function)
+            return true
         case .optionalChain(let chain):
             // In parentheses the chain ends here, but its last member still provides the receiver.
             let exit = assembler.makeLabel()
@@ -1879,9 +2017,30 @@ struct JSBytecodeCompiler {
             assembler.emit(.loadUndefined, .register(function))
             assembler.emit(.loadUndefined, .register(receiver))
             assembler.bind(end)
+            return true
         default:
-            try value(callee, into: Destination(register: function, isScratch: true))
-            return false
+            let start = callee.isMember ? receiver : function
+            if let object = callee.calledObject {
+                try value(object, into: Destination(register: start, isScratch: true))
+            }
+            return try method(callee, function, receiver)
+        }
+    }
+
+    /// Reads the function of a call from its receiver, which is in place. Returns false for a function
+    /// without a receiver, which is in place itself.
+    private mutating func method(_ callee: JSExpression, _ function: Int, _ receiver: Int) throws -> Bool {
+        switch callee {
+        case .member(_, let key, let packed):
+            read(try reference(to: receiver, key, packed: packed), into: function)
+        case .privateMember(_, let name): read(.privateName(object: receiver, name), into: function)
+        case .optionalMember(_, let key):
+            assembler.emit(.jumpIfNullish, .register(receiver), .label(chainExits[chainExits.count - 1]))
+            read(try reference(to: receiver, key, packed: nil), into: function)
+        case .optionalPrivateMember(_, let name):
+            assembler.emit(.jumpIfNullish, .register(receiver), .label(chainExits[chainExits.count - 1]))
+            read(.privateName(object: receiver, name), into: function)
+        default: return false
         }
         return true
     }
@@ -2290,6 +2449,34 @@ struct JSBytecodeCompiler {
 }
 
 extension JSExpression {
+    /// Whether this reads a property, also as the function of a call that gets the object as its receiver.
+    fileprivate var isMember: Bool {
+        switch self {
+        case .member, .privateMember, .optionalMember, .optionalPrivateMember: true
+        default: false
+        }
+    }
+
+    /// Whether this is a member or a call, which `JSBytecodeCompiler.chain` compiles.
+    fileprivate var isLink: Bool {
+        switch self {
+        case .call, .optionalCall: true
+        default: isMember
+        }
+    }
+
+    /// For the function of a call: the expression that the call starts from, which is the object of a
+    /// member and else the function. Nil for one that finds its function and receiver in another way.
+    fileprivate var calledObject: JSExpression? {
+        switch self {
+        case .superMember, .optionalChain: nil
+        case .member(let object, _, _), .privateMember(let object, _), .optionalMember(let object, _),
+            .optionalPrivateMember(let object, _):
+            object
+        default: self
+        }
+    }
+
     /// The value of a number in the source, with or without a sign.
     fileprivate var knownNumber: Double? {
         switch self {
