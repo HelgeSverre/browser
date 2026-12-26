@@ -262,4 +262,74 @@ import Testing
         #expect(frame("p-hidden") == nil)
         #expect(frame("p-visible")?.minX == 10)
     }
+
+    @Test func detailsContentSurvivesResizeWithDisplayContentsAndPaintStyleUpdates() async throws {
+        let page = Page(
+            html: """
+                <style>
+                  body { margin: 0; color: rgb(0, 0, 0); }
+                  summary, p { display: block; height: 20px; margin: 0; }
+                  .wrap { display: contents; }
+                  details::details-content {
+                    padding: 12px;
+                    background-color: rgb(210, 220, 230);
+                  }
+                </style>
+                <details id="d" open>
+                  <summary id="s">Toggle</summary>
+                  <div class="wrap"><p id="inner">Kept across resize</p></div>
+                </details>
+                <script>
+                  setTimeout(() => {
+                    document.body.style.color = "rgb(10, 20, 30)";
+                  }, 0);
+                </script>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(
+            session: session,
+            viewport: LayoutViewport(size: CGSize(width: 320, height: 200))
+        )
+        #expect(page.diagnostics.isEmpty)
+
+        func innerFrame(on layout: LayoutResult) -> CGRect? {
+            page.document.descendants.first { $0["id"] == "inner" }.flatMap {
+                layout.frames[ObjectIdentifier($0)]
+            }
+        }
+        func hasSlotFill(on layout: LayoutResult, containing point: CGPoint) -> Bool {
+            layout.displayList.commands.contains { command in
+                guard case .fill(let rect, let color, _) = command else { return false }
+                let matches =
+                    abs(color.x - 210.0 / 255.0) < 0.02
+                    && abs(color.y - 220.0 / 255.0) < 0.02
+                    && abs(color.z - 230.0 / 255.0) < 0.02
+                return matches && rect.contains(point)
+            }
+        }
+
+        let initial = page.layout(viewport: CGSize(width: 320, height: 200))
+        let initialInner = try #require(innerFrame(on: initial))
+        #expect(initialInner.minX == 12)
+        #expect(hasSlotFill(on: initial, containing: CGPoint(x: initialInner.midX, y: initialInner.midY)))
+
+        // Viewport resize triggers reflow on flattened ::details-content wrapper.
+        let resized = page.layout(viewport: CGSize(width: 240, height: 200))
+        let resizedInner = try #require(innerFrame(on: resized))
+        #expect(resizedInner.minX == 12)
+        #expect(hasSlotFill(on: resized, containing: CGPoint(x: resizedInner.midX, y: resizedInner.midY)))
+
+        // Paint-only inherited color update must keep ::details-content styles matched against <details>.
+        let update = try await page.runDueTask(session: session)
+        #expect(update != nil)
+        let recolored = page.layout(viewport: CGSize(width: 240, height: 200))
+        let recoloredInner = try #require(innerFrame(on: recolored))
+        #expect(recoloredInner.minX == 12)
+        #expect(
+            hasSlotFill(on: recolored, containing: CGPoint(x: recoloredInner.midX, y: recoloredInner.midY))
+        )
+    }
 }

@@ -1616,7 +1616,7 @@ final class Box {
         if key == "font-size" { return cascadedStyle.followsParentFontSize }
         guard cascadedStyle[key] == parent.cascadedStyle[key] else { return false }
         guard let sheet, cascadedStyle[key] != nil else { return true }
-        let source = isGenerated ? (node.parent ?? node) : node
+        let source = (isGenerated || (isAnonymousBox && pseudoElement != nil)) ? (node.parent ?? node) : node
         let rules = sheet.match(source, pseudoElement: pseudoElement)
         let own = sheet.style(for: rules, inheriting: [:])
         if key == "font-weight" {
@@ -2039,8 +2039,9 @@ final class Engine {
 
     func reflow(_ box: Box, parent: Box? = nil, rebuilding elements: Set<ObjectIdentifier> = []) -> Box {
         let flattened = box.childrenBeforeFlattening != nil
-        if elements.contains(ObjectIdentifier(box.node))
-            || (elements.isEmpty && (box.hasViewportTypography || flattened))
+        if !box.isAnonymousBox,
+            elements.contains(ObjectIdentifier(box.node))
+                || (elements.isEmpty && (box.hasViewportTypography || flattened))
         {
             return build(box.node, parent: parent)
         }
@@ -2424,7 +2425,9 @@ final class Engine {
             return style
         }
 
-        let source = node.tag == "#generated" ? node.parent ?? node : node
+        let source =
+            (node.tag == "#generated" || (node.tag == "#anonymous-box" && pseudoElement != nil))
+            ? node.parent ?? node : node
         if pseudoElement == "marker", let parent { return markerStyle(for: source, parent: parent) }
         let rules: StyleSheet.MatchedRules
         if let pseudoElement {
@@ -2646,10 +2649,10 @@ final class Engine {
                     }
                 }
                 box.color = parseColor(box.style["color"] ?? "") ?? parent?.color ?? Color(0, 0, 0, 1)
-                if box.isGenerated || box.node.isElement {
+                if box.isGenerated || box.pseudoElement != nil || box.node.isElement {
                     update.changedBoxes.append((box, parent))
                 }
-            } else if box.isGenerated || box.node.isElement,
+            } else if box.isGenerated || box.pseudoElement != nil || box.node.isElement,
                 let animName = box.cascadedStyle["animation-name"],
                 !animName.isEmpty, animName.lowercased() != "none"
             {
