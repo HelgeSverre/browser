@@ -41,6 +41,39 @@ private func maskFragmentReference(in layer: String) -> String? {
     return body.hasPrefix("#") && body.count > 1 ? body : nil
 }
 
+/// CSS Masking 1 §7.3–§7.4 `<coord-box>` and `no-clip` values for `mask-origin` / `mask-clip`.
+private enum MaskBoxKind: Equatable {
+    case borderBox
+    case paddingBox
+    case contentBox
+    case fillBox
+    case strokeBox
+    case viewBox
+    case noClip
+
+    init(_ raw: String, allowingNoClip: Bool) {
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "padding-box": self = .paddingBox
+        case "content-box": self = .contentBox
+        case "fill-box": self = .fillBox
+        case "stroke-box": self = .strokeBox
+        case "view-box": self = .viewBox
+        case "no-clip" where allowingNoClip: self = .noClip
+        default: self = .borderBox
+        }
+    }
+
+    /// CSS Masking 1 §7.3–§7.4: on HTML elements without an SVG layout box,
+    /// `fill-box` maps to `content-box`, and `stroke-box`/`view-box` map to `border-box`.
+    var htmlBoxKeyword: String {
+        switch self {
+        case .contentBox, .fillBox: return "content-box"
+        case .paddingBox: return "padding-box"
+        case .borderBox, .strokeBox, .viewBox, .noClip: return "border-box"
+        }
+    }
+}
+
 private func maskComposite(in value: String) -> MaskComposite {
     switch value.lowercased() {
     case "subtract": return .subtract
@@ -76,11 +109,21 @@ extension Engine {
             layers.count > 1
             && layers.indices.dropFirst().contains { maskComposite(in: composites[$0 - 1]) != .add }
 
+        var cachedUnclippedArea: CGRect?
+        func unclippedArea() -> CGRect {
+            if let cachedUnclippedArea { return cachedUnclippedArea }
+            let computed = unclippedMaskArea(for: box, rect: rect, space: space, recording: recording)
+            cachedUnclippedArea = computed
+            return computed
+        }
+
         var layerEntries: [GroupMask.Layer] = []
         for index in layers.indices.reversed() {
             let layer = layers[index]
             let composite = maskComposite(in: composites[index])
             let mode = MaskMode(modes[index])
+            let clipKind = MaskBoxKind(clips[index], allowingNoClip: true)
+            let originKind = MaskBoxKind(origins[index], allowingNoClip: false)
             let isSVGMask = maskFragmentReference(in: layer) != nil
             // SVGRenderer.rasterizeMask already converts SVG <mask> bitmaps to luminance
             // alpha when needed, so do not apply luminance conversion a second time.
@@ -88,9 +131,14 @@ extension Engine {
 
             var fragments: [(command: DrawCommand, bounds: CGRect, clip: CGRect)] = []
             for area in areas {
-                let clip = space.snapped(box.backgroundBox(clips[index], in: area.whole))
-                    .intersection(space.snapped(area.fragment))
-                let origin = space.snapped(box.backgroundBox(origins[index], in: area.whole))
+                let clip: CGRect
+                if clipKind == .noClip {
+                    clip = unclippedArea().union(space.snapped(area.fragment))
+                } else {
+                    clip = space.snapped(box.backgroundBox(clipKind.htmlBoxKeyword, in: area.whole))
+                        .intersection(space.snapped(area.fragment))
+                }
+                let origin = space.snapped(box.backgroundBox(originKind.htmlBoxKeyword, in: area.whole))
                 if let ref = maskFragmentReference(in: layer) {
                     guard let maskElement = svgFragmentElement(ref, tag: "mask", from: box.node) else {
                         continue
@@ -276,5 +324,57 @@ extension Engine {
         guard !bounds.isEmpty else { return nil }
         effects.mask = GroupMask(commands: [], bounds: bounds, clip: bounds, layers: layerEntries)
         return effects
+    }
+
+    /// CSS Masking 1 §7.4 `mask-clip: no-clip`: computes a finite unclipped painting area
+    /// spanning the box, its outer shadows, its overflowing descendants, and the visible canvas
+    /// so repeating or oversized mask layers are not clipped to the element's border box.
+    private func unclippedMaskArea(
+        for box: Box,
+        rect: CGRect,
+        space: PaintSpace,
+        recording: ScrollSnapshot.Recording?
+    ) -> CGRect {
+        var area = space.snapped(rect)
+        let canvas = recording?.canvas ?? CGRect(origin: .zero, size: viewport)
+        if !canvas.isNull, !canvas.isEmpty {
+            area = area.union(canvas)
+        }
+        func includeShadows(of current: Box, in boxRect: CGRect) {
+            guard current.hasBoxShadow else { return }
+            for shadow in current.shadows(in: boxRect, radii: .zero) where !shadow.inset {
+                let pad = ceil(shadow.blur * 1.5)
+                let extent = shadow.silhouette.insetBy(dx: -pad, dy: -pad)
+                if !extent.isNull, !extent.isEmpty,
+                    extent.minX.isFinite, extent.minY.isFinite,
+                    extent.width.isFinite, extent.height.isFinite
+                {
+                    area = area.union(space.snapped(extent))
+                }
+            }
+        }
+        var stack: [(box: Box, rect: CGRect)] = [(box, rect)]
+        while let (current, boxRect) = stack.popLast() {
+            if !boxRect.isNull, !boxRect.isEmpty {
+                area = area.union(space.snapped(boxRect))
+            }
+            if current.overflowExtent.width > 0 || current.overflowExtent.height > 0 {
+                let overflowRect = CGRect(
+                    x: boxRect.minX,
+                    y: boxRect.minY,
+                    width: boxRect.width + max(0, current.overflowExtent.width),
+                    height: boxRect.height + max(0, current.overflowExtent.height)
+                )
+                area = area.union(space.snapped(overflowRect))
+            }
+            includeShadows(of: current, in: boxRect)
+            let scroll = current.contentScroll
+            let childOrigin = CGPoint(x: boxRect.minX - scroll.x, y: boxRect.minY - scroll.y)
+            for child in current.children.reversed() {
+                let childRect = child.frame.offsetBy(dx: childOrigin.x, dy: childOrigin.y)
+                stack.append((child, childRect))
+            }
+        }
+        return area
     }
 }
