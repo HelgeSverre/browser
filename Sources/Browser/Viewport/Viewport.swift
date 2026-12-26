@@ -694,6 +694,22 @@ final class Viewport: NSView, NSMenuItemValidation {
 
     var currentScrollOffset: Double { scroll }
 
+    private func settleViewportSnap(for documentID: ObjectIdentifier, from previous: Double) {
+        let proposed = scroll
+        let size = cssSize
+        Task { [weak self, content] in
+            let snapped = await content.snappedViewportScroll(
+                from: previous,
+                proposed: proposed,
+                viewportSize: size
+            )
+            guard let self, frameData?.documentID == documentID, abs(snapped - self.scroll) > 0.5 else {
+                return
+            }
+            scroll(to: snapped)
+        }
+    }
+
     func scroll(by delta: Double) {
         scroll(to: scroll + delta)
     }
@@ -747,11 +763,18 @@ final class Viewport: NSView, NSMenuItemValidation {
             return
         }
         let hit = frame.hit(at: point)
+        let gestureEnded =
+            event.map {
+                $0.phase == .ended || $0.momentumPhase == .ended
+                    || ($0.phase == [] && $0.momentumPhase == [] && !$0.hasPreciseScrollingDeltas)
+            } ?? false
         if let event, hasPage {
             let scrollHit =
                 hit.flatMap { $0.documentID != frame.documentID || $0.hasWheelTarget ? $0 : nil }
             if !frame.hasNonPassiveWheelListeners && scrollHit == nil {
+                let previous = scroll
                 scroll(by: delta.dy)
+                if gestureEnded { settleViewportSnap(for: frame.documentID, from: previous) }
                 if frame.hasWheelListeners {
                     let cssPoint = scale.cssPoint(for: point)
                     var mouse = mouseDetails(of: event, at: cssPoint)
@@ -785,13 +808,20 @@ final class Viewport: NSView, NSMenuItemValidation {
                 }
                 if containerMoved { revision &+= 1 }
                 let previous = scroll
-                if !canceled { scroll(by: outcome.remaining.dy) }
+                if !canceled {
+                    scroll(by: outcome.remaining.dy)
+                    if gestureEnded, outcome.remaining.dy != 0 {
+                        settleViewportSnap(for: documentID, from: previous)
+                    }
+                }
                 if containerMoved, scroll == previous { requestFrame() }
             }
             return
         }
         guard let hit, hit.documentID != frame.documentID || hit.hasWheelTarget else {
+            let previous = scroll
             scroll(by: delta.dy)
+            if gestureEnded { settleViewportSnap(for: frame.documentID, from: previous) }
             return
         }
         let documentID = frame.documentID
@@ -802,6 +832,9 @@ final class Viewport: NSView, NSMenuItemValidation {
             if changed { revision &+= 1 }
             let previous = scroll
             scroll(by: remaining.dy)
+            if gestureEnded, remaining.dy != 0 {
+                settleViewportSnap(for: documentID, from: previous)
+            }
             if changed, scroll == previous { requestFrame() }
         }
     }

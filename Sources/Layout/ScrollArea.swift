@@ -35,6 +35,10 @@ extension Box {
         self["overflow-anchor"].trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != "none"
     }
 
+    var scrollSnapType: ScrollSnapType { ScrollSnapType(self["scroll-snap-type"]) }
+    var scrollSnapAlign: ScrollSnapAlign { ScrollSnapAlign(self["scroll-snap-align"]) }
+    var scrollSnapStop: ScrollSnapStop { ScrollSnapStop(self["scroll-snap-stop"]) }
+
     /// The box of an element, and whether scrolling the viewport leaves it in place.
     fileprivate func descendant(for id: ObjectIdentifier) -> (box: Box, isFixed: Bool)? {
         var pending = [(box: self, isFixed: false)]
@@ -166,8 +170,112 @@ extension LayoutEngine {
         return true
     }
 
+    /// CSS Scroll Snap 1 §5.1. The viewport's `scroll-snap-type`, propagated from the
+    /// root element (or `<body>` when the root element is `none`).
+    package var viewportScrollSnapType: ScrollSnapType {
+        if let rootElement, rootElement.scrollSnapType.isActive {
+            return rootElement.scrollSnapType
+        }
+        if let bodyElement, bodyElement.scrollSnapType.isActive {
+            return bodyElement.scrollSnapType
+        }
+        return .none
+    }
+
+    /// Snaps a proposed scroll offset for an element scroll container according to its
+    /// `scroll-snap-type`, descendants' `scroll-snap-align`/`scroll-snap-stop`,
+    /// `scroll-padding`, and `scroll-margin`.
+    package func snappedScrollOffset(
+        for node: Node,
+        from: CGPoint,
+        proposed: CGPoint,
+        maxOffset: CGPoint,
+        portSize: CGSize
+    ) -> CGPoint {
+        guard let box = root.descendant(for: ObjectIdentifier(node))?.box else { return proposed }
+        let snapType = box.scrollSnapType
+        guard snapType.isActive else { return proposed }
+        let writingMode = box["writing-mode"]
+        let paddingOrigin = CGPoint(x: -box.border.left, y: -box.border.top)
+        let targets = ScrollSnap.collectTargets(
+            in: box,
+            paddingBoxOrigin: paddingOrigin,
+            containerFrame: CGRect(origin: paddingOrigin, size: box.frame.size),
+            portSize: portSize,
+            snapType: snapType,
+            isViewport: false
+        )
+        let x =
+            snapType.snapsX(writingMode: writingMode)
+            ? ScrollSnap.snapAxis(
+                targets: targets.x,
+                from: Double(from.x),
+                proposed: Double(proposed.x),
+                maxOffset: Double(maxOffset.x),
+                portSize: Double(portSize.width),
+                strictness: snapType.strictness
+            )
+            : Double(proposed.x)
+        let y =
+            snapType.snapsY(writingMode: writingMode)
+            ? ScrollSnap.snapAxis(
+                targets: targets.y,
+                from: Double(from.y),
+                proposed: Double(proposed.y),
+                maxOffset: Double(maxOffset.y),
+                portSize: Double(portSize.height),
+                strictness: snapType.strictness
+            )
+            : Double(proposed.y)
+        return CGPoint(x: x, y: y)
+    }
+
+    /// Snaps a proposed vertical viewport scroll offset when the root element or `<body>`
+    /// establishes an active `scroll-snap-type`.
+    package func snappedViewportScrollOffset(
+        from: Double,
+        proposed: Double,
+        viewportSize: CGSize
+    ) -> Double {
+        let snapContainer: Box?
+        let snapType: ScrollSnapType
+        if let rootElement, rootElement.scrollSnapType.isActive {
+            snapContainer = rootElement
+            snapType = rootElement.scrollSnapType
+        } else if let bodyElement, bodyElement.scrollSnapType.isActive {
+            snapContainer = bodyElement
+            snapType = bodyElement.scrollSnapType
+        } else {
+            return proposed
+        }
+        guard let snapContainer, snapType.snapsY(writingMode: snapContainer["writing-mode"]) else {
+            return proposed
+        }
+        let targets = ScrollSnap.collectTargets(
+            in: root,
+            paddingBoxOrigin: .zero,
+            containerFrame: root.frame,
+            portSize: viewportSize,
+            snapType: snapType,
+            isViewport: true
+        )
+        let maxOffset = max(0, contentHeight - viewportSize.height)
+        return ScrollSnap.snapAxis(
+            targets: targets.y,
+            from: from,
+            proposed: proposed,
+            maxOffset: maxOffset,
+            portSize: viewportSize.height,
+            strictness: snapType.strictness
+        )
+    }
+
     private var rootElement: Box? {
         let element = root.node.firstElementChild
         return element.flatMap { element in root.children.first { $0.node === element } }
+    }
+
+    private var bodyElement: Box? {
+        rootElement?.children.first { $0.node.tag.lowercased() == "body" && !$0.isGenerated }
     }
 }

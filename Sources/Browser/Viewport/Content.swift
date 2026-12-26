@@ -495,6 +495,14 @@ actor Content {
         ) ?? delta
     }
 
+    func snappedViewportScroll(from: Double, proposed: Double, viewportSize: CGSize) -> Double {
+        paintedLayout?.snappedViewportScrollOffset(
+            from: from,
+            proposed: proposed,
+            viewportSize: viewportSize
+        ) ?? proposed
+    }
+
     func wheel(
         _ input: DocumentInput,
         at hit: DocumentHitRegion?,
