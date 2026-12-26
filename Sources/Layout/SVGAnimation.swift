@@ -52,8 +52,10 @@ struct SVGAnimationState {
         var stack: [Node] = [fragment.root]
         while let current = stack.popLast() {
             let tag = current.tag.lowercased()
-            if current.namespace == .svg, tag == "set" || tag == "animate" || tag == "animatetransform" {
-                if let animation = SVGAnimation(node: current, tag: tag) {
+            if current.namespace == .svg,
+                tag == "set" || tag == "animate" || tag == "animatetransform" || tag == "animatemotion"
+            {
+                if let animation = SVGAnimation(node: current, tag: tag, fragment: fragment) {
                     let target: Node?
                     if let href = svgAnimAttr(current, "href") ?? svgAnimAttr(current, "xlink:href"),
                         !href.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -116,6 +118,10 @@ struct SVGAnimationState {
                 ) {
                     transformOverride.apply(matrix, additive: animation.additive)
                 }
+            case .motion(let spec):
+                if let matrix = spec.evaluate(at: sample, accumulate: animation.accumulate) {
+                    transformOverride.apply(matrix, additive: animation.additive)
+                }
             }
         }
         return transformOverride
@@ -131,6 +137,7 @@ private struct SVGAnimation {
     enum CalcMode {
         case linear
         case discrete
+        case paced
     }
 
     enum FillMode {
@@ -157,6 +164,7 @@ private struct SVGAnimation {
         case set(String)
         case animate(ValueSpec)
         case transform(TransformType, TransformSpec)
+        case motion(MotionSpec)
     }
 
     struct Timing {
@@ -559,13 +567,227 @@ private struct SVGAnimation {
         }
     }
 
+    struct MotionSpec {
+        enum Rotate {
+            case auto
+            case autoReverse
+            case fixed(Double)
+        }
+
+        let measure: SVGPathMeasure
+        let keyPoints: [Double]?
+        let keyTimes: [Double]?
+        let calcMode: CalcMode
+        let rotate: Rotate
+        let isByOnly: Bool
+
+        init?(node: Node, fragment: SVGBounds) {
+            // Path source precedence per SVG 2 / SMIL: <mpath> > path > values > from/to/by.
+            var builtPath: CGPath?
+            var valueFractions: [Double]?
+            var byOnly = false
+
+            if let mpath = node.children.first(where: { $0.isElement && $0.tag.lowercased() == "mpath" }) {
+                let href = (svgAnimAttr(mpath, "href") ?? svgAnimAttr(mpath, "xlink:href"))?
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                guard let href, !href.isEmpty,
+                    let target = fragment.element(href),
+                    target.tag.lowercased() == "path",
+                    let d = target["d"],
+                    let parsed = svgPathData(d)
+                else { return nil }
+                builtPath = parsed
+            } else if let rawPath = svgAnimAttr(node, "path")?.trimmingCharacters(
+                in: .whitespacesAndNewlines
+            ), !rawPath.isEmpty {
+                guard let parsed = svgPathData(rawPath) else { return nil }
+                builtPath = parsed
+            } else {
+                func parsePoint(_ raw: String) -> CGPoint? {
+                    let nums = SVGNumbers(raw).values
+                    guard !nums.isEmpty, nums.allSatisfy(\.isFinite) else { return nil }
+                    return CGPoint(x: nums[0], y: nums.count > 1 ? nums[1] : 0)
+                }
+
+                let points: [CGPoint]
+                if let rawValues = svgAnimAttr(node, "values") {
+                    let tokens = rawValues.split(separator: ";", omittingEmptySubsequences: false).map {
+                        $0.trimmingCharacters(in: .whitespacesAndNewlines)
+                    }.filter { !$0.isEmpty }
+                    let parsed = tokens.compactMap(parsePoint)
+                    guard parsed.count >= 2, parsed.count == tokens.count else { return nil }
+                    points = parsed
+                } else {
+                    let from = svgAnimAttr(node, "from").flatMap(parsePoint)
+                    let to = svgAnimAttr(node, "to").flatMap(parsePoint)
+                    let by = svgAnimAttr(node, "by").flatMap(parsePoint)
+                    if let f = from, let t = to {
+                        points = [f, t]
+                    } else if let f = from, let b = by {
+                        points = [f, CGPoint(x: f.x + b.x, y: f.y + b.y)]
+                    } else if let t = to {
+                        points = [.zero, t]
+                    } else if let b = by {
+                        points = [.zero, b]
+                        byOnly = true
+                    } else {
+                        return nil
+                    }
+                }
+                guard points.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { return nil }
+                let mutable = CGMutablePath()
+                mutable.move(to: points[0])
+                var cumulative: [Double] = [0]
+                var total = 0.0
+                for index in 1..<points.count {
+                    let prev = points[index - 1]
+                    let next = points[index]
+                    mutable.addLine(to: next)
+                    total += hypot(next.x - prev.x, next.y - prev.y)
+                    cumulative.append(total)
+                }
+                guard total > 0, total.isFinite else { return nil }
+                valueFractions = cumulative.map { $0 / total }
+                builtPath = mutable
+            }
+
+            guard let builtPath else { return nil }
+            let measured = SVGPathMeasure(builtPath)
+            guard measured.length > 0, measured.length.isFinite else { return nil }
+            self.measure = measured
+            self.isByOnly = byOnly
+
+            let rawCalcMode = svgAnimAttr(node, "calcMode")?.trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            let rawKeyPoints = svgAnimAttr(node, "keyPoints")?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawKeyTimes = svgAnimAttr(node, "keyTimes")?.trimmingCharacters(in: .whitespacesAndNewlines)
+
+            let parsedKeyPoints: [Double]?
+            if let rawKeyPoints, !rawKeyPoints.isEmpty {
+                let tokens = rawKeyPoints.split(separator: ";").map {
+                    $0.trimmingCharacters(in: .whitespacesAndNewlines)
+                }.filter { !$0.isEmpty }
+                let nums = tokens.compactMap(Double.init)
+                guard nums.count >= 2, nums.count == tokens.count,
+                    nums.allSatisfy({ $0.isFinite && $0 >= 0 && $0 <= 1 })
+                else { return nil }
+                parsedKeyPoints = nums
+            } else {
+                parsedKeyPoints = nil
+            }
+
+            let effectivePoints = parsedKeyPoints ?? valueFractions
+            let parsedKeyTimes: [Double]?
+            if let rawKeyTimes, !rawKeyTimes.isEmpty {
+                if let effectivePoints {
+                    guard let times = SVGAnimation.parseKeyTimes(rawKeyTimes, count: effectivePoints.count)
+                    else { return nil }
+                    parsedKeyTimes = times
+                } else {
+                    parsedKeyTimes = nil
+                }
+            } else {
+                parsedKeyTimes = nil
+            }
+
+            if let rawCalcMode, !rawCalcMode.isEmpty {
+                switch rawCalcMode {
+                case "discrete": calcMode = .discrete
+                case "paced": calcMode = .paced
+                default: calcMode = .linear
+                }
+            } else {
+                calcMode = (parsedKeyPoints != nil || parsedKeyTimes != nil) ? .linear : .paced
+            }
+
+            self.keyPoints = effectivePoints
+            self.keyTimes = parsedKeyTimes
+
+            let rawRotate = svgAnimAttr(node, "rotate")?.trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            switch rawRotate {
+            case "auto":
+                rotate = .auto
+            case "auto-reverse":
+                rotate = .autoReverse
+            case let value? where !value.isEmpty:
+                let numeric = value.hasSuffix("deg") ? value.dropLast(3) : value[...]
+                if let degrees = Double(numeric.trimmingCharacters(in: .whitespacesAndNewlines)),
+                    degrees.isFinite
+                {
+                    rotate = .fixed(degrees * .pi / 180)
+                } else {
+                    rotate = .fixed(0)
+                }
+            default:
+                rotate = .fixed(0)
+            }
+        }
+
+        func evaluate(at sample: Sample, accumulate: Bool) -> CGAffineTransform? {
+            let fraction: Double
+            if calcMode == .paced || keyPoints == nil {
+                if calcMode == .discrete {
+                    fraction = sample.progress >= 1 ? 1 : 0
+                } else {
+                    fraction = sample.progress
+                }
+            } else if let points = keyPoints, points.count >= 2 {
+                if calcMode == .discrete {
+                    let index = SVGAnimation.discreteIndex(
+                        progress: sample.progress,
+                        count: points.count,
+                        keyTimes: keyTimes
+                    )
+                    fraction = points[index]
+                } else {
+                    let (index, localT) = SVGAnimation.segment(
+                        progress: sample.progress,
+                        count: points.count,
+                        keyTimes: keyTimes
+                    )
+                    fraction = points[index] + (points[index + 1] - points[index]) * localT
+                }
+            } else {
+                fraction = sample.progress
+            }
+
+            let clamped = min(max(fraction, 0), 1)
+            guard clamped.isFinite, let sampled = measure.point(at: clamped * measure.length),
+                sampled.point.x.isFinite, sampled.point.y.isFinite, sampled.angle.isFinite
+            else { return nil }
+
+            var tx = sampled.point.x
+            var ty = sampled.point.y
+            if accumulate, sample.iteration > 0, let endSample = measure.point(at: measure.length),
+                endSample.point.x.isFinite, endSample.point.y.isFinite
+            {
+                tx += endSample.point.x * Double(sample.iteration)
+                ty += endSample.point.y * Double(sample.iteration)
+            }
+
+            let angle: Double =
+                switch rotate {
+                case .auto: sampled.angle
+                case .autoReverse: sampled.angle + .pi
+                case .fixed(let radians): radians
+                }
+            guard tx.isFinite, ty.isFinite, angle.isFinite else { return nil }
+            if angle == 0 {
+                return CGAffineTransform(translationX: tx, y: ty)
+            }
+            return CGAffineTransform(rotationAngle: angle)
+                .concatenating(CGAffineTransform(translationX: tx, y: ty))
+        }
+    }
+
     let attributeName: String
     let timing: Timing
     let additive: Bool
     let accumulate: Bool
     let kind: Kind
 
-    init?(node: Node, tag: String) {
+    init?(node: Node, tag: String, fragment: SVGBounds) {
         guard let timing = Timing(node: node) else { return nil }
         self.timing = timing
         let rawAttr = svgAnimAttr(node, "attributeName")?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -602,6 +824,11 @@ private struct SVGAnimation {
             attributeName = attr
             additive = rawAdditive == "sum" || (rawAdditive != "replace" && spec.isByOnly)
             kind = .transform(type, spec)
+        case "animatemotion":
+            guard let spec = MotionSpec(node: node, fragment: fragment) else { return nil }
+            attributeName = "transform"
+            additive = rawAdditive == "sum" || (rawAdditive != "replace" && spec.isByOnly)
+            kind = .motion(spec)
         default:
             return nil
         }
