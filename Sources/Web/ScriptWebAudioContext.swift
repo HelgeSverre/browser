@@ -87,6 +87,41 @@ final class ScriptWebAudioOscillator: ScriptAudioNode, @unchecked Sendable {
     }
 }
 
+/// Web Audio 1.1 `AudioContextOptions.latencyHint` value.
+enum AudioLatencyHint: Sendable, Equatable {
+    case interactive
+    case balanced
+    case playback
+    case seconds(Double)
+
+    /// Computes processing latency (`baseLatency`, in seconds) for `sampleRate`.
+    /// Quantized to whole render quanta (`AudioGraph.quantum` = 128 frames) and
+    /// bounded to `[1 quantum, 1 second]` to match the audio subsystem's buffering range.
+    func baseLatency(sampleRate: Double) -> Double {
+        let quantum = Double(AudioGraph.quantum)
+        let quantumDuration = quantum / sampleRate
+        switch self {
+        case .interactive:
+            return (quantum * 2) / sampleRate
+        case .balanced:
+            return (quantum * 4) / sampleRate
+        case .playback:
+            return (quantum * 16) / sampleRate
+        case .seconds(let requested):
+            let maxQuanta = max(1, (sampleRate / quantum).rounded(.down))
+            let requestedQuanta = (requested * sampleRate / quantum).rounded(.up)
+            let quanta = min(max(1, requestedQuanta), maxQuanta)
+            return quanta * quantumDuration
+        }
+    }
+}
+
+/// Correlated timestamps returned by `AudioContext.getOutputTimestamp()`.
+struct AudioOutputTimestamp: Sendable, Equatable {
+    let contextTime: Double
+    let performanceTime: Double
+}
+
 /// The live graph of an AudioContext. No speaker output exists yet. MediaStream
 /// destinations being read are rendered in step with their stream. Without one,
 /// a started context renders into a silent sink that follows the clock.
@@ -110,6 +145,10 @@ final class ScriptWebAudioContext: ScriptAudioGraph, @unchecked Sendable {
 
     private let lock = NSLock()
     private let automaticallyRenders: Bool
+    let latencyHint: AudioLatencyHint
+    let baseLatency: Double
+    let outputLatency: Double = 0
+    private let performanceClock: PerformanceClock
     private var observer: (@Sendable (Change) -> Void)?
     private var destinations: [WeakDestination] = []
     private var mediaElements = NSHashTable<Node>.weakObjects()
@@ -119,6 +158,8 @@ final class ScriptWebAudioContext: ScriptAudioGraph, @unchecked Sendable {
     private var isSuspended = false
     /// The context was allowed to start, with or without a stream consumer.
     private var isStarted = false
+    private var hasStartedOutput = false
+    private var lastOutputTimestamp = AudioOutputTimestamp(contextTime: 0, performanceTime: 0)
     private var reported = (isRunning: false, isBusy: false)
     /// Where the silent sink began to follow the clock. It stands still during
     /// system sleep, as an audio device does.
@@ -129,8 +170,16 @@ final class ScriptWebAudioContext: ScriptAudioGraph, @unchecked Sendable {
     /// Where the next stream frame falls within the pending samples.
     private var position = 0.0
 
-    init(automaticallyRenders: Bool = true, sampleRate: Double = Double(ScriptWebAudioContext.sampleRate)) {
+    init(
+        automaticallyRenders: Bool = true,
+        sampleRate: Double = Double(ScriptWebAudioContext.sampleRate),
+        latencyHint: AudioLatencyHint = .interactive,
+        performanceClock: PerformanceClock = PerformanceClock()
+    ) {
         self.automaticallyRenders = automaticallyRenders
+        self.latencyHint = latencyHint
+        self.baseLatency = latencyHint.baseLatency(sampleRate: sampleRate)
+        self.performanceClock = performanceClock
         super.init(sampleRate: sampleRate)
     }
 
@@ -207,6 +256,11 @@ final class ScriptWebAudioContext: ScriptAudioGraph, @unchecked Sendable {
         let (stopped, notify) = lock.withLock { () -> (DispatchSourceTimer?, (@Sendable (Change) -> Void)?) in
             skipIdleTime()
             let current = (isRunning: isRunning, isBusy: hasWork)
+            if current.isRunning {
+                hasStartedOutput = true
+            } else if reported.isRunning, !isClosed {
+                lastOutputTimestamp = sampledTimestampLocked()
+            }
             if !current.isRunning || hasConsumer {
                 anchor = nil
             } else if anchor == nil {
@@ -235,6 +289,27 @@ final class ScriptWebAudioContext: ScriptAudioGraph, @unchecked Sendable {
     }
 
     override func synchronize() { lock.withLock { skipIdleTime() } }
+
+    func outputTimestamp() -> AudioOutputTimestamp {
+        lock.withLock {
+            guard !isClosed, hasStartedOutput else {
+                return AudioOutputTimestamp(contextTime: 0, performanceTime: 0)
+            }
+            if isRunning {
+                skipIdleTime()
+                lastOutputTimestamp = sampledTimestampLocked()
+            }
+            return lastOutputTimestamp
+        }
+    }
+
+    /// Requires the lock.
+    private func sampledTimestampLocked() -> AudioOutputTimestamp {
+        let current = withGraph { $0.currentTime }
+        let contextTime = max(lastOutputTimestamp.contextTime, max(0, current - outputLatency))
+        let performanceTime = max(lastOutputTimestamp.performanceTime, performanceClock.currentTime)
+        return AudioOutputTimestamp(contextTime: contextTime, performanceTime: performanceTime)
+    }
 
     /// Requires the lock.
     private func skipIdleTime() {
