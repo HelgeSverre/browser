@@ -893,14 +893,14 @@ Keep the period with two compilers (steps 4 to 9) short: a language fix in that 
 
 ### 4.0 Finished code
 
-Steps 1 to 5 of 4.3 are done. This section says how the code works where it differs from 4.1 to 4.4, and replaces older statements there.
+Steps 1 to 7 of 4.3 are done, and step 13 with them. This section says how the code works where it differs from 4.1 to 4.4, and replaces older statements there.
 
 Steps 1 and 2, benchmarks and expressions:
 
 | Topic | Finished code | Reason |
 |---|---|---|
 | Benchmarks | `collections/yield-star-chain`, `async/async-no-await`, `calls/top-level-loop` and `classes/fields-and-super` in `agent/js-bench/language.js`. The generator loop and the await loop are `collections/generators` and `async/await-loop` | Those two existed. |
-| Outcome of a function | `JSBytecodeCompiler.compile` throws `Failure.unsupported(JSEvaluatorReason)`, and `JSFunctionNode.evaluatorReason` keeps it. The cases left after step 5 are `suspends`, `directEval` and `with`. The test `forms` lists every form of a function with its reason, or none | The plan names only the cases that remain after step 12. Each step takes one away. |
+| Outcome of a function | `JSBytecodeCompiler.compile` throws `Failure.unsupported(JSEvaluatorReason)`, and `JSFunctionNode.evaluatorReason` keeps it. The cases left after step 7 are `suspends`, `directEval` and `with`. `suspends` now means an async generator, `for await` or `await using`. The test `forms` lists every form of a function with its reason, or none | The plan names only the cases that remain after step 12. Each step takes one away. |
 | `staysEvaluated` | Gone since step 4, with the opcode `evaluate` | `super()` was the last expression without instructions. |
 | `new.target` | A constructor that uses it has a register for it (`JSBytecodeEntry.newTargetRegister`), filled after the frame is entered. An arrow function reads it from the function around it with `getOuterNewTarget` | A register costs a function without it nothing. |
 | `super.a` and `super[k]` | `getSuperBase` finds the prototype of the home object after the key and before the value. `getSuperNamed` reads through a cache like `getNamed`, with the receiver in an operand of its own. `getSuper` and `setSuper` are the general functions | The standard fixes this order. Methods read far more names of `super` than they assign. |
@@ -945,6 +945,32 @@ Step 5, environments, arguments, `using` and nesting:
 | `using` | Each resource has two registers, for the value and its method. `getDisposer` finds the method. The scope is compiled like a `try` with a `finally` block whose code is `dispose`, which calls the methods from the last to the first and joins their errors | Every way out of the scope goes through the block already. `Resources.swift` serves evaluated code. |
 | Nesting | `compile` tries the stack of the thread first. If that is too short, `compileWithLargeStack` compiles the function again on a thread with 64 MB while the caller waits (`withNativeStack`). Chains of operators with the nesting on the left stay iterative | The plan wanted an explicit stack for lists. Expressions, patterns, statements and classes all nest in each other, so every function of the compiler would need that stack, and all code would pay for the few functions that nest deeply. Now the parser decides alone what is accepted: 7,680 nested arrays on 8 MB instead of 4,224, 9,344 calls instead of 2,016, 7,808 operators with the nesting on the right instead of 1,472. On the 512 KB of a worker it is 376, 464 and 384 instead of 204, 98 and 70. |
 
+Step 6, generators:
+
+| Topic | Finished code | Reason |
+|---|---|---|
+| Registers | `JSCoroutine` keeps the registers in a buffer only while the function is stopped. `suspend` moves the live ones out as plain memory, and `enter` moves them back to the top of the frame stack. `yield` and `await` say how many are live | The plan let the frame run on heap registers. Then every call would have to move its window to the stack, and the frame would need two kinds of register addresses. Moving a handful of registers costs less than the rest of a resumption. |
+| Frame | Has a field for the coroutine, which counts a reference, and the flag `isCoroutine`. There is no `JSFrameExtras`. Pending errors of `finally` blocks move with `take` and `restorePendingErrors` | |
+| `createGenerator` | Stands behind the initialization of the parameters. It makes the generator object, moves the registers to the coroutine and returns the object to the caller | Errors in the parameters belong to the call. |
+| Ways to go on | `yield` has the distance to the way out for `return`, where the compiler has emitted an ordinary `return`. `next` goes on behind the instruction, and `throw` raises the value at the instruction itself | `finally` blocks, scopes and iterators are left by the code that any `return` uses. |
+| `yield*` | One instruction, `yieldStar`, which runs again for each resumption with the operation in `JSCoroutine.operation`. `getIterator` opens the iteration, so an array has none of its own until `return` or `throw` looks for its methods | |
+| Resumption without a native call (step 13) | A call of the intrinsic `next`, `for-of`, a pattern and `yield*` enter the generator as a frame of the same run. `return` and `throw` do so too when a `yield*` passes them on. The instruction of the caller says what `deliver` does with the value: a loop gets it directly, `next()` gets a result object, and an outer `yield*` passes it on | A generator loop makes no result objects, and a chain of `yield*` takes no native stack in any direction. |
+| Opening the iteration of a generator | `plainNext` finds that a generator, its prototype and the intrinsic ones have only the intrinsic methods, and remembers the four shapes | The two lookups and the call of `[Symbol.iterator]` were a fifth of the time of a loop over a new generator. |
+| Leaving a pattern | A `return` through a `yield` in a pattern closes the iterations of the patterns around it (enclosure `pattern`) | Before generators, no `return` could start inside a pattern. |
+| Functions in blocks | Reach the variable of the function around them at the declaration instead of at the start of the block | The standard says so. It was the only known difference from node in this area. |
+
+Step 7, async functions:
+
+| Topic | Finished code | Reason |
+|---|---|---|
+| Start | An async function runs in an ordinary frame. The first `await` makes the coroutine and the promise. Without one `returnAsync` makes a settled promise, and `reject` a rejected one | |
+| `await` | `resume(coroutine, when:)` adds one reaction whose handler is `.resume(coroutine)`, or for a settled promise the job `JSJob.resume` at once. A value that is no object takes the job without a promise. The job goes on through `settle`. The order of the jobs is that of the standard | No function objects, and no promise for the result of `then`. |
+| The constructor of a promise | `promiseResolve` reads `constructor` from a remembered slot of the intrinsic prototype, if the promise has no properties and inherits from it | |
+| Errors | `handlerFrame` rejects the promise of an async function when none of its handlers applies, and goes on with the caller if the function has never stopped. Errors that no script can catch end the coroutine and leave through every frame | |
+| Unhandled rejections | The list of the host is searched from the end | A promise is mostly handled right after its rejection. |
+| `awaitValue` for native code | In `Intrinsics+Promise.swift`. The evaluator and `Array.fromAsync` use it | |
+| Cycles | A coroutine reports what it holds in every state except `running`, where the frame has it. Coroutines and scopes pass on what they release, so a chain of 300,000 waiting functions is freed without deep recursion | |
+
 Kernels, best of five runs, million cycles (million instructions). `Before` is the shell before this change:
 
 | Kernel | Now | Before | qjs |
@@ -987,6 +1013,23 @@ Kernels, best of five runs, million cycles (million instructions). `Before` is t
 | `arguments` and an assigned parameter | 2003 (9283) | 4081 (19640) | 377 (1781) |
 | Default value of a parameter | 486 (2226) | 489 (2224) | 562 (2094) |
 | Parameter list and body with scopes of their own | 1180 (5664) | 1174 (5639) | 742 (3406) |
+| `for-of` over a generator, 5 million values | 720 (3942) | 58141 (287052) | 925 (3264) |
+| `g.next().value`, 2 million calls | 1126 (5507) | 24246 (110952) | 929 (4434) |
+| Pipeline of four generators | 602 (2971) | 31203 (137732) | 491 (2000) |
+| `yield*` over generators | 538 (2983) | 16068 (71183) | 753 (3613) |
+| `yield*` over arrays | 529 (2555) | 2920 (12473) | 544 (3007) |
+| `[Symbol.iterator]` as a generator method, four values per loop | 2235 (11460) | 66212 (293975) | 1392 (5483) |
+| A new generator with one value, 1 million | 1366 (6799) | 9232 (40584) | 641 (3099) |
+| A new generator that delegates and is left by `break` | 3666 (17538) | 27555 (113776) | 1951 (10407) |
+| `[...g()]` and `const [a, b] = g()` | 1297 (6156) | 24741 (109815) | 621 (2849) |
+| Async function that never awaits, 1 million calls | 1022 (4987) | 7693 (32807) | 1072 (6579) |
+| `await` of a number | 258 (1414) | 22021 (99897) | 1366 (8324) |
+| `await` of a settled promise | 361 (1928) | 18194 (83341) | 423 (2469) |
+| `await` of the call of an async function that awaits too, 500,000 | 1472 (7282) | 19486 (86364) | 1428 (8546) |
+| `await` of the call of an async function that does not await | 1292 (6118) | 25639 (115957) | 1525 (8981) |
+| `await` of a call that throws, in `try` | 1676 (5516) | 16722 (73713) | 920 (5274) |
+
+300,000 async calls that wait at the same time, each with an array, take 306 MB instead of 772 MB, and 2,668 instead of 12,159 million cycles.
 
 What limits the rest:
 
@@ -996,6 +1039,10 @@ What limits the rest:
 - **Arguments objects** take 2.3 to 2.5 times as long as in qjs if nothing is mirrored, and 5 to 7.5 times if it is. The mirrored case also makes a record for the parameters.
 - **Private accessors** call their function through native code, like accessors of properties.
 - **Assignments to `super.a`** take the general path with a receiver. They are rare.
+- **Creating a generator** takes twice as long as in qjs. It is three allocations, for the object, the coroutine and the registers, and an entry in the list of the realm, because a stopped function can be part of a cycle. A profile shows reference counting and `malloc` at the top. This also decides spread, patterns and short loops over new generators.
+- **`next()` called by a script** takes 1.2 times as long, for the result object. A loop makes none.
+- **A pipeline of generators** takes 1.2 times as long. About a quarter of the time is the two copies of the registers and the code that enters and leaves a frame. Resuming on registers in the heap would save the copies.
+- **Errors that go through `await`** take 1.8 times as long, with the same number of instructions. The list of unhandled rejections holds promises weakly, and the functions of the Swift runtime for weak references are at the top of a profile.
 
 Sections of `agent/js-bench` that changed, best of six rounds at two positions of the native stack, thousand cycles (thousand instructions):
 
@@ -1010,10 +1057,22 @@ Sections of `agent/js-bench` that changed, best of six rounds at two positions o
 | `classes/method-calls` | 306 (1690) | 380 (1994) | 402 (1746) |
 | `classes/define-classes` | 1408 (6082) | 1691 (7231) | 473 (2357) |
 | `classes/prototypes` | 1280 (6883) | 1382 (7071) | 563 (2687) |
+| `collections/generators` | 210 (1205) | 9057 (45693) | 230 (964) |
+| `collections/generator-pipeline` | 172 (810) | 6938 (31526) | 195 (684) |
+| `collections/yield-star-chain` | 590 (2803) | 4643 (19660) | 452 (1660) |
+| `async/async-sync-body` | 188 (702) | 42430 (245298) | 815 (2271) |
+| `async/async-no-await` | 980 (4972) | 7921 (36143) | 1174 (6848) |
+| `async/await-loop` | 493 (2437) | 9776 (46411) | 607 (3620) |
+| `async/await-values` | 134 (836) | 12732 (60345) | 844 (5033) |
+| `async/async-errors` | 608 (2634) | 7956 (34419) | 640 (3208) |
+| `async/async-generators` | 6442 (29174) | 7566 (33567) | 786 (4838) |
+| `async/promise-chains` | 2583 (12362) | 2616 (12529) | 568 (3278) |
 
-The other sections are within 5% of before; `objects/property-writes` and `async/async-no-await` took 7% and 5% more cycles in this round with the same instructions, and were level in two more. `js.construct-fields` takes 0.82 times as long as before, and the other `js.*` workloads are within 5%. Over all sections we take 0.53 times the cycles of qjs and 0.25 times those of node --jitless.
+The rows down to `classes/prototypes` were measured after step 5, the others after step 7. The other sections are within 5% of the shell before this change, except `objects/computed-keys`, which took 8% more cycles in one round with fewer instructions. Over all sections we take 1.30 times the cycles of qjs, 1.96 times before this change, and 3.05 times those of node --jitless. 36 of 83 sections are at least level with qjs. `async/async-generators` waits for step 8. `async/promise-chains` is the time of `then` itself, whose reactions are calls through native code.
 
-Scripts that run once, whole load, best of five, million cycles (million instructions): 6,000 functions in a function 1691 (6487), before 1691 (6455); the same at the top level 1668 (6241), before 1662 (6205); 3,000 classes in functions 1035 (3716), before 1031 (3709); the same at the top level 753 (2757), before 793 (2932).
+Scripts that run once, whole load, million instructions, now and before: 6,000 functions in a function 6254 and 6470, the same at the top level 6084 and 6250, 3,000 classes in functions 3691 and 3674, 6,000 async functions that are called once 7514 and 7487. The lists of the assembler start with room for a function of a usual size, which took 2 to 4% off, and cycles follow the instructions within the noise.
+
+6,000 generators that run once take 6563 instead of 5631 million instructions. Compiling one takes about three times the instructions of running its body once in the tree, and it takes a few more runs to pay for that. The evaluator would have to stay to avoid this. About a quarter of the time of the compiler goes to `JSFunctionNames`, which hashes every name of a function.
 
 ### 4.1 Data structures
 
