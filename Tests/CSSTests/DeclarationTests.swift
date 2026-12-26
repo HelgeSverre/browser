@@ -2378,4 +2378,31 @@ struct DeclarationTests {
             #expect(!StyleSheet.supports("position-area: \(invalid)"), "position-area: \(invalid)")
         }
     }
+
+    @Test("text-emphasis-skip validates keywords and combinations")
+    func textEmphasisSkipValidation() {
+        for valid in [
+            "none",
+            "spaces",
+            "punctuation",
+            "symbols",
+            "narrow",
+            "spaces punctuation",
+            "punctuation spaces",
+            "spaces punctuation symbols narrow",
+            "SYMBOLS NARROW",
+        ] {
+            #expect(StyleSheet.supports("text-emphasis-skip: \(valid)"), "text-emphasis-skip: \(valid)")
+        }
+        for invalid in [
+            "",
+            "none spaces",
+            "spaces spaces",
+            "all",
+            "invalid",
+            "punctuation none",
+        ] {
+            #expect(!StyleSheet.supports("text-emphasis-skip: \(invalid)"), "text-emphasis-skip: \(invalid)")
+        }
+    }
 }

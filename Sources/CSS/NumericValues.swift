@@ -310,7 +310,7 @@ enum CSSPropertyValue {
             return serializedCSSString(string.value)
         case "text-decoration", "text-decoration-line", "text-decoration-style",
             "text-decoration-thickness", "text-decoration-skip-ink",
-            "text-emphasis", "text-emphasis-style", "text-emphasis-position",
+            "text-emphasis", "text-emphasis-style", "text-emphasis-position", "text-emphasis-skip",
             "text-box", "text-box-trim", "text-box-edge",
             "text-align", "text-align-last",
             "text-justify", "text-indent", "text-transform",
@@ -655,7 +655,7 @@ enum CSSPropertyValue {
         "overflow-wrap", "word-break", "line-break", "hyphens", "hyphenate-character",
         "hyphenate-limit-chars",
         "text-decoration-line", "text-decoration-style", "text-decoration-thickness",
-        "text-emphasis-style", "text-emphasis-position",
+        "text-emphasis-style", "text-emphasis-position", "text-emphasis-skip",
         "text-align",
         "text-align-last", "text-justify", "text-indent", "text-transform",
         "-webkit-line-clamp", "-webkit-box-orient", "-webkit-box-pack", "-webkit-box-align",
