@@ -1,7 +1,7 @@
 extension WebAssemblyValue {
     var isNull: Bool {
         switch self {
-        case .function(nil), .external(nil), .gc(nil): true
+        case .function(nil), .external(nil), .gc(nil), .exception(nil): true
         default: false
         }
     }
@@ -9,6 +9,7 @@ extension WebAssemblyValue {
         switch types.top(heap) {
         case .function: .function(nil)
         case .external: .external(nil)
+        case .exception: .exception(nil)
         default: .gc(nil)
         }
     }
@@ -19,7 +20,8 @@ extension WebAssemblyValue {
             switch self {
             case .function: return types.top(ref.heapType) == .function
             case .external: return types.top(ref.heapType) == .external
-            default: return types.top(ref.heapType) == .any || types.top(ref.heapType) == .exception
+            case .exception: return types.top(ref.heapType) == .exception
+            default: return types.top(ref.heapType) == .any
             }
         }
         switch self {
@@ -36,6 +38,7 @@ extension WebAssemblyValue {
             }
             return false
         case .i31: return types.subtype(.i31, ref.heapType)
+        case .exception: return types.subtype(.exception, ref.heapType)
         case .external: return ref.heapType == .external
         case .any: return ref.heapType == .any
         default: return false
