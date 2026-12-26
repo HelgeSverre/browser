@@ -212,15 +212,55 @@ enum CSSPropertyValue {
         guard !input.utf8.contains(where: { $0 < 9 || $0 == 11 || (14...31).contains($0) || $0 == 127 })
         else { return nil }
         var input = input
-        let isInset = name == "top" || name == "right" || name == "bottom" || name == "left"
-        if isInset, input.utf8.contains(0x28), let anchor = CSSAnchorFunction.normalized(input) {
-            return anchor
-        }
-        let isSizing =
-            name == "width" || name == "height" || name == "min-width" || name == "max-width"
-            || name == "min-height" || name == "max-height"
-        if isSizing, input.utf8.contains(0x28), let anchorSize = CSSAnchorSizeFunction.normalized(input) {
-            return anchorSize
+        if input.utf8.contains(0x28), CSSAnchorExpression.containsAnchorReference(input) {
+            let allowAnchor = CSSAnchorExpression.allowsAnchor(for: name)
+            let allowAnchorSize = CSSAnchorExpression.allowsAnchorSize(for: name)
+            guard allowAnchor || allowAnchorSize else { return nil }
+            if let anchor = CSSAnchorFunction.normalized(input) {
+                return allowAnchor ? anchor : nil
+            }
+            if let anchorSize = CSSAnchorSizeFunction.normalized(
+                input,
+                allowNegativeFallback: !CSSAnchorExpression.isSizingProperty(name)
+            ) {
+                return allowAnchorSize ? anchorSize : nil
+            }
+            if CSSAnchorExpression.isShorthand(name) {
+                guard
+                    let prepared = CSSAnchorExpression.prepare(
+                        input,
+                        allowAnchor: allowAnchor,
+                        allowAnchorSize: allowAnchorSize,
+                        allowNegativeAnchorSizeFallback: true
+                    )
+                else { return nil }
+                if CSSMathReduction.containsMathFunction(prepared.probe) {
+                    guard
+                        CSSMathReduction.reduce(
+                            prepared.probe,
+                            for: name,
+                            lengths: CSSMathContext().lengths
+                        ) != nil
+                    else { return nil }
+                }
+                return prepared.normalized
+            }
+            guard !serializesOwnMath.contains(name),
+                CSSMathReduction.containsMathFunction(input),
+                let prepared = CSSAnchorExpression.prepare(
+                    input,
+                    allowAnchor: allowAnchor,
+                    allowAnchorSize: allowAnchorSize,
+                    allowNegativeAnchorSizeFallback: true
+                ),
+                let mathProbe = mathFunction(prepared.probe),
+                CSSMathReduction.reduce(
+                    mathProbe,
+                    for: name,
+                    lengths: CSSMathContext().lengths
+                ) != nil
+            else { return nil }
+            return prepared.normalized
         }
         if !serializesOwnMath.contains(name), CSSMathReduction.containsMathFunction(input) {
             // The plain value has to match the grammar, but script reads the specified calculation.

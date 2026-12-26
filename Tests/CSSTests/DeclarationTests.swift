@@ -2613,6 +2613,68 @@ struct DeclarationTests {
         }
     }
 
+    @Test("anchor() and anchor-size() validate inside CSS math functions and on inset/margin properties")
+    func anchorFunctionsInMathAndInsetMargin() {
+        for (property, input, expected) in [
+            ("top", "calc(anchor(bottom) + 8px)", "calc(anchor(bottom) + 8px)"),
+            ("left", "calc(anchor(right --tip) + 4px)", "calc(anchor(--tip right) + 4px)"),
+            ("top", "min(anchor(bottom), 120px)", "min(anchor(bottom), 120px)"),
+            ("right", "max(anchor(left) - 10px, 0px)", "max(anchor(left) - 10px, 0px)"),
+            (
+                "top",
+                "clamp(10px, anchor(center) - anchor-size(height) / 2, 100% - 40px)",
+                "clamp(10px, anchor(center) - anchor-size(height) / 2, 100% - 40px)"
+            ),
+            ("top", "anchor-size(height)", "anchor-size(height)"),
+            ("left", "anchor-size(width --tip, -10px)", "anchor-size(--tip width, -10px)"),
+            ("top", "calc(anchor-size(height) * 2 + 4px)", "calc(anchor-size(height) * 2 + 4px)"),
+            ("margin-left", "anchor-size(width)", "anchor-size(width)"),
+            ("margin-top", "anchor-size(--tip height, -6px)", "anchor-size(--tip height, -6px)"),
+            ("margin-left", "calc(anchor-size(width) / 2 + 4px)", "calc(anchor-size(width) / 2 + 4px)"),
+            ("margin-bottom", "min(anchor-size(height), 40px)", "min(anchor-size(height), 40px)"),
+            ("width", "calc(anchor-size(width) + 16px)", "calc(anchor-size(width) + 16px)"),
+            (
+                "height", "clamp(20px, anchor-size(--tip height, 40px), 120px)",
+                "clamp(20px, anchor-size(--tip height, 40px), 120px)"
+            ),
+            (
+                "inset", "calc(anchor(top) + 4px) anchor-size(width)",
+                "calc(anchor(top) + 4px) anchor-size(width)"
+            ),
+            (
+                "margin", "anchor-size(height) calc(anchor-size(width) / 2)",
+                "anchor-size(height) calc(anchor-size(width) / 2)"
+            ),
+        ] {
+            #expect(StyleSheet.supports("\(property): \(input)"), "\(property): \(input)")
+            #expect(CSSParser.normalizedValue(input, for: property) == expected, "\(property): \(input)")
+        }
+
+        for (property, invalid) in [
+            ("width", "calc(anchor(bottom) + 8px)"),
+            ("margin-left", "anchor(left)"),
+            ("margin-left", "calc(anchor(left) + 8px)"),
+            ("margin", "anchor(top)"),
+            ("padding-left", "anchor-size(width)"),
+            ("padding-left", "calc(anchor-size(width) + 4px)"),
+            ("font-size", "calc(anchor-size(width) + 4px)"),
+            ("top", "calc(anchor(foo) + 8px)"),
+            ("top", "calc(anchor(bottom, red) + 8px)"),
+            ("top", "calc(anchor(bottom) * anchor(top))"),
+            ("top", "calc(anchor(bottom) + 10)"),
+            ("top", "calc(anchor(bottom) + 2deg)"),
+            ("top", "calc(anchor(bottom) + 8px) extra"),
+            ("top", "anchor(bottom) + 8px"),
+            ("top", "anchor(bottom, calc(anchor(top) + 4px))"),
+            ("width", "calc(anchor-size(left) + 8px)"),
+            ("margin-left", "calc(anchor-size(width) * anchor-size(height))"),
+            ("margin-left", "calc(anchor-size(width) + 5)"),
+        ] {
+            #expect(!StyleSheet.supports("\(property): \(invalid)"), "\(property): \(invalid)")
+            #expect(CSSParser.normalizedValue(invalid, for: property) == nil, "\(property): \(invalid)")
+        }
+    }
+
     @Test("text-emphasis-skip validates keywords and combinations")
     func textEmphasisSkipValidation() {
         for valid in [

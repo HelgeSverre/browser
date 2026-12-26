@@ -21,6 +21,20 @@ enum CSSMathReduction {
         // One value is an angle. Only the axis in front of an angle has numbers.
         let slot: Slot? =
             property == "rotate" && splitWhitespace(value).count == 1 ? .angle : slots[property]
+        if CSSAnchorExpression.containsAnchorReference(value) {
+            let allowAnchor = CSSAnchorExpression.allowsAnchor(for: property)
+            let allowAnchorSize = CSSAnchorExpression.allowsAnchorSize(for: property)
+            guard allowAnchor || allowAnchorSize,
+                let prepared = CSSAnchorExpression.prepare(
+                    value,
+                    allowAnchor: allowAnchor,
+                    allowAnchorSize: allowAnchorSize,
+                    allowNegativeAnchorSizeFallback: true
+                ),
+                let checked = reduce(prepared.probe, slot: slot ?? .any, lengths: lengths)
+            else { return nil }
+            return Result(text: prepared.normalized, isRelative: checked.isRelative)
+        }
         return reduce(value, slot: slot ?? .any, lengths: lengths)
     }
 
