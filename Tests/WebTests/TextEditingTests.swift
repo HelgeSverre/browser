@@ -1014,4 +1014,186 @@ import Testing
         #expect(dm.textContent == "ok")
         #expect(page.diagnostics.isEmpty)
     }
+
+    @Test func execCommandSupportsEditingUndoRedoFormattingAndQueries() async throws {
+        let page = Page(
+            html: """
+                <div id="host" contenteditable="true"></div>
+                <textarea id="area">ab</textarea>
+                <script></script>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        let scripts = try #require(page.scripts)
+
+        // Support/enabled queries with nothing editable focused.
+        let initial = try scripts.context.evaluate(
+            """
+            [
+              document.queryCommandSupported('insertText'),
+              document.queryCommandSupported('INSERTLINEBREAK'),
+              document.queryCommandSupported('delete'),
+              document.queryCommandSupported('forwardDelete'),
+              document.queryCommandSupported('undo'),
+              document.queryCommandSupported('redo'),
+              document.queryCommandSupported('bold'),
+              document.queryCommandSupported('italic'),
+              document.queryCommandSupported('underline'),
+              document.queryCommandSupported('strikethrough'),
+              document.queryCommandSupported('copy'),
+              document.queryCommandSupported('cut'),
+              document.queryCommandSupported('selectAll'),
+              document.queryCommandSupported('nonExistentCommand'),
+              document.queryCommandEnabled('insertText'),
+              document.queryCommandEnabled('bold'),
+              document.execCommand('insertText', false, 'nope')
+            ].join('|')
+            """
+        ).description
+        #expect(
+            initial
+                == "true|true|true|true|true|true|true|true|true|true|true|true|true|false|false|false|false"
+        )
+
+        // Focus contenteditable host and exercise insertText, insertLineBreak, delete, forwardDelete, undo, redo.
+        let editing = try scripts.context.evaluate(
+            """
+            (() => {
+              const host = document.getElementById('host');
+              host.focus();
+              const events = [];
+              host.addEventListener('beforeinput', e => events.push('before:' + e.inputType));
+              host.addEventListener('input', e => events.push('input:' + e.inputType));
+
+              const enabled = [
+                document.queryCommandEnabled('insertText'),
+                document.queryCommandEnabled('insertLineBreak'),
+                document.queryCommandEnabled('bold'),
+                document.queryCommandEnabled('undo'),
+              ].join(',');
+
+              const r1 = document.execCommand('insertText', false, 'hi');
+              const r2 = document.execCommand('insertLineBreak');
+              const afterBreak = host.innerHTML;
+              const r3 = document.execCommand('delete');
+              const afterBack = host.innerHTML;
+              const r4 = document.execCommand('forwardDelete');
+              const afterFwd = host.innerHTML;
+              const r5 = document.execCommand('undo');
+              const afterUndo1 = host.innerHTML;
+              const r6 = document.execCommand('undo');
+              const afterUndo2 = host.innerHTML;
+              const r7 = document.execCommand('redo');
+              const afterRedo = host.innerHTML;
+
+              // Cancelable beforeinput prevents mutation and returns false.
+              let canceled = false;
+              const blocker = e => { if (e.inputType === 'insertText') { e.preventDefault(); canceled = true; } };
+              host.addEventListener('beforeinput', blocker);
+              const blockedResult = document.execCommand('insertText', false, 'X');
+              host.removeEventListener('beforeinput', blocker);
+              const afterBlocked = host.innerHTML;
+
+              return [
+                enabled, r1, r2, afterBreak, r3, afterBack, r4, afterFwd,
+                r5, afterUndo1, r6, afterUndo2, r7, afterRedo,
+                canceled, blockedResult, afterBlocked,
+              ].join('|');
+            })()
+            """
+        ).description
+        #expect(
+            editing
+                == "true,true,true,true|true|true|hi<br>|true|hi|true|i|true|hi|true|hi<br>|true|hi|true|false|hi"
+        )
+
+        // Exercise inline formatting toggles (wrap, queryCommandState, unwrap, partial unwrap) + undo.
+        let formatting = try scripts.context.evaluate(
+            """
+            (() => {
+              const host = document.getElementById('host');
+              host.innerHTML = 'hello';
+              const sel = getSelection();
+              const range = document.createRange();
+              range.selectNodeContents(host);
+              sel.removeAllRanges();
+              sel.addRange(range);
+
+              const s0 = document.queryCommandState('bold');
+              const b1 = document.execCommand('bold');
+              const htmlBold = host.innerHTML;
+              const s1 = document.queryCommandState('bold');
+              const i1 = document.execCommand('italic');
+              const htmlBoldItalic = host.innerHTML;
+              const sBoldItalic = document.queryCommandState('bold') + ',' + document.queryCommandState('italic');
+              const u1 = document.execCommand('underline');
+              const sUnder = document.queryCommandState('underline');
+              const st1 = document.execCommand('strikethrough');
+              const sStrike = document.queryCommandState('strikethrough');
+              const htmlAll = host.innerHTML;
+
+              // Toggle strikethrough back off via unwrap.
+              const b2 = document.execCommand('strikethrough');
+              const sStrikeAfter = document.queryCommandState('strikethrough');
+
+              // Undo restores wrapped element.
+              document.execCommand('undo');
+              const htmlStrikeUndone = host.innerHTML;
+
+              // Partial unwrap inside <b>hello</b>.
+              host.innerHTML = '<b>hello</b>';
+              const text = host.firstChild.firstChild;
+              const partial = document.createRange();
+              partial.setStart(text, 1);
+              partial.setEnd(text, 4);
+              sel.removeAllRanges();
+              sel.addRange(partial);
+              const partialResult = document.execCommand('bold');
+              const partialHTML = host.innerHTML;
+              const partialState = document.queryCommandState('bold');
+
+              return [
+                s0, b1, htmlBold, s1, i1, htmlBoldItalic, sBoldItalic,
+                u1, sUnder, st1, sStrike, htmlAll,
+                b2, sStrikeAfter, htmlStrikeUndone,
+                partialResult, partialHTML, partialState,
+              ].join('|');
+            })()
+            """
+        ).description
+        #expect(
+            formatting
+                == [
+                    "false", "true", "<b>hello</b>", "true",
+                    "true", "<b><i>hello</i></b>", "true,true",
+                    "true", "true", "true", "true", "<b><i><u><s>hello</s></u></i></b>",
+                    "true", "false", "<b><i><u><s>hello</s></u></i></b>",
+                    "true", "<b>h</b>ell<b>o</b>", "false",
+                ].joined(separator: "|")
+        )
+
+        // Textarea supports insertText, insertLineBreak, delete, forwardDelete; rejects bold.
+        let control = try scripts.context.evaluate(
+            """
+            (() => {
+              const area = document.getElementById('area');
+              area.focus();
+              area.setSelectionRange(2, 2);
+              const okInsert = document.execCommand('insertText', false, 'c');
+              const okBreak = document.execCommand('insertLineBreak');
+              const okBold = document.execCommand('bold');
+              const val1 = area.value;
+              const okDel = document.execCommand('delete');
+              area.setSelectionRange(0, 0);
+              const okFwd = document.execCommand('forwardDelete');
+              return [okInsert, okBreak, okBold, JSON.stringify(val1), okDel, okFwd, area.value].join('|');
+            })()
+            """
+        ).description
+        #expect(control == #"true|true|false|"abc\n"|true|true|bc"#)
+        #expect(page.diagnostics.isEmpty)
+    }
 }
