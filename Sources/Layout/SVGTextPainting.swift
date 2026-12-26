@@ -218,7 +218,7 @@ extension SVGRenderer {
 }
 
 extension SVGTextLayout {
-    fileprivate func outline(of glyphs: [Glyph]) -> CGPath {
+    func outline(of glyphs: [Glyph]) -> CGPath {
         let path = CGMutablePath()
         for glyph in glyphs {
             let character = characters[glyph.character]
