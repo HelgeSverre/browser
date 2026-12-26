@@ -17,61 +17,58 @@ struct ScopingAndHeadingSelectorTests {
         body.append(wrapper)
         wrapper.append(host)
 
-        let shadow = try #require(host.attachShadow(mode: .open))
-        let styleNode = Node(tag: "style")
-        styleNode.append(
-            Node(
-                text: """
-                    :host-context(.theme-dark) { color: rgb(1, 2, 3); }
-                    :host-context([data-mode="compact"]) .inner { margin-left: 12px; }
-                    :host-context(my-card.featured) { padding-top: 8px; }
-                    :host-context(.missing) { padding-bottom: 99px; }
-                    """
-            )
-        )
+        let shadow = try #require(host.attachShadow(.init(mode: .open)))
         let inner = Node(tag: "div", attributes: ["class": "inner"])
-        shadow.append(styleNode)
+        let innerHost = Node(tag: "sub-badge")
         shadow.append(inner)
+        inner.append(innerHost)
 
-        let sheet = StyleSheet(
+        let innerShadow = try #require(innerHost.attachShadow(.init(mode: .open)))
+
+        let docSheet = StyleSheet(
             """
             :host-context(.theme-dark) { background-color: rgb(9, 9, 9); }
             """,
-            document: doc
+            viewportWidth: 800
         )
+        let hostShadowSheet = StyleSheet(
+            """
+            :host-context(.theme-dark) { color: rgb(1, 2, 3); }
+            :host-context([data-mode="compact"]) .inner { margin-left: 12px; }
+            :host-context(my-card.featured) { padding-top: 8px; }
+            :host-context(.missing) { padding-bottom: 99px; }
+            """,
+            viewportWidth: 800
+        )
+        let nestedShadowSheet = StyleSheet(
+            """
+            :host-context(.inner) { margin-top: 4px; }
+            :host-context(.theme-dark) { margin-bottom: 6px; }
+            """,
+            viewportWidth: 800
+        )
+        let scoped = docSheet.withShadowSheets([
+            ObjectIdentifier(shadow): hostShadowSheet,
+            ObjectIdentifier(innerShadow): nestedShadowSheet,
+        ])
 
         // Shadow stylesheet rules match the shadow host and its shadow descendants.
-        let hostStyle = sheet.style(for: host)
+        let hostStyle = scoped.style(for: host)
         #expect(hostStyle["color"] == "rgb(1, 2, 3)")
         #expect(hostStyle["padding-top"] == "8px")
         #expect(hostStyle["padding-bottom"] == nil)
         // Document-level :host-context() must never match outside a shadow tree.
         #expect(hostStyle["background-color"] == nil)
 
-        let innerStyle = sheet.style(for: inner)
+        let innerStyle = scoped.style(for: inner)
         #expect(innerStyle["margin-left"] == "12px")
 
         // Non-host elements in light DOM never match :host-context().
-        let bodyStyle = sheet.style(for: body)
+        let bodyStyle = scoped.style(for: body)
         #expect(bodyStyle["background-color"] == nil)
 
         // Nested shadow tree: inner shadow host sees outer shadow elements and outer light ancestors.
-        let innerHost = Node(tag: "sub-badge")
-        inner.append(innerHost)
-        let innerShadow = try #require(innerHost.attachShadow(mode: .open))
-        let innerStyleEl = Node(tag: "style")
-        innerStyleEl.append(
-            Node(
-                text: """
-                    :host-context(.inner) { margin-top: 4px; }
-                    :host-context(.theme-dark) { margin-bottom: 6px; }
-                    """
-            )
-        )
-        innerShadow.append(innerStyleEl)
-
-        let nestedSheet = StyleSheet("", document: doc)
-        let subStyle = nestedSheet.style(for: innerHost)
+        let subStyle = scoped.style(for: innerHost)
         #expect(subStyle["margin-top"] == "4px")
         #expect(subStyle["margin-bottom"] == "6px")
 
@@ -97,8 +94,9 @@ struct ScopingAndHeadingSelectorTests {
         body.append(sibling)
         section.append(target)
 
-        let selector = try #require(ElementSelector(":target-within"))
-        #expect(selector.userActions.contains(.target))
+        let selector = try #require(ElementSelector(validating: ":target-within"))
+        let sheet = StyleSheet(":target-within { color: red }", viewportWidth: 800)
+        #expect(sheet.userActions.contains(.target))
 
         // No target yet.
         #expect(!selector.matches(target))
@@ -116,7 +114,7 @@ struct ScopingAndHeadingSelectorTests {
         // Shadow DOM: target inside a shadow tree makes shadow wrapper and host match :target-within.
         let host = Node(tag: "div")
         body.append(host)
-        let shadow = try #require(host.attachShadow(mode: .open))
+        let shadow = try #require(host.attachShadow(.init(mode: .open)))
         let shadowWrap = Node(tag: "div")
         let shadowTarget = Node(tag: "span", attributes: ["id": "deep"])
         shadow.append(shadowWrap)
@@ -154,7 +152,7 @@ struct ScopingAndHeadingSelectorTests {
         body.append(svgH1)
 
         // :heading matches h1-h6 in HTML namespace only.
-        let anyHeading = try #require(ElementSelector(":heading"))
+        let anyHeading = try #require(ElementSelector(validating: ":heading"))
         for heading in headings {
             #expect(anyHeading.matches(heading), "\(heading.tag)")
         }
@@ -163,20 +161,20 @@ struct ScopingAndHeadingSelectorTests {
         #expect(!anyHeading.matches(svgH1))
 
         // :heading(<An+B>#) matches exact levels, odd/even, and comma-separated lists.
-        let oddHeading = try #require(ElementSelector(":heading(odd)"))
+        let oddHeading = try #require(ElementSelector(validating: ":heading(odd)"))
         #expect(headings.filter { oddHeading.matches($0) }.map(\.tag) == ["h1", "h3", "h5"])
 
-        let evenHeading = try #require(ElementSelector(":heading(2n)"))
+        let evenHeading = try #require(ElementSelector(validating: ":heading(2n)"))
         #expect(headings.filter { evenHeading.matches($0) }.map(\.tag) == ["h2", "h4", "h6"])
 
-        let topThree = try #require(ElementSelector(":heading(-n+3)"))
+        let topThree = try #require(ElementSelector(validating: ":heading(-n+3)"))
         #expect(headings.filter { topThree.matches($0) }.map(\.tag) == ["h1", "h2", "h3"])
 
-        let multi = try #require(ElementSelector(":heading(1, 4, 6)"))
+        let multi = try #require(ElementSelector(validating: ":heading(1, 4, 6)"))
         #expect(headings.filter { multi.matches($0) }.map(\.tag) == ["h1", "h4", "h6"])
 
         // Syntactically valid out-of-range An+B parses cleanly and matches nothing.
-        let outOfRange = try #require(ElementSelector(":heading(7)"))
+        let outOfRange = try #require(ElementSelector(validating: ":heading(7)"))
         #expect(headings.allSatisfy { !outOfRange.matches($0) })
 
         // Canonical serialization & CSS.supports("selector(...)").
@@ -198,7 +196,7 @@ struct ScopingAndHeadingSelectorTests {
             ":heading(1 2)",
             ":heading(2n+1 of .title)",
         ] {
-            #expect(ElementSelector(invalid) == nil, "\(invalid)")
+            #expect(ElementSelector(validating: invalid) == nil, "\(invalid)")
             #expect(ElementSelector.serialized(invalid) == nil, "\(invalid)")
             #expect(!StyleSheet.supports("selector(\(invalid))"), "\(invalid)")
         }
