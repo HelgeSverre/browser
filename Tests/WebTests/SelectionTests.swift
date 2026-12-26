@@ -217,6 +217,7 @@ import Testing
                 <p id=a>Hello brave world. Second sentence.</p>
                 <p id=b>Line <b>two</b> here</p>
                 <div id=c>x<br>y</div>
+                <p id=d>one <span style="display:inline-block">two</span> three</p>
                 <script>
                   const s = getSelection();
                   const a = document.getElementById("a").firstChild;
@@ -255,6 +256,11 @@ import Testing
                   step("extend", "forward", "line");
                   step("extend", "backward", "documentboundary");
                   step("extend", "forward", "sentenceboundary");
+                  const d = document.getElementById("d");
+                  s.collapse(d.firstChild, 1);
+                  step("move", "forward", "lineboundary");
+                  step("move", "backward", "lineboundary");
+                  step("extend", "forward", "line");
                   const before = at();
                   s.modify("bogus", "forward", "character");
                   s.modify("move", "sideways", "character");
@@ -276,7 +282,7 @@ import Testing
         #expect(page.diagnostics.isEmpty)
         #expect(
             page.title
-                == "a:1|a:2|a:1|a:5|a:11/forward[ brave]|a:10/forward[ brav]|a:5|a:18|a:35|a:19|a:0|a:35|b:3|a:3|B:2|a:35|c:1|a:0|c:0|b:5/forward[ence. Line two here]|a:0/backward[Hello brave world. Second sent]|a:18/backward[ Second sent]|true|0|true"
+                == "a:1|a:2|a:1|a:5|a:11/forward[ brave]|a:10/forward[ brav]|a:5|a:18|a:35|a:19|a:0|a:35|b:3|a:3|B:2|a:35|d:6|a:0|c:0|b:5/forward[ence. Line two here]|a:0/backward[Hello brave world. Second sent]|a:18/backward[ Second sent]|d:6|d:0|d:6/forward[one two three]|true|0|true"
         )
     }
 }

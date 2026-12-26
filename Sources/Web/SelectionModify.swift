@@ -29,12 +29,16 @@ struct SelectionTextModel {
         // A text node of collapsible white space, kept only if inline content follows it.
         var pendingBlank: Node?
         var work = root.children.reversed().map(Work.visit)
+        /// Whether an element with this `display` starts and ends a line. The outer display type
+        /// of `inline-block` and the other `inline-*` keywords, and of two-value forms that begin
+        /// with `inline`, is inline.
         func isBlockLevel(_ display: String) -> Bool {
-            switch display {
+            let outer = display.split(separator: " ").first.map(String.init) ?? display
+            switch outer {
             case "inline", "contents", "ruby", "ruby-text", "table-cell", "table-column",
                 "table-column-group":
-                false
-            default: true
+                return false
+            default: return !outer.hasPrefix("inline-")
             }
         }
         while let item = work.popLast() {
