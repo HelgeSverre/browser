@@ -38,7 +38,13 @@ struct SFTPClientTests {
         #expect(path == Data("/home/".utf8))
         #expect(listing.entries.map(\.name) == [Data("file".utf8), Data("sub".utf8)])
         #expect(listing.entries.map(\.kind) == [.file, .directory])
-        #expect(listing.entries.map(\.modified) == ["1970-01-01 00:01", "1970-01-01 00:01"])
+        #expect(listing.entries.allSatisfy { $0.modified == .instant(Date(timeIntervalSince1970: 60)) })
+        #expect(listing.entries.map(\.mode) == [0o644, 0o755])
+        // Only the line for people has names. The numbers stand in when a server leaves it out.
+        #expect(listing.entries.map(\.owner) == ["owner", "501"])
+        #expect(listing.entries.map(\.group) == ["group", "20"])
+        // The protocol reports no rights, and the mode does not decide them.
+        #expect(listing.entries.allSatisfy { $0.access == .unknown })
     }
 
     @Test func aWrongPasswordAndAMissingFileAreToldApart() async throws {
@@ -268,8 +274,10 @@ private final class SSHServer: ByteStream, @unchecked Sendable {
             }
         }
         func attributes(_ writer: inout SSHWriter, isDirectory: Bool) {
-            writer.uint32(1 | 4 | 8)
+            writer.uint32(1 | 2 | 4 | 8)
             writer.uint64(isDirectory ? 0 : UInt64(file.count))
+            writer.uint32(501)
+            writer.uint32(20)
             writer.uint32(isDirectory ? 0o040755 : 0o100644)
             writer.uint32(60)
             writer.uint32(60)
@@ -300,7 +308,7 @@ private final class SSHServer: ByteStream, @unchecked Sendable {
                 $0.uint32(2)
                 for name in ["file", "sub"] {
                     $0.string(name)
-                    $0.string("")
+                    $0.string(name == "file" ? "-rw-r--r-- 1 owner group 0 Jan 1 1970 file" : "")
                     attributes(&$0, isDirectory: name == "sub")
                 }
             }

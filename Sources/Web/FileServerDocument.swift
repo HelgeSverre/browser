@@ -38,7 +38,7 @@ enum FileServerDocument {
                     entry.kind == .directory ? name + "/" : name,
                     address.url(of: entry),
                     entry.size.map { $0.formatted(.byteCount(style: .file)) } ?? "",
-                    entry.modified ?? ""
+                    entry.modified?.text ?? ""
                 )
             )
         }
