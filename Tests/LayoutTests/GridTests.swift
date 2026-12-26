@@ -2571,6 +2571,159 @@ struct GridTests {
         #expect(try frame("a", in: autoDoc, res: autoRes) == CGRect(x: 70, y: 40, width: 30, height: 20))
     }
 
+    @Test(
+        "RTL and opposite-direction column subgrids align MBP, tracks, line names, areas, and intrinsic sizing"
+    )
+    func rtlAndOppositeDirectionSubgrids() throws {
+        func render(_ html: String, css: String) -> (Node, LayoutResult) {
+            let document = HTMLParser.parse("<body>\(html)</body>")
+            let result = LayoutEngine.render(
+                document,
+                css: "body{margin:0}\n" + css,
+                viewport: CGSize(width: 400, height: 300)
+            )
+            return (document, result)
+        }
+        func frame(_ id: String, in doc: Node, res: LayoutResult) throws -> CGRect {
+            let node = try #require(doc.descendants.first { $0["id"] == id })
+            return try #require(res.frames[ObjectIdentifier(node)])
+        }
+
+        // 1. RTL parent + RTL subgrid with asymmetric right/left padding aligns internal grid line with parent.
+        let (rtlSameDoc, rtlSameRes) = render(
+            """
+            <main id=p>
+              <div id=ref0></div><div id=ref1></div>
+              <section id=s><div id=c0></div><div id=c1></div></section>
+            </main>
+            """,
+            css: """
+                #p{display:grid;direction:rtl;width:300px;grid-template-columns:100px 200px;grid-template-rows:20px 20px}
+                #s{display:grid;grid-column:1 / 3;grid-row:2;grid-template-columns:subgrid;padding-right:30px;padding-left:10px}
+                div{height:20px}
+                """
+        )
+        // Parent RTL tracks: track 0 = [200..300] (100px), track 1 = [0..200] (200px).
+        // Subgrid subtracts padding-right(30) from track 0 -> [200..270] (70px),
+        // and padding-left(10) from track 1 -> [10..200] (190px).
+        #expect(
+            try frame("ref0", in: rtlSameDoc, res: rtlSameRes) == CGRect(x: 200, y: 0, width: 100, height: 20)
+        )
+        #expect(
+            try frame("ref1", in: rtlSameDoc, res: rtlSameRes) == CGRect(x: 0, y: 0, width: 200, height: 20)
+        )
+        #expect(
+            try frame("c0", in: rtlSameDoc, res: rtlSameRes) == CGRect(x: 200, y: 20, width: 70, height: 20)
+        )
+        #expect(
+            try frame("c1", in: rtlSameDoc, res: rtlSameRes) == CGRect(x: 10, y: 20, width: 190, height: 20)
+        )
+
+        // 2. Opposite direction (LTR parent + RTL subgrid): reverses tracks, lineNames, and swaps area -start/-end.
+        let (oppDoc, oppRes) = render(
+            """
+            <main id=p>
+              <section id=s>
+                <div id=t0></div>
+                <div id=t1></div>
+                <div id=t2></div>
+                <div id=by-line></div>
+                <div id=by-area></div>
+                <div id=by-area-start></div>
+              </section>
+            </main>
+            """,
+            css: """
+                #p{
+                  display:grid;direction:ltr;width:300px;
+                  grid-template-columns:[p0] 50px [p1] 100px [p2] 150px [p3];
+                  grid-template-areas:"card card side";
+                }
+                #s{
+                  display:grid;direction:rtl;grid-column:1 / 4;
+                  grid-template-columns:subgrid;
+                  grid-template-rows:repeat(4, 20px);
+                }
+                div{height:20px}
+                #t0{grid-column:1;grid-row:1}
+                #t1{grid-column:2;grid-row:1}
+                #t2{grid-column:3;grid-row:1}
+                #by-line{grid-column:p2 / p1;grid-row:2}
+                #by-area{grid-column:card;grid-row:3}
+                #by-area-start{grid-column:card-start / span 1;grid-row:4}
+                """
+        )
+        // RTL subgrid reverses [50, 100, 150] -> [150, 100, 50]:
+        // local track 0 (rightmost) = [150..300] (150px), track 1 = [50..150] (100px), track 2 = [0..50] (50px).
+        #expect(try frame("t0", in: oppDoc, res: oppRes) == CGRect(x: 150, y: 0, width: 150, height: 20))
+        #expect(try frame("t1", in: oppDoc, res: oppRes) == CGRect(x: 50, y: 0, width: 100, height: 20))
+        #expect(try frame("t2", in: oppDoc, res: oppRes) == CGRect(x: 0, y: 0, width: 50, height: 20))
+        // Explicit line names move with physical lines: [p3]=line 1 (300), [p2]=line 2 (150), [p1]=line 3 (50), [p0]=line 4 (0).
+        #expect(try frame("by-line", in: oppDoc, res: oppRes) == CGRect(x: 50, y: 20, width: 100, height: 20))
+        // Inherited area `card` occupies physical [0..150] (tracks 2..3 in RTL); card-start is at x=150 (line 2),
+        // so `card-start / span 1` places into track 2 = [50..150].
+        #expect(try frame("by-area", in: oppDoc, res: oppRes) == CGRect(x: 0, y: 40, width: 150, height: 20))
+        #expect(
+            try frame("by-area-start", in: oppDoc, res: oppRes)
+                == CGRect(x: 50, y: 60, width: 100, height: 20)
+        )
+
+        // 3. Opposite direction (RTL parent + LTR subgrid): reverses tracks back to LTR physical alignment.
+        let (rtlToLtrDoc, rtlToLtrRes) = render(
+            """
+            <main id=p>
+              <section id=s><div id=a></div><div id=b></div></section>
+            </main>
+            """,
+            css: """
+                #p{display:grid;direction:rtl;width:250px;grid-template-columns:80px 170px}
+                #s{display:grid;direction:ltr;grid-column:1 / 3;grid-template-columns:subgrid;padding-left:20px;padding-right:10px}
+                div{height:20px}
+                """
+        )
+        // Parent RTL: track 0 = [170..250] (80px), track 1 = [0..170] (170px).
+        // LTR subgrid reverses to [170, 80], subtracts left(20) from track 0 -> [20..170] (150px),
+        // right(10) from track 1 -> [170..240] (70px).
+        #expect(
+            try frame("a", in: rtlToLtrDoc, res: rtlToLtrRes) == CGRect(x: 20, y: 0, width: 150, height: 20)
+        )
+        #expect(
+            try frame("b", in: rtlToLtrDoc, res: rtlToLtrRes) == CGRect(x: 170, y: 0, width: 70, height: 20)
+        )
+
+        // 4. Intrinsic auto column sizing across nested opposite-direction subgrids (LTR -> RTL -> LTR) with MBP.
+        let (nestedDoc, nestedRes) = render(
+            """
+            <main id=p>
+              <section id=s1>
+                <section id=s2>
+                  <div id=left-item></div>
+                  <div id=right-item></div>
+                </section>
+              </section>
+            </main>
+            """,
+            css: """
+                #p{display:inline-grid;direction:ltr;grid-template-columns:auto auto}
+                #s1{display:grid;direction:rtl;grid-column:1 / 3;grid-template-columns:subgrid;padding-right:30px;padding-left:10px}
+                #s2{display:grid;direction:ltr;grid-column:1 / 3;grid-template-columns:subgrid;padding-left:5px;padding-right:7px}
+                #left-item{width:40px;height:20px}
+                #right-item{width:60px;height:20px}
+                """
+        )
+        // Left track gets 40 + 10(s1 left) + 5(s2 left) = 55; right track gets 60 + 30(s1 right) + 7(s2 right) = 97.
+        // Total parent width = 152; s2 items align at x=15 (width 40) and x=55 (width 60).
+        #expect(try frame("p", in: nestedDoc, res: nestedRes).width == 152)
+        #expect(
+            try frame("left-item", in: nestedDoc, res: nestedRes)
+                == CGRect(x: 15, y: 0, width: 40, height: 20)
+        )
+        #expect(
+            try frame("right-item", in: nestedDoc, res: nestedRes)
+                == CGRect(x: 55, y: 0, width: 60, height: 20)
+        )
+    }
+
     private func makeEngine() -> Engine {
         Engine(
             viewport: CGSize(width: 400, height: 300),
