@@ -3194,7 +3194,9 @@ final class Engine {
         let childHeight = box.node.tag == "#document" ? height : h
         definiteHeight.value = box.isGrid || box.isTable ? nil : childHeight
         var natural = 0.0
-        if box.node.tag == "#text" {
+        if box.skipsContents {
+            natural = empty ?? 0
+        } else if box.node.tag == "#text" {
             var lines: InlineLines?
             natural = inline([.box(box, nil)], in: box, y: 0, width: w, lines: &lines)
         } else if box.isReplaced {

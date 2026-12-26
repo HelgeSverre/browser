@@ -726,7 +726,8 @@ private final class PaintPass {
             }
             result.displayList.commands.append(clipCommand)
         }
-        if !frame.isHidden {
+        let skipsContents = frame.box.skipsContents
+        if !skipsContents && !frame.isHidden {
             paintTableBorders(
                 of: frame.box,
                 at: frame.scrolledOrigin,
@@ -740,31 +741,33 @@ private final class PaintPass {
 
         // Flex and grid items ignore float. In normal flow, let ordinary
         // blocks share the queues, keeping clips and effects self-contained.
-        let layers = frame.flow ?? flowPaint(of: frame.box)
-        if let layers {
-            if hasInlineContent(frame.box) {
-                layers.inline.append { self.paintContents(of: frame) }
-            }
-            visitChildren(of: frame, outsideClip: false) { child, bandChecked in
-                if order?.deferred.contains(ObjectIdentifier(child)) == true {
-                    paintChild(child, in: frame, bandChecked: bandChecked)
-                } else if engine.floatSide(of: child) != nil {
-                    layers.floats.append { self.paintChild(child, in: frame, bandChecked: bandChecked) }
-                } else if child.display.hasPrefix("inline") {
-                    layers.inline.append { self.paintChild(child, in: frame, bandChecked: bandChecked) }
-                } else if child.display != "block" || child.clipsContents || child.hasTransformEffect
-                    || child.isReplaced && child.hasBorderRadius
-                {
-                    paintChild(child, in: frame, bandChecked: bandChecked)
-                } else {
-                    paintChild(child, in: frame, flow: layers, bandChecked: bandChecked)
+        let layers = skipsContents ? nil : (frame.flow ?? flowPaint(of: frame.box))
+        if !skipsContents {
+            if let layers {
+                if hasInlineContent(frame.box) {
+                    layers.inline.append { self.paintContents(of: frame) }
                 }
-            }
-            if frame.flow == nil { layers.finish() }
-        } else {
-            paintContents(of: frame)
-            visitChildren(of: frame, outsideClip: false) { child, bandChecked in
-                paintChild(child, in: frame, bandChecked: bandChecked)
+                visitChildren(of: frame, outsideClip: false) { child, bandChecked in
+                    if order?.deferred.contains(ObjectIdentifier(child)) == true {
+                        paintChild(child, in: frame, bandChecked: bandChecked)
+                    } else if engine.floatSide(of: child) != nil {
+                        layers.floats.append { self.paintChild(child, in: frame, bandChecked: bandChecked) }
+                    } else if child.display.hasPrefix("inline") {
+                        layers.inline.append { self.paintChild(child, in: frame, bandChecked: bandChecked) }
+                    } else if child.display != "block" || child.clipsContents || child.hasTransformEffect
+                        || child.isReplaced && child.hasBorderRadius
+                    {
+                        paintChild(child, in: frame, bandChecked: bandChecked)
+                    } else {
+                        paintChild(child, in: frame, flow: layers, bandChecked: bandChecked)
+                    }
+                }
+                if frame.flow == nil { layers.finish() }
+            } else {
+                paintContents(of: frame)
+                visitChildren(of: frame, outsideClip: false) { child, bandChecked in
+                    paintChild(child, in: frame, bandChecked: bandChecked)
+                }
             }
         }
         if let scrollLayer = frame.scrollLayer, !scrollLayer.isEmpty {
