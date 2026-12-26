@@ -124,6 +124,7 @@ private struct XPathParser {
         case descendantOrSelf = "descendant-or-self"
         case parent, ancestor
         case ancestorOrSelf = "ancestor-or-self"
+        case following, preceding
         case followingSibling = "following-sibling"
         case precedingSibling = "preceding-sibling"
         case selfAxis = "self"
@@ -620,6 +621,104 @@ private struct XPathEvaluatorEngine {
             let raw = arg(0)?.asString ?? item.stringValue
             let normalized = raw.split(whereSeparator: \.isWhitespace).joined(separator: " ")
             return .string(normalized)
+        case "concat":
+            return .string(args.indices.map { arg($0)?.asString ?? "" }.joined())
+        case "substring":
+            let scalars = Array((arg(0)?.asString ?? "").unicodeScalars)
+            guard let rawStart = arg(1)?.asNumber else { return .string("") }
+            let start = Self.xpathRound(rawStart)
+            guard !start.isNaN else { return .string("") }
+            let end: Double
+            if args.count >= 3 {
+                guard let rawLength = arg(2)?.asNumber else { return .string("") }
+                let length = Self.xpathRound(rawLength)
+                guard !length.isNaN else { return .string("") }
+                end = start + length
+                guard !end.isNaN else { return .string("") }
+            } else {
+                end = .infinity
+            }
+            var out = String.UnicodeScalarView()
+            for (index, scalar) in scalars.enumerated() {
+                let pos = Double(index + 1)
+                if pos >= start && pos < end { out.append(scalar) }
+            }
+            return .string(String(out))
+        case "substring-before":
+            let text = arg(0)?.asString ?? ""
+            let needle = arg(1)?.asString ?? ""
+            guard !needle.isEmpty, let range = text.range(of: needle) else { return .string("") }
+            return .string(String(text[..<range.lowerBound]))
+        case "substring-after":
+            let text = arg(0)?.asString ?? ""
+            let needle = arg(1)?.asString ?? ""
+            if needle.isEmpty { return .string(text) }
+            guard let range = text.range(of: needle) else { return .string("") }
+            return .string(String(text[range.upperBound...]))
+        case "translate":
+            let text = arg(0)?.asString ?? ""
+            let from = Array((arg(1)?.asString ?? "").unicodeScalars)
+            let to = Array((arg(2)?.asString ?? "").unicodeScalars)
+            var mapping: [Unicode.Scalar: Unicode.Scalar?] = [:]
+            for (index, scalar) in from.enumerated() where mapping[scalar] == nil {
+                mapping[scalar] = index < to.count ? to[index] : nil
+            }
+            var out = String.UnicodeScalarView()
+            for scalar in text.unicodeScalars {
+                if let mapped = mapping[scalar] {
+                    if let replacement = mapped { out.append(replacement) }
+                } else {
+                    out.append(scalar)
+                }
+            }
+            return .string(String(out))
+        case "sum":
+            guard case .nodes(let list)? = arg(0) else { return .number(.nan) }
+            var total = 0.0
+            for entry in list {
+                total += XPathValue.string(entry.stringValue).asNumber
+            }
+            return .number(total)
+        case "floor":
+            guard let value = arg(0)?.asNumber else { return .number(.nan) }
+            if value.isNaN || value.isInfinite || value == 0 { return .number(value) }
+            return .number(value.rounded(.down))
+        case "ceiling":
+            guard let value = arg(0)?.asNumber else { return .number(.nan) }
+            if value.isNaN || value.isInfinite || value == 0 { return .number(value) }
+            return .number(value.rounded(.up))
+        case "round":
+            guard let value = arg(0)?.asNumber else { return .number(.nan) }
+            return .number(Self.xpathRound(value))
+        case "id":
+            var tokens = Set<String>()
+            if case .nodes(let list)? = arg(0) {
+                for entry in list {
+                    for part in entry.stringValue.split(whereSeparator: \.isWhitespace) {
+                        tokens.insert(String(part))
+                    }
+                }
+            } else if let text = arg(0)?.asString {
+                for part in text.split(whereSeparator: \.isWhitespace) {
+                    tokens.insert(String(part))
+                }
+            }
+            guard !tokens.isEmpty else { return .nodes([]) }
+            var found: [XPathItem] = []
+            var seenIDs = Set<String>()
+            for node in document.descendants where node.isElement {
+                if let id = node["id"], tokens.contains(id), seenIDs.insert(id).inserted {
+                    found.append(.node(node))
+                }
+            }
+            return .nodes(found)
+        case "namespace-uri":
+            let target: XPathItem? =
+                if case .nodes(let list)? = arg(0) { list.first } else if args.isEmpty { item } else { nil }
+            if case .node(let node) = target, node.isElement {
+                return .string(node.namespace.uri ?? "")
+            }
+            return .string("")
         case "local-name", "name":
             let target: XPathItem? =
                 if case .nodes(let list)? = arg(0) { list.first } else if args.isEmpty { item } else { nil }
@@ -631,6 +730,13 @@ private struct XPathEvaluatorEngine {
         default:
             return .string("")
         }
+    }
+
+    private static func xpathRound(_ value: Double) -> Double {
+        if value.isNaN || value.isInfinite || value == 0 { return value }
+        if value >= -0.5 && value < 0 { return -0.0 }
+        if value.rounded(.down) == value { return value }
+        return (value + 0.5).rounded(.down)
     }
 
     private func compareEqual(_ lhs: XPathValue, _ rhs: XPathValue, equal: Bool) -> Bool {
@@ -700,6 +806,43 @@ private struct XPathEvaluatorEngine {
             return list
         case .ancestorOrSelf:
             return [item] + selectAxis(.ancestor, from: item)
+        case .following:
+            var list: [XPathItem] = []
+            var cur: Node?
+            switch item {
+            case .attribute(let owner, _, _):
+                list.append(contentsOf: owner.descendants.map { .node($0) })
+                cur = owner
+            case .node(let node):
+                cur = node
+            }
+            while let node = cur, let parent = node.parent,
+                let idx = parent.children.firstIndex(where: { $0 === node })
+            {
+                for sibling in parent.children[(idx + 1)...] {
+                    list.append(.node(sibling))
+                    list.append(contentsOf: sibling.descendants.map { .node($0) })
+                }
+                cur = parent
+            }
+            return list
+        case .preceding:
+            var list: [XPathItem] = []
+            var cur: Node? =
+                switch item {
+                case .attribute(let owner, _, _): owner
+                case .node(let node): node
+                }
+            while let node = cur, let parent = node.parent,
+                let idx = parent.children.firstIndex(where: { $0 === node })
+            {
+                for sibling in parent.children[..<idx].reversed() {
+                    list.append(contentsOf: sibling.descendants.reversed().map { .node($0) })
+                    list.append(.node(sibling))
+                }
+                cur = parent
+            }
+            return list
         case .followingSibling:
             guard case .node(let node) = item, let parent = node.parent,
                 let idx = parent.children.firstIndex(where: { $0 === node })
