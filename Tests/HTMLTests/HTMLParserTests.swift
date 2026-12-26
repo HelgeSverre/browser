@@ -488,3 +488,74 @@ struct HTMLParserTests {
     #expect(bold.parent?.tag == "body")
     #expect(bold.textContent == "outside")
 }
+
+@Test func framesetAfterHeadAndSiblingFrames() throws {
+    let doc = HTMLParser.parse(
+        "<head><title>T</title></head><frameset cols='50%,50%'><frame src='a.html'><frame src='b.html'></frameset>"
+    )
+    let html = try #require(doc.firstElementChild)
+    #expect(html.children.filter(\.isElement).map(\.tag) == ["head", "frameset"])
+    #expect(doc.descendants.first { $0.tag == "body" } == nil)
+    let frameset = try #require(html.children.first { $0.tag == "frameset" })
+    #expect(frameset["cols"] == "50%,50%")
+    let frames = frameset.children.filter(\.isElement)
+    #expect(frames.map(\.tag) == ["frame", "frame"])
+    #expect(frames.compactMap { $0["src"] } == ["a.html", "b.html"])
+}
+
+@Test func framesetReplacesEmptyBodyOnlyWhenFramesetOk() throws {
+    let replaced = HTMLParser.parse("<body>   <!-- c --><frameset><frame src='a.html'></frameset>")
+    let replacedHTML = try #require(replaced.firstElementChild)
+    #expect(replacedHTML.children.filter(\.isElement).map(\.tag) == ["head", "frameset"])
+
+    let afterElement = HTMLParser.parse("<body><p>hi</p><frameset><frame src='a.html'></frameset>")
+    let afterElementHTML = try #require(afterElement.firstElementChild)
+    #expect(afterElementHTML.children.filter(\.isElement).map(\.tag) == ["head", "body"])
+    #expect(afterElement.descendants.first { $0.tag == "frameset" } == nil)
+
+    let afterText = HTMLParser.parse("<body>text<frameset><frame src='a.html'></frameset>")
+    let afterTextHTML = try #require(afterText.firstElementChild)
+    #expect(afterTextHTML.children.filter(\.isElement).map(\.tag) == ["head", "body"])
+    #expect(afterText.descendants.first { $0.tag == "frameset" } == nil)
+}
+
+@Test func nestedFramesetNoframesRawtextAndIgnoredTokens() throws {
+    let doc = HTMLParser.parse(
+        """
+        <frameset rows='*,*'>
+          <div>ignored</div>stray
+          <frameset cols='*,*'>
+            <frame src='a.html'>
+            <frame src='b.html'>
+          </frameset>
+          <noframes><p>fallback</p></noframes>
+          <frame src='c.html'>
+        </frameset>
+        <noframes><b>after</b></noframes>
+        <p>ignored-after</p>
+        """
+    )
+    let html = try #require(doc.firstElementChild)
+    #expect(html.children.filter(\.isElement).map(\.tag) == ["head", "frameset", "noframes"])
+    let outer = try #require(html.children.first { $0.tag == "frameset" })
+    #expect(outer.children.filter(\.isElement).map(\.tag) == ["frameset", "noframes", "frame"])
+    let inner = try #require(outer.children.first { $0.tag == "frameset" })
+    #expect(inner.children.filter(\.isElement).map(\.tag) == ["frame", "frame"])
+    let innerNoframes = try #require(outer.children.first { $0.tag == "noframes" })
+    #expect(innerNoframes.children.count == 1)
+    #expect(innerNoframes.children[0].tag == "#text")
+    #expect(innerNoframes.textContent == "<p>fallback</p>")
+    let afterNoframes = try #require(html.children.first { $0.tag == "noframes" })
+    #expect(afterNoframes.textContent == "<b>after</b>")
+    #expect(doc.descendants.first { $0.tag == "div" } == nil)
+    #expect(doc.descendants.first { $0.tag == "p" } == nil)
+    #expect(!outer.textContent.contains("stray"))
+}
+
+@Test func framesetFragmentParsesSiblingFrames() throws {
+    let fragment = HTMLParser.parseInert(
+        "<frame src='a.html'><frame src='b.html'>",
+        fragmentContext: Node(tag: "frameset")
+    )
+    #expect(fragment.children.filter(\.isElement).map(\.tag) == ["frame", "frame"])
+}

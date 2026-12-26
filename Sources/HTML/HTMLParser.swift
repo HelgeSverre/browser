@@ -890,13 +890,17 @@ final class Builder {
     private var templateRoots: [TemplateRoot] = []
     private var inertTemplateDepth = 0
     private var ignoresLineBreak = false
+    /// HTML §13.2.6.4.7: tracks whether a `<frameset>` start tag may replace an empty `<body>`.
+    private var framesetOk = true
+    private enum FramesetMode { case none, inFrameset, afterFrameset, afterAfterFrameset }
+    private var framesetMode: FramesetMode = .none
     private var scope: ArraySlice<Node> { stack[(templateRoots.last?.stackIndex ?? 0)...] }
     private var html: Node?
     private var head: Node?
     private var body: Node?
     private static let voidElements: Set<String> = [
-        "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source",
-        "track", "wbr",
+        "area", "base", "br", "col", "embed", "frame", "hr", "img", "input", "link", "meta", "param",
+        "source", "track", "wbr",
     ]
     private static let headElements: Set<String> = [
         "base", "basefont", "bgsound", "link", "meta", "noframes", "noscript", "script", "style", "title",
@@ -952,7 +956,11 @@ final class Builder {
             document.ownerDocument = (context.templateContents ?? context).nodeDocument
             initial = false
             html = document
-            if context.namespace != .html || context.tag != "html" { body = document }
+            if context.namespace == .html && context.tag == "frameset" {
+                framesetMode = .inFrameset
+            } else if context.namespace != .html || context.tag != "html" {
+                body = document
+            }
         } else {
             document = Node(tag: "#document")
             // HTML §13.2.6.4.1. The author of a srcdoc document is not asked for a doctype.
@@ -1000,7 +1008,7 @@ final class Builder {
     }
 
     func finish() -> Node {
-        ensureBody()
+        if framesetMode == .none { ensureBody() }
         return document
     }
 
@@ -1081,6 +1089,27 @@ final class Builder {
     }
 
     private func start(_ name: String, _ attributes: AttributeList, _ selfClosing: Bool) {
+        // HTML §13.2.6.4.20–22: frameset insertion modes.
+        if framesetMode != .none, templateRoots.isEmpty {
+            switch name {
+            case "html":
+                if let html, fragmentContext == nil { html.attributeList.mergeMissing(attributes) }
+            case "frameset" where framesetMode == .inFrameset:
+                let node = makeNode(tag: name, attributes: attributes)
+                append(node, to: current)
+                pushStack(node)
+            case "frame" where framesetMode == .inFrameset:
+                append(makeNode(tag: name, attributes: attributes), to: current)
+            case "noframes":
+                let parent = framesetMode == .inFrameset ? current : (html ?? current)
+                let node = makeNode(tag: name, attributes: attributes)
+                append(node, to: parent)
+                if !selfClosing { pushStack(node) }
+            default:
+                break
+            }
+            return
+        }
         if fragmentContext != nil, body === document, name == "html" || name == "head" || name == "body" {
             return
         }
@@ -1147,7 +1176,37 @@ final class Builder {
             }
             return
         }
+        if templateRoots.isEmpty, name == "frameset" {
+            if body == nil {
+                _ = ensureHead()
+                closeThrough("head")
+                let parent = ensureHTML()
+                let node = makeNode(tag: name, attributes: attributes)
+                append(node, to: parent)
+                resetStack([document, parent, node])
+                framesetMode = .inFrameset
+            } else if framesetOk, fragmentContext == nil,
+                stack.count >= 3, stack[1].tag == "html", stack[2].tag == "body",
+                let existingBody = body
+            {
+                _ = existingBody.parent?.remove(existingBody)
+                body = nil
+                let parent = stack[1]
+                let node = makeNode(tag: name, attributes: attributes)
+                append(node, to: parent)
+                resetStack([document, parent, node])
+                framesetMode = .inFrameset
+            }
+            return
+        }
+        if templateRoots.isEmpty, name == "frame" {
+            // HTML §13.2.6.4.7: `<frame>` in body is a parse error and ignored.
+            return
+        }
         if templateRoots.isEmpty { ensureBody() }
+        if templateRoots.isEmpty, !Self.headElements.contains(name) {
+            framesetOk = false
+        }
 
         if shouldExitForeignContent(for: name) {
             popForeignContent(for: name)
@@ -1234,6 +1293,33 @@ final class Builder {
     }
 
     private func end(_ name: String) {
+        if framesetMode != .none, templateRoots.isEmpty {
+            if name == "noframes", current.tag == "noframes" {
+                popStack()
+                return
+            }
+            switch framesetMode {
+            case .inFrameset:
+                if name == "frameset" {
+                    // HTML §13.2.6.4.20: never pop the root html element.
+                    guard stack.count > 1, !(fragmentContext == nil && current === html) else { return }
+                    if let index = scope.lastIndex(where: { $0.tag == "frameset" }) {
+                        removeStackSubrange(index..<stack.endIndex)
+                    }
+                    if fragmentContext == nil, current.tag != "frameset" {
+                        framesetMode = .afterFrameset
+                    }
+                }
+            case .afterFrameset:
+                if name == "html" {
+                    framesetMode = .afterAfterFrameset
+                    if stack.count > 1, current === html { popStack() }
+                }
+            case .afterAfterFrameset, .none:
+                break
+            }
+            return
+        }
         if name == "template", !scope.contains(where: { $0.tag == "template" }),
             let root = templateRoots.popLast()
         {
@@ -1253,6 +1339,18 @@ final class Builder {
 
     private func text(_ value: String) {
         guard !value.isEmpty else { return }
+        if framesetMode != .none, templateRoots.isEmpty {
+            if current.tag == "noframes" {
+                appendText(value)
+                return
+            }
+            let whitespace = String(decoding: value.utf8.filter(Tokenizer.isASCIIWhitespace), as: UTF8.self)
+            if !whitespace.isEmpty {
+                let target = framesetMode == .afterAfterFrameset ? (html ?? current) : current
+                appendText(whitespace, to: target)
+            }
+            return
+        }
         // The tokenizer coalesces character tokens. Only the initial HTML spaces
         // belong to the old insertion mode when text starts an implied body.
         if body == nil, current === document || current === html || current === head {
@@ -1264,8 +1362,14 @@ final class Builder {
             if head != nil, split != utf8.startIndex { appendText(String(value[..<split])) }
             guard split != utf8.endIndex else { return }
             ensureBody()
+            framesetOk = false
             appendText(split == utf8.startIndex ? value : String(value[split...]))
             return
+        }
+        if templateRoots.isEmpty, body != nil, current.tag != "noframes",
+            !value.utf8.allSatisfy(Tokenizer.isASCIIWhitespace)
+        {
+            framesetOk = false
         }
         if isInTableContext, fostersContent, !value.allSatisfy(\.isWhitespace) {
             if isInColumnGroup { popStack() }
