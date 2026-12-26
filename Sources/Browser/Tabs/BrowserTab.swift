@@ -332,7 +332,7 @@ final class BrowserTab: Hashable {
         }
         guard let current else { return }
         if let title = update.title {
-            committedTitle = title.isEmpty ? current.host ?? current.absoluteString : title
+            committedTitle = title.isEmpty ? fallbackTitle(for: current) : title
         }
         switch update.navigation {
         case .none: break
@@ -511,7 +511,7 @@ final class BrowserTab: Hashable {
         page = nil
         if focusPage { request(.page) }
         committedTitle =
-            document.title.isEmpty ? document.url.host ?? document.url.absoluteString : document.title
+            document.title.isEmpty ? fallbackTitle(for: document.url) : document.title
         host?.tab(self, changed: .history)
         load = .idle
         if document.url.isNavigable {
@@ -584,10 +584,16 @@ final class BrowserTab: Hashable {
 
     func syncAutomationTitle(_ title: String) {
         if let current {
-            committedTitle = title.isEmpty ? current.host ?? current.absoluteString : title
+            committedTitle = title.isEmpty ? fallbackTitle(for: current) : title
         } else if !title.isEmpty {
             committedTitle = title
         }
+    }
+
+    private func fallbackTitle(for url: URL) -> String {
+        if let host = url.host, !host.isEmpty { return host }
+        if url.isFileURL, !url.lastPathComponent.isEmpty { return url.lastPathComponent }
+        return url.absoluteString
     }
 
     private func navigate(

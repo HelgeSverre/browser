@@ -55,6 +55,21 @@ struct SuggestionsTests {
         )
     }
 
+    @Test func typedFileAddressKeepsItsSchemeInSuggestions() {
+        let fileURL = Self.url("file:///tmp/sample.html")
+        let rows = Suggestions.rank(
+            fileURL.absoluteString,
+            destination: .web(fileURL),
+            openTabs: [],
+            bookmarks: []
+        )
+        #expect(rows.count == 1)
+        #expect(rows[0].kind == .typedAddress)
+        #expect(rows[0].title == "file:///tmp/sample.html")
+        #expect(rows[0].detail == "file:///tmp/sample.html")
+        #expect(rows[0].target == .url(fileURL))
+    }
+
     @Test(arguments: [
         ("GUIDE", "User guide", "https://example.net/"),
         ("Docs.Example", "Home", "https://docs.example/"),

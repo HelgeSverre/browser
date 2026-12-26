@@ -744,7 +744,7 @@ final class ScriptNavigation {
             location.pending = .reload
         } else if navigationType == "traverse", let targetEntry {
             location.pending = .traverse(targetEntry)
-        } else if targetURL.isNavigable {
+        } else if targetURL.isNetworkNavigable {
             location.pending = .navigate(targetURL)
         }
         return try makeResult(committed: committed, finished: finished)

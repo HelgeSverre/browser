@@ -1,4 +1,5 @@
 import Foundation
+public import Platform
 
 /// The address of a file or directory on an FTP or SFTP server.
 package struct FileServerAddress: Equatable, Sendable {
@@ -109,13 +110,5 @@ package struct FileServerAddress: Equatable, Sendable {
 
     private static func isLine(_ bytes: some Sequence<UInt8>) -> Bool {
         bytes.allSatisfy { $0 != 0x00 && $0 != 0x0A && $0 != 0x0D }
-    }
-}
-
-extension URL {
-    /// Whether the address names an FTP or SFTP server. `FileServerAddress` checks the rest.
-    public var isFileServerAddress: Bool {
-        scheme.flatMap { FileServerAddress.Service(rawValue: $0.lowercased()) } != nil
-            && host?.isEmpty == false
     }
 }
