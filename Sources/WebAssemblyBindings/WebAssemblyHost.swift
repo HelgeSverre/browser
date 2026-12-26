@@ -73,6 +73,7 @@ package final class WebAssemblyHost {
         installGlobal()
         installTag()
         installException()
+        installFunction()
         installOperations()
         installStreaming("compileStreaming", consume: consumeResponse) { _ in .compile }
         installStreaming("instantiateStreaming", consume: consumeResponse) { .instantiate(try $0.imports) }
@@ -116,6 +117,12 @@ package final class WebAssemblyHost {
         let object = context.makeHostObject(prototype: prototype)
         object.hostState = state
         return object
+    }
+
+    func prototype(named name: String) -> JSObject? { prototypes[name] }
+
+    func setPrototype(_ prototype: JSObject, named name: String) {
+        prototypes[name] = prototype
     }
 
     func remember(_ object: JSObject, as key: ExternalKey) {
