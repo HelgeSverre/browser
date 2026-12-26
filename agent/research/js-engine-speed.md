@@ -1091,35 +1091,36 @@ What limits the rest:
 - **An indirect `eval` of a line or two** takes 1.5 to 1.6 times as long as before this change, 2 to 5 microseconds more, because its code is compiled and then runs once. A third of the time of the call is the compiler, and the profile of that has only small allocations left. An `eval` with a loop, or with functions that are called more than once, is faster than before.
 - **Errors that go through `await`** take 1.8 times as long, with the same number of instructions. The list of unhandled rejections holds promises weakly, and the functions of the Swift runtime for weak references are at the top of a profile.
 
-Sections of `agent/js-bench` that changed, best of six rounds at two positions of the native stack, thousand cycles (thousand instructions):
+Sections of `agent/js-bench` that changed, best of six rounds at two positions of the native stack after step 10, thousand cycles (thousand instructions):
 
 | Section | Now | Before | qjs |
 |---|---:|---:|---:|
-| `classes/private-fields` | 611 (3221) | 3184 (15636) | 728 (2776) |
-| `classes/fields-and-super` | 679 (3319) | 2554 (11629) | 621 (2824) |
-| `classes/construct-derived` | 1144 (5623) | 2858 (13400) | 751 (3414) |
-| `classes/super-methods` | 621 (3445) | 1282 (6218) | 705 (3040) |
-| `newer/using-declarations` | 357 (1628) | 743 (3319) | none |
-| `calls/tagged-templates` | 1249 (6658) | 2437 (12711) | 825 (3980) |
-| `classes/method-calls` | 306 (1690) | 380 (1994) | 402 (1746) |
-| `classes/define-classes` | 1408 (6082) | 1691 (7231) | 473 (2357) |
-| `classes/prototypes` | 1280 (6883) | 1382 (7071) | 563 (2687) |
-| `collections/generators` | 210 (1205) | 9057 (45693) | 230 (964) |
-| `collections/generator-pipeline` | 172 (810) | 6938 (31526) | 195 (684) |
-| `collections/yield-star-chain` | 590 (2803) | 4643 (19660) | 452 (1660) |
-| `async/async-sync-body` | 188 (702) | 42430 (245298) | 815 (2271) |
-| `async/async-no-await` | 980 (4972) | 7921 (36143) | 1174 (6848) |
-| `async/await-loop` | 493 (2437) | 9776 (46411) | 607 (3620) |
-| `async/await-values` | 134 (836) | 12732 (60345) | 844 (5033) |
-| `async/async-errors` | 608 (2634) | 7956 (34419) | 640 (3208) |
-| `async/async-generators` | 6442 (29174) | 7566 (33567) | 786 (4838) |
-| `async/promise-chains` | 2583 (12362) | 2616 (12529) | 568 (3278) |
+| `classes/private-fields` | 620 (3119) | 3424 (14868) | 764 (2771) |
+| `classes/fields-and-super` | 741 (3218) | 2864 (11436) | 635 (2828) |
+| `classes/construct-derived` | 1251 (5311) | 3083 (13360) | 799 (3417) |
+| `classes/super-methods` | 627 (3357) | 1283 (6182) | 734 (3042) |
+| `newer/using-declarations` | 347 (1559) | 772 (3253) | none |
+| `calls/tagged-templates` | 1367 (6567) | 2816 (12946) | 858 (3987) |
+| `classes/method-calls` | 329 (1631) | 414 (1987) | 448 (1750) |
+| `classes/define-classes` | 1490 (5944) | 1811 (7017) | 478 (2359) |
+| `classes/prototypes` | 1333 (6669) | 1397 (6819) | 548 (2687) |
+| `calls/top-level-loop` | 284 (1279) | 2496 (11730) | 815 (1932) |
+| `collections/generators` | 227 (1180) | 9761 (44838) | 237 (964) |
+| `collections/generator-pipeline` | 183 (790) | 7497 (30639) | 200 (684) |
+| `collections/yield-star-chain` | 636 (2726) | 4947 (18526) | 463 (1660) |
+| `async/async-sync-body` | 204 (690) | 50381 (249675) | 825 (2273) |
+| `async/async-no-await` | 1045 (4936) | 8609 (35939) | 1194 (6841) |
+| `async/await-loop` | 495 (2438) | 10691 (45501) | 613 (3621) |
+| `async/await-values` | 154 (844) | 13257 (59100) | 869 (5034) |
+| `async/async-errors` | 714 (2618) | 9264 (33429) | 664 (3208) |
+| `async/async-generators` | 631 (2866) | 8386 (33158) | 830 (4845) |
+| `async/promise-chains` | 2866 (12106) | 2981 (12472) | 580 (3283) |
 
-The rows down to `classes/prototypes` were measured after step 5, the others after step 7. The other sections are within 5% of the shell before this change, except `objects/computed-keys`, which took 8% more cycles in one round with fewer instructions. Over all sections we take 1.30 times the cycles of qjs, 1.96 times before this change, and 3.05 times those of node --jitless. 36 of 83 sections are at least level with qjs. `async/async-generators` waits for step 8. `async/promise-chains` is the time of `then` itself, whose reactions are calls through native code.
+The other sections are within 5% of the shell before this change. `numbers/math-library` and `strings/library` took 11% and 7% more cycles in this round and were level in a repeat. Over all sections we take 1.28 times the cycles of qjs, 2.1 times before this change, and 2.5 times those of node --jitless. 37 of 83 sections are at least level with qjs. `async/promise-chains` is the time of `then` itself, whose reactions are calls through native code. `yield-star-chain` is the copies of the registers for each `yield`.
 
-Scripts that run once, whole load, million instructions, now and before: 6,000 functions in a function 6254 and 6470, the same at the top level 6084 and 6250, 3,000 classes in functions 3691 and 3674, 6,000 async functions that are called once 7514 and 7487. The lists of the assembler start with room for a function of a usual size, which took 2 to 4% off, and cycles follow the instructions within the noise.
+Scripts that run once, whole load, million instructions, now and before: 6,000 functions in a function 6026 and 6439, the same at the top level 5885 and 6213, 3,000 classes in functions 3489 and 3666, the same at the top level 2874 and 2945, 6,000 async functions that are called once 7182 and 7478. Cycles follow the instructions within the noise.
 
-6,000 generators that run once take 6563 instead of 5631 million instructions. Compiling one takes about three times the instructions of running its body once in the tree, and it takes a few more runs to pay for that. The evaluator would have to stay to avoid this. About a quarter of the time of the compiler goes to `JSFunctionNames`, which hashes every name of a function.
+6,000 generators that run once take 6311 instead of 5660 million instructions. Compiling one takes about three times the instructions of running its body once in the tree, and it takes a few more runs to pay for that. The evaluator would have to stay to avoid this. About a quarter of the time of the compiler goes to `JSFunctionNames`, which hashes every name of a function.
 
 ### 4.1 Data structures
 
