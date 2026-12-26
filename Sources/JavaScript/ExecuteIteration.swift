@@ -61,9 +61,7 @@ extension JSInterpreter {
         let isLoop = begin(frame, pc) == .iteratorNext
         let registers = register(2, frame, pc)
         let target = register(1, frame, pc)
-        if case .object(let iterator) = registers.pointee,
-            let coroutine = resumable(iterator, registers + 1)
-        {
+        if let coroutine = resumable(registers) {
             do {
                 try step()
                 return try enter(coroutine, .undefined, result: target)
@@ -76,16 +74,6 @@ extension JSInterpreter {
         if value != nil || !isLoop { target.store(value ?? .undefined) }
         frame.pointee.instruction = pc + (isLoop ? value == nil ? Int(pc[3]) : 4 : 3)
         return frame
-    }
-
-    /// The iteration that a `yield*` delegates to. Every result object of it reaches the script.
-    @inline(never)
-    func getDelegate(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
-        _ = begin(frame, pc)
-        let registers = register(1, frame, pc)
-        let (iterator, next) = try openIterator(register(2, frame, pc).pointee)
-        (registers + 1).store(next)
-        registers.store(.object(iterator))
     }
 
     @inline(never)
@@ -113,13 +101,18 @@ extension JSInterpreter {
         if case .number(let position) = next {
             if arrayIteratorsHaveNoReturn { return }
             // A script has given the iterators of arrays a `return`, which gets a real one.
-            let array = iterator
-            iterator = makeObject(prototype: arrayIteratorPrototypeObject)
-            let state = JSIterationState(target: array, kind: .values)
-            state.index = Int(truncatingIfNeeded: position.bitPattern)
-            iterator.iteration = state
+            iterator = arrayIterator(of: iterator, at: position)
         }
         try iteratorClose(JSIteratorRecord(iterator: iterator, next: next), afterThrow: afterThrow)
+    }
+
+    /// The object for an iteration that has gone without one. `position` is that of its second register.
+    func arrayIterator(of array: JSObject, at position: Double) -> JSObject {
+        let iterator = makeObject(prototype: arrayIteratorPrototypeObject)
+        let state = JSIterationState(target: array, kind: .values)
+        state.index = Int(truncatingIfNeeded: position.bitPattern)
+        iterator.iteration = state
+        return iterator
     }
 
     /// Whether the iterator of an array inherits no `return`, which is so until a script adds one to the

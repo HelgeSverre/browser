@@ -95,6 +95,9 @@ extension JSInterpreter {
     // MARK: Iteration protocol
 
     func getIterator(_ value: JSValue) throws -> JSIteratorRecord {
+        if case .object(let generator) = value, let next = plainNext(of: generator) {
+            return JSIteratorRecord(iterator: generator, next: next)
+        }
         if JSInterpreter.isNullish(value) { throw JSError.type("\(value.description) is not iterable") }
         let method = try getValue(value, .symbol(symbols.iterator))
         return try getIterator(value, method: method)
@@ -110,6 +113,9 @@ extension JSInterpreter {
 
     /// The iterator of a value and its `next` method, without a record for them.
     func openIterator(_ value: JSValue) throws -> (iterator: JSObject, next: JSValue) {
+        if case .object(let generator) = value, let next = plainNext(of: generator) {
+            return (generator, next)
+        }
         if JSInterpreter.isNullish(value) { throw JSError.type("\(value.description) is not iterable") }
         let method = try getValue(value, .symbol(symbols.iterator))
         guard JSInterpreter.isCallable(method) else { throw JSError.type("value is not iterable") }

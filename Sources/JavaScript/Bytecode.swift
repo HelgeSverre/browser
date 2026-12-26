@@ -280,8 +280,6 @@ enum JSOpcode: UInt8, CaseIterable {
     /// generator is resumed with. For `next` it goes on at the jump, for `return` behind this
     /// instruction, where it leaves its statements, and `throw` throws the value here.
     case yield
-    /// The iteration that a `yield*` delegates to, which is never an array.
-    case getDelegate
     /// Resumes the iterator of a delegation and stops the generator with its result. It runs again each
     /// time that the generator is resumed. After the last result it goes on as `yield` does.
     case yieldStar
@@ -400,7 +398,7 @@ extension JSOpcode {
         case .jumpIfTrue, .jumpIfFalse, .jumpIfNullish, .jumpIfNotNullish, .jumpIfNotUndefined:
             Format(.source, .jump)
         case .switchInteger, .switchNumber: Format(.source, .table, continues: false)
-        case .getIterator, .getDelegate: Format(.pair, .source)
+        case .getIterator: Format(.pair, .source)
         case .iteratorNext: Format(.destination, .pair, .jump)
         case .iteratorValue, .iteratorRest: Format(.destination, .pair)
         case .iteratorClose, .endFinally, .getDisposer: Format(.pair)

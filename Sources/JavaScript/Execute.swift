@@ -394,9 +394,6 @@ extension JSInterpreter {
         case .yield:
             guard let target = yieldValue(frame, pc) else { return (nil, pc) }
             return started(target)
-        case .getDelegate:
-            try getDelegate(frame, pc)
-            length = 3
         case .yieldStar:
             guard let target = try yieldStar(frame, pc) else { return (nil, pc) }
             return started(target)
@@ -2005,7 +2002,7 @@ private func handler(of opcode: JSOpcode) -> JSHandler {
         .matchPattern, .throw, .getIterator, .iteratorRest,
         .iteratorClose, .forInStart, .forInNext, .restObject, .getDisposer, .dispose, .createGenerator,
         .yield,
-        .getDelegate, .yieldStar, .returnGenerator, .await, .returnAsync:
+        .yieldStar, .returnGenerator, .await, .returnAsync:
         runSlowly
     }
 }

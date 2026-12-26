@@ -11,12 +11,10 @@ package enum JSPromiseRejectionEvent {
 /// A weak identity lets the promise die even if the host still needs to
 /// report its rejection. The payload is chosen by the host.
 package struct JSPendingRejections<Payload> {
-    private struct Candidate {
-        weak var promise: JSObject?
-        let payload: Payload
-    }
-
-    private var candidates: [Candidate] = []
+    /// The promises, each with its payload at the same place of the other list. Finding one in a list of
+    /// its own needs no type at run time that depends on `Payload`.
+    private var candidates = JSRejectedPromises()
+    private var payloads: [Payload] = []
     private let limit: Int
     package private(set) var overflowed = false
 
@@ -25,23 +23,49 @@ package struct JSPendingRejections<Payload> {
     package mutating func track(_ event: JSPromiseRejectionEvent, snapshot: (JSValue) -> Payload) {
         switch event {
         case .rejected(let promise, let reason):
-            guard candidates.count < limit else {
+            guard payloads.count < limit else {
                 overflowed = true
                 return
             }
-            candidates.append(Candidate(promise: promise, payload: snapshot(reason)))
+            candidates.append(promise)
+            payloads.append(snapshot(reason))
         case .handled(let promise):
-            candidates.removeAll { $0.promise === promise }
+            if let index = candidates.remove(promise) { payloads.remove(at: index) }
         }
     }
 
     package mutating func drain() -> [Payload] {
         defer {
-            candidates.removeAll(keepingCapacity: true)
+            candidates.removeAll()
+            payloads.removeAll(keepingCapacity: true)
             overflowed = false
         }
-        return candidates.map(\.payload)
+        return payloads
     }
+}
+
+/// A promise is rejected once, so it is here at most once.
+private struct JSRejectedPromises {
+    private struct Entry { weak var promise: JSObject? }
+
+    private var entries: [Entry] = []
+
+    mutating func append(_ promise: JSObject) { entries.append(Entry(promise: promise)) }
+
+    /// Removes a promise and returns the place that it had. Most promises are handled right after they
+    /// have been rejected, so the search starts with the last one.
+    mutating func remove(_ promise: JSObject) -> Int? {
+        var index = entries.count
+        while index > 0 {
+            index -= 1
+            guard entries[index].promise === promise else { continue }
+            entries.remove(at: index)
+            return index
+        }
+        return nil
+    }
+
+    mutating func removeAll() { entries.removeAll(keepingCapacity: true) }
 }
 
 /// The internal slots and reactions retained by a Promise object.
@@ -773,9 +797,23 @@ extension JSInterpreter {
         return capability.promise
     }
 
+    private func constructor(of promise: JSObject) throws -> JSValue {
+        // Most promises inherit it from the intrinsic prototype.
+        if promise.shape.isEmptyRoot, promise.prototype === promisePrototype,
+            let constructor = data(
+                of: promisePrototype,
+                .string("constructor"),
+                &executionState.pointee.promiseConstructor
+            )
+        {
+            return constructor
+        }
+        return try get(promise, "constructor")
+    }
+
     func promiseResolve(_ value: JSValue) throws -> JSObject {
         if case .object(let promise) = value, promise.kind == .promise,
-            case .object(let constructor) = try get(promise, "constructor"),
+            case .object(let constructor) = try constructor(of: promise),
             constructor === promiseConstructor
         {
             return promise

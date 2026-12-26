@@ -600,7 +600,7 @@ extension JSInterpreter {
             let value = count > 0 ? arguments.take() : .undefined
             if count > 1 { clear(arguments + 1, count: count - 1) }
             return try enter(coroutine, value, result: register(1, frame, pc))
-        case .call, .apply, .reflectApply: break
+        case .call, .apply, .reflectApply, .resumeWithReturn, .resumeWithThrow: break
         }
         return try callWithList(window, count, frame, pc)
     }

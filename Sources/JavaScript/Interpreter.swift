@@ -92,6 +92,14 @@ final class JSInterpreter {
         var returnlessIterators: (receiver: UInt32, hops: JSShapeHops) = (.max, (0, 0, 0, 0, 0))
         var constructorPrototype = JSRememberedSlot()
         var generatorPrototype = JSRememberedSlot()
+        var promiseConstructor = JSRememberedSlot()
+        /// Where the prototype of generators has `next` and where the one behind it has the method that
+        /// returns the generator itself.
+        var generatorNext = JSRememberedSlot()
+        var generatorIterator = JSRememberedSlot()
+        /// The shapes of a generator and of the three objects that it inherits from, if it inherits both
+        /// methods from the intrinsic ones.
+        var plainGenerator: (receiver: UInt32, hops: JSShapeHops) = (.max, (0, 0, 0, 0, 0))
         var frameStack = JSFrameStack()
         var bindingEpoch: UInt64 = 0
         /// The innermost compiled function.
@@ -201,6 +209,8 @@ final class JSInterpreter {
     var arrayIteratorPrototypeObject = JSObject(prototype: nil)
     /// `%Iterator.prototype%`, and the prototypes of iterator helpers and of `Iterator.from` wrappers.
     var iteratorPrototype = JSObject(prototype: nil)
+    /// The method of `iteratorPrototype` that makes an iterator iterable.
+    var iteratorIdentity: JSObject?
     var iteratorHelperPrototype = JSObject(prototype: nil)
     var wrappedIteratorPrototype = JSObject(prototype: nil)
     var iteratorConstructor: JSObject?
@@ -422,6 +432,7 @@ final class JSInterpreter {
         codeUnits.removeAll()
         argumentLists.removeAll()
         promiseConstructor = nil
+        iteratorIdentity = nil
         iteratorConstructor = nil
         regExpConstructor = nil
         legacyMatch = JSRegExpLegacyMatch()

@@ -1733,7 +1733,7 @@ struct JSBytecodeCompiler {
             _ = register()
             let source = try self.operand(operand, scratch: received)
             nextRegister = iteration + 2
-            assembler.emit(.getDelegate, .register(iteration), .register(source))
+            assembler.emit(.getIterator, .register(iteration), .register(source))
             assembler.emit(.loadUndefined, .register(received.register))
             let next = assembler.makeLabel()
             assembler.emit(

@@ -30,6 +30,8 @@ class JSFunction: JSObject {
         case reflectApply
         /// `next` of a generator.
         case resume
+        /// `return` and `throw` of a generator. Only a `yield*` calls them in a way of its own.
+        case resumeWithReturn, resumeWithThrow
     }
 
     /// A function that a script defines. The caller registers it with the realm of `shapes`.

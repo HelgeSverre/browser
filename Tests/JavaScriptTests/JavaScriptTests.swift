@@ -1776,6 +1776,7 @@ struct JavaScriptTests {
             "try { throw local } finally { await never }",
             "try { throw local } catch (error) { await error.never }",
             "await (async item => { await item.never })(local)",
+            "const own = local, block = new Promise(() => {}); await block; own",
         ]
     )
     func cyclePassFreesSuspendedAsyncBody(statement: String) throws {

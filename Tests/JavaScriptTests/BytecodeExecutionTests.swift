@@ -1468,6 +1468,21 @@ struct BytecodeExecutionTests {
                 "function* w(n) {E if (n > 0) { yield* w(n - 1); yield n; yield* w(n - 1); } } log([...w(3)].join('')); let s = 0; for (const x of w(5)) s += x; log(s);",
                 "1213121 57"
             ),
+            // `return` and `throw` reach the innermost generator and leave through all of them.
+            (
+                "function* a(k) {E try { yield 1; } catch (e) { log('c' + e); yield 2; return 3; } finally { log('f'); if (k) yield 4; if (k > 1) throw 5; } } function* b(k) {E try { log(yield* a(k)); } finally { log('g'); } return 6; } const go = (k, ...steps) => { const i = (function* () {E return yield* b(k); })(); i.next(); for (const s of steps) try { show(i[s](7)); } catch (e) { log('!' + e); } }; go(0, 'return', 'next'); go(0, 'throw', 'next', 'next'); go(0, 'throw', 'throw', 'next'); go(1, 'return', 'next', 'next'); go(1, 'return', 'return', 'next'); go(2, 'return', 'next', 'next');",
+                "f g 7+ undefined+ c7 2- f 3 g 6+ undefined+ c7 2- f g !7 undefined+ f 4- 7 g 6+ undefined+ f 4- g 7+ undefined+ f 4- g !5 undefined+"
+            ),
+            // An array needs no iterator until one of the other operations looks for its methods.
+            (
+                "function* g(x) {E return yield* x; } const l = [1, , 3], i = g(l), k = g([1, 2]), m = g([1, 2]), p = Object.getPrototypeOf([][Symbol.iterator]()); show(i.next()); show(i.next()); l.push(4); show(i.next()); show(i.next()); show(i.next()); k.next(); show(k.return(5)); m.next(); p.throw = function (v) { log('t' + v + (p === Object.getPrototypeOf(this))); return {value: v}; }; show(m.throw(6)); show(m.next()); delete p.throw; fails(() => m.throw(7)); show(m.next());",
+                "1- undefined- 3- 4- undefined+ 5+ t6true 6- 2- !TypeError undefined+"
+            ),
+            // Methods that a script puts in front of the intrinsic ones.
+            (
+                "function* g() {E yield 1; yield 2; } const all = () => { const l = [...g()]; for (const x of g()) l.push(x); const [a] = g(); log(l.concat(a)); }; const own = g.prototype, base = Object.getPrototypeOf(own), other = () => [7][Symbol.iterator](); all(); own[Symbol.iterator] = other; all(); delete own[Symbol.iterator]; all(); base[Symbol.iterator] = other; all(); delete base[Symbol.iterator]; all(); own.next = () => ({done: true}); all(); delete own.next; const next = base.next; base.next = function () { const r = next.call(this); return {done: r.done, value: r.value * 10}; }; all(); base.next = next; const i = g(); i.next = () => ({done: true}); log([...i].length); all();",
+                "1,2,1,2,1 7,7,7 1,2,1,2,1 7,7,7 1,2,1,2,1  10,20,10,20,10 0 1,2,1,2,1"
+            ),
             // A `return` closes the iterations of patterns that it leaves, the inner ones first.
             (
                 "const own = (name, value) => source({next: () => ({done: false, value}), return() { log(name); return name == 'bad' ? 1 : {done: true}; }}); function* g() {E const [a, [b = yield 1]] = own('outer', own('inner')); } const i = g(); i.next(); log('m'); show(i.return(2)); const k = (function* () {E [{}[yield 3]] = own('bad'); })(); k.next(); fails(() => k.return(4));",
