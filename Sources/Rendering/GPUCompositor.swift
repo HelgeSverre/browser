@@ -175,6 +175,7 @@ private struct ColorTextKey: Hashable {
     let spacing: TextSpacing
     let scale: Double
     let phaseX: Double
+    let stroke: TextStroke?
 }
 
 private struct StandaloneMaskRun {
@@ -1067,6 +1068,21 @@ final class GPUCompositor {
                     isolated: isolated != nil,
                     context: pass
                 )
+            case .strokedText(let string, let font, let color, let textOrigin, let spacing, let stroke):
+                try encodeText(
+                    string,
+                    font: font,
+                    color: color,
+                    origin: textOrigin,
+                    spacing: spacing,
+                    scale: scale,
+                    stroke: stroke,
+                    clips: clips,
+                    transparencyLayer: transparencyLayer,
+                    plainLayer: plainLayer,
+                    isolated: isolated != nil,
+                    context: pass
+                )
             case .shadow(let value):
                 // ShadowRaster crops the bitmap to the clip. Reuse only that exact
                 // region when a new frame changes other parts of the display list.
@@ -1122,6 +1138,28 @@ final class GPUCompositor {
                                     origin: textOrigin,
                                     spacing: spacing,
                                     scale: scale,
+                                    clips: clips,
+                                    transparencyLayer: transparencyLayer,
+                                    plainLayer: plainLayer,
+                                    isolated: false,
+                                    context: pass
+                                )
+                            case .strokedText(
+                                let string,
+                                let font,
+                                let color,
+                                let textOrigin,
+                                let spacing,
+                                let stroke
+                            ):
+                                try encodeText(
+                                    string,
+                                    font: font,
+                                    color: color,
+                                    origin: textOrigin,
+                                    spacing: spacing,
+                                    scale: scale,
+                                    stroke: stroke,
                                     clips: clips,
                                     transparencyLayer: transparencyLayer,
                                     plainLayer: plainLayer,
@@ -1273,6 +1311,7 @@ final class GPUCompositor {
         origin textOrigin: CGPoint,
         spacing: TextSpacing,
         scale: Double,
+        stroke: TextStroke? = nil,
         clips: ClipStack,
         transparencyLayer: Bool,
         plainLayer: Bool,
@@ -1293,6 +1332,7 @@ final class GPUCompositor {
             origin: textOrigin,
             spacing: spacing,
             scale: scale,
+            stroke: stroke,
             shapedCache: shapedRuns
         )
         let lineBounds = line.bounds
@@ -1539,7 +1579,8 @@ final class GPUCompositor {
             color: color,
             spacing: spacing,
             scale: scale,
-            phaseX: position.x - pixels.x
+            phaseX: position.x - pixels.x,
+            stroke: stroke
         )
         let run = try colorText.value(for: colorKey) {
             let texture = try makeTexture(from: line.rasterize(in: lineBounds))

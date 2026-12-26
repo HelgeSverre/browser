@@ -2746,4 +2746,101 @@ final class RendererTests: XCTestCase {
             }
         }
     }
+
+    func testTextStrokeAndPaintOrderMatchInBothRenderers() throws {
+        let document = HTMLParser.parse(
+            """
+            <!doctype html>
+            <body>
+              <div id="default">H</div>
+              <div id="under">H</div>
+              <div id="hollow">H</div>
+              <div id="shadow">H</div>
+            </body>
+            """
+        )
+        let list = LayoutEngine.render(
+            document,
+            css: """
+                body { margin: 0; background: white; font: bold 48px Helvetica; }
+                div { height: 60px; line-height: 60px; padding-left: 12px; }
+                #default { color: rgb(255, 0, 0); -webkit-text-stroke: 6px rgb(0, 0, 255); }
+                #under { color: rgb(255, 0, 0); -webkit-text-stroke: 6px rgb(0, 0, 255); paint-order: stroke fill; }
+                #hollow { -webkit-text-fill-color: transparent; -webkit-text-stroke: 4px rgb(0, 128, 0); }
+                #shadow { color: rgb(255, 0, 0); -webkit-text-stroke: 4px rgb(0, 0, 255); text-shadow: 4px 4px 0 rgb(0, 0, 0); }
+                """,
+            viewport: CGSize(width: 100, height: 240)
+        ).displayList
+
+        func counts(in image: CGImage, yRange: Range<Int>, predicate: ([UInt8]) -> Bool) -> Int {
+            let bytes = rgbaBytes(image)
+            var total = 0
+            for y in yRange {
+                for x in 0..<image.width {
+                    let i = (y * image.width + x) * 4
+                    if predicate([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]) { total += 1 }
+                }
+            }
+            return total
+        }
+
+        func check(_ image: CGImage, scale: Int) {
+            let isRed: ([UInt8]) -> Bool = { $0[0] > 180 && $0[2] < 80 }
+            let isBlue: ([UInt8]) -> Bool = { $0[2] > 180 && $0[0] < 80 }
+            let isGreen: ([UInt8]) -> Bool = { $0[1] > 80 && $0[0] < 60 && $0[2] < 60 }
+
+            let defaultRed = counts(in: image, yRange: 0..<(60 * scale), predicate: isRed)
+            let defaultBlue = counts(in: image, yRange: 0..<(60 * scale), predicate: isBlue)
+            let underRed = counts(in: image, yRange: (60 * scale)..<(120 * scale), predicate: isRed)
+            let underBlue = counts(in: image, yRange: (60 * scale)..<(120 * scale), predicate: isBlue)
+            let hollowRed = counts(in: image, yRange: (120 * scale)..<(180 * scale), predicate: isRed)
+            let hollowGreen = counts(in: image, yRange: (120 * scale)..<(180 * scale), predicate: isGreen)
+            let shadowBlue = counts(in: image, yRange: (180 * scale)..<(240 * scale), predicate: isBlue)
+            let shadowDark = counts(
+                in: image,
+                yRange: (180 * scale)..<(240 * scale),
+                predicate: { $0[0] < 40 && $0[1] < 40 && $0[2] < 40 }
+            )
+
+            // `paint-order: stroke fill` preserves more red fill and hides the inner blue stroke half.
+            XCTAssertGreaterThan(defaultBlue, 0)
+            XCTAssertGreaterThan(underBlue, 0)
+            XCTAssertGreaterThan(underRed, defaultRed)
+            XCTAssertGreaterThan(defaultBlue, underBlue)
+
+            // Transparent fill leaves only the green stroke.
+            XCTAssertEqual(hollowRed, 0)
+            XCTAssertGreaterThan(hollowGreen, 0)
+
+            // text-shadow renders alongside stroked text.
+            XCTAssertGreaterThan(shadowBlue, 0)
+            XCTAssertGreaterThan(shadowDark, 0)
+        }
+
+        try requireMetal()
+        for scale in [1.0, 2.0] {
+            let software = try SoftwareRenderer.render(list, scale: scale)
+            let metal = try MetalRenderer().render(list, scale: scale)
+            check(software, scale: Int(scale))
+            check(metal, scale: Int(scale))
+            let swBytes = rgbaBytes(software)
+            let mtBytes = rgbaBytes(metal)
+            XCTAssertEqual(mtBytes.count, swBytes.count)
+            var maxDiff = 0
+            var firstDiff = ""
+            for i in stride(from: 0, to: swBytes.count, by: 4) {
+                for c in 0..<4 {
+                    let diff = abs(Int(mtBytes[i + c]) - Int(swBytes[i + c]))
+                    if diff > maxDiff {
+                        maxDiff = diff
+                        let px = (i / 4) % software.width
+                        let py = (i / 4) / software.width
+                        firstDiff =
+                            "scale=\(scale) px=(\(px),\(py)) sw=\(Array(swBytes[i..<i+4])) mt=\(Array(mtBytes[i..<i+4]))"
+                    }
+                }
+            }
+            XCTAssertLessThanOrEqual(maxDiff, 1, firstDiff)
+        }
+    }
 }

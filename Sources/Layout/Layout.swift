@@ -1784,7 +1784,7 @@ extension Array where Element == DrawCommand {
     func textBaseline(last: Bool = false) -> Double? {
         for index in indices {
             switch self[last ? count - index - 1 : index] {
-            case .text(_, _, _, let point, _): return point.y
+            case .text(_, _, _, let point, _), .strokedText(_, _, _, let point, _, _): return point.y
             case .group(_, let effects, let children) where !effects.paintsOnlyShadows:
                 if let baseline = children.textBaseline(last: last) { return baseline }
             default: continue
@@ -2591,7 +2591,9 @@ final class Engine {
             "word-spacing", "line-height", "white-space-collapse", "text-wrap-mode", "text-wrap-style",
             "text-transform", "text-shadow",
             "text-emphasis-style", "text-emphasis-color", "text-emphasis-position",
-            "-webkit-text-fill-color", "overflow-wrap", "word-break", "line-break", "hyphens",
+            "-webkit-text-fill-color", "-webkit-text-stroke-width", "-webkit-text-stroke-color",
+            "paint-order",
+            "overflow-wrap", "word-break", "line-break", "hyphens",
             "hyphenate-character", "hyphenate-limit-chars",
             "cursor", "pointer-events", "visibility", "tab-size",
         ] + CSSFontProperties.details

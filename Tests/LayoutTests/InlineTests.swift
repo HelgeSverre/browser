@@ -1645,4 +1645,67 @@ struct InlineTests {
         }
         return (runs, fills)
     }
+
+    @Test func textStrokeAndPaintOrderEmitExpectedDrawCommands() {
+        func commands(_ html: String, css: String) -> [DrawCommand] {
+            LayoutEngine.render(
+                HTMLParser.parse("<!doctype html><body>\(html)</body>"),
+                css: "body { margin:0; font:24px Helvetica } \(css)",
+                viewport: CGSize(width: 240, height: 120)
+            ).displayList.commands
+        }
+        func firstStroked(_ list: [DrawCommand]) -> (fill: Color, stroke: TextStroke)? {
+            for command in list {
+                if case .strokedText(_, _, let fill, _, _, let stroke) = command {
+                    return (fill, stroke)
+                }
+            }
+            return nil
+        }
+
+        // Default shorthand emits fill-then-stroke (`strokeFirst == false`).
+        let basic = commands("<p>Hi</p>", css: "p { color: red; -webkit-text-stroke: 2px blue; }")
+        let basicRun = firstStroked(basic)
+        #expect(basicRun?.fill == Color(1, 0, 0, 1))
+        #expect(basicRun?.stroke == TextStroke(width: 2, color: Color(0, 0, 1, 1), strokeFirst: false))
+
+        // Omitted stroke color defaults to currentColor.
+        let inherited = commands(
+            "<p>Hi</p>",
+            css: "p { color: rgb(0, 128, 0); -webkit-text-stroke-width: 3px; }"
+        )
+        #expect(firstStroked(inherited)?.stroke.width == 3)
+        #expect(firstStroked(inherited)?.stroke.color == Color(0, Float(128) / 255, 0, 1))
+
+        // paint-order: stroke fill / stroke sets strokeFirst = true; fill stroke sets false.
+        let strokeFill = commands(
+            "<p>Hi</p>",
+            css: "p { -webkit-text-stroke: 2px blue; paint-order: stroke fill; }"
+        )
+        #expect(firstStroked(strokeFill)?.stroke.strokeFirst == true)
+        let strokeOnly = commands(
+            "<p>Hi</p>",
+            css: "p { -webkit-text-stroke: 2px blue; paint-order: stroke; }"
+        )
+        #expect(firstStroked(strokeOnly)?.stroke.strokeFirst == true)
+        let fillStroke = commands(
+            "<p>Hi</p>",
+            css: "p { -webkit-text-stroke: 2px blue; paint-order: fill stroke; }"
+        )
+        #expect(firstStroked(fillStroke)?.stroke.strokeFirst == false)
+
+        // Transparent fill with visible stroke still emits strokedText.
+        let hollow = commands(
+            "<p>Hi</p>",
+            css: "p { -webkit-text-fill-color: transparent; -webkit-text-stroke: 2px red; }"
+        )
+        #expect(firstStroked(hollow)?.fill.w == 0)
+        #expect(firstStroked(hollow)?.stroke.color == Color(1, 0, 0, 1))
+
+        // Zero width and transparent stroke stay on the plain `.text` fast path.
+        let zero = commands("<p>Hi</p>", css: "p { -webkit-text-stroke: 0px red; }")
+        #expect(firstStroked(zero) == nil)
+        let clear = commands("<p>Hi</p>", css: "p { -webkit-text-stroke: 2px transparent; }")
+        #expect(firstStroked(clear) == nil)
+    }
 }

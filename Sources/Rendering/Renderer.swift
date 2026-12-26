@@ -249,6 +249,19 @@ final class SoftwarePass {
                 text.draw(in: context)
                 contextDirty = true
 
+            case .strokedText(let string, let font, let color, let origin, let spacing, let stroke):
+                let text = glyphMask.makeGlyphLine(
+                    string,
+                    font: font,
+                    color: color,
+                    origin: origin,
+                    spacing: spacing,
+                    scale: scale,
+                    stroke: stroke
+                )
+                text.draw(in: context)
+                contextDirty = true
+
             case .tile(let image, let rect, let pattern, let sampling):
                 guard pattern.isValid else { continue }
                 let size = CGSize(width: pattern.size.width * scale, height: pattern.size.height * scale)

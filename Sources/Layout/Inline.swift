@@ -2260,13 +2260,25 @@ private struct InlineLineAccumulator {
                         offset,
                         width in
                         let origin = CGPoint(x: paintX + offset, y: baseline)
-                        let command = DrawCommand.text(
-                            run,
-                            font,
-                            box.textInk,
-                            origin: origin,
-                            spacing: spacing
-                        )
+                        let command: DrawCommand =
+                            if let stroke = box.textStroke {
+                                .strokedText(
+                                    run,
+                                    font,
+                                    box.textInk,
+                                    origin: origin,
+                                    spacing: spacing,
+                                    stroke: stroke
+                                )
+                            } else {
+                                .text(
+                                    run,
+                                    font,
+                                    box.textInk,
+                                    origin: origin,
+                                    spacing: spacing
+                                )
+                            }
                         let (ascent, descent) = lineExtent(of: font)
                         // Selection backgrounds meet at the logical edge even
                         // when the glyphs overlap it. Only adjust the outer runs.
@@ -2988,6 +3000,23 @@ extension Box {
         return value.isEmpty ? ink : parseColor(value, currentColor: ink) ?? ink
     }
 
+    /// Stroke parameters for `-webkit-text-stroke` and `paint-order` on HTML text.
+    /// Returns `nil` when stroke width or alpha is zero so text uses the fill-only glyph atlas.
+    var textStroke: TextStroke? {
+        guard !isHidden else { return nil }
+        let widthText = self["-webkit-text-stroke-width"]
+        guard !widthText.isEmpty, let width = length(widthText, 0), width > 0 else { return nil }
+        let ink = visitedInk ?? color
+        let colorText = self["-webkit-text-stroke-color"]
+        let strokeColor = colorText.isEmpty ? ink : parseColor(colorText, currentColor: ink) ?? ink
+        guard strokeColor.w > 0 else { return nil }
+        let order = splitWhitespace(self["paint-order"].lowercased())
+        let strokeIndex = order.firstIndex(of: "stroke")
+        let fillIndex = order.firstIndex(of: "fill")
+        let strokeFirst = strokeIndex != nil && (fillIndex == nil || strokeIndex! < fillIndex!)
+        return TextStroke(width: width, color: strokeColor, strokeFirst: strokeFirst)
+    }
+
     /// CSS Values 4 §10.12 clamps a negative calculation. Another negative size is invalid.
     func nonNegative(_ size: Double, from token: String) -> Double {
         token.last == ")" ? max(0, size) : size
@@ -3067,6 +3096,14 @@ extension DrawCommand {
         case .text(let text, let font, var color, let origin, let spacing):
             color.w = 1
             return .text(text, font, color, origin: origin, spacing: spacing)
+        case .strokedText(let text, let font, var color, let origin, let spacing, let stroke):
+            if color.w > 0 { color.w = 1 }
+            let opaqueStroke = TextStroke(
+                width: stroke.width,
+                color: Color(stroke.color.x, stroke.color.y, stroke.color.z, 1),
+                strokeFirst: stroke.strokeFirst
+            )
+            return .strokedText(text, font, color, origin: origin, spacing: spacing, stroke: opaqueStroke)
         case .fill(let rect, var color, let radii):
             color.w = 1
             return .fill(rect, color, radii: radii)
