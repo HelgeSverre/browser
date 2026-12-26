@@ -1,136 +1,69 @@
 import DOM
 
-/// A node of the tree that WebVTT §6.1 ("WebVTT cue text parsing rules") builds from cue text.
-enum WebVTTCueTextNode: Equatable {
-    case text(String)
-    case element(WebVTTCueTextElement)
-    /// An inline timestamp, already serialized as `hh:mm:ss.ttt`.
-    case timestamp(String)
-}
-
-struct WebVTTCueTextElement: Equatable {
-    enum Kind: Equatable {
-        case classSpan, italic, bold, underline, ruby, rubyText, voice, language
-    }
-
-    var kind: Kind
-    var classes: [String] = []
-    /// The voice name of a `<v>` tag or the language tag of a `<lang>` tag.
-    var annotation = ""
-    var children: [WebVTTCueTextNode] = []
-}
-
-/// Parses cue payload text into the WebVTT cue text tree and converts it to DOM nodes for
-/// `VTTCue.getCueAsHTML()`.
+/// Parses cue payload text with the WebVTT cue text parsing rules (WebVTT §6.1) and builds the
+/// DOM tree of `VTTCue.getCueAsHTML()` (§6.4).
+///
+/// The parser keeps its open elements on an explicit stack, so nesting depth has no limit.
 enum WebVTTCueText {
-    static func parse(_ input: String) -> [WebVTTCueTextNode] {
+    static func fragment(parsing input: String, document: Node) -> Node {
+        let fragment = Node.documentFragment()
+        fragment.ownerDocument = document
         var tokenizer = Tokenizer(Array(input.unicodeScalars))
-        // `open[0]` is the root; every later entry is an element whose end tag has not been seen.
-        var open: [WebVTTCueTextElement] = [WebVTTCueTextElement(kind: .classSpan)]
+        // The elements whose end tag has not been seen, innermost last; `current` is the one
+        // that receives new children.
+        var open: [(node: Node, tag: String)] = []
+        var current = fragment
 
-        func append(_ node: WebVTTCueTextNode) { open[open.count - 1].children.append(node) }
         func closeCurrent() {
-            let finished = open.removeLast()
-            append(.element(finished))
+            open.removeLast()
+            current = open.last?.node ?? fragment
+        }
+
+        func adopt(_ node: Node) -> Node {
+            node.ownerDocument = document
+            current.append(node)
+            return node
         }
 
         while let token = tokenizer.next() {
             switch token {
             case .text(let text):
-                append(.text(text))
+                _ = adopt(Node(tag: "#text", data: text))
             case .timestamp(let value):
-                if let timestamp = serializedTimestamp(value) { append(.timestamp(timestamp)) }
+                guard let timestamp = serializedTimestamp(value),
+                    let instruction = try? document.createProcessingInstruction(
+                        target: .unicode("timestamp"),
+                        data: .unicode(timestamp)
+                    )
+                else { continue }
+                _ = adopt(instruction)
             case .start(let name, let classes, let annotation):
-                let kind: WebVTTCueTextElement.Kind
+                var attributes: [String: String] = [:]
+                let element: String
                 switch name {
-                case "c": kind = .classSpan
-                case "i": kind = .italic
-                case "b": kind = .bold
-                case "u": kind = .underline
-                case "ruby": kind = .ruby
+                case "c": element = "span"
+                case "i", "b", "u", "ruby": element = name
                 case "rt":
-                    guard open.count > 1, open[open.count - 1].kind == .ruby else { continue }
-                    kind = .rubyText
-                case "v": kind = .voice
-                case "lang": kind = .language
+                    // Ruby text is only valid directly inside a ruby element.
+                    guard open.last?.tag == "ruby" else { continue }
+                    element = "rt"
+                case "v":
+                    element = "span"
+                    attributes["title"] = annotation
+                case "lang":
+                    element = "span"
+                    attributes["lang"] = annotation
                 default: continue
                 }
-                let takesAnnotation = kind == .voice || kind == .language
-                open.append(
-                    WebVTTCueTextElement(
-                        kind: kind,
-                        classes: classes,
-                        annotation: takesAnnotation ? annotation : ""
-                    )
-                )
+                if !classes.isEmpty { attributes["class"] = classes.joined(separator: " ") }
+                current = adopt(Node(tag: element, attributes: attributes))
+                open.append((current, name))
             case .end(let name):
-                guard open.count > 1 else { continue }
-                if name == "ruby", open[open.count - 1].kind == .rubyText { closeCurrent() }
-                if open.count > 1, tagName(of: open[open.count - 1].kind) == name { closeCurrent() }
+                if name == "ruby", open.last?.tag == "rt" { closeCurrent() }
+                if open.last?.tag == name { closeCurrent() }
             }
         }
-        while open.count > 1 { closeCurrent() }
-        return open[0].children
-    }
-
-    /// Builds a `DocumentFragment` for `nodes`, owned by `document`.
-    static func fragment(for nodes: [WebVTTCueTextNode], document: Node) -> Node {
-        let fragment = Node.documentFragment()
-        fragment.ownerDocument = document
-        for node in nodes { fragment.append(domNode(for: node, document: document)) }
         return fragment
-    }
-
-    private static func domNode(for node: WebVTTCueTextNode, document: Node) -> Node {
-        let result: Node
-        switch node {
-        case .text(let text):
-            result = Node(tag: "#text", data: text)
-        case .timestamp(let timestamp):
-            // The target is a valid XML name and the data cannot contain `?>`.
-            if let instruction = try? document.createProcessingInstruction(
-                target: .unicode("timestamp"),
-                data: .unicode(timestamp)
-            ) {
-                return instruction
-            }
-            result = Node(tag: "#text", data: "")
-        case .element(let element):
-            var attributes: [String: String] = [:]
-            let tag: String
-            switch element.kind {
-            case .classSpan: tag = "span"
-            case .italic: tag = "i"
-            case .bold: tag = "b"
-            case .underline: tag = "u"
-            case .ruby: tag = "ruby"
-            case .rubyText: tag = "rt"
-            case .voice:
-                tag = "span"
-                attributes["title"] = element.annotation
-            case .language:
-                tag = "span"
-                attributes["lang"] = element.annotation
-            }
-            if !element.classes.isEmpty { attributes["class"] = element.classes.joined(separator: " ") }
-            result = Node(tag: tag, attributes: attributes)
-            for child in element.children { result.append(domNode(for: child, document: document)) }
-        }
-        result.ownerDocument = document
-        return result
-    }
-
-    private static func tagName(of kind: WebVTTCueTextElement.Kind) -> String {
-        switch kind {
-        case .classSpan: "c"
-        case .italic: "i"
-        case .bold: "b"
-        case .underline: "u"
-        case .ruby: "ruby"
-        case .rubyText: "rt"
-        case .voice: "v"
-        case .language: "lang"
-        }
     }
 
     /// Parses a WebVTT timestamp (`[hh:]mm:ss.ttt`) and serializes it as `hh:mm:ss.ttt`. The hours
@@ -219,7 +152,7 @@ enum WebVTTCueText {
             var name = ""
             var buffer = ""
             var classes: [String] = []
-            enum State { case tag, startClass, annotation, end, timestamp }
+            enum State { case tag, startTag, startClass, annotation, end, timestamp }
             var state = State.tag
             while position < input.count {
                 let scalar = input[position]
@@ -227,16 +160,25 @@ enum WebVTTCueText {
                 switch state {
                 case .tag:
                     switch scalar {
+                    case "\t", "\n", "\u{0C}", " ": state = .annotation
+                    case ".": state = .startClass
+                    case "/": state = .end
+                    case "0"..."9":
+                        name = String(scalar)
+                        state = .timestamp
+                    case ">": return .start(name: "", classes: [], annotation: "")
+                    default:
+                        name = String(scalar)
+                        state = .startTag
+                    }
+                case .startTag:
+                    switch scalar {
                     case "\t", "\u{0C}", " ": state = .annotation
                     case "\n":
                         buffer = "\n"
                         state = .annotation
                     case ".": state = .startClass
-                    case "/": state = .end
                     case ">": return .start(name: name, classes: [], annotation: "")
-                    case "0"..."9":
-                        name = String(scalar)
-                        state = .timestamp
                     default: name.unicodeScalars.append(scalar)
                     }
                 case .startClass:
@@ -258,10 +200,11 @@ enum WebVTTCueText {
                     default: buffer.unicodeScalars.append(scalar)
                     }
                 case .annotation:
-                    if scalar == ">" {
-                        return .start(name: name, classes: classes, annotation: Self.collapsed(buffer))
+                    switch scalar {
+                    case "&": buffer += escape()
+                    case ">": return .start(name: name, classes: classes, annotation: Self.collapsed(buffer))
+                    default: buffer.unicodeScalars.append(scalar)
                     }
-                    buffer.unicodeScalars.append(scalar)
                 case .end:
                     if scalar == ">" { return .end(name: name) }
                     name.unicodeScalars.append(scalar)
@@ -271,7 +214,8 @@ enum WebVTTCueText {
                 }
             }
             switch state {
-            case .tag: return .start(name: name, classes: [], annotation: "")
+            case .tag: return .start(name: "", classes: [], annotation: "")
+            case .startTag: return .start(name: name, classes: [], annotation: "")
             case .startClass:
                 classes.append(buffer)
                 return .start(name: name, classes: classes, annotation: "")
