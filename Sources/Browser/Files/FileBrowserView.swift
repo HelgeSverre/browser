@@ -14,6 +14,14 @@ final class FileBrowserView: KitView {
     private let breadcrumbBar = NSView()
     private var crumbButtons: [BreadcrumbButton] = []
     private var crumbSeparators: [IconView] = []
+    private let overflowCrumbButton = BreadcrumbButton(
+        title: "…",
+        icon: nil,
+        isCurrent: false,
+        accessibilityLabel: "More parent folders"
+    )
+    private(set) var collapsedBreadcrumbs: [(label: String, url: URL)] = []
+    private(set) var currentBreadcrumbLayout = BreadcrumbLayout.empty
     private var chipViews: [FolderChipView] = []
     let searchScopeControl = FileSearchScopeControl()
     let searchField = CompactField(.search, placeholder: "Search this folder", label: "Search this folder")
@@ -62,10 +70,18 @@ final class FileBrowserView: KitView {
 
         layer?.addSublayer(headerBorder)
 
+        breadcrumbBar.wantsLayer = true
+        breadcrumbBar.layer?.masksToBounds = true
         breadcrumbBar.setAccessibilityElement(true)
         breadcrumbBar.setAccessibilityRole(.group)
         breadcrumbBar.setAccessibilityLabel("Folder path")
         breadcrumbBar.setAccessibilityIdentifier("file-breadcrumbs")
+        overflowCrumbButton.setAccessibilityIdentifier("file-crumb-overflow")
+        overflowCrumbButton.isHidden = true
+        overflowCrumbButton.onPress = { [weak self] in
+            self?.toggleBreadcrumbOverflowMenu()
+        }
+        breadcrumbBar.addSubview(overflowCrumbButton)
         addSubview(breadcrumbBar)
 
         searchScopeControl.isHidden = true
@@ -892,16 +908,24 @@ final class FileBrowserView: KitView {
     // MARK: - Header Construction
 
     private func rebuildBreadcrumbs() {
+        if let activeMenu, activeMenu.automationIdentifier == "file-crumb-overflow-popup" {
+            activeMenu.dismiss()
+            self.activeMenu = nil
+            overflowCrumbButton.isMenuOpen = false
+        }
         for view in crumbButtons { view.removeFromSuperview() }
         for view in crumbSeparators { view.removeFromSuperview() }
         crumbButtons.removeAll()
         crumbSeparators.removeAll()
+        collapsedBreadcrumbs.removeAll()
 
+        let style = FileBrowserStyle(interfaceTheme)
         let crumbs = model.state.breadcrumbs()
         let rootIcon: Icon = model.state.isLocal ? .mac : .server
         for (index, crumb) in crumbs.enumerated() {
             if index > 0 {
                 let sep = IconView(.chevronRight, side: 12)
+                sep.ink = style.text3
                 breadcrumbBar.addSubview(sep)
                 crumbSeparators.append(sep)
             }
@@ -911,6 +935,7 @@ final class FileBrowserView: KitView {
                 icon: index == 0 ? rootIcon : nil,
                 isCurrent: isLast
             )
+            button.apply(style)
             button.setAccessibilityIdentifier("file-crumb-\(index)")
             button.onPress = { [weak self] in
                 guard !isLast else { return }
@@ -918,6 +943,24 @@ final class FileBrowserView: KitView {
             }
             breadcrumbBar.addSubview(button)
             crumbButtons.append(button)
+        }
+        overflowCrumbButton.apply(style)
+    }
+
+    /// Builds menu elements for the breadcrumb `…` overflow popover (testable directly).
+    func breadcrumbOverflowMenuElements() -> [MenuElement] {
+        collapsedBreadcrumbs.enumerated().map { offset, crumb in
+            .item(
+                MenuItem(
+                    id: offset,
+                    title: crumb.label,
+                    leading: .icon(.folder),
+                    identifier: "file-crumb-overflow.\(offset)",
+                    action: { [weak self] in
+                        self?.hooks.onNavigate?(crumb.url)
+                    }
+                )
+            )
         }
     }
 
@@ -1623,6 +1666,30 @@ final class FileBrowserView: KitView {
         return items
     }
 
+    private func toggleBreadcrumbOverflowMenu() {
+        if let activeMenu, activeMenu.isShown,
+            activeMenu.automationIdentifier == "file-crumb-overflow-popup"
+        {
+            activeMenu.dismiss()
+            self.activeMenu = nil
+            overflowCrumbButton.isMenuOpen = false
+            return
+        }
+        let elements = breadcrumbOverflowMenuElements()
+        guard !elements.isEmpty else { return }
+        activeMenu?.dismiss()
+        let popup = PopupMenu(elements, label: "More parent folders")
+        popup.automationIdentifier = "file-crumb-overflow-popup"
+        popup.onDismiss = { [weak self, weak popup] in
+            guard let self, self.activeMenu === popup else { return }
+            self.activeMenu = nil
+            self.overflowCrumbButton.isMenuOpen = false
+        }
+        activeMenu = popup
+        overflowCrumbButton.isMenuOpen = true
+        popup.show(relativeTo: overflowCrumbButton, edge: .below, alignment: .start)
+    }
+
     private func toggleFolderMenu() {
         if let activeMenu, activeMenu.isShown {
             activeMenu.dismiss()
@@ -1805,48 +1872,60 @@ final class FileBrowserView: KitView {
 
     private func layoutBreadcrumbs(maxWidth: CGFloat) {
         let h = FileBrowserStyle.crumbHeight
-        var x: CGFloat = 0
-        var sepIndex = 0
-        for (index, button) in crumbButtons.enumerated() {
-            if index > 0, sepIndex < crumbSeparators.count {
-                let sep = crumbSeparators[sepIndex]
-                sep.frame = CGRect(x: x + 1, y: ((h - 12) / 2).rounded(), width: 12, height: 12)
-                x += 14
-                sepIndex += 1
-            }
-            let natural = button.intrinsicContentSize.width
-            button.frame = CGRect(x: x, y: 0, width: natural, height: h)
-            x += natural
+        let crumbs = model.state.breadcrumbs()
+        let widths = crumbButtons.map { $0.intrinsicContentSize.width }
+        let overflowW = overflowCrumbButton.intrinsicContentSize.width
+        let result = BreadcrumbLayout.compute(
+            naturalWidths: widths,
+            overflowButtonWidth: overflowW,
+            maxWidth: maxWidth
+        )
+        currentBreadcrumbLayout = result
+
+        for button in crumbButtons {
+            button.isHidden = true
         }
-        // If breadcrumbs overflow maxWidth, scale down non-last crumbs gracefully so the current folder stays visible.
-        if x > maxWidth, crumbButtons.count > 1 {
-            let overflow = x - maxWidth
-            let shrinkable = crumbButtons.dropLast()
-            let perItem = (overflow / CGFloat(shrinkable.count)).rounded(.up)
-            var rx: CGFloat = 0
-            var sIdx = 0
-            for (index, button) in crumbButtons.enumerated() {
-                if index > 0, sIdx < crumbSeparators.count {
-                    crumbSeparators[sIdx].frame = CGRect(
-                        x: rx + 1,
-                        y: ((h - 12) / 2).rounded(),
-                        width: 12,
-                        height: 12
-                    )
-                    rx += 14
-                    sIdx += 1
-                }
-                let natural = button.intrinsicContentSize.width
-                let w = index == crumbButtons.count - 1 ? natural : max(44, natural - perItem)
-                button.frame = CGRect(x: rx, y: 0, width: w, height: h)
-                rx += w
-            }
-            x = min(rx, maxWidth)
+        for placement in result.visibleCrumbs {
+            guard placement.index >= 0, placement.index < crumbButtons.count else { continue }
+            let button = crumbButtons[placement.index]
+            button.isHidden = false
+            button.frame = CGRect(x: placement.x, y: 0, width: placement.width, height: h)
         }
+
+        if result.collapsedRange.isEmpty {
+            overflowCrumbButton.isHidden = true
+            collapsedBreadcrumbs = []
+        } else {
+            let safeLower = max(0, min(result.collapsedRange.lowerBound, crumbs.count))
+            let safeUpper = max(safeLower, min(result.collapsedRange.upperBound, crumbs.count))
+            collapsedBreadcrumbs = Array(crumbs[safeLower..<safeUpper])
+            overflowCrumbButton.isHidden = false
+            overflowCrumbButton.frame = CGRect(
+                x: result.overflowX ?? 0,
+                y: 0,
+                width: result.overflowWidth ?? overflowW,
+                height: h
+            )
+        }
+
+        for (index, sep) in crumbSeparators.enumerated() {
+            if index < result.separatorXs.count {
+                sep.isHidden = false
+                sep.frame = CGRect(
+                    x: result.separatorXs[index] + 1,
+                    y: ((h - 12) / 2).rounded(),
+                    width: 12,
+                    height: 12
+                )
+            } else {
+                sep.isHidden = true
+            }
+        }
+
         breadcrumbBar.frame = CGRect(
             x: 14,
             y: ((FileBrowserStyle.headerHeight - h) / 2).rounded(),
-            width: min(x, maxWidth),
+            width: min(result.totalWidth, max(0, maxWidth)),
             height: h
         )
     }
@@ -1858,6 +1937,7 @@ final class FileBrowserView: KitView {
         footerDivider.backgroundColor = style.border.cgColor
 
         for button in crumbButtons { button.apply(style) }
+        overflowCrumbButton.apply(style)
         for sep in crumbSeparators { sep.ink = style.text3 }
         for chip in chipViews { chip.apply(style) }
         searchScopeControl.apply(style)
@@ -2101,17 +2181,180 @@ private final class FileMutationNoticeBar: NSView {
 
 // MARK: - Subcomponents
 
+/// Pure geometry and middle-segment collapse calculation for the breadcrumb bar.
+struct BreadcrumbLayout: Equatable, Sendable {
+    struct Placement: Equatable, Sendable {
+        let index: Int
+        let x: CGFloat
+        let width: CGFloat
+    }
+
+    let visibleCrumbs: [Placement]
+    let collapsedRange: Range<Int>
+    let overflowX: CGFloat?
+    let overflowWidth: CGFloat?
+    let separatorXs: [CGFloat]
+    let totalWidth: CGFloat
+
+    static let empty = BreadcrumbLayout(
+        visibleCrumbs: [],
+        collapsedRange: 0..<0,
+        overflowX: nil,
+        overflowWidth: nil,
+        separatorXs: [],
+        totalWidth: 0
+    )
+
+    static func compute(
+        naturalWidths: [CGFloat],
+        overflowButtonWidth: CGFloat,
+        separatorSlotWidth: CGFloat = 14,
+        maxWidth: CGFloat
+    ) -> BreadcrumbLayout {
+        let count = naturalWidths.count
+        let limit = max(0, maxWidth)
+        let sep = max(0, separatorSlotWidth)
+        guard count > 0 else { return .empty }
+
+        if count == 1 {
+            let w = min(max(0, naturalWidths[0]), limit)
+            return BreadcrumbLayout(
+                visibleCrumbs: [Placement(index: 0, x: 0, width: w)],
+                collapsedRange: 1..<1,
+                overflowX: nil,
+                overflowWidth: nil,
+                separatorXs: [],
+                totalWidth: w
+            )
+        }
+
+        let naturalTotal =
+            naturalWidths.reduce(0) { $0 + max(0, $1) } + CGFloat(count - 1) * sep
+        if naturalTotal <= limit {
+            var visible: [Placement] = []
+            visible.reserveCapacity(count)
+            var sepXs: [CGFloat] = []
+            sepXs.reserveCapacity(count - 1)
+            var x: CGFloat = 0
+            for index in 0..<count {
+                if index > 0 {
+                    sepXs.append(x)
+                    x += sep
+                }
+                let w = max(0, naturalWidths[index])
+                visible.append(Placement(index: index, x: x, width: w))
+                x += w
+            }
+            return BreadcrumbLayout(
+                visibleCrumbs: visible,
+                collapsedRange: count..<count,
+                overflowX: nil,
+                overflowWidth: nil,
+                separatorXs: sepXs,
+                totalWidth: x
+            )
+        }
+
+        if count == 2 {
+            let available = max(0, limit - sep)
+            let rootNatural = max(0, naturalWidths[0])
+            let lastNatural = max(0, naturalWidths[1])
+            let half = (available / 2).rounded(.down)
+            let reservedLast = min(lastNatural, half)
+            let rootW = min(rootNatural, max(0, available - reservedLast))
+            let lastW = min(lastNatural, max(0, available - rootW))
+            let total = min(limit, rootW + sep + lastW)
+            return BreadcrumbLayout(
+                visibleCrumbs: [
+                    Placement(index: 0, x: 0, width: rootW),
+                    Placement(index: 1, x: rootW + sep, width: lastW),
+                ],
+                collapsedRange: 2..<2,
+                overflowX: nil,
+                overflowWidth: nil,
+                separatorXs: [rootW],
+                totalWidth: total
+            )
+        }
+
+        // count > 2 and naturalTotal > limit: always keep root (0), `…`, and as many full-width
+        // trailing segments from the right as fit (always including at least `count - 1`).
+        var rootW = max(0, naturalWidths[0])
+        var overflowW = max(0, overflowButtonWidth)
+        let prefixSeparators = sep * 2
+
+        if rootW + overflowW + prefixSeparators > limit {
+            let budget = max(0, limit - prefixSeparators)
+            overflowW = min(overflowW, budget)
+            rootW = min(rootW, max(0, budget - overflowW))
+        }
+
+        let fixedPrefix = rootW + sep + overflowW + sep
+        var firstVisibleTail = count - 1
+        var tailNaturalSum = max(0, naturalWidths[count - 1])
+
+        // Expand leftward while full-width trailing segments still fit (stop at 2 so collapsedRange is non-empty).
+        var candidate = count - 2
+        while candidate >= 2 {
+            let candidateWidth = max(0, naturalWidths[candidate]) + sep
+            if fixedPrefix + tailNaturalSum + candidateWidth <= limit {
+                tailNaturalSum += candidateWidth
+                firstVisibleTail = candidate
+                candidate -= 1
+            } else {
+                break
+            }
+        }
+
+        var visible: [Placement] = []
+        var sepXs: [CGFloat] = []
+        var x: CGFloat = 0
+
+        visible.append(Placement(index: 0, x: x, width: rootW))
+        x += rootW
+
+        sepXs.append(x)
+        x += sep
+
+        let overflowX = x
+        x += overflowW
+
+        for index in firstVisibleTail..<count {
+            sepXs.append(x)
+            x += sep
+            let natural = max(0, naturalWidths[index])
+            let w = index == count - 1 ? min(natural, max(0, limit - x)) : natural
+            visible.append(Placement(index: index, x: x, width: w))
+            x += w
+        }
+
+        return BreadcrumbLayout(
+            visibleCrumbs: visible,
+            collapsedRange: 1..<firstVisibleTail,
+            overflowX: overflowX,
+            overflowWidth: overflowW,
+            separatorXs: sepXs,
+            totalWidth: min(x, limit)
+        )
+    }
+}
+
 @MainActor
 private final class BreadcrumbButton: KitControl {
     private let titleText: String
+    private let accessibilityLabelText: String
     private let isCurrent: Bool
     private let iconView: IconView?
     private let label = NSTextField(labelWithString: "")
+    var isMenuOpen = false {
+        didSet { if isMenuOpen != oldValue { refresh() } }
+    }
 
     override var isFlipped: Bool { true }
 
-    init(title: String, icon: Icon?, isCurrent: Bool) {
+    init(title: String, icon: Icon?, isCurrent: Bool, accessibilityLabel: String? = nil) {
         self.titleText = title
+        self.accessibilityLabelText = accessibilityLabel ?? title
         self.isCurrent = isCurrent
         self.iconView = icon.map { IconView($0, side: 15) }
         super.init(frame: .zero)
@@ -2157,7 +2400,7 @@ private final class BreadcrumbButton: KitControl {
     }
 
     func apply(_ style: FileBrowserStyle) {
-        let hovered = interaction.contains(.hovered) || interaction.contains(.pressed)
+        let hovered = interaction.contains(.hovered) || interaction.contains(.pressed) || isMenuOpen
         layer?.cornerRadius = 6
         layer?.backgroundColor = (!isCurrent && hovered) ? style.hover.cgColor : NSColor.clear.cgColor
         let ink = (isCurrent || hovered) ? style.text : style.text2
@@ -2166,7 +2409,7 @@ private final class BreadcrumbButton: KitControl {
         setGlow(interaction.contains(.focused) ? interfaceTheme.palette.glow : nil, cornerRadius: 6)
     }
 
-    override func accessibilityLabel() -> String? { titleText }
+    override func accessibilityLabel() -> String? { accessibilityLabelText }
 }
 
 @MainActor
