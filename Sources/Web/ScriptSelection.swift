@@ -425,13 +425,16 @@ extension ScriptBridge {
             }
             let command = try context.string(first).asciiLowercased
             _ = arguments.dropFirst().first?.isTruthy
+            let value: String
             if let third = arguments.dropFirst(2).first, case .undefined = third {
-                // default empty string
+                value = ""
             } else if let third = arguments.dropFirst(2).first {
-                _ = try context.string(third)
+                value = try context.string(third)
+            } else {
+                value = ""
             }
             guard owner === document else { return .boolean(false) }
-            return .boolean(try executeEditingCommand(command))
+            return .boolean(try executeEditingCommand(command, value: value))
         }
 
         prototype.method("queryCommandSupported", length: 1) { [weak self] receiver, arguments in
@@ -441,7 +444,7 @@ extension ScriptBridge {
                 throw JSError.type("queryCommandSupported requires a commandId")
             }
             let command = try context.string(first).asciiLowercased
-            return .boolean(command == "copy" || command == "cut" || command == "selectall")
+            return .boolean(Self.supportedEditingCommands.contains(command))
         }
 
         prototype.method("queryCommandEnabled", length: 1) { [weak self] receiver, arguments in
@@ -457,21 +460,56 @@ extension ScriptBridge {
                 return .boolean(canExecuteClipboardCommand())
             case "selectall":
                 return .boolean(true)
+            case "bold", "italic", "underline", "strikethrough", "undo", "redo":
+                if case .host = activeEditingTarget() { return .boolean(true) }
+                return .boolean(false)
+            case "insertlinebreak":
+                switch activeEditingTarget() {
+                case .host:
+                    return .boolean(true)
+                case .control(let field):
+                    return .boolean(
+                        field.tag == "textarea" && field["readonly"] == nil && !field.isDisabledFormControl
+                    )
+                case nil:
+                    return .boolean(false)
+                }
+            case "inserttext", "delete", "forwarddelete":
+                switch activeEditingTarget() {
+                case .host:
+                    return .boolean(true)
+                case .control(let field):
+                    return .boolean(field["readonly"] == nil && !field.isDisabledFormControl)
+                case nil:
+                    return .boolean(false)
+                }
             default:
                 return .boolean(false)
             }
         }
 
-        for name in ["queryCommandState", "queryCommandIndeterm"] {
-            prototype.method(name, length: 1) { [weak self] receiver, arguments in
-                guard let self else { return .undefined }
-                _ = try wrappedParent(receiver, as: .document)
-                guard let first = arguments.first else {
-                    throw JSError.type("\(name) requires a commandId")
-                }
-                _ = try context.string(first)
-                return .boolean(false)
+        prototype.method("queryCommandState", length: 1) { [weak self] receiver, arguments in
+            guard let self else { return .undefined }
+            let owner = try wrappedParent(receiver, as: .document)
+            guard let first = arguments.first else {
+                throw JSError.type("queryCommandState requires a commandId")
             }
+            let command = try context.string(first).asciiLowercased
+            guard owner === document,
+                let format = TextEditing.FormatCommand(rawValue: command),
+                case .host(let host) = activeEditingTarget()
+            else { return .boolean(false) }
+            return .boolean(focus.textEditing.queryFormatState(format, in: host, selection: selection.range))
+        }
+
+        prototype.method("queryCommandIndeterm", length: 1) { [weak self] receiver, arguments in
+            guard let self else { return .undefined }
+            _ = try wrappedParent(receiver, as: .document)
+            guard let first = arguments.first else {
+                throw JSError.type("queryCommandIndeterm requires a commandId")
+            }
+            _ = try context.string(first)
+            return .boolean(false)
         }
 
         prototype.method("queryCommandValue", length: 1) { [weak self] receiver, arguments in
@@ -483,6 +521,45 @@ extension ScriptBridge {
             _ = try context.string(first)
             return .string("")
         }
+    }
+
+    private static let supportedEditingCommands: Set<String> = [
+        "copy", "cut", "selectall",
+        "inserttext", "insertlinebreak", "delete", "forwarddelete",
+        "undo", "redo",
+        "bold", "italic", "underline", "strikethrough",
+    ]
+
+    private enum ActiveEditingTarget {
+        case host(Node)
+        case control(Node)
+    }
+
+    private func activeEditingTarget() -> ActiveEditingTarget? {
+        focus.reconcile()
+        if let field = focus.focused {
+            if field.isTextEntryControl { return .control(field) }
+            if field.isEditable { return .host(Self.editingHost(for: field)) }
+        }
+        if let range = selection.range, range.startContainer.isEditable {
+            return .host(Self.editingHost(for: range.startContainer))
+        }
+        if document.designMode,
+            let body = document.firstElementChild?.children.first(where: {
+                $0.namespace == .html && $0.tag == "body"
+            }) ?? document.firstElementChild
+        {
+            return .host(body)
+        }
+        return nil
+    }
+
+    private static func editingHost(for node: Node) -> Node {
+        var current = node
+        while let parent = current.parent, parent.isEditable {
+            current = parent
+        }
+        return current
     }
 
     private func canExecuteClipboardCommand() -> Bool {
@@ -503,8 +580,41 @@ extension ScriptBridge {
         clipboard.write([ClipboardRecord(representations: representations)])
     }
 
-    private func executeEditingCommand(_ command: String) throws -> Bool {
+    private func executeEditingCommand(_ command: String, value: String) throws -> Bool {
         switch command {
+        case "inserttext", "insertlinebreak", "delete", "forwarddelete",
+            "undo", "redo", "bold", "italic", "underline", "strikethrough":
+            let hostCommand: TextEditing.HostCommand
+            switch command {
+            case "inserttext": hostCommand = .insertText(value)
+            case "insertlinebreak": hostCommand = .insertLineBreak
+            case "delete": hostCommand = .delete(backward: true)
+            case "forwarddelete": hostCommand = .delete(backward: false)
+            case "undo": hostCommand = .undo
+            case "redo": hostCommand = .redo
+            case "bold": hostCommand = .format(.bold)
+            case "italic": hostCommand = .format(.italic)
+            case "underline": hostCommand = .format(.underline)
+            case "strikethrough": hostCommand = .format(.strikethrough)
+            default: return false
+            }
+            guard let target = activeEditingTarget() else { return false }
+            let changed: Bool
+            switch target {
+            case .host(let host):
+                changed = try focus.textEditing.executeHostCommand(
+                    hostCommand,
+                    in: host,
+                    selection: selection.range
+                ) { updated in
+                    selection.replace(with: updated, direction: .none)
+                }
+            case .control(let field):
+                changed = try focus.textEditing.executeControlCommand(hostCommand, in: field)
+            }
+            if changed { needsLayout = true }
+            return changed
+
         case "selectall":
             focus.reconcile()
             if let field = focus.focused, field.isTextEntryControl {

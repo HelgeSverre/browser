@@ -1,3 +1,4 @@
+import CSS
 import DOM
 import Foundation
 import Layout
@@ -428,6 +429,446 @@ final class TextEditing {
         }
     }
 
+    enum FormatCommand: String {
+        case bold, italic, underline, strikethrough
+
+        var tag: String {
+            switch self {
+            case .bold: "b"
+            case .italic: "i"
+            case .underline: "u"
+            case .strikethrough: "s"
+            }
+        }
+
+        var inputType: String {
+            switch self {
+            case .bold: "formatBold"
+            case .italic: "formatItalic"
+            case .underline: "formatUnderline"
+            case .strikethrough: "formatStrikeThrough"
+            }
+        }
+
+        func matches(_ node: Node) -> Bool {
+            guard node.isElement, node.namespace == .html else { return false }
+            switch self {
+            case .bold:
+                if node.tag == "b" || node.tag == "strong" { return true }
+            case .italic:
+                if node.tag == "i" || node.tag == "em" { return true }
+            case .underline:
+                if node.tag == "u" { return true }
+            case .strikethrough:
+                if node.tag == "s" || node.tag == "strike" || node.tag == "del" { return true }
+            }
+            guard let raw = node["style"], !raw.isEmpty else { return false }
+            let inline = StyleSheet.inlineStyle(raw)
+            switch self {
+            case .bold:
+                let weight = inline.value(for: "font-weight").lowercased()
+                return weight == "bold" || weight == "bolder" || (Double(weight) ?? 0) >= 700
+            case .italic:
+                let style = inline.value(for: "font-style").lowercased()
+                return style == "italic" || style == "oblique"
+            case .underline:
+                return inline.value(for: "text-decoration-line").lowercased().contains("underline")
+                    || inline.value(for: "text-decoration").lowercased().contains("underline")
+            case .strikethrough:
+                return inline.value(for: "text-decoration-line").lowercased().contains("line-through")
+                    || inline.value(for: "text-decoration").lowercased().contains("line-through")
+            }
+        }
+    }
+
+    enum HostCommand {
+        case insertText(String)
+        case insertLineBreak
+        case delete(backward: Bool)
+        case undo
+        case redo
+        case format(FormatCommand)
+    }
+
+    func queryFormatState(_ format: FormatCommand, in host: Node, selection: DOMRange?) -> Bool {
+        let start = selection.flatMap { Self.isInside($0.startContainer, of: host) ? $0.startContainer : nil }
+        guard let start else { return false }
+        return Self.matchingFormatAncestor(format, from: start, within: host) != nil
+    }
+
+    /// Executes a `document.execCommand` command against a text control.
+    /// Returns `false` if unsupported, readonly, or canceled by `beforeinput`.
+    func executeControlCommand(_ command: HostCommand, in field: Node) throws -> Bool {
+        guard field.isTextEntryControl, field["readonly"] == nil else { return false }
+        finishComposition(in: field)
+        switch command {
+        case .insertText(let text):
+            let insertion = field.normalizedLineBreaks(in: text)
+            guard !insertion.isEmpty else { return true }
+            return try apply(.insert(insertion), to: field, focused: { true })
+        case .insertLineBreak:
+            guard field.tag == "textarea" else { return false }
+            return try apply(.lineBreak, to: field, focused: { true })
+        case .delete(let backward):
+            return try apply(.delete(.character, backward: backward), to: field, focused: { true })
+        case .undo, .redo, .format:
+            return false
+        }
+    }
+
+    /// Executes a `document.execCommand` command against an editing host,
+    /// dispatching cancelable `beforeinput`/`input` and recording undo history.
+    func executeHostCommand(
+        _ command: HostCommand,
+        in host: Node,
+        selection: DOMRange?,
+        updateSelection: (DOMRange) -> Void
+    ) throws -> Bool {
+        guard host.isEditable else { return false }
+        finishComposition(in: host)
+        let activeRange = selection.flatMap {
+            Self.isInside($0.startContainer, of: host) && Self.isInside($0.endContainer, of: host)
+                ? $0 : nil
+        }
+
+        switch command {
+        case .undo, .redo:
+            let isUndo = if case .undo = command { true } else { false }
+            let stack = history(for: host)
+            guard isUndo ? !stack.undo.isEmpty : !stack.redo.isEmpty else { return false }
+            let details = InputEventDetails(data: nil, inputType: isUndo ? "historyUndo" : "historyRedo")
+            guard try host.dispatchBeforeInput(details), host.isEditable else { return false }
+            let current = HostSnapshot.capture(host)
+            if isUndo {
+                guard let previous = stack.undo.popLast() else { return false }
+                stack.redo.append(current)
+                previous.restore(into: host)
+            } else {
+                guard let next = stack.redo.popLast() else { return false }
+                stack.undo.append(current)
+                next.restore(into: host)
+            }
+            if let existing = activeRange, !Self.isInside(existing.startContainer, of: host),
+                let document = host.nodeDocument
+            {
+                let collapsed = DOMRange(document: document)
+                try? collapsed.setStart(host, host.children.count)
+                try? collapsed.setEnd(host, host.children.count)
+                updateSelection(collapsed)
+            }
+            onHostEdit?()
+            try host.dispatchInput(details)
+            return true
+
+        case .insertText(let text):
+            let details = InputEventDetails(data: text, inputType: "insertText")
+            guard try host.dispatchBeforeInput(details), host.isEditable else { return false }
+            let before = HostSnapshot.capture(host)
+            if let range = activeRange, let document = host.nodeDocument {
+                if !range.collapsed { range.deleteContents() }
+                if !text.isEmpty {
+                    let node = Node(tag: "#text", data: text)
+                    if range.startContainer.isText {
+                        let target = range.startContainer
+                        let offset = max(0, min(range.startOffset, target.data.utf16.count))
+                        let idx = String.Index(utf16Offset: offset, in: target.data)
+                        target.data.insert(contentsOf: text, at: idx)
+                        let endOffset = offset + text.utf16.count
+                        let next = DOMRange(document: document)
+                        try? next.setStart(target, endOffset)
+                        try? next.setEnd(target, endOffset)
+                        updateSelection(next)
+                    } else {
+                        try? range.insertNode(node)
+                        if let parent = node.parent,
+                            let pos = parent.children.firstIndex(where: { $0 === node })
+                        {
+                            let next = DOMRange(document: document)
+                            try? next.setStart(parent, pos + 1)
+                            try? next.setEnd(parent, pos + 1)
+                            updateSelection(next)
+                        }
+                    }
+                }
+            } else if !text.isEmpty {
+                if let last = host.children.last, last.isText {
+                    last.data += text
+                } else {
+                    _ = host.append(Node(tag: "#text", data: text))
+                }
+            }
+            recordHostMutation(for: host, before: before)
+            onHostEdit?()
+            try host.dispatchInput(details)
+            return true
+
+        case .insertLineBreak:
+            let details = InputEventDetails(data: nil, inputType: "insertLineBreak")
+            guard try host.dispatchBeforeInput(details), host.isEditable else { return false }
+            let before = HostSnapshot.capture(host)
+            let br = Node(tag: "br", namespace: .html)
+            if let range = activeRange, let document = host.nodeDocument {
+                if !range.collapsed { range.deleteContents() }
+                try? range.insertNode(br)
+                if let parent = br.parent, let pos = parent.children.firstIndex(where: { $0 === br }) {
+                    let next = DOMRange(document: document)
+                    try? next.setStart(parent, pos + 1)
+                    try? next.setEnd(parent, pos + 1)
+                    updateSelection(next)
+                }
+            } else {
+                _ = host.append(br)
+            }
+            recordHostMutation(for: host, before: before)
+            onHostEdit?()
+            try host.dispatchInput(details)
+            return true
+
+        case .delete(let backward):
+            let details = InputEventDetails(
+                data: nil,
+                inputType: backward ? "deleteContentBackward" : "deleteContentForward"
+            )
+            guard try host.dispatchBeforeInput(details), host.isEditable else { return false }
+            let before = HostSnapshot.capture(host)
+            var changed = false
+            if let range = activeRange, let document = host.nodeDocument {
+                if !range.collapsed {
+                    range.deleteContents()
+                    let collapsed = DOMRange(document: document)
+                    try? collapsed.setStart(range.startContainer, range.startOffset)
+                    try? collapsed.setEnd(range.startContainer, range.startOffset)
+                    updateSelection(collapsed)
+                    changed = true
+                } else if range.startContainer.isText {
+                    let target = range.startContainer
+                    let offset = max(0, min(range.startOffset, target.data.utf16.count))
+                    if backward && offset > 0 {
+                        let cursor = String.Index(utf16Offset: offset, in: target.data)
+                        let prev = target.data.index(before: cursor)
+                        let newOffset = target.data.utf16.distance(from: target.data.startIndex, to: prev)
+                        target.data.removeSubrange(prev..<cursor)
+                        let collapsed = DOMRange(document: document)
+                        if target.data.isEmpty, let parent = target.parent,
+                            let pos = parent.children.firstIndex(where: { $0 === target })
+                        {
+                            _ = parent.remove(target)
+                            try? collapsed.setStart(parent, pos)
+                            try? collapsed.setEnd(parent, pos)
+                        } else {
+                            try? collapsed.setStart(target, newOffset)
+                            try? collapsed.setEnd(target, newOffset)
+                        }
+                        updateSelection(collapsed)
+                        changed = true
+                    } else if !backward && offset < target.data.utf16.count {
+                        let cursor = String.Index(utf16Offset: offset, in: target.data)
+                        let next = target.data.index(after: cursor)
+                        target.data.removeSubrange(cursor..<next)
+                        let collapsed = DOMRange(document: document)
+                        if target.data.isEmpty, let parent = target.parent,
+                            let pos = parent.children.firstIndex(where: { $0 === target })
+                        {
+                            _ = parent.remove(target)
+                            try? collapsed.setStart(parent, pos)
+                            try? collapsed.setEnd(parent, pos)
+                        } else {
+                            try? collapsed.setStart(target, offset)
+                            try? collapsed.setEnd(target, offset)
+                        }
+                        updateSelection(collapsed)
+                        changed = true
+                    } else {
+                        changed = Self.deleteBoundaryChild(in: host, backward: backward)
+                    }
+                } else {
+                    changed = Self.deleteBoundaryChild(in: host, backward: backward)
+                }
+            } else {
+                changed = Self.deleteBoundaryChild(in: host, backward: backward)
+            }
+            if changed {
+                recordHostMutation(for: host, before: before)
+                onHostEdit?()
+                try host.dispatchInput(details)
+            }
+            return true
+
+        case .format(let format):
+            let details = InputEventDetails(data: nil, inputType: format.inputType)
+            guard try host.dispatchBeforeInput(details), host.isEditable else { return false }
+            let before = HostSnapshot.capture(host)
+            guard let range = activeRange, let document = host.nodeDocument else { return false }
+            let existing = Self.matchingFormatAncestor(format, from: range.startContainer, within: host)
+            var changed = false
+            if let existing, existing !== host, let parent = existing.parent {
+                if range.collapsed || (range.startContainer === existing && range.endContainer === existing) {
+                    changed = Self.unwrap(
+                        existing,
+                        in: parent,
+                        document: document,
+                        updateSelection: updateSelection
+                    )
+                } else if Self.isInside(range.endContainer, of: existing) {
+                    // Check whether the selected range covers all text content of `existing`.
+                    let beforeRange = DOMRange(document: document)
+                    try? beforeRange.setStart(existing, 0)
+                    try? beforeRange.setEnd(range.startContainer, range.startOffset)
+                    let afterRange = DOMRange(document: document)
+                    try? afterRange.setStart(range.endContainer, range.endOffset)
+                    try? afterRange.setEnd(existing, existing.children.count)
+                    let beforeFrag = try? beforeRange.cloneContents()
+                    let afterFrag = try? afterRange.cloneContents()
+                    let hasBefore =
+                        beforeFrag?.textContent.isEmpty == false
+                        || (beforeFrag?.children.contains { !$0.isText } ?? false)
+                    let hasAfter =
+                        afterFrag?.textContent.isEmpty == false
+                        || (afterFrag?.children.contains { !$0.isText } ?? false)
+                    if !hasBefore && !hasAfter {
+                        changed = Self.unwrap(
+                            existing,
+                            in: parent,
+                            document: document,
+                            updateSelection: updateSelection
+                        )
+                    } else if let index = parent.children.firstIndex(where: { $0 === existing }) {
+                        // Extract from back to front so earlier offsets stay valid.
+                        let tailRange = DOMRange(document: document)
+                        try? tailRange.setStart(range.endContainer, range.endOffset)
+                        try? tailRange.setEnd(existing, existing.children.count)
+                        let tailFrag = try? tailRange.extractContents()
+
+                        guard let selectedFrag = try? range.extractContents() else { return false }
+
+                        var insertAt = index
+                        let hadBefore =
+                            existing.textContent.isEmpty == false
+                            || existing.children.contains(where: { !$0.isText })
+                        if hadBefore {
+                            insertAt += 1
+                        } else {
+                            _ = parent.remove(existing)
+                        }
+                        let movedNodes = Array(selectedFrag.children)
+                        let ref = insertAt < parent.children.count ? parent.children[insertAt] : nil
+                        try? parent.insertChildren(movedNodes, at: .before(ref))
+                        let currentPos = insertAt + movedNodes.count
+                        if let tailFrag,
+                            tailFrag.textContent.isEmpty == false
+                                || tailFrag.children.contains(where: { !$0.isText })
+                        {
+                            let tailWrapper = Node(
+                                tag: existing.tag,
+                                namespace: existing.namespace,
+                                attributes: existing.attributeList
+                            )
+                            for child in Array(tailFrag.children) { _ = tailWrapper.append(child) }
+                            let tailRef =
+                                currentPos < parent.children.count ? parent.children[currentPos] : nil
+                            try? parent.insertChildren([tailWrapper], at: .before(tailRef))
+                        }
+                        if let first = movedNodes.first, let last = movedNodes.last,
+                            let firstIdx = parent.children.firstIndex(where: { $0 === first }),
+                            let lastIdx = parent.children.firstIndex(where: { $0 === last })
+                        {
+                            let updated = DOMRange(document: document)
+                            try? updated.setStart(parent, firstIdx)
+                            try? updated.setEnd(parent, lastIdx + 1)
+                            updateSelection(updated)
+                        }
+                        changed = true
+                    }
+                }
+            } else if !range.collapsed, let fragment = try? range.extractContents() {
+                let wrapper = Node(tag: format.tag, namespace: .html)
+                for child in Array(fragment.children) { _ = wrapper.append(child) }
+                try? range.insertNode(wrapper)
+                let updated = DOMRange(document: document)
+                try? updated.selectNodeContents(wrapper)
+                updateSelection(updated)
+                changed = true
+            }
+            guard changed else { return false }
+            recordHostMutation(for: host, before: before)
+            onHostEdit?()
+            try host.dispatchInput(details)
+            return true
+        }
+    }
+
+    private static func isInside(_ node: Node, of ancestor: Node) -> Bool {
+        var current: Node? = node
+        while let candidate = current {
+            if candidate === ancestor { return true }
+            current = candidate.parent
+        }
+        return false
+    }
+
+    private static func matchingFormatAncestor(_ format: FormatCommand, from node: Node, within host: Node)
+        -> Node?
+    {
+        var current: Node? = node
+        while let candidate = current {
+            if format.matches(candidate) { return candidate }
+            if candidate === host { break }
+            current = candidate.parent
+        }
+        return nil
+    }
+
+    private static func unwrap(
+        _ element: Node,
+        in parent: Node,
+        document: Node,
+        updateSelection: (DOMRange) -> Void
+    ) -> Bool {
+        guard let startIndex = parent.children.firstIndex(where: { $0 === element }) else { return false }
+        let moved = Array(element.children)
+        try? parent.insertChildren(moved, at: .before(element))
+        _ = parent.remove(element)
+        let updated = DOMRange(document: document)
+        if !moved.isEmpty {
+            try? updated.setStart(parent, startIndex)
+            try? updated.setEnd(parent, startIndex + moved.count)
+        } else {
+            try? updated.setStart(parent, startIndex)
+            try? updated.setEnd(parent, startIndex)
+        }
+        updateSelection(updated)
+        return true
+    }
+
+    private static func deleteBoundaryChild(in host: Node, backward: Bool) -> Bool {
+        if backward {
+            guard let last = host.children.last else { return false }
+            if last.isText {
+                guard !last.data.isEmpty else { return false }
+                last.data.removeLast()
+                if last.data.isEmpty { _ = host.remove(last) }
+                return true
+            } else if last.tag == "br" {
+                _ = host.remove(last)
+                return true
+            }
+            return false
+        } else {
+            guard let first = host.children.first(where: { !$0.isText || !$0.data.isEmpty }) else {
+                return false
+            }
+            if first.isText {
+                first.data.removeFirst()
+                if first.data.isEmpty { _ = host.remove(first) }
+                return true
+            } else if first.tag == "br" {
+                _ = host.remove(first)
+                return true
+            }
+            return false
+        }
+    }
+
     /// Commands originate at the focused editor. Copy and cut return plain
     /// text to the native caller only for the lifetime of this one action.
     func perform(
@@ -665,29 +1106,9 @@ final class TextEditing {
             _ = host.append(Node(tag: "br", namespace: .html))
             changed = true
         case .delete(_, backward: true):
-            if let last = host.children.last {
-                if last.isText {
-                    if !last.data.isEmpty {
-                        last.data.removeLast()
-                        if last.data.isEmpty { _ = host.remove(last) }
-                        changed = true
-                    }
-                } else if last.tag == "br" {
-                    _ = host.remove(last)
-                    changed = true
-                }
-            }
+            changed = Self.deleteBoundaryChild(in: host, backward: true)
         case .delete(_, backward: false):
-            if let first = host.children.first(where: { !$0.isText || !$0.data.isEmpty }) {
-                if first.isText {
-                    first.data.removeFirst()
-                    if first.data.isEmpty { _ = host.remove(first) }
-                    changed = true
-                } else if first.tag == "br" {
-                    _ = host.remove(first)
-                    changed = true
-                }
-            }
+            changed = Self.deleteBoundaryChild(in: host, backward: false)
         case .paste, .cut:
             break
         }
@@ -720,33 +1141,34 @@ final class TextEditing {
         }
     }
 
+    @discardableResult
     private func apply(
         _ edit: Edit,
         to field: Node,
         replacing explicitRange: Range<Int>? = nil,
         focused: () -> Bool
-    ) throws {
-        guard field["readonly"] == nil else { return }
+    ) throws -> Bool {
+        guard field["readonly"] == nil else { return false }
         let details = edit.event
         // A listener can move focus, disable the control, replace its value,
         // change its type or move the selection before the default action runs.
         guard try field.dispatchBeforeInput(details), focused(), field["readonly"] == nil,
             let selection = field.textSelection
-        else { return }
+        else { return false }
         let value = field.domControlValue
         var range = explicitRange ?? selection.range
-        guard range.lowerBound >= 0, range.upperBound <= value.utf16Count else { return }
+        guard range.lowerBound >= 0, range.upperBound <= value.utf16Count else { return false }
         var replacement: String
         switch edit {
         case .cut:
-            guard !range.isEmpty else { return }
+            guard !range.isEmpty else { return false }
             replacement = ""
         case .delete(let unit, let backward):
             replacement = ""
             if range.isEmpty {
                 let offset = range.lowerBound
                 let other = destination(unit, from: offset, in: field, backward: backward)
-                guard offset != other else { return }
+                guard offset != other else { return false }
                 range = min(offset, other)..<max(offset, other)
             }
         case .lineBreak: replacement = "\n"
@@ -755,22 +1177,23 @@ final class TextEditing {
 
         if !replacement.isEmpty, let available = field.availableLength(replacing: range) {
             if replacement.utf16.count > available {
-                guard case .paste = edit, available > 0 else { return }
+                guard case .paste = edit, available > 0 else { return false }
                 var prefix = replacement.utf16.prefix(available)
                 if let last = prefix.last, (0xD800...0xDBFF).contains(last) { prefix = prefix.dropLast() }
-                guard !prefix.isEmpty else { return }
+                guard !prefix.isEmpty else { return false }
                 replacement = String(decoding: prefix, as: UTF16.self)
             }
         }
         granularity = .character
         field.replaceControlText(.unicode(replacement), in: range)
         revealCaret(in: field)
-        guard value != field.domControlValue else { return }
+        guard value != field.domControlValue else { return false }
         if uncommittedValue == nil { uncommittedValue = value }
         field.userActionState.insert(.edited)
         let applied =
             details.data == nil ? details : InputEventDetails(data: replacement, inputType: details.inputType)
         try field.dispatchInput(applied)
+        return true
     }
 
     /// Arrow motion and deletion use the same boundary. The raw values name
