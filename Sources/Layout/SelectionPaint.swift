@@ -200,7 +200,7 @@ final class SelectionPaint {
                             if colors.background.w > 0 {
                                 backgrounds.append((rects, colors.background))
                             }
-                            if let foreground = colors.foreground, foreground != color {
+                            if let foreground = colors.foreground {
                                 foregroundLayers.append(ForegroundLayer(rects: rects, color: foreground))
                             }
                         }
@@ -217,7 +217,7 @@ final class SelectionPaint {
                         if background.w > 0, !rects.isEmpty {
                             backgrounds.append((rects, background))
                         }
-                        if let foreground, foreground != color, !rects.isEmpty {
+                        if let foreground, !rects.isEmpty {
                             foregroundLayers.append(ForegroundLayer(rects: rects, color: foreground))
                         }
                     }
@@ -237,7 +237,7 @@ final class SelectionPaint {
                         for i in first..<starts.count { starts[i] += fills.count }
                     }
                     guard drawText else { continue }
-                    guard !foregroundLayers.isEmpty else {
+                    guard foregroundLayers.contains(where: { $0.color != color }) else {
                         painted.append(command.offset(origin))
                         continue
                     }

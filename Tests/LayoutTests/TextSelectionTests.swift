@@ -568,5 +568,49 @@ struct TextSelectionTests {
                 return false
             }
         )
+
+        // A higher-priority highlight explicitly setting color equal to the originating
+        // text color must still clip out a differently colored lower highlight beneath it.
+        let resetLayout = makeLayout(
+            "<p>abcdef</p>",
+            css: """
+                p { color: rgb(0, 0, 0) }
+                p::highlight(base) { color: rgb(0, 128, 0) }
+                p::highlight(reset) { color: rgb(0, 0, 0) }
+                """,
+            width: 240
+        )
+        let resetCommands = resetLayout.paint(
+            scroll: 0,
+            selection: nil,
+            customHighlights: [
+                HighlightLayer(name: "base", priority: 1, ranges: [full]),
+                HighlightLayer(name: "reset", priority: 2, ranges: [partial]),
+            ],
+            palette: palette
+        ).displayList.commands
+        let green = Color(0, 128.0 / 255.0, 0, 1)
+        let black = Color(0, 0, 0, 1)
+        let greenIdx = try #require(
+            resetCommands.firstIndex {
+                if case .text("abcdef", _, let color, _, _) = $0 { return color == green }
+                return false
+            }
+        )
+        #expect(greenIdx > 0)
+        // Lower green layer must be preceded by a clipOut for the higher reset layer.
+        #expect(
+            resetCommands[..<greenIdx].contains {
+                if case .clipOut = $0 { return true }
+                return false
+            }
+        )
+        // Higher reset layer still paints originating black inside its clipped region.
+        #expect(
+            resetCommands[(greenIdx + 1)...].contains {
+                if case .text("abcdef", _, let color, _, _) = $0 { return color == black }
+                return false
+            }
+        )
     }
 }
