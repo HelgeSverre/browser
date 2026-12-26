@@ -626,6 +626,8 @@ enum CSSPropertyValue {
             return keyword(input, in: ["auto", "smooth"])
         case "scrollbar-width":
             return keyword(input, in: ["auto", "thin", "none"])
+        case "scrollbar-color":
+            return normalizedScrollbarColor(input)
         case "scrollbar-gutter":
             return normalizedScrollbarGutter(input)
         case let property where ScrollProperty.applies(to: property):
@@ -735,6 +737,18 @@ enum CSSPropertyValue {
             }
         }
         return tokens.joined(separator: " ")
+    }
+
+    private static func normalizedScrollbarColor(_ input: String) -> String? {
+        let tokens = CSSComponentScanner.splitTopLevelWhitespace(input)
+        if tokens.count == 1, tokens[0].asciiLowercased == "auto" {
+            return "auto"
+        }
+        guard tokens.count == 2,
+            let thumb = serializedSpecifiedCSSColor(tokens[0]),
+            let track = serializedSpecifiedCSSColor(tokens[1])
+        else { return nil }
+        return "\(thumb) \(track)"
     }
 
     private static func normalizedScrollbarGutter(_ input: String) -> String? {
