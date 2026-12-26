@@ -95,6 +95,56 @@ struct Overflow {
     }
 }
 
+/// CSS Overflow 3 §3.3 `overflow-clip-margin`: `<visual-box> || <length [0,∞]>`.
+struct OverflowClipMargin: Sendable, Equatable {
+    enum VisualBox: Sendable, Equatable {
+        case contentBox
+        case paddingBox
+        case borderBox
+
+        init?(cssKeyword raw: String) {
+            switch raw.asciiLowercased {
+            case "content-box": self = .contentBox
+            case "padding-box": self = .paddingBox
+            case "border-box": self = .borderBox
+            default: return nil
+            }
+        }
+    }
+
+    let box: VisualBox
+    let length: String?
+
+    static let initial = OverflowClipMargin(box: .paddingBox, length: nil)
+
+    static func parse(_ raw: String) -> OverflowClipMargin? {
+        let tokens = splitWhitespace(raw)
+        guard !tokens.isEmpty, tokens.count <= 2 else { return nil }
+        var box: VisualBox?
+        var length: String?
+        let probe = CSSLength(fontSize: 16, viewport: .zero)
+        for token in tokens {
+            if let parsedBox = VisualBox(cssKeyword: token) {
+                guard box == nil else { return nil }
+                box = parsedBox
+            } else if !token.contains("%"), let resolved = probe.resolve(token, basis: 0) {
+                guard length == nil, resolved.isFinite, resolved >= 0 else { return nil }
+                length = token
+            } else {
+                return nil
+            }
+        }
+        return OverflowClipMargin(box: box ?? .paddingBox, length: length)
+    }
+
+    func resolveMargin(using lengths: CSSLength) -> Double {
+        guard let length, let value = lengths.resolve(length, basis: 0), value.isFinite else {
+            return 0
+        }
+        return max(0, value)
+    }
+}
+
 /// CSS Overflow 3 §2.2. A box extends the scrollable area of its containing block, not of the scroll
 /// containers in between. The parent of the outermost one, which is `scroller`, takes over.
 struct EscapedOverflow {
@@ -112,7 +162,31 @@ extension Box {
     func overflowClip(in frame: CGRect) -> CGRect {
         let grid = tableGridFrame(in: frame) ?? frame
         let padding = hasCollapsedBorders ? grid : grid.inset(by: border)
-        return overflow.clip(padding.inset(by: scrollbarGutters))
+        let baseClip = padding.inset(by: scrollbarGutters)
+        // CSS Overflow 3 §3.3: `overflow-clip-margin` applies only to `overflow: clip`.
+        guard !hasCollapsedBorders,
+            overflow.x == .clip || overflow.y == .clip,
+            !overflow.scrollable,
+            let raw = style["overflow-clip-margin"],
+            let clipMargin = OverflowClipMargin.parse(raw)
+        else {
+            return overflow.clip(baseClip)
+        }
+        let lengths = CSSLength(fontSize: fontSize, viewport: viewport, rootFontSize: rootFontSize)
+        let margin = clipMargin.resolveMargin(using: lengths)
+        let reference: CGRect =
+            switch clipMargin.box {
+            case .contentBox: padding.inset(by: self.padding)
+            case .paddingBox: padding
+            case .borderBox: grid
+            }
+        let expanded = reference.insetBy(dx: -margin, dy: -margin)
+        guard expanded.minX.isFinite, expanded.minY.isFinite,
+            expanded.width.isFinite, expanded.height.isFinite
+        else {
+            return overflow.clip(baseClip)
+        }
+        return overflow.clip(expanded)
     }
 
     /// Whether the overflow of the table around this box leaves it alone.
