@@ -20,6 +20,10 @@ package enum AnimationFill: String, Sendable {
     case none, backwards, forwards, both
 }
 
+package enum AnimationComposition: String, Equatable, Sendable {
+    case replace, add, accumulate
+}
+
 package enum AnimationPhase: Sendable, Equatable {
     case before
     case active
@@ -87,6 +91,7 @@ package struct CSSAnimationEffect: Equatable, Sendable {
     package var direction: AnimationDirection
     package var fill: AnimationFill
     package var paused: Bool
+    package var composition: AnimationComposition
 
     package init(
         name: String,
@@ -97,7 +102,8 @@ package struct CSSAnimationEffect: Equatable, Sendable {
         iterations: Double = 1,
         direction: AnimationDirection = .normal,
         fill: AnimationFill = .none,
-        paused: Bool = false
+        paused: Bool = false,
+        composition: AnimationComposition = .replace
     ) {
         self.name = name
         self.properties = properties
@@ -108,6 +114,7 @@ package struct CSSAnimationEffect: Equatable, Sendable {
         self.direction = direction
         self.fill = fill
         self.paused = paused
+        self.composition = composition
     }
 
     package var activeDuration: Double {
@@ -211,7 +218,8 @@ package struct CSSAnimationEffect: Equatable, Sendable {
         _ property: String,
         elapsed: Double,
         underlying: String,
-        context: CSSInterpolationContext = .init()
+        context: CSSInterpolationContext = .init(),
+        preserveTransformList: Bool = false
     ) -> CSSPropertySample {
         let timingSample = self.timingSample(elapsed: elapsed)
         let canonical = canonicalCSSProperty(property)
@@ -225,17 +233,39 @@ package struct CSSAnimationEffect: Equatable, Sendable {
             underlying: underlying
         )
         let isFontSize = canonical == "font-size"
-        let value = CSSInterpolation.interpolate(
-            property: canonical,
-            from: isFontSize ? context.computedFontSize(interval.from) : interval.from,
-            to: isFontSize ? context.computedFontSize(interval.to) : interval.to,
-            progress: interval.eased,
-            context: context
-        )
+        let effect: String
+        if composition != .replace || preserveTransformList, canonical == "transform",
+            let preserved = TransformInterpolation.interpolateCSSText(
+                from: interval.from,
+                to: interval.to,
+                progress: interval.eased,
+                context: context
+            )
+        {
+            effect = preserved
+        } else {
+            effect = CSSInterpolation.interpolate(
+                property: canonical,
+                from: isFontSize ? context.computedFontSize(interval.from) : interval.from,
+                to: isFontSize ? context.computedFontSize(interval.to) : interval.to,
+                progress: interval.eased,
+                context: context
+            )
+        }
+        let value =
+            composition == .replace
+            ? effect
+            : CSSInterpolation.composite(
+                property: canonical,
+                underlying: underlying,
+                effect: effect,
+                operation: composition,
+                context: context
+            )
         return CSSPropertySample(
             value: value,
             needsFrame: timingSample.needsFrame,
-            usesUnderlying: interval.usesUnderlying
+            usesUnderlying: interval.usesUnderlying || composition != .replace
         )
     }
 
@@ -257,10 +287,12 @@ package struct CSSAnimationEffect: Equatable, Sendable {
         else {
             return OpacitySample(opacity: nil, needsFrame: timingSample.needsFrame)
         }
+        let effect = interpolateOpacity(from: from, to: to, progress: interval.eased)
+        let opacity = composition == .replace ? effect : underlying + effect
         return OpacitySample(
-            opacity: interpolateOpacity(from: from, to: to, progress: interval.eased),
+            opacity: opacity,
             needsFrame: timingSample.needsFrame,
-            usesUnderlying: interval.usesUnderlying
+            usesUnderlying: interval.usesUnderlying || composition != .replace
         )
     }
 
@@ -269,10 +301,10 @@ package struct CSSAnimationEffect: Equatable, Sendable {
         elapsed: Double,
         underlying: String,
         context: CSSInterpolationContext = .init()
-    ) -> (result: TransformInterpolation.Result?, needsFrame: Bool, usesUnderlying: Bool) {
+    ) -> (result: TransformInterpolation.Result?, text: String?, needsFrame: Bool, usesUnderlying: Bool) {
         let timingSample = self.timingSample(elapsed: elapsed)
         guard let stops = properties["transform"], !stops.isEmpty, timingSample.isFilling else {
-            return (nil, timingSample.needsFrame, false)
+            return (nil, nil, timingSample.needsFrame, false)
         }
         let interval = resolveInterval(
             stops: stops,
@@ -280,13 +312,43 @@ package struct CSSAnimationEffect: Equatable, Sendable {
             before: timingSample.beforeFlag,
             underlying: underlying
         )
-        let result = TransformInterpolation.interpolate(
-            from: interval.from,
-            to: interval.to,
-            progress: interval.eased,
+        if composition == .replace {
+            let result = TransformInterpolation.interpolate(
+                from: interval.from,
+                to: interval.to,
+                progress: interval.eased,
+                context: context
+            )
+            let text =
+                TransformInterpolation.interpolateCSSText(
+                    from: interval.from,
+                    to: interval.to,
+                    progress: interval.eased,
+                    context: context
+                ) ?? result?.cssText ?? "none"
+            return (result, text, timingSample.needsFrame, interval.usesUnderlying)
+        }
+        let effectText =
+            TransformInterpolation.interpolateCSSText(
+                from: interval.from,
+                to: interval.to,
+                progress: interval.eased,
+                context: context
+            ) ?? "none"
+        let composedText =
+            TransformInterpolation.compositeCSSText(
+                underlying: underlying,
+                effect: effectText,
+                operation: composition,
+                context: context
+            ) ?? effectText
+        let result = TransformInterpolation.composite(
+            underlying: underlying,
+            effect: effectText,
+            operation: composition,
             context: context
         )
-        return (result, timingSample.needsFrame, interval.usesUnderlying)
+        return (result, composedText, timingSample.needsFrame, true)
     }
 
     private func resolveInterval(

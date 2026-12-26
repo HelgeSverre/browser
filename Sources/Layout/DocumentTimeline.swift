@@ -402,7 +402,7 @@ package final class DocumentTimeline {
                 if let w = schedule.wake { wake = min(wake ?? w, w) }
             }
 
-            return OpacityFrame(opacity: opacity, needsFrame: needsFrame, wake: wake)
+            return OpacityFrame(opacity: min(1, max(0, opacity)), needsFrame: needsFrame, wake: wake)
         }
     }
 
@@ -555,18 +555,18 @@ package final class DocumentTimeline {
             func applyAnimation(_ anim: TimedAnimation) {
                 let t = anim.elapsed(at: time)
                 let timing = anim.rule.timingSample(elapsed: t)
-                let underlyingForAnim = currentResult?.cssText ?? currentText
                 let sample = anim.rule.sampleTransform(
                     elapsed: t,
-                    underlying: underlyingForAnim,
+                    underlying: currentText,
                     context: context
                 )
                 if timing.isFilling {
                     if let result = sample.result {
                         currentResult = result
+                        currentText = sample.text ?? result.cssText
                     } else {
                         currentResult = nil
-                        currentText = "none"
+                        currentText = sample.text ?? "none"
                     }
                     if !sample.usesUnderlying {
                         needsFrame = false
@@ -595,6 +595,13 @@ package final class DocumentTimeline {
                         context: context
                     ) {
                         currentResult = result
+                        currentText =
+                            TransformInterpolation.interpolateCSSText(
+                                from: transition.rule.from,
+                                to: transition.rule.to,
+                                progress: eased,
+                                context: context
+                            ) ?? result.cssText
                     } else {
                         currentResult = nil
                         currentText = "none"
@@ -1242,7 +1249,8 @@ package final class DocumentTimeline {
                         property,
                         elapsed: t,
                         underlying: current,
-                        context: context
+                        context: context,
+                        preserveTransformList: property == "transform"
                     )
                     if let v = sample.value {
                         current = v
@@ -1279,7 +1287,8 @@ package final class DocumentTimeline {
                     property,
                     elapsed: t,
                     underlying: current,
-                    context: context
+                    context: context,
+                    preserveTransformList: property == "transform"
                 )
                 if let v = sample.value {
                     current = v
@@ -1292,6 +1301,17 @@ package final class DocumentTimeline {
                 let schedule = anim.needsFrameAndWake(at: time)
                 if schedule.needsFrame { needsFrame = true }
                 if let w = schedule.wake { wake = min(wake ?? w, w) }
+            }
+
+            if property == "transform", let text = produced, text != "none",
+                let matrix = TransformInterpolation.interpolate(
+                    from: text,
+                    to: text,
+                    progress: 1,
+                    context: context
+                )
+            {
+                produced = matrix.cssText
             }
 
             return (produced, needsFrame, wake)

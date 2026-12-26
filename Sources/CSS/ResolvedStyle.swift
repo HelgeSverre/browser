@@ -788,7 +788,8 @@ extension CSSResolvedStyle {
         add("nonzero", "clip-rule fill-rule")
         add("row", "flex-direction grid-auto-flow")
         for (name, initial) in [
-            ("animation-fill-mode", "none"), ("animation-play-state", "running"),
+            ("animation-composition", "replace"), ("animation-fill-mode", "none"),
+            ("animation-play-state", "running"),
             ("background-attachment", "scroll"), ("background-origin", "padding-box"),
             ("box-decoration-break", "slice"), ("box-sizing", "content-box"), ("caption-side", "top"),
             ("color-interpolation", "srgb"), ("column-fill", "balance"), ("direction", "ltr"),

@@ -834,4 +834,65 @@ struct DocumentTimelinePipelineTests {
         #expect(layout.refreshAnimatedStyles() == .rebuild)
         #expect(hostBox?.establishesFixedContainingBlock == false)
     }
+
+    @Test func stackedAnimationsApplyCompositionAcrossCompositedAndMainThreadProperties() throws {
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        let timeline = DocumentTimeline(now: { clock.withLock { $0 } })
+        let (document, _, layout) = makeLayout(
+            html: "<div id='op'></div><div id='trAdd'></div><div id='trAcc'></div><div id='ml'></div>",
+            css: """
+                body { margin: 0 }
+                @keyframes opBase { from { opacity: 0.2 } to { opacity: 0.2 } }
+                @keyframes opAdd { from { opacity: 0.3 } to { opacity: 0.3 } }
+                @keyframes opAcc { from { opacity: 0.2 } to { opacity: 0.2 } }
+                @keyframes scBase { from { transform: scale(2) } to { transform: scale(2) } }
+                @keyframes scMore { from { transform: scale(3) } to { transform: scale(3) } }
+                @keyframes mlBase { from { margin-left: 10px } to { margin-left: 10px } }
+                @keyframes mlAdd { from { margin-left: 20px } to { margin-left: 20px } }
+                @keyframes mlAcc { from { margin-left: 5px } to { margin-left: 5px } }
+                #op {
+                  animation: opBase 1s linear forwards, opAdd 1s linear forwards, opAcc 1s linear forwards;
+                  animation-composition: replace, add, accumulate;
+                }
+                #trAdd {
+                  width: 10px; height: 10px;
+                  animation: scBase 1s linear forwards, scMore 1s linear forwards;
+                  animation-composition: replace, add;
+                }
+                #trAcc {
+                  width: 10px; height: 10px;
+                  animation: scBase 1s linear forwards, scMore 1s linear forwards;
+                  animation-composition: replace, accumulate;
+                }
+                #ml {
+                  width: 10px; height: 10px;
+                  animation: mlBase 1s linear forwards, mlAdd 1s linear forwards, mlAcc 1s linear forwards;
+                  animation-composition: replace, add, accumulate;
+                }
+                """,
+            timeline: timeline
+        )
+
+        clock.withLock { $0 = start + .milliseconds(500) }
+        _ = layout.refreshAnimatedStyles()
+
+        let opNode = try #require(document.descendants.first { $0["id"] == "op" })
+        let trAddNode = try #require(document.descendants.first { $0["id"] == "trAdd" })
+        let trAccNode = try #require(document.descendants.first { $0["id"] == "trAcc" })
+        let mlNode = try #require(document.descendants.first { $0["id"] == "ml" })
+
+        let opStyle = timeline.computedStyle(for: opNode, pseudo: nil, base: [:])
+        let opValue = try #require(opStyle["opacity"].flatMap(Double.init))
+        #expect(abs(opValue - 0.7) < 1e-6)
+
+        let trAddStyle = timeline.computedStyle(for: trAddNode, pseudo: nil, base: [:])
+        #expect(trAddStyle["transform"] == "matrix(6, 0, 0, 6, 0, 0)")
+
+        let trAccStyle = timeline.computedStyle(for: trAccNode, pseudo: nil, base: [:])
+        #expect(trAccStyle["transform"] == "matrix(4, 0, 0, 4, 0, 0)")
+
+        let mlStyle = timeline.computedStyle(for: mlNode, pseudo: nil, base: [:])
+        #expect(mlStyle["margin-left"] == "35px")
+    }
 }
