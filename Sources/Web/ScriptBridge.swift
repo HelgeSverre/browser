@@ -136,7 +136,6 @@ final class ScriptBridge {
             reason: reason ?? (parent != nil ? "child-list" : "dom")
         )
         cachedNames = nil
-        authorSheets.invalidate()
     }
 
     var styleAttributesChanged = false {
@@ -1064,6 +1063,9 @@ final class ScriptBridge {
             textTracks.attributeDidChange(name, on: node, in: self)
         }
         if name == "src", node["src"] != nil { prepareInsertedScript(node) }
+        if node.affectsStyleSheets(attribute: name), isInRenderedDocument(node) {
+            authorSheets(for: node).invalidate()
+        }
         if node.hasOnlyStyleEffects(for: name) {
             guard isInRenderedDocument(node), clientGeometry?.usesStyleAttribute(name) != false else {
                 return

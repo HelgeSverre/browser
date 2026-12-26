@@ -19,11 +19,15 @@ extension ScriptBridge {
 
     private func remove(_ child: Node, from parent: Node) throws {
         let reactions = customElements.removalReactions(child)
+        let affectsSheets =
+            isInRenderedDocument(parent)
+            && (child.containsStyleSheetAffectingNode || parent.isInsideStyleElement)
         guard parent.remove(child) else { throw JSHostException("NotFoundError", "Node is not a child") }
         if child.namespace == .html, child.tag == "track" {
             textTracks.trackDidDisconnect(child, from: parent)
         }
         mediaPresentation.detach(in: child)
+        if affectsSheets { authorSheets(for: parent).invalidate() }
         invalidateLayout(rendering: parent)
         reactions?()
     }
@@ -353,11 +357,17 @@ extension ScriptBridge {
             let owner = try page.scriptRealm(using: frames.session)
         {
             let removesLocalContent = children.contains { $0.root(composed: true) === document }
+            let removesLocalSheets =
+                removesLocalContent
+                && children.contains {
+                    $0.parent?.isInsideStyleElement == true || $0.containsStyleSheetAffectingNode
+                }
             try owner.insertChildren(children, into: parent, at: position)
             if frames.owner(of: parent) === page {
                 page.startFrameNavigations(using: frames.session)
                 page.updatePendingResources(using: frames.session)
             }
+            if removesLocalSheets { authorSheets.invalidate() }
             if removesLocalContent { invalidateLayout() } else { frameContentChanged(page) }
             return
         }
@@ -368,6 +378,14 @@ extension ScriptBridge {
         // Moving a connected child can invalidate a second parent.
         let detached = children.allSatisfy { $0.parent == nil && !$0.isDocumentFragment }
         let isRendered = isInRenderedDocument(parent) || children.contains(where: isInRenderedDocument)
+        let affectsSheets =
+            changed && isRendered
+            && (parent.isInsideStyleElement
+                || removed.contains(where: \.containsStyleSheetAffectingNode)
+                || children.contains {
+                    $0.parent?.isInsideStyleElement == true || $0.containsStyleSheetAffectingNode
+                })
+        let sourceSheets = children.first(where: isInRenderedDocument).map(authorSheets(for:))
         let reactions = customElements.insertionReactions(children, into: parent, removing: removed)
         do {
             let inserted = try parent.insertChildren(children, at: position)
@@ -378,6 +396,13 @@ extension ScriptBridge {
             }
         } catch {
             throw error.exception
+        }
+        if affectsSheets {
+            let targetSheets = authorSheets(for: parent)
+            targetSheets.invalidate()
+            if let sourceSheets, sourceSheets !== targetSheets {
+                sourceSheets.invalidate()
+            }
         }
         if changed, isRendered {
             invalidateLayout(changingChildrenOf: detached ? parent : nil)
