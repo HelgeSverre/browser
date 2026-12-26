@@ -69,6 +69,12 @@ extension CSSPropertyValue {
             return keyword(input, in: ["auto", "none", "inter-word", "inter-character"])
         case "text-transform":
             return keyword(input, in: ["none", "capitalize", "uppercase", "lowercase"])
+        case "text-box":
+            return textBox(input) == nil ? nil : input
+        case "text-box-trim":
+            return keyword(input, in: ["none", "trim-start", "trim-end", "trim-both"])
+        case "text-box-edge":
+            return textBoxEdge(tokens)
         case "-webkit-line-clamp":
             return tokens == ["none"] ? "none" : positiveInteger(input)
         case "-webkit-box-orient":
@@ -104,6 +110,61 @@ extension CSSPropertyValue {
         guard isLengthOrPercentage(input) else { return nil }
         guard let value = primitive(input) else { return input }
         return serialize(value.number) + (value.number == 0 && value.unit.isEmpty ? "px" : value.unit)
+    }
+
+    private static let textBoxTrimKeywords: Set<String> = ["none", "trim-start", "trim-end", "trim-both"]
+    private static let textBoxOverEdges: Set<String> = [
+        "text", "cap", "ex", "ideographic", "ideographic-ink",
+    ]
+    private static let textBoxUnderEdges: Set<String> = [
+        "text", "alphabetic", "ideographic", "ideographic-ink",
+    ]
+
+    /// CSS Inline 3 §3.2. Normalizes `auto` or `[over] [under]?`.
+    private static func textBoxEdge(_ tokens: [String]) -> String? {
+        if tokens == ["auto"] { return "auto" }
+        guard (1...2).contains(tokens.count), textBoxOverEdges.contains(tokens[0]) else { return nil }
+        let over = tokens[0]
+        if tokens.count == 1 {
+            return (over == "cap" || over == "ex") ? "\(over) alphabetic" : over
+        }
+        let under = tokens[1]
+        guard textBoxUnderEdges.contains(under) else { return nil }
+        return over == under ? over : "\(over) \(under)"
+    }
+
+    /// CSS Inline 3 §3.1. Expands `normal | <'text-box-trim'> || <'text-box-edge'>`.
+    static func textBox(_ input: String) -> [(name: String, value: String)]? {
+        let tokens = splitWhitespace(input).map(\.asciiLowercased)
+        guard !tokens.isEmpty else { return nil }
+        if tokens == ["normal"] {
+            return [("text-box-trim", "none"), ("text-box-edge", "auto")]
+        }
+        var trim: String?
+        var edge: String?
+        var index = 0
+        while index < tokens.count {
+            let token = tokens[index]
+            if textBoxTrimKeywords.contains(token) {
+                guard trim == nil else { return nil }
+                trim = token
+                index += 1
+            } else {
+                guard edge == nil else { return nil }
+                if index + 1 < tokens.count, !textBoxTrimKeywords.contains(tokens[index + 1]) {
+                    guard let normalized = textBoxEdge([token, tokens[index + 1]]) else { return nil }
+                    edge = normalized
+                    index += 2
+                } else {
+                    guard let normalized = textBoxEdge([token]) else { return nil }
+                    edge = normalized
+                    index += 1
+                }
+            }
+        }
+        let resolvedTrim = trim ?? "trim-both"
+        let resolvedEdge = edge ?? "auto"
+        return [("text-box-trim", resolvedTrim), ("text-box-edge", resolvedEdge)]
     }
 
     private static let alignments: Set<String> = ["start", "end", "left", "right", "center", "justify"]
@@ -227,6 +288,8 @@ let textDecorationLonghands = [
 ]
 
 let textEmphasisLonghands = ["text-emphasis-style", "text-emphasis-color"]
+
+let textBoxLonghands = ["text-box-trim", "text-box-edge"]
 
 extension ComputedStyle {
     /// The style of an anonymous box, which has only inherited values.
