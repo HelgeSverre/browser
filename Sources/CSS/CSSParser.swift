@@ -828,6 +828,12 @@ final class CSSParser {
                     selectorText: "",
                     style: StyleSheet.inlineStyle(body, in: .fontFace)
                 )
+            case "@font-feature-values":
+                guard let value = CSSFontFeatureValuesRuleValue.parse(prelude: prelude, body: String(body))
+                else { return nil }
+                var rule = CSSRule(kind: .fontFeatureValues, selectorText: "", style: nil)
+                rule.fontFeatureValuesRule = value
+                return rule
             case "@page":
                 guard let pages = CSSRule.parsePageSelectors(String(prelude.dropFirst(name.count))) else {
                     return nil
