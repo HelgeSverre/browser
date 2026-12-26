@@ -1378,15 +1378,16 @@ final class TextEditing {
     }
 
     private static func deleteInHost(
+        unit: HorizontalUnit = .character,
         backward: Bool,
         in host: Node,
         range: DOMRange?,
         updateSelection: (DOMRange) -> Void
     ) -> Bool {
-        guard let range, let document = host.nodeDocument else {
+        guard let document = host.nodeDocument else {
             return deleteBoundaryChild(in: host, backward: backward)
         }
-        if !range.collapsed {
+        if let range, !range.collapsed {
             range.deleteContents()
             collapseCaret(
                 to: range.startContainer,
@@ -1395,6 +1396,78 @@ final class TextEditing {
                 updateSelection: updateSelection
             )
             return true
+        }
+        if unit != .character {
+            let origin: DOMRange.BoundaryPoint
+            if let range {
+                origin = DOMRange.BoundaryPoint(node: range.startContainer, offset: range.startOffset)
+            } else {
+                origin = hostBoundary(
+                    from: DOMRange.BoundaryPoint(node: host, offset: backward ? host.children.count : 0),
+                    moving: backward ? .end : .start,
+                    within: host
+                )
+            }
+            let move: HostMove =
+                switch (unit, backward) {
+                case (.word, true): .wordBackward
+                case (.word, false): .wordForward
+                case (.line, true): .lineStart
+                case (.line, false): .lineEnd
+                case (.character, true): .backward
+                case (.character, false): .forward
+                }
+            let target = hostBoundary(from: origin, moving: move, within: host)
+            let comparison = DOMRange.comparePoints(origin, target)
+            guard comparison != 0 else { return false }
+            let lower = comparison < 0 ? origin : target
+            let upper = comparison < 0 ? target : origin
+            if lower.node === upper.node, lower.node.isText {
+                let textNode = lower.node
+                let startOffset = max(0, min(lower.offset, textNode.data.utf16.count))
+                let endOffset = max(startOffset, min(upper.offset, textNode.data.utf16.count))
+                guard startOffset < endOffset else { return false }
+                let startIdx = String.Index(utf16Offset: startOffset, in: textNode.data)
+                let endIdx = String.Index(utf16Offset: endOffset, in: textNode.data)
+                textNode.data.removeSubrange(startIdx..<endIdx)
+                if textNode.data.isEmpty, let parent = textNode.parent,
+                    let pos = parent.children.firstIndex(where: { $0 === textNode })
+                {
+                    _ = parent.remove(textNode)
+                    collapseCaret(to: parent, offset: pos, in: document, updateSelection: updateSelection)
+                } else {
+                    collapseCaret(
+                        to: textNode,
+                        offset: startOffset,
+                        in: document,
+                        updateSelection: updateSelection
+                    )
+                }
+                return true
+            }
+            let deletion = DOMRange(document: document)
+            try? deletion.setStart(lower.node, lower.offset)
+            try? deletion.setEnd(upper.node, upper.offset)
+            guard !deletion.collapsed else { return false }
+            deletion.deleteContents()
+            if deletion.startContainer.isText, deletion.startContainer.data.isEmpty,
+                let parent = deletion.startContainer.parent,
+                let pos = parent.children.firstIndex(where: { $0 === deletion.startContainer })
+            {
+                _ = parent.remove(deletion.startContainer)
+                collapseCaret(to: parent, offset: pos, in: document, updateSelection: updateSelection)
+            } else {
+                collapseCaret(
+                    to: deletion.startContainer,
+                    offset: deletion.startOffset,
+                    in: document,
+                    updateSelection: updateSelection
+                )
+            }
+            return true
+        }
+        guard let range else {
+            return deleteBoundaryChild(in: host, backward: backward)
         }
         if range.startContainer.isText {
             let target = range.startContainer
@@ -1484,17 +1557,189 @@ final class TextEditing {
 
     private static func editableLeaves(in host: Node) -> [Node] {
         var leaves: [Node] = []
-        func collect(_ current: Node) {
+        var stack: [Node] = Array(host.children.reversed())
+        while let current = stack.popLast() {
             if current.isText {
                 if !current.data.isEmpty { leaves.append(current) }
             } else if current.tag == "br" {
                 leaves.append(current)
-            } else {
-                for child in current.children { collect(child) }
+            } else if !current.children.isEmpty {
+                for child in current.children.reversed() {
+                    stack.append(child)
+                }
             }
         }
-        collect(host)
         return leaves
+    }
+
+    private static let hostBlockTags: Set<String> = [
+        "address", "article", "aside", "blockquote", "dd", "details", "dialog", "div", "dl", "dt",
+        "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6",
+        "header", "hgroup", "hr", "li", "main", "nav", "ol", "p", "pre", "section", "table", "tr", "ul",
+    ]
+
+    /// Flattened UTF-16 view of an editing host for word and soft-line boundary queries.
+    private struct HostTextMap {
+        enum Kind {
+            case text(Node)
+            case lineBreak(Node)
+            case blockBreak
+        }
+
+        struct Segment {
+            let kind: Kind
+            let start: Int
+            let length: Int
+            var end: Int { start + length }
+        }
+
+        let host: Node
+        let text: String
+        let segments: [Segment]
+
+        init(host: Node) {
+            self.host = host
+            var flat = ""
+            var segments: [Segment] = []
+            var offset = 0
+            var lastBlock: Node?
+            var stack: [Node] = Array(host.children.reversed())
+
+            func nearestBlock(of node: Node) -> Node {
+                var current = node.parent
+                while let parent = current, parent !== host {
+                    if parent.namespace == .html, TextEditing.hostBlockTags.contains(parent.tag) {
+                        return parent
+                    }
+                    current = parent.parent
+                }
+                return host
+            }
+
+            while let current = stack.popLast() {
+                if current.isText {
+                    guard !current.data.isEmpty else { continue }
+                    let block = nearestBlock(of: current)
+                    if let prev = lastBlock, prev !== block, flat.last != "\n" {
+                        segments.append(Segment(kind: .blockBreak, start: offset, length: 1))
+                        flat.append("\n")
+                        offset += 1
+                    }
+                    let count = current.data.utf16.count
+                    segments.append(Segment(kind: .text(current), start: offset, length: count))
+                    flat.append(current.data)
+                    offset += count
+                    lastBlock = block
+                } else if current.tag == "br" {
+                    let block = nearestBlock(of: current)
+                    if let prev = lastBlock, prev !== block, flat.last != "\n" {
+                        segments.append(Segment(kind: .blockBreak, start: offset, length: 1))
+                        flat.append("\n")
+                        offset += 1
+                    }
+                    segments.append(Segment(kind: .lineBreak(current), start: offset, length: 1))
+                    flat.append("\n")
+                    offset += 1
+                    lastBlock = block
+                } else if !current.children.isEmpty {
+                    for child in current.children.reversed() {
+                        stack.append(child)
+                    }
+                }
+            }
+            self.text = flat
+            self.segments = segments
+        }
+
+        func offset(for point: DOMRange.BoundaryPoint) -> Int {
+            if point.node.isText {
+                for segment in segments {
+                    if case .text(let node) = segment.kind, node === point.node {
+                        return segment.start + max(0, min(point.offset, segment.length))
+                    }
+                }
+            }
+            var result = 0
+            for segment in segments {
+                switch segment.kind {
+                case .text(let node):
+                    let start = TextEditing.hostLeafBoundary(node, atEnd: false, within: host)
+                    if DOMRange.comparePoints(point, start) <= 0 { return result }
+                    let end = TextEditing.hostLeafBoundary(node, atEnd: true, within: host)
+                    if DOMRange.comparePoints(point, end) < 0 { return segment.start }
+                    result = segment.end
+                case .lineBreak(let node):
+                    let start = TextEditing.hostLeafBoundary(node, atEnd: false, within: host)
+                    if DOMRange.comparePoints(point, start) <= 0 { return result }
+                    let end = TextEditing.hostLeafBoundary(node, atEnd: true, within: host)
+                    if DOMRange.comparePoints(point, end) <= 0 { return segment.end }
+                    result = segment.end
+                case .blockBreak:
+                    result = segment.end
+                }
+            }
+            return result
+        }
+
+        func boundaryPoint(at rawOffset: Int, preferEnd: Bool) -> DOMRange.BoundaryPoint {
+            let clamped = max(0, min(rawOffset, text.utf16.count))
+            guard !segments.isEmpty else {
+                return DOMRange.BoundaryPoint(node: host, offset: clamped == 0 ? 0 : host.children.count)
+            }
+            if preferEnd {
+                for segment in segments {
+                    if case .text(let node) = segment.kind, clamped >= segment.start, clamped <= segment.end {
+                        return DOMRange.BoundaryPoint(node: node, offset: clamped - segment.start)
+                    }
+                    if case .lineBreak(let node) = segment.kind, clamped == segment.end {
+                        return TextEditing.hostLeafBoundary(node, atEnd: true, within: host)
+                    }
+                }
+            }
+            for segment in segments {
+                switch segment.kind {
+                case .text(let node):
+                    if clamped >= segment.start && clamped <= segment.end {
+                        return DOMRange.BoundaryPoint(node: node, offset: clamped - segment.start)
+                    }
+                    if clamped < segment.start {
+                        return DOMRange.BoundaryPoint(node: node, offset: 0)
+                    }
+                case .lineBreak(let node):
+                    if clamped == segment.start {
+                        return TextEditing.hostLeafBoundary(node, atEnd: false, within: host)
+                    }
+                    if clamped == segment.end {
+                        if let next = segments.first(where: { $0.start == clamped }),
+                            case .text(let nextNode) = next.kind
+                        {
+                            return DOMRange.BoundaryPoint(node: nextNode, offset: 0)
+                        }
+                        return TextEditing.hostLeafBoundary(node, atEnd: true, within: host)
+                    }
+                case .blockBreak:
+                    if clamped == segment.start {
+                        if let prev = segments.last(where: { $0.end == clamped }) {
+                            if case .text(let prevNode) = prev.kind {
+                                return DOMRange.BoundaryPoint(node: prevNode, offset: prev.length)
+                            }
+                            if case .lineBreak(let prevBR) = prev.kind {
+                                return TextEditing.hostLeafBoundary(prevBR, atEnd: true, within: host)
+                            }
+                        }
+                    }
+                }
+            }
+            if let last = segments.last {
+                switch last.kind {
+                case .text(let node): return DOMRange.BoundaryPoint(node: node, offset: last.length)
+                case .lineBreak(let node):
+                    return TextEditing.hostLeafBoundary(node, atEnd: true, within: host)
+                case .blockBreak: break
+                }
+            }
+            return DOMRange.BoundaryPoint(node: host, offset: host.children.count)
+        }
     }
 
     private static func adjacentEditableLeaf(
@@ -1526,8 +1771,19 @@ final class TextEditing {
     private enum HostMove {
         case backward
         case forward
+        case wordBackward
+        case wordForward
+        case lineStart
+        case lineEnd
         case start
         case end
+
+        var isForward: Bool {
+            switch self {
+            case .forward, .wordForward, .lineEnd, .end: true
+            case .backward, .wordBackward, .lineStart, .start: false
+            }
+        }
     }
 
     private static func hostLeafBoundary(_ leaf: Node, atEnd: Bool, within host: Node)
@@ -1555,6 +1811,31 @@ final class TextEditing {
         case .end:
             if let last = leaves.last { return hostLeafBoundary(last, atEnd: true, within: host) }
             return DOMRange.BoundaryPoint(node: host, offset: host.children.count)
+        case .wordBackward, .wordForward:
+            let map = HostTextMap(host: host)
+            guard !map.text.isEmpty else { return point }
+            let backward = move == .wordBackward
+            let flatOffset = map.offset(for: point)
+            let target = TextGranularity.word.destination(from: flatOffset, in: map.text, backward: backward)
+            return map.boundaryPoint(at: target, preferEnd: !backward)
+        case .lineStart, .lineEnd:
+            let map = HostTextMap(host: host)
+            guard !map.text.isEmpty else { return point }
+            let backward = move == .lineStart
+            let flatOffset = map.offset(for: point)
+            let range = TextGranularity.paragraph.range(containing: flatOffset, in: map.text)
+            let target: Int
+            if backward {
+                target = range.lowerBound
+            } else {
+                let end = range.upperBound
+                if end > flatOffset && (map.text as NSString).character(at: end - 1) == 10 {
+                    target = end - 1
+                } else {
+                    target = end
+                }
+            }
+            return map.boundaryPoint(at: target, preferEnd: !backward)
         case .backward:
             if point.node.isText, point.offset > 0 {
                 let target = TextGranularity.character.destination(
@@ -1617,7 +1898,7 @@ final class TextEditing {
             if !activeRange.collapsed, move == .backward || move == .forward {
                 destination = move == .backward ? start : end
             } else {
-                let origin = move == .forward ? end : start
+                let origin = move.isForward ? end : start
                 destination = Self.hostBoundary(from: origin, moving: move, within: host)
             }
             Self.collapseCaret(
@@ -1656,6 +1937,29 @@ final class TextEditing {
             try? updated.setEnd(anchor.node, anchor.offset)
         }
         updateSelection(updated)
+    }
+
+    private func selectAllInEditingHost(in host: Node) {
+        finishComposition(in: host)
+        hostSelectionAnchor = nil
+        guard let document = host.nodeDocument, let (_, updateSelection) = selectionProvider?() else {
+            return
+        }
+        let start = Self.hostBoundary(
+            from: DOMRange.BoundaryPoint(node: host, offset: 0),
+            moving: .start,
+            within: host
+        )
+        let end = Self.hostBoundary(
+            from: DOMRange.BoundaryPoint(node: host, offset: host.children.count),
+            moving: .end,
+            within: host
+        )
+        let range = DOMRange(document: document)
+        try? range.setStart(start.node, start.offset)
+        try? range.setEnd(end.node, end.offset)
+        hostSelectionAnchor = start
+        updateSelection(range)
     }
 
     private static func deleteBoundaryChild(in host: Node, backward: Bool) -> Bool {
@@ -1740,7 +2044,10 @@ final class TextEditing {
             case .unmark:
                 finishComposition(in: field)
                 return nil
-            case .selectAll, .clipboard:
+            case .selectAll:
+                selectAllInEditingHost(in: field)
+                return nil
+            case .clipboard:
                 return nil
             }
         }
@@ -1976,29 +2283,38 @@ final class TextEditing {
                 return true
             }
             if modifiers.metaKey && !modifiers.ctrlKey {
+                if !modifiers.shiftKey && lower == "a" {
+                    selectAllInEditingHost(in: host)
+                    return true
+                }
                 switch key.key {
                 case "ArrowLeft":
                     finishComposition(in: host)
-                    moveInEditingHost(.start, extending: modifiers.shiftKey, in: host)
+                    moveInEditingHost(.lineStart, extending: modifiers.shiftKey, in: host)
                     return true
                 case "ArrowRight":
                     finishComposition(in: host)
-                    moveInEditingHost(.end, extending: modifiers.shiftKey, in: host)
+                    moveInEditingHost(.lineEnd, extending: modifiers.shiftKey, in: host)
                     return true
-                default:
+                case "Backspace", "Delete":
                     break
+                default:
+                    return false
                 }
+            } else {
+                return false
             }
-            return false
         }
-        guard !modifiers.ctrlKey, !modifiers.metaKey else { return false }
-        if !modifiers.altKey {
+        guard !modifiers.ctrlKey,
+            !modifiers.metaKey || (!modifiers.altKey && (key.key == "Backspace" || key.key == "Delete"))
+        else { return false }
+        if !modifiers.metaKey {
             let move: HostMove? =
                 switch key.key {
-                case "ArrowLeft": .backward
-                case "ArrowRight": .forward
-                case "Home": .start
-                case "End": .end
+                case "ArrowLeft": modifiers.altKey ? .wordBackward : .backward
+                case "ArrowRight": modifiers.altKey ? .wordForward : .forward
+                case "Home": modifiers.altKey ? nil : .lineStart
+                case "End": modifiers.altKey ? nil : .lineEnd
                 default: nil
                 }
             if let move {
@@ -2010,11 +2326,15 @@ final class TextEditing {
         let edit: Edit
         switch key.key {
         case "Enter":
+            guard !modifiers.metaKey else { return false }
             edit = .lineBreak
         case "Backspace", "Delete":
-            edit = .delete(.character, backward: key.key == "Backspace")
+            let (activeRange, _) = activeHostSelection(in: host)
+            let isCollapsed = activeRange?.collapsed ?? true
+            let unit = isCollapsed ? HorizontalUnit(modifiers) : .character
+            edit = .delete(unit, backward: key.key == "Backspace")
         default:
-            guard key.key.count == 1,
+            guard !modifiers.metaKey, key.key.count == 1,
                 let scalar = key.key.unicodeScalars.first,
                 !CharacterSet.controlCharacters.contains(scalar),
                 !(0xF700...0xF8FF).contains(scalar.value)
@@ -2041,16 +2361,10 @@ final class TextEditing {
         case .lineBreak:
             Self.insertLineBreakInHost(in: host, range: activeRange, updateSelection: updateSelection)
             changed = true
-        case .delete(_, backward: true):
+        case .delete(let unit, let backward):
             changed = Self.deleteInHost(
-                backward: true,
-                in: host,
-                range: activeRange,
-                updateSelection: updateSelection
-            )
-        case .delete(_, backward: false):
-            changed = Self.deleteInHost(
-                backward: false,
+                unit: unit,
+                backward: backward,
                 in: host,
                 range: activeRange,
                 updateSelection: updateSelection
