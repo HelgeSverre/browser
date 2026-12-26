@@ -577,6 +577,10 @@ enum CSSPropertyValue {
             return keyword(input, in: ["show", "hide"])
         case "caption-side":
             return keyword(input, in: ["top", "bottom"])
+        case "ruby-align":
+            return keyword(input, in: ["start", "center", "space-between", "space-around"])
+        case "ruby-position":
+            return keyword(input, in: ["over", "under"])
         case "visibility":
             return keyword(input, in: ["visible", "hidden", "collapse"])
         case "clear":

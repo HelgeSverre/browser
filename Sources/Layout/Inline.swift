@@ -2069,14 +2069,20 @@ private struct InlineLineAccumulator {
                     }
                     paintRubyRuns(
                         rubyPair.base,
-                        startX: x + (rubyPair.width - rubyPair.baseWidth) / 2 + offset.x,
+                        totalWidth: rubyPair.width,
+                        runsWidth: rubyPair.baseWidth,
+                        align: rubyPair.baseAlign,
+                        startX: x + offset.x,
                         baseline: outerTop + rubyPair.baseline + offset.y,
                         owner: owner
                     )
                     separator = .block
                     paintRubyRuns(
                         rubyPair.annotation,
-                        startX: x + (rubyPair.width - rubyPair.annotationWidth) / 2 + offset.x,
+                        totalWidth: rubyPair.width,
+                        runsWidth: rubyPair.annotationWidth,
+                        align: rubyPair.annotationAlign,
+                        startX: x + offset.x,
                         baseline: outerTop + rubyPair.annotationBaseline + offset.y,
                         owner: owner
                     )
@@ -2559,15 +2565,32 @@ private struct InlineLineAccumulator {
 
     private mutating func paintRubyRuns(
         _ runs: [RubyRun],
+        totalWidth: Double,
+        runsWidth: Double,
+        align: RubyAlign,
         startX: Double,
         baseline: Double,
         owner: DOM.Node?
     ) {
-        var curX = startX
-        for run in runs where !run.text.isEmpty {
+        let positioned = RubyLayout.positionedRuns(
+            runs,
+            totalWidth: totalWidth,
+            runsWidth: runsWidth,
+            align: align,
+            engine: engine
+        )
+        for run in positioned where !run.text.isEmpty {
             let box = run.box
-            let spacing = box.spacing
+            let baseSpacing = box.spacing
+            let spacing =
+                run.extraLetterSpacing == 0
+                ? baseSpacing
+                : TextSpacing(
+                    letter: baseSpacing.letter + run.extraLetterSpacing,
+                    word: baseSpacing.word
+                )
             let visible = !box.isHidden
+            let curX = startX + run.xOffset
             _ = engine.textWidth(run.text, box: box, spacing: spacing) { piece, font, offset, runWidth in
                 let origin = CGPoint(x: curX + offset, y: baseline)
                 let command: DrawCommand =
@@ -2606,7 +2629,6 @@ private struct InlineLineAccumulator {
                 if visible { separator = .none }
                 container.lines.append(command)
             }
-            curX += run.width
         }
     }
 

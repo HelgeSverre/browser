@@ -79,6 +79,35 @@ struct DeclarationTests {
         }
     }
 
+    @Test func rubyAlignAndPositionValidationAndInheritance() {
+        for value in ["start", "center", "space-between", "space-around"] {
+            #expect(StyleSheet.supports("ruby-align: \(value)"))
+        }
+        for value in ["over", "under"] {
+            #expect(StyleSheet.supports("ruby-position: \(value)"))
+        }
+        #expect(CSSParser.normalizedValue("SPACE-BETWEEN", for: "ruby-align") == "space-between")
+        #expect(CSSParser.normalizedValue("UNDER", for: "ruby-position") == "under")
+        for invalid in ["", "left", "end", "justify", "start center"] {
+            #expect(!StyleSheet.supports("ruby-align: \(invalid)"))
+        }
+        for invalid in ["", "left", "right", "alternate", "over under"] {
+            #expect(!StyleSheet.supports("ruby-position: \(invalid)"))
+        }
+        let sheet = StyleSheet(
+            """
+            p { ruby-align: start; ruby-align: bogus; ruby-position: under; ruby-position: bogus; }
+            """,
+            viewportWidth: 320
+        )
+        let parent = sheet.style(for: Node(tag: "p"))
+        #expect(parent["ruby-align"] == "start")
+        #expect(parent["ruby-position"] == "under")
+        let child = sheet.style(for: Node(tag: "rt"), inheriting: parent)
+        #expect(child["ruby-align"] == "start")
+        #expect(child["ruby-position"] == "under")
+    }
+
     @Test func backgroundBlendModeValidation() {
         let modes = [
             "normal", "multiply", "screen", "overlay", "darken", "lighten",
