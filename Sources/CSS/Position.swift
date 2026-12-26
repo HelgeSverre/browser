@@ -687,3 +687,89 @@ package struct CSSPositionArea: Sendable, Equatable {
         )
     }
 }
+
+/// CSS Anchor Positioning 1 §4.2 `position-try-order`.
+package enum CSSPositionTryOrder: String, CaseIterable, Sendable, Equatable {
+    case normal = "normal"
+    case mostWidth = "most-width"
+    case mostHeight = "most-height"
+    case mostBlockSize = "most-block-size"
+    case mostInlineSize = "most-inline-size"
+
+    package enum Axis: Sendable, Equatable {
+        case width
+        case height
+    }
+
+    package init?(cssValue raw: String) {
+        let trimmed = raw.trimmingCSSWhitespace().asciiLowercased
+        self.init(rawValue: trimmed)
+    }
+
+    package static func normalized(_ input: String) -> String? {
+        CSSPositionTryOrder(cssValue: input)?.rawValue
+    }
+
+    /// Maps this ordering keyword to a physical box axis for the given writing mode,
+    /// or `nil` for `normal` (preserve authored order).
+    package func axis(isVerticalWritingMode: Bool = false) -> Axis? {
+        switch self {
+        case .normal: nil
+        case .mostWidth: .width
+        case .mostHeight: .height
+        case .mostInlineSize: isVerticalWritingMode ? .height : .width
+        case .mostBlockSize: isVerticalWritingMode ? .width : .height
+        }
+    }
+}
+
+/// CSS Anchor Positioning 1 §5 `position-visibility`:
+/// `always | [ anchors-valid || anchors-visible || no-overflow ]`.
+package struct CSSPositionVisibility: OptionSet, Sendable, Equatable {
+    package let rawValue: UInt8
+
+    package init(rawValue: UInt8) {
+        self.rawValue = rawValue
+    }
+
+    package static let always = CSSPositionVisibility([])
+    package static let anchorsValid = CSSPositionVisibility(rawValue: 1 << 0)
+    package static let anchorsVisible = CSSPositionVisibility(rawValue: 1 << 1)
+    package static let noOverflow = CSSPositionVisibility(rawValue: 1 << 2)
+    package static let initial: CSSPositionVisibility = .anchorsVisible
+
+    package init?(cssValue raw: String) {
+        let tokens = splitWhitespace(raw).map(\.asciiLowercased)
+        guard !tokens.isEmpty else { return nil }
+        if tokens == ["always"] {
+            self = .always
+            return
+        }
+        var result: CSSPositionVisibility = []
+        for token in tokens {
+            let flag: CSSPositionVisibility
+            switch token {
+            case "anchors-valid": flag = .anchorsValid
+            case "anchors-visible": flag = .anchorsVisible
+            case "no-overflow": flag = .noOverflow
+            default: return nil
+            }
+            guard !result.contains(flag) else { return nil }
+            result.insert(flag)
+        }
+        self = result
+    }
+
+    package static func normalized(_ input: String) -> String? {
+        CSSPositionVisibility(cssValue: input)?.cssText
+    }
+
+    package var cssText: String {
+        guard !isEmpty else { return "always" }
+        var parts: [String] = []
+        if contains(.anchorsValid) { parts.append("anchors-valid") }
+        if contains(.anchorsVisible) { parts.append("anchors-visible") }
+        if contains(.noOverflow) { parts.append("no-overflow") }
+        return parts.joined(separator: " ")
+    }
+}

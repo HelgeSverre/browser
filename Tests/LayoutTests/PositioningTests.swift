@@ -1,3 +1,4 @@
+import CSS
 import CoreGraphics
 import DOM
 import Graphics
@@ -851,5 +852,145 @@ struct PositioningTests {
         #expect(startBox.style["height"] == "40px")
         #expect(startBox.style["top"] == "anchor(bottom)")
         #expect(startBox.style["left"] == "anchor(left)")
+    }
+
+    @Test(
+        "position-try-order and position-visibility parse, order fallback candidates, and evaluate visibility"
+    )
+    func positionTryOrderAndVisibility() throws {
+        // Parsing & validation for position-try-order.
+        #expect(CSSPositionTryOrder.normalized("NORMAL") == "normal")
+        #expect(CSSPositionTryOrder.normalized(" most-width ") == "most-width")
+        #expect(CSSPositionTryOrder.normalized("most-height") == "most-height")
+        #expect(CSSPositionTryOrder.normalized("most-block-size") == "most-block-size")
+        #expect(CSSPositionTryOrder.normalized("most-inline-size") == "most-inline-size")
+        #expect(CSSPositionTryOrder.normalized("most-area") == nil)
+        #expect(CSSPositionTryOrder.normalized("") == nil)
+        #expect(CSSPositionTryOrder.mostInlineSize.axis(isVerticalWritingMode: false) == .width)
+        #expect(CSSPositionTryOrder.mostInlineSize.axis(isVerticalWritingMode: true) == .height)
+        #expect(CSSPositionTryOrder.mostBlockSize.axis(isVerticalWritingMode: false) == .height)
+        #expect(CSSPositionTryOrder.mostBlockSize.axis(isVerticalWritingMode: true) == .width)
+
+        // Parsing & validation for position-visibility.
+        #expect(CSSPositionVisibility.normalized("ALWAYS") == "always")
+        #expect(CSSPositionVisibility.normalized("anchors-valid") == "anchors-valid")
+        #expect(
+            CSSPositionVisibility.normalized("no-overflow anchors-valid anchors-visible")
+                == "anchors-valid anchors-visible no-overflow"
+        )
+        #expect(CSSPositionVisibility.normalized("always anchors-valid") == nil)
+        #expect(CSSPositionVisibility.normalized("no-overflow no-overflow") == nil)
+        #expect(CSSPositionVisibility.normalized("hidden") == nil)
+        #expect(CSSPositionVisibility.normalized("") == nil)
+
+        // Build a synthetic anchor scene with roomier area above and to the right.
+        let page = Page(
+            """
+            <div style="position:relative;width:400px;height:300px">
+              <div id="anchor" style="anchor-name:--a;position:relative;margin-left:100px;margin-top:180px;width:40px;height:40px"></div>
+              <div id="order-height" style="position:absolute;position-anchor:--a;position-area:bottom;position-try-fallbacks:flip-inline, flip-block;position-try-order:most-height;width:40px;height:30px"></div>
+              <div id="order-width" style="position:absolute;position-anchor:--a;position-area:left;position-try-fallbacks:flip-block, flip-inline;position-try-order:most-width;width:40px;height:30px"></div>
+              <div id="order-normal" style="position:absolute;position-anchor:--a;position-area:bottom;position-try-fallbacks:flip-inline, flip-block;position-try-order:normal;width:40px;height:30px"></div>
+              <div id="order-vertical" style="position:absolute;position-anchor:--a;position-area:bottom;position-try-fallbacks:flip-inline, flip-block;position-try-order:most-inline-size;writing-mode:vertical-rl;width:40px;height:30px"></div>
+              <div id="vis-always" style="position:absolute;position-anchor:--missing;position-visibility:always"></div>
+              <div id="vis-invalid" style="position:absolute;position-anchor:--missing;position-visibility:anchors-valid"></div>
+              <div id="vis-visible" style="position:absolute;position-anchor:--a;position-visibility:anchors-visible"></div>
+              <div id="vis-no-overflow" style="position:absolute;position-anchor:--a;position-visibility:no-overflow"></div>
+              <div id="vis-combo" style="position:absolute;position-anchor:--a;position-visibility:anchors-valid anchors-visible no-overflow"></div>
+            </div>
+            """
+        )
+        let registry = try #require(AnchorRegistry.collect(from: page.engine.root))
+        func findBox(_ id: String) throws -> Box {
+            let node = try #require(page.document.descendants.first { $0["id"] == id })
+            func visit(_ box: Box) -> Box? {
+                if box.node === node { return box }
+                for child in box.children {
+                    if let hit = visit(child) { return hit }
+                }
+                return nil
+            }
+            return try #require(visit(page.engine.root))
+        }
+        let containing = CGRect(x: 0, y: 0, width: 400, height: 300)
+
+        // With anchor at (100, 180, 40x40), top area has height 180 > bottom area height 80,
+        // and right area has width 260 > left area width 100.
+        #expect(
+            registry.orderedTryFallbacks(
+                for: try findBox("order-height"),
+                in: containing,
+                containerDirection: .ltr
+            ) == [[.flipBlock], [.flipInline]]
+        )
+        #expect(
+            registry.orderedTryFallbacks(
+                for: try findBox("order-width"),
+                in: containing,
+                containerDirection: .ltr
+            ) == [[.flipInline], [.flipBlock]]
+        )
+        #expect(
+            registry.orderedTryFallbacks(
+                for: try findBox("order-normal"),
+                in: containing,
+                containerDirection: .ltr
+            ) == [[.flipInline], [.flipBlock]]
+        )
+        #expect(
+            registry.orderedTryFallbacks(
+                for: try findBox("order-vertical"),
+                in: containing,
+                containerDirection: .ltr
+            ) == [[.flipBlock], [.flipInline]]
+        )
+
+        // Tie-breaking preserves authored order.
+        let tied = AnchorRegistry.sortCandidates(
+            [
+                (value: "first", rect: CGRect(x: 0, y: 0, width: 100, height: 50)),
+                (value: "second", rect: CGRect(x: 0, y: 0, width: 100, height: 80)),
+                (value: "third", rect: CGRect(x: 0, y: 0, width: 100, height: 50)),
+            ],
+            order: .mostWidth
+        )
+        #expect(tied == ["first", "second", "third"])
+
+        // Visibility evaluation.
+        let inside = CGRect(x: 10, y: 10, width: 50, height: 40)
+        let overflowing = CGRect(x: 380, y: 10, width: 50, height: 40)
+        let clippedAway = CGRect(x: 0, y: 0, width: 80, height: 80)
+
+        #expect(
+            registry.isVisible(try findBox("vis-always"), placed: overflowing, containingBlock: containing)
+        )
+        #expect(!registry.isVisible(try findBox("vis-invalid"), placed: inside, containingBlock: containing))
+        #expect(registry.isVisible(try findBox("vis-visible"), placed: inside, containingBlock: containing))
+        #expect(
+            !registry.isVisible(
+                try findBox("vis-visible"),
+                placed: inside,
+                containingBlock: containing,
+                anchorClipRects: [clippedAway]
+            )
+        )
+        #expect(
+            registry.isVisible(try findBox("vis-no-overflow"), placed: inside, containingBlock: containing)
+        )
+        #expect(
+            !registry.isVisible(
+                try findBox("vis-no-overflow"),
+                placed: overflowing,
+                containingBlock: containing
+            )
+        )
+        #expect(registry.isVisible(try findBox("vis-combo"), placed: inside, containingBlock: containing))
+        #expect(
+            !registry.isVisible(
+                try findBox("vis-combo"),
+                placed: overflowing,
+                containingBlock: containing
+            )
+        )
     }
 }
