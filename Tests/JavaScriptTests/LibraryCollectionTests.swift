@@ -191,7 +191,14 @@ struct LibraryCollectionTests {
             const fresh = Array.from({ length: 500 }, () => ({}));
             maps.every((map, i) => map.get(kept).i === i && map.get(symbol) === i && !fresh.some(x => map.has(x)))
                 && maps[0].delete(kept) && !maps[0].has(kept) && maps[1].has(kept)
+            """,
             """
+            const next = new WeakMap(), first = {};
+            for (let key = first, i = 0; i < 100000; i++) { const value = {}; next.set(key, value); key = value; }
+            const has = next.has(first), second = next.get(next.get(first));
+            next.delete(first);
+            has && !next.has(first) && next.has(second)
+            """,
         ])
     }
 

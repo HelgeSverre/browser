@@ -83,7 +83,7 @@ final class JSThreadHeap {
 
     deinit {
         for sizeClass in 1...JSSlotBuffer.largestKeptClass {
-            while let slots = take(sizeClass) { slots.deallocate() }
+            while let slots = take(sizeClass) { Darwin.free(slots) }
         }
         freeSlots.deallocate()
     }
@@ -137,13 +137,16 @@ final class JSThreadHeap {
 
     func discard(_ builtin: consuming JSObject.BuiltinSlots) { builtins.append(builtin) }
 
-    /// Takes an object out of a value that is about to be released, if releasing it there could nest.
+    /// Takes an object out of a value that is about to be released, if releasing it there could nest. The
+    /// value of a weak collection can itself be a key that ends another value.
     @inline(__always)
-    func takeObject(from value: inout JSValue) {
+    func takeObject(from value: inout JSValue, ofWeakCollection: Bool = false) {
         let taken: Unmanaged<JSObject>
         // The binding holds a reference of its own, which has to be gone when the others are counted.
         do {
-            guard case .object(let object) = value, !object.isShallow else { return }
+            guard case .object(let object) = value,
+                !object.isShallow || ofWeakCollection && object.isWeakKey
+            else { return }
             taken = .passRetained(object)
         }
         value = .undefined
@@ -214,10 +217,10 @@ extension Unmanaged {
 
 extension JSObject {
     /// Whether destroying the object destroys no other script value in place. It passes on its
-    /// prototype and the closure of a function that a script defines.
+    /// prototype, the closure of a function that a script defines and the values of weak collections.
     @inline(__always)
     fileprivate var isShallow: Bool {
-        !holdsObjects && !isWeakKey && !holdsRecord && extra?.holdsNoReferences != false
+        !holdsObjects && !holdsRecord && extra?.holdsNoReferences != false
             && asFunction?.isNative != true
     }
 
@@ -228,6 +231,7 @@ extension JSObject {
         if isShallow {
             assertHoldsNoObject()
             destroyStoredValues()
+            if isWeakKey { endWeakEntries(JSThreadHeap.current) }
             guard let last = takeLastOwners() else { return }
             let heap = JSThreadHeap.current
             if let prototype = last.prototype { heap.discard(prototype) }
@@ -266,10 +270,7 @@ extension JSObject {
             assertHoldsNoObject()
         }
         destroyStoredValues()
-        if isWeakKey {
-            var values = JSWeakKeys.end(Unmanaged.passUnretained(self).toOpaque())
-            for index in values.indices { heap.takeObject(from: &values[index]) }
-        }
+        if isWeakKey { endWeakEntries(heap) }
         if let function = asFunction {
             if function.isNative {
                 if let target = function.takeTarget() { heap.discard(target) }
@@ -282,6 +283,14 @@ extension JSObject {
         if let builtinSlots { heap.discard(builtinSlots) }
         clearBuiltinSlots()
         if let prototype = takePrototype() { heap.discard(prototype) }
+        heap.drain()
+    }
+
+    /// Passes on the values that weak collections have for the object.
+    private func endWeakEntries(_ heap: JSThreadHeap) {
+        var values = JSWeakKeys.end(Unmanaged.passUnretained(self).toOpaque())
+        guard !values.isEmpty else { return }
+        for index in values.indices { heap.takeObject(from: &values[index], ofWeakCollection: true) }
         heap.drain()
     }
 
