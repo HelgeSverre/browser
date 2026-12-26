@@ -354,8 +354,14 @@ extension ViewportTests {
     @Test func localFileURLsOpenFromAddressBarAndLinksAndAreBookmarkable() async throws {
         let file = FileManager.default.temporaryDirectory
             .appending(path: "\(UUID().uuidString).html")
-        defer { try? FileManager.default.removeItem(at: file) }
+        let linked = FileManager.default.temporaryDirectory
+            .appending(path: "\(UUID().uuidString).html")
+        defer {
+            try? FileManager.default.removeItem(at: file)
+            try? FileManager.default.removeItem(at: linked)
+        }
         try "<title>Local Note</title><p>Hello</p>".write(to: file, atomically: true, encoding: .utf8)
+        try "<title>Linked Note</title><p>World</p>".write(to: linked, atomically: true, encoding: .utf8)
 
         let browser = makeBrowser()
         let window = BrowserWindow(
@@ -382,13 +388,20 @@ extension ViewportTests {
             browser.profile.bookmarks.value.node(stored)?.url?.standardizedFileURL == file.standardizedFileURL
         )
 
+        // Following a link from a local file to another local file succeeds.
+        tab.viewport.onLink(linked, .currentTab, file)
+        await settle(tab)
+        #expect(rejections == 0)
+        #expect(tab.current?.standardizedFileURL == linked.standardizedFileURL)
+        #expect(tab.committedTitle == "Linked Note")
+
+        // A network page cannot navigate to a local file URL.
         let webTab = window.openTab(beside: tab)
         await load("/next", in: webTab)
         webTab.viewport.onLink(file, .currentTab, URL(string: "https://example.test/next"))
         await settle(webTab)
-        #expect(rejections == 0)
-        #expect(webTab.current?.standardizedFileURL == file.standardizedFileURL)
-        #expect(webTab.committedTitle == "Local Note")
+        #expect(webTab.current?.absoluteString == "https://example.test/next")
+        #expect(webTab.committedTitle != "Local Note")
     }
 
     @Test func documentVisibilityFollowsTabSelectionAndWindowOcclusion() async throws {
