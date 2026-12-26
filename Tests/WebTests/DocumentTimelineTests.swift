@@ -610,6 +610,70 @@ struct DocumentTimelineTests {
         #expect(page.clientGeometry?.nextSmoothScrollDeadline == nil)
     }
 
+    @Test func webAnimationCompositeOptionDrivesTimelineAndLiveUpdates() async throws {
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <style>#box { width: 20px; opacity: 0.2; }</style>
+                <div id="box"></div>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        try await page.prepare(session: session, now: { clock.withLock { $0 } })
+        let layout = page.makeLayout(viewport: size)
+        _ = layout.paint(scroll: 0)
+
+        func run(_ script: String) async throws {
+            _ = try await page.evaluateConsole(script, in: page.console, session: session)
+        }
+        func widthAndComposite(_ keyframeIndex: Int, name: String) async throws -> String {
+            try await run(
+                "document.title = getComputedStyle(document.getElementById('box')).width + '|' + \(name).effect.getKeyframes()[\(keyframeIndex)].composite"
+            )
+            return page.title
+        }
+
+        // Effect-level composite: "add" adds 40px onto underlying 20px -> 60px (and keeps keyframes as "auto").
+        try await run(
+            """
+            window.anim = document.getElementById('box').animate(
+              [{ width: '40px' }, { width: '40px' }],
+              { duration: 1000, fill: 'forwards', composite: 'add' }
+            );
+            window.anim.currentTime = 500;
+            window.anim.pause();
+            """
+        )
+        #expect(try await widthAndComposite(0, name: "anim") == "60px|auto")
+
+        // Live effect.composite setter updates timeline output immediately.
+        try await run("window.anim.effect.composite = 'replace';")
+        #expect(try await widthAndComposite(0, name: "anim") == "40px|auto")
+
+        try await run("window.anim.effect.composite = 'accumulate';")
+        #expect(try await widthAndComposite(0, name: "anim") == "60px|auto")
+
+        // Per-keyframe composite overrides effect.composite ("replace").
+        try await run(
+            """
+            window.anim.cancel();
+            window.anim2 = document.getElementById('box').animate(
+              [
+                { width: '10px', composite: 'replace' },
+                { width: '30px', composite: 'add' }
+              ],
+              { duration: 1000, fill: 'forwards', composite: 'replace' }
+            );
+            window.anim2.currentTime = 500;
+            window.anim2.pause();
+            """
+        )
+        #expect(try await widthAndComposite(1, name: "anim2") == "30px|add")
+    }
+
     private func opacities(_ list: DisplayList, at time: ContinuousClock.Instant) -> [Double] {
         list.sampled(at: time).list.commands.compactMap { command in
             guard case .group(_, let effects, _) = command else { return nil }
