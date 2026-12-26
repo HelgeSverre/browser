@@ -9,7 +9,7 @@ func htmlPresentation(_ node: Node) -> [Declaration] {
     case "br": breakPresentation(node)
     case "hr": rulePresentation(node)
     case "table": tablePresentation(node)
-    case "thead", "tbody", "tfoot", "tr", "td", "th": tablePartPresentation(node)
+    case "thead", "tbody", "tfoot", "colgroup", "col", "tr", "td", "th": tablePartPresentation(node)
     case "p", "div", "h1", "h2", "h3", "h4", "h5", "h6": textBlockPresentation(node)
     case "font": fontPresentation(node)
     default: []
@@ -130,10 +130,24 @@ private func tablePresentation(_ node: Node) -> [Declaration] {
     if let height = tableDimension(node["height"]) {
         result.append(hint("height", height))
     }
-    if let border = tableBorderWidth(node) {
-        for side in ["top", "right", "bottom", "left"] {
-            result.append(hint("border-\(side)-width", "\(border)px"))
-            result.append(hint("border-\(side)-style", "outset"))
+    let sides = ["top", "right", "bottom", "left"]
+    let borderWidth = tableBorderWidth(node)
+    let hasRules = tableRules(node) != nil
+    let frameStyles = tableFrameStyles(node["frame"])
+    if hasRules {
+        result.append(hint("border-collapse", "collapse"))
+    }
+    if borderWidth != nil || hasRules || frameStyles != nil {
+        let widthHint = borderWidth.map { "\($0)px" } ?? (hasRules ? "1px" : nil)
+        for (index, side) in sides.enumerated() {
+            if let widthHint {
+                result.append(hint("border-\(side)-width", widthHint))
+            }
+            if let style = frameStyles?[index]
+                ?? (hasRules ? "hidden" : (borderWidth != nil ? "outset" : nil))
+            {
+                result.append(hint("border-\(side)-style", style))
+            }
         }
     }
     switch node["align"]?.asciiLowercased {
@@ -148,6 +162,35 @@ private func tablePresentation(_ node: Node) -> [Declaration] {
 
 private func tablePartPresentation(_ node: Node) -> [Declaration] {
     var result: [Declaration] = []
+    let table = owningTable(of: node)
+    let rules = table.flatMap(tableRules)
+    if node.tag == "colgroup" || node.tag == "col" {
+        if (node.tag == "colgroup" && rules == "groups") || (node.tag == "col" && rules == "cols") {
+            result += [
+                hint("border-left-width", "1px"),
+                hint("border-left-style", "solid"),
+                hint("border-right-width", "1px"),
+                hint("border-right-style", "solid"),
+            ]
+        }
+        return result
+    }
+    if rules == "groups", node.tag == "thead" || node.tag == "tbody" || node.tag == "tfoot" {
+        result += [
+            hint("border-top-width", "1px"),
+            hint("border-top-style", "solid"),
+            hint("border-bottom-width", "1px"),
+            hint("border-bottom-style", "solid"),
+        ]
+    }
+    if rules == "rows", node.tag == "tr" {
+        result += [
+            hint("border-top-width", "1px"),
+            hint("border-top-style", "solid"),
+            hint("border-bottom-width", "1px"),
+            hint("border-bottom-style", "solid"),
+        ]
+    }
     if let alignment = node["valign"]?.asciiLowercased,
         ["top", "middle", "bottom", "baseline"].contains(alignment)
     {
@@ -180,14 +223,29 @@ private func tablePartPresentation(_ node: Node) -> [Declaration] {
             hint("white-space-trim", "none"),
         ]
     }
-    if let table = owningTable(of: node) {
+    if let table {
         if let padding = table.htmlInteger("cellpadding"), padding >= 0 {
             let value = "\(padding)px"
             for side in ["top", "right", "bottom", "left"] {
                 result.append(hint("padding-\(side)", value))
             }
         }
-        if tableBorderWidth(table) != nil {
+        if let rules {
+            switch rules {
+            case "all":
+                for side in ["top", "right", "bottom", "left"] {
+                    result.append(hint("border-\(side)-width", "1px"))
+                    result.append(hint("border-\(side)-style", "solid"))
+                }
+            case "cols":
+                for side in ["left", "right"] {
+                    result.append(hint("border-\(side)-width", "1px"))
+                    result.append(hint("border-\(side)-style", "solid"))
+                }
+            default:
+                break
+            }
+        } else if tableBorderWidth(table) != nil {
             for side in ["top", "right", "bottom", "left"] {
                 result.append(hint("border-\(side)-width", "1px"))
                 result.append(hint("border-\(side)-style", "inset"))
@@ -202,7 +260,7 @@ private func owningTable(of cell: Node) -> Node? {
     while let node = current {
         switch node.tag {
         case "table": return node
-        case "tr", "thead", "tbody", "tfoot": current = node.parent
+        case "tr", "thead", "tbody", "tfoot", "colgroup": current = node.parent
         default: return nil
         }
     }
@@ -214,6 +272,27 @@ private func tableBorderWidth(_ table: Node) -> Int? {
     if raw.isEmpty { return 1 }
     guard let width = table.htmlInteger("border"), width > 0 else { return nil }
     return width
+}
+
+private func tableFrameStyles(_ raw: String?) -> [String]? {
+    switch raw?.asciiLowercased {
+    case "void": return ["hidden", "hidden", "hidden", "hidden"]
+    case "above": return ["solid", "hidden", "hidden", "hidden"]
+    case "below": return ["hidden", "hidden", "solid", "hidden"]
+    case "hsides": return ["solid", "hidden", "solid", "hidden"]
+    case "lhs": return ["hidden", "hidden", "hidden", "solid"]
+    case "rhs": return ["hidden", "solid", "hidden", "hidden"]
+    case "vsides": return ["hidden", "solid", "hidden", "solid"]
+    case "box", "border": return ["solid", "solid", "solid", "solid"]
+    default: return nil
+    }
+}
+
+private func tableRules(_ table: Node) -> String? {
+    switch table["rules"]?.asciiLowercased {
+    case "none", "groups", "rows", "cols", "all": table["rules"]?.asciiLowercased
+    default: nil
+    }
 }
 
 private func nonNegativeDimension(_ raw: String?) -> String? {

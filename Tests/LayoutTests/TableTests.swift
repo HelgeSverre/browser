@@ -1456,6 +1456,22 @@ struct TableTests {
         #expect(page.color(x: cell.midX, y: cell.midY) == Self.red)
     }
 
+    @Test("presentational frame and rules collapse table borders as specified")
+    func frameAndRulesCollapsedBorders() throws {
+        let page = Rendering(
+            #"<table frame="hsides" rules="rows" border="2"><tr><td><b></b></td></tr><tr><td><b></b></td></tr></table>"#,
+            css:
+                "table { border-color: blue } tr { border-color: red } b { display:block; width:20px; height:10px }"
+        )
+        let table = try #require(page.frames("table").first)
+        // Outer top and bottom borders render from frame="hsides" (blue, 2px); left edge is hidden.
+        #expect(page.color(x: table.midX, y: table.minY + 0.5) == Self.blue)
+        #expect(page.color(x: table.midX, y: table.maxY - 0.5) == Self.blue)
+        #expect(page.color(x: table.minX + 0.5, y: table.midY) != Self.blue)
+        // Horizontal rule between the two rows renders in red from tr.
+        #expect(page.color(x: table.midX, y: table.midY) == Self.red)
+    }
+
     private func makeEngine(scale: Double = 1) -> Engine {
         Engine(
             viewport: CGSize(width: 400, height: 300),
