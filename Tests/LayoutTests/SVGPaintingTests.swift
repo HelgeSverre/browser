@@ -1524,4 +1524,142 @@ struct SVGPaintingTests {
         #expect(img[50, 30][0] > 220 && img[50, 30][2] < 35)
         #expect(img[2, 30][2] > 220 && img[2, 30][0] < 35)
     }
+
+    private func rasterAt(
+        _ contents: String,
+        time: Double,
+        size: CGSize = CGSize(width: 100, height: 40)
+    ) throws -> Raster {
+        let document = HTMLParser.parse(
+            "<svg width='\(Int(size.width))' height='\(Int(size.height))'>\(contents)</svg>"
+        )
+        let svg = try #require(document.descendants.first { $0.tag == "svg" })
+        let image = SVGImage.rasterize(
+            svg,
+            size: size,
+            scale: 1,
+            currentColor: Color(0, 0, 0, 1),
+            sheet: StyleSheet("", viewportWidth: size.width),
+            animationTime: time
+        )
+        return Raster(try #require(image))
+    }
+
+    @Test("declarative SVG <set> applies during active interval and honors fill=freeze vs remove")
+    func declarativeSetAnimation() throws {
+        let markup = """
+            <rect id="frozen" x="0" y="0" width="20" height="20" fill="rgb(255, 0, 0)">
+              <set attributeName="fill" to="rgb(0, 128, 0)" begin="0.5s" dur="1s" fill="freeze"/>
+            </rect>
+            <rect id="removed" x="30" y="0" width="20" height="20" fill="rgb(255, 0, 0)">
+              <set attributeName="fill" to="rgb(0, 128, 0)" begin="0.5s" dur="1s" fill="remove"/>
+            </rect>
+            """
+        let green = [0, 128, 0, 255]
+        let before = try rasterAt(markup, time: 0.25)
+        #expect(before.matches(10, 10, Self.red))
+        #expect(before.matches(40, 10, Self.red))
+
+        let active = try rasterAt(markup, time: 1.0)
+        #expect(active.matches(10, 10, green))
+        #expect(active.matches(40, 10, green))
+
+        let after = try rasterAt(markup, time: 2.0)
+        #expect(after.matches(10, 10, green))
+        #expect(after.matches(40, 10, Self.red))
+    }
+
+    @Test("declarative SVG <animate> interpolates numeric geometry and colors across time")
+    func declarativeAnimateNumericAndColor() throws {
+        let markup = """
+            <rect x="0" y="0" width="20" height="20" fill="rgb(255, 0, 0)">
+              <animate attributeName="x" from="0" to="40" dur="2s" fill="freeze"/>
+              <animate attributeName="fill" values="rgb(255, 0, 0); rgb(0, 0, 255)" dur="2s" fill="freeze"/>
+            </rect>
+            """
+        let t0 = try rasterAt(markup, time: 0)
+        #expect(t0.matches(10, 10, Self.red))
+        #expect(t0.matches(50, 10, Self.clear))
+
+        let t1 = try rasterAt(markup, time: 1)
+        #expect(t1.matches(10, 10, Self.clear))
+        #expect(t1.matches(30, 10, [128, 0, 128, 255], tolerance: 6))
+
+        let t2 = try rasterAt(markup, time: 2)
+        #expect(t2.matches(50, 10, Self.blue))
+        #expect(t2.matches(30, 10, Self.clear))
+    }
+
+    @Test("declarative SVG <animateTransform> supports translate, scale, rotate, and additive=sum")
+    func declarativeAnimateTransform() throws {
+        let translateMarkup = """
+            <rect x="0" y="0" width="10" height="10" fill="rgb(0, 255, 0)" transform="translate(10, 0)">
+              <animateTransform attributeName="transform" type="translate" from="0 0" to="20 10"
+                                dur="1s" additive="sum" fill="freeze"/>
+            </rect>
+            """
+        let t0 = try rasterAt(translateMarkup, time: 0)
+        #expect(t0.matches(15, 5, Self.lime))
+        let tMid = try rasterAt(translateMarkup, time: 0.5)
+        #expect(tMid.matches(25, 10, Self.lime))
+        #expect(tMid.matches(12, 2, Self.clear))
+        let tEnd = try rasterAt(translateMarkup, time: 1)
+        #expect(tEnd.matches(35, 15, Self.lime))
+
+        let scaleMarkup = """
+            <rect x="0" y="0" width="10" height="10" fill="rgb(0, 0, 255)">
+              <animateTransform attributeName="transform" type="scale" from="1" to="3"
+                                dur="1s" fill="freeze"/>
+            </rect>
+            """
+        let scaled = try rasterAt(scaleMarkup, time: 1)
+        #expect(scaled.matches(25, 25, Self.blue))
+        #expect(scaled.matches(35, 25, Self.clear))
+
+        let rotateMarkup = """
+            <rect x="20" y="0" width="20" height="10" fill="rgb(255, 0, 0)">
+              <animateTransform attributeName="transform" type="rotate" from="0 20 0" to="90 20 0"
+                                dur="1s" fill="freeze"/>
+            </rect>
+            """
+        let rotated = try rasterAt(rotateMarkup, time: 1)
+        #expect(rotated.matches(15, 15, Self.red))
+        #expect(rotated.matches(35, 5, Self.clear))
+    }
+
+    @Test("declarative SVG animations wrap repeatCount=indefinite and safely ignore malformed timing")
+    func declarativeAnimateRepeatAndMalformedInputs() throws {
+        let repeating = """
+            <rect x="0" y="0" width="10" height="10" fill="rgb(255, 0, 0)">
+              <animate attributeName="x" from="0" to="40" dur="1s" repeatCount="indefinite"/>
+            </rect>
+            """
+        let wrap = try rasterAt(repeating, time: 2.5)
+        #expect(wrap.matches(25, 5, Self.red))
+        #expect(wrap.matches(5, 5, Self.clear))
+
+        let malformed = """
+            <rect x="0" y="0" width="20" height="20" fill="rgb(0, 255, 0)">
+              <animate attributeName="x" from="40" to="80" dur="0s"/>
+              <animate attributeName="fill" values="rgb(255, 0, 0)" begin="bad" dur="2s"/>
+              <set attributeName="fill" to="rgb(0, 0, 255)" dur="-1s"/>
+            </rect>
+            """
+        let safe = try rasterAt(malformed, time: 1)
+        #expect(safe.matches(10, 10, Self.lime))
+        #expect(safe.matches(50, 10, Self.clear))
+
+        // Extreme finite timing values must never trap or produce NaN progress.
+        let extreme = """
+            <rect x="0" y="0" width="10" height="10" fill="rgb(255, 0, 0)">
+              <animate attributeName="x" from="0" to="40" begin="-1e20" dur="1s" repeatCount="indefinite"/>
+              <animate attributeName="y" from="0" to="10" begin="-1s" dur="1e-300" repeatCount="1e30" fill="freeze"/>
+              <set attributeName="fill" to="rgb(0, 0, 255)" dur="indefinite" end="1s" fill="remove"/>
+            </rect>
+            """
+        let extremeAt0 = try rasterAt(extreme, time: 0)
+        #expect(extremeAt0.matches(5, 15, Self.blue))
+        let extremeAt2 = try rasterAt(extreme, time: 2)
+        #expect(extremeAt2.matches(5, 15, Self.red))
+    }
 }
