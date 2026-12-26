@@ -840,7 +840,8 @@ private final class FileNameCellView: NSTableCellView, FileTableCellView, NSText
     private let iconView = IconView(.file, side: 16)
     private let nameLabel = NSTextField(labelWithString: "")
     private let targetLabel = NSTextField(labelWithString: "")
-    private(set) var renameField: NSTextField?
+    private(set) var renameBox: InlineRenameBox?
+    var renameField: NSTextField? { renameBox?.field }
     private var renameOriginal = ""
     private var renameCommit: ((String) -> Void)?
     private var renameCancel: (() -> Void)?
@@ -881,33 +882,18 @@ private final class FileNameCellView: NSTableCellView, FileTableCellView, NSText
         renameCancel = onCancel
         renameFinished = false
 
-        let field = NSTextField()
-        field.cell = PaddedTextFieldCell(textCell: initialName)
-        field.isEditable = true
-        field.isSelectable = true
-        field.stringValue = initialName
-        field.font = TextStyle.compact.font
-        field.textColor = style.text.nsColor
-        field.backgroundColor = style.field.nsColor
-        field.drawsBackground = true
-        field.isBordered = false
-        field.isBezeled = false
-        field.focusRingType = .none
-        field.wantsLayer = true
-        field.layer?.cornerRadius = 5
-        field.layer?.borderWidth = 1.5
-        field.layer?.borderColor = style.accent.cgColor
-        field.cell?.usesSingleLineMode = true
-        field.cell?.isScrollable = true
-        field.delegate = self
-        field.setAccessibilityIdentifier("file-rename-field")
-        field.setAccessibilityLabel("Rename \(initialName)")
-        addSubview(field)
-        renameField = field
+        let box = InlineRenameBox(initialName: initialName, style: style)
+        box.field.delegate = self
+        box.field.setAccessibilityIdentifier("file-rename-field")
+        box.field.setAccessibilityLabel("Rename \(initialName)")
+        addSubview(box)
+        renameBox = box
         nameLabel.isHidden = true
         targetLabel.isHidden = true
         layout()
+        box.layout()
 
+        let field = box.field
         window?.makeFirstResponder(field)
         if let editor = field.currentEditor() as? NSTextView {
             editor.insertionPointColor = style.text.nsColor
@@ -918,29 +904,28 @@ private final class FileNameCellView: NSTableCellView, FileTableCellView, NSText
     }
 
     func cancelEditing() {
-        guard renameField != nil else { return }
+        guard let box = renameBox else { return }
         renameFinished = true
-        let field = renameField
-        renameField = nil
+        renameBox = nil
         renameCommit = nil
         renameCancel = nil
-        field?.delegate = nil
-        field?.removeFromSuperview()
+        box.field.delegate = nil
+        box.removeFromSuperview()
         nameLabel.isHidden = false
         if !targetLabel.stringValue.isEmpty { targetLabel.isHidden = false }
     }
 
     private func finishEditing(commit: Bool) {
-        guard !renameFinished, let field = renameField else { return }
+        guard !renameFinished, let box = renameBox else { return }
         renameFinished = true
-        let newValue = field.stringValue
+        let newValue = box.field.stringValue
         let commitHandler = renameCommit
         let cancelHandler = renameCancel
-        renameField = nil
+        renameBox = nil
         renameCommit = nil
         renameCancel = nil
-        field.delegate = nil
-        field.removeFromSuperview()
+        box.field.delegate = nil
+        box.removeFromSuperview()
         nameLabel.isHidden = false
         if !targetLabel.stringValue.isEmpty { targetLabel.isHidden = false }
 
@@ -998,10 +983,8 @@ private final class FileNameCellView: NSTableCellView, FileTableCellView, NSText
         iconView.ink = isFolder ? style.folder : style.text2
         nameLabel.textColor = (isSubdued && !isSelected) ? style.text2.nsColor : style.text.nsColor
         targetLabel.textColor = style.text3.nsColor
-        if let renameField {
-            renameField.textColor = style.text.nsColor
-            renameField.backgroundColor = style.field.nsColor
-            renameField.layer?.borderColor = style.accent.cgColor
+        if let renameBox {
+            renameBox.applyStyle(style)
         }
     }
 
@@ -1013,14 +996,14 @@ private final class FileNameCellView: NSTableCellView, FileTableCellView, NSText
         let lineHeight = ceil(nameLabel.intrinsicContentSize.height)
         let y = ((bounds.height - lineHeight) / 2).rounded()
 
-        if let renameField {
+        if let renameBox {
             let nameW = ceil(
                 nameLabel.sizeThatFits(NSSize(width: CGFloat.greatestFiniteMagnitude, height: 24)).width
             )
-            let boxW = min(max(180, nameW + 48), available + 6)
+            let boxW = min(max(180, nameW + 48), available + InlineRenameBox.insetX)
             let boxH: CGFloat = 24
-            renameField.frame = CGRect(
-                x: textX - 4,
+            renameBox.frame = CGRect(
+                x: textX - InlineRenameBox.insetX,
                 y: ((bounds.height - boxH) / 2).rounded(),
                 width: boxW,
                 height: boxH
@@ -1090,52 +1073,52 @@ private final class FileTextCellView: NSTableCellView, FileTableCellView {
     }
 }
 
-private final class PaddedTextFieldCell: NSTextFieldCell {
-    private let insetX: CGFloat = 5
+@MainActor
+private final class InlineRenameBox: NSView {
+    static let insetX: CGFloat = 6
 
-    override func drawingRect(forBounds rect: NSRect) -> NSRect {
-        let base = super.drawingRect(forBounds: rect)
-        let size = cellSize(forBounds: rect)
-        let y = rect.minY + ((rect.height - size.height) / 2).rounded()
-        return NSRect(
-            x: base.minX + insetX,
+    let field = NSTextField()
+
+    override var isFlipped: Bool { true }
+
+    init(initialName: String, style: FileBrowserStyle) {
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = 5
+        layer?.borderWidth = 1.5
+
+        field.isEditable = true
+        field.isSelectable = true
+        field.stringValue = initialName
+        field.font = TextStyle.compact.font
+        field.drawsBackground = false
+        field.isBordered = false
+        field.isBezeled = false
+        field.focusRingType = .none
+        field.cell?.usesSingleLineMode = true
+        field.cell?.isScrollable = true
+        addSubview(field)
+
+        applyStyle(style)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func applyStyle(_ style: FileBrowserStyle) {
+        layer?.borderColor = style.accent.cgColor
+        layer?.backgroundColor = style.field.cgColor
+        field.textColor = style.text.nsColor
+    }
+
+    override func layout() {
+        super.layout()
+        let lineHeight = ceil(field.intrinsicContentSize.height)
+        let y = ((bounds.height - lineHeight) / 2).rounded()
+        field.frame = CGRect(
+            x: Self.insetX,
             y: y,
-            width: max(0, base.width - insetX * 2),
-            height: size.height
-        )
-    }
-
-    override func edit(
-        withFrame rect: NSRect,
-        in controlView: NSView,
-        editor textObj: NSText,
-        delegate: Any?,
-        event: NSEvent?
-    ) {
-        super.edit(
-            withFrame: drawingRect(forBounds: rect),
-            in: controlView,
-            editor: textObj,
-            delegate: delegate,
-            event: event
-        )
-    }
-
-    override func select(
-        withFrame rect: NSRect,
-        in controlView: NSView,
-        editor textObj: NSText,
-        delegate: Any?,
-        start selStart: Int,
-        length selLength: Int
-    ) {
-        super.select(
-            withFrame: drawingRect(forBounds: rect),
-            in: controlView,
-            editor: textObj,
-            delegate: delegate,
-            start: selStart,
-            length: selLength
+            width: max(0, bounds.width - Self.insetX * 2),
+            height: lineHeight
         )
     }
 }
