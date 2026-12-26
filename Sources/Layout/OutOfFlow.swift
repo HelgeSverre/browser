@@ -59,13 +59,19 @@ extension Engine {
                     let parentContent = topLayer ? initial : content
 
                     func place(option: AnchorRegistry.TryOption) -> (rect: CGRect, bounds: CGRect) {
-                        let anchorLayout = anchors?.resolve(
+                        let resolution = anchors?.resolve(
                             to: child,
                             in: pageArea,
                             containerDirection: containerDirection,
                             option: option
                         )
+                        let anchorLayout = resolution?.override
                         let effectivePageArea = anchorLayout?.area ?? pageArea
+                        let localAnchor = resolution?.defaultAnchor.map { anchor in
+                            block.isViewport
+                                ? anchor
+                                : anchor.offsetBy(dx: -content.minX, dy: -content.minY)
+                        }
                         // Painting and hit testing still walk the original parent chain,
                         // except top-layer elements which use the initial containing block.
                         position(
@@ -75,7 +81,8 @@ extension Engine {
                                 : effectivePageArea.offsetBy(dx: -content.minX, dy: -content.minY),
                             parent: parentBox,
                             content: parentContent,
-                            overrides: anchorLayout
+                            overrides: anchorLayout,
+                            defaultAnchor: localAnchor
                         )
                         let rect =
                             topLayer || child.isViewportFixed
@@ -566,7 +573,8 @@ extension Engine {
         in area: CGRect,
         parent: Box,
         content: CGRect,
-        overrides: AnchorLayoutOverride? = nil
+        overrides: AnchorLayoutOverride? = nil,
+        defaultAnchor: CGRect? = nil
     ) {
         let fixed = child.isViewportFixed
         let usesGridArea =
@@ -585,7 +593,31 @@ extension Engine {
         var left = child.value("left", w, overrides: overrides)
         var right = child.value("right", w, overrides: overrides)
         var top = child.value("top", h, overrides: overrides)
-        let bottom = child.value("bottom", h, overrides: overrides)
+        var bottom = child.value("bottom", h, overrides: overrides)
+        let justifySelf = absposSelfAlignment(
+            child,
+            in: parent,
+            property: "justify-self",
+            overrides: overrides
+        )
+        let alignSelf = absposSelfAlignment(
+            child,
+            in: parent,
+            property: "align-self",
+            overrides: overrides
+        )
+        // CSS Anchor Positioning 1 §3.2: when a default anchor exists, `anchor-center` resolves
+        // `auto` insets in its axis to `0px`; otherwise it behaves as `center`.
+        let isAnchorCenterX = justifySelf.kind == .anchorCenter
+        let isAnchorCenterY = alignSelf.kind == .anchorCenter
+        if isAnchorCenterX, defaultAnchor != nil {
+            if left == nil { left = 0 }
+            if right == nil { right = 0 }
+        }
+        if isAnchorCenterY, defaultAnchor != nil {
+            if top == nil { top = 0 }
+            if bottom == nil { bottom = 0 }
+        }
         let isStatic = (x: left == nil && right == nil, y: top == nil && bottom == nil)
         if !parent.isFlex {
             if usesGridArea {
@@ -603,8 +635,6 @@ extension Engine {
                 if isStatic.y { top = origin.y + place.point.y - area.minY }
             }
         }
-        let justifySelf = absposSelfAlignment(child, property: "justify-self", overrides: overrides)
-        let alignSelf = absposSelfAlignment(child, property: "align-self", overrides: overrides)
         let stretchX =
             !justifySelf.isSafe && !justifySelf.isUnsafe
             && (justifySelf.kind == .normal || justifySelf.kind == .stretch)
@@ -627,7 +657,21 @@ extension Engine {
             let remaining = w - left - right - child.frame.width
             let autoLeft = childProp("margin-left") == "auto"
             let autoRight = childProp("margin-right") == "auto"
-            if autoLeft && autoRight {
+            if isAnchorCenterX, defaultAnchor != nil {
+                if autoLeft { resolvedMargin.left = 0 }
+                if autoRight { resolvedMargin.right = 0 }
+                alignOffsetX = absposAnchorCenterOffset(
+                    justifySelf,
+                    cbStart: area.minX + left,
+                    cbEnd: area.maxX - right,
+                    used: Double(child.frame.width),
+                    marginStart: resolvedMargin.left,
+                    marginEnd: resolvedMargin.right,
+                    anchorMid: defaultAnchor!.midX,
+                    containerRTL: parent.directionKind.isRTL,
+                    isInline: true
+                )
+            } else if autoLeft && autoRight {
                 if remaining >= 0 {
                     resolvedMargin.left = (remaining / 2).layoutUnit()
                     resolvedMargin.right = remaining - resolvedMargin.left
@@ -658,7 +702,21 @@ extension Engine {
             let remaining = h - top - bottom - child.frame.height
             let autoTop = childProp("margin-top") == "auto"
             let autoBottom = childProp("margin-bottom") == "auto"
-            if autoTop && autoBottom {
+            if isAnchorCenterY, defaultAnchor != nil {
+                if autoTop { resolvedMargin.top = 0 }
+                if autoBottom { resolvedMargin.bottom = 0 }
+                alignOffsetY = absposAnchorCenterOffset(
+                    alignSelf,
+                    cbStart: area.minY + top,
+                    cbEnd: area.maxY - bottom,
+                    used: Double(child.frame.height),
+                    marginStart: resolvedMargin.top,
+                    marginEnd: resolvedMargin.bottom,
+                    anchorMid: defaultAnchor!.midY,
+                    containerRTL: false,
+                    isInline: false
+                )
+            } else if autoTop && autoBottom {
                 let half = max(0, remaining / 2).layoutUnit()
                 resolvedMargin.top = half
                 resolvedMargin.bottom = max(0, remaining - half)
@@ -709,6 +767,7 @@ extension Engine {
 
     private func absposSelfAlignment(
         _ child: Box,
+        in parent: Box,
         property: String,
         overrides: AnchorLayoutOverride? = nil
     ) -> BoxAlignment {
@@ -717,9 +776,51 @@ extension Engine {
         if alignment.position.isEmpty
             || (!alignment.isSafe && !alignment.isUnsafe && alignment.kind == .auto)
         {
+            let itemsProperty = property == "justify-self" ? "justify-items" : "align-items"
+            let containerRaw = parent[itemsProperty].trimmingCharacters(in: .whitespacesAndNewlines)
+            if !containerRaw.isEmpty {
+                let stripped =
+                    containerRaw.asciiLowercased.hasPrefix("legacy ")
+                    ? String(containerRaw.dropFirst("legacy ".count))
+                    : containerRaw
+                let inherited = BoxAlignment(stripped)
+                if !inherited.position.isEmpty,
+                    inherited.position != "legacy",
+                    inherited.kind != .other
+                {
+                    return inherited
+                }
+            }
             return BoxAlignment("normal")
         }
         return alignment
+    }
+
+    /// CSS Anchor Positioning 1 §3.2: centers the margin box on the default anchor's axis midpoint,
+    /// clamping within the inset-modified containing block `[cbStart, cbEnd]` unless `unsafe`.
+    private func absposAnchorCenterOffset(
+        _ alignment: BoxAlignment,
+        cbStart: Double,
+        cbEnd: Double,
+        used: Double,
+        marginStart: Double,
+        marginEnd: Double,
+        anchorMid: Double,
+        containerRTL: Bool,
+        isInline: Bool
+    ) -> Double {
+        let outer = used + marginStart + marginEnd
+        let desiredStart = anchorMid - outer / 2
+        if alignment.isUnsafe {
+            return desiredStart - cbStart
+        }
+        let available = cbEnd - cbStart
+        let free = available - outer
+        if free < 0 {
+            return (isInline && containerRTL) ? free : 0
+        }
+        let clampedStart = min(max(desiredStart, cbStart), cbEnd - outer)
+        return clampedStart - cbStart
     }
 
     private func absposAlignOffset(
@@ -735,7 +836,7 @@ extension Engine {
             return (isInline && containerRTL) ? free : 0
         }
         switch alignment.kind {
-        case .center:
+        case .center, .anchorCenter:
             return free / 2
         case .start, .flexStart:
             return (isInline && containerRTL) ? free : 0

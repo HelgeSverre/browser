@@ -24,6 +24,7 @@ struct BoxAlignment: Sendable, Equatable {
         case spaceBetween
         case spaceAround
         case spaceEvenly
+        case anchorCenter
         case other
 
         init(_ raw: String) {
@@ -48,6 +49,7 @@ struct BoxAlignment: Sendable, Equatable {
             case "space-between": self = .spaceBetween
             case "space-around": self = .spaceAround
             case "space-evenly": self = .spaceEvenly
+            case "anchor-center": self = .anchorCenter
             default: self = .other
             }
         }

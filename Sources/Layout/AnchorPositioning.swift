@@ -3,6 +3,13 @@ import DOM
 import Foundation
 import Graphics
 
+/// Resolved anchor-positioning overrides and default anchor geometry for one placement attempt.
+struct AnchorResolution: Sendable, Equatable {
+    let override: AnchorLayoutOverride?
+    /// Resolved default anchor border-box in unscrolled page coordinates, when valid.
+    let defaultAnchor: CGRect?
+}
+
 /// Collects `anchor-name` border-boxes in unscrolled page coordinates and
 /// resolves CSS Anchor Positioning 1 `anchor()`, `anchor-size()`, and
 /// `position-area`.
@@ -302,6 +309,8 @@ final class AnchorRegistry {
                 let positionArea = box["position-area"]
                 if !positionArea.isEmpty, positionArea != "none" {
                     needsAnchors = true
+                } else if CSSPositionAnchor.name(from: box["position-anchor"]) != nil {
+                    needsAnchors = true
                 } else if !parseTryFallbacks(box["position-try-fallbacks"]).isEmpty {
                     needsAnchors = true
                 } else if insetProperties.contains(where: {
@@ -359,18 +368,18 @@ final class AnchorRegistry {
         }
     }
 
-    /// Resolves `position-area`, `anchor()` insets, and `anchor-size()` sizing
-    /// values on `box` against `containingBlock` (in unscrolled page
-    /// coordinates), optionally applying a `position-try-fallbacks` flip-tactic
-    /// sequence. Returns an immutable `AnchorLayoutOverride` without mutating
-    /// `box.style`, so subsequent attempts and relayouts keep the original
-    /// specified expressions.
+    /// Resolves `position-area`, `anchor()` insets, `anchor-size()` sizing, and
+    /// the default anchor rect on `box` against `containingBlock` (in unscrolled
+    /// page coordinates), optionally applying a `position-try-fallbacks`
+    /// flip-tactic sequence. Returns an immutable `AnchorResolution` without
+    /// mutating `box.style`, so subsequent attempts and relayouts keep the
+    /// original specified expressions.
     func resolve(
         to box: Box,
         in containingBlock: CGRect,
         containerDirection: TextDirection,
         option: TryOption = TryOption()
-    ) -> AnchorLayoutOverride? {
+    ) -> AnchorResolution? {
         let tactics = option.tactics
         let tryRule = rule(named: option.rule)
         // A `<position-area>` fallback acts as a `@position-try` setting `position-area`,
@@ -382,6 +391,7 @@ final class AnchorRegistry {
             return tryRule?.declarations[property] ?? box.style[property]
         }
         let defaultAnchor = CSSPositionAnchor.name(from: specified("position-anchor") ?? "")
+        let resolvedDefaultAnchor = defaultAnchor.flatMap { acceptableAnchor(named: $0, for: box) }
         let containerRTL = containerDirection.isRTL
         let selfRTL = box.directionKind.isRTL
         var properties: [String: String?] = [:]
@@ -403,8 +413,7 @@ final class AnchorRegistry {
         let rawArea = specified("position-area") ?? ""
         if let positionArea = option.positionArea
             ?? (!rawArea.isEmpty && rawArea != "none" ? CSSPositionArea(rawArea) : nil),
-            let name = defaultAnchor,
-            let anchor = acceptableAnchor(named: name, for: box)
+            let anchor = resolvedDefaultAnchor
         {
             let baseRanges = Self.gridRanges(
                 for: positionArea,
@@ -422,15 +431,19 @@ final class AnchorRegistry {
                 in: containingBlock,
                 anchor: anchor
             )
-            let normalizedJustify = (justifySelf ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                .lowercased()
-            if normalizedJustify.isEmpty || normalizedJustify == "auto" || normalizedJustify == "normal" {
+            let justifyAlignment = BoxAlignment(justifySelf ?? "")
+            if justifyAlignment.position.isEmpty
+                || (!justifyAlignment.isSafe && !justifyAlignment.isUnsafe
+                    && (justifyAlignment.kind == .auto || justifyAlignment.kind == .normal))
+            {
                 override("justify-self", with: Self.defaultAlignment(for: colRange, horizontal: true))
                 justifySelf = nil
             }
-            let normalizedAlign = (alignSelf ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                .lowercased()
-            if normalizedAlign.isEmpty || normalizedAlign == "auto" || normalizedAlign == "normal" {
+            let alignAlignment = BoxAlignment(alignSelf ?? "")
+            if alignAlignment.position.isEmpty
+                || (!alignAlignment.isSafe && !alignAlignment.isUnsafe
+                    && (alignAlignment.kind == .auto || alignAlignment.kind == .normal))
+            {
                 override("align-self", with: Self.defaultAlignment(for: rowRange, horizontal: false))
                 alignSelf = nil
             }
@@ -523,11 +536,11 @@ final class AnchorRegistry {
             }
         }
         if forceOverride {
-            if let value = justifySelf, value != box.style["justify-self"] {
-                override("justify-self", with: value)
+            if justifySelf != box.style["justify-self"] {
+                override("justify-self", with: justifySelf)
             }
-            if let value = alignSelf, value != box.style["align-self"] {
-                override("align-self", with: value)
+            if alignSelf != box.style["align-self"] {
+                override("align-self", with: alignSelf)
             }
         }
 
@@ -540,8 +553,12 @@ final class AnchorRegistry {
             }
         }
 
-        guard !properties.isEmpty || effectiveArea != nil else { return nil }
-        return AnchorLayoutOverride(area: effectiveArea, properties: properties)
+        let hasOverride = !properties.isEmpty || effectiveArea != nil
+        guard hasOverride || resolvedDefaultAnchor != nil else { return nil }
+        return AnchorResolution(
+            override: hasOverride ? AnchorLayoutOverride(area: effectiveArea, properties: properties) : nil,
+            defaultAnchor: resolvedDefaultAnchor
+        )
     }
 
     private static func gridRanges(
