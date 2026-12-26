@@ -1505,6 +1505,7 @@ extension JSObject {
             self.slots = nil
             JSSlotBuffer.destroy(slots, slotClass, initialized: Int(shape.slotCount))
         }
+        elements.destroy()
     }
 
     /// Takes the prototype, for the destruction of the object. The caller owns its reference.

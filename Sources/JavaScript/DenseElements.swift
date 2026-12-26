@@ -176,11 +176,45 @@ struct JSDenseElements: RandomAccessCollection, MutableCollection {
         slots.withUnsafeMutableBufferPointer { $0[first...].reverse() }
     }
 
+    /// The number of elements up to which the storage of an array is used again.
+    static let largestKeptCount = 6
+
+    /// Gives up short storage for use by another array, for the destruction of the object.
+    @inline(__always)
+    mutating func destroy() {
+        // Storage with more room than its elements need would stay larger than what takes it.
+        if !slots.isEmpty, slots.count <= Self.largestKeptCount, slots.capacity <= Self.largestKeptCount + 2 {
+            JSThreadHeap.keepElements(&slots)
+        }
+    }
+
     /// Visits every element, in storage that no other value shares. The vacant slots, which hold
     /// `undefined`, are visited as well.
     mutating func forEachSlot(_ body: (inout JSValue) -> Void) {
         guard !slots.isEmpty else { return }
         slots.withUnsafeMutableBufferPointer { for index in $0.indices { body(&$0[index]) } }
+    }
+}
+
+extension [JSValue] {
+    /// The results of `value` for the numbers below `count`. Short arrays use storage of others again.
+    @inline(__always)
+    init(count: Int, _ value: (Int) -> JSValue) {
+        if count <= JSDenseElements.largestKeptCount, var kept = JSThreadHeap.takeElements(count) {
+            kept.withUnsafeMutableBufferPointer { values in
+                let values = values.baseAddress.unsafelyUnwrapped
+                // An `undefined` needs no release.
+                for index in 0..<count { (values + index).initialize(to: value(index)) }
+            }
+            self = kept
+            return
+        }
+        self.init(unsafeUninitializedCapacity: count) { values, initialized in
+            for index in 0..<count {
+                (values.baseAddress.unsafelyUnwrapped + index).initialize(to: value(index))
+            }
+            initialized = count
+        }
     }
 }
 

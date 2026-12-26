@@ -86,6 +86,11 @@ final class JSThreadHeap {
             while let slots = take(sizeClass) { slots.deallocate() }
         }
         freeSlots.deallocate()
+        for count in 0...JSDenseElements.largestKeptCount {
+            while takeElements(count) != nil {}
+            freeElements[count].arrays.deallocate()
+        }
+        freeElements.deallocate()
     }
 
     /// A buffer without values, or nil if there is none to use again.
@@ -118,6 +123,62 @@ final class JSThreadHeap {
         list.pointee.first = raw
         list.pointee.count += 1
         return true
+    }
+
+    // MARK: Free elements
+
+    /// Storage of short arrays whose elements all are `undefined`.
+    private struct FreeElements {
+        static var maximumCount: Int { 256 }
+
+        let arrays = UnsafeMutablePointer<[JSValue]>.allocate(capacity: maximumCount)
+        var count = 0
+        /// The number of arrays worth keeping. It grows each time one is missed, so that nothing is kept
+        /// for a script that does not use them again.
+        var wanted = 0
+    }
+    /// By the number of elements.
+    private let freeElements: UnsafeMutablePointer<FreeElements> = {
+        let count = JSDenseElements.largestKeptCount + 1
+        let lists = UnsafeMutablePointer<FreeElements>.allocate(capacity: count)
+        for index in 0..<count { (lists + index).initialize(to: FreeElements()) }
+        return lists
+    }()
+
+    /// An array of `count` times `undefined` that nothing else refers to, or nil if there is none to use
+    /// again.
+    @inline(__always)
+    static func takeElements(_ count: Int) -> [JSValue]? {
+        unretained._withUnsafeGuaranteedRef { $0.takeElements(count) }
+    }
+
+    /// Takes the storage of a short array for `takeElements` if that wants more, and releases the elements.
+    @inline(__always)
+    static func keepElements(_ values: inout [JSValue]) {
+        let list = unretained._withUnsafeGuaranteedRef { $0.freeElements } + values.count
+        guard list.pointee.count < list.pointee.wanted else { return }
+        keepElements(&values, in: list)
+    }
+
+    private static func keepElements(_ values: inout [JSValue], in list: UnsafeMutablePointer<FreeElements>) {
+        values.withUnsafeMutableBufferPointer { for index in $0.indices { $0[index] = .undefined } }
+        // Releasing the elements can have kept others.
+        guard list.pointee.count < list.pointee.wanted else { return }
+        let kept = list.pointee.arrays + list.pointee.count
+        kept.initialize(to: [])
+        swap(&kept.pointee, &values)
+        list.pointee.count += 1
+    }
+
+    @inline(__always)
+    private func takeElements(_ count: Int) -> [JSValue]? {
+        let list = freeElements + count
+        guard list.pointee.count > 0 else {
+            list.pointee.wanted = min(list.pointee.wanted * 2 + 1, FreeElements.maximumCount)
+            return nil
+        }
+        list.pointee.count -= 1
+        return (list.pointee.arrays + list.pointee.count).move()
     }
 
     // MARK: Passing on
