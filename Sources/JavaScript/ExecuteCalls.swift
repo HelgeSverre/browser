@@ -243,7 +243,7 @@ extension JSInterpreter {
             if entry.mirrorsParameters, let node = window.pointee.scriptNode {
                 mirror(node.parameters, of: frame.pointee.environment, in: arguments, count: count)
             }
-            registers[code.parameterCount] = .object(arguments)
+            registers[code.parameterCount + (entry.takesRest ? 1 : 0)] = .object(arguments)
         }
         return frame
     }

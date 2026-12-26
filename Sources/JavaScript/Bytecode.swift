@@ -475,7 +475,8 @@ struct JSBytecodeEntry {
     var isConstructor = false
     /// Every call returns an object and uses no receiver.
     var returnsObject = false
-    /// The register behind the parameters receives an object with all arguments.
+    /// The register behind the parameters, and behind the array of `takesRest`, receives an object with all
+    /// arguments.
     var takesArguments = false
     /// The elements of that object stand for the parameters, which are in the record of the function.
     var mirrorsParameters = false

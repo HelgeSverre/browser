@@ -117,6 +117,8 @@ struct JSBytecodeCompiler {
     private let stackLimit: NativeStackLimit
     private var assembler = JSBytecodeAssembler()
     private var scopes: [[JSString: Name]] = []
+    /// The position in `scopes` of the scope that has the variables of the function.
+    private var variableScope = 0
     /// The environment records of the function that are entered here, the innermost one last.
     private var records: [JSBlockEnvironment] = []
     /// The names used from each of the records, after those used from outside of all.
@@ -149,13 +151,6 @@ struct JSBytecodeCompiler {
             throw Failure.stackExhausted
         }
         guard !names.isOpen else { throw Failure.unsupportedSyntax }
-        if let formals = node.formals {
-            // The expressions of a parameter list see no name of the body. Where they could tell, by a
-            // name, a closure or the arguments object, the body takes records of its own.
-            guard !(node.usesArguments && !node.isArrow), !names.parametersLookPastBody,
-                !formals.contains(where: { $0.element.createsClosure || !$0.element.pattern.isCompilable })
-            else { throw Failure.unsupportedSyntax }
-        }
         var compiler = JSBytecodeCompiler(node, names, stackLimit)
         return try compiler.function()
     }
@@ -178,13 +173,17 @@ struct JSBytecodeCompiler {
         entry.isCallable = node.kind == .normal
         entry.isConstructor = node.kind == .baseConstructor || node.isOrdinaryConstructor
         entry.returnsObject = node.returnsObjectWithoutReceiver
+        // With parameter expressions the object exists even if the body declares the name again.
         entry.takesArguments =
             node.usesArguments && !node.isArrow && !node.parameters.contains("arguments")
-            && !node.declarations.lexicals.contains { $0.name == "arguments" }
-        entry.mirrorsParameters = entry.takesArguments && !node.strict && !node.parameters.isEmpty
+            && (names.separatesBody || !node.declarations.lexicals.contains { $0.name == "arguments" })
+        entry.mirrorsParameters =
+            entry.takesArguments && !node.strict && node.formals == nil && !node.parameters.isEmpty
         if entry.mirrorsParameters { captured.formUnion(node.parameters.map { JSString($0) }) }
         var declared: [JSString: Name] = [:]
         var parameterCount = node.parameters.count
+        // The register behind those that a call fills.
+        var arguments: Int?
         if let formals = node.formals {
             // Each parameter gets its argument in a register, and an array of the others follows. A name
             // that is a parameter on its own stays there. Until its turn in the list it has no value.
@@ -198,6 +197,7 @@ struct JSBytecodeCompiler {
                 }
                 assert(register == index)
             }
+            if entry.takesArguments { arguments = register() }
             for name in node.parameters where declared[JSString(name)] == nil {
                 let name = JSString(name)
                 declared[name] =
@@ -211,14 +211,17 @@ struct JSBytecodeCompiler {
                 declared[JSString(name)] = Name(register: captured.contains(JSString(name)) ? nil : register)
             }
         }
-        let arguments = entry.takesArguments ? register() : nil
+        if entry.takesArguments, arguments == nil { arguments = register() }
         if arguments != nil {
             declared["arguments"] = Name(register: captured.contains("arguments") ? nil : arguments)
         }
-        for name in node.varNames where declared[JSString(name)] == nil {
+        // The names of a body with a scope of its own come behind the parameter list.
+        let ownVariables = names.separatesBody ? [] : node.varNames
+        let ownDeclarations = names.separatesBody ? JSDeclarations() : node.declarations
+        for name in ownVariables where declared[JSString(name)] == nil {
             declared[JSString(name)] = Name(register: captured.contains(JSString(name)) ? nil : register())
         }
-        declare(node.declarations.lexicals, node.declarations.functions, captured, in: &declared)
+        declare(ownDeclarations.lexicals, ownDeclarations.functions, captured, in: &declared)
         scopes.append(declared)
         nameLimit = nextRegister
         let needsReceiver = !node.isArrow && (node.usesThis || node.usesFunctionObject)
@@ -230,9 +233,9 @@ struct JSBytecodeCompiler {
             let late = node.formals == nil ? [] : node.parameters
             let block = enterRecord(
                 captured,
-                late.map { JSLexicalName(name: $0, isConstant: false) } + node.declarations.lexicals,
-                node.declarations.functions,
-                variables: (node.formals == nil ? node.parameters : []) + node.varNames
+                late.map { JSLexicalName(name: $0, isConstant: false) } + ownDeclarations.lexicals,
+                ownDeclarations.functions,
+                variables: (node.formals == nil ? node.parameters : []) + ownVariables
                     + (entry.takesArguments ? ["arguments"] : [])
             )
             environment = JSFunctionEnvironment(
@@ -241,6 +244,7 @@ struct JSBytecodeCompiler {
                 holdsFunction: holdsFunction
             )
         }
+        if let arguments { initialize("arguments", arguments) }
         if let formals = node.formals {
             for (index, formal) in formals.enumerated() {
                 try element(formal.element, .declare) { $0.move(index, into: $1) }
@@ -250,7 +254,7 @@ struct JSBytecodeCompiler {
                 initialize(name, register)
             }
         }
-        if let arguments { initialize("arguments", arguments) }
+        if names.separatesBody { enterBody() }
         try functions(node.declarations.functions)
         for statement in node.body { try self.statement(statement) }
         let result = register()
@@ -281,6 +285,53 @@ struct JSBytecodeCompiler {
 
     private mutating func temporary() -> Destination { Destination(register: register(), isScratch: true) }
 
+    /// Opens the scope of a body that shares no name with its parameter list. A variable with the name
+    /// of a parameter starts with the value of the parameter.
+    private mutating func enterBody() {
+        let captured = names.captured[ObjectIdentifier(node.bodyScopeLayout())] ?? []
+        var declared: [JSString: Name] = [:]
+        nextRegister = nameLimit
+        for name in node.varNames where declared[JSString(name)] == nil {
+            let key = JSString(name)
+            declared[key] =
+                captured.contains(key)
+                ? Name(register: nil, record: records.count) : Name(register: register())
+        }
+        declare(node.declarations.lexicals, node.declarations.functions, captured, in: &declared)
+        nameLimit = nextRegister
+        // The values are read before the names of the body hide those of the list.
+        var copies: [(name: String, value: Int)] = []
+        var copied: Set<JSString> = []
+        for name in node.varNames where copied.insert(JSString(name)).inserted {
+            guard let parameter = resolve(name) else { continue }
+            let own = declared[JSString(name)]?.register
+            if let register = parameter.register {
+                if let own { move(register, into: own) }
+                copies.append((name, own ?? register))
+            } else {
+                let value = own ?? register()
+                assembler.emit(.getVariable, .register(value), variable(name))
+                copies.append((name, value))
+            }
+        }
+        scopes.append(declared)
+        variableScope = scopes.count - 1
+        if !captured.isEmpty {
+            let record = enterRecord(
+                captured,
+                node.declarations.lexicals,
+                node.declarations.functions,
+                variables: node.varNames,
+                holdsVariables: true
+            )
+            assembler.emit(.pushScope, .block(record))
+        }
+        for copy in copies where declared[JSString(copy.name)]?.register == nil {
+            assembler.emit(.initializeVariable, variable(copy.name), .register(copy.value))
+        }
+        nextRegister = nameLimit
+    }
+
     /// Gives the names of a scope their places. Those in `captured` live in the record that it is about to
     /// enter.
     private mutating func declare(
@@ -309,14 +360,19 @@ struct JSBytecodeCompiler {
         _ captured: Set<JSString>,
         _ lexicals: [JSLexicalName],
         _ functions: [JSFunctionNode],
-        variables: [String] = []
+        variables: [String] = [],
+        holdsVariables: Bool = false
     ) -> JSBlockEnvironment {
         let layout = JSEnvironmentLayout(
             variables: variables.filter { captured.contains(JSString($0)) }.map(JSIdentifier.init),
             lexicals: lexicals.filter { captured.contains(JSString($0.name)) },
             functions: functions.map(\.declarationName).filter { captured.contains(JSString($0)) }
         )
-        let record = JSBlockEnvironment(names: layout, layout: JSLayoutToken())
+        let record = JSBlockEnvironment(
+            names: layout,
+            layout: JSLayoutToken(),
+            holdsVariables: holdsVariables
+        )
         records.append(record)
         variablesOfRecords.append([:])
         return record
@@ -356,7 +412,9 @@ struct JSBytecodeCompiler {
             assembler.emit(.newFunction, .register(register), .function(function))
             initialize(name, register)
             guard hoisting, function.hoistsToVarScope else { continue }
-            guard let variable = scopes[0][JSString(name)] else { throw Failure.unsupportedSyntax }
+            guard let variable = scopes[variableScope][JSString(name)] else {
+                throw Failure.unsupportedSyntax
+            }
             if let target = variable.register {
                 move(register, into: target)
             } else {

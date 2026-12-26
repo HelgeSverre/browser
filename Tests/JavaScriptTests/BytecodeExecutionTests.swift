@@ -669,6 +669,93 @@ struct BytecodeExecutionTests {
                 "f(1, 5)",
                 "10"
             ),
+            // The arguments object, and functions that the list makes.
+            (
+                "function (a, b = arguments) { return b[0] + ':' + b.length + ':' + arguments.length; }",
+                "f(4) + '|' + f(1, 2, 3)",
+                "4:1:1|undefined:undefined:3"
+            ),
+            (
+                "function (a = 1, ...r) { return arguments.length + ':' + r + ':' + a + ':' + (arguments[0] === a); }",
+                "f() + '|' + f(5, 6, 7)",
+                "0::1:false|3:6,7:5:true"
+            ),
+            (
+                "function (a, b = 2) { a = 9; arguments[1] = 8; return arguments[0] + ':' + b + ':' + arguments.length; }",
+                "f(1) + '|' + f(1, 3)",
+                "1:2:1|1:3:2"
+            ),
+            (
+                "function (a, b = () => a, c = () => a = 7) { var before = b(); c(); return before + ':' + a + ':' + b(); }",
+                "f(4)",
+                "4:7:7"
+            ),
+            (
+                "function (g = () => this.n, ...r) { return g() + r.length + arguments.length; }",
+                "f.call({n: 1}, undefined, 2, 3)",
+                "6"
+            ),
+            (
+                "function ({cb = () => k} = {}, k = 4) { return cb(); }",
+                "f()",
+                "4"
+            ),
+            // The names of the body are apart from those that the list sees.
+            (
+                "function (p, g = () => p, s = v => p = v) { var p; var first = p; p = 2; s(3); return first + ':' + p + ':' + g(); }",
+                "f(1)",
+                "1:2:3"
+            ),
+            (
+                "function (a = x, g = () => x) { var x = 5; let y = () => x; return a + ':' + g() + ':' + y() + ':' + x; }",
+                "(globalThis.x = 'out', f())",
+                "out:out:5:5"
+            ),
+            (
+                "function (p, g = () => p) { function p() { return 'fn'; } return typeof p + ':' + g(); }",
+                "f(1)",
+                "function:1"
+            ),
+            (
+                "function (a = arguments.length, g = () => arguments[2]) { let arguments = 'own'; return a + ':' + g() + ':' + arguments; }",
+                "f(undefined, undefined, 7)",
+                "3:7:own"
+            ),
+            (
+                "function (a = () => typeof b) { var b = 1; let c = 2; const h = () => b + c; function k() { return b * 10; } b = 3; return a() + ':' + h() + ':' + k(); }",
+                "f()",
+                "undefined:5:30"
+            ),
+            (
+                "function (g = () => arguments.length) { var arguments; var t = typeof arguments; arguments = 0; return t + ':' + g() + ':' + arguments; }",
+                "f(undefined, 2)",
+                "object:2:0"
+            ),
+            (
+                "function (a = () => typeof inner) { { function inner() {} } return a() + ':' + typeof inner; }",
+                "f()",
+                "undefined:function"
+            ),
+            (
+                "function (a = () => typeof inner) { { function inner() { return 1; } } const g = () => inner(); return a() + ':' + g(); }",
+                "f()",
+                "undefined:1"
+            ),
+            (
+                "function (a = () => q, q = 1) { var q = 2; try { return a() + ':' + q; } finally { q = 3; } }",
+                "f() + '|' + f(undefined, 8)",
+                "1:2|8:2"
+            ),
+            (
+                "function (n, g = () => n) { var n; return n > 0 ? f(n - 1) + g() : 0; }",
+                "f(4)",
+                "10"
+            ),
+            (
+                "function (a = () => v) { for (var v = 0; v < 3; v++) {} var w = [() => v]; return w[0]() + ':' + (() => { try { return a(); } catch (e) { return e.name; } })(); }",
+                "f()",
+                "3:ReferenceError"
+            ),
         ]
     )
     func parameterLists(source: String, use: String, expected: String) throws {
@@ -677,19 +764,6 @@ struct BytecodeExecutionTests {
         context.setGlobal("f", value: .object(function))
         #expect(try context.evaluate(use).description == expected)
         if JSBytecodeCompiler.isEnabled { #expect(code(of: function) is JSBytecode) }
-    }
-
-    @Test(
-        "Functions with other syntax still run",
-        arguments: [
-            "function (a, b = () => a) { return b(); }", "function (a, b = arguments) { return b[0]; }",
-        ]
-    )
-    func fallback(source: String) throws {
-        let context = JSContext()
-        let function = try function(source, in: context)
-        #expect(try context.interpreter.invoke(function, this: .undefined, [.number(4)]).description == "4")
-        #expect(code(of: function) is JSCompiledFunction)
     }
 
     /// A statement that leaves a block in one of the ways that there are.

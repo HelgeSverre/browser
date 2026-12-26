@@ -14,8 +14,11 @@ final class JSFunctionNames {
     fileprivate(set) var captured: [ObjectIdentifier: Set<JSString>] = [:]
     /// An arrow function or evaluated syntax reads `this` from the environment.
     fileprivate(set) var capturesThis = false
-    /// The parameter list uses a name from outside that the body declares again.
-    fileprivate(set) var parametersLookPastBody = false
+    /// The body of a function with parameter expressions has a scope of its own, whose identity is the
+    /// layout of the body. The list uses a name from outside that the body declares again, a function of
+    /// the list holds a name that the body declares again, or the body declares `arguments` beside the
+    /// object. Otherwise nothing can tell the names of the body from those of the list.
+    fileprivate(set) var separatesBody = false
 
     /// The analysis of `node`, or nil when its nesting exhausts the native stack.
     static func names(of node: JSFunctionNode, stackLimit: NativeStackLimit) -> JSFunctionNames? {
@@ -83,18 +86,32 @@ private final class JSNameAnalysis {
             within(ObjectIdentifier(node), declared) {
                 for formal in formals { visit(formal.element, evaluated: false) }
             }
-            names.parametersLookPastBody = !names.free.isEmpty && declaresFreeName(node)
+            let held = names.captured[ObjectIdentifier(node)] ?? []
+            names.separatesBody =
+                declares(node, anyOf: names.free) || declares(node, anyOf: held)
+                || node.declarations.lexicals.contains { declared.contains(JSString($0.name)) }
+        }
+        if names.separatesBody {
+            within(ObjectIdentifier(node), declared) {
+                within(
+                    ObjectIdentifier(node.bodyScopeLayout()),
+                    Set(node.varNames.map { JSString($0) }),
+                    node.declarations
+                ) { visit(node.body) }
+            }
+            return isComplete
         }
         for name in node.varNames { declared.insert(JSString(name)) }
         within(ObjectIdentifier(node), declared, node.declarations) { visit(node.body) }
         return isComplete
     }
 
-    /// Whether the body of a function declares one of the free names found so far.
-    private func declaresFreeName(_ node: JSFunctionNode) -> Bool {
-        node.varNames.contains { names.free.contains(JSString($0)) }
-            || node.declarations.lexicals.contains { names.free.contains(JSString($0.name)) }
-            || node.declarations.functions.contains { names.free.contains(JSString($0.declarationName)) }
+    /// Whether the body of a function declares one of `names` as a variable or a function.
+    private func declares(_ node: JSFunctionNode, anyOf names: Set<JSString>) -> Bool {
+        guard !names.isEmpty else { return false }
+        return node.varNames.contains { names.contains(JSString($0)) }
+            || node.declarations.lexicals.contains { names.contains(JSString($0.name)) }
+            || node.declarations.functions.contains { names.contains(JSString($0.declarationName)) }
     }
 
     private func within(

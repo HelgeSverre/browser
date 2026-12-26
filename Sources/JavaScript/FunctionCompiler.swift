@@ -52,7 +52,7 @@ struct JSFunctionCompiler {
         let formals = node.formals ?? []
         // Parameter expressions, and closures in them, must not see the variables of the body.
         let isFull =
-            (node.usesArguments && !node.isArrow) || names.parametersLookPastBody
+            (node.usesArguments && !node.isArrow) || names.separatesBody
             || formals.contains { $0.element.createsClosure }
         let captured = names.captured[ObjectIdentifier(node)] ?? []
         let hasRest = formals.last?.isRest == true

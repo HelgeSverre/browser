@@ -250,6 +250,8 @@ final class JSLabeledStatement: JSCompiledStatement {
 struct JSBlockEnvironment {
     let names: JSEnvironmentLayout
     let layout: JSLayoutToken
+    /// Whether the variables of a function live here, as in the body of one with parameter expressions.
+    var holdsVariables = false
 }
 
 extension JSInterpreter {
@@ -258,6 +260,10 @@ extension JSInterpreter {
         let scope = makeScope(parent: parent)
         setStaticLayout(scope, environment.layout)
         scope.install(environment.names)
+        if environment.holdsVariables {
+            scope.isVarScope = true
+            scope.varScopeRaw = scope.reference
+        }
         return scope
     }
 
