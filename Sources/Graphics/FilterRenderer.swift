@@ -1237,6 +1237,79 @@ extension SVGFilterGraph {
                         )
                     }
                 }
+
+            case .diffuseLighting(
+                let input,
+                let surfaceScale,
+                let diffuseConstant,
+                let lightingColor,
+                let light,
+                let subregion,
+                let result
+            ):
+                resultName = result
+                let clip = clipBounds(for: subregion)
+                currentBounds = clip
+                guard clip.x0 < clip.x1 && clip.y0 < clip.y1 else { break }
+                guard let light else { break }
+                let src = resolve(input)
+                let originX = primitiveUnits == .objectBoundingBox ? referenceBox.minX : userOrigin.x
+                let originY = primitiveUnits == .objectBoundingBox ? referenceBox.minY : userOrigin.y
+                let unitZ =
+                    primitiveUnits == .objectBoundingBox
+                    ? sqrt((unitX * unitX + unitY * unitY) * 0.5)
+                    : scale
+                evaluateSVGLighting(
+                    src: src,
+                    output: &output,
+                    width: width,
+                    height: height,
+                    clip: clip,
+                    surfaceBounds: surfaceBounds,
+                    origin: CGPoint(x: originX, y: originY),
+                    unit: SIMD3(unitX, unitY, unitZ),
+                    heightScale: surfaceScale * scale,
+                    lightingColor: lightingColor,
+                    light: light,
+                    mode: .diffuse(constant: diffuseConstant)
+                )
+
+            case .specularLighting(
+                let input,
+                let surfaceScale,
+                let specularConstant,
+                let specularExponent,
+                let lightingColor,
+                let light,
+                let subregion,
+                let result
+            ):
+                resultName = result
+                let clip = clipBounds(for: subregion)
+                currentBounds = clip
+                guard clip.x0 < clip.x1 && clip.y0 < clip.y1 else { break }
+                guard let light else { break }
+                let src = resolve(input)
+                let originX = primitiveUnits == .objectBoundingBox ? referenceBox.minX : userOrigin.x
+                let originY = primitiveUnits == .objectBoundingBox ? referenceBox.minY : userOrigin.y
+                let unitZ =
+                    primitiveUnits == .objectBoundingBox
+                    ? sqrt((unitX * unitX + unitY * unitY) * 0.5)
+                    : scale
+                evaluateSVGLighting(
+                    src: src,
+                    output: &output,
+                    width: width,
+                    height: height,
+                    clip: clip,
+                    surfaceBounds: surfaceBounds,
+                    origin: CGPoint(x: originX, y: originY),
+                    unit: SIMD3(unitX, unitY, unitZ),
+                    heightScale: surfaceScale * scale,
+                    lightingColor: lightingColor,
+                    light: light,
+                    mode: .specular(constant: specularConstant, exponent: specularExponent)
+                )
             }
 
             previous = output
@@ -1884,5 +1957,214 @@ private struct TurbulenceGenerator {
             out[k] = a + sy * (b - a)
         }
         return out
+    }
+}
+
+private enum SVGLightingMode {
+    case diffuse(constant: Double)
+    case specular(constant: Double, exponent: Double)
+}
+
+@inline(__always)
+private func normalizeSafe(_ v: SIMD3<Double>) -> SIMD3<Double>? {
+    guard v.x.isFinite, v.y.isFinite, v.z.isFinite else { return nil }
+    let scale = max(abs(v.x), max(abs(v.y), abs(v.z)))
+    guard scale > 0 else { return nil }
+    let sv = v / scale
+    let len = sqrt(simd_dot(sv, sv))
+    guard len > 0, len.isFinite else { return nil }
+    return sv / len
+}
+
+@inline(__always)
+private func clampLightingUnit(_ value: Double) -> Double {
+    guard !value.isNaN else { return 0 }
+    return min(1.0, max(0.0, value))
+}
+
+private func evaluateSVGLighting(
+    src: [SIMD4<Float>],
+    output: inout [SIMD4<Float>],
+    width: Int,
+    height: Int,
+    clip: (x0: Int, y0: Int, x1: Int, y1: Int),
+    surfaceBounds: CGRect,
+    origin: CGPoint,
+    unit: SIMD3<Double>,
+    heightScale: Double,
+    lightingColor: Color,
+    light: SVGFilterGraph.LightSource,
+    mode: SVGLightingMode
+) {
+    let baseRGB = SIMD3<Double>(
+        clampLightingUnit(Double(lightingColor.x)),
+        clampLightingUnit(Double(lightingColor.y)),
+        clampLightingUnit(Double(lightingColor.z))
+    )
+    let safeHeightScale = heightScale.isFinite ? heightScale : 0
+
+    let distantLightVec: SIMD3<Double>?
+    let pointPos: SIMD3<Double>?
+    let spotAxis: SIMD3<Double>?
+    let spotExponent: Double
+    let spotConeCos: Double?
+
+    switch light {
+    case .distant(let azimuth, let elevation):
+        guard azimuth.isFinite, elevation.isFinite else {
+            distantLightVec = SIMD3(0, 0, 1)
+            pointPos = nil
+            spotAxis = nil
+            spotExponent = 0
+            spotConeCos = nil
+            break
+        }
+        let az = azimuth.truncatingRemainder(dividingBy: 360) * .pi / 180
+        let el = elevation.truncatingRemainder(dividingBy: 360) * .pi / 180
+        let cosEl = cos(el)
+        distantLightVec = SIMD3(cos(az) * cosEl, sin(az) * cosEl, sin(el))
+        pointPos = nil
+        spotAxis = nil
+        spotExponent = 0
+        spotConeCos = nil
+
+    case .point(let lx, let ly, let lz):
+        distantLightVec = nil
+        pointPos = SIMD3(lx * unit.x, ly * unit.y, lz * unit.z)
+        spotAxis = nil
+        spotExponent = 0
+        spotConeCos = nil
+
+    case .spot(let lx, let ly, let lz, let px, let py, let pz, let exp, let coneAngle):
+        distantLightVec = nil
+        let lPos = SIMD3(lx * unit.x, ly * unit.y, lz * unit.z)
+        let target = SIMD3(px * unit.x, py * unit.y, pz * unit.z)
+        pointPos = lPos
+        spotAxis = normalizeSafe(target - lPos)
+        spotExponent = exp.isFinite ? max(0, exp) : 0
+        if let coneAngle, coneAngle.isFinite {
+            let rad = abs(coneAngle.truncatingRemainder(dividingBy: 360)) * .pi / 180
+            spotConeCos = cos(rad)
+        } else {
+            spotConeCos = nil
+        }
+    }
+
+    @inline(__always)
+    func alphaAt(_ x: Int, _ y: Int) -> Double {
+        let a = src[y * width + x].w
+        return Double(min(Float(1), max(Float(0), a)))
+    }
+
+    for y in clip.y0..<clip.y1 {
+        let row = y * width
+        let hasTop = y > 0
+        let hasBottom = y < height - 1
+        let ym = hasTop ? y - 1 : y
+        let yp = hasBottom ? y + 1 : y
+        let wTop: Double = hasTop ? 1 : 0
+        let wBot: Double = hasBottom ? 1 : 0
+        let py = surfaceBounds.minY + Double(y) - origin.y
+
+        for x in clip.x0..<clip.x1 {
+            let hasLeft = x > 0
+            let hasRight = x < width - 1
+            let xm = hasLeft ? x - 1 : x
+            let xp = hasRight ? x + 1 : x
+            let wLeft: Double = hasLeft ? 1 : 0
+            let wRight: Double = hasRight ? 1 : 0
+
+            let aMM = alphaAt(xm, ym)
+            let aCM = alphaAt(x, ym)
+            let aPM = alphaAt(xp, ym)
+            let aMC = alphaAt(xm, y)
+            let aCC = alphaAt(x, y)
+            let aPC = alphaAt(xp, y)
+            let aMP = alphaAt(xm, yp)
+            let aCP = alphaAt(x, yp)
+            let aPP = alphaAt(xp, yp)
+
+            let factorX =
+                (hasLeft || hasRight)
+                ? 2.0 / ((wTop + 2 + wBot) * ((hasLeft && hasRight) ? 2 : 1))
+                : 0
+            let factorY =
+                (hasTop || hasBottom)
+                ? 2.0 / ((wLeft + 2 + wRight) * ((hasTop && hasBottom) ? 2 : 1))
+                : 0
+
+            let dx = (wTop * aPM + 2 * aPC + wBot * aPP) - (wTop * aMM + 2 * aMC + wBot * aMP)
+            let dy = (wLeft * aMP + 2 * aCP + wRight * aPP) - (wLeft * aMM + 2 * aCM + wRight * aPM)
+            let normal =
+                normalizeSafe(SIMD3(-safeHeightScale * factorX * dx, -safeHeightScale * factorY * dy, 1.0))
+                ?? SIMD3(0, 0, 1)
+
+            let lightVec: SIMD3<Double>
+            var effColor = baseRGB
+            if let distantLightVec {
+                lightVec = distantLightVec
+            } else if let pointPos {
+                let px = surfaceBounds.minX + Double(x) - origin.x
+                let pz = safeHeightScale * aCC
+                let raw = pointPos - SIMD3(px, py, pz)
+                lightVec = normalizeSafe(raw) ?? SIMD3(0, 0, 1)
+                if case .spot = light {
+                    guard let spotAxis else {
+                        effColor = .zero
+                        switch mode {
+                        case .diffuse:
+                            output[row + x] = SIMD4(0, 0, 0, 1)
+                        case .specular:
+                            output[row + x] = .zero
+                        }
+                        continue
+                    }
+                    let minusLDotS = -simd_dot(lightVec, spotAxis)
+                    if !minusLDotS.isFinite || minusLDotS <= 0
+                        || (spotConeCos.map { minusLDotS < $0 } ?? false)
+                    {
+                        effColor = .zero
+                    } else {
+                        let attenuation = spotExponent == 0 ? 1.0 : pow(min(1.0, minusLDotS), spotExponent)
+                        effColor *= attenuation
+                    }
+                }
+            } else {
+                lightVec = SIMD3(0, 0, 1)
+            }
+
+            switch mode {
+            case .diffuse(let constant):
+                let safeConst = constant.isFinite ? max(0, constant) : 0
+                let nDotL = max(0.0, simd_dot(normal, lightVec))
+                let k = safeConst * nDotL
+                output[row + x] = SIMD4(
+                    Float(clampLightingUnit(k * effColor.x)),
+                    Float(clampLightingUnit(k * effColor.y)),
+                    Float(clampLightingUnit(k * effColor.z)),
+                    1.0
+                )
+
+            case .specular(let constant, let exponent):
+                let safeConst = constant.isFinite ? max(0, constant) : 0
+                let safeExp = exponent.isFinite ? max(0, exponent) : 0
+                let k: Double
+                if let halfVec = normalizeSafe(lightVec + SIMD3(0, 0, 1)) {
+                    let nDotH = simd_dot(normal, halfVec)
+                    if nDotH > 0 {
+                        k = safeConst * (safeExp == 0 ? 1.0 : pow(min(1.0, nDotH), safeExp))
+                    } else {
+                        k = 0
+                    }
+                } else {
+                    k = 0
+                }
+                let r = clampLightingUnit(k * effColor.x)
+                let g = clampLightingUnit(k * effColor.y)
+                let b = clampLightingUnit(k * effColor.z)
+                let a = max(r, max(g, b))
+                output[row + x] = SIMD4(Float(r), Float(g), Float(b), Float(a))
+            }
+        }
     }
 }
