@@ -1157,4 +1157,247 @@ struct CSSAnimationEngineTests {
             ) == "right"
         )
     }
+
+    // MARK: - Grid Track List Interpolation (CSS Grid 2 §7.2)
+
+    @Test func gridTemplateTracksInterpolateCompatibleListsAndClampNegativeOvershoot() {
+        let context = CSSInterpolationContext(fontSize: 16, rootFontSize: 16)
+        for property in ["grid-template-rows", "grid-template-columns"] {
+            #expect(CSSInterpolation.kind(for: property) == .continuous)
+            #expect(CSSInterpolation.initialValue(for: property) == "none")
+        }
+
+        // fr accordion interpolation (0fr -> 1fr) and multi-track lists.
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "grid-template-rows",
+                from: "0fr",
+                to: "1fr",
+                progress: 0.5,
+                context: context
+            ) == "0.5fr"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "grid-template-columns",
+                from: "0fr 100px",
+                to: "1fr 200px",
+                progress: 0.25,
+                context: context
+            ) == "0.25fr 125px"
+        )
+
+        // Length, percentage, and calc() interpolation.
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "grid-template-columns",
+                from: "100px",
+                to: "50%",
+                progress: 0.5,
+                context: context
+            ) == "calc(25% + 50px)"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "grid-template-columns",
+                from: "calc(10% + 20px)",
+                to: "calc(50% + 60px)",
+                progress: 0.5,
+                context: context
+            ) == "calc(30% + 40px)"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "grid-template-columns",
+                from: "1em 20%",
+                to: "48px 60%",
+                progress: 0.5,
+                context: context
+            ) == "32px 40%"
+        )
+
+        // minmax() with matching keywords and flexible max.
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "grid-template-columns",
+                from: "minmax(100px, 1fr) minmax(min-content, 1fr)",
+                to: "minmax(200px, 3fr) minmax(min-content, 2fr)",
+                progress: 0.5,
+                context: context
+            ) == "minmax(150px, 2fr) minmax(min-content, 1.5fr)"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "grid-template-columns",
+                from: "fit-content(100px)",
+                to: "fit-content(300px)",
+                progress: 0.5,
+                context: context
+            ) == "fit-content(200px)"
+        )
+
+        // Fixed integer repeat() expansion and adjacent line-name merging.
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "grid-template-columns",
+                from: "repeat(2, [a] 100px [b])",
+                to: "200px 300px",
+                progress: 0.25,
+                context: context
+            ) == "[a] 125px [b a] 150px [b]"
+        )
+
+        // Named grid lines preserved when identical, flipped at 50% when differing.
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "grid-template-columns",
+                from: "[start] 100px [mid] 1fr [end]",
+                to: "[start] 200px [mid] 2fr [end]",
+                progress: 0.5,
+                context: context
+            ) == "[start] 150px [mid] 1.5fr [end]"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "grid-template-columns",
+                from: "[a] 100px [b]",
+                to: "[x] 200px [y]",
+                progress: 0.49,
+                context: context
+            ) == "[a] 149px [b]"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "grid-template-columns",
+                from: "[a] 100px [b]",
+                to: "[x] 200px [y]",
+                progress: 0.5,
+                context: context
+            ) == "[x] 150px [y]"
+        )
+
+        // Negative overshoot clamps track lengths, percentages, and fr to 0.
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "grid-template-rows",
+                from: "0fr 10px 0%",
+                to: "1fr 50px 100%",
+                progress: -0.5,
+                context: context
+            ) == "0fr 0px 0%"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "grid-template-columns",
+                from: "minmax(10px, 1fr)",
+                to: "minmax(50px, 3fr)",
+                progress: -0.5,
+                context: context
+            ) == "minmax(0px, 0fr)"
+        )
+    }
+
+    @Test func gridTemplateTracksFallBackDiscretelyAndCompareSemantically() {
+        let context = CSSInterpolationContext(fontSize: 16, rootFontSize: 16)
+        let discretePairs: [(String, String)] = [
+            ("none", "100px 1fr"),
+            ("subgrid", "100px 1fr"),
+            ("100px", "100px 200px"),
+            ("1fr", "100px"),
+            ("auto", "100px"),
+            ("fit-content(100px)", "100px"),
+            ("minmax(min-content, 1fr)", "minmax(max-content, 1fr)"),
+            ("minmax(100px, 200px)", "minmax(100px, 1fr)"),
+            ("repeat(auto-fill, 100px)", "repeat(auto-fill, 200px)"),
+        ]
+        for (from, to) in discretePairs {
+            #expect(
+                !CSSInterpolation.canSmoothlyInterpolate(
+                    property: "grid-template-columns",
+                    from: from,
+                    to: to,
+                    context: context
+                )
+            )
+            #expect(
+                CSSInterpolation.interpolate(
+                    property: "grid-template-columns",
+                    from: from,
+                    to: to,
+                    progress: 0.49,
+                    context: context
+                ) == from
+            )
+            #expect(
+                CSSInterpolation.interpolate(
+                    property: "grid-template-columns",
+                    from: from,
+                    to: to,
+                    progress: 0.5,
+                    context: context
+                ) == to
+            )
+        }
+
+        // Semantic equality.
+        #expect(
+            CSSInterpolation.valuesEqual(
+                property: "grid-template-columns",
+                "1em 1.0fr",
+                "16px 1fr",
+                context: context
+            )
+        )
+        #expect(
+            CSSInterpolation.valuesEqual(
+                property: "grid-template-columns",
+                "repeat(2, 100px)",
+                "100px 100px",
+                context: context
+            )
+        )
+        #expect(
+            CSSInterpolation.valuesEqual(
+                property: "grid-template-columns",
+                "minmax(0px, 1fr)",
+                "minmax(0, 1.0fr)",
+                context: context
+            )
+        )
+        #expect(
+            !CSSInterpolation.valuesEqual(
+                property: "grid-template-columns",
+                "[a] 100px",
+                "100px",
+                context: context
+            )
+        )
+        #expect(
+            !CSSInterpolation.valuesEqual(
+                property: "grid-template-columns",
+                "100px",
+                "1fr",
+                context: context
+            )
+        )
+        #expect(
+            CSSInterpolation.valuesEqual(
+                property: "grid-template-rows",
+                "NONE",
+                "none",
+                context: context
+            )
+        )
+
+        // Composition falls back to replace for track lists.
+        #expect(
+            CSSInterpolation.composite(
+                property: "grid-template-rows",
+                underlying: "1fr",
+                effect: "2fr",
+                operation: .add,
+                context: context
+            ) == "2fr"
+        )
+    }
 }
