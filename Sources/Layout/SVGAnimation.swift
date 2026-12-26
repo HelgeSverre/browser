@@ -134,10 +134,72 @@ private func svgAnimAttr(_ node: Node, _ name: String) -> String? {
 
 /// Parsed SMIL declarative animation (`<set>`, `<animate>`, `<animateTransform>`).
 private struct SVGAnimation {
-    enum CalcMode {
+    enum CalcMode: String {
         case linear
         case discrete
         case paced
+        case spline
+
+        init(_ raw: String?, default fallback: CalcMode = .linear) {
+            guard let normalized = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                !normalized.isEmpty
+            else {
+                self = fallback
+                return
+            }
+            self = Self(rawValue: normalized) ?? fallback
+        }
+    }
+
+    /// Cubic Bezier easing segment for SMIL `calcMode="spline"` (`keySplines`).
+    struct KeySpline {
+        let x1: Double
+        let y1: Double
+        let x2: Double
+        let y2: Double
+
+        func evaluate(_ x: Double) -> Double {
+            guard x.isFinite else { return 0 }
+            if x <= 0 { return 0 }
+            if x >= 1 { return 1 }
+            if x1 == y1 && x2 == y2 { return x }
+
+            let ax = 1.0 - 3.0 * x2 + 3.0 * x1
+            let bx = 3.0 * x2 - 6.0 * x1
+            let cx = 3.0 * x1
+            let ay = 1.0 - 3.0 * y2 + 3.0 * y1
+            let by = 3.0 * y2 - 6.0 * y1
+            let cy = 3.0 * y1
+
+            func sampleX(_ t: Double) -> Double { ((ax * t + bx) * t + cx) * t }
+            func sampleDX(_ t: Double) -> Double { (3.0 * ax * t + 2.0 * bx) * t + cx }
+            func sampleY(_ t: Double) -> Double { ((ay * t + by) * t + cy) * t }
+
+            var t = x
+            var lo = 0.0
+            var hi = 1.0
+            for _ in 0..<8 {
+                let err = sampleX(t) - x
+                if abs(err) < 1e-7 { return sampleY(t) }
+                if err < 0 { lo = t } else { hi = t }
+                let dx = sampleDX(t)
+                guard abs(dx) > 1e-7 else { break }
+                let next = t - err / dx
+                if next > lo && next < hi {
+                    t = next
+                } else {
+                    t = 0.5 * (lo + hi)
+                }
+            }
+            for _ in 0..<24 {
+                t = 0.5 * (lo + hi)
+                let err = sampleX(t) - x
+                if abs(err) < 1e-7 { break }
+                if err < 0 { lo = t } else { hi = t }
+            }
+            let result = sampleY(t)
+            return result.isFinite ? result : x
+        }
     }
 
     enum FillMode {
@@ -171,6 +233,8 @@ private struct SVGAnimation {
         let begin: Double
         let duration: Double
         let repeatCount: Double
+        let hasRepeatCount: Bool
+        let repeatDur: Double?
         let end: Double?
         let fill: FillMode
 
@@ -201,6 +265,7 @@ private struct SVGAnimation {
             if let rawRepeat = svgAnimAttr(node, "repeatCount")?.trimmingCharacters(
                 in: .whitespacesAndNewlines
             ), !rawRepeat.isEmpty {
+                hasRepeatCount = true
                 if rawRepeat.lowercased() == "indefinite" {
                     repeatCount = .infinity
                 } else if let count = Double(rawRepeat), count > 0, count.isFinite {
@@ -209,7 +274,22 @@ private struct SVGAnimation {
                     return nil
                 }
             } else {
+                hasRepeatCount = false
                 repeatCount = 1
+            }
+
+            if let rawRepeatDur = svgAnimAttr(node, "repeatDur")?.trimmingCharacters(
+                in: .whitespacesAndNewlines
+            ), !rawRepeatDur.isEmpty {
+                if rawRepeatDur.lowercased() == "indefinite" {
+                    repeatDur = .infinity
+                } else if let dur = SVGAnimation.parseClockValue(rawRepeatDur), dur > 0, dur.isFinite {
+                    repeatDur = dur
+                } else {
+                    repeatDur = nil
+                }
+            } else {
+                repeatDur = nil
             }
 
             if let rawEnd = svgAnimAttr(node, "end")?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -243,14 +323,27 @@ private struct SVGAnimation {
                 if let end, time >= end, fill != .freeze { return nil }
                 return Sample(progress: 0, iteration: 0)
             }
-            let activeDuration = repeatCount.isInfinite ? Double.infinity : duration * repeatCount
+            let repeatCountDur = repeatCount.isInfinite ? Double.infinity : duration * repeatCount
+            let activeDuration: Double
+            switch (hasRepeatCount, repeatDur) {
+            case (true, let rd?):
+                activeDuration = min(repeatCountDur, rd)
+            case (true, nil):
+                activeDuration = repeatCountDur
+            case (false, let rd?):
+                activeDuration = rd
+            case (false, nil):
+                activeDuration = duration
+            }
             let rawActiveEnd = begin + activeDuration
             let activeEnd = end.map { min(rawActiveEnd, $0) } ?? rawActiveEnd
             guard activeEnd >= begin else { return nil }
 
             if time >= activeEnd {
                 guard fill == .freeze else { return nil }
-                if activeEnd == rawActiveEnd, repeatCount.isFinite {
+                if activeEnd == rawActiveEnd, hasRepeatCount, repeatCount.isFinite,
+                    repeatDur.map({ repeatCountDur <= $0 }) ?? true
+                {
                     if repeatCount == repeatCount.rounded(), repeatCount >= 1 {
                         return Sample(progress: 1, iteration: Self.clampedIteration(repeatCount - 1))
                     }
@@ -258,7 +351,9 @@ private struct SVGAnimation {
                     let fraction = (repeatCount - whole).isFinite ? min(1, max(0, repeatCount - whole)) : 0
                     return Sample(progress: fraction, iteration: Self.clampedIteration(whole))
                 }
-                let elapsed = max(0, activeEnd - begin)
+                let elapsed =
+                    (activeEnd == rawActiveEnd && activeDuration.isFinite)
+                    ? activeDuration : max(0, activeEnd - begin)
                 let whole = floor(elapsed / duration)
                 let local = elapsed.truncatingRemainder(dividingBy: duration)
                 if local == 0, elapsed > 0 {
@@ -281,6 +376,7 @@ private struct SVGAnimation {
     struct ValueSpec {
         let values: [String]
         let keyTimes: [Double]?
+        let keySplines: [KeySpline]?
         let calcMode: CalcMode
         let isByOnly: Bool
         let hasFrom: Bool
@@ -288,9 +384,9 @@ private struct SVGAnimation {
         let byValue: String?
 
         init?(node: Node) {
-            let rawCalcMode = svgAnimAttr(node, "calcMode")?.trimmingCharacters(in: .whitespacesAndNewlines)
-                .lowercased()
-            calcMode = rawCalcMode == "discrete" ? .discrete : .linear
+            let requestedMode = CalcMode(svgAnimAttr(node, "calcMode"))
+            let rawKeyTimes = svgAnimAttr(node, "keyTimes")?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawKeySplines = svgAnimAttr(node, "keySplines")
 
             if let rawValues = svgAnimAttr(node, "values") {
                 let parsed = rawValues.split(separator: ";", omittingEmptySubsequences: false).map {
@@ -298,7 +394,20 @@ private struct SVGAnimation {
                 }.filter { !$0.isEmpty }
                 guard !parsed.isEmpty else { return nil }
                 values = parsed
-                keyTimes = SVGAnimation.parseKeyTimes(svgAnimAttr(node, "keyTimes"), count: parsed.count)
+                let parsedTimes = SVGAnimation.parseKeyTimes(rawKeyTimes, count: parsed.count)
+                let parsedSplines =
+                    requestedMode == .spline
+                    ? SVGAnimation.parseKeySplines(rawKeySplines, count: parsed.count)
+                    : nil
+                let hasInvalidTimes = !(rawKeyTimes?.isEmpty ?? true) && parsedTimes == nil
+                if requestedMode == .spline, parsedSplines != nil, !hasInvalidTimes {
+                    calcMode = .spline
+                    keySplines = parsedSplines
+                } else {
+                    calcMode = requestedMode == .discrete ? .discrete : .linear
+                    keySplines = nil
+                }
+                keyTimes = parsedTimes
                 isByOnly = false
                 hasFrom = false
                 hasTo = false
@@ -333,6 +442,16 @@ private struct SVGAnimation {
                 isByOnly = true
             } else {
                 return nil
+            }
+
+            if requestedMode == .spline,
+                let parsedSplines = SVGAnimation.parseKeySplines(rawKeySplines, count: values.count)
+            {
+                calcMode = .spline
+                keySplines = parsedSplines
+            } else {
+                calcMode = requestedMode == .discrete ? .discrete : .linear
+                keySplines = nil
             }
         }
 
@@ -380,7 +499,8 @@ private struct SVGAnimation {
                 let (index, localT) = SVGAnimation.segment(
                     progress: sample.progress,
                     count: resolvedValues.count,
-                    keyTimes: keyTimes
+                    keyTimes: keyTimes,
+                    keySplines: calcMode == .spline ? keySplines : nil
                 )
                 rawValue =
                     SVGAnimation.interpolateValue(
@@ -415,13 +535,14 @@ private struct SVGAnimation {
     struct TransformSpec {
         let frames: [[Double]]
         let keyTimes: [Double]?
+        let keySplines: [KeySpline]?
         let calcMode: CalcMode
         let isByOnly: Bool
 
         init?(node: Node, type: TransformType) {
-            let rawCalcMode = svgAnimAttr(node, "calcMode")?.trimmingCharacters(in: .whitespacesAndNewlines)
-                .lowercased()
-            calcMode = rawCalcMode == "discrete" ? .discrete : .linear
+            let requestedMode = CalcMode(svgAnimAttr(node, "calcMode"))
+            let rawKeyTimes = svgAnimAttr(node, "keyTimes")?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawKeySplines = svgAnimAttr(node, "keySplines")
 
             func parseParams(_ raw: String) -> [Double]? {
                 let nums = SVGNumbers(raw).values.filter(\.isFinite)
@@ -436,7 +557,20 @@ private struct SVGAnimation {
                 let parsed = tokens.compactMap(parseParams)
                 guard !parsed.isEmpty, parsed.count == tokens.count else { return nil }
                 frames = parsed
-                keyTimes = SVGAnimation.parseKeyTimes(svgAnimAttr(node, "keyTimes"), count: parsed.count)
+                let parsedTimes = SVGAnimation.parseKeyTimes(rawKeyTimes, count: parsed.count)
+                let parsedSplines =
+                    requestedMode == .spline
+                    ? SVGAnimation.parseKeySplines(rawKeySplines, count: parsed.count)
+                    : nil
+                let hasInvalidTimes = !(rawKeyTimes?.isEmpty ?? true) && parsedTimes == nil
+                if requestedMode == .spline, parsedSplines != nil, !hasInvalidTimes {
+                    calcMode = .spline
+                    keySplines = parsedSplines
+                } else {
+                    calcMode = requestedMode == .discrete ? .discrete : .linear
+                    keySplines = nil
+                }
+                keyTimes = parsedTimes
                 isByOnly = false
                 return
             }
@@ -463,6 +597,16 @@ private struct SVGAnimation {
                 isByOnly = true
             } else {
                 return nil
+            }
+
+            if requestedMode == .spline,
+                let parsedSplines = SVGAnimation.parseKeySplines(rawKeySplines, count: frames.count)
+            {
+                calcMode = .spline
+                keySplines = parsedSplines
+            } else {
+                calcMode = requestedMode == .discrete ? .discrete : .linear
+                keySplines = nil
             }
         }
 
@@ -523,7 +667,8 @@ private struct SVGAnimation {
                 let (index, localT) = SVGAnimation.segment(
                     progress: sample.progress,
                     count: frames.count,
-                    keyTimes: keyTimes
+                    keyTimes: keyTimes,
+                    keySplines: calcMode == .spline ? keySplines : nil
                 )
                 let (a, b) = Self.normalizedPair(frames[index], frames[index + 1], type: type)
                 params = zip(a, b).map { $0 + ($1 - $0) * localT }
@@ -577,6 +722,7 @@ private struct SVGAnimation {
         let measure: SVGPathMeasure
         let keyPoints: [Double]?
         let keyTimes: [Double]?
+        let keySplines: [KeySpline]?
         let calcMode: CalcMode
         let rotate: Rotate
         let isByOnly: Bool
@@ -661,6 +807,7 @@ private struct SVGAnimation {
                 .lowercased()
             let rawKeyPoints = svgAnimAttr(node, "keyPoints")?.trimmingCharacters(in: .whitespacesAndNewlines)
             let rawKeyTimes = svgAnimAttr(node, "keyTimes")?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawKeySplines = svgAnimAttr(node, "keySplines")
 
             let parsedKeyPoints: [Double]?
             if let rawKeyPoints, !rawKeyPoints.isEmpty {
@@ -676,7 +823,12 @@ private struct SVGAnimation {
                 parsedKeyPoints = nil
             }
 
-            let effectivePoints = parsedKeyPoints ?? valueFractions
+            let requestedMode = CalcMode(
+                rawCalcMode,
+                default: (parsedKeyPoints != nil || rawKeyTimes != nil) ? .linear : .paced
+            )
+            let effectivePoints =
+                parsedKeyPoints ?? valueFractions ?? (requestedMode == .spline ? [0, 1] : nil)
             let parsedKeyTimes: [Double]?
             if let rawKeyTimes, !rawKeyTimes.isEmpty {
                 if let effectivePoints {
@@ -690,14 +842,17 @@ private struct SVGAnimation {
                 parsedKeyTimes = nil
             }
 
-            if let rawCalcMode, !rawCalcMode.isEmpty {
-                switch rawCalcMode {
-                case "discrete": calcMode = .discrete
-                case "paced": calcMode = .paced
-                default: calcMode = .linear
-                }
+            if requestedMode == .spline, let effectivePoints,
+                let splines = SVGAnimation.parseKeySplines(rawKeySplines, count: effectivePoints.count)
+            {
+                calcMode = .spline
+                keySplines = splines
+            } else if requestedMode == .spline {
+                calcMode = .linear
+                keySplines = nil
             } else {
-                calcMode = (parsedKeyPoints != nil || parsedKeyTimes != nil) ? .linear : .paced
+                calcMode = requestedMode
+                keySplines = nil
             }
 
             self.keyPoints = effectivePoints
@@ -744,7 +899,8 @@ private struct SVGAnimation {
                     let (index, localT) = SVGAnimation.segment(
                         progress: sample.progress,
                         count: points.count,
-                        keyTimes: keyTimes
+                        keyTimes: keyTimes,
+                        keySplines: calcMode == .spline ? keySplines : nil
                     )
                     fraction = points[index] + (points[index + 1] - points[index]) * localT
                 }
@@ -904,6 +1060,25 @@ private struct SVGAnimation {
         return parts
     }
 
+    static func parseKeySplines(_ raw: String?, count: Int) -> [KeySpline]? {
+        guard let raw, !raw.isEmpty, count >= 2 else { return nil }
+        let segments = raw.split(separator: ";").map {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines)
+        }.filter { !$0.isEmpty }
+        guard segments.count == count - 1 else { return nil }
+        var splines: [KeySpline] = []
+        splines.reserveCapacity(segments.count)
+        for segment in segments {
+            let nums = SVGNumbers(segment).values
+            guard nums.count == 4, nums.allSatisfy(\.isFinite),
+                nums[0] >= 0, nums[0] <= 1,
+                nums[2] >= 0, nums[2] <= 1
+            else { return nil }
+            splines.append(KeySpline(x1: nums[0], y1: nums[1], x2: nums[2], y2: nums[3]))
+        }
+        return splines
+    }
+
     static func discreteIndex(progress: Double, count: Int, keyTimes: [Double]?) -> Int {
         guard count > 1 else { return 0 }
         let times = keyTimes ?? (0..<count).map { Double($0) / Double(count) }
@@ -914,7 +1089,12 @@ private struct SVGAnimation {
         return index
     }
 
-    static func segment(progress: Double, count: Int, keyTimes: [Double]?) -> (Int, Double) {
+    static func segment(
+        progress: Double,
+        count: Int,
+        keyTimes: [Double]?,
+        keySplines: [KeySpline]? = nil
+    ) -> (Int, Double) {
         guard count >= 2 else { return (0, 0) }
         let times = keyTimes ?? (0..<count).map { Double($0) / Double(count - 1) }
         for i in 0..<(count - 1) {
@@ -922,8 +1102,14 @@ private struct SVGAnimation {
             let end = times[i + 1]
             if progress <= end || i == count - 2 {
                 let span = end - start
-                let localT = span > 0 ? min(1, max(0, (progress - start) / span)) : 1
-                return (i, localT)
+                let linearT = span > 0 ? min(1, max(0, (progress - start) / span)) : 1
+                let easedT: Double
+                if let keySplines, i < keySplines.count {
+                    easedT = keySplines[i].evaluate(linearT)
+                } else {
+                    easedT = linearT
+                }
+                return (i, easedT)
             }
         }
         return (count - 2, 1)
