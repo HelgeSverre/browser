@@ -29,7 +29,20 @@ public struct WebAssemblyLimits: Sendable, Equatable {
     public let minimum: UInt64
     public let maximum: UInt64?
     public let uses64BitAddresses: Bool
+    public let isShared: Bool
     var addressType: WebAssemblyValueType { uses64BitAddresses ? .i64 : .i32 }
+
+    public init(
+        minimum: UInt64,
+        maximum: UInt64? = nil,
+        uses64BitAddresses: Bool = false,
+        isShared: Bool = false
+    ) {
+        self.minimum = minimum
+        self.maximum = maximum
+        self.uses64BitAddresses = uses64BitAddresses
+        self.isShared = isShared
+    }
 }
 
 public struct WebAssemblyTableType: Sendable, Equatable {
