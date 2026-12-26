@@ -199,9 +199,15 @@ extension Engine {
                 hasContent = hasContent || rowResult.height > 0 || rowResult.usedColumns > 0
                 directFragments.append(contentsOf: rowResult.directFragments)
                 if rowResult.usedColumns > geometry.count {
-                    let totalWidth =
-                        Double(rowResult.usedColumns) * (geometry.width + geometry.gap) - geometry.gap
-                    box.overflowExtent.width = max(box.overflowExtent.width, totalWidth - width)
+                    if box.style.directionKind.isRTL {
+                        let overflow =
+                            Double(rowResult.usedColumns - geometry.count) * (geometry.width + geometry.gap)
+                        box.startOverflow = max(box.startOverflow, overflow)
+                    } else {
+                        let totalWidth =
+                            Double(rowResult.usedColumns) * (geometry.width + geometry.gap) - geometry.gap
+                        box.overflowExtent.width = max(box.overflowExtent.width, totalWidth - width)
+                    }
                 }
             }
         }
@@ -243,6 +249,15 @@ extension Engine {
         containerWidth: Double,
         autoFillHeight: Double?
     ) -> ColumnSegmentResult {
+        let isRTL = container.style.directionKind.isRTL
+        let columnStride = columnWidth + gap
+        func columnX(_ col: Int) -> Double {
+            isRTL ? Double(columnCount - 1 - col) * columnStride : Double(col) * columnStride
+        }
+        func columnRuleX(after col: Int) -> Double {
+            isRTL ? columnX(col) - gap / 2 : columnX(col) + columnWidth + gap / 2
+        }
+
         // Check whether this segment consists purely of inline/text content.
         let hasBlocks = children.contains {
             !$0.displayKind.isInlinePrefixed && $0.displayKind != .inline && $0.node.tag != "#text"
@@ -301,16 +316,15 @@ extension Engine {
                     height: max(0, sourceBottom - sourceTop)
                 )
                 let dest = CGPoint(
-                    x: Double(col) * (columnWidth + gap),
+                    x: columnX(col),
                     y: startY + first.y
                 )
                 fragments.append(ColumnFragmentSlice(sourceRect: rect, destination: dest))
             }
             if packed.usedColumns >= 2 {
                 for col in 0..<(packed.usedColumns - 1) {
-                    let ruleX = Double(col) * (columnWidth + gap) + columnWidth + gap / 2
                     container.columnRules.append(
-                        ColumnRuleSegment(x: ruleX, y: startY, height: packed.height)
+                        ColumnRuleSegment(x: columnRuleX(after: col), y: startY, height: packed.height)
                     )
                 }
             }
@@ -388,7 +402,7 @@ extension Engine {
             if columns.count == 1, let only = columns.first {
                 child.columnFragments = nil
                 child.frame.origin = CGPoint(
-                    x: Double(only.col) * (columnWidth + gap) + child.margin.left,
+                    x: columnX(only.col) + child.margin.left,
                     y: startY + (only.slices.first?.y ?? 0)
                 )
             } else {
@@ -406,7 +420,7 @@ extension Engine {
                                 height: max(0, sourceBottom - sourceTop)
                             ),
                             destination: CGPoint(
-                                x: Double(col) * (columnWidth + gap),
+                                x: columnX(col),
                                 y: first.y
                             )
                         )
@@ -419,9 +433,8 @@ extension Engine {
 
         if packed.usedColumns >= 2 {
             for col in 0..<(packed.usedColumns - 1) {
-                let ruleX = Double(col) * (columnWidth + gap) + columnWidth + gap / 2
                 container.columnRules.append(
-                    ColumnRuleSegment(x: ruleX, y: startY, height: packed.height)
+                    ColumnRuleSegment(x: columnRuleX(after: col), y: startY, height: packed.height)
                 )
             }
         }
