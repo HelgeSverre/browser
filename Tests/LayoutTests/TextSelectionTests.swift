@@ -501,4 +501,72 @@ struct TextSelectionTests {
             fonts: [:]
         )
     }
+
+    @Test func customHighlightsPaintByPriorityBelowSelection() throws {
+        let layout = makeLayout(
+            "<p>abcdef</p>",
+            css: """
+                p::highlight(base) { background-color: rgb(255, 0, 0); color: rgb(0, 128, 0) }
+                p::highlight(tie) { background-color: rgb(255, 165, 0) }
+                p::highlight(top) { background-color: rgb(0, 255, 255); color: rgb(255, 0, 255) }
+                p::highlight(ink) { color: rgb(128, 0, 128) }
+                p::selection { background-color: rgb(0, 0, 255); color: rgb(255, 255, 255) }
+                """,
+            width: 240
+        )
+        let full = try #require(layout.selectAllText())
+        let partial = TextSelection(anchor: 2, focus: 5)
+        let sel = TextSelection(anchor: 4, focus: 6)
+        let palette = SelectionPalette(foreground: Color(1, 1, 1, 1), background: Color(0, 0, 1, 1))
+
+        let commands = layout.paint(
+            scroll: 0,
+            selection: sel,
+            customHighlights: [
+                HighlightLayer(name: "top", priority: 5, ranges: [partial]),
+                HighlightLayer(name: "base", priority: 1, ranges: [full]),
+                HighlightLayer(name: "tie", priority: 1, ranges: [full]),
+            ],
+            palette: palette
+        ).displayList.commands
+
+        let red = Color(1, 0, 0, 1)
+        let orange = Color(1, 165.0 / 255.0, 0, 1)
+        let cyan = Color(0, 1, 1, 1)
+        let blue = Color(0, 0, 1, 1)
+        let fills = commands.compactMap { command -> Color? in
+            if case .fill(_, let color, _) = command { return color }
+            return nil
+        }
+        let redIdx = try #require(fills.firstIndex(of: red))
+        let orangeIdx = try #require(fills.firstIndex(of: orange))
+        let cyanIdx = try #require(fills.firstIndex(of: cyan))
+        let blueIdx = try #require(fills.firstIndex(of: blue))
+        // Paint order: base (prio 1, first) < tie (prio 1, later) < top (prio 5) < ::selection.
+        #expect(redIdx < orangeIdx)
+        #expect(orangeIdx < cyanIdx)
+        #expect(cyanIdx < blueIdx)
+
+        // Foreground-only ::highlight(ink) leaves background transparent (no fill emitted).
+        let inkCommands = layout.paint(
+            scroll: 0,
+            selection: nil,
+            customHighlights: [HighlightLayer(name: "ink", priority: 0, ranges: [full])],
+            palette: palette
+        ).displayList.commands
+        #expect(
+            inkCommands.allSatisfy {
+                if case .fill(_, let color, _) = $0 { return color == Color(1, 1, 1, 1) }
+                return true
+            }
+        )
+        #expect(
+            inkCommands.contains {
+                if case .text("abcdef", _, let color, _, _) = $0 {
+                    return color == Color(128.0 / 255.0, 0, 128.0 / 255.0, 1)
+                }
+                return false
+            }
+        )
+    }
 }

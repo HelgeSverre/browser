@@ -445,7 +445,8 @@ public struct StyleSheet: Sendable {
         rules.forEachRule { rule in
             if rule.origin == .author { collect(rule.declarations, for: rule.selector) }
         }
-        for (pseudo, buckets) in pseudoElementRules where pseudo != "selection" {
+        for (pseudo, buckets) in pseudoElementRules
+        where pseudo != "selection" && !pseudo.hasPrefix("highlight(") {
             buckets.forEachRule { rule in
                 if rule.origin == .author { collect(rule.declarations, for: rule.selector) }
             }
@@ -1232,13 +1233,46 @@ public struct StyleSheet: Sendable {
         return result
     }
 
+    package func hasHighlightStyle(named name: String) -> Bool {
+        pseudoElementRules["highlight(\(name))"] != nil
+    }
+
     /// Resolve highlight colors for a DOM element after its ordinary style.
     package func selectionStyle(
         for node: Node,
         originatingStyle: ComputedStyle,
         inheriting parent: SelectionStyle = SelectionStyle()
     ) -> SelectionStyle {
-        let matched = match(node, pseudoElement: "selection")
+        highlightStyle(
+            pseudoElement: "selection",
+            for: node,
+            originatingStyle: originatingStyle,
+            inheriting: parent
+        )
+    }
+
+    /// Resolve `::highlight(<name>)` colors for a DOM element after its ordinary style.
+    package func highlightStyle(
+        named name: String,
+        for node: Node,
+        originatingStyle: ComputedStyle,
+        inheriting parent: SelectionStyle = SelectionStyle()
+    ) -> SelectionStyle {
+        highlightStyle(
+            pseudoElement: "highlight(\(name))",
+            for: node,
+            originatingStyle: originatingStyle,
+            inheriting: parent
+        )
+    }
+
+    private func highlightStyle(
+        pseudoElement: String,
+        for node: Node,
+        originatingStyle: ComputedStyle,
+        inheriting parent: SelectionStyle
+    ) -> SelectionStyle {
+        let matched = match(node, pseudoElement: pseudoElement)
         guard !matched.isEmpty else { return parent }
         var candidates = cascadeCandidates(for: matched) { declaration in
             let name = declaration.name
