@@ -677,6 +677,87 @@ struct TransformAnimationTests {
         #expect(nonePath == nil)
     }
 
+    @Test("offset-path: ray(... contain) reduces distance by half the largest border-box dimension")
+    func motionPathRayContain() throws {
+        func transform(
+            css: String,
+            boxSize: CGSize = CGSize(width: 40, height: 20),
+            viewport: CGSize = CGSize(width: 200, height: 200)
+        ) -> Transform3D? {
+            let document = HTMLParser.parse("<div class='target'></div>")
+            let result = LayoutEngine.render(
+                document,
+                css: """
+                    body { margin: 0; }
+                    .target {
+                        width: \(boxSize.width)px;
+                        height: \(boxSize.height)px;
+                        background: red;
+                        \(css)
+                    }
+                    """,
+                viewport: viewport
+            )
+            return result.displayList.commands.compactMap { command -> Transform3D? in
+                if case .group(_, let effects, _) = command { return effects.transform }
+                return nil
+            }.first
+        }
+        func mapped(_ t: Transform3D, _ x: Double, _ y: Double) -> CGPoint {
+            t.project(CGPoint(x: x, y: y)) ?? .zero
+        }
+        func approx(_ a: CGPoint, _ b: CGPoint, tol: Double = 0.01) -> Bool {
+            abs(a.x - b.x) <= tol && abs(a.y - b.y) <= tol
+        }
+
+        // Without contain: origin (100, 100), closest-side = 100 -> 100% lands at (200, 100).
+        let uncontained = try #require(
+            transform(
+                css:
+                    "offset-path: ray(90deg closest-side at 50% 50%); offset-distance: 100%; offset-rotate: 0deg;"
+            )
+        )
+        #expect(approx(mapped(uncontained, 20, 10), CGPoint(x: 200, y: 100)))
+
+        // With contain on a 40x20 box: rayLength = 100 - max(40, 20) / 2 = 80 -> 100% lands at (180, 100).
+        let contained = try #require(
+            transform(
+                css:
+                    "offset-path: ray(90deg closest-side contain at 50% 50%); offset-distance: 100%; offset-rotate: 0deg;"
+            )
+        )
+        #expect(approx(mapped(contained, 20, 10), CGPoint(x: 180, y: 100)))
+
+        // 50% distance resolves against the reduced rayLength (40px -> (140, 100)).
+        let containedHalf = try #require(
+            transform(
+                css:
+                    "offset-path: ray(90deg closest-side contain at 50% 50%); offset-distance: 50%; offset-rotate: 0deg;"
+            )
+        )
+        #expect(approx(mapped(containedHalf, 20, 10), CGPoint(x: 140, y: 100)))
+
+        // Tall 20x60 box uses max(width, height) / 2 = 30 -> 100% lands at (170, 100).
+        let tallContained = try #require(
+            transform(
+                css:
+                    "offset-path: ray(90deg sides contain at 50% 50%); offset-distance: 100%; offset-rotate: 0deg;",
+                boxSize: CGSize(width: 20, height: 60)
+            )
+        )
+        #expect(approx(mapped(tallContained, 10, 30), CGPoint(x: 170, y: 100)))
+
+        // Small containing block (16x16) with 40x20 box clamps rayLength to 0 instead of inverting.
+        let clamped = try #require(
+            transform(
+                css:
+                    "offset-path: ray(90deg closest-side contain at 50% 50%); offset-distance: 100%; offset-rotate: 0deg;",
+                viewport: CGSize(width: 16, height: 16)
+            )
+        )
+        #expect(approx(mapped(clamped, 20, 10), CGPoint(x: 8, y: 8)))
+    }
+
     @Test(
         "offset-path basic shapes follow CSS Motion Path 1 §2.1.3 start points, clockwise direction, and wrapping"
     )

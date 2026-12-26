@@ -55,7 +55,7 @@ extension Box {
                 effectiveDistance = 0
             }
             sample = measure.point(at: effectiveDistance)
-        case .ray(let degrees, let size, _, let position):
+        case .ray(let degrees, let size, let contain, let position):
             let boxSize = bounds.size
             let containingSize = CGSize(
                 width: ancestorContainerWidth ?? viewport.width,
@@ -87,7 +87,12 @@ extension Box {
             let radians = degrees * .pi / 180
             // CSS Motion Path 1 §2.1.2: 0deg points up (0, -1), rotating clockwise.
             let dir = SIMD2(sin(radians), -cos(radians))
-            let rayLength = Self.rayExtent(from: origin, direction: dir, size: size, in: extentSize)
+            var rayLength = Self.rayExtent(from: origin, direction: dir, size: size, in: extentSize)
+            if contain {
+                // CSS Motion Path 1 §2.1.2: reduce ray length by half the largest dimension of
+                // the element's border box, floored at zero.
+                rayLength = max(0, rayLength - max(boxSize.width, boxSize.height) / 2)
+            }
             let distance = lengths.resolve(distanceText, basis: rayLength) ?? 0
             sample = (
                 CGPoint(x: origin.x + dir.x * distance, y: origin.y + dir.y * distance),
