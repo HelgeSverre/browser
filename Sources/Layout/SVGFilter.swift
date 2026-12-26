@@ -233,6 +233,17 @@ func svgFilterGraph(
                 )
             )
 
+        case "feimage":
+            // An absent or unusable reference leaves the output transparent (Filter Effects 1 §9.16).
+            primitives.append(
+                .image(
+                    source: child.svgReference?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
+                    preserveAspectRatio: svgAttribute(child, "preserveAspectRatio"),
+                    subregion: subregion,
+                    result: result
+                )
+            )
+
         case "feconvolvematrix":
             let orderNums = parseSVGNumberList(svgAttribute(child, "order"))
             let orderX: Int

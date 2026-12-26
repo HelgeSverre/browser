@@ -486,7 +486,8 @@ extension SVGFilterGraph {
         surfaceBounds: CGRect,
         referenceBox: CGRect,
         userOrigin: CGPoint,
-        scale: Double
+        scale: Double,
+        images: ((ImageRequest) -> [SIMD4<Float>]?)? = nil
     ) {
         guard width > 0, height > 0 else { return }
         let count = width * height
@@ -513,7 +514,8 @@ extension SVGFilterGraph {
             surfaceBounds: surfaceBounds,
             referenceBox: referenceBox,
             userOrigin: userOrigin,
-            scale: scale
+            scale: scale,
+            images: images
         )
         for y in 0..<height {
             let rowPtr = base.advanced(by: y * bytesPerRow)
@@ -538,7 +540,8 @@ extension SVGFilterGraph {
         surfaceBounds: CGRect,
         referenceBox: CGRect,
         userOrigin: CGPoint,
-        scale: Double
+        scale: Double,
+        images: ((ImageRequest) -> [SIMD4<Float>]?)? = nil
     ) {
         let count = width * height
         guard count > 0, buffer.count == count else { return }
@@ -563,27 +566,33 @@ extension SVGFilterGraph {
         let unitX = primitiveUnits == .objectBoundingBox ? max(0, referenceBox.width) : scale
         let unitY = primitiveUnits == .objectBoundingBox ? max(0, referenceBox.height) : scale
 
+        /// The subregion in surface pixels. Omitted sides default to the filter region.
+        func subregionRect(_ subregion: Subregion?) -> CGRect {
+            guard let subregion else { return localRegion }
+            let isBBox = primitiveUnits == .objectBoundingBox
+            let x =
+                subregion.x.map {
+                    (isBBox ? referenceBox.minX + $0 * referenceBox.width : userOrigin.x + $0 * scale)
+                        - surfaceBounds.minX
+                } ?? localRegion.minX
+            let y =
+                subregion.y.map {
+                    (isBBox ? referenceBox.minY + $0 * referenceBox.height : userOrigin.y + $0 * scale)
+                        - surfaceBounds.minY
+                } ?? localRegion.minY
+            let w =
+                subregion.width.map { isBBox ? $0 * referenceBox.width : $0 * scale }
+                ?? localRegion.width
+            let h =
+                subregion.height.map { isBBox ? $0 * referenceBox.height : $0 * scale }
+                ?? localRegion.height
+            return CGRect(x: x, y: y, width: w, height: h)
+        }
+
         func clipBounds(for subregion: Subregion?) -> (x0: Int, y0: Int, x1: Int, y1: Int) {
             var rect = localRegion
-            if let subregion {
-                let isBBox = primitiveUnits == .objectBoundingBox
-                let x =
-                    subregion.x.map {
-                        (isBBox ? referenceBox.minX + $0 * referenceBox.width : userOrigin.x + $0 * scale)
-                            - surfaceBounds.minX
-                    } ?? localRegion.minX
-                let y =
-                    subregion.y.map {
-                        (isBBox ? referenceBox.minY + $0 * referenceBox.height : userOrigin.y + $0 * scale)
-                            - surfaceBounds.minY
-                    } ?? localRegion.minY
-                let w =
-                    subregion.width.map { isBBox ? $0 * referenceBox.width : $0 * scale }
-                    ?? localRegion.width
-                let h =
-                    subregion.height.map { isBBox ? $0 * referenceBox.height : $0 * scale }
-                    ?? localRegion.height
-                rect = rect.intersection(CGRect(x: x, y: y, width: w, height: h))
+            if subregion != nil {
+                rect = rect.intersection(subregionRect(subregion))
             }
             guard !rect.isNull, !rect.isEmpty, rect.minX.isFinite, rect.minY.isFinite,
                 rect.maxX.isFinite, rect.maxY.isFinite
@@ -909,6 +918,26 @@ extension SVGFilterGraph {
                         output[row + x] = src[srcRow + tx]
                     }
                 }
+
+            case .image(let source, let preserveAspectRatio, let subregion, let result):
+                resultName = result
+                let clip = clipBounds(for: subregion)
+                currentBounds = clip
+                guard clip.x0 < clip.x1 && clip.y0 < clip.y1, let images else { break }
+                let rect = subregionRect(subregion)
+                guard rect.minX.isFinite, rect.minY.isFinite, rect.width.isFinite, rect.height.isFinite,
+                    let layer = images(
+                        ImageRequest(
+                            source: source,
+                            preserveAspectRatio: preserveAspectRatio,
+                            subregion: rect,
+                            hasX: subregion?.x != nil,
+                            hasY: subregion?.y != nil
+                        )
+                    ),
+                    layer.count == count
+                else { break }
+                copyRegion(from: layer, into: &output, width: width, clip: clip)
 
             case .convolveMatrix(
                 let input,

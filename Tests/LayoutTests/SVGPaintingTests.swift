@@ -2098,4 +2098,106 @@ struct SVGPaintingTests {
         )
         #expect(farText.bytes.count == Int(box.width) * Int(box.height) * 4)
     }
+
+    /// Filter Effects 1 §9.16. The element renders in the user space of the filtered element, and a
+    /// stated subregion origin moves it as the `x` and `y` of a `use` element would.
+    @Test(
+        "feImage shows a referenced element inside its subregion",
+        arguments: [
+            ("", CGRect(x: 10, y: 0, width: 10, height: 10)),
+            ("x='30'", CGRect(x: 40, y: 0, width: 10, height: 10)),
+            ("x='5' y='4'", CGRect(x: 15, y: 4, width: 10, height: 10)),
+            ("width='15'", CGRect(x: 10, y: 0, width: 5, height: 10)),
+        ]
+    )
+    func filterImageShowsElement(attributes: String, area: CGRect) throws {
+        let image = try raster(
+            """
+            <defs>
+              <filter id='f' x='0' y='0' width='100%' height='100%'>
+                <feImage href='#r' \(attributes)/>
+              </filter>
+              <rect id='r' x='10' width='10' height='10' fill='red'/>
+            </defs>
+            <rect width='100' height='20' fill='blue' filter='url(#f)'/>
+            """
+        )
+        #expect(image.ink == area)
+        #expect(image.matches(Int(area.minX), Int(area.minY), Self.red))
+    }
+
+    @Test(
+        "feImage fits an image resource into its subregion with preserveAspectRatio",
+        arguments: [
+            ("", CGRect(x: 10, y: 5, width: 20, height: 10)),
+            ("preserveAspectRatio='none'", CGRect(x: 10, y: 0, width: 20, height: 20)),
+            ("preserveAspectRatio='xMinYMin'", CGRect(x: 10, y: 0, width: 20, height: 10)),
+            ("preserveAspectRatio='xMaxYMax'", CGRect(x: 10, y: 10, width: 20, height: 10)),
+            ("preserveAspectRatio='xMinYMin slice'", CGRect(x: 10, y: 0, width: 20, height: 20)),
+        ]
+    )
+    func filterImageFitsPicture(attributes: String, area: CGRect) throws {
+        // The top half of the picture is red.
+        let picture = try raster(
+            "<rect width='4' height='2' fill='blue'/><rect width='4' height='1' fill='red'/>",
+            size: CGSize(width: 4, height: 2)
+        )
+        let image = try raster(
+            """
+            <filter id='f' x='0' y='0' width='100%' height='100%'>
+              <feImage href='a' x='10' y='0' width='20' height='20' \(attributes)/>
+            </filter>
+            <rect width='100' height='20' fill='blue' filter='url(#f)'/>
+            """,
+            images: ["a": DecodedImage(picture.image)]
+        )
+        #expect(image.ink == area)
+        #expect(image.matches(Int(area.minX) + 1, Int(area.minY), Self.red, tolerance: 60))
+        #expect(image.matches(Int(area.minX) + 1, Int(area.maxY) - 1, Self.blue, tolerance: 60))
+    }
+
+    @Test("feImage output feeds the primitives after it")
+    func filterImageComposes() throws {
+        let image = try raster(
+            """
+            <defs>
+              <filter id='f' filterUnits='userSpaceOnUse' x='0' y='0' width='100' height='20'>
+                <feImage href='#r' result='picture'/>
+                <feOffset in='picture' dx='30' dy='0' result='moved'/>
+                <feComposite in='moved' in2='SourceGraphic' operator='in'/>
+              </filter>
+              <rect id='r' x='10' width='10' height='10' fill='red'/>
+            </defs>
+            <rect x='40' width='10' height='10' fill='blue' filter='url(#f)'/>
+            """
+        )
+        // The shifted red square lies over the source and keeps only the source's coverage.
+        #expect(image.ink == CGRect(x: 40, y: 0, width: 10, height: 10))
+        #expect(image.matches(45, 5, Self.red))
+    }
+
+    @Test(
+        "feImage without a usable reference is transparent",
+        arguments: ["<feImage/>", "<feImage href='#missing'/>", "<feImage href='unknown.png'/>"]
+    )
+    func filterImageWithoutSource(primitive: String) throws {
+        let image = try raster(
+            """
+            <filter id='f' x='0' y='0' width='100%' height='100%'>\(primitive)</filter>
+            <rect width='100' height='20' fill='blue' filter='url(#f)'/>
+            """
+        )
+        #expect(image.ink.isNull)
+    }
+
+    @Test("feImage that references its own filtered element terminates")
+    func filterImageCycle() throws {
+        let image = try raster(
+            """
+            <filter id='f' x='0' y='0' width='100%' height='100%'><feImage href='#r'/></filter>
+            <rect id='r' width='10' height='10' fill='red' filter='url(#f)'/>
+            """
+        )
+        #expect(image.ink == CGRect(x: 0, y: 0, width: 10, height: 10))
+    }
 }
