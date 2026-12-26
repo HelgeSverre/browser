@@ -63,7 +63,7 @@ extension JSInterpreter {
         try object._withUnsafeGuaranteedRef { object in
             if object.shapeID == cache.pointee.ownShape {
                 object.replaceCachedData(at: cache.pointee.ownSlot, of: name.pointee.text, value.pointee)
-            } else {
+            } else if !object.addProperty(value.pointee, by: cache, realm.shapes.generation.pointee) {
                 try writeNamed(object, name.pointee.text, name.pointee.packed, value.pointee, cache)
             }
         }

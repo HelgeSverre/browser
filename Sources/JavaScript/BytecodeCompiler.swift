@@ -310,10 +310,10 @@ struct JSBytecodeCompiler {
         }
         if names.separatesBody { enterBody() }
         try functions(node.declarations.functions)
-        try disposing(node.body) { compiler in
+        try disposing(node.body, node.declarations.lexicals) { compiler in
             for statement in compiler.node.body {
                 try compiler.statement(statement)
-                if statement.isSuperCall { compiler.canLackThis = false }
+                if compiler.canLackThis, statement.isSuperCall { compiler.canLackThis = false }
             }
         }
         let result = register()
@@ -702,7 +702,9 @@ struct JSBytecodeCompiler {
                     // Resources are constants, so all iterations can share their record.
                     let resources = initializer.map { [$0] } ?? []
                     let copiesRecord = hasRecord && resources.first?.isResourceDeclaration != true
-                    try compiler.disposing(resources) { try compile(&$0, copiesRecord: copiesRecord) }
+                    try compiler.disposing(resources, perIteration) {
+                        try compile(&$0, copiesRecord: copiesRecord)
+                    }
                 }
             } else {
                 try compile(&self, copiesRecord: false)
@@ -744,7 +746,7 @@ struct JSBytecodeCompiler {
         let declarations = block.declarations
         try scoped(declarations.layout, declarations.lexicals, declarations.functions) { compiler, _ in
             try compiler.functions(declarations.functions, hoisting: true)
-            try compiler.disposing(block.statements) { compiler in
+            try compiler.disposing(block.statements, declarations.lexicals) { compiler in
                 for statement in block.statements { try compiler.statement(statement) }
             }
         }
@@ -1116,12 +1118,14 @@ struct JSBytecodeCompiler {
         return value
     }
 
-    /// Compiles the code of a scope that `statements` declare the resources of. They are disposed of on
-    /// each way out.
+    /// Compiles the code of a scope with the names `lexicals` that `statements` declare the resources of.
+    /// They are disposed of on each way out.
     private mutating func disposing(
         _ statements: [JSStatement],
+        _ lexicals: [JSLexicalName],
         _ body: (inout JSBytecodeCompiler) throws -> Void
     ) throws {
+        guard lexicals.contains(where: \.isConstant) else { return try body(&self) }
         var count = 0
         for statement in statements where statement.isResourceDeclaration {
             count += statement.declaredResources

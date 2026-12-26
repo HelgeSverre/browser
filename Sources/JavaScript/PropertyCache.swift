@@ -71,6 +71,16 @@ struct JSSiteCache<Entry: JSCacheEntry> {
 
     var isFull: Bool { Int(count) == Self.maximumEntries }
 
+    /// The result of `body` for the entry that was added first, if it is one of a shape.
+    @inline(__always)
+    static func whenFirst(
+        _ cache: UnsafeMutablePointer<Self>,
+        isOf shapeID: UInt32,
+        _ body: (UnsafePointer<Entry>) -> Bool
+    ) -> Bool {
+        cache.pointee.first.receiver == shapeID && withUnsafePointer(to: &cache.pointee.first, body)
+    }
+
     /// The result of `body` for the first entry of a shape for which it is not nil.
     @inline(__always)
     static func firstMatch<Result>(

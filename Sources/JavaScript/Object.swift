@@ -1935,8 +1935,9 @@ extension JSObject {
         appendCached(value, reaching: next)
     }
 
+    /// Adds the value of a property that turned an object of the same shape into one of the shape `next`.
     @inline(__always)
-    private func appendCached(_ value: JSValue, reaching next: JSShape) {
+    func appendCached(_ value: JSValue, reaching next: JSShape) {
         assert(next.parent === shape && next.slotCount == shape.slotCount + 1, "another shape")
         noteStored(value)
         let count = Int(shape.slotCount)

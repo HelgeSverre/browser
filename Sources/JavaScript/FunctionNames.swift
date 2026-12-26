@@ -55,6 +55,8 @@ private final class JSNameAnalysis {
     private let stackLimit: NativeStackLimit
     private var scopes: [Scope] = []
     private var isComplete = true
+    /// Whether the function mentions `arguments` at all.
+    private var usesArguments = false
 
     init(stackLimit: NativeStackLimit) { self.stackLimit = stackLimit }
 
@@ -62,6 +64,7 @@ private final class JSNameAnalysis {
     func visit(function node: JSFunctionNode) -> Bool {
         var declared = Set(node.parameters.map { JSString($0) })
         if node.usesArguments, !node.isArrow { declared.insert("arguments") }
+        usesArguments = node.usesArguments
         if node.usesDirectEval { names.isOpen = true }
         if let formals = node.formals {
             // The expressions of a parameter list do not see what the body declares.
@@ -136,8 +139,8 @@ private final class JSNameAnalysis {
         let ownName = node.bindsOwnName ? node.name.map { JSString($0) } : nil
         for name in inner.free where name != ownName {
             reference(name, captured: true)
-            if inner.assigned.contains(name) { names.assigned.insert(name) }
-            if name == "arguments" { names.exposesArguments = true }
+            if !inner.assigned.isEmpty, inner.assigned.contains(name) { names.assigned.insert(name) }
+            if usesArguments, name == "arguments" { names.exposesArguments = true }
         }
     }
 
@@ -306,7 +309,7 @@ private final class JSNameAnalysis {
         case .newTarget: names.usesNewTarget = true
         case .identifier(let identifier):
             reference(identifier.name, captured: false)
-            if identifier.name == "arguments" { names.exposesArguments = true }
+            if usesArguments, identifier.name == "arguments" { names.exposesArguments = true }
         case .array(let elements):
             for case let element? in elements {
                 // The literal handles its own spread elements.
@@ -353,11 +356,14 @@ private final class JSNameAnalysis {
             noteAssignment(to: target)
             visit(target)
             return value
-        case .member(.identifier(let identifier), let key, _) where identifier.name == "arguments":
-            visit(key)
-            reference(identifier.name, captured: false)
         case .member(let object, let key, _), .optionalMember(let object, let key):
             visit(key)
+            if usesArguments, case .member = expression, case .identifier(let identifier) = object,
+                identifier.name == "arguments"
+            {
+                reference(identifier.name, captured: false)
+                return nil
+            }
             return object
         case .call(let callee, let arguments, _):
             visitArguments(arguments.expressions)
@@ -388,7 +394,9 @@ private final class JSNameAnalysis {
 
     /// Notes an arguments object whose member is called or assigned.
     private func noteReceiver(of member: JSExpression) {
-        if case .member(.identifier(let identifier), _, _) = member, identifier.name == "arguments" {
+        if usesArguments, case .member(.identifier(let identifier), _, _) = member,
+            identifier.name == "arguments"
+        {
             names.exposesArguments = true
         }
     }
