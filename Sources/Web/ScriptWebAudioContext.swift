@@ -116,6 +116,36 @@ enum AudioLatencyHint: Sendable, Equatable {
     }
 }
 
+/// W3C Web Audio 1.1 §1.3 `AudioSinkType` enum.
+enum AudioSinkType: String, Sendable, Equatable {
+    case none
+}
+
+/// W3C Web Audio 1.1 §1.3 selected output sink for a live `AudioContext`.
+enum AudioContextSink: Sendable, Equatable {
+    case defaultOutput
+    case device(id: String, routingID: String)
+    case none
+
+    var isNone: Bool {
+        if case .none = self { return true }
+        return false
+    }
+
+    var deviceID: String? {
+        switch self {
+        case .defaultOutput: ""
+        case .device(let id, _): id
+        case .none: nil
+        }
+    }
+
+    var routingID: String? {
+        if case .device(_, let routingID) = self { return routingID }
+        return nil
+    }
+}
+
 /// Correlated timestamps returned by `AudioContext.getOutputTimestamp()`.
 struct AudioOutputTimestamp: Sendable, Equatable {
     let contextTime: Double
@@ -148,6 +178,7 @@ final class ScriptWebAudioContext: ScriptAudioGraph, @unchecked Sendable {
     let latencyHint: AudioLatencyHint
     let baseLatency: Double
     let outputLatency: Double = 0
+    private var currentSink: AudioContextSink
     private let performanceClock: PerformanceClock
     private var observer: (@Sendable (Change) -> Void)?
     private var destinations: [WeakDestination] = []
@@ -174,16 +205,24 @@ final class ScriptWebAudioContext: ScriptAudioGraph, @unchecked Sendable {
         automaticallyRenders: Bool = true,
         sampleRate: Double = Double(ScriptWebAudioContext.sampleRate),
         latencyHint: AudioLatencyHint = .interactive,
+        sink: AudioContextSink = .defaultOutput,
         performanceClock: PerformanceClock = PerformanceClock()
     ) {
         self.automaticallyRenders = automaticallyRenders
         self.latencyHint = latencyHint
         self.baseLatency = latencyHint.baseLatency(sampleRate: sampleRate)
+        self.currentSink = sink
         self.performanceClock = performanceClock
         super.init(sampleRate: sampleRate)
     }
 
     deinit { timer?.cancel() }
+
+    var sink: AudioContextSink { lock.withLock { currentSink } }
+
+    func setSink(_ sink: AudioContextSink) {
+        lock.withLock { currentSink = sink }
+    }
 
     var currentState: String {
         lock.withLock { isClosed ? "closed" : isRunning ? "running" : "suspended" }

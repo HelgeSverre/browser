@@ -1369,6 +1369,250 @@ struct ScriptWebAudioTests {
         #expect(page.title == "true|true|true|true|true|true|true|true|true")
         #expect(page.diagnostics.isEmpty)
     }
+
+    @Test func audioContextSinkIdAndAudioSinkInfoOptionsAndValidation() async throws {
+        let title = try await run(
+            """
+            function errName(fn) {
+              try { fn(); return "none"; } catch (e) { return e.name; }
+            }
+
+            const defaultCtx = new AudioContext();
+            const explicitEmpty = new AudioContext({ sinkId: "" });
+            const silentCtx = new AudioContext({ sinkId: { type: "none" } });
+            const offline = new OfflineAudioContext(1, 128, 48000);
+
+            // Silent sink allows starting without user activation.
+            await silentCtx.resume();
+            const sinkInfo1 = silentCtx.sinkId;
+            const sinkInfo2 = silentCtx.sinkId;
+
+            const getter = name => Object.getOwnPropertyDescriptor(AudioContext.prototype, name).get;
+            const sinkTypeGetter = Object.getOwnPropertyDescriptor(AudioSinkInfo.prototype, "type").get;
+
+            const syncErrors = [
+              errName(() => new AudioSinkInfo()),
+              errName(() => sinkTypeGetter.call({})),
+              errName(() => new AudioContext({ sinkId: null })),
+              errName(() => new AudioContext({ sinkId: {} })),
+              errName(() => new AudioContext({ sinkId: { type: "speaker" } })),
+              errName(() => new AudioContext({ sinkId: "missing-device" })),
+              errName(() => getter("sinkId").call(offline)),
+              errName(() => getter("onsinkchange").call(offline)),
+            ];
+
+            const asyncErrors = [
+              await defaultCtx.setSinkId().catch(e => e.name),
+              await defaultCtx.setSinkId(null).catch(e => e.name),
+              await defaultCtx.setSinkId(undefined).catch(e => e.name),
+              await defaultCtx.setSinkId({}).catch(e => e.name),
+              await defaultCtx.setSinkId({ type: "bad" }).catch(e => e.name),
+              await defaultCtx.setSinkId("missing-device").catch(e => e.name),
+              await AudioContext.prototype.setSinkId.call(offline, "").catch(e => e.name),
+            ];
+
+            await defaultCtx.close();
+            const closedErr = await defaultCtx.setSinkId({ type: "none" }).catch(e => e.name);
+            await explicitEmpty.close();
+            await silentCtx.close();
+
+            const checks = [
+              defaultCtx.sinkId === "",
+              explicitEmpty.sinkId === "",
+              sinkInfo1 instanceof AudioSinkInfo,
+              sinkInfo1.type === "none",
+              sinkInfo1 === sinkInfo2,
+              silentCtx.state === "closed",
+              typeof offline.sinkId === "undefined",
+              typeof offline.setSinkId === "undefined",
+              typeof offline.onsinkchange === "undefined",
+              AudioContext.prototype.setSinkId.length === 1,
+            ];
+
+            document.title = [checks.every(Boolean), ...syncErrors, ...asyncErrors, closedErr].join("|");
+            """
+        )
+        #expect(
+            title
+                == [
+                    "true",
+                    "TypeError", "TypeError", "TypeError", "TypeError", "TypeError",
+                    "NotFoundError", "TypeError", "TypeError",
+                    "TypeError", "TypeError", "TypeError", "TypeError", "TypeError",
+                    "NotFoundError", "TypeError",
+                    "InvalidStateError",
+                ].joined(separator: "|")
+        )
+    }
+
+    @Test func audioContextSetSinkIdRoutesDevicesFiresSinkchangeAndHonorsPolicy() async throws {
+        let provider = TestAudioOutputProvider()
+        let page = Page(
+            html: """
+                <script>
+                (async () => {
+                  const events = [];
+                  const ctx = new AudioContext({ sinkId: "opaque-output" });
+                  const initialSink = ctx.sinkId;
+                  ctx.onsinkchange = () => {
+                    const current = ctx.sinkId;
+                    events.push("on:" + (typeof current === "string" ? current : current.type));
+                  };
+                  ctx.addEventListener("sinkchange", () => events.push("ev"));
+
+                  // Re-selecting the same device is a no-op with no sinkchange event.
+                  await ctx.setSinkId("opaque-output");
+                  const afterSame = events.length;
+
+                  await ctx.setSinkId({ type: "none" });
+                  const isSilent = ctx.sinkId instanceof AudioSinkInfo && ctx.sinkId.type === "none";
+                  await ctx.setSinkId({ type: "none" });
+                  const afterSameSilent = events.length;
+
+                  await ctx.setSinkId("");
+                  const backToDefault = ctx.sinkId === "";
+
+                  const missingErr = await ctx.setSinkId("unknown").catch(e => e.name);
+                  const unchangedAfterErr = ctx.sinkId === "";
+
+                  await ctx.setSinkId("opaque-output");
+                  const finalSink = ctx.sinkId;
+                  await ctx.close();
+
+                  document.title = [
+                    initialSink,
+                    afterSame,
+                    isSilent,
+                    afterSameSilent,
+                    backToDefault,
+                    missingErr,
+                    unchangedAfterErr,
+                    finalSink,
+                    events.join(","),
+                  ].join("|");
+                })().catch(error => { document.title = String(error); });
+                </script>
+                """,
+            url: URL(string: "https://audio.example.test/")!
+        )
+        page.mediaCapture = provider
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        try await finishTasks(of: page, session: session)
+        #expect(
+            page.title
+                == "opaque-output|0|true|2|true|NotFoundError|true|opaque-output|on:none,ev,on:,ev,on:opaque-output,ev"
+        )
+        #expect(provider.routedDeviceIDs == ["opaque-output", "opaque-output", "opaque-output"])
+        #expect(page.diagnostics.isEmpty)
+
+        // Permissions-Policy: speaker-selection=() blocks device IDs but allows "" and { type: "none" }.
+        let blockedURL = URL(string: "https://audio.example.test/")!
+        let blockedPage = Page(
+            html: """
+                <script>
+                (async () => {
+                  let ctorErr = "none";
+                  try {
+                    new AudioContext({ sinkId: "opaque-output" });
+                  } catch (e) {
+                    ctorErr = e.name;
+                  }
+                  const ctx = new AudioContext();
+                  const setDeviceErr = await ctx.setSinkId("opaque-output").catch(e => e.name);
+                  await ctx.setSinkId({ type: "none" });
+                  const silentOk = ctx.sinkId instanceof AudioSinkInfo && ctx.sinkId.type === "none";
+                  await ctx.setSinkId("");
+                  const defaultOk = ctx.sinkId === "";
+                  await ctx.close();
+                  document.title = [ctorErr, setDeviceErr, silentOk, defaultOk].join("|");
+                })().catch(error => { document.title = String(error); });
+                </script>
+                """,
+            url: blockedURL
+        )
+        blockedPage.mediaCapture = provider
+        defer { blockedPage.close() }
+        try await blockedPage.prepare(
+            response: Response(
+                data: Data(),
+                url: blockedURL,
+                status: 200,
+                mimeType: "text/html",
+                headers: ["Permissions-Policy": ["speaker-selection=()"]]
+            ),
+            hintContainer: ClientHintPolicy(url: blockedURL, permissionsPolicy: [])
+                .container(allow: nil, src: blockedURL),
+            session: session,
+            viewport: nil,
+            screen: nil,
+            network: DocumentNetwork(navigation: nil),
+            timeOrigin: .now
+        )
+        try await finishTasks(of: blockedPage, session: session)
+        #expect(blockedPage.title == "NotAllowedError|NotAllowedError|true|true")
+        #expect(blockedPage.diagnostics.isEmpty)
+    }
+}
+
+private final class TestAudioOutputProvider: @unchecked Sendable, ScriptMediaCaptureProvider,
+    ScriptAudioOutputProvider
+{
+    let selected = ScriptAudioOutputDevice(
+        deviceID: "opaque-output",
+        groupID: "opaque-group",
+        label: "Test output",
+        routingID: "native-route"
+    )
+    private(set) var routedDeviceIDs: [String] = []
+
+    func permissionState(for kind: ScriptMediaCaptureKind, requester: ScriptMediaRequester) -> String {
+        "prompt"
+    }
+
+    func devices(for kinds: Set<ScriptMediaCaptureKind>, requester: ScriptMediaRequester) throws
+        -> [ScriptMediaDevice]
+    {
+        []
+    }
+
+    func requestPermission(
+        for kinds: Set<ScriptMediaCaptureKind>,
+        requester: ScriptMediaRequester,
+        completion: @escaping (Bool) -> Void
+    ) {
+        completion(false)
+    }
+
+    func startCapture(
+        for kinds: Set<ScriptMediaCaptureKind>,
+        requester: ScriptMediaRequester,
+        selections: [ScriptMediaCaptureKind: ScriptCaptureSelection]
+    ) throws -> [(
+        kind: ScriptMediaCaptureKind, deviceID: String, label: String,
+        source: (any ScriptMediaCaptureSource)?
+    )] {
+        []
+    }
+
+    func audioOutputs(for requester: ScriptMediaRequester) -> [ScriptAudioOutputDevice] { [selected] }
+
+    func requestAudioOutput(
+        for requester: ScriptMediaRequester,
+        requestedDeviceID: String?,
+        completion: @escaping @Sendable (Result<ScriptAudioOutputDevice, any Error>) -> Void
+    ) {
+        completion(.success(selected))
+    }
+
+    func routeAudioOutput(deviceID: String, requester: ScriptMediaRequester) throws -> String {
+        guard deviceID == selected.deviceID else { throw ScriptAudioOutputError.notFound }
+        routedDeviceIDs.append(deviceID)
+        return selected.routingID
+    }
+
+    func revokeAudioOutputs(for requester: ScriptMediaRequester) {}
 }
 
 private final class TestAudioFrameSource: ScriptMediaRawFrameSource, @unchecked Sendable {
