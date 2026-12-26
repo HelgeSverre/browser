@@ -21,10 +21,7 @@ struct ColumnFragmentSlice: Equatable {
 extension Box {
     /// CSS Multicol 1 §2: a non-replaced block container with a positive `column-count` or non-auto `column-width`.
     var isMultiColumn: Bool {
-        switch display {
-        case "block", "flow-root", "inline-block", "list-item": break
-        default: return false
-        }
+        guard displayKind.isBlockAlignableContainer else { return false }
         guard !isFlex, !isGrid, !isTable, !isReplaced, !usesTextControl, select == nil,
             nativeControlSize == nil
         else { return false }
@@ -153,7 +150,8 @@ extension Engine {
         var current: [Box] = []
         for child in box.children where !child.outOfFlow {
             let isSpanner =
-                child["column-span"].lowercased() == "all" && !child.display.hasPrefix("inline")
+                child["column-span"].lowercased() == "all" && child.displayKind != .inline
+                && !child.displayKind.isInlinePrefixed
                 && child.node.tag != "#text"
             if isSpanner {
                 if !current.isEmpty {
@@ -247,7 +245,7 @@ extension Engine {
     ) -> ColumnSegmentResult {
         // Check whether this segment consists purely of inline/text content.
         let hasBlocks = children.contains {
-            !$0.display.hasPrefix("inline") && $0.node.tag != "#text"
+            !$0.displayKind.isInlinePrefixed && $0.displayKind != .inline && $0.node.tag != "#text"
         }
         if !hasBlocks {
             let lineStart = container.lines.count
@@ -328,7 +326,10 @@ extension Engine {
         var blockChildren: [Box] = []
         var slices: [ColumnSlice] = []
         for child in children {
-            guard !child.display.hasPrefix("inline") && child.node.tag != "#text" else {
+            guard
+                !child.displayKind.isInlinePrefixed && child.displayKind != .inline
+                    && child.node.tag != "#text"
+            else {
                 continue
             }
             let margin = preparedMargin(of: child, available: columnWidth)

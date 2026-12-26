@@ -5,7 +5,7 @@ extension Box {
     /// CSS 2 §9.4.1 and CSS Containment 2 §3. Floats outside such a box cannot shorten its
     /// lines, and its own floats and child margins stay inside it.
     var establishesFormattingContext: Bool {
-        if display != "block" && display != "list-item" { return true }
+        if displayKind != .block && displayKind != .listItem { return true }
         return overflow.scrollable || isReplaced || isFlowButton || hasLayoutContainment
             || isMultiColumn || select != nil || usesTextControl || nativeControlSize != nil
             || node.namespace == .html && ["hr", "fieldset", "img"].contains(node.tag)

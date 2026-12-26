@@ -193,7 +193,7 @@ final class CollapsedBorders {
             let after = line < tracks.count ? line : nil
             // A column group without columns covers several tracks, with one border around them all.
             if let before, let after, let first = tracks[before], let second = tracks[after],
-                first.box === second.box, first.box.display == "table-column-group"
+                first.box === second.box, first.box.displayKind == .tableColumnGroup
             {
                 return
             }

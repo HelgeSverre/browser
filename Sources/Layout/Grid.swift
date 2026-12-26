@@ -424,14 +424,14 @@ extension Engine {
                     available: cellWidth - resolvedMargin.horizontal,
                     used: Double(item.frame.width)
                 )
-            let verticalPosition = BoxAlignment(vertical).position
+            let verticalPosition = BoxAlignment(vertical).kind
             let isFirstBaseline =
                 !autoTop && !autoBottom && !isRowSubgrid && placement.rows.count == 1
-                && (verticalPosition == "baseline" || verticalPosition == "first baseline")
+                && (verticalPosition == .baseline || verticalPosition == .firstBaseline)
                 && rowBaselines[placement.rows.lowerBound].hasFirst
             let isLastBaseline =
                 !autoTop && !autoBottom && !isRowSubgrid && placement.rows.count == 1
-                && verticalPosition == "last baseline"
+                && verticalPosition == .lastBaseline
                 && rowBaselines[placement.rows.lowerBound].hasLast
             let offsetY: Double
             if autoTop || autoBottom || isRowSubgrid {
@@ -932,9 +932,9 @@ extension Engine {
             let autoTop = item["margin-top"] == "auto"
             let autoBottom = item["margin-bottom"] == "auto"
             guard !autoTop, !autoBottom else { continue }
-            let position = BoxAlignment(gridSelf(item, axis: .row, container: box)).position
-            let isFirst = position == "baseline" || position == "first baseline"
-            let isLast = position == "last baseline"
+            let position = BoxAlignment(gridSelf(item, axis: .row, container: box)).kind
+            let isFirst = position == .baseline || position == .firstBaseline
+            let isLast = position == .lastBaseline
             guard isFirst || isLast else { continue }
             let row = range.lowerBound
             if !measuredItems[index] {
@@ -3000,9 +3000,9 @@ extension Engine {
         let alignment = BoxAlignment(value)
         let free = available - used
         if alignment.isSafe, free < 0 { return 0 }
-        switch alignment.position {
-        case "center": return free / 2
-        case "end", "self-end", "flex-end", "right", "bottom", "last baseline": return free
+        switch alignment.kind {
+        case .center: return free / 2
+        case .end, .selfEnd, .flexEnd, .right, .bottom, .lastBaseline: return free
         default: return 0
         }
     }
@@ -3013,7 +3013,7 @@ extension Engine {
         func offset(_ axis: GridAxis, free: Double) -> Double {
             // An overflow position such as `safe` can precede the value.
             let alignment = splitWhitespace(gridSelf(child, axis: axis, container: box).lowercased()).last
-            if axis == .column, box["direction"] == "rtl" {
+            if axis == .column, box.directionKind.isRTL {
                 switch alignment {
                 case "left": return -free
                 case "right": return 0
