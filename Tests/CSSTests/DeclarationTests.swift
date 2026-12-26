@@ -2036,4 +2036,148 @@ struct DeclarationTests {
         let inkComputed = resolved(currentSheet.style(for: Node(tag: "div", attributes: ["class": "ink"])))
         #expect(inkComputed.value(for: "-webkit-tap-highlight-color") == "rgb(0, 128, 0)")
     }
+
+    @Test("core keyword and positive integer properties validate values and preserve earlier declarations")
+    func coreKeywordAndIntegerValidation() {
+        let keywordCases: [(property: String, valid: [String], invalid: [String])] = [
+            (
+                "resize", ["none", "both", "horizontal", "vertical", "block", "inline"],
+                ["auto", "both horizontal"]
+            ),
+            ("table-layout", ["auto", "fixed"], ["collapse", "auto fixed"]),
+            ("empty-cells", ["show", "hide"], ["visible", "none"]),
+            ("caption-side", ["top", "bottom"], ["left", "right", "inline-start"]),
+            ("visibility", ["visible", "hidden", "collapse"], ["none", "auto"]),
+            (
+                "clear", ["none", "left", "right", "both", "inline-start", "inline-end"],
+                ["top", "left right"]
+            ),
+            ("direction", ["ltr", "rtl"], ["auto", "left"]),
+            (
+                "unicode-bidi",
+                ["normal", "embed", "isolate", "bidi-override", "isolate-override", "plaintext"],
+                ["override", "isolate embed"]
+            ),
+            (
+                "white-space-collapse",
+                ["collapse", "discard", "preserve", "preserve-breaks", "preserve-spaces", "break-spaces"],
+                ["nowrap", "normal"]
+            ),
+            ("text-wrap-mode", ["wrap", "nowrap"], ["balance", "pre"]),
+            (
+                "text-wrap-style", ["auto", "balance", "stable", "pretty", "avoid-short-last-line"],
+                ["nowrap", "wrap"]
+            ),
+            (
+                "pointer-events",
+                [
+                    "auto", "none", "visiblePainted", "visibleFill", "visibleStroke", "visible",
+                    "painted", "fill", "stroke", "all", "bounding-box",
+                ],
+                ["hover", "visible painted"]
+            ),
+            ("box-sizing", ["content-box", "border-box"], ["padding-box", "auto"]),
+            (
+                "appearance",
+                [
+                    "none", "auto", "base", "base-select", "textfield", "menulist-button", "button",
+                    "checkbox", "listbox", "menulist", "meter", "progress-bar", "push-button", "radio",
+                    "searchfield", "slider-horizontal", "square-button", "textarea",
+                ],
+                ["bogus", "none auto"]
+            ),
+            ("border-collapse", ["collapse", "separate"], ["none", "hidden"]),
+            ("scroll-behavior", ["auto", "smooth"], ["instant", "none"]),
+            ("scrollbar-width", ["auto", "thin", "none"], ["thick", "2px"]),
+            ("clip-rule", ["nonzero", "evenodd"], ["none", "winding"]),
+        ]
+        for entry in keywordCases {
+            for value in entry.valid {
+                #expect(StyleSheet.supports("\(entry.property): \(value)"), "\(entry.property): \(value)")
+                #expect(
+                    CSSParser.normalizedValue(value.uppercased(), for: entry.property) == value.lowercased(),
+                    "\(entry.property): \(value)"
+                )
+            }
+            for value in entry.invalid {
+                #expect(!StyleSheet.supports("\(entry.property): \(value)"), "\(entry.property): \(value)")
+                let style = StyleSheet(
+                    "div { \(entry.property): \(entry.valid[0]); \(entry.property): \(value); }",
+                    viewportWidth: 800
+                ).style(for: Node(tag: "div"))
+                #expect(
+                    style[entry.property] == entry.valid[0].lowercased(),
+                    "\(entry.property) should keep \(entry.valid[0]) after rejecting \(value)"
+                )
+            }
+        }
+
+        // Multi-token touch-action validation.
+        for valid in [
+            "auto", "none", "manipulation", "pan-x", "pan-left", "pan-right", "pan-y", "pan-up",
+            "pan-down", "pinch-zoom", "pan-x pan-y", "pan-left pan-up pinch-zoom", "pinch-zoom pan-x",
+        ] {
+            #expect(StyleSheet.supports("touch-action: \(valid)"), "touch-action: \(valid)")
+        }
+        #expect(
+            CSSParser.normalizedValue("PAN-LEFT  Pinch-Zoom", for: "touch-action") == "pan-left pinch-zoom"
+        )
+        for invalid in [
+            "", "pan", "auto none", "manipulation pinch-zoom", "pan-x pan-left", "pan-y pan-down",
+            "pinch-zoom pinch-zoom", "none pan-x", "pan-x invalid",
+        ] {
+            #expect(!StyleSheet.supports("touch-action: \(invalid)"), "touch-action: \(invalid)")
+        }
+        let touchStyle = StyleSheet(
+            "div { touch-action: pan-x pinch-zoom; touch-action: pan-x pan-right; }",
+            viewportWidth: 800
+        ).style(for: Node(tag: "div"))
+        #expect(touchStyle["touch-action"] == "pan-x pinch-zoom")
+
+        // Multi-token scrollbar-gutter validation and canonical ordering.
+        for (input, expected) in [
+            ("auto", "auto"),
+            ("stable", "stable"),
+            ("stable both-edges", "stable both-edges"),
+            ("BOTH-EDGES  Stable", "stable both-edges"),
+        ] {
+            #expect(StyleSheet.supports("scrollbar-gutter: \(input)"), "scrollbar-gutter: \(input)")
+            #expect(CSSParser.normalizedValue(input, for: "scrollbar-gutter") == expected)
+        }
+        for invalid in [
+            "", "both-edges", "auto stable", "auto both-edges", "stable stable", "stable both-edges extra",
+        ] {
+            #expect(!StyleSheet.supports("scrollbar-gutter: \(invalid)"), "scrollbar-gutter: \(invalid)")
+        }
+        let gutterStyle = StyleSheet(
+            "div { scrollbar-gutter: stable both-edges; scrollbar-gutter: both-edges; }",
+            viewportWidth: 800
+        ).style(for: Node(tag: "div"))
+        #expect(gutterStyle["scrollbar-gutter"] == "stable both-edges")
+
+        // Positive integer properties: orphans and widows.
+        for property in ["orphans", "widows"] {
+            for (input, expected) in [("1", "1"), ("2", "2"), ("+3", "3"), ("calc(2)", "calc(2)")] {
+                #expect(StyleSheet.supports("\(property): \(input)"), "\(property): \(input)")
+                #expect(CSSParser.normalizedValue(input, for: property) == expected)
+            }
+            // CSS Values 4 §10.9.3: math functions clamp to [1, ∞] rather than failing at parse time.
+            for clamped in ["calc(0)", "calc(-2)"] {
+                #expect(StyleSheet.supports("\(property): \(clamped)"), "\(property): \(clamped)")
+                let style = StyleSheet(
+                    "div { \(property): 3; \(property): \(clamped); }",
+                    viewportWidth: 800
+                ).style(for: Node(tag: "div"))
+                #expect(style[property] == "1", "\(property) should clamp \(clamped) to 1")
+            }
+            for invalid in ["0", "+0", "-0", "-1", "1.5", "2.0", "1e2", "2px", "auto", "none"] {
+                #expect(!StyleSheet.supports("\(property): \(invalid)"), "\(property): \(invalid)")
+                let style = StyleSheet(
+                    "div { \(property): 3; \(property): \(invalid); }",
+                    viewportWidth: 800
+                ).style(for: Node(tag: "div"))
+                #expect(style[property] == "3", "\(property) should keep 3 after rejecting \(invalid)")
+            }
+        }
+    }
 }

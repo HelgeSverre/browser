@@ -290,10 +290,9 @@ enum CSSPropertyValue {
             return normalizedInteger(input)
         case "column-count":
             if input.asciiLowercased == "auto" { return "auto" }
-            guard let count = normalizedInteger(input), count != "0", !count.hasPrefix("-") else {
-                return nil
-            }
-            return count
+            return normalizedPositiveInteger(input)
+        case "orphans", "widows":
+            return normalizedPositiveInteger(input)
         case "column-width":
             if input.asciiLowercased == "auto" { return "auto" }
             if input.utf8.contains(0x28) { return mathFunction(input) }
@@ -527,6 +526,65 @@ enum CSSPropertyValue {
             return normalizedTransform(input)
         case "transform-box":
             return keyword(input, in: ["content-box", "border-box", "fill-box", "stroke-box", "view-box"])
+        case "resize":
+            return keyword(input, in: ["none", "both", "horizontal", "vertical", "block", "inline"])
+        case "table-layout":
+            return keyword(input, in: ["auto", "fixed"])
+        case "empty-cells":
+            return keyword(input, in: ["show", "hide"])
+        case "caption-side":
+            return keyword(input, in: ["top", "bottom"])
+        case "visibility":
+            return keyword(input, in: ["visible", "hidden", "collapse"])
+        case "clear":
+            return keyword(input, in: ["none", "left", "right", "both", "inline-start", "inline-end"])
+        case "direction":
+            return keyword(input, in: ["ltr", "rtl"])
+        case "unicode-bidi":
+            return keyword(
+                input,
+                in: ["normal", "embed", "isolate", "bidi-override", "isolate-override", "plaintext"]
+            )
+        case "white-space-collapse":
+            return keyword(
+                input,
+                in: ["collapse", "discard", "preserve", "preserve-breaks", "preserve-spaces", "break-spaces"]
+            )
+        case "text-wrap-mode":
+            return keyword(input, in: ["wrap", "nowrap"])
+        case "text-wrap-style":
+            return keyword(input, in: ["auto", "balance", "stable", "pretty", "avoid-short-last-line"])
+        case "pointer-events":
+            return keyword(
+                input,
+                in: [
+                    "auto", "none", "visiblepainted", "visiblefill", "visiblestroke", "visible",
+                    "painted", "fill", "stroke", "all", "bounding-box",
+                ]
+            )
+        case "touch-action":
+            return normalizedTouchAction(input)
+        case "box-sizing":
+            return keyword(input, in: ["content-box", "border-box"])
+        case "appearance":
+            return keyword(
+                input,
+                in: [
+                    "none", "auto", "base", "base-select", "textfield", "menulist-button", "button",
+                    "checkbox", "listbox", "menulist", "meter", "progress-bar", "push-button", "radio",
+                    "searchfield", "slider-horizontal", "square-button", "textarea",
+                ]
+            )
+        case "border-collapse":
+            return keyword(input, in: ["collapse", "separate"])
+        case "clip-rule":
+            return keyword(input, in: ["nonzero", "evenodd"])
+        case "scroll-behavior":
+            return keyword(input, in: ["auto", "smooth"])
+        case "scrollbar-width":
+            return keyword(input, in: ["auto", "thin", "none"])
+        case "scrollbar-gutter":
+            return normalizedScrollbarGutter(input)
         case let property where ScrollProperty.applies(to: property):
             return ScrollProperty.normalized(input, for: property)
         case "list-style-type", "list-style-position", "list-style-image":
@@ -600,6 +658,53 @@ enum CSSPropertyValue {
     private static func normalizedInteger(_ input: String) -> String? {
         guard isASCIIInteger(input), let number = cssNumber(input) else { return nil }
         return serialize(number)
+    }
+
+    private static func normalizedPositiveInteger(_ input: String) -> String? {
+        guard let value = normalizedInteger(input), value != "0", !value.hasPrefix("-") else {
+            return nil
+        }
+        return value
+    }
+
+    private static func normalizedTouchAction(_ input: String) -> String? {
+        let tokens = splitWhitespace(input.asciiLowercased)
+        guard !tokens.isEmpty else { return nil }
+        if tokens.count == 1, ["auto", "none", "manipulation"].contains(tokens[0]) {
+            return tokens[0]
+        }
+        var hasHorizontal = false
+        var hasVertical = false
+        var hasPinchZoom = false
+        for token in tokens {
+            switch token {
+            case "pan-x", "pan-left", "pan-right":
+                guard !hasHorizontal else { return nil }
+                hasHorizontal = true
+            case "pan-y", "pan-up", "pan-down":
+                guard !hasVertical else { return nil }
+                hasVertical = true
+            case "pinch-zoom":
+                guard !hasPinchZoom else { return nil }
+                hasPinchZoom = true
+            default:
+                return nil
+            }
+        }
+        return tokens.joined(separator: " ")
+    }
+
+    private static func normalizedScrollbarGutter(_ input: String) -> String? {
+        switch splitWhitespace(input.asciiLowercased) {
+        case ["auto"]:
+            return "auto"
+        case ["stable"]:
+            return "stable"
+        case ["stable", "both-edges"], ["both-edges", "stable"]:
+            return "stable both-edges"
+        default:
+            return nil
+        }
     }
 
     static let flexBasisKeywords: Set<String> = [
