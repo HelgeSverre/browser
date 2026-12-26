@@ -421,4 +421,68 @@ struct GeneratedContentTests {
         }
         #expect(wideImageSizes == [CGSize(width: 16, height: 8)])
     }
+
+    @Test("counter() and counters() support symbols() functional notation")
+    func counterAndCountersWithSymbolsFunction() {
+        #expect(
+            GeneratedContent.serialized("counter(n, symbols(symbolic '*' '†'))", attribute: { _ in nil })
+                == "counter(n, symbols(\"*\" \"†\"))"
+        )
+        #expect(
+            GeneratedContent.serialized(
+                "counters(n, '.', symbols(cyclic 'a,b' 'c)d'))",
+                attribute: { _ in nil }
+            ) == "counters(n, \".\", symbols(cyclic \"a,b\" \"c)d\"))"
+        )
+        #expect(
+            GeneratedContent.serialized("counter(n, symbols(numeric '0'))", attribute: { _ in nil }) == nil
+        )
+        #expect(GeneratedContent.serialized("counter(n, symbols())", attribute: { _ in nil }) == nil)
+
+        let document = HTMLParser.parse(
+            """
+            <div class="neg"><p>x</p></div>
+            <div class="bin"><span class="i"></span><span class="i"></span><span class="i"></span></div>
+            <div class="nest">
+              <div class="s">a<div class="nest"><div class="s">b</div><div class="s">c</div></div></div>
+            </div>
+            <div class="punct"><span class="p"></span><span class="p"></span></div>
+            """
+        )
+        let engine = LayoutEngine(
+            document,
+            css: """
+                body { margin: 0; font: 16px Times }
+                .neg { counter-reset: n -4; }
+                .neg p { counter-increment: n -1; }
+                .neg p::before { content: counter(n, symbols(numeric "0" "1")) "|" counter(n, symbols(fixed "A" "B")); }
+                .bin { counter-reset: b 0; }
+                .bin .i { counter-increment: b 1; }
+                .bin .i::before { content: counter(b, symbols(alphabetic "a" "b")) ","; }
+                .nest { counter-reset: s 0; }
+                .s { counter-increment: s 1; }
+                .s::before { content: counters(s, ".", symbols("*" "†")) ":"; }
+                .punct { counter-reset: p 0; }
+                .p { counter-increment: p 1; }
+                .p::before { content: counter(p, symbols(cyclic "a,b" "c)d")) ";"; }
+                """,
+            viewport: CGSize(width: 400, height: 200),
+            images: [:],
+            fonts: [:]
+        )
+        let texts = engine.paint(scroll: 0).displayList.commands.compactMap { command -> String? in
+            if case .text(let value, _, _, _, _) = command { return value }
+            return nil
+        }.joined()
+        // -5 in binary numeric is "-101", and out-of-range in fixed falls back to decimal "-5".
+        #expect(texts.contains("-101|-5x"))
+        // alphabetic "a" "b" for 1, 2, 3 -> a, b, aa.
+        #expect(texts.contains("a,b,aa,"))
+        // nested counters with default symbolic "*" "†" -> "*", "*.*", "*.†".
+        #expect(texts.contains("*:a"))
+        #expect(texts.contains("*.*:b"))
+        #expect(texts.contains("*.†:c"))
+        // quoted comma and closing paren inside symbols() parse intact.
+        #expect(texts.contains("a,b;c)d;"))
+    }
 }

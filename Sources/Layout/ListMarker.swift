@@ -203,15 +203,11 @@ extension Engine {
                 ? square : cssResourceURLs(in: image).first.flatMap { images[$0.value]?.tileSize(in: square) }
             if let size, size.width > 0, size.height > 0 { return .image(size) }
         }
-        switch ListStyleType(item["list-style-type"]) {
-        case .none: return nil
-        case .string(let string): return string.isEmpty ? nil : .text([.text(string)])
-        case .counter(let name):
-            if sheet.counterStyles[name] == nil, let shape = MarkerShape(rawValue: name) {
-                return .shape(shape)
-            }
-            let counter = GeneratedContent.Item.counter(name: "list-item", separator: nil, style: name)
-            let (prefix, suffix) = CounterStyle.affixes(for: name, custom: sheet.counterStyles)
+        func markerItems(
+            counter: GeneratedContent.Item,
+            prefix: String,
+            suffix: String
+        ) -> [GeneratedContent.Item] {
             // The affixes surround the counter in the direction of the marker, which is isolated.
             // Inside the item, the line places boxes from left to right.
             var items: [GeneratedContent.Item] = []
@@ -224,7 +220,33 @@ extension Engine {
                 items.append(counter)
                 if !suffix.isEmpty { items.append(.text(suffix)) }
             }
-            return .text(items)
+            return items
+        }
+
+        switch ListStyleType(item["list-style-type"]) {
+        case .none: return nil
+        case .string(let string): return string.isEmpty ? nil : .text([.text(string)])
+        case .counter(let name):
+            if sheet.counterStyles[name] == nil, let shape = MarkerShape(rawValue: name) {
+                return .shape(shape)
+            }
+            let counter = GeneratedContent.Item.counter(
+                name: "list-item",
+                separator: nil,
+                style: .named(name)
+            )
+            let (prefix, suffix) = CounterStyle.affixes(for: name, custom: sheet.counterStyles)
+            return .text(markerItems(counter: counter, prefix: prefix, suffix: suffix))
+        case .symbols(let symbols):
+            let counter = GeneratedContent.Item.counter(
+                name: "list-item",
+                separator: nil,
+                style: .symbols(symbols)
+            )
+            let counterStyle = symbols.counterStyle
+            return .text(
+                markerItems(counter: counter, prefix: counterStyle.prefix, suffix: counterStyle.suffix)
+            )
         }
     }
 

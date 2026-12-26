@@ -11,10 +11,24 @@ package enum GeneratedContent {
         case noClose = "no-close-quote"
     }
 
+    enum CounterStyleRef: Equatable {
+        case none
+        case named(String)
+        case symbols(CSSSymbolsFunction)
+
+        var serialized: String {
+            switch self {
+            case .none: "none"
+            case .named(let name): name
+            case .symbols(let fn): fn.serialized
+            }
+        }
+    }
+
     enum Item: Equatable {
         case text(String)
-        /// CSS Lists 3 §4.7. `counters()` has a separator. The style is a name, or `none` for no text.
-        case counter(name: String, separator: String?, style: String)
+        /// CSS Lists 3 §4.7. `counters()` has a separator. The style is a name, `symbols()`, or `none`.
+        case counter(name: String, separator: String?, style: CounterStyleRef)
         /// CSS Generated Content 3 §4.2.
         case quote(Quote)
         /// CSS Generated Content 3 §3.1: `url(...)`, `image-set()`, or CSS gradient function.
@@ -52,9 +66,8 @@ package enum GeneratedContent {
             case .text(let string): return serializedCSSString(string)
             case .counter(let name, let separator, let style):
                 let function = separator == nil ? "counter" : "counters"
-                let arguments =
-                    [name] + (separator.map { [serializedCSSString($0)] } ?? [])
-                    + (style == "decimal" ? [] : [style])
+                let styleArg = style == .named("decimal") ? [] : [style.serialized]
+                let arguments = [name] + (separator.map { [serializedCSSString($0)] } ?? []) + styleArg
                 return "\(function)(\(arguments.joined(separator: ", ")))"
             case .quote(let quote):
                 return quote.rawValue
@@ -350,13 +363,18 @@ package enum GeneratedContent {
                 separator = string
                 skipWhitespace()
             }
-            var style = "decimal"
+            var style: CounterStyleRef = .named("decimal")
             if take(",") {
                 let token = argument()
-                guard let name = token.lowercased() == "none" ? "none" : counterStyleName(token) else {
+                if token.asciiLowercased == "none" {
+                    style = .none
+                } else if let symbols = CSSSymbolsFunction(rawValue: token) {
+                    style = .symbols(symbols)
+                } else if let name = counterStyleName(token) {
+                    style = .named(name)
+                } else {
                     return nil
                 }
-                style = name
             }
             return take(")") ? .counter(name: name, separator: separator, style: style) : nil
         }
@@ -364,7 +382,33 @@ package enum GeneratedContent {
         private mutating func argument() -> String {
             skipWhitespace()
             let start = position
-            while position < input.count, input[position] != ",", input[position] != ")" { position += 1 }
+            var depth = 0
+            while position < input.count {
+                let ch = input[position]
+                if ch == "\"" || ch == "'" {
+                    let quote = ch
+                    position += 1
+                    while position < input.count {
+                        let inner = input[position]
+                        position += 1
+                        if inner == "\\" {
+                            if position < input.count { position += 1 }
+                            continue
+                        }
+                        if inner == quote { break }
+                    }
+                    continue
+                }
+                if ch == "(" {
+                    depth += 1
+                } else if ch == ")" {
+                    if depth == 0 { break }
+                    depth -= 1
+                } else if ch == ",", depth == 0 {
+                    break
+                }
+                position += 1
+            }
             var end = position
             while end > start, input[end - 1].isWhitespace { end -= 1 }
             return String(input[start..<end])
