@@ -18,6 +18,7 @@ public struct StyleSheet: Sendable {
     private let partPseudoElementRules: [String: [String: [SelectorRule]]]
     package private(set) var hasContainerQueries: Bool = false
     package private(set) var hasStartingStyle: Bool = false
+    private var hasTreeCountingFunctions: Bool = false
     package let fontFaces: [FontFaceRule]
     private let fontFeatureValuesRules: [FontFeatureValuesRule]
     package private(set) var fontFeatureValues: CSSFontFeatureValues
@@ -87,6 +88,7 @@ public struct StyleSheet: Sendable {
             result.userActions.formUnion(sheet.userActions)
             if sheet.hasContainerQueries { result.hasContainerQueries = true }
             if sheet.hasStartingStyle { result.hasStartingStyle = true }
+            if sheet.hasTreeCountingFunctions { result.hasTreeCountingFunctions = true }
         }
         return result
     }
@@ -278,6 +280,7 @@ public struct StyleSheet: Sendable {
         partPseudoElementRules = indexed.partPseudo
         hasContainerQueries = indexed.hasContainerQueries
         hasStartingStyle = indexed.hasStartingStyle
+        hasTreeCountingFunctions = indexed.hasTreeCountingFunctions
     }
 
     /// Builds a sheet with an explicit user-agent origin. User-agent normal rules
@@ -396,6 +399,7 @@ public struct StyleSheet: Sendable {
         partPseudoElementRules = indexed.partPseudo
         hasContainerQueries = indexed.hasContainerQueries
         hasStartingStyle = indexed.hasStartingStyle
+        hasTreeCountingFunctions = indexed.hasTreeCountingFunctions
     }
 
     /// `imports` supplies the sheets that `ImportGraph` numbers for the owner.
@@ -706,7 +710,11 @@ public struct StyleSheet: Sendable {
             parentStyle: parentStyle,
             rules: sheet.keyframes,
             registrations: sheet.registeredProperties,
-            element: sheet.elementContext(for: style, inheriting: parentStyle)
+            element: sheet.elementContext(
+                for: style,
+                inheriting: parentStyle,
+                treeCount: matched.treeCount
+            )
         )
         guard !rules.isEmpty else { return ([], []) }
 
@@ -756,6 +764,8 @@ public struct StyleSheet: Sendable {
         fileprivate let presentation: [Declaration]
         fileprivate let isHTMLTable: Bool
         fileprivate let quirksMode: Bool
+        fileprivate let treeCount: CSSTreeCount
+        fileprivate let hasTreeCounting: Bool
         /// The element is collapsed, or the shared index hides it. Rules of the index have no number
         /// among those of the sheet.
         fileprivate var isHidden = false
@@ -767,7 +777,9 @@ public struct StyleSheet: Sendable {
         /// Element-specific declarations and additional scopes need their own cascade.
         package func matchesSameRules(as other: MatchedRules) -> Bool {
             scope == other.scope && isHidden == other.isHidden && isHTMLTable == other.isHTMLTable
-                && quirksMode == other.quirksMode && scopedRules.isEmpty
+                && quirksMode == other.quirksMode
+                && (!hasTreeCounting || treeCount == other.treeCount)
+                && scopedRules.isEmpty
                 && other.scopedRules.isEmpty
                 && inline.isEmpty && other.inline.isEmpty
                 && presentation.isEmpty && other.presentation.isEmpty
@@ -859,7 +871,9 @@ public struct StyleSheet: Sendable {
             inline: pseudoElement == nil ? node.attributeList["style"].map(CSSParser.declarations) ?? [] : [],
             presentation: pseudoElement == nil ? presentationDeclarations(node) : [],
             isHTMLTable: pseudoElement == nil && node.namespace == .html && node.tag == "table",
-            quirksMode: node.nodeDocument?.quirksMode == true
+            quirksMode: node.nodeDocument?.quirksMode == true,
+            treeCount: Self.treeCount(for: node),
+            hasTreeCounting: hasTreeCountingFunctions || (local?.hasTreeCountingFunctions ?? false)
         )
         if !node.hidingReasons.isEmpty {
             result.isHidden = pseudoElement == nil
@@ -1612,7 +1626,8 @@ public struct StyleSheet: Sendable {
                 for: result,
                 inheriting: parent,
                 containers: containers,
-                rootFontSize: rootFontSize
+                rootFontSize: rootFontSize,
+                treeCount: matched.treeCount
             )
             // Compute `color` before registered custom properties so `<color>` values using `currentColor`
             // observe the element's final computed color (e.g. after `light-dark()`).
@@ -1687,11 +1702,20 @@ public struct StyleSheet: Sendable {
         return resolvingFloat(in: result)
     }
 
+    private static func treeCount(for node: Node) -> CSSTreeCount {
+        guard node.isElement,
+            let forward = node.elementSiblingPosition(reversed: false, sameType: false, limit: .max),
+            let reversed = node.elementSiblingPosition(reversed: true, sameType: false, limit: .max)
+        else { return .root }
+        return CSSTreeCount(siblingIndex: Int(forward), siblingCount: Int(forward + reversed - 1))
+    }
+
     private func elementContext(
         for style: ComputedStyle,
         inheriting parent: ComputedStyle,
         containers: [ContainerSnapshot] = [],
-        rootFontSize: Double = 16
+        rootFontSize: Double = 16,
+        treeCount: CSSTreeCount = .root
     ) -> CSSElementContext {
         func lengths(fontSize: Double) -> CSSLength {
             CSSLength(
@@ -1704,7 +1728,10 @@ public struct StyleSheet: Sendable {
         }
         let initial = lengths(fontSize: 16)
         let parentSize = parent["font-size"].flatMap { initial.resolve($0, basis: 16) } ?? 16
-        let size = style["font-size"].flatMap { lengths(fontSize: parentSize).resolve($0, basis: parentSize) }
+        let rawFontSize = style["font-size"].map {
+            CSSMathReduction.replacingTreeCounting(in: $0, with: treeCount)
+        }
+        let size = rawFontSize.flatMap { lengths(fontSize: parentSize).resolve($0, basis: parentSize) }
         let elementSize = size ?? parentSize
         let effectiveRoot = parent.isEmpty ? elementSize : rootFontSize
         let elementLengths = CSSLength(
@@ -1717,7 +1744,8 @@ public struct StyleSheet: Sendable {
         return CSSElementContext(
             lengths: elementLengths,
             isDark: CSSElementContext.usesDarkScheme(style["color-scheme"], prefersDark: prefersDark),
-            inheritedColor: parent["color"]
+            inheritedColor: parent["color"],
+            treeCount: treeCount
         )
     }
 
@@ -1830,6 +1858,7 @@ public struct StyleSheet: Sendable {
         var partPseudo: [String: [String: [SelectorRule]]] = [:]
         var hasContainerQueries = false
         var hasStartingStyle = false
+        var hasTreeCountingFunctions = false
     }
 
     private static func index(
@@ -1841,6 +1870,13 @@ public struct StyleSheet: Sendable {
         for (styleRule, rule) in parsed.enumerated() {
             if !rule.containers.isEmpty { result.hasContainerQueries = true }
             if rule.isStartingStyle { result.hasStartingStyle = true }
+            if !result.hasTreeCountingFunctions,
+                rule.declarations.contains(where: {
+                    CSSMathReduction.containsTreeCountingFunction($0.value)
+                })
+            {
+                result.hasTreeCountingFunctions = true
+            }
             for selector in rule.selectors where !selector.isUnsupported {
                 actions.formUnion(selector.userActions)
                 sourceOrder += 1
