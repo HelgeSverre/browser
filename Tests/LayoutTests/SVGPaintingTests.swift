@@ -1279,6 +1279,26 @@ struct SVGPaintingTests {
         // Cyclic <clipPath> terminates cleanly and still applies valid shape.
         #expect(img.matches(85, 10, Self.lime))
         #expect(img.matches(95, 10, Self.clear))
+
+        // Cyclic <use> with objectBoundingBox clip-path must not overflow the stack.
+        let cyclicUse = try raster(
+            """
+            <defs>
+              <clipPath id="OBB" clipPathUnits="objectBoundingBox">
+                <rect x="0" y="0" width="1" height="0.5"/>
+              </clipPath>
+              <g id="Loop">
+                <rect x="0" y="0" width="20" height="20" fill="red"/>
+                <use href="#Loop" clip-path="url(#OBB)"/>
+              </g>
+            </defs>
+            <use id="u1" href="#u2" clip-path="url(#OBB)"/>
+            <use id="u2" href="#u1"/>
+            <use href="#Loop"/>
+            """,
+            size: CGSize(width: 20, height: 20)
+        )
+        #expect(cyclicUse.matches(10, 5, Self.red))
     }
 
     @Test("inner SVG mask supports top-to-bottom luminance, alpha mode, OBB units, and cycles")

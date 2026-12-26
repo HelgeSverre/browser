@@ -928,15 +928,19 @@ struct SVGRenderer {
         case "path", "rect", "circle", "ellipse", "line", "polyline", "polygon":
             return SVGImage.path(for: node, style: style, lengths: lengths(style))?.boundingBoxOfPath
         case "use":
-            guard let shown = fragment.instance(of: node, style: style, lengths: lengths(style)),
+            guard stack.hasSpace,
+                let shown = fragment.instance(of: node, style: style, lengths: lengths(style)),
                 let target = shown.instance?.target,
-                let targetBox = objectBoundingBox(
-                    of: target,
-                    style: shown.style(of: target, inheriting: style)
-                )
+                !resources.masks.contains(ObjectIdentifier(target)),
+                !resources.filters.contains(ObjectIdentifier(target))
             else { return nil }
+            let targetStyle = shown.style(of: target, inheriting: style)
+            var inner = self
+            inner.fragment = shown
+            guard let targetBox = inner.objectBoundingBox(of: target, style: targetStyle) else { return nil }
+            let targetTransform = shown.elementTransform(of: target, style: targetStyle, viewport: viewport)
             let offset = fragment.offset(style, lengths(style))
-            return targetBox.applying(offset)
+            return targetBox.applying(targetTransform).applying(offset)
         case "image":
             return fragment.imageFrame(of: node, style: style, lengths: lengths(style))
         case "g", "svg", "symbol", "a", "switch":
