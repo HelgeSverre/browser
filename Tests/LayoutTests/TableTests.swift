@@ -1194,10 +1194,79 @@ struct TableTests {
             #"<table><tr><td style="border-right:\#(left)"><b></b><td style="border-left:\#(right)"><b></b></table>"#,
             css: Self.collapse
         )
-        let line = try #require(page.frames("td").first).maxX
-        let color = page.color(x: line - 0.5, y: 0.5)
-        #expect((color == Self.red || color == Self.blue ? color : nil) == expected)
+        let first = try #require(page.frames("td").first)
+        let line = first.maxX
+        // Sample the outer strip of the winning border so `double` gaps at the center are skipped
+        // and 3D beveled styles (`groove`/`ridge`/`inset`/`outset`) match by winning hue.
+        let halfWidth = max(0, first.width - 20)
+        let color = page.color(x: line - max(0.5, halfWidth - 0.5), y: 0.5)
+        let winner: SIMD4<Float>? = color.flatMap { c in
+            c.x > c.z ? Self.red : c.z > c.x ? Self.blue : nil
+        }
+        #expect(winner == expected)
         if expected == nil { #expect(page.frames("td").map(\.width) == [20, 20]) }
+    }
+
+    @Test("Collapsed double, groove, ridge, inset, and outset borders paint distinct strips and shades")
+    func paintsCollapsedBorderStyles() throws {
+        let white = SIMD4<Float>(1, 1, 1, 1)
+        let blueShades = borderShades(for: Self.blue)
+
+        // 6px double: two 2px strips with a 2px transparent gap between them on both axes.
+        let doublePage = Rendering(
+            "<table><tr><td><b></b><td><b></b><tr><td><b></b><td><b></b></table>",
+            css: Self.collapse + "td { border:6px double blue }"
+        )
+        let cells = doublePage.frames("td")
+        let vLine = cells[0].maxX
+        let hLine = cells[0].maxY
+        #expect(doublePage.color(x: vLine - 2.5, y: 10) == Self.blue)
+        #expect(doublePage.color(x: vLine, y: 10) == white)
+        #expect(doublePage.color(x: vLine + 2.5, y: 10) == Self.blue)
+        #expect(doublePage.color(x: 15, y: hLine - 2.5) == Self.blue)
+        #expect(doublePage.color(x: 15, y: hLine) == white)
+        #expect(doublePage.color(x: 15, y: hLine + 2.5) == Self.blue)
+
+        // 2px double (< 3 device px) falls back to a solid fill without a gap.
+        let thinDouble = Rendering(
+            "<table><tr><td><b></b><td><b></b></table>",
+            css: Self.collapse + "td { border:2px double blue }"
+        )
+        let thinLine = try #require(thinDouble.frames("td").first).maxX
+        #expect(thinDouble.color(x: thinLine - 0.5, y: 5) == Self.blue)
+        #expect(thinDouble.color(x: thinLine + 0.5, y: 5) == Self.blue)
+
+        // 3D beveled styles: groove/outset have dark on top/left and light on bottom/right;
+        // ridge/inset have light on top/left and dark on bottom/right (CSS 2.2 §17.6.3).
+        for (style, startExpected, endExpected) in [
+            ("groove", blueShades.dark, blueShades.light),
+            ("outset", blueShades.dark, blueShades.light),
+            ("ridge", blueShades.light, blueShades.dark),
+            ("inset", blueShades.light, blueShades.dark),
+        ] {
+            let page = Rendering(
+                "<table><tr><td><b></b><td><b></b><tr><td><b></b><td><b></b></table>",
+                css: Self.collapse + "td { border:6px \(style) blue }"
+            )
+            let grid = page.frames("td")
+            let x = grid[0].maxX
+            let y = grid[0].maxY
+            #expect(page.color(x: x - 1.5, y: 10) == startExpected)
+            #expect(page.color(x: x + 1.5, y: 10) == endExpected)
+            #expect(page.color(x: 15, y: y - 1.5) == startExpected)
+            #expect(page.color(x: 15, y: y + 1.5) == endExpected)
+            #expect(startExpected != Self.blue && endExpected != Self.blue && startExpected != endExpected)
+        }
+
+        // Black borders still produce distinct light and dark bevel halves.
+        let blackShades = borderShades(for: SIMD4<Float>(0, 0, 0, 1))
+        let blackGroove = Rendering(
+            "<table><tr><td><b></b><td><b></b></table>",
+            css: Self.collapse + "td { border:6px groove black }"
+        )
+        let bx = try #require(blackGroove.frames("td").first).maxX
+        #expect(blackGroove.color(x: bx - 1.5, y: 5) == blackShades.dark)
+        #expect(blackGroove.color(x: bx + 1.5, y: 5) == blackShades.light)
     }
 
     @Test("Rows, sections, columns and the table add their borders to the grid")

@@ -490,7 +490,7 @@ struct BorderSide: Equatable {
 
 /// Derives distinct light and dark shades for `groove`, `ridge`, `inset`, and `outset`,
 /// keeping black, white, and alpha channels visually distinguishable.
-private func borderShades(for color: Color) -> (light: Color, dark: Color) {
+func borderShades(for color: Color) -> (light: Color, dark: Color) {
     let maxChannel = max(color.x, max(color.y, color.z))
     if maxChannel <= 0.1 {
         return (Color(0.5, 0.5, 0.5, color.w), color)
