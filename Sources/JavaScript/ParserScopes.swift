@@ -50,13 +50,14 @@ struct JSDeclaredNames<Use: OptionSet> {
         if index >= 0, entries[index].scope == Int32(scope) { entries[index].uses.subtract(uses) }
     }
 
-    /// Ends the scope whose first entry is at `start`. The scope around it takes over the names that have
-    /// one of the `kept` uses.
-    mutating func endScope(from start: Int, keeping kept: Use = []) {
+    /// Ends the scope whose first entry is at `start`. `passedOn` tells which uses of a name the scope
+    /// around it takes over.
+    @inline(__always)
+    mutating func endScope(from start: Int, passedOn: (Use) -> Use) {
         var end = start
         for index in start..<entries.count {
             let entry = entries[index]
-            let uses = entry.uses.intersection(kept)
+            let uses = passedOn(entry.uses)
             let scope = entry.scope - 1
             if uses.isEmpty {
                 setInnermost(entry.name, to: Int(entry.outer))
@@ -105,6 +106,19 @@ extension JSParser {
         /// A `var` in this block or in a block nested inside it.
         static let variable = BlockUse(rawValue: 8)
         static let catchParameter = BlockUse(rawValue: 16)
+        /// An expression mentions the name. The parser notes this only for functions that it checks.
+        static let mentioned = BlockUse(rawValue: 32)
+
+        /// What the block around one that ends learns about a name.
+        func passedOn(isFunctionTop: Bool) -> BlockUse {
+            guard isFunctionTop else {
+                return intersection(
+                    isDisjoint(with: [.lexical, .function, .catchParameter])
+                        ? [.variable, .mentioned] : .variable
+                )
+            }
+            return self == .mentioned ? .mentioned : []
+        }
     }
 
     /// What a function declares a name as, apart from its blocks.
@@ -122,7 +136,7 @@ extension JSParser {
         let name: JSName
         /// The number of the block.
         let block: Int
-        let node: JSFunctionNode
+        let node: JSFunctionNode?
     }
 
     /// A block that is being parsed. Its number is its index.
@@ -133,7 +147,10 @@ extension JSParser {
         /// How many names and hoisted functions there were before the block.
         let firstName: Int
         let firstHoisted: Int
-        var declarations = JSDeclarations()
+        /// The declarations of the tree, if the parser builds one.
+        var declarations: JSDeclarations?
+        /// Whether a statement of the block itself declares a resource.
+        var declaresResource = false
     }
 
     /// Declaration and control-flow state of the function, or script, that is being parsed.
@@ -149,6 +166,8 @@ extension JSParser {
         var allowsYield = false
         var usesArguments = false
         var usesDirectEval = false
+        /// A checked function inside of this one, or code in a class, calls `eval` directly.
+        var isOpen = false
         var usesThis = false
         var usesFunctionObject = false
         /// The body has its own `"use strict"` directive.
@@ -165,6 +184,14 @@ extension JSParser {
         var varNames: [JSName] = []
         var hoisted: [HoistedFunction] = []
         var parameters: [JSName] = []
+        var parameterCount = 0
+        var hasRestParameter = false
+        /// The parameter list has nothing but names.
+        var hasSimpleParameters = true
+        /// The value of the `length` property.
+        var length = 0
+        /// The grammar rejects equal names of parameters even in sloppy code.
+        var needsDistinctParameters = false
         /// The first parameter with the name of one before it.
         var repeatedParameter: JSName?
         var labels: [(name: JSName, isLoop: Bool)] = []
@@ -179,6 +206,27 @@ extension JSParser {
             self.isFunction = isFunction
             self.depth = depth
         }
+
+        /// What the code around the function has to know.
+        var flags: JSFunctionSummary.Flags {
+            var flags: JSFunctionSummary.Flags = []
+            if strict { flags.insert(.strict) }
+            if usesArguments { flags.insert(.usesArguments) }
+            if usesDirectEval { flags.insert(.usesDirectEval) }
+            if usesDirectEval || isOpen { flags.insert(.isOpen) }
+            if usesThis { flags.insert(.usesThis) }
+            if usesFunctionObject { flags.insert(.usesFunctionObject) }
+            if hasSimpleParameters { flags.insert(.hasSimpleParameters) }
+            return flags
+        }
+
+        /// An arrow function uses these of the function around it.
+        func noteArrow(_ flags: JSFunctionSummary.Flags) {
+            if flags.contains(.usesArguments) { usesArguments = true }
+            if flags.contains(.usesDirectEval) { usesDirectEval = true }
+            if flags.contains(.usesThis) { usesThis = true }
+            if flags.contains(.usesFunctionObject) { usesFunctionObject = true }
+        }
     }
 
     // MARK: Blocks
@@ -189,7 +237,8 @@ extension JSParser {
                 isFunctionTop: isFunctionTop,
                 catchIsSimple: catchIsSimple,
                 firstName: blockNames.count,
-                firstHoisted: state.hoisted.count
+                firstHoisted: state.hoisted.count,
+                declarations: isBuilding ? JSDeclarations() : nil
             )
         )
         for name in catchParameters {
@@ -199,10 +248,16 @@ extension JSParser {
 
     /// Ends the innermost block and returns what it declares.
     @discardableResult
-    func endBlock() -> JSDeclarations {
+    func endBlock() -> JSDeclarations? {
         let block = blocks.removeLast()
-        blockNames.endScope(from: block.firstName, keeping: block.isFunctionTop ? [] : .variable)
+        blockNames.endScope(from: block.firstName) { $0.passedOn(isFunctionTop: block.isFunctionTop) }
         return block.declarations
+    }
+
+    /// Notes that an expression mentions a name, which can come from outside of a checked function.
+    @inline(__always)
+    func mention(_ name: JSName) {
+        if !isBuilding { blockNames.declare(name, as: .mentioned, in: blocks.count - 1) }
     }
 
     /// Whether only one block of the function or program is open.
@@ -219,8 +274,14 @@ extension JSParser {
         beginBlock(isFunctionTop: isFunctionTop)
     }
 
-    func endBody() -> JSDeclarations {
-        functionNames.endScope(from: state.firstName)
+    func endBody() -> JSDeclarations? {
+        if !isBuilding {
+            // The body knows such a function only as a name of the block with its declaration.
+            for hoisted in state.hoisted {
+                blockNames.declare(hoisted.name, as: .variable, in: blocks.count - 1)
+            }
+        }
+        functionNames.endScope(from: state.firstName) { _ in [] }
         return endBlock()
     }
 
@@ -272,18 +333,15 @@ extension JSParser {
     func declareLexical(_ name: JSName, isConstant: Bool) throws {
         guard name != .let else { throw JSSyntaxFailure("'let' cannot be a lexically bound name") }
         let number = blocks.count - 1
-        guard blockNames.uses(of: name, in: number).isEmpty,
+        guard blockNames.uses(of: name, in: number).isSubset(of: .mentioned),
             !blocks[number].isFunctionTop
                 || !functionNames.uses(of: name, in: state.depth).contains(.parameter)
         else { throw alreadyDeclared(name) }
         if state.hoisted.count > blocks[number].firstHoisted { dropHoisted(name, in: number) }
         blockNames.declare(name, as: .lexical, in: number)
-        blocks[number].declarations.lexicals.append(
-            JSLexicalName(
-                name: names[name],
-                isConstant: isConstant,
-                layout: blocks[number].declarations.layout
-            )
+        guard let layout = blocks[number].declarations?.layout else { return }
+        blocks[number].declarations?.lexicals.append(
+            JSLexicalName(name: names[name], isConstant: isConstant, layout: layout)
         )
     }
 
@@ -293,7 +351,7 @@ extension JSParser {
         let first = blocks[block].firstHoisted
         for index in (first..<state.hoisted.count).reversed()
         where state.hoisted[index].name == name && state.hoisted[index].block > block {
-            state.hoisted[index].node.hoistsToVarScope = false
+            state.hoisted[index].node?.hoistsToVarScope = false
             state.hoisted.remove(at: index)
         }
         let uses = functionNames.uses(of: name, in: state.depth)
@@ -305,14 +363,16 @@ extension JSParser {
         }
     }
 
-    func declareFunction(_ node: JSFunctionNode, name: JSName) throws {
+    /// Declares a function, whose tree is `node` if the parser builds one. `isPlain` tells it from async
+    /// functions and generators.
+    func declareFunction(_ node: JSFunctionNode?, name: JSName, isPlain: Bool) throws {
         let number = blocks.count - 1
         let uses = blockNames.uses(of: name, in: number)
         if blocks[number].isFunctionTop {
             guard !uses.contains(.lexical) else { throw alreadyDeclared(name) }
             blockNames.declare(name, as: [.variable, .function], in: number)
         } else {
-            let isLexical = state.strict || node.isAsync || node.isGenerator
+            let isLexical = state.strict || !isPlain
             guard uses.isDisjoint(with: [.lexical, .variable, .catchParameter]),
                 !uses.contains(.function) || !isLexical && !uses.contains(.lexicalFunction)
             else { throw alreadyDeclared(name) }
@@ -323,13 +383,13 @@ extension JSParser {
             if !isLexical, !conflictsWithVariable(name, from: outer, functions: false),
                 !functionNames.uses(of: name, in: state.depth).contains(.parameter)
             {
-                node.hoistsToVarScope = true
+                node?.hoistsToVarScope = true
                 state.hoisted.append(HoistedFunction(name: name, block: number, node: node))
                 let old = functionNames.declare(name, as: .variable, in: state.depth)
                 if !old.contains(.variable) { state.varNames.append(name) }
             }
         }
-        blocks[number].declarations.functions.append(node)
+        if let node { blocks[number].declarations?.functions.append(node) }
     }
 
     private func outerIndex(of name: JSName) -> Int {

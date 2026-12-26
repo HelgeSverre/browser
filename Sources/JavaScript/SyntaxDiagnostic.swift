@@ -12,7 +12,7 @@ package struct JSSyntaxDiagnostic: Error, CustomStringConvertible {
     }
 }
 
-/// Finds the line and column of any offset of a source.
+/// Finds the line and column of any offset of a source, which has to live as long.
 final class JSParseLocations {
     /// A place whose line and column are known. The bytes from here to the next mark are ASCII, or few.
     private struct Mark {
@@ -22,7 +22,8 @@ final class JSParseLocations {
         let isASCII: Bool
     }
 
-    private let source: JSSourceText
+    private let bytes: UnsafePointer<UInt8>
+    private let count: Int
     private let start: JSSourcePosition
     private lazy var marks = findMarks()
     /// The mark in front of the offset that was looked up last. Most lookups stay near it.
@@ -30,7 +31,8 @@ final class JSParseLocations {
 
     init(_ start: JSSourcePosition, source: JSSourceText) {
         self.start = start
-        self.source = source
+        bytes = source.bytes
+        count = source.count
     }
 
     subscript(offset: Int) -> JSSourcePosition {
@@ -57,7 +59,7 @@ final class JSParseLocations {
     /// The length of a range in UTF-16 code units.
     private func width(of range: Range<Int>) -> Int {
         range.reduce(0) { width, offset in
-            let byte = source.bytes[offset]
+            let byte = bytes[offset]
             return byte & 0xC0 == 0x80 ? width : width + (byte >= 0xF0 ? 2 : 1)
         }
     }
@@ -65,7 +67,6 @@ final class JSParseLocations {
     /// Marks the start of each line. Text outside of ASCII gets a mark in front of it and one behind each
     /// stretch, so that no lookup has far to count.
     private func findMarks() -> [Mark] {
-        let bytes = source.bytes
         var mark = Mark(offset: 0, line: start.line, column: start.column, isASCII: true)
         var marks: [Mark] = []
         func begin(at offset: Int, line: Int, column: Int, isASCII: Bool) {
@@ -73,7 +74,11 @@ final class JSParseLocations {
             mark = Mark(offset: offset, line: line, column: column, isASCII: isASCII)
         }
         var offset = 0
-        while offset < source.count {
+        while offset < count {
+            if mark.isASCII, Self.isPlain(bytes + offset) {
+                offset += 8
+                continue
+            }
             let byte = bytes[offset]
             if byte == 0x0A || byte == 0x0D {
                 offset += byte == 0x0D && bytes[offset + 1] == 0x0A ? 2 : 1
@@ -81,7 +86,7 @@ final class JSParseLocations {
             } else if byte < 0x80 {
                 offset += 1
             } else {
-                let (scalar, next) = source.scalar(at: offset)
+                let (scalar, next) = JSSourceText.scalar(bytes, at: offset)
                 if JSLexer.isLineTerminator(scalar) {
                     begin(at: next, line: mark.line + 1, column: 1, isASCII: true)
                 } else if mark.isASCII {
@@ -99,8 +104,16 @@ final class JSParseLocations {
         return marks
     }
 
+    /// Whether eight bytes are ASCII without a line terminator. They are if none is below 0x0E, which
+    /// takes a tab for a line terminator too.
+    @inline(__always)
+    private static func isPlain(_ bytes: UnsafePointer<UInt8>) -> Bool {
+        let word = UnsafeRawPointer(bytes).loadUnaligned(as: UInt64.self)
+        return ((word &- 0x0E0E_0E0E_0E0E_0E0E) | word) & 0x8080_8080_8080_8080 == 0
+    }
+
     func diagnostic(_ failure: JSSyntaxFailure) -> JSSyntaxDiagnostic {
-        let position = self[failure.sourceOffset ?? source.count]
+        let position = self[failure.sourceOffset ?? count]
         return JSSyntaxDiagnostic(
             sourceName: position.address,
             line: position.line,

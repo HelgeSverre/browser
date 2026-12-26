@@ -24,7 +24,8 @@ extension JSParser {
             if inPrologue, kind == .string {
                 let start = index
                 let token = current
-                statements.append(try statement(.list))
+                let result = try statement(.list)
+                if isBuilding { statements.append(result) }
                 let endsStatement =
                     index == start + 1 || (index == start + 2 && previous.kind == .semicolon)
                 if endsStatement {
@@ -42,7 +43,8 @@ extension JSParser {
                 continue
             }
             inPrologue = false
-            statements.append(try statement(.list))
+            let result = try statement(.list)
+            if isBuilding { statements.append(result) }
         }
         return statements
     }
@@ -50,7 +52,7 @@ extension JSParser {
     private func statement(_ position: Position) throws -> JSStatement {
         let start = current.range.lowerBound
         let result = try recursing { try unguardedStatement(position) }
-        guard let sourcePositions else { return result }
+        guard isBuilding, let sourcePositions else { return result }
         switch result {
         case .throw, .expression, .return, .variable, .classDeclaration, .while, .doWhile, .for, .forIn:
             return .located(sourcePositions[start], result)
@@ -71,7 +73,7 @@ extension JSParser {
             return .empty
         case .leftBrace:
             advance()
-            return .block(try block())
+            return try block().map { .block($0) } ?? .empty
         case .var: return try variableStatement(.var)
         case .const:
             guard position == .list else { throw JSSyntaxFailure("a declaration cannot be a statement body") }
@@ -88,7 +90,7 @@ extension JSParser {
         case .import where peek().kind == .leftParenthesis || peek().kind == .dot:
             let value = try expression()
             try consumeSemicolon()
-            return .expression(value)
+            return made(.expression(value.tree))
         case .import, .export:
             guard goal == .module, !state.isFunction, position == .list, isAtTopLevel else {
                 throw JSSyntaxFailure("module declarations must be at the top level of a module")
@@ -103,7 +105,8 @@ extension JSParser {
             try expect(.leftParenthesis)
             let condition = try expression()
             try expect(.rightParenthesis)
-            return .while(condition, try loopBody())
+            let body = try loopBody()
+            return made(.while(condition.tree, body))
         case .do:
             advance()
             let body = try loopBody()
@@ -112,7 +115,7 @@ extension JSParser {
             let condition = try expression()
             try expect(.rightParenthesis)
             _ = consume(.semicolon)
-            return .doWhile(body, condition)
+            return made(.doWhile(body, condition.tree))
         case .for: return try forStatement()
         case .break, .continue: return try jumpStatement()
         case .throw:
@@ -120,7 +123,7 @@ extension JSParser {
             guard !current.newlineBefore else { throw JSSyntaxFailure("line break after 'throw'") }
             let value = try expression()
             try consumeSemicolon()
-            return .throw(value)
+            return made(.throw(value.tree))
         case .try: return try tryStatement()
         case .switch: return try switchStatement()
         case .with:
@@ -129,7 +132,8 @@ extension JSParser {
             try expect(.leftParenthesis)
             let object = try expression()
             try expect(.rightParenthesis)
-            return .with(object, try statement(.body))
+            let body = try statement(.body)
+            return made(.with(object.tree, body))
         case .debugger:
             advance()
             try consumeSemicolon()
@@ -139,16 +143,23 @@ extension JSParser {
         default:
             let value = try expression()
             try consumeSemicolon()
-            return .expression(value)
+            return made(.expression(value.tree))
         }
     }
 
-    func block(catchParameters: [JSName] = [], catchIsSimple: Bool = true) throws -> JSBlockNode {
+    /// The tree of a statement, if the parser builds one.
+    @inline(__always)
+    private func made(_ statement: @autoclosure () -> JSStatement) -> JSStatement {
+        isBuilding ? statement() : .empty
+    }
+
+    func block(catchParameters: [JSName] = [], catchIsSimple: Bool = true) throws -> JSBlockNode? {
         try recursing {
             beginBlock(catchParameters: catchParameters, catchIsSimple: catchIsSimple)
             let statements = try statementList(directives: false, until: .brace)
             advance()
-            return JSBlockNode(statements: statements, declarations: endBlock())
+            guard let declarations = endBlock() else { return nil }
+            return JSBlockNode(statements: statements, declarations: declarations)
         }
     }
 
@@ -161,10 +172,10 @@ extension JSParser {
         if kind != .semicolon, kind != .rightBrace, kind != .eof, !current.newlineBefore {
             let operand = try expression()
             // Async generator return expressions await inside the enclosing try/finally.
-            value = state.isAsync && state.isGenerator ? .await(operand) : operand
+            if isBuilding { value = state.isAsync && state.isGenerator ? .await(operand.tree) : operand.tree }
         }
         try consumeSemicolon()
-        return .return(value)
+        return made(.return(value))
     }
 
     /// Both words remain identifiers in expressions. In a for-of head, `using of`
@@ -188,15 +199,26 @@ extension JSParser {
 
     func variableStatement(_ kind: JSVariableKind) throws -> JSStatement {
         advance()
-        let declarators = try variableDeclarations(kind, allowIn: true)
+        if kind.isResource { blocks[blocks.count - 1].declaresResource = true }
+        let declarators = try variableDeclarations(kind, allowIn: true).trees
         try consumeSemicolon()
-        return .variable(kind, declarators)
+        return made(.variable(kind, declarators))
+    }
+
+    /// The bindings of one declaration.
+    private struct Declarators {
+        var trees: [JSVariableDeclarator] = []
+        var count = 0
+        var firstIsPattern = false
+        var hasInitializer = false
+        /// A pattern or a constant has none, which only the head of an iteration allows.
+        var lacksInitializer = false
     }
 
     private func variableDeclarations(_ kind: JSVariableKind, allowIn: Bool, inForHead: Bool = false) throws
-        -> [JSVariableDeclarator]
+        -> Declarators
     {
-        var declarators: [JSVariableDeclarator] = []
+        var declarators = Declarators()
         repeat {
             if kind.isResource, self.kind == .leftBrace || self.kind == .leftBracket {
                 throw JSSyntaxFailure("a resource binding must be an identifier")
@@ -208,49 +230,69 @@ extension JSParser {
                     try self.declareLexical(name, isConstant: kind.isConstant)
                 }
             }
-            var name = ""
-            if case .target(.identifier(let identifier)) = pattern { name = identifier.name }
-            var initializer: JSExpression?
+            let name = pattern.name
+            var initializer: Operand?
             if consume(.assign) {
                 initializer = try assignment(allowIn: allowIn)
-                if !name.isEmpty { initializer?.inferName(name) }
-            } else if kind.isConstant || name.isEmpty, !inForHead {
-                throw JSSyntaxFailure("missing initializer in a declaration")
+                declarators.hasInitializer = true
+            } else if kind.isConstant || name == nil {
+                guard inForHead else { throw JSSyntaxFailure("missing initializer in a declaration") }
+                declarators.lacksInitializer = true
             }
-            declarators.append(
+            if declarators.count == 0 { declarators.firstIsPattern = name == nil }
+            declarators.count += 1
+            guard isBuilding else { continue }
+            if let name { initializer?.tree.inferName(names[name]) }
+            declarators.trees.append(
                 JSVariableDeclarator(
-                    name: name,
-                    packed: name.isEmpty ? nil : name.packedASCII,
-                    pattern: name.isEmpty ? pattern : nil,
-                    initializer: initializer
+                    name: name.map { names[$0] } ?? "",
+                    packed: name.flatMap { names.packed($0) },
+                    pattern: name == nil ? pattern.tree : nil,
+                    initializer: initializer?.tree
                 )
             )
         } while consume(.comma)
         return declarators
     }
 
+    /// A pattern that has been read, or an element of one with its default.
+    struct Binding<Tree> {
+        /// The name that is all of the pattern.
+        let name: JSName?
+        var hasInitializer = false
+        /// Without a meaning in functions that the parser only checks.
+        let tree: Tree
+    }
+
+    nonisolated(unsafe) private static let noPattern = JSPattern.target(.this)
+
+    private func binding(_ name: JSName? = nil, _ tree: @autoclosure () -> JSPattern) -> Binding<JSPattern> {
+        Binding(name: name, tree: isBuilding ? tree() : Self.noPattern)
+    }
+
     /// Parses a binding pattern and reports each name it binds to `declare`.
-    func bindingPattern(_ declare: (JSName) throws -> Void) throws -> JSPattern {
+    func bindingPattern(_ declare: (JSName) throws -> Void) throws -> Binding<JSPattern> {
         try recursing {
             if consume(.leftBracket) {
                 var elements: [JSPatternElement?] = []
                 var rest: JSPattern?
                 while !consume(.rightBracket) {
                     if consume(.comma) {
-                        elements.append(nil)
+                        if isBuilding { elements.append(nil) }
                         continue
                     }
                     if consume(.ellipsis) {
-                        rest = try bindingPattern(declare)
+                        rest = try bindingPattern(declare).tree
                         guard consume(.rightBracket) else {
                             throw JSSyntaxFailure("a rest element must be last")
                         }
                         break
                     }
-                    elements.append(try bindingElement(declare))
+                    let element = try bindingElement(declare)
+                    if isBuilding { elements.append(element.tree) }
                     if kind != .rightBracket { try expect(.comma) }
                 }
-                return .array(elements, rest: rest)
+                return binding(nil, .array(elements, rest: rest))
             }
             if consume(.leftBrace) {
                 var properties: [JSPatternProperty] = []
@@ -259,67 +301,64 @@ extension JSParser {
                     if consume(.ellipsis) {
                         let name = try bindingIdentifier()
                         try declare(name)
-                        rest = .target(identifierExpression(name))
+                        if isBuilding { rest = .target(identifierExpression(name)) }
                         guard consume(.rightBrace) else {
                             throw JSSyntaxFailure("a rest element must be last")
                         }
                         break
                     }
                     let keyToken = current
-                    let (key, _) = try propertyKey()
+                    let key = try propertyKey()
                     if consume(.colon) {
-                        properties.append(JSPatternProperty(key: key, element: try bindingElement(declare)))
+                        let element = try bindingElement(declare)
+                        if isBuilding {
+                            properties.append(JSPatternProperty(key: key.tree, element: element.tree))
+                        }
                     } else {
                         guard keyToken.kind == .identifier else { throw JSSyntaxFailure("expected ':'") }
                         let name = keyToken.name
                         try checkIdentifier(keyToken)
                         try checkBindingName(name)
                         try declare(name)
-                        var initializer: JSExpression?
-                        if consume(.assign) {
-                            initializer = try assignment()
-                            initializer?.inferName(names[name])
-                        }
-                        properties.append(
-                            JSPatternProperty(
-                                key: key,
-                                element: JSPatternElement(
-                                    pattern: .target(identifierExpression(name)),
-                                    initializer: initializer
-                                )
+                        let initializer = consume(.assign) ? try assignment() : nil
+                        if isBuilding {
+                            initializer?.tree.inferName(names[name])
+                            let element = JSPatternElement(
+                                pattern: .target(identifierExpression(name)),
+                                initializer: initializer?.tree
                             )
-                        )
+                            properties.append(JSPatternProperty(key: key.tree, element: element))
+                        }
                     }
                     if kind != .rightBrace { try expect(.comma) }
                 }
-                return .object(properties, rest: rest)
+                return binding(nil, .object(properties, rest: rest))
             }
             let name = try bindingIdentifier()
             try declare(name)
-            return .target(identifierExpression(name))
+            return binding(name, .target(identifierExpression(name)))
         }
     }
 
-    func bindingElement(_ declare: (JSName) throws -> Void) throws -> JSPatternElement {
+    func bindingElement(_ declare: (JSName) throws -> Void) throws -> Binding<JSPatternElement> {
         let pattern = try bindingPattern(declare)
-        var initializer: JSExpression?
-        if consume(.assign) {
-            initializer = try assignment()
-            if case .target(.identifier(let identifier)) = pattern { initializer?.inferName(identifier.name) }
-        }
-        return JSPatternElement(pattern: pattern, initializer: initializer)
+        let initializer = consume(.assign) ? try assignment() : nil
+        if isBuilding, let name = pattern.name { initializer?.tree.inferName(names[name]) }
+        return Binding(
+            name: pattern.name,
+            hasInitializer: initializer != nil,
+            tree: JSPatternElement(pattern: pattern.tree, initializer: initializer?.tree)
+        )
     }
 
-    /// Reinterprets an array or object literal as an assignment pattern.
+    /// Reinterprets an array or object literal as an assignment pattern. The literal has been checked.
     private func toPattern(_ expression: JSExpression) throws -> JSPattern {
         try recursing { try unguardedPattern(expression) }
     }
 
     private func unguardedPattern(_ expression: JSExpression) throws -> JSPattern {
         switch expression {
-        case .identifier, .member, .superMember, .privateMember:
-            try checkTarget(expression)
-            return .target(expression)
+        case .identifier, .member, .superMember, .privateMember: return .target(expression)
         case .array(let values):
             var elements: [JSPatternElement?] = []
             var rest: JSPattern?
@@ -370,15 +409,16 @@ extension JSParser {
     }
 
     /// The target of an assignment or of a `for-in` or `for-of` head that began at the offset `start`.
-    func assignmentPattern(_ expression: JSExpression, from start: Int) throws -> JSPattern {
-        switch expression {
+    func assignmentPattern(_ value: Operand, from start: Int) throws -> JSPattern {
+        switch value.shape {
         case .array, .object:
             guard !isParenthesized(from: start) else { throw JSSyntaxFailure("invalid assignment target") }
-            if let error = takeLiteralErrors(from: start)?.pattern { throw JSSyntaxFailure(error) }
-            return try toPattern(expression)
+            let error = takeLiteralErrors(from: start)?.pattern ?? literalTargetError
+            if let error { throw JSSyntaxFailure(error) }
+            return isBuilding ? try toPattern(value.tree) : Self.noPattern
         default:
-            try checkTarget(expression)
-            return .target(expression)
+            try checkTarget(value)
+            return isBuilding ? .target(value.tree) : Self.noPattern
         }
     }
 
@@ -414,9 +454,13 @@ extension JSParser {
                 isAsync: isAsync,
                 isGenerator: isGenerator
             )
-            if name == nil { node.inferredName = "default" }
-            try declareFunction(node, name: name ?? names.intern(node.declarationName))
-            return .function(node)
+            if name == nil { node?.inferredName = "default" }
+            try declareFunction(
+                node,
+                name: name ?? names.intern("*default*"),
+                isPlain: !isAsync && !isGenerator
+            )
+            return node.map { .function($0) } ?? .empty
         case .ifBody:
             guard !state.strict else {
                 throw JSSyntaxFailure("a function declaration cannot be a statement body in strict mode code")
@@ -429,8 +473,9 @@ extension JSParser {
                 isAsync: isAsync,
                 isGenerator: isGenerator
             )
-            if let name { try declareFunction(node, name: name) }
-            return .block(JSBlockNode(statements: [.function(node)], declarations: endBlock()))
+            if let name { try declareFunction(node, name: name, isPlain: true) }
+            guard let node, let declarations = endBlock() else { return .empty }
+            return .block(JSBlockNode(statements: [.function(node)], declarations: declarations))
         case .body: throw JSSyntaxFailure("a function declaration cannot be a statement body")
         }
     }
@@ -444,7 +489,8 @@ extension JSParser {
             try expect(.leftParenthesis)
             let condition = try expression()
             try expect(.rightParenthesis)
-            arms.append((condition, try statement(.ifBody)))
+            let consequent = try statement(.ifBody)
+            if isBuilding { arms.append((condition.tree, consequent)) }
             guard consume(.else) else { break }
             if kind == .if { continue }
             alternative = try statement(.ifBody)
@@ -481,13 +527,15 @@ extension JSParser {
             advance()
             let object = iteration == .in ? try expression() : try assignment()
             try expect(.rightParenthesis)
+            let body = try loopBody()
+            guard let layout = blocks[head].declarations?.layout else { return .empty }
             return .forIn(
                 kind: kind,
                 target: target,
-                object: object,
-                body: try loopBody(),
+                object: object.tree,
+                body: body,
                 iteration: iteration,
-                layout: blocks[head].declarations.layout
+                layout: layout
             )
         }
 
@@ -507,24 +555,23 @@ extension JSParser {
                 guard declarators.count == 1 else {
                     throw JSSyntaxFailure("a for-in or for-of head declares exactly one binding")
                 }
-                let hasInitializer = declarators[0].initializer != nil
                 guard
-                    !hasInitializer
-                        || (iteration == .in && kind == .var && !state.strict
-                            && declarators[0].pattern == nil)
+                    !declarators.hasInitializer
+                        || (iteration == .in && kind == .var && !state.strict && !declarators.firstIsPattern)
                 else { throw JSSyntaxFailure("a for-in or for-of declaration cannot have an initializer") }
-                let target = declarators[0].pattern ?? .target(.identifier(JSIdentifier(declarators[0].name)))
+                let first = declarators.trees.first
+                let target =
+                    first.map { $0.pattern ?? .target(.identifier(JSIdentifier($0.name))) } ?? Self.noPattern
                 let loop = try iterationLoop(iteration, kind: kind, target: target)
-                guard hasInitializer else { return loop }
-                return .block(JSBlockNode(statements: [.variable(.var, declarators), loop]))
+                guard isBuilding, declarators.hasInitializer else { return loop }
+                return .block(JSBlockNode(statements: [.variable(.var, declarators.trees), loop]))
             }
-            if declarators.contains(where: { $0.initializer == nil && (kind.isConstant || $0.pattern != nil) }
-            ) {
+            if declarators.lacksInitializer {
                 throw JSSyntaxFailure("missing initializer in a declaration")
             }
             try expect(.semicolon)
-            initializer = .variable(kind, declarators)
-            if kind != .var { perIteration = blocks[head].declarations.lexicals }
+            initializer = made(.variable(kind, declarators.trees))
+            if kind != .var { perIteration = blocks[head].declarations?.lexicals ?? [] }
         } else {
             let start = current
             let startIndex = index
@@ -540,13 +587,14 @@ extension JSParser {
                 return try iterationLoop(iteration, kind: nil, target: target)
             }
             try expect(.semicolon)
-            initializer = .expression(value)
+            initializer = made(.expression(value.tree))
         }
-        let test = kind == .semicolon ? nil : try expression()
+        let test = kind == .semicolon ? nil : try expression().tree
         try expect(.semicolon)
-        let update = kind == .rightParenthesis ? nil : try expression()
+        let update = kind == .rightParenthesis ? nil : try expression().tree
         try expect(.rightParenthesis)
         let body = try loopBody()
+        guard isBuilding else { return .empty }
         let capturesPerIteration =
             !perIteration.isEmpty
             && (initializer?.createsClosure == true || test?.createsClosure == true
@@ -564,7 +612,7 @@ extension JSParser {
     private func jumpStatement() throws -> JSStatement {
         let isBreak = kind == .break
         advance()
-        var label: JSString?
+        var label: JSName?
         if kind == .identifier, !current.newlineBefore {
             let name = current.name
             guard let target = state.labels.last(where: { $0.name == name }) else {
@@ -573,7 +621,7 @@ extension JSParser {
             guard isBreak || target.isLoop else {
                 throw JSSyntaxFailure("'continue' must target an iteration statement")
             }
-            label = JSString(names[name])
+            label = name
             advance()
         } else if isBreak {
             guard state.loopDepth + state.switchDepth > 0 else {
@@ -583,7 +631,8 @@ extension JSParser {
             guard state.loopDepth > 0 else { throw JSSyntaxFailure("'continue' outside a loop") }
         }
         try consumeSemicolon()
-        return isBreak ? .break(label) : .continue(label)
+        let target = label.map { names.string($0) }
+        return isBreak ? made(.break(target)) : made(.continue(target))
     }
 
     /// Parses a statement with all of its labels, which share the kind of the statement.
@@ -607,16 +656,20 @@ extension JSParser {
         // so a labelled function cannot be the body of an `if`, a loop or a `with`.
         let isListItem = position == .list || position == .labelledItem
         let result = try statement(isListItem ? .labelledItem : .body)
-        return state.labels[first...].reversed().reduce(result) { .labeled(JSString(names[$1.name]), $0) }
+        guard isBuilding else { return .empty }
+        return state.labels[first...].reversed().reduce(result) { .labeled(names.string($1.name), $0) }
     }
 
     private func tryStatement() throws -> JSStatement {
         advance()
         try expect(.leftBrace)
         let body = try block()
-        var parameter: JSPattern?
+        var parameter: Binding<JSPattern>?
         var handler: JSBlockNode?
         var finalizer: JSBlockNode?
+        guard kind == .catch || kind == .finally else {
+            throw JSSyntaxFailure("expected 'catch' or 'finally'")
+        }
         if consume(.catch) {
             var names: [JSName] = []
             if consume(.leftParenthesis) {
@@ -627,16 +680,17 @@ extension JSParser {
                 try expect(.rightParenthesis)
             }
             try expect(.leftBrace)
-            handler = try block(catchParameters: names, catchIsSimple: parameter?.isIdentifier ?? true)
+            handler = try block(
+                catchParameters: names,
+                catchIsSimple: parameter == nil || parameter?.name != nil
+            )
         }
         if consume(.finally) {
             try expect(.leftBrace)
             finalizer = try block()
         }
-        guard handler != nil || finalizer != nil else {
-            throw JSSyntaxFailure("expected 'catch' or 'finally'")
-        }
-        return .try(body, parameter: parameter, handler: handler, finalizer: finalizer)
+        guard let body else { return .empty }
+        return .try(body, parameter: parameter?.tree, handler: handler, finalizer: finalizer)
     }
 
     private func switchStatement() throws -> JSStatement {
@@ -652,7 +706,7 @@ extension JSParser {
             var cases: [JSSwitchCase] = []
             var hasDefault = false
             while !consume(.rightBrace) {
-                var test: JSExpression?
+                var test: Operand?
                 if consume(.case) {
                     test = try expression()
                 } else if consume(.default) {
@@ -663,12 +717,13 @@ extension JSParser {
                 }
                 try expect(.colon)
                 let body = try statementList(directives: false, until: .clause)
-                guard !body.contains(where: \.isResourceDeclaration) else {
+                guard !blocks[blocks.count - 1].declaresResource else {
                     throw JSSyntaxFailure("a switch clause must enclose resource declarations in a block")
                 }
-                cases.append(JSSwitchCase(test: test, body: body))
+                if isBuilding { cases.append(JSSwitchCase(test: test?.tree, body: body)) }
             }
-            return .switch(discriminant, cases, endBlock(), JSSwitchCache())
+            guard let declarations = endBlock() else { return .empty }
+            return .switch(discriminant.tree, cases, declarations, JSSwitchCache())
         }
     }
 }

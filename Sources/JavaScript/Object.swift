@@ -551,7 +551,7 @@ public class JSObject: CustomStringConvertible {
 
     private final func lazyLengthValue(of function: JSFunction) -> JSValue? {
         if let node = function.node {
-            return .number(Double(node.formals == nil ? node.parameters.count : node.length))
+            return .number(Double(node.length))
         }
         return function.native == nil ? nil : .number(Double(function.builtinLength))
     }

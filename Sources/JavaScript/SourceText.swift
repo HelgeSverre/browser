@@ -8,8 +8,21 @@ final class JSSourceText {
     let bytes: UnsafePointer<UInt8>
     let count: Int
     let names: JSNameTable
+    let isModule: Bool
 
-    init(_ text: String, names: JSNameTable = JSNameTable()) {
+    /// What the parser learned from functions whose trees it did not build, in the order of the source.
+    var functions: [JSFunctionSummary] = []
+    /// The names that those functions use without declaring them.
+    var freeNames: [JSName] = []
+    /// The regular expressions of functions that have been checked, by their offsets.
+    var regularExpressions: [Int: JSRegExpState] = [:]
+    /// Finds the positions that trees of the source hold. Nil when nothing needs them.
+    var locations: JSParseLocations?
+    /// Empty tables of a parser that is done, for the next one.
+    var spareScopes: JSParser.Scopes?
+
+    init(_ text: String, isModule: Bool = false, names: JSNameTable = JSNameTable()) {
+        self.isModule = isModule
         self.names = names
         var text = text
         (bytes, count) = text.withUTF8 { source in
@@ -30,7 +43,9 @@ final class JSSourceText {
     }
 
     /// The scalar that starts at `offset`, and the offset behind it.
-    func scalar(at offset: Int) -> (scalar: Unicode.Scalar, end: Int) {
+    func scalar(at offset: Int) -> (scalar: Unicode.Scalar, end: Int) { Self.scalar(bytes, at: offset) }
+
+    static func scalar(_ bytes: UnsafePointer<UInt8>, at offset: Int) -> (scalar: Unicode.Scalar, end: Int) {
         let first = UInt32(bytes[offset])
         func next(_ distance: Int) -> UInt32 { UInt32(bytes[offset + distance] & 0x3F) }
         let value: UInt32
@@ -119,6 +134,8 @@ final class JSNameTable {
 
     private struct Storage {
         var texts: [String] = []
+        /// The same texts as the engine keeps them, once something has asked for them.
+        var strings: [JSString?] = []
         var keys: [Key] = []
         /// The number of a name plus one, at the place that its hash gives or behind it.
         var slots = [UInt32](repeating: 0, count: 256)
@@ -144,6 +161,15 @@ final class JSNameTable {
     var count: Int { storage.texts.count }
 
     subscript(name: JSName) -> String { storage.texts[Int(name.number)] }
+
+    func string(_ name: JSName) -> JSString {
+        let number = Int(name.number)
+        while storage.strings.count <= number { storage.strings.append(nil) }
+        if let string = storage.strings[number] { return string }
+        let string = JSString(storage.texts[number])
+        storage.strings[number] = string
+        return string
+    }
 
     /// The key of a short ASCII name in the engine's own maps.
     func packed(_ name: JSName) -> PackedASCII? {

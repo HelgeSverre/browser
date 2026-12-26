@@ -24,6 +24,8 @@ final class JSParser {
         var frames: [Frame] = []
         /// Names the code around a direct `eval` declares.
         var outer: Set<JSString> = []
+        /// Every name is known to be declared.
+        var areChecked = false
 
         private let names: JSNameTable
 
@@ -50,7 +52,7 @@ final class JSParser {
 
         func use(_ name: JSName) throws {
             if frames.isEmpty {
-                guard outer.contains(JSString(names[name])) else {
+                guard areChecked || outer.contains(JSString(names[name])) else {
                     throw JSSyntaxFailure("private name '#\(names[name])' is not declared")
                 }
             } else {
@@ -80,6 +82,11 @@ final class JSParser {
     private(set) var previous = JSToken()
     /// The next tokens as far as something has asked for them, the current one first.
     private var lookahead = Lookahead()
+    var purpose = Purpose.check
+    /// Whether to keep the trees of what is parsed.
+    var isBuilding = true
+    /// Where a function would start that runs as soon as the code around it. Its tree is built at once.
+    var immediateOffset = -1
     var state: FunctionState
     var blocks: [Block] = []
     var blockNames = JSDeclaredNames<BlockUse>()
@@ -104,6 +111,8 @@ final class JSParser {
         var pattern: String?
     }
     var deferredErrors: [LiteralErrors] = []
+    /// What keeps the last array or object literal from being an assignment pattern.
+    var literalTargetError: String?
     var moduleImports: [JSImportEntry] = []
     var moduleExports: [JSExportEntry] = []
     var moduleRequests: [JSModuleRequest] = []
@@ -149,6 +158,44 @@ final class JSParser {
         self.privateNames.outer = context.privateNames
     }
 
+    /// The tables of scopes, which are too large to make for every function.
+    struct Scopes {
+        var blocks = JSDeclaredNames<BlockUse>()
+        var functions = JSDeclaredNames<FunctionUse>()
+    }
+
+    /// Prepares to build the tree of `node`, a function that the parser has checked before.
+    init(building node: JSFunctionNode, _ function: JSUnparsedFunction) {
+        let source = function.source
+        let summary = function.summary
+        stackLimit = NativeStackLimit()
+        lexer = JSLexer(source, isModule: source.isModule)
+        lexer.seek(to: summary.start)
+        names = source.names
+        maximumTokens = .max
+        goal = source.isModule ? .module : .script
+        sourceReferrer = node.dynamicImportReferrer
+        sourcePositions = source.locations
+        purpose = .build(nextFunction: function.index + 1)
+        // The first pass knew what the code around the function allows.
+        state = FunctionState(strict: summary.flags.contains(.strict), isFunction: true)
+        state.allowsSuperProperty = true
+        state.allowsSuperCall = true
+        state.allowsNewTarget = true
+        privateNames = PrivateNames(source.names)
+        privateNames.areChecked = true
+        if let scopes = source.spareScopes {
+            source.spareScopes = nil
+            blockNames = scopes.blocks
+            functionNames = scopes.functions
+        }
+    }
+
+    /// Leaves the tables of scopes for the next function of the source.
+    func returnScopes() {
+        lexer.source.spareScopes = Scopes(blocks: blockNames, functions: functionNames)
+    }
+
     /// Parses a script, a module or the source given to `eval`.
     func parseProgram() throws -> JSProgramNode {
         // Module-level functions have the lexical redeclaration rules of a strict block.
@@ -167,7 +214,7 @@ final class JSParser {
         try checkDeferredErrors()
         program.strict = state.strict
         program.varNames = state.varNames.map { names[$0] }
-        program.declarations = blocks[0].declarations
+        program.declarations = blocks[0].declarations ?? JSDeclarations()
         if goal == .module {
             program.hasTopLevelAwait = state.hasTopLevelAwait
             program.moduleImports = moduleImports
@@ -240,7 +287,7 @@ final class JSParser {
                 isGenerator: isGenerator,
                 dynamicBody: block
             )
-            guard parser.current.kind == .eof else {
+            guard let node, parser.current.kind == .eof else {
                 throw JSSyntaxFailure("unexpected token after function body")
             }
             try parser.checkLexer()
@@ -377,6 +424,14 @@ final class JSParser {
         previous = place.previous
         lexer.seek(to: place.current.range.upperBound)
         replaceCurrent(place.current)
+    }
+
+    /// Goes on behind a function that ends at `offset`.
+    func goOn(behind offset: Int) {
+        previous = JSToken(kind: .rightBrace, range: offset..<offset)
+        index += 1
+        lookahead = Lookahead()
+        lexer.seek(to: offset)
     }
 
     /// Goes on with another source at the end of this one.

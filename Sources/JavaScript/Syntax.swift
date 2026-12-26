@@ -141,8 +141,16 @@ final class JSFunctionNode {
     var reusableScope: JSScope?
     /// The names of the scope of a call that the syntax-tree evaluator runs.
     var scopeNames = JSRepeatedNames()
-    /// How the names of this function relate to the code around and inside it, once analyzed.
-    var names: JSFunctionNames?
+    /// How the names of this function relate to the code around and inside it, once analyzed. Of a
+    /// function without a tree only the names that it uses from outside are known.
+    var names: JSFunctionNames? {
+        get { analyzedNames ?? unparsed?.names }
+        set { analyzedNames = newValue }
+    }
+    private var analyzedNames: JSFunctionNames?
+    /// Where to find the function in the source while it has no tree. Its parameters, variables,
+    /// declarations and body are empty until the first call parses them.
+    var unparsed: JSUnparsedFunction?
     /// The bytecode of the function, once a call has compiled it.
     var compiled: JSBytecode? {
         didSet { compiledRaw = compiled.map { Unmanaged.passUnretained($0).toOpaque() } }

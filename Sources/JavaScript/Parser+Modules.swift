@@ -104,13 +104,14 @@ extension JSParser {
             if isDefault, peek().kind == .leftBrace || peek().kind == .extends {
                 let start = current.range.lowerBound
                 advance()
-                return try defaultExport(.class(classDefinition(start: start, name: nil)))
+                guard let node = try classDefinition(start: start, name: nil) else { return .empty }
+                return try defaultExport(.class(node))
             }
             statement = try classDeclaration()
         case _ where isDefault:
             let value = try assignment()
             try consumeSemicolon()
-            return try defaultExport(value)
+            return try defaultExport(value.tree)
         case .var: statement = try variableStatement(.var)
         case .const: statement = try variableStatement(.const)
         case .identifier where isLetDeclaration(): statement = try variableStatement(.let)

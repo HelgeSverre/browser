@@ -438,7 +438,7 @@ final class JSInterpreter {
         guard source.utf8.count <= limits.maximumSourceLength else {
             throw JSError.budgetExceeded("source is larger than maximumSourceLength")
         }
-        let text = JSSourceText(source)
+        let text = JSSourceText(source, isModule: goal == .module)
         let locations = sourceName.map {
             JSParseLocations(sourceStart ?? JSSourcePosition(address: $0), source: text)
         }
@@ -451,13 +451,16 @@ final class JSInterpreter {
                 sourceName: sourceName,
                 context: context
             )
-            if sourceStack != nil { parser.sourcePositions = locations }
+            if sourceStack != nil {
+                text.locations = locations
+                parser.sourcePositions = locations
+            }
             let program = try parser.parseProgram()
             program.sourceName = sourceName
             return program
         } catch let failure as JSSyntaxFailure {
             guard let locations else { throw failure }
-            throw locations.diagnostic(failure)
+            throw withExtendedLifetime(text) { locations.diagnostic(failure) }
         }
     }
 
@@ -2033,6 +2036,7 @@ final class JSInterpreter {
         this: JSValue,
         _ arguments: [JSValue]
     ) throws -> JSObject {
+        try requireTree(of: node)
         let capability = newPromiseCapability()
         guard callDepth < limits.maximumCallDepth else {
             try rejectPromise(
@@ -2132,6 +2136,7 @@ final class JSInterpreter {
         if recycleScopes, let this, !closure.hasWith, let code = try compiledCode(for: node) {
             return try run(code, function, this: this, arguments, newTarget: newTarget)
         }
+        try requireTree(of: node)
         let savedDepth = executionState.pointee.callDepth
         guard savedDepth < limits.maximumCallDepth else { throw JSError.range("maximumCallDepth reached") }
         let hasStack = executionState.pointee.hasSourceStack
