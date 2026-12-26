@@ -1543,4 +1543,213 @@ struct FlexTests {
         #expect(a0.minX - aBox.minX == 70)
         #expect(a0.minY - aBox.minY == 40)
     }
+
+    @Test("RTL column flex containers reverse cross-axis alignment and multi-line column flow")
+    func rtlColumnCrossAlignmentAndMultiLineFlow() {
+        func frames(
+            container: String,
+            items: [String]
+        ) -> [CGRect] {
+            let fixture = flexFixture(container: container, items: items)
+            let result = LayoutEngine.render(
+                fixture.document,
+                css: fixture.css,
+                viewport: CGSize(width: 300, height: 200)
+            )
+            let origin = frame(of: fixture.container, in: result).origin
+            return fixture.items.map {
+                let rect = frame(of: $0, in: result)
+                return CGRect(
+                    x: rect.minX - origin.x,
+                    y: rect.minY - origin.y,
+                    width: rect.width,
+                    height: rect.height
+                )
+            }
+        }
+
+        // 1. Single-line RTL column: cross-start is right, cross-end is left, main axis stays vertical.
+        let singleBase = "display:flex; flex-direction:column; direction:rtl; width:200px; height:100px"
+        let singleItems = [
+            "width:60px; height:20px; align-self:flex-start",
+            "width:60px; height:20px; align-self:flex-end",
+            "width:60px; height:20px; align-self:start",
+            "width:60px; height:20px; align-self:end",
+            "width:60px; height:20px; align-self:left",
+            "width:60px; height:20px; align-self:right",
+            "width:60px; height:20px; align-self:center",
+            "width:60px; height:20px; align-self:stretch",
+            "width:60px; height:20px; direction:ltr; align-self:self-start",
+            "width:60px; height:20px; direction:ltr; align-self:self-end",
+        ]
+        let single = frames(container: singleBase, items: singleItems)
+        #expect(single.map(\.minX) == [140, 0, 140, 0, 0, 140, 70, 140, 0, 140])
+
+        // Default stretch item with max-width aligns to cross-start (right in RTL).
+        let clampedStretch = frames(
+            container: "display:flex; flex-direction:column; direction:rtl; width:200px",
+            items: ["max-width:50px; height:20px"]
+        )
+        #expect(clampedStretch[0].minX == 150 && clampedStretch[0].width == 50)
+
+        // column-reverse in RTL: vertical main axis runs bottom-to-top, cross axis remains RTL.
+        let colRev = frames(
+            container:
+                "display:flex; flex-direction:column-reverse; direction:rtl; width:200px; height:100px; align-items:flex-start",
+            items: [
+                "width:60px; height:20px",
+                "width:40px; height:30px; align-self:flex-end",
+            ]
+        )
+        #expect(colRev[0].minX == 140 && colRev[0].minY == 80)
+        #expect(colRev[1].minX == 0 && colRev[1].minY == 50)
+
+        // 2. Overflow with safe alignment pins the container writing-mode start edge (right for RTL).
+        let overflowItem = ["width:140px; height:20px"]
+        #expect(
+            frames(
+                container:
+                    "display:flex; flex-direction:column; direction:rtl; width:100px; align-items:safe center",
+                items: overflowItem
+            )[0].minX == -40
+        )
+        #expect(
+            frames(
+                container:
+                    "display:flex; flex-direction:column; direction:rtl; width:100px; align-items:safe left",
+                items: overflowItem
+            )[0].minX == -40
+        )
+        #expect(
+            frames(
+                container:
+                    "display:flex; flex-direction:column; direction:rtl; width:100px; align-items:safe flex-end",
+                items: overflowItem
+            )[0].minX == -40
+        )
+        #expect(
+            frames(
+                container:
+                    "display:flex; flex-direction:column; direction:rtl; width:100px; align-items:unsafe flex-end",
+                items: overflowItem
+            )[0].minX == 0
+        )
+
+        // 3. Multi-line wrapped RTL column: line 0 starts at right, line 1 wraps to the left.
+        let wrapItems = [
+            "width:30px; height:40px",
+            "width:40px; height:40px",
+        ]
+        let wrapBase =
+            "display:flex; flex-direction:column; flex-wrap:wrap; direction:rtl; width:200px; height:50px"
+        #expect(
+            frames(container: "\(wrapBase); align-content:flex-start", items: wrapItems).map(\.minX) == [
+                170, 130,
+            ]
+        )
+        #expect(
+            frames(container: "\(wrapBase); align-content:flex-end", items: wrapItems).map(\.minX) == [40, 0]
+        )
+        #expect(
+            frames(container: "\(wrapBase); align-content:start", items: wrapItems).map(\.minX) == [170, 130]
+        )
+        #expect(frames(container: "\(wrapBase); align-content:end", items: wrapItems).map(\.minX) == [40, 0])
+        #expect(
+            frames(container: "\(wrapBase); align-content:left", items: wrapItems).map(\.minX) == [40, 0]
+        )
+        #expect(
+            frames(container: "\(wrapBase); align-content:right", items: wrapItems).map(\.minX) == [170, 130]
+        )
+        #expect(
+            frames(container: "\(wrapBase); align-content:center", items: wrapItems).map(\.minX) == [105, 65]
+        )
+        #expect(
+            frames(container: "\(wrapBase); align-content:space-between", items: wrapItems).map(\.minX)
+                == [170, 0]
+        )
+        #expect(
+            frames(container: "\(wrapBase); align-content:space-around", items: wrapItems).map(\.minX)
+                == [137.5, 32.5]
+        )
+        #expect(
+            frames(
+                container:
+                    "display:flex; flex-direction:column; flex-wrap:wrap; direction:rtl; width:190px; height:50px; align-content:space-evenly",
+                items: wrapItems
+            ).map(\.minX) == [120, 40]
+        )
+
+        // 4. Multi-line wrap-reverse in RTL: double reversal flows lines left-to-right;
+        //    flex-start/flex-end follow reversed cross axis while start/end/left/right keep container/physical sides.
+        let wrapRevBase =
+            "display:flex; flex-direction:column; flex-wrap:wrap-reverse; direction:rtl; width:200px; height:50px"
+        #expect(
+            frames(container: "\(wrapRevBase); align-content:flex-start", items: wrapItems).map(\.minX)
+                == [0, 30]
+        )
+        #expect(
+            frames(container: "\(wrapRevBase); align-content:flex-end", items: wrapItems).map(\.minX)
+                == [130, 160]
+        )
+        #expect(
+            frames(container: "\(wrapRevBase); align-content:start", items: wrapItems).map(\.minX)
+                == [130, 160]
+        )
+        #expect(
+            frames(container: "\(wrapRevBase); align-content:end", items: wrapItems).map(\.minX)
+                == [0, 30]
+        )
+        #expect(
+            frames(container: "\(wrapRevBase); align-content:left", items: wrapItems).map(\.minX)
+                == [0, 30]
+        )
+        #expect(
+            frames(container: "\(wrapRevBase); align-content:right", items: wrapItems).map(\.minX)
+                == [130, 160]
+        )
+
+        // Within a single wrap-reverse RTL line, flex-start aligns left while start aligns right.
+        let wrapRevAlign = frames(
+            container:
+                "display:flex; flex-direction:column; flex-wrap:wrap-reverse; direction:rtl; width:200px; height:100px; align-content:stretch",
+            items: [
+                "width:60px; height:20px; align-self:flex-start",
+                "width:60px; height:20px; align-self:flex-end",
+                "width:60px; height:20px; align-self:start",
+                "width:60px; height:20px; align-self:end",
+            ]
+        )
+        #expect(wrapRevAlign.map(\.minX) == [0, 140, 140, 0])
+
+        // 5. Overflowing multi-line RTL column with safe align-content pins lines to the right edge.
+        let wideWrapItems = ["width:80px; height:40px", "width:60px; height:40px"]
+        #expect(
+            frames(
+                container:
+                    "display:flex; flex-direction:column; flex-wrap:wrap; direction:rtl; width:100px; height:50px; align-content:safe center",
+                items: wideWrapItems
+            ).map(\.minX) == [20, -40]
+        )
+        #expect(
+            frames(
+                container:
+                    "display:flex; flex-direction:column; flex-wrap:wrap-reverse; direction:rtl; width:100px; height:50px; align-content:safe flex-start",
+                items: wideWrapItems
+            ).map(\.minX) == [-40, 40]
+        )
+
+        // 6. RTL wrapped column margin-trim: inline-start trims line 0's physical right margin.
+        let trimWrap = frames(
+            container:
+                "display:flex; flex-direction:column; flex-wrap:wrap; direction:rtl; width:120px; height:50px; align-content:flex-start; margin-trim:inline-start",
+            items: [
+                "width:40px; height:40px; margin:0 10px",
+                "width:40px; height:40px; margin:0 10px",
+            ]
+        )
+        // Line 0 (rightmost) loses its right margin (10 -> 0), width = 10 + 40 + 0 = 50 -> line 0 at [70..120], item at x=80.
+        // Line 1 keeps both margins, width = 10 + 40 + 10 = 60 -> line 1 at [10..70], item at x=20.
+        #expect(trimWrap[0].minX == 80)
+        #expect(trimWrap[1].minX == 20)
+    }
 }
