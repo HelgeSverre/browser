@@ -637,6 +637,33 @@ enum ListStylePosition: Sendable, Equatable {
     }
 }
 
+/// CSS Ruby 1 `ruby-align`.
+enum RubyAlign: Sendable, Equatable {
+    case start
+    case center
+    case spaceBetween
+    case spaceAround
+
+    init(_ raw: String) {
+        switch normalizeKeyword(raw) {
+        case "start": self = .start
+        case "center": self = .center
+        case "space-between": self = .spaceBetween
+        default: self = .spaceAround
+        }
+    }
+}
+
+/// CSS Ruby 1 `ruby-position`.
+enum RubyPosition: Sendable, Equatable {
+    case over
+    case under
+
+    init(_ raw: String) {
+        self = normalizeKeyword(raw) == "under" ? .under : .over
+    }
+}
+
 /// CSS Images 3 `object-fit`.
 enum ObjectFit: Sendable, Equatable {
     case fill
@@ -946,6 +973,8 @@ extension ComputedStyle {
     var tableLayoutKind: TableLayout { TableLayout(self["table-layout"] ?? "") }
     var emptyCellsKind: EmptyCells { EmptyCells(self["empty-cells"] ?? "") }
     var listStylePositionKind: ListStylePosition { ListStylePosition(self["list-style-position"] ?? "") }
+    var rubyAlignKind: RubyAlign { RubyAlign(self["ruby-align"] ?? "") }
+    var rubyPositionKind: RubyPosition { RubyPosition(self["ruby-position"] ?? "") }
     var objectFitKind: ObjectFit { ObjectFit(self["object-fit"] ?? "") }
     var imageRenderingKind: ImageRendering { ImageRendering(self["image-rendering"] ?? "") }
     var imageOrientationKind: ImageOrientation { ImageOrientation(self["image-orientation"] ?? "") }
@@ -1013,6 +1042,8 @@ extension Box {
     var tableLayoutKind: TableLayout { style.tableLayoutKind }
     var emptyCellsKind: EmptyCells { style.emptyCellsKind }
     var listStylePositionKind: ListStylePosition { style.listStylePositionKind }
+    var rubyAlignKind: RubyAlign { style.rubyAlignKind }
+    var rubyPositionKind: RubyPosition { style.rubyPositionKind }
     var objectFitKind: ObjectFit { style.objectFitKind }
     var imageRenderingKind: ImageRendering { style.imageRenderingKind }
     var imageOrientationKind: ImageOrientation { style.imageOrientationKind }

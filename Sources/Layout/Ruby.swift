@@ -10,6 +10,14 @@ struct RubyRun {
     let width: Double
 }
 
+/// A run positioned relative to the left edge of its atomic ruby pair box.
+struct RubyPositionedRun {
+    let box: Box
+    let text: String
+    let xOffset: Double
+    let extraLetterSpacing: Double
+}
+
 /// Pre-measured layout for one atomic base + `<rt>` annotation pair inside `<ruby>`.
 struct RubyPairLayout {
     let box: Box
@@ -25,6 +33,8 @@ struct RubyPairLayout {
     /// Distance from the top edge of the pair box to the annotation baseline.
     let annotationBaseline: Double
     let isUnder: Bool
+    let baseAlign: RubyAlign
+    let annotationAlign: RubyAlign
 }
 
 enum RubyLayout {
@@ -33,9 +43,9 @@ enum RubyLayout {
     /// `<rp>` fallback parentheses and `display: none` subtrees are skipped.
     /// Empty `<rt>` elements do not reserve extra vertical track height.
     static func buildPairs(for ruby: Box, width availableWidth: Double, engine: Engine) -> [RubyPairLayout] {
-        let isUnder =
-            ruby["ruby-position"].trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "under"
-        var rawPairs: [(base: [Box], annotation: [Box])] = []
+        let isUnder = ruby.rubyPositionKind == .under
+        let rubyAlign = ruby.rubyAlignKind
+        var rawPairs: [(base: [Box], annotation: [Box], annotationBox: Box?)] = []
         var pendingBase: [Box] = []
 
         func collectTextBoxes(from box: Box, into target: inout [Box]) {
@@ -49,9 +59,9 @@ enum RubyLayout {
             }
         }
 
-        func flushPendingBase(with annotation: [Box]) {
+        func flushPendingBase(with annotation: [Box], annotationBox: Box?) {
             if !pendingBase.isEmpty || !annotation.isEmpty {
-                rawPairs.append((base: pendingBase, annotation: annotation))
+                rawPairs.append((base: pendingBase, annotation: annotation, annotationBox: annotationBox))
                 pendingBase.removeAll(keepingCapacity: true)
             }
         }
@@ -63,7 +73,7 @@ enum RubyLayout {
                 if tag == "rt" {
                     var annotation: [Box] = []
                     collectTextBoxes(from: child, into: &annotation)
-                    flushPendingBase(with: annotation)
+                    flushPendingBase(with: annotation, annotationBox: child)
                 } else if tag == "#text" {
                     pendingBase.append(child)
                 } else {
@@ -74,7 +84,7 @@ enum RubyLayout {
 
         walk(ruby)
         if !pendingBase.isEmpty {
-            rawPairs.append((base: pendingBase, annotation: []))
+            rawPairs.append((base: pendingBase, annotation: [], annotationBox: nil))
         }
 
         var result: [RubyPairLayout] = []
@@ -125,6 +135,7 @@ enum RubyLayout {
             let verticalAlign = ruby["vertical-align"]
             if !verticalAlign.isEmpty { pairBox.style["vertical-align"] = verticalAlign }
             pairBox.frame.size = CGSize(width: pairWidth, height: totalHeight)
+            let annotationAlign = pair.annotationBox?.rubyAlignKind ?? rubyAlign
             result.append(
                 RubyPairLayout(
                     box: pairBox,
@@ -137,11 +148,102 @@ enum RubyLayout {
                     height: totalHeight,
                     baseline: resolvedBaseBaseline,
                     annotationBaseline: resolvedAnnotationBaseline,
-                    isUnder: isUnder
+                    isUnder: isUnder,
+                    baseAlign: rubyAlign,
+                    annotationAlign: annotationAlign
                 )
             )
         }
         return result
+    }
+
+    /// Positions `runs` inside a ruby pair box of `totalWidth` according to CSS Ruby 1 §4.1.
+    static func positionedRuns(
+        _ runs: [RubyRun],
+        totalWidth: Double,
+        runsWidth: Double,
+        align: RubyAlign,
+        engine: Engine
+    ) -> [RubyPositionedRun] {
+        guard !runs.isEmpty else { return [] }
+        let extra = totalWidth - runsWidth
+        guard extra.isFinite, extra > 0 else {
+            return sequentialRuns(runs, startOffset: 0)
+        }
+        switch align {
+        case .start:
+            return sequentialRuns(runs, startOffset: 0)
+        case .center:
+            return sequentialRuns(runs, startOffset: extra / 2)
+        case .spaceBetween, .spaceAround:
+            let count = runs.reduce(0) { $0 + $1.text.count }
+            guard count > 0 else { return [] }
+            if count == 1 {
+                return sequentialRuns(runs, startOffset: align == .spaceAround ? extra / 2 : 0)
+            }
+            var clusters: [(box: Box, text: String, width: Double)] = []
+            clusters.reserveCapacity(count)
+            for run in runs {
+                for ch in run.text {
+                    let text = String(ch)
+                    let width = engine.textWidth(text, box: run.box, spacing: run.box.spacing)
+                    clusters.append((run.box, text, width))
+                }
+            }
+            let clusterTotal = clusters.reduce(0.0) { $0 + $1.width }
+            let free = max(0, totalWidth - clusterTotal)
+            guard free.isFinite, free > 0 else {
+                return sequentialRuns(runs, startOffset: 0)
+            }
+            let step: Double
+            let leading: Double
+            if align == .spaceBetween {
+                step = free / Double(count - 1)
+                leading = 0
+            } else {
+                step = free / Double(count)
+                leading = step / 2
+            }
+            // Keep a single styled run intact via tracking so display-list runs stay unsplit.
+            if runs.count == 1 {
+                return [
+                    RubyPositionedRun(
+                        box: runs[0].box,
+                        text: runs[0].text,
+                        xOffset: leading,
+                        extraLetterSpacing: step
+                    )
+                ]
+            }
+            var positioned: [RubyPositionedRun] = []
+            positioned.reserveCapacity(clusters.count)
+            var cursor = leading
+            for cluster in clusters {
+                positioned.append(
+                    RubyPositionedRun(
+                        box: cluster.box,
+                        text: cluster.text,
+                        xOffset: cursor,
+                        extraLetterSpacing: 0
+                    )
+                )
+                cursor += cluster.width + step
+            }
+            return positioned
+        }
+    }
+
+    private static func sequentialRuns(_ runs: [RubyRun], startOffset: Double) -> [RubyPositionedRun] {
+        var positioned: [RubyPositionedRun] = []
+        positioned.reserveCapacity(runs.count)
+        var cursor = startOffset
+        for run in runs where !run.text.isEmpty {
+            positioned.append(
+                RubyPositionedRun(box: run.box, text: run.text, xOffset: cursor, extraLetterSpacing: 0)
+            )
+            cursor += run.width
+        }
+        return positioned
     }
 
     private static func measureRuns(_ boxes: [Box], width availableWidth: Double, engine: Engine) -> [RubyRun]

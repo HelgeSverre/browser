@@ -1923,6 +1923,7 @@ let inheritedProperties = svgPaintProperties.union([
     "word-spacing", "word-break", "overflow-wrap", "line-break", "hyphens", "hyphenate-character",
     "hyphenate-limit-chars",
     "list-style", "list-style-image", "list-style-position", "list-style-type", "quotes", "tab-size",
+    "ruby-align", "ruby-position",
     "scrollbar-color",
     "image-rendering", "image-orientation", "text-anchor", "dominant-baseline",
 ]).union(CSSFontProperties.details)
