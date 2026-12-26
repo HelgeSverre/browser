@@ -48,7 +48,7 @@ struct SVGAnimationState {
             animationsByTarget = [:]
             return
         }
-        var grouped: [ObjectIdentifier: [SVGAnimation]] = [:]
+        var entries: [(node: Node, target: Node, animation: SVGAnimation)] = []
         var stack: [Node] = [fragment.root]
         while let current = stack.popLast() {
             let tag = current.tag.lowercased()
@@ -65,13 +65,18 @@ struct SVGAnimationState {
                         target = current.parent
                     }
                     if let target, target.isElement {
-                        grouped[ObjectIdentifier(target), default: []].append(animation)
+                        entries.append((node: current, target: target, animation: animation))
                     }
                 }
             }
             for child in current.children.reversed() where child.isElement {
                 stack.append(child)
             }
+        }
+        SVGAnimation.resolveTimings(&entries, upTo: time)
+        var grouped: [ObjectIdentifier: [SVGAnimation]] = [:]
+        for entry in entries {
+            grouped[ObjectIdentifier(entry.target), default: []].append(entry.animation)
         }
         animationsByTarget = grouped
     }
@@ -230,36 +235,80 @@ private struct SVGAnimation {
     }
 
     struct Timing {
-        let begin: Double
+        enum RestartMode: String {
+            case always
+            case whenNotActive = "whennotactive"
+            case never
+
+            init(_ raw: String?) {
+                guard let normalized = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                    !normalized.isEmpty
+                else {
+                    self = .always
+                    return
+                }
+                self = Self(rawValue: normalized) ?? .always
+            }
+        }
+
+        enum SyncbaseAnchor: Equatable {
+            case begin
+            case end
+        }
+
+        enum TimeSpec: Equatable {
+            case offset(Double)
+            case syncbase(id: String, anchor: SyncbaseAnchor, offset: Double)
+            case indefinite
+        }
+
+        struct Interval: Equatable {
+            let begin: Double
+            /// Final active end time (after `dur`, `repeat`, `end`, `min`, `max`, and any `restart="always"` cut).
+            let end: Double
+            /// Preliminary active duration before `min` extension (and capped by `end`, `max`, and restart).
+            let contentDuration: Double
+            /// True when the interval ended at its natural finite `repeatCount` boundary without truncation.
+            let reachedNaturalRepeatCountEnd: Bool
+        }
+
+        let beginSpecs: [TimeSpec]
+        let endSpecs: [TimeSpec]
+        let hasEndAttribute: Bool
         let duration: Double
         let repeatCount: Double
         let hasRepeatCount: Bool
         let repeatDur: Double?
-        let end: Double?
+        let minDuration: Double
+        let maxDuration: Double
+        let restart: RestartMode
         let fill: FillMode
+        var intervals: [Interval] = []
 
         init?(node: Node) {
             if let rawBegin = svgAnimAttr(node, "begin")?.trimmingCharacters(in: .whitespacesAndNewlines),
                 !rawBegin.isEmpty
             {
-                let parsed = rawBegin.split(separator: ";").compactMap {
-                    SVGAnimation.parseClockValue(String($0))
+                beginSpecs = rawBegin.split(separator: ";").compactMap {
+                    Timing.parseTimeSpec(String($0))
                 }
-                guard let first = parsed.first else { return nil }
-                begin = first
             } else {
-                begin = 0
+                beginSpecs = [.offset(0)]
             }
 
-            guard let rawDur = svgAnimAttr(node, "dur")?.trimmingCharacters(in: .whitespacesAndNewlines),
+            if let rawDur = svgAnimAttr(node, "dur")?.trimmingCharacters(in: .whitespacesAndNewlines),
                 !rawDur.isEmpty
-            else { return nil }
-            if rawDur.lowercased() == "indefinite" {
-                duration = .infinity
-            } else if let dur = SVGAnimation.parseClockValue(rawDur), dur > 0, dur.isFinite {
-                duration = dur
+            {
+                if rawDur.lowercased() == "indefinite" {
+                    duration = .infinity
+                } else if let dur = SVGAnimation.parseClockValue(rawDur), dur > 0, dur.isFinite {
+                    duration = dur
+                } else {
+                    return nil
+                }
             } else {
-                return nil
+                // SMIL 3.0 §5.4.3 / SVG 1.1 §19.2.8: omitted `dur` defaults to `indefinite`.
+                duration = .infinity
             }
 
             if let rawRepeat = svgAnimAttr(node, "repeatCount")?.trimmingCharacters(
@@ -295,20 +344,238 @@ private struct SVGAnimation {
             if let rawEnd = svgAnimAttr(node, "end")?.trimmingCharacters(in: .whitespacesAndNewlines),
                 !rawEnd.isEmpty
             {
-                if rawEnd.lowercased() == "indefinite" {
-                    end = nil
-                } else if let parsedEnd = SVGAnimation.parseClockValue(rawEnd), parsedEnd.isFinite {
-                    end = parsedEnd
-                } else {
-                    return nil
+                hasEndAttribute = true
+                endSpecs = rawEnd.split(separator: ";").compactMap {
+                    Timing.parseTimeSpec(String($0))
                 }
             } else {
-                end = nil
+                hasEndAttribute = false
+                endSpecs = []
             }
+
+            var parsedMin = 0.0
+            if let rawMin = svgAnimAttr(node, "min")?.trimmingCharacters(in: .whitespacesAndNewlines),
+                !rawMin.isEmpty,
+                rawMin.lowercased() != "media"
+            {
+                if let value = SVGAnimation.parseClockValue(rawMin), value >= 0, value.isFinite {
+                    parsedMin = value
+                }
+            }
+
+            var parsedMax = Double.infinity
+            if let rawMax = svgAnimAttr(node, "max")?.trimmingCharacters(in: .whitespacesAndNewlines),
+                !rawMax.isEmpty
+            {
+                let lower = rawMax.lowercased()
+                if lower != "indefinite" && lower != "media",
+                    let value = SVGAnimation.parseClockValue(rawMax), value > 0, value.isFinite
+                {
+                    parsedMax = value
+                }
+            }
+
+            // SMIL 3.0 §5.4.3: if `max < min`, both `min` and `max` are ignored.
+            if parsedMin > parsedMax {
+                parsedMin = 0
+                parsedMax = .infinity
+            }
+            minDuration = parsedMin
+            maxDuration = parsedMax
+
+            restart = RestartMode(svgAnimAttr(node, "restart"))
 
             let rawFill = svgAnimAttr(node, "fill")?.trimmingCharacters(in: .whitespacesAndNewlines)
                 .lowercased()
             fill = rawFill == "freeze" ? .freeze : .remove
+        }
+
+        static func parseTimeSpec(_ raw: String) -> TimeSpec? {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            if trimmed.lowercased() == "indefinite" {
+                return .indefinite
+            }
+            if let clock = SVGAnimation.parseClockValue(trimmed), clock.isFinite {
+                return .offset(clock)
+            }
+            // SMIL syncbase syntax: `<id>.begin[±<clock>]` or `<id>.end[±<clock>]`.
+            var searchEnd = trimmed.endIndex
+            while let dot = trimmed[..<searchEnd].lastIndex(of: ".") {
+                let idPart = trimmed[..<dot]
+                let afterDot = trimmed[trimmed.index(after: dot)...]
+                if !idPart.isEmpty {
+                    let anchor: SyncbaseAnchor?
+                    let remainder: Substring
+                    if afterDot.hasPrefix("begin") {
+                        anchor = .begin
+                        remainder = afterDot.dropFirst(5)
+                    } else if afterDot.hasPrefix("end") {
+                        anchor = .end
+                        remainder = afterDot.dropFirst(3)
+                    } else {
+                        anchor = nil
+                        remainder = afterDot
+                    }
+                    if let anchor {
+                        let tail = remainder.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if tail.isEmpty {
+                            return .syncbase(id: String(idPart), anchor: anchor, offset: 0)
+                        }
+                        if let first = tail.first, first == "+" || first == "-" {
+                            let sign = first == "-" ? -1.0 : 1.0
+                            let clockText = tail.dropFirst().trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard let firstClock = clockText.first, firstClock != "+" && firstClock != "-",
+                                let delta = SVGAnimation.parseClockValue(clockText),
+                                delta.isFinite, delta >= 0
+                            else { return nil }
+                            return .syncbase(id: String(idPart), anchor: anchor, offset: sign * delta)
+                        }
+                    }
+                }
+                searchEnd = dot
+            }
+            return nil
+        }
+
+        private var repeatDuration: Double {
+            if duration.isInfinite { return .infinity }
+            let repeatCountDur = repeatCount.isInfinite ? Double.infinity : duration * repeatCount
+            switch (hasRepeatCount, repeatDur) {
+            case (true, let rd?):
+                return min(repeatCountDur, rd)
+            case (true, nil):
+                return repeatCountDur
+            case (false, let rd?):
+                return rd
+            case (false, nil):
+                return duration
+            }
+        }
+
+        /// Computes the resolved chronological active intervals from candidate begin/end instance times.
+        /// `maxIntervals` bounds cyclic syncbase graphs so resolution always terminates.
+        func computeIntervals(
+            beginTimes rawBegins: [Double],
+            endTimes rawEnds: [Double],
+            endHasOpenTerm: Bool,
+            horizon: Double,
+            maxIntervals: Int
+        ) -> [Interval] {
+            let begins = Self.sortedUniqueFinite(rawBegins)
+            guard !begins.isEmpty else { return [] }
+            let ends = Self.sortedUniqueFinite(rawEnds)
+
+            let repDur = repeatDuration
+            let repeatCountDur =
+                duration.isInfinite || repeatCount.isInfinite ? Double.infinity : duration * repeatCount
+            let naturalMatchesRepeatCount =
+                !duration.isInfinite && hasRepeatCount && repeatCount.isFinite
+                && (repeatDur.map { repeatCountDur <= $0 } ?? true)
+
+            func hasMatchingEnd(for start: Double) -> Bool {
+                guard hasEndAttribute else { return true }
+                return endHasOpenTerm || ends.isEmpty || ends.contains(where: { $0 >= start })
+            }
+
+            var result: [Interval] = []
+            var cursor = 0
+
+            while cursor < begins.count && result.count < maxIntervals {
+                let begin = begins[cursor]
+                if begin > horizon { break }
+
+                // Match the earliest explicit `end >= begin` when `end` is authored.
+                let explicitEnd: Double?
+                if hasEndAttribute {
+                    if let match = ends.first(where: { $0 >= begin }) {
+                        explicitEnd = match
+                    } else if endHasOpenTerm || ends.isEmpty {
+                        explicitEnd = nil
+                    } else {
+                        // All explicit finite end times precede `begin`, so no interval starts here.
+                        cursor += 1
+                        continue
+                    }
+                } else {
+                    explicitEnd = nil
+                }
+
+                // SMIL 3.0 §5.4.5: Preliminary Active Duration `PAD`, then clamp by `[min, max]`.
+                let pad: Double
+                let truncatedByEnd: Bool
+                if let explicitEnd {
+                    let endSpan = max(0, explicitEnd - begin)
+                    if repDur.isInfinite || endSpan < repDur {
+                        pad = endSpan
+                        truncatedByEnd = true
+                    } else {
+                        pad = repDur
+                        truncatedByEnd = false
+                    }
+                } else {
+                    pad = repDur
+                    truncatedByEnd = false
+                }
+
+                let clampedByMax = min(maxDuration, pad)
+                let truncatedByMax = maxDuration < pad
+                let activeDuration = max(minDuration, clampedByMax)
+                let naturalEnd = activeDuration.isInfinite ? Double.infinity : begin + activeDuration
+                var finalEnd = naturalEnd
+                var contentDur = clampedByMax
+                var reachedRepeatEnd =
+                    naturalMatchesRepeatCount && !truncatedByEnd && !truncatedByMax
+
+                // Advance to next candidate begin according to `restart`.
+                var nextCursor = cursor + 1
+                switch restart {
+                case .never:
+                    nextCursor = begins.count
+                case .whenNotActive:
+                    while nextCursor < begins.count && begins[nextCursor] < finalEnd {
+                        nextCursor += 1
+                    }
+                case .always:
+                    while nextCursor < begins.count && !hasMatchingEnd(for: begins[nextCursor]) {
+                        nextCursor += 1
+                    }
+                    if nextCursor < begins.count {
+                        let nextBegin = begins[nextCursor]
+                        if nextBegin < finalEnd {
+                            // Restart cuts the active interval short immediately at `nextBegin`.
+                            let cutSpan = max(0, nextBegin - begin)
+                            finalEnd = nextBegin
+                            contentDur = min(contentDur, cutSpan)
+                            reachedRepeatEnd = false
+                        }
+                    }
+                }
+
+                result.append(
+                    Interval(
+                        begin: begin,
+                        end: finalEnd,
+                        contentDuration: contentDur,
+                        reachedNaturalRepeatCountEnd: reachedRepeatEnd
+                    )
+                )
+                cursor = nextCursor
+            }
+            return result
+        }
+
+        private static func sortedUniqueFinite(_ values: [Double]) -> [Double] {
+            let finite = values.filter(\.isFinite).sorted()
+            var unique: [Double] = []
+            unique.reserveCapacity(finite.count)
+            for value in finite {
+                if let last = unique.last, abs(value - last) <= 1e-12 {
+                    continue
+                }
+                unique.append(value)
+            }
+            return unique
         }
 
         private static func clampedIteration(_ value: Double) -> Int {
@@ -316,55 +583,60 @@ private struct SVGAnimation {
             return Int(min(max(0, value), Double(Int.max / 2)))
         }
 
-        func sample(at time: Double) -> Sample? {
-            guard time.isFinite, time >= begin else { return nil }
-            if let end, end < begin { return nil }
+        private func frozenSample(for interval: Interval) -> Sample {
             if duration.isInfinite {
-                if let end, time >= end, fill != .freeze { return nil }
                 return Sample(progress: 0, iteration: 0)
             }
-            let repeatCountDur = repeatCount.isInfinite ? Double.infinity : duration * repeatCount
-            let activeDuration: Double
-            switch (hasRepeatCount, repeatDur) {
-            case (true, let rd?):
-                activeDuration = min(repeatCountDur, rd)
-            case (true, nil):
-                activeDuration = repeatCountDur
-            case (false, let rd?):
-                activeDuration = rd
-            case (false, nil):
-                activeDuration = duration
+            if interval.reachedNaturalRepeatCountEnd, hasRepeatCount, repeatCount.isFinite {
+                if repeatCount == repeatCount.rounded(), repeatCount >= 1 {
+                    return Sample(progress: 1, iteration: Self.clampedIteration(repeatCount - 1))
+                }
+                let whole = floor(repeatCount)
+                let fraction = (repeatCount - whole).isFinite ? min(1, max(0, repeatCount - whole)) : 0
+                return Sample(progress: fraction, iteration: Self.clampedIteration(whole))
             }
-            let rawActiveEnd = begin + activeDuration
-            let activeEnd = end.map { min(rawActiveEnd, $0) } ?? rawActiveEnd
-            guard activeEnd >= begin else { return nil }
+            let elapsed = interval.contentDuration
+            guard elapsed.isFinite, elapsed >= 0 else {
+                return Sample(progress: 0, iteration: 0)
+            }
+            let whole = floor(elapsed / duration)
+            let local = elapsed.truncatingRemainder(dividingBy: duration)
+            if local == 0, elapsed > 0 {
+                return Sample(progress: 1, iteration: max(0, Self.clampedIteration(whole) - 1))
+            }
+            let ratio = local / duration
+            let progress = ratio.isFinite ? min(1, max(0, ratio)) : 0
+            return Sample(progress: progress, iteration: Self.clampedIteration(whole))
+        }
 
-            if time >= activeEnd {
+        func sample(at time: Double) -> Sample? {
+            guard time.isFinite, !intervals.isEmpty else { return nil }
+            // Find the latest interval whose begin <= time.
+            var matched: Interval?
+            for interval in intervals {
+                if interval.begin <= time {
+                    matched = interval
+                } else {
+                    break
+                }
+            }
+            guard let interval = matched else { return nil }
+
+            if time >= interval.end {
                 guard fill == .freeze else { return nil }
-                if activeEnd == rawActiveEnd, hasRepeatCount, repeatCount.isFinite,
-                    repeatDur.map({ repeatCountDur <= $0 }) ?? true
-                {
-                    if repeatCount == repeatCount.rounded(), repeatCount >= 1 {
-                        return Sample(progress: 1, iteration: Self.clampedIteration(repeatCount - 1))
-                    }
-                    let whole = floor(repeatCount)
-                    let fraction = (repeatCount - whole).isFinite ? min(1, max(0, repeatCount - whole)) : 0
-                    return Sample(progress: fraction, iteration: Self.clampedIteration(whole))
-                }
-                let elapsed =
-                    (activeEnd == rawActiveEnd && activeDuration.isFinite)
-                    ? activeDuration : max(0, activeEnd - begin)
-                let whole = floor(elapsed / duration)
-                let local = elapsed.truncatingRemainder(dividingBy: duration)
-                if local == 0, elapsed > 0 {
-                    return Sample(progress: 1, iteration: max(0, Self.clampedIteration(whole) - 1))
-                }
-                let ratio = local / duration
-                let progress = ratio.isFinite ? min(1, max(0, ratio)) : 0
-                return Sample(progress: progress, iteration: Self.clampedIteration(whole))
+                return frozenSample(for: interval)
             }
 
-            let elapsed = time - begin
+            // Inside active interval `[interval.begin, interval.end)`.
+            if duration.isInfinite {
+                return Sample(progress: 0, iteration: 0)
+            }
+            let elapsed = time - interval.begin
+            // SMIL 3.0 §5.4.5: if `min` extended the active duration past `contentDuration`,
+            // freeze at the end of `contentDuration` for the remainder of the active interval.
+            if elapsed >= interval.contentDuration {
+                return frozenSample(for: interval)
+            }
             let whole = floor(elapsed / duration)
             let local = elapsed.truncatingRemainder(dividingBy: duration)
             let ratio = local / duration
@@ -983,7 +1255,7 @@ private struct SVGAnimation {
     }
 
     let attributeName: String
-    let timing: Timing
+    var timing: Timing
     let additive: Bool
     let accumulate: Bool
     let kind: Kind
@@ -1037,6 +1309,103 @@ private struct SVGAnimation {
 
     func sample(at time: Double) -> Sample? {
         timing.sample(at: time)
+    }
+
+    /// Resolves multi-interval `begin`/`end` lists and cross-element syncbase dependencies
+    /// (`id.begin[±offset]`, `id.end[±offset]`) via a bounded fixed-point pass so cyclic
+    /// references terminate safely while acyclic chains and ping-pong cycles resolve up to `time`.
+    static func resolveTimings(
+        _ entries: inout [(node: Node, target: Node, animation: SVGAnimation)],
+        upTo time: Double
+    ) {
+        guard !entries.isEmpty else { return }
+
+        var indexByID: [String: Int] = [:]
+        var negativeSlack = 0.0
+        for (idx, entry) in entries.enumerated() {
+            if let id = (entry.node["id"] ?? entry.node["xml:id"])?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+                !id.isEmpty,
+                indexByID[id] == nil
+            {
+                indexByID[id] = idx
+            }
+            for spec in entry.animation.timing.beginSpecs + entry.animation.timing.endSpecs {
+                if case .syncbase(_, _, let offset) = spec, offset < 0, offset.isFinite {
+                    let next = negativeSlack + abs(offset)
+                    if next.isFinite { negativeSlack = next }
+                }
+            }
+        }
+
+        // Horizon extends past `time` by cumulative negative syncbase offsets so a future anchor
+        // with a negative offset (`future.end - 5s`) still activates before `time`.
+        let baseHorizon = max(time, 0)
+        let horizon = (baseHorizon + negativeSlack).isFinite ? baseHorizon + negativeSlack : baseHorizon
+
+        // Cycle-termination bounds: prevent non-converging or negative-offset syncbase cycles
+        // from generating unbounded intervals or spinning indefinitely.
+        let maxIntervalsPerAnimation = 256
+        let maxPasses = min(max(entries.count * 2 + 16, 64), 512)
+
+        func resolveSpecs(
+            _ specs: [Timing.TimeSpec],
+            from current: [(node: Node, target: Node, animation: SVGAnimation)]
+        ) -> (times: [Double], hasOpenTerm: Bool) {
+            var times: [Double] = []
+            var hasOpenTerm = false
+            for spec in specs {
+                switch spec {
+                case .offset(let value):
+                    if value.isFinite { times.append(value) }
+                case .indefinite:
+                    hasOpenTerm = true
+                case .syncbase(let id, let anchor, let offset):
+                    guard let targetIndex = indexByID[id] else {
+                        hasOpenTerm = true
+                        continue
+                    }
+                    let targetIntervals = current[targetIndex].animation.timing.intervals
+                    if targetIntervals.isEmpty {
+                        hasOpenTerm = true
+                        continue
+                    }
+                    for interval in targetIntervals {
+                        let base = anchor == .begin ? interval.begin : interval.end
+                        if base.isFinite {
+                            let resolved = base + offset
+                            if resolved.isFinite {
+                                times.append(resolved)
+                            }
+                        } else {
+                            hasOpenTerm = true
+                        }
+                    }
+                }
+            }
+            return (times, hasOpenTerm)
+        }
+
+        for _ in 0..<maxPasses {
+            var changed = false
+            for i in entries.indices {
+                let timing = entries[i].animation.timing
+                let resolvedBegins = resolveSpecs(timing.beginSpecs, from: entries).times
+                let resolvedEnds = resolveSpecs(timing.endSpecs, from: entries)
+                let updated = timing.computeIntervals(
+                    beginTimes: resolvedBegins,
+                    endTimes: resolvedEnds.times,
+                    endHasOpenTerm: resolvedEnds.hasOpenTerm,
+                    horizon: horizon,
+                    maxIntervals: maxIntervalsPerAnimation
+                )
+                if updated != timing.intervals {
+                    entries[i].animation.timing.intervals = updated
+                    changed = true
+                }
+            }
+            if !changed { break }
+        }
     }
 
     // MARK: Parsing & Interpolation
