@@ -27,14 +27,18 @@ final class SFTPClient: FileServerClient {
 
     private struct Attributes {
         var size: Int64?
-        var permissions: UInt32 = 0
+        var user: UInt32?
+        var group: UInt32?
+        var permissions: UInt32?
         var modified: Date?
 
         var kind: FileListing.Entry.Kind {
-            switch permissions & 0o170000 {
+            switch (permissions ?? 0) & 0o170000 {
+            // A server may leave the kind out.
+            case 0, 0o100000: .file
             case 0o040000: .directory
             case 0o120000: .link
-            default: .file
+            default: .other
             }
         }
     }
@@ -136,15 +140,18 @@ final class SFTPClient: FileServerClient {
             guard kind == .name else { throw try Self.error(kind, body) }
             for _ in 0..<(try body.uint32()) {
                 let name = try body.string()
-                // The same entry as `ls -l` writes it.
-                _ = try body.string()
+                // The same entry as `ls -l` writes it, the only place with names for the owner and group.
+                let line = FileListing.entry(unix: try body.string())
                 let attributes = try Self.attributes(&body)
                 entries.append(
                     FileListing.Entry(
                         name: name,
                         kind: attributes.kind,
                         size: attributes.kind == .file ? attributes.size : nil,
-                        modified: attributes.modified.map(FileListing.time)
+                        modified: attributes.modified.map(FileTime.instant),
+                        mode: attributes.permissions.map { UInt16($0 & 0o7777) },
+                        owner: line?.owner ?? attributes.user.map(String.init),
+                        group: line?.group ?? attributes.group.map(String.init)
                     )
                 )
             }
@@ -155,8 +162,10 @@ final class SFTPClient: FileServerClient {
         var result = Attributes()
         let flags = try body.uint32()
         if flags & 0x1 != 0 { result.size = Int64(exactly: try body.uint64()) }
-        // The user and the group.
-        if flags & 0x2 != 0 { _ = try body.take(8) }
+        if flags & 0x2 != 0 {
+            result.user = try body.uint32()
+            result.group = try body.uint32()
+        }
         if flags & 0x4 != 0 { result.permissions = try body.uint32() }
         if flags & 0x8 != 0 {
             _ = try body.uint32()

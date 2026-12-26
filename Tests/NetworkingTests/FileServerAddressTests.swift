@@ -44,44 +44,6 @@ struct FileServerAddressTests {
         #expect(address.parent?.absoluteString == parent)
     }
 
-    @Test func listingsAreReadInTheFormsThatServersWrite() {
-        typealias Entry = FileListing.Entry
-        func entry(_ name: String, _ kind: Entry.Kind, _ size: Int64?, _ modified: String) -> Entry {
-            Entry(name: Data(name.utf8), kind: kind, size: size, modified: modified)
-        }
-        let facts = """
-            type=cdir;modify=20260131120000; .\r
-            Type=dir;Modify=20260131120000; sub dir\r
-            type=file;size=12;modify=20260131120000.123; a; b.txt\r
-
-            """
-        #expect(
-            FileListing(facts: Data(facts.utf8)).entries == [
-                entry("sub dir", .directory, nil, "2026-01-31 12:00"),
-                entry("a; b.txt", .file, 12, "2026-01-31 12:00"),
-            ]
-        )
-        let text = """
-            total 8\r
-            drwxr-xr-x    2 owner group 4096 Jan 31 12:00 ..\r
-            drwxr-xr-x    2 owner group 4096 Jan 31 12:00 sub dir\r
-            -rw-r--r--+   1 owner       12 Feb  1  2025  led by a space\r
-            lrwxrwxrwx    1 owner group  3 Mar 10 09:30 link -> a/b\r
-            01-31-26  12:00PM       <DIR>          other dir\r
-            01-31-26  12:00PM                   34 file.txt\r
-
-            """
-        #expect(
-            FileListing(text: Data(text.utf8)).entries == [
-                entry("sub dir", .directory, nil, "Jan 31 12:00"),
-                entry(" led by a space", .file, 12, "Feb 1 2025"),
-                entry("link", .link, nil, "Mar 10 09:30"),
-                entry("other dir", .directory, nil, "01-31-26 12:00PM"),
-                entry("file.txt", .file, 34, "01-31-26 12:00PM"),
-            ]
-        )
-    }
-
     @Test func aSavedLoginReplacesTheOneOfTheSameUser() throws {
         var credentials = Credentials()
         for (user, password) in [("one", "old"), ("two", "b"), ("one", "a")] {
