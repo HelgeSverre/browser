@@ -360,6 +360,10 @@ struct ASCIIWriter {
         for byte in bytes { append(byte) }
     }
 
+    /// Counts bytes that were written straight into the buffer.
+    @inline(__always)
+    mutating func skip(_ bytes: Int) { count += bytes }
+
     @inline(__always)
     mutating func append(zeros: Int) {
         if zeros > 0 { for _ in 0..<zeros { append(48) } }

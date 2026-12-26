@@ -310,7 +310,21 @@ extension JSInterpreter {
             try interpreter.setLength(result, position)
             return .object(result)
         }
-        method(arrayPrototype, "join", 1) { interpreter, this, arguments, _ in
+        let join: JSDirectBody = { arguments, count, result, _ in
+            let values = arguments.assumingMemoryBound(to: JSValue.self)
+            guard case .object(let array) = (values - 1).pointee, array.isPlainArray else { return false }
+            var separator: JSString = ","
+            if count > 0 {
+                switch values.pointee {
+                case .string(let text): separator = text
+                case .undefined: break
+                default: return false
+                }
+            }
+            guard let text = array.elements.joined(by: separator) else { return false }
+            return JSDirect.store(.string(text), in: result)
+        }
+        method(arrayPrototype, "join", 1, direct: join) { interpreter, this, arguments, _ in
             let object = try interpreter.toObject(this)
             let length = try interpreter.lengthOfArrayLike(object)
             var separator: JSString = ","
@@ -318,21 +332,22 @@ extension JSInterpreter {
             } else {
                 separator = try interpreter.toJSString(arguments.at(0))
             }
-            var result = JSString.Builder()
-            var index = 0.0
-            while index < length {
-                try interpreter.step()
-                if index > 0 { result.append(contentsOf: separator) }
-                let element = try interpreter.element(of: object, at: index)
-                if !JSInterpreter.isNullish(element) {
-                    result.append(contentsOf: try interpreter.toJSString(element))
+            return try JSTextBuffer.build { result in
+                var index = 0.0
+                while index < length {
+                    try interpreter.step()
+                    if index > 0 { result.append(contentsOf: separator) }
+                    let element = try interpreter.element(of: object, at: index)
+                    if !JSInterpreter.isNullish(element) {
+                        result.append(contentsOf: try interpreter.toJSString(element))
+                    }
+                    guard result.byteCount <= JSInterpreter.maximumMaterializedBytes else {
+                        throw JSError.range("invalid string length")
+                    }
+                    index += 1
                 }
-                guard result.byteCount <= JSInterpreter.maximumMaterializedBytes else {
-                    throw JSError.range("invalid string length")
-                }
-                index += 1
+                return .string(result.string)
             }
-            return .string(result.string)
         }
         method(arrayPrototype, "toString", 0) { interpreter, this, _, _ in
             let object = try interpreter.toObject(this)
@@ -583,203 +598,5 @@ extension JSInterpreter {
     private func createElement(_ index: Double, of object: JSObject, _ value: JSValue) throws {
         if object.acceptsDenseElements(1, at: index) { return object.appendElement(value) }
         try createDataProperty(object, arrayKey(index), value)
-    }
-
-    // MARK: String
-
-    func thisString(_ value: JSValue, _ operation: String) throws -> JSString {
-        if JSInterpreter.isNullish(value) {
-            throw JSError.type("\(operation) called on \(value.description)")
-        }
-        return try toJSString(value)
-    }
-
-    static func text(_ units: some Sequence<UInt16>) -> JSValue {
-        .string(JSString(utf16: Array(units)))
-    }
-
-    static func firstIndex(of needle: [UInt16], in units: [UInt16], from start: Int) -> Int? {
-        guard start >= 0, start + needle.count <= units.count else { return nil }
-        if needle.isEmpty { return start }
-        var index = start
-        while index + needle.count <= units.count {
-            if units[index] == needle[0], units[index..<(index + needle.count)].elementsEqual(needle) {
-                return index
-            }
-            index += 1
-        }
-        return nil
-    }
-
-    func installString() {
-        let stringPrototype = stringPrototype
-        let string = constructor("String", 1, prototype: stringPrototype) {
-            interpreter,
-            _,
-            arguments,
-            newTarget in
-            if newTarget == nil, case .symbol(let symbol) = arguments.at(0) {
-                return .string(symbol.description)
-            }
-            let value = JSValue.string(
-                arguments.isEmpty ? JSString("") : try interpreter.toJSString(arguments[0])
-            )
-            guard let newTarget else { return value }
-            let prototype = try interpreter.prototype(forNew: newTarget, default: stringPrototype)
-            return .object(interpreter.makeWrapper(value, prototype: prototype, kind: .string))
-        }
-        method(string, "fromCharCode", 1) { interpreter, _, arguments, _ in
-            let units = try arguments.map { UInt16(truncatingIfNeeded: try interpreter.toUint32($0)) }
-            return JSInterpreter.text(units)
-        }
-
-        for name in ["toString", "valueOf"] {
-            method(stringPrototype, name, 0) { _, this, _, _ in
-                if case .string = this { return this }
-                if case .object(let object) = this, object.kind == .string, let value = object.primitive {
-                    return value
-                }
-                throw JSError.type("String.prototype.\(name) requires a string")
-            }
-        }
-        method(stringPrototype, "charAt", 1) { interpreter, this, arguments, _ in
-            let text = try interpreter.thisString(this, "String.prototype.charAt")
-            let position = try interpreter.toIntegerOrInfinity(arguments.at(0))
-            guard let index = Int(exactly: position),
-                let character = text.character(at: index, cache: &interpreter.codeUnits)
-            else { return .string("") }
-            return .string(character)
-        }
-        let codeUnit: JSDirectBody = { arguments, count, result, interpreter in
-            guard let unit = JSDirect.codeUnit(arguments, count, interpreter) else { return false }
-            return JSDirect.store(.number(Double(unit)), in: result)
-        }
-        method(stringPrototype, "charCodeAt", 1, direct: codeUnit) { interpreter, this, arguments, _ in
-            let text = try interpreter.thisString(this, "String.prototype.charCodeAt")
-            let position = try interpreter.toIntegerOrInfinity(arguments.at(0))
-            guard let index = Int(exactly: position),
-                let unit = text.codeUnit(at: index, cache: &interpreter.codeUnits)
-            else { return .number(.nan) }
-            return .number(Double(unit))
-        }
-        method(stringPrototype, "indexOf", 1) { interpreter, this, arguments, _ in
-            let units = try interpreter.thisString(this, "String.prototype.indexOf").utf16
-            let needle = try interpreter.toJSString(arguments.at(0)).utf16
-            let start = min(max(try interpreter.toIntegerOrInfinity(arguments.at(1)), 0), Double(units.count))
-            return .number(Double(JSInterpreter.firstIndex(of: needle, in: units, from: Int(start)) ?? -1))
-        }
-        method(stringPrototype, "lastIndexOf", 1) { interpreter, this, arguments, _ in
-            let units = try interpreter.thisString(this, "String.prototype.lastIndexOf").utf16
-            let needle = try interpreter.toJSString(arguments.at(0)).utf16
-            let number = try interpreter.toNumber(arguments.at(1))
-            let limit = number.isNaN ? Double.infinity : JSNumber.toIntegerOrInfinity(number)
-            var index = Int(min(max(limit, 0), Double(units.count - needle.count)))
-            while index >= 0 {
-                if units[index..<(index + needle.count)].elementsEqual(needle) {
-                    return .number(Double(index))
-                }
-                index -= 1
-            }
-            return .number(-1)
-        }
-        method(stringPrototype, "includes", 1) { interpreter, this, arguments, _ in
-            let units = try interpreter.thisString(this, "String.prototype.includes").utf16
-            guard try !interpreter.isRegExp(arguments.at(0)) else {
-                throw JSError.type("String.prototype.includes does not accept a regular expression")
-            }
-            let needle = try interpreter.toJSString(arguments.at(0)).utf16
-            let start = min(max(try interpreter.toIntegerOrInfinity(arguments.at(1)), 0), Double(units.count))
-            return .boolean(JSInterpreter.firstIndex(of: needle, in: units, from: Int(start)) != nil)
-        }
-        method(stringPrototype, "startsWith", 1) { interpreter, this, arguments, _ in
-            let units = try interpreter.thisString(this, "String.prototype.startsWith").utf16
-            guard try !interpreter.isRegExp(arguments.at(0)) else {
-                throw JSError.type("String.prototype.startsWith does not accept a regular expression")
-            }
-            let needle = try interpreter.toJSString(arguments.at(0)).utf16
-            let start = Int(
-                min(max(try interpreter.toIntegerOrInfinity(arguments.at(1)), 0), Double(units.count))
-            )
-            return .boolean(units[start...].starts(with: needle))
-        }
-        method(stringPrototype, "endsWith", 1) { interpreter, this, arguments, _ in
-            let units = try interpreter.thisString(this, "String.prototype.endsWith").utf16
-            guard try !interpreter.isRegExp(arguments.at(0)) else {
-                throw JSError.type("String.prototype.endsWith does not accept a regular expression")
-            }
-            let needle = try interpreter.toJSString(arguments.at(0)).utf16
-            let count = Double(units.count)
-            let end = Int(try interpreter.relativeEnd(arguments.at(1), count: count))
-            return .boolean(end >= needle.count && units[(end - needle.count)..<end].elementsEqual(needle))
-        }
-        method(stringPrototype, "slice", 2) { interpreter, this, arguments, _ in
-            let units = try interpreter.thisString(this, "String.prototype.slice").utf16
-            let count = Double(units.count)
-            let start = Int(try interpreter.relativeIndex(arguments.at(0), length: count, fallback: 0))
-            let end = Int(try interpreter.relativeIndex(arguments.at(1), length: count, fallback: count))
-            return start < end ? JSInterpreter.text(units[start..<end]) : .string("")
-        }
-        method(stringPrototype, "substring", 2) { interpreter, this, arguments, _ in
-            let units = try interpreter.thisString(this, "String.prototype.substring").utf16
-            let count = Double(units.count)
-            let start = Int(min(max(try interpreter.toIntegerOrInfinity(arguments.at(0)), 0), count))
-            let end = Int(try interpreter.relativeEnd(arguments.at(1), count: count))
-            return JSInterpreter.text(units[min(start, end)..<max(start, end)])
-        }
-        method(stringPrototype, "substr", 2) { interpreter, this, arguments, _ in
-            let units = try interpreter.thisString(this, "String.prototype.substr").utf16
-            let count = Double(units.count)
-            let start = try interpreter.relativeIndex(arguments.at(0), length: count, fallback: 0)
-            var length = count - start
-            if case .undefined = arguments.at(1) {
-            } else {
-                length = min(max(try interpreter.toIntegerOrInfinity(arguments.at(1)), 0), count - start)
-            }
-            return length > 0 ? JSInterpreter.text(units[Int(start)..<Int(start + length)]) : .string("")
-        }
-        let trims: [(String, Bool, Bool)] = [
-            ("trim", true, true), ("trimStart", true, false), ("trimEnd", false, true),
-        ]
-        for (name, leading, trailing) in trims {
-            method(stringPrototype, name, 0) { interpreter, this, _, _ in
-                let value = try interpreter.thisString(this, "String.prototype.\(name)")
-                var units = value.utf16[...]
-                while leading, let first = units.first, let scalar = Unicode.Scalar(first),
-                    JSNumber.isWhitespaceOrLineTerminator(scalar)
-                { units = units.dropFirst() }
-                while trailing, let last = units.last, let scalar = Unicode.Scalar(last),
-                    JSNumber.isWhitespaceOrLineTerminator(scalar)
-                { units = units.dropLast() }
-                return units.count == value.length ? .string(value) : JSInterpreter.text(units)
-            }
-        }
-        method(stringPrototype, "concat", 1) { interpreter, this, arguments, _ in
-            var result = JSValue.string(try interpreter.thisString(this, "String.prototype.concat"))
-            for argument in arguments {
-                guard case .string(let text) = result else { break }
-                result = try interpreter.concatenate(text, try interpreter.toJSString(argument))
-            }
-            return result
-        }
-        method(stringPrototype, "repeat", 1) { interpreter, this, arguments, _ in
-            let text = try interpreter.thisString(this, "String.prototype.repeat")
-            let count = try interpreter.toIntegerOrInfinity(arguments.at(0))
-            guard count >= 0, count.isFinite else { throw JSError.range("invalid repeat count") }
-            guard !text.isEmpty, count > 0 else { return .string("") }
-            guard let count = Int(exactly: count),
-                count <= JSInterpreter.maximumMaterializedBytes / text.byteCount
-            else {
-                throw JSError.range("invalid string length")
-            }
-            if text.isWellFormed { return .string(String(repeating: text.text, count: count)) }
-            return JSInterpreter.text(repeatElement(text.utf16, count: count).joined())
-        }
-        installStringText(string)
-    }
-
-    /// Clamps an optional end position argument to `0...count`. `undefined` means `count`.
-    private func relativeEnd(_ value: JSValue, count: Double) throws -> Double {
-        if case .undefined = value { return count }
-        return min(max(try toIntegerOrInfinity(value), 0), count)
     }
 }

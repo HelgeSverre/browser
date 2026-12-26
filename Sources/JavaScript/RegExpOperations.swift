@@ -1,74 +1,8 @@
 /// What the operations on regular expressions use of their realm, so that they can carry out several
 /// steps of the specification at once while script has changed none of the properties involved.
 final class JSRegExpIntrinsics {
-    /// Properties of an object that script can change, and the functions that they start with.
-    private struct Guard {
-        private struct Entry {
-            let key: JSPropertyKey
-            let isAccessor: Bool
-            let function: JSObject
-            var slot: UInt32 = 0
-        }
-
-        private let holder: JSObject
-        private var entries: [Entry] = []
-        /// The shape of the holder for which the slots are right.
-        private var shapeID: UInt32 = 0
-
-        /// Guards properties of `holder` as they are now.
-        init(_ holder: JSObject, _ keys: [JSPropertyKey]) {
-            self.holder = holder
-            for key in keys {
-                switch holder.ownProperty(key)?.slot {
-                case .data(.object(let function)):
-                    entries.append(Entry(key: key, isAccessor: false, function: function))
-                case .accessor(let getter?, _):
-                    entries.append(Entry(key: key, isAccessor: true, function: getter))
-                default: preconditionFailure("the realm lacks a function")
-                }
-            }
-        }
-
-        /// Whether the first `count` properties, or all of them, still have their functions.
-        @inline(__always)
-        mutating func holds(_ count: Int = .max) -> Bool {
-            if holder.shapeID != shapeID || shapeID == 0 {
-                guard findSlots() else { return false }
-            }
-            return entries.withUnsafeBufferPointer { entries in
-                for index in 0..<min(count, entries.count) {
-                    let value = holder.cachedStorage(at: entries[index].slot)
-                    guard value.isObject,
-                        value.knownObject.toOpaque()
-                            == Unmanaged.passUnretained(entries[index].function).toOpaque()
-                    else { return false }
-                }
-                return true
-            }
-        }
-
-        /// False if a property is gone, or changed between data and accessor.
-        @inline(never)
-        private mutating func findSlots() -> Bool {
-            shapeID = 0
-            for index in entries.indices {
-                guard let property = holder.exposedProperty(JSShapeKey(entries[index].key)),
-                    entries[index].isAccessor
-                        ? property.attributes.contains(.accessor) : property.attributes.isData
-                else { return false }
-                entries[index].slot = property.slot
-            }
-            guard let shapeID = holder.observedShapeID(absence: false) else {
-                // The slots are right, but a cache must not remember them.
-                return holder.shape.isDictionary
-            }
-            self.shapeID = shapeID
-            return true
-        }
-    }
-
-    private var methods: Guard?
-    private var species: Guard?
+    private var methods: JSPropertyGuard?
+    private var species: JSPropertyGuard?
     /// The shape of an object that `RegExp` has made and that has no other own property than `lastIndex`.
     private(set) var objectShapeID: UInt32 = 0
     private(set) var stringMatch: JSObject?
@@ -80,7 +14,7 @@ final class JSRegExpIntrinsics {
     /// Notes the functions of a realm that has all of them, before any script runs.
     func install(prototype: JSObject, constructor: JSObject, stringMatch: JSObject, _ realm: JSRealm) {
         let symbols = JSWellKnownSymbols.shared
-        methods = Guard(
+        methods = JSPropertyGuard(
             prototype,
             [
                 "exec", "flags", "hasIndices", "global", "ignoreCase", "multiline", "dotAll", "unicode",
@@ -88,7 +22,7 @@ final class JSRegExpIntrinsics {
                 .symbol(symbols.replace), .symbol(symbols.search), .symbol(symbols.split),
             ]
         )
-        species = Guard(constructor, [.symbol(symbols.species)])
+        species = JSPropertyGuard(constructor, [.symbol(symbols.species)])
         if case .data(.object(let function)) = prototype.ownProperty("exec")?.slot { exec = function }
         self.stringMatch = stringMatch
         objectShapeID = realm.shapes.regExp.id
@@ -196,7 +130,7 @@ extension JSInterpreter {
     @inline(__always)
     private func withRegExpInput<Result>(
         _ text: JSString,
-        _ body: (JSRegExpWorkspace, JSRegExpInput) throws -> Result
+        _ body: (JSRegExpWorkspace, JSTextView) throws -> Result
     ) throws -> Result {
         let workspace = regExpIntrinsics.takeWorkspace()
         defer { regExpIntrinsics.giveBack(workspace) }
@@ -206,7 +140,7 @@ extension JSInterpreter {
     @inline(__always)
     private func find(
         _ program: JSRegExpProgram,
-        _ input: JSRegExpInput,
+        _ input: JSTextView,
         from index: Int,
         sticky: Bool,
         _ workspace: JSRegExpWorkspace
@@ -221,7 +155,7 @@ extension JSInterpreter {
         isPlain: Bool = true,
         _ state: JSRegExpState,
         _ text: JSString,
-        _ input: JSRegExpInput,
+        _ input: JSTextView,
         from index: Int,
         _ workspace: JSRegExpWorkspace
     ) throws -> Bool {
@@ -295,7 +229,7 @@ extension JSInterpreter {
     private func makeMatch(
         _ program: JSRegExpProgram,
         _ text: JSString,
-        _ input: JSRegExpInput,
+        _ input: JSTextView,
         _ captures: UnsafePointer<Int>
     ) throws -> JSObject {
         let count = program.groupCount + 1
@@ -333,7 +267,7 @@ extension JSInterpreter {
     }
 
     @inline(__always)
-    private func capture(_ group: Int, _ input: JSRegExpInput, _ captures: UnsafePointer<Int>) -> JSValue {
+    private func capture(_ group: Int, _ input: JSTextView, _ captures: UnsafePointer<Int>) -> JSValue {
         let (start, end) = (captures[group * 2], captures[group * 2 + 1])
         return start >= 0 && end >= 0 ? .string(input.substring(start, end)) : .undefined
     }
@@ -390,7 +324,7 @@ extension JSInterpreter {
     private func forEachMatch(
         _ state: JSRegExpState,
         _ text: JSString,
-        _ input: JSRegExpInput,
+        _ input: JSTextView,
         _ workspace: JSRegExpWorkspace,
         _ body: (UnsafeMutablePointer<Int>) throws -> Void
     ) throws {
@@ -571,7 +505,7 @@ extension JSInterpreter {
         _ function: JSValue,
         _ program: JSRegExpProgram,
         _ text: JSString,
-        _ input: JSRegExpInput,
+        _ input: JSTextView,
         _ captures: UnsafePointer<Int>
     ) throws -> JSValue {
         let groups = program.groupCount
@@ -609,13 +543,14 @@ struct JSReplacementTemplate {
         if hasPatterns { units = text.utf16 }
     }
 
-    /// `GetSubstitution` for the match of an intact pattern.
+    /// `GetSubstitution` for the match of an intact pattern, or of a string, which has no groups.
     func append(
         to output: inout JSTextBuffer,
-        _ input: JSRegExpInput,
+        _ input: JSTextView,
         _ captures: UnsafePointer<Int>,
-        _ program: JSRegExpProgram
+        _ program: JSRegExpProgram?
     ) {
+        let groupCount = program?.groupCount ?? 0
         guard !units.isEmpty else { return output.append(contentsOf: text) }
         func append(group: Int) -> Bool {
             guard captures[group * 2] >= 0, captures[group * 2 + 1] >= 0 else { return false }
@@ -654,25 +589,25 @@ struct JSReplacementTemplate {
                     var group = Int(digit - 0x30)
                     if index + 2 < units.count, (0x30...0x39).contains(units[index + 2]) {
                         let two = group * 10 + Int(units[index + 2] - 0x30)
-                        if two >= 1, two <= program.groupCount {
+                        if two >= 1, two <= groupCount {
                             group = two
                             length = 3
                         }
                     }
-                    guard group >= 1, group <= program.groupCount else {
+                    guard group >= 1, group <= groupCount else {
                         index += 1
                         continue
                     }
                     flush()
                     _ = append(group: group)
-                case 0x3C where !program.namedGroups.isEmpty:
+                case 0x3C where program?.namedGroups.isEmpty == false:
                     guard let close = units[(index + 2)...].firstIndex(of: 0x3E) else {
                         index += 1
                         continue
                     }
                     flush()
                     let name = JSString(units: UnsafeBufferPointer(rebasing: units[(index + 2)..<close]))
-                    if let named = program.namedGroups.first(where: { $0.name == name }) {
+                    if let named = program?.namedGroups.first(where: { $0.name == name }) {
                         for group in named.groups where append(group: group) { break }
                     }
                     length = close + 1 - index

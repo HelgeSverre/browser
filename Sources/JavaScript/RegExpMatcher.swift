@@ -1,71 +1,6 @@
 import Foundation
 
-/// The text that a pattern is matched against. An index counts code units, which for ASCII are bytes.
-struct JSRegExpInput {
-    /// The characters of an ASCII text.
-    let narrow: UnsafePointer<UInt8>?
-    /// The code units of any other text.
-    let wide: UnsafePointer<UInt16>?
-    let count: Int
-
-    init(_ bytes: UnsafeBufferPointer<UInt8>) {
-        // An empty buffer can have no address, and still is a text.
-        narrow = bytes.baseAddress ?? UnsafePointer(bitPattern: 1)
-        wide = nil
-        count = bytes.count
-    }
-
-    init(_ units: UnsafeBufferPointer<UInt16>) {
-        narrow = nil
-        wide = units.baseAddress
-        count = units.count
-    }
-
-    @inline(__always)
-    subscript(index: Int) -> UInt32 {
-        if let narrow { return UInt32(narrow[index]) }
-        return UInt32(wide.unsafelyUnwrapped[index])
-    }
-
-    func substring(_ start: Int, _ end: Int) -> JSString {
-        if let narrow {
-            return JSString(ascii: UnsafeBufferPointer(start: narrow + start, count: end - start))
-        }
-        return JSString(units: UnsafeBufferPointer(start: wide.unsafelyUnwrapped + start, count: end - start))
-    }
-
-    /// The code point at an index before the end.
-    @inline(__always)
-    func codePoint(at index: Int) -> (value: UInt32, length: Int) {
-        let unit = self[index]
-        guard unit & 0xFC00 == 0xD800, index + 1 < count else { return (unit, 1) }
-        let next = self[index + 1]
-        guard next & 0xFC00 == 0xDC00 else { return (unit, 1) }
-        return (0x10000 + ((unit & 0x3FF) << 10 | next & 0x3FF), 2)
-    }
-
-    /// The code point that ends at an index after the start.
-    @inline(__always)
-    func codePoint(before index: Int) -> (value: UInt32, length: Int) {
-        let unit = self[index - 1]
-        guard unit & 0xFC00 == 0xDC00, index > 1 else { return (unit, 1) }
-        let previous = self[index - 2]
-        guard previous & 0xFC00 == 0xD800 else { return (unit, 1) }
-        return (0x10000 + ((previous & 0x3FF) << 10 | unit & 0x3FF), 2)
-    }
-
-    /// Whether an index is between the two halves of a surrogate pair.
-    func splitsPair(at index: Int) -> Bool {
-        self[index] & 0xFC00 == 0xDC00 && self[index - 1] & 0xFC00 == 0xD800
-    }
-
-    /// The index behind the character at `index`, which can lie beyond the end.
-    @inline(__always)
-    func index(after index: Int, isUnicode: Bool) -> Int {
-        guard isUnicode, wide != nil, index < count else { return index + 1 }
-        return index + codePoint(at: index).length
-    }
-
+extension JSTextView {
     fileprivate static func isLineEnd(_ unit: UInt32) -> Bool {
         unit == 10 || unit == 13 || unit == 0x2028 || unit == 0x2029
     }
@@ -99,20 +34,13 @@ final class JSRegExpWorkspace {
     /// The captures of several matches.
     var offsets: [Int] = []
 
-    /// The bytes of a short ASCII text.
-    private var ascii = UnsafeMutablePointer<UInt8>.allocate(capacity: 16)
-    private var asciiCapacity = 16
-    /// The last text that was not ASCII, whose bytes stay at their address while it is here.
-    private var text = ""
-    private var address: UnsafeRawPointer?
-    private var units = UnsafeMutableBufferPointer<UInt16>(start: nil, count: 0)
-    private var unitCount = 0
+    /// The characters of a text that is packed into its value.
+    private let packed = UnsafeMutablePointer<UInt64>.allocate(capacity: 2)
 
     deinit {
         registers.deallocate()
         stack.deallocate()
-        ascii.deallocate()
-        units.deallocate()
+        packed.deallocate()
     }
 
     /// Gives back what a large search needed.
@@ -145,43 +73,11 @@ final class JSRegExpWorkspace {
 
     /// The code units of a text, which stay valid while the text lives and the workspace has no other one.
     @inline(__always)
-    func input(for text: JSString) -> JSRegExpInput {
-        if let bytes = text.stableASCII { return JSRegExpInput(bytes) }
-        return copiedInput(for: text)
-    }
-
-    private func copiedInput(for text: JSString) -> JSRegExpInput {
-        if text.isASCII {
-            return text.withUTF8 { source in
-                if asciiCapacity < source.count {
-                    ascii.deallocate()
-                    asciiCapacity = source.count
-                    ascii = .allocate(capacity: asciiCapacity)
-                }
-                for index in 0..<source.count { ascii[index] = source[index] }
-                return JSRegExpInput(UnsafeBufferPointer(start: ascii, count: source.count))
-            }
-        }
-        if let units = text.unpairedUnits { return units.withUnsafeBufferPointer { JSRegExpInput($0) } }
-        return JSRegExpInput(transcoded(text.text))
-    }
-
-    private func transcoded(_ string: String) -> UnsafeBufferPointer<UInt16> {
-        var string = string
-        string.withUTF8 { bytes in
-            // A short string is stored inside of the value, and has no address of its own.
-            let isShared = bytes.count > 15
-            let start = UnsafeRawPointer(bytes.baseAddress)
-            if isShared, start == address, bytes.count == text.utf8.count { return }
-            if units.count < bytes.count {
-                units.deallocate()
-                units = .allocate(capacity: max(bytes.count, 64))
-            }
-            unitCount = JSString.transcode(bytes, to: units.baseAddress.unsafelyUnwrapped)
-            address = isShared ? start : nil
-        }
-        if address != nil { text = string }
-        return UnsafeBufferPointer(rebasing: units[..<unitCount])
+    func input(for text: JSString) -> JSTextView {
+        guard let words = text.inlineWords else { return text.stableView }
+        packed[0] = words.word0.littleEndian
+        packed[1] = words.word1.littleEndian
+        return JSTextView(packed, Int(words.length), isWide: words.isWide)
     }
 }
 
@@ -198,7 +94,7 @@ extension JSRegExpProgram {
     /// the registers that change after it. An instruction that does not match falls out of the `switch`,
     /// to the last choice.
     func search(
-        _ input: JSRegExpInput,
+        _ input: JSTextView,
         from start: Int,
         sticky: Bool,
         _ workspace: JSRegExpWorkspace,
@@ -362,7 +258,7 @@ extension JSRegExpProgram {
                     continue
                 }
             case .lineStartMultiline:
-                if position == 0 || JSRegExpInput.isLineEnd(input[position - 1]) {
+                if position == 0 || JSTextView.isLineEnd(input[position - 1]) {
                     pc += 1
                     continue
                 }
@@ -372,7 +268,7 @@ extension JSRegExpProgram {
                     continue
                 }
             case .lineEndMultiline:
-                if position == count || JSRegExpInput.isLineEnd(input[position]) {
+                if position == count || JSTextView.isLineEnd(input[position]) {
                     pc += 1
                     continue
                 }
@@ -669,7 +565,7 @@ extension JSRegExpProgram {
     // MARK: Starts
 
     /// The first index from `index` on where a match can start, or -1.
-    private func firstStart(in input: JSRegExpInput, from index: Int, sticky: Bool) -> Int {
+    private func firstStart(in input: JSTextView, from index: Int, sticky: Bool) -> Int {
         if isAnchored, index > 0 { return -1 }
         guard let startSet else { return index }
         if sticky || isAnchored {
@@ -699,7 +595,7 @@ extension JSRegExpProgram {
     }
 
     /// The next index where a match can start after none did at `index`, or -1.
-    private func nextStart(in input: JSRegExpInput, after index: Int) -> Int {
+    private func nextStart(in input: JSTextView, after index: Int) -> Int {
         guard index < input.count, !isAnchored else { return -1 }
         var next = input.index(after: index, isUnicode: isUnicode)
         if let startRun, startRun.contains(isUnicode ? input.codePoint(at: index).value : input[index]) {
@@ -716,7 +612,7 @@ extension JSRegExpProgram {
 
     /// The index of the first code unit from `start` on that is not in the set, at most `end`.
     @inline(__always)
-    private func runEnd(_ set: JSRegExpSet, in input: JSRegExpInput, from start: Int, to end: Int) -> Int {
+    private func runEnd(_ set: JSRegExpSet, in input: JSTextView, from start: Int, to end: Int) -> Int {
         var index = start
         if let narrow = input.narrow {
             while index < end, set.containsASCII(UInt32(narrow[index])) { index += 1 }
@@ -743,7 +639,7 @@ extension JSRegExpProgram {
     private func match(
         _ start: Int,
         _ length: Int,
-        in input: JSRegExpInput,
+        in input: JSTextView,
         at position: Int,
         folds: Bool,
         isBackward: Bool

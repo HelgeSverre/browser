@@ -6,7 +6,7 @@ extension JSInterpreter {
         case .boolean(let flag): return flag ? .one : .zero
         case .number(let number) where allowNumber: return try JSBigInt(number)
         case .string(let text):
-            guard let integer = try stringToBigInt(text.text) else { throw JSError.syntax("invalid BigInt") }
+            guard let integer = try stringToBigInt(text) else { throw JSError.syntax("invalid BigInt") }
             return try integer.materialized()
         default: throw JSError.type("cannot convert value to a BigInt")
         }
@@ -27,8 +27,25 @@ extension JSInterpreter {
             guard target == nil else { throw JSError.type("BigInt is not a constructor") }
             return .bigInt(try interpreter.toBigInt(arguments.at(0), allowNumber: true))
         }
-        for (name, signed) in [("asIntN", true), ("asUintN", false)] {
-            method(function, name, 2) { interpreter, _, arguments, _ in
+        function.asFunction?.native?.direct = { arguments, count, result, _ in
+            guard count > 0 else { return false }
+            switch arguments.assumingMemoryBound(to: JSValue.self).pointee {
+            case .bigInt(let integer): return JSDirect.store(.bigInt(integer), in: result)
+            case .number(let number):
+                guard let integer = Int64(exactly: number) else { return false }
+                return JSDirect.store(
+                    .bigInt(JSBigInt(bitPattern: UInt64(bitPattern: integer), signed: true)),
+                    in: result
+                )
+            default: return false
+            }
+        }
+        let directBodies: [JSDirectBody] = [
+            { arguments, count, result, _ in JSDirect.truncate(arguments, count, result, signed: true) },
+            { arguments, count, result, _ in JSDirect.truncate(arguments, count, result, signed: false) },
+        ]
+        for (index, (name, signed)) in [("asIntN", true), ("asUintN", false)].enumerated() {
+            method(function, name, 2, direct: directBodies[index]) { interpreter, _, arguments, _ in
                 let bits = try interpreter.toIntegerOrInfinity(arguments.at(0))
                 guard bits >= 0, bits <= 9_007_199_254_740_991 else {
                     throw JSError.range("invalid bit width")
@@ -44,46 +61,76 @@ extension JSInterpreter {
         method(bigIntPrototype, "toLocaleString", 0) { interpreter, this, arguments, _ in
             try interpreter.localizedNumber(.bigInt(Self.thisBigInt(this)), arguments)
         }
-        method(bigIntPrototype, "toString", 1) { interpreter, this, arguments, _ in
+        method(
+            bigIntPrototype,
+            "toString",
+            1,
+            direct: { arguments, count, result, _ in
+                guard count == 0 else { return false }
+                let receiver = arguments.assumingMemoryBound(to: JSValue.self) - 1
+                return JSDirect.storeText(of: receiver, in: result)
+            }
+        ) { interpreter, this, arguments, _ in
             let value = try Self.thisBigInt(this)
             let radix = try interpreter.stringRadix(arguments.at(0))
             return .string(try interpreter.bigIntString(value, radix: radix))
         }
     }
 
-    func applyBigInt(_ operation: String, _ x: JSBigInt, _ y: JSBigInt) throws -> JSBigInt {
-        try chargeBigIntWork(Int128(x.wordCount + y.wordCount))
+    func applyBigInt(_ operation: JSBinaryOperator, _ x: JSBigInt, _ y: JSBigInt) throws -> JSBigInt {
         switch operation {
-        case "+": return try x.adding(y)
-        case "-": return try x.adding(-y)
-        case "*":
-            try chargeBigIntWork(Int128(x.wordCount) * Int128(y.wordCount))
+        case .add:
+            try chargeBigIntWork(x, y)
+            return try x.adding(y)
+        case .subtract:
+            try chargeBigIntWork(x, y)
+            return try x.subtracting(y)
+        case .multiply:
+            try chargeBigIntProduct(x, y)
             return try x.multiplied(by: y)
-        case "**": return try x.power(y, charge: chargeBigIntWork)
-        case "/", "%":
-            if y.wordCount > 1 {
-                try chargeBigIntWork(Int128(x.wordCount) * Int128(max(1, x.wordCount - y.wordCount + 1)) * 64)
-            }
-            let result = try x.divided(by: y)
-            return operation == "/" ? result.quotient : result.remainder
-        case "&": return try x.bitwise(y, &)
-        case "|": return try x.bitwise(y, |)
-        case "^": return try x.bitwise(y, ^)
-        case "<<": return try x.shifted(by: y)
-        case ">>": return try x.shifted(by: -y)
-        case ">>>": throw JSError.type("BigInt has no unsigned right shift")
-        default: throw JSError.syntax("unsupported binary operator '\(operation)'")
+        case .power: return try x.power(y, charge: chargeBigIntWork)
+        case .divide, .remainder:
+            try chargeBigIntProduct(x, y)
+            return try x.divided(by: y, wantsRemainder: operation == .remainder)
+        case .bitwiseAnd:
+            try chargeBigIntWork(x, y)
+            return try x.bitwise(.and, y)
+        case .bitwiseOr:
+            try chargeBigIntWork(x, y)
+            return try x.bitwise(.or, y)
+        case .bitwiseXor:
+            try chargeBigIntWork(x, y)
+            return try x.bitwise(.xor, y)
+        case .leftShift, .rightShift:
+            try chargeBigIntWork(x, y)
+            return try x.shifted(by: y, right: operation == .rightShift)
+        case .unsignedRightShift: throw JSError.type("BigInt has no unsigned right shift")
+        default: throw JSError.syntax("unsupported binary operator '\(operation.rawValue)'")
         }
     }
 
-    func stringToBigInt(_ text: String) throws -> JSBigInt.Parsed? {
-        try chargeBigIntWork(JSBigInt.parsingWork(bytes: text.utf8.count))
-        return JSBigInt.parse(text)
+    func stringToBigInt(_ text: JSString) throws -> JSBigInt.Parsed? {
+        try chargeBigIntWork(JSBigInt.parsingWork(bytes: text.length))
+        return text.withUTF8(JSBigInt.parse)
     }
 
-    func bigIntString(_ value: JSBigInt, radix: Int = 10) throws -> String {
-        try chargeBigIntWork(Int128(value.wordCount) * Int128(value.wordCount))
-        return value.string(radix: radix)
+    func bigIntString(_ value: JSBigInt, radix: Int = 10) throws -> JSString {
+        try chargeBigIntProduct(value, value)
+        return value.text(radix: radix)
+    }
+
+    @inline(__always)
+    private func chargeBigIntWork(_ x: JSBigInt, _ y: JSBigInt) throws {
+        guard x.isLarge || y.isLarge else { return }
+        let count = x.wordCount + y.wordCount
+        if count >= 16 { try chargeBigIntWork(Int128(count)) }
+    }
+
+    @inline(__always)
+    private func chargeBigIntProduct(_ x: JSBigInt, _ y: JSBigInt) throws {
+        guard x.isLarge || y.isLarge else { return }
+        let (count, otherCount) = (x.wordCount, y.wordCount)
+        if count + otherCount >= 8 { try chargeBigIntWork(Int128(count) * Int128(otherCount)) }
     }
 
     /// Charge batches of word operations against the same budget as JS code.
@@ -94,5 +141,29 @@ extension JSInterpreter {
         guard stepsRemaining >= cost else { throw JSError.budgetExceeded("maximumSteps reached") }
         if interruptionRequested?() == true { throw JSError.budgetExceeded("execution interrupted") }
         stepsRemaining -= Int(cost)
+    }
+}
+
+extension JSDirect {
+    @inline(__always)
+    fileprivate static func truncate(
+        _ arguments: UnsafeRawPointer,
+        _ count: Int,
+        _ result: UnsafeMutableRawPointer,
+        signed: Bool
+    ) -> Bool {
+        guard count > 1, let bits = number(arguments, 0, of: count), let bits = Int(exactly: bits),
+            bits >= 0, bits <= 64,
+            case .bigInt(let integer) = (arguments.assumingMemoryBound(to: JSValue.self) + 1).pointee,
+            let truncated = try? integer.truncated(to: bits, signed: signed)
+        else { return false }
+        return store(.bigInt(truncated), in: result)
+    }
+
+    /// Stores the decimal text of an integer that is not long.
+    @inline(__always)
+    static func storeText(of value: UnsafePointer<JSValue>, in result: UnsafeMutableRawPointer) -> Bool {
+        guard case .bigInt(let integer) = value.pointee, integer.wordCount <= 32 else { return false }
+        return store(.string(integer.text()), in: result)
     }
 }

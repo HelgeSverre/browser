@@ -10,8 +10,8 @@ final class JSIterationState {
 
     /// The iterated array-like. Cleared once the iterator is exhausted.
     var target: JSObject?
-    /// The UTF-16 code units of an iterated string.
-    var units: [UInt16]?
+    /// An iterated string.
+    let text: JSString?
     var index = 0
     let kind: Kind
     /// The iterated Map or Set. Cleared once the iterator is exhausted.
@@ -19,9 +19,9 @@ final class JSIterationState {
     var isCollection = false
     var isSetIteration = false
 
-    init(target: JSObject?, units: [UInt16]? = nil, kind: Kind) {
+    init(target: JSObject?, text: JSString? = nil, kind: Kind) {
         self.target = target
-        self.units = units
+        self.text = text
         self.kind = kind
     }
 }
@@ -126,7 +126,7 @@ extension JSInterpreter {
         let arrayIteratorPrototype = makeObject(prototype: iteratorPrototype)
         arrayIteratorPrototypeObject = arrayIteratorPrototype
         method(arrayIteratorPrototype, "next", 0) { interpreter, this, _, _ in
-            guard case .object(let object) = this, let state = object.iteration, state.units == nil,
+            guard case .object(let object) = this, let state = object.iteration, state.text == nil,
                 !state.isCollection
             else {
                 throw JSError.type("next requires an Array Iterator")
@@ -189,20 +189,12 @@ extension JSInterpreter {
 
         let stringIteratorPrototype = makeObject(prototype: iteratorPrototype)
         method(stringIteratorPrototype, "next", 0) { interpreter, this, _, _ in
-            guard case .object(let object) = this, let state = object.iteration, let units = state.units
+            guard case .object(let object) = this, let state = object.iteration, let text = state.text
             else { throw JSError.type("next requires a String Iterator") }
-            guard state.index < units.count else {
+            guard let character = text.character(startingAt: &state.index) else {
                 return interpreter.iteratorResult(.undefined, done: true)
             }
-            var length = 1
-            if UTF16.isLeadSurrogate(units[state.index]), state.index + 1 < units.count,
-                UTF16.isTrailSurrogate(units[state.index + 1])
-            {
-                length = 2
-            }
-            let text = JSString(utf16: units[state.index..<state.index + length])
-            state.index += length
-            return interpreter.iteratorResult(.string(text), done: false)
+            return interpreter.iteratorResult(.string(character), done: false)
         }
         defineTag(stringIteratorPrototype, "String Iterator")
         symbolMethod(
@@ -215,11 +207,12 @@ extension JSInterpreter {
                 let iterator = interpreter.makeObject(prototype: stringIteratorPrototype)
                 iterator.iteration = JSIterationState(
                     target: nil,
-                    units: try interpreter.toJSString(this).utf16,
+                    text: try interpreter.toJSString(this),
                     kind: .values
                 )
                 return .object(iterator)
             }
         )
+        stringIteration.install(stringPrototype, stringIteratorPrototype)
     }
 }

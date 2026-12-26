@@ -36,7 +36,7 @@ private struct ValueInspector {
         if let pattern = object.regExp {
             return "/\(JSInterpreter.escapedSource(pattern.source))/\(pattern.program.flags.text)"
         }
-        if let time = object.dateValue { return time.isFinite ? JSTime.isoString(time) : "Invalid Date" }
+        if let time = object.dateValue { return time.isFinite ? JSTime.isoString(time).text : "Invalid Date" }
         if let promise = object.promise {
             switch promise.state {
             case .pending: return "Promise { <pending> }"

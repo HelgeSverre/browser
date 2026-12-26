@@ -783,10 +783,10 @@ extension JSInterpreter {
             return try invoke(pattern, interpreter.symbols.search, [.string(text)])
         }
 
-        func replace(_ name: String, all: Bool) {
-            method(stringPrototype, name, 2) { interpreter, this, arguments, _ in
+        func replace(_ name: String, all: Bool, _ direct: @escaping JSDirectBody) {
+            method(stringPrototype, name, 2, direct: direct) { interpreter, this, arguments, _ in
                 let searchValue = arguments.at(0)
-                var replaceValue = arguments.at(1)
+                let replaceValue = arguments.at(1)
                 if case .string(let text) = this, let state = interpreter.intactPattern(searchValue),
                     case .object(let object) = searchValue,
                     !all || state.program.flags.contains(.global),
@@ -802,55 +802,36 @@ extension JSInterpreter {
                     }
                 }
                 let text = try interpreter.toJSString(this)
-                let units = text.utf16
-                let search = try interpreter.toJSString(searchValue).utf16
-                let isFunctional = JSInterpreter.isCallable(replaceValue)
-                if !isFunctional { replaceValue = .string(try interpreter.toJSString(replaceValue)) }
-                var positions: [Int] = []
-                var from = 0
-                while let found = JSInterpreter.firstIndex(of: search, in: units, from: from) {
-                    try interpreter.step()
-                    positions.append(found)
-                    guard all else { break }
-                    from = found + max(search.count, 1)
+                let search = try interpreter.toJSString(searchValue)
+                if JSInterpreter.isCallable(replaceValue) {
+                    return try interpreter.replace(search, in: text, all: all, by: replaceValue)
                 }
-                var result: [UInt16] = []
-                var end = 0
-                for position in positions {
-                    let replacement: [UInt16]
-                    if isFunctional {
-                        let value = try interpreter.call(
-                            replaceValue,
-                            this: .undefined,
-                            [
-                                .string(JSString(utf16: search)), .number(Double(position)),
-                                .string(text),
-                            ]
-                        )
-                        replacement = try interpreter.toJSString(value).utf16
-                    } else {
-                        guard case .string(let template) = replaceValue else { continue }
-                        replacement = try interpreter.substitution(
-                            matched: search,
-                            text: units,
-                            position: position,
-                            captures: [],
-                            namedCaptures: .undefined,
-                            template: template.utf16
-                        )
-                    }
-                    result += units[end..<position]
-                    result += replacement
-                    end = position + search.count
+                let template = try interpreter.toJSString(replaceValue)
+                try interpreter.step(count: text.length)
+                guard let result = text.replacing(search, all: all, with: template) else {
+                    throw JSError.range("invalid string length")
                 }
-                result += units[end...]
-                return .string(JSString(utf16: result))
+                return .string(result)
             }
         }
-        replace("replace", all: false)
-        replace("replaceAll", all: true)
+        replace("replace", all: false) { arguments, count, result, _ in
+            JSDirect.replace(arguments, count, result, all: false)
+        }
+        replace("replaceAll", all: true) { arguments, count, result, _ in
+            JSDirect.replace(arguments, count, result, all: true)
+        }
 
-        method(stringPrototype, "split", 2) { interpreter, this, arguments, _ in
+        let split: JSDirectBody = { arguments, count, result, interpreter in
+            // Longer texts are split where the steps can be counted.
+            guard count == 1, let text = JSDirect.receiver(arguments), text.length <= JSDirect.longestText,
+                let separator = JSDirect.string(arguments, 0, of: count)
+            else { return false }
+            let array = Unmanaged<JSInterpreter>.fromOpaque(interpreter)._withUnsafeGuaranteedRef {
+                $0.split(text, separator, limit: .max)
+            }
+            return JSDirect.store(.object(array), in: result)
+        }
+        method(stringPrototype, "split", 2, direct: split) { interpreter, this, arguments, _ in
             if case .string(let text) = this,
                 let state = interpreter.intactPattern(arguments.at(0), needsSpecies: true)
             {
@@ -862,28 +843,12 @@ extension JSInterpreter {
                 return try interpreter.call(splitter, this: arguments.at(0), [this, arguments.at(1)])
             }
             let text = try interpreter.toJSString(this)
-            let limit = Double(try interpreter.splitLimit(arguments.at(1)))
-            let separator = try interpreter.toJSString(arguments.at(0)).utf16
+            let limit = try interpreter.splitLimit(arguments.at(1))
+            let separator = try interpreter.toJSString(arguments.at(0))
             if limit == 0 { return .object(interpreter.makeArray()) }
             if case .undefined = arguments.at(0) { return .object(interpreter.makeArray([.string(text)])) }
-            let units = text.utf16
-            var parts: [JSValue] = []
-            if separator.isEmpty {
-                for unit in units.prefix(Int(min(limit, Double(units.count)))) {
-                    try interpreter.step()
-                    parts.append(.string(JSString(utf16: [unit])))
-                }
-                return .object(interpreter.makeArray(parts))
-            }
-            var start = 0
-            while let match = JSInterpreter.firstIndex(of: separator, in: units, from: start) {
-                try interpreter.step()
-                parts.append(.string(JSString(utf16: units[start..<match])))
-                if Double(parts.count) >= limit { return .object(interpreter.makeArray(parts)) }
-                start = match + separator.count
-            }
-            parts.append(.string(JSString(utf16: units[start...])))
-            return .object(interpreter.makeArray(parts))
+            try interpreter.step(count: min(text.length, Int(limit)))
+            return .object(interpreter.split(text, separator, limit: limit))
         }
         return match
     }

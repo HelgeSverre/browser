@@ -1348,7 +1348,7 @@ extension JSInterpreter {
     }
 
     func appendSubstitution(_ value: JSValue, suffix: JSString, to result: inout JSString) throws {
-        result = result + (try toJSString(value)) + suffix
+        result = result.appending(try toJSString(value), suffix)
         guard result.byteCount <= JSInterpreter.maximumMaterializedBytes else {
             throw JSError.range("invalid string length")
         }

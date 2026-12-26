@@ -3,7 +3,8 @@
 ///
 /// An iteration is two registers. They hold the iterator and its `next` method. For an array that
 /// nothing can see being iterated they hold the array and the index of its next element instead, and no
-/// iterator object exists. The index is in the bits of a number, not its value, which no script reads.
+/// iterator object exists. The same goes for a string and the index of its next code unit. The index is
+/// in the bits of a number, not its value, which no script reads.
 /// The first register is `undefined` once the iteration has ended or failed, and then nothing closes it.
 extension JSInterpreter {
     @inline(never)
@@ -15,15 +16,24 @@ extension JSInterpreter {
             (registers + 1).store(.number(Double(bitPattern: 0)))
             return registers.store(.object(array))
         }
+        if case .string = source, stringIteration.isIntact {
+            (registers + 1).store(.number(Double(bitPattern: 0)))
+            return registers.store(source)
+        }
         let (iterator, next) = try openIterator(source)
-        // A number here stands for an array. A call of either one throws the same error.
+        // A number here stands for an array or a string. A call of either one throws the same error.
         if case .number = next { (registers + 1).store(.undefined) } else { (registers + 1).store(next) }
         registers.store(.object(iterator))
     }
 
     /// The next value of an iteration, or nil if there is none. Then, and after an error, it has ended.
     func nextValue(of registers: UnsafeMutablePointer<JSValue>) throws -> JSValue? {
-        guard case .object(let iterator) = registers.pointee else { return nil }
+        guard case .object(let iterator) = registers.pointee else {
+            guard case .string(let text) = registers.pointee, case .number(let position) = registers[1] else {
+                return nil
+            }
+            return try nextCharacter(of: text, at: position, registers)
+        }
         do {
             try step()
             if case .number(let position) = registers[1] {
@@ -45,6 +55,27 @@ extension JSInterpreter {
             registers.store(.undefined)
             throw error
         }
+    }
+
+    @inline(__always)
+    private func nextCharacter(
+        of text: JSString,
+        at position: Double,
+        _ registers: UnsafeMutablePointer<JSValue>
+    ) throws -> JSValue? {
+        var index = Int(truncatingIfNeeded: position.bitPattern)
+        do {
+            try step()
+        } catch {
+            registers.store(.undefined)
+            throw error
+        }
+        guard let character = text.character(startingAt: &index) else {
+            registers.store(.undefined)
+            return nil
+        }
+        (registers + 1).initialize(to: .number(Double(bitPattern: UInt64(index))))
+        return .string(character)
     }
 
     /// Stores the next value. Returns false if there is none.
@@ -80,8 +111,19 @@ extension JSInterpreter {
     /// Calls `return` of an iteration that has not ended. After an error, what `return` does wrong is
     /// ignored, so that the error stays the one that the script sees.
     func closeIteration(_ registers: UnsafeMutablePointer<JSValue>, afterThrow: Bool) throws {
-        guard case .object(var iterator) = registers.pointee else { return }
         let next = registers[1]
+        if case .string(let text) = registers.pointee, let prototype = stringIteration.prototype {
+            registers.store(.undefined)
+            // A script can have given the iterators of strings a `return`, which gets a real one.
+            let iterator = makeObject(prototype: prototype)
+            let state = JSIterationState(target: nil, text: text, kind: .values)
+            if case .number(let position) = next {
+                state.index = Int(truncatingIfNeeded: position.bitPattern)
+            }
+            iterator.iteration = state
+            return try iteratorClose(JSIteratorRecord(iterator: iterator, next: next), afterThrow: afterThrow)
+        }
+        guard case .object(var iterator) = registers.pointee else { return }
         // An error of `return` finds the iteration ended and does not close it again.
         registers.store(.undefined)
         if case .number(let position) = next {

@@ -79,6 +79,26 @@ struct JSDenseElements: RandomAccessCollection, MutableCollection {
 
     mutating func reserveCapacity(_ capacity: Int) { slots.reserveCapacity(vacant + capacity) }
 
+    /// The text of the elements with `separator` between them. Nil if one needs a conversion that a script can
+    /// observe, or if there is much of it.
+    func joined(by separator: JSString) -> JSString? {
+        guard count <= 1024 else { return nil }
+        return JSTextBuffer.build { result in
+            for index in 0..<count {
+                if index > 0 { result.append(contentsOf: separator) }
+                switch storage(at: index).pointee {
+                case .string(let text): result.append(contentsOf: text)
+                case .number(let number): result.append(number)
+                case .boolean(let flag): result.append(contentsOf: flag ? "true" : "false")
+                case .undefined, .null: break
+                default: return nil
+                }
+                guard result.count <= 1 << 20 else { return nil }
+            }
+            return result.string
+        }
+    }
+
     /// Adds an element behind the last one. The array gets longer if it had no hole there.
     @inline(__always)
     mutating func append(_ value: JSValue) {

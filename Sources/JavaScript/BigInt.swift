@@ -1,61 +1,198 @@
-/// An ECMAScript integer. The magnitude is little endian with no high zero
-/// words. The empty magnitude is always positive, including after negation.
+/// An ECMAScript integer.
+///
+/// Those that fit into 128 bits are stored in the value itself. Others have their magnitude in an object.
+/// Every integer has only one of the two forms.
 public struct JSBigInt: Sendable, Hashable, Comparable, CustomStringConvertible {
-    private var words: [UInt64]
-    private let negative: Bool
+    // The words of a storage that a value can reach never change.
+    private enum Value: @unchecked Sendable {
+        /// The halves of an `Int128`, whose own alignment would make every script value larger.
+        case small(low: UInt64, high: Int64)
+        case large(JSBigIntStorage)
+    }
 
-    /// Each magnitude is an eager array of whole words indexed by an Int bit count.
-    private static let maximumBits =
+    private let value: Value
+
+    /// The text and the magnitude of an integer are written at once, with lengths that fit an `Int`.
+    fileprivate static let maximumBits =
         min(
             JSInterpreter.maximumMaterializedBytes / MemoryLayout<UInt64>.stride,
             Int.max / UInt64.bitWidth
         ) * UInt64.bitWidth
     private static var tooLarge: JSError { .range("BigInt exceeds the supported size") }
-    static let zero = JSBigInt([])
-    static let one = JSBigInt([1])
+    static let zero = JSBigInt(0 as Int128)
+    static let one = JSBigInt(1 as Int128)
 
-    private init(_ magnitude: [UInt64], negative: Bool = false) {
-        words = magnitude
-        while words.last == 0 { words.removeLast() }
-        self.negative = negative && !words.isEmpty
+    @inline(__always)
+    private init(_ number: Int128) {
+        value = .small(
+            low: UInt64(truncatingIfNeeded: number),
+            high: Int64(truncatingIfNeeded: number >> 64)
+        )
     }
 
-    var wordCount: Int { words.count }
-    private var bitCount: Int { words.count * 64 - (words.last?.leadingZeroBitCount ?? 0) }
-
-    private func checked() throws -> Self {
-        guard bitCount <= Self.maximumBits else { throw Self.tooLarge }
-        return self
+    /// The integer, if it is stored in the value.
+    @inline(__always)
+    private var small: Int128? {
+        guard case .small(let low, let high) = value else { return nil }
+        return Int128(high) << 64 | Int128(low)
     }
 
-    private func smallerMagnitude(than other: Self) -> Bool {
-        if words.count != other.words.count { return words.count < other.words.count }
-        return words.reversed().lexicographicallyPrecedes(other.words.reversed())
+    /// Calls `body` with the magnitude, whose words stay in place for the call.
+    @inline(__always)
+    private func withMagnitude<Result>(_ body: (JSMagnitude) throws -> Result) rethrows -> Result {
+        switch value {
+        case .small(let low, let high):
+            let magnitude = (Int128(high) << 64 | Int128(low)).magnitude
+            let words = (UInt64(truncatingIfNeeded: magnitude), UInt64(truncatingIfNeeded: magnitude >> 64))
+            return try withUnsafeBytes(of: words) { bytes in
+                let count = words.1 != 0 ? 2 : words.0 != 0 ? 1 : 0
+                let words = bytes.baseAddress.unsafelyUnwrapped.assumingMemoryBound(to: UInt64.self)
+                return try body(JSMagnitude(words: words, count: count, isNegative: high < 0))
+            }
+        case .large(let storage):
+            return try withExtendedLifetime(storage) { try body(storage.magnitude) }
+        }
+    }
+
+    /// The integer whose magnitude `body` writes into `count` words, all of which it initializes. It returns
+    /// whether the integer is negative.
+    @inline(__always)
+    private static func make(count: Int, _ body: (UnsafeMutablePointer<UInt64>) throws -> Bool) throws -> Self
+    {
+        if count <= 2 {
+            return try withUnsafeTemporaryAllocation(of: UInt64.self, capacity: 2) { words in
+                let words = words.baseAddress.unsafelyUnwrapped
+                words.initialize(repeating: 0, count: 2)
+                let isNegative = try body(words)
+                if let small = small(words, count, isNegative) { return small }
+                let storage = JSBigIntStorage.make(count: 2)
+                storage.words.update(from: words, count: 2)
+                storage.finish(count: 2, isNegative)
+                return Self(storage)
+            }
+        }
+        guard count <= maximumBits / 64 + 1 else { throw tooLarge }
+        let storage = JSBigIntStorage.make(count: count)
+        let isNegative = try body(storage.words)
+        var used = count
+        while used > 0, storage.words[used - 1] == 0 { used -= 1 }
+        if let small = small(storage.words, used, isNegative) { return small }
+        storage.finish(count: used, isNegative)
+        guard storage.magnitude.bitCount <= maximumBits else { throw tooLarge }
+        return Self(storage)
+    }
+
+    private init(_ storage: JSBigIntStorage) { value = .large(storage) }
+
+    @inline(__always)
+    private static func small(_ words: UnsafePointer<UInt64>, _ count: Int, _ isNegative: Bool) -> Self? {
+        guard count <= 2 else { return nil }
+        let high = count > 1 ? words[1] : 0
+        let number = UInt128(high) << 64 | UInt128(count > 0 ? words[0] : 0)
+        if high >> 63 == 0 { return Self(isNegative ? -Int128(number) : Int128(number)) }
+        return isNegative && number == Int128.min.magnitude ? Self(Int128.min) : nil
+    }
+
+    var isLarge: Bool {
+        @inline(__always) get {
+            if case .large = value { return true }
+            return false
+        }
+    }
+
+    /// The number of words of the magnitude.
+    var wordCount: Int { withMagnitude { $0.count } }
+
+    // MARK: Comparison
+
+    public static func == (a: Self, b: Self) -> Bool {
+        switch (a.value, b.value) {
+        case (.small(let low, let high), .small(let otherLow, let otherHigh)):
+            return low == otherLow && high == otherHigh
+        case (.large(let a), .large(let b)):
+            return a.magnitude.isNegative == b.magnitude.isNegative && a.magnitude.compare(b.magnitude) == 0
+        default: return false
+        }
     }
 
     public static func < (a: Self, b: Self) -> Bool {
-        if a.negative != b.negative { return a.negative }
-        return a.negative ? b.smallerMagnitude(than: a) : a.smallerMagnitude(than: b)
+        if let a = a.small, let b = b.small { return a < b }
+        return a.withMagnitude { a in
+            b.withMagnitude { b in
+                if a.isNegative != b.isNegative { return a.isNegative }
+                return a.isNegative ? b.compare(a) < 0 : a.compare(b) < 0
+            }
+        }
     }
 
-    /// NumberToBigInt. Split the significand from its binary scale so the
-    /// entire integral range of binary64 is representable.
+    public func hash(into hasher: inout Hasher) {
+        withMagnitude { magnitude in
+            hasher.combine(magnitude.isNegative)
+            for index in 0..<magnitude.count { hasher.combine(magnitude[index]) }
+        }
+    }
+
+    // MARK: Numbers
+
+    /// `NumberToBigInt`. The significand and its binary scale represent every integral number.
     init(_ number: Double) throws {
         guard number.isFinite, number.rounded(.towardZero) == number else {
             throw JSError.range("BigInt requires an integral number")
         }
-        if number == 0 {
-            self = .zero
+        if let integer = Int64(exactly: number) {
+            self.init(Int128(integer))
             return
         }
-        let shift = number.exponent - Double.significandBitCount
+        let shift = Int(number.exponent) - Double.significandBitCount
         let significand = number.significandBitPattern | (1 << Double.significandBitCount)
-        let magnitude = significand >> max(0, -shift)
-        self = try Self([magnitude], negative: number < 0).shiftLeft(max(0, shift))
+        self = try Self(Int128(number < 0 ? -Int64(significand) : Int64(significand))).shiftedLeft(by: shift)
     }
 
-    /// Keep valid out-of-range text ordered relative to every representable
-    /// integer. Comparisons need only that ordering. Construction needs a value.
+    /// The nearest number.
+    var number: Double {
+        if let small, let integer = Int64(exactly: small) { return Double(integer) }
+        return withMagnitude { magnitude in
+            let bits = magnitude.bitCount
+            guard bits <= 1024 else { return magnitude.isNegative ? -.infinity : .infinity }
+            // The highest 64 bits, of which the lowest also stands for all bits below it. A number has fewer
+            // bits, so this is rounded like the whole magnitude.
+            let shift = bits - 64
+            var top: UInt64
+            if shift <= 0 {
+                top = magnitude[0]
+            } else {
+                let (word, bit) = (shift / 64, UInt64(shift % 64))
+                top = magnitude[word] >> bit
+                if bit > 0 { top |= magnitude[word + 1] << (64 - bit) }
+                if (0..<word).contains(where: { magnitude[$0] != 0 })
+                    || magnitude[word] & ((1 << bit) - 1) != 0
+                {
+                    top |= 1
+                }
+            }
+            let number = Double(sign: .plus, exponent: max(shift, 0), significand: Double(top))
+            return magnitude.isNegative ? -number : number
+        }
+    }
+
+    package init(bitPattern: UInt64, signed: Bool) {
+        value = .small(low: bitPattern, high: signed ? Int64(bitPattern: bitPattern) >> 63 : 0)
+    }
+
+    /// Both signed and unsigned 64-bit stores retain the same low word.
+    package var lowWord: UInt64 {
+        switch value {
+        case .small(let low, _): return low
+        case .large(let storage):
+            let magnitude = storage.magnitude
+            return magnitude.isNegative ? 0 &- magnitude[0] : magnitude[0]
+        }
+    }
+
+    // MARK: Text
+
+    /// Keeps valid text that is out of range ordered relative to every integer. Comparisons need only that
+    /// order. Construction needs a value.
     enum Parsed: Comparable {
         case belowRange
         case integer(JSBigInt)
@@ -67,56 +204,73 @@ public struct JSBigInt: Sendable, Hashable, Comparable, CustomStringConvertible 
         }
     }
 
-    /// StringToBigInt. Only decimal strings accept a leading sign.
-    static func parse(_ text: String) -> Parsed? {
-        var digits = JSNumber.trim(text)
-        if digits.isEmpty { return .integer(.zero) }
+    /// `StringToBigInt`. Only decimal strings accept a leading sign.
+    static func parse(_ text: UnsafeBufferPointer<UInt8>) -> Parsed? {
+        let text = JSNumber.trim(text)
+        guard let first = text.first else { return .integer(.zero) }
+        var start = 0
         var radix = 10
-        let negative = digits.first == "-"
-        if negative || digits.first == "+" {
-            digits.removeFirst()
-        } else if digits.first == "0" {
-            switch digits.dropFirst().first {
-            case "x", "X": radix = 16
-            case "b", "B": radix = 2
-            case "o", "O": radix = 8
+        if first == 0x2D || first == 0x2B {
+            start = 1
+        } else if first == 0x30, text.count > 1 {
+            switch text[1] | 0x20 {
+            case 0x78: radix = 16
+            case 0x62: radix = 2
+            case 0x6F: radix = 8
             default: break
             }
-            if radix != 10 { digits.removeFirst(2) }
+            if radix != 10 { start = 2 }
         }
-        return parse(digits: digits, radix: radix, negative: negative)
+        return parse(digits: UnsafeBufferPointer(rebasing: text[start...]), radix, isNegative: first == 0x2D)
     }
 
-    /// Multiply by a word-sized power of the radix and add each successive
-    /// chunk. The lexer has already removed separators from source literals.
     static func parse(digits: some Collection<Unicode.Scalar>, radix: Int, negative: Bool = false) -> Parsed?
     {
+        let digits = digits.map { UInt8(exactly: $0.value) ?? 0 }
+        return digits.withUnsafeBufferPointer { parse(digits: $0, radix, isNegative: negative) }
+    }
+
+    private static func parse(digits: UnsafeBufferPointer<UInt8>, _ radix: Int, isNegative: Bool) -> Parsed? {
         guard !digits.isEmpty else { return nil }
+        let radix = UInt64(radix)
+        let maximumWords = maximumBits / 64
+        // The digits are collected in a word, which is then added to the magnitude.
         var magnitude: [UInt64] = []
         var scale: UInt64 = 1
         var chunk: UInt64 = 0
         func appendChunk() {
-            var carry = UInt128(chunk)
-            for i in magnitude.indices {
-                carry += UInt128(magnitude[i]) * UInt128(scale)
-                magnitude[i] = UInt64(truncatingIfNeeded: carry)
-                carry >>= 64
+            var carry = chunk
+            for index in magnitude.indices {
+                let product = magnitude[index].multipliedFullWidth(by: scale)
+                let (low, overflow) = product.low.addingReportingOverflow(carry)
+                magnitude[index] = low
+                carry = product.high &+ (overflow ? 1 : 0)
             }
-            if carry != 0 { magnitude.append(UInt64(carry)) }
+            if carry != 0 { magnitude.append(carry) }
             scale = 1
             chunk = 0
         }
-        for scalar in digits {
-            guard let digit = JSNumber.digitValue(scalar), digit < radix else { return nil }
-            // Continue validating syntax after overflow, without growing storage.
-            if magnitude.count > maximumBits / 64 { continue }
-            if scale > UInt64.max / UInt64(radix) { appendChunk() }
-            scale *= UInt64(radix)
-            chunk = chunk * UInt64(radix) + UInt64(digit)
+        for byte in digits {
+            guard let digit = JSNumber.digitValue(Unicode.Scalar(byte)), digit < Int(radix) else {
+                return nil
+            }
+            // The rest of a text that is out of range must be valid too.
+            if magnitude.count > maximumWords { continue }
+            let (product, overflow) = scale.multipliedReportingOverflow(by: radix)
+            if overflow { appendChunk() }
+            scale = overflow ? radix : product
+            chunk = chunk * radix + UInt64(digit)
         }
-        if magnitude.count <= maximumBits / 64 { appendChunk() }
-        guard magnitude.count <= maximumBits / 64 else { return negative ? .belowRange : .aboveRange }
-        return .integer(Self(magnitude, negative: negative))
+        if magnitude.isEmpty { return .integer(Self(isNegative ? -Int128(chunk) : Int128(chunk))) }
+        if magnitude.count <= maximumWords { appendChunk() }
+        let integer =
+            magnitude.count > maximumWords
+            ? nil
+            : try? make(count: magnitude.count) { words in
+                for index in magnitude.indices { words[index] = magnitude[index] }
+                return isNegative
+            }
+        return integer.map(Parsed.integer) ?? (isNegative ? .belowRange : .aboveRange)
     }
 
     /// A hexadecimal digit consumes at most four bits. The quadratic part
@@ -128,81 +282,115 @@ public struct JSBigInt: Sendable, Hashable, Comparable, CustomStringConvertible 
 
     public var description: String { string(radix: 10) }
 
-    /// Swift's decimal parser rounds once to the nearest binary64 value.
-    var number: Double {
-        if bitCount > 1024 { return negative ? -.infinity : .infinity }
-        return Double(description)!
-    }
+    func string(radix: Int) -> String { withText(radix: radix) { String(decoding: $0, as: UTF8.self) } }
 
-    func string(radix: Int) -> String {
-        guard !words.isEmpty else { return "0" }
-        var scale = UInt64(radix)
-        var width = 1
-        while scale <= UInt64.max / UInt64(radix) {
-            scale *= UInt64(radix)
-            width += 1
-        }
-        var magnitude = words
-        var chunks: [String] = []
-        while !magnitude.isEmpty {
-            let chunk = String(Self.divide(&magnitude, by: scale), radix: radix)
-            chunks.append(chunk)
-            if !magnitude.isEmpty { chunks.append(String(repeating: "0", count: width - chunk.utf8.count)) }
-        }
-        return (negative ? "-" : "") + chunks.reversed().joined()
-    }
+    func text(radix: Int = 10) -> JSString { withText(radix: radix) { JSString(ascii: $0) } }
 
-    private static func divide(_ magnitude: inout [UInt64], by divisor: UInt64) -> UInt64 {
-        var remainder: UInt64 = 0
-        for i in magnitude.indices.reversed() {
-            (magnitude[i], remainder) = divisor.dividingFullWidth((high: remainder, low: magnitude[i]))
+    private func withText<Result>(radix: Int, _ body: (UnsafeBufferPointer<UInt8>) -> Result) -> Result {
+        withMagnitude { magnitude in
+            // Every digit takes at least this many bits.
+            let bitsPerDigit = radix.bitWidth - 1 - radix.leadingZeroBitCount
+            let capacity = magnitude.bitCount / bitsPerDigit + 2
+            return withUnsafeTemporaryAllocation(of: UInt8.self, capacity: capacity) { buffer in
+                let bytes = buffer.baseAddress.unsafelyUnwrapped
+                var start = capacity
+                if magnitude.count == 0 {
+                    start -= 1
+                    bytes[start] = 0x30
+                } else if radix & (radix - 1) == 0 {
+                    magnitude.write(digitsOf: bitsPerDigit, into: bytes, endingAt: &start)
+                } else {
+                    magnitude.write(radix: UInt64(radix), into: bytes, endingAt: &start)
+                }
+                if magnitude.isNegative {
+                    start -= 1
+                    bytes[start] = 0x2D
+                }
+                return body(UnsafeBufferPointer(start: bytes + start, count: capacity - start))
+            }
         }
-        while magnitude.last == 0 { magnitude.removeLast() }
-        return remainder
     }
 
     // MARK: Arithmetic
 
-    static prefix func - (value: Self) -> Self { Self(value.words, negative: !value.negative) }
-
-    func adding(_ other: Self) throws -> Self {
-        if smallerMagnitude(than: other) { return try other.adding(self) }
-        var result = words
-        var carry: Int128 = 0
-        for i in result.indices {
-            carry += Int128(result[i])
-            if i < other.words.count {
-                let word = Int128(other.words[i])
-                carry += other.negative == negative ? word : -word
+    static prefix func - (value: Self) -> Self {
+        if let small = value.small, small != .min { return Self(-small) }
+        return value.withMagnitude { magnitude in
+            // The magnitude has the size of one that exists.
+            try! make(count: magnitude.count) { words in
+                words.update(from: magnitude.words, count: magnitude.count)
+                return !magnitude.isNegative
             }
-            result[i] = UInt64(truncatingIfNeeded: carry)
-            carry >>= 64
         }
-        if carry > 0 { result.append(UInt64(carry)) }
-        return try Self(result, negative: negative).checked()
+    }
+
+    @inline(__always)
+    func adding(_ other: Self) throws -> Self {
+        if let a = small, let b = other.small {
+            let (sum, overflow) = a.addingReportingOverflow(b)
+            if !overflow { return Self(sum) }
+        }
+        return try sum(other, negated: false)
+    }
+
+    @inline(__always)
+    func subtracting(_ other: Self) throws -> Self {
+        if let a = small, let b = other.small {
+            let (difference, overflow) = a.subtractingReportingOverflow(b)
+            if !overflow { return Self(difference) }
+        }
+        return try sum(other, negated: true)
+    }
+
+    private func sum(_ other: Self, negated: Bool) throws -> Self {
+        try withMagnitude { a in
+            try other.withMagnitude { b in
+                let sign = b.isNegative != negated
+                if a.isNegative == sign {
+                    let (long, short) = a.count >= b.count ? (a, b) : (b, a)
+                    return try Self.make(count: long.count + 1) { words in
+                        long.add(short, into: words)
+                        return sign
+                    }
+                }
+                let isLarger = a.compare(b) >= 0
+                let (long, short) = isLarger ? (a, b) : (b, a)
+                return try Self.make(count: long.count) { words in
+                    long.subtract(short, into: words)
+                    return isLarger ? a.isNegative : sign
+                }
+            }
+        }
     }
 
     func multiplied(by other: Self) throws -> Self {
-        if words.isEmpty || other.words.isEmpty { return .zero }
-        guard bitCount - 1 <= Self.maximumBits - other.bitCount else { throw Self.tooLarge }
-        var result = [UInt64](repeating: 0, count: words.count + other.words.count)
-        for i in words.indices {
-            var carry: UInt128 = 0
-            for j in other.words.indices {
-                carry += UInt128(words[i]) * UInt128(other.words[j]) + UInt128(result[i + j])
-                result[i + j] = UInt64(truncatingIfNeeded: carry)
-                carry >>= 64
-            }
-            result[i + other.words.count] = UInt64(carry)
+        if case .small(let a, let high) = value, case .small(let b, let otherHigh) = other.value,
+            high == Int64(bitPattern: a) >> 63, otherHigh == Int64(bitPattern: b) >> 63
+        {
+            let product = Int64(bitPattern: a).multipliedFullWidth(by: Int64(bitPattern: b))
+            return Self(Int128(product.high) << 64 | Int128(product.low))
         }
-        return try Self(result, negative: negative != other.negative).checked()
+        return try withMagnitude { a in
+            try other.withMagnitude { b in
+                if a.count == 0 || b.count == 0 { return .zero }
+                guard a.bitCount - 1 <= Self.maximumBits - b.bitCount else { throw Self.tooLarge }
+                return try Self.make(count: a.count + b.count) { words in
+                    a.multiply(b, into: words)
+                    return a.isNegative != b.isNegative
+                }
+            }
+        }
     }
 
     func power(_ exponent: Self, charge: (Int128) throws -> Void) throws -> Self {
-        guard !exponent.negative else { throw JSError.range("negative BigInt exponent") }
-        guard let low = exponent.words.first else { return .one }
-        if bitCount <= 1 { return negative && low & 1 == 0 ? .one : self }
-        guard exponent.words.count == 1, low < Self.maximumBits else { throw Self.tooLarge }
+        guard !exponent.withMagnitude({ $0.isNegative }) else {
+            throw JSError.range("negative BigInt exponent")
+        }
+        if exponent == .zero || self == .one { return .one }
+        if self == .zero { return .zero }
+        let low = exponent.lowWord
+        if self == -.one { return low & 1 == 0 ? .one : self }
+        guard let small = exponent.small, small < Self.maximumBits else { throw Self.tooLarge }
         var result = Self.one
         var factor = self
         var count = low
@@ -220,126 +408,511 @@ public struct JSBigInt: Sendable, Hashable, Comparable, CustomStringConvertible 
         return result
     }
 
-    func divided(by divisor: Self) throws -> (quotient: Self, remainder: Self) {
-        guard !divisor.words.isEmpty else { throw JSError.range("BigInt division by zero") }
-        if smallerMagnitude(than: divisor) { return (.zero, self) }
-        let sign = negative != divisor.negative
-        if divisor.words.count == 1 {
-            var quotient = words
-            let remainder = Self.divide(&quotient, by: divisor.words[0])
-            return (Self(quotient, negative: sign), Self([remainder], negative: negative))
+    /// The quotient, rounded toward zero, or the remainder, which has the sign of the dividend.
+    func divided(by divisor: Self, wantsRemainder: Bool) throws -> Self {
+        guard divisor != .zero else { throw JSError.range("BigInt division by zero") }
+        if case .small(let a, let high) = value, case .small(let b, let otherHigh) = divisor.value,
+            high == Int64(bitPattern: a) >> 63, otherHigh == Int64(bitPattern: b) >> 63
+        {
+            // The quotient of the smallest integer and -1 needs one bit more.
+            let (a, b) = (Int64(bitPattern: a), Int64(bitPattern: b))
+            if b != -1 { return Self(Int128(wantsRemainder ? a % b : a / b)) }
         }
-
-        // Binary long division of magnitudes. Truncate the quotient toward
-        // zero and give the remainder the sign of the dividend.
-        let shift = bitCount - divisor.bitCount
-        var quotient = [UInt64](repeating: 0, count: shift / 64 + 1)
-        var remainder = Self(words)
-        var trial = try Self(divisor.words).shiftLeft(shift)
-        for i in (0...shift).reversed() {
-            if remainder >= trial {
-                remainder = try remainder.adding(-trial)
-                quotient[i / 64] |= 1 << (i % 64)
+        return try withMagnitude { a in
+            try divisor.withMagnitude { b in
+                if a.compare(b) < 0 { return wantsRemainder ? self : .zero }
+                if b.count == 1 {
+                    if wantsRemainder {
+                        let remainder = Int128(a.divide(by: b[0], quotient: nil))
+                        return Self(a.isNegative ? -remainder : remainder)
+                    }
+                    return try Self.make(count: a.count) { words in
+                        _ = a.divide(by: b[0], quotient: words)
+                        return a.isNegative != b.isNegative
+                    }
+                }
+                return try withUnsafeTemporaryAllocation(of: UInt64.self, capacity: a.count + 1 + b.count) {
+                    let scratch = $0.baseAddress.unsafelyUnwrapped
+                    if wantsRemainder {
+                        a.divide(by: b, quotient: nil, scratch)
+                        return try Self.make(count: b.count) { words in
+                            words.update(from: scratch, count: b.count)
+                            return a.isNegative
+                        }
+                    }
+                    return try Self.make(count: a.count - b.count + 1) { words in
+                        a.divide(by: b, quotient: words, scratch)
+                        return a.isNegative != b.isNegative
+                    }
+                }
             }
-            trial = trial.shiftRight(1)
         }
-        return (Self(quotient, negative: sign), Self(remainder.words, negative: negative))
     }
 
     // MARK: Bits
 
-    func shifted(by count: Self) throws -> Self {
-        if words.isEmpty || count.words.isEmpty { return self }
-        guard count.words.count == 1, count.words[0] < Self.maximumBits else {
-            if count.negative { return negative ? -.one : .zero }
+    /// Shifts to the left, or to the right if exactly one of `count` and `right` says so.
+    func shifted(by count: Self, right: Bool) throws -> Self {
+        if self == .zero || count == .zero { return self }
+        let isRight = count.withMagnitude { $0.isNegative } != right
+        guard let small = count.small, small.magnitude < Self.maximumBits else {
+            if isRight { return self < .zero ? -.one : .zero }
             throw Self.tooLarge
         }
-        let amount = Int(count.words[0])
-        return count.negative ? shiftRight(amount) : try shiftLeft(amount)
+        let amount = Int(small.magnitude)
+        return try isRight ? shiftedRight(by: amount) : shiftedLeft(by: amount)
     }
 
-    private func shiftLeft(_ count: Int) throws -> Self {
-        guard bitCount <= Self.maximumBits - count else { throw Self.tooLarge }
-        var result = [UInt64](repeating: 0, count: count / 64)
-        let bits = count % 64
-        var carry: UInt64 = 0
-        for word in words {
-            result.append((word << bits) | carry)
-            carry = word >> (64 - bits)
-        }
-        if carry != 0 { result.append(carry) }
-        return Self(result, negative: negative)
-    }
-
-    /// Negation of a fixed-width two's complement representation is its own inverse.
-    private static func negate(_ words: inout [UInt64]) {
-        var carry: UInt64 = 1
-        for i in words.indices {
-            words[i] = ~words[i] &+ carry
-            if words[i] != 0 { carry = 0 }
+    private func shiftedLeft(by count: Int) throws -> Self {
+        if let small, count < 127, (small << count) >> count == small { return Self(small << count) }
+        return try withMagnitude { magnitude in
+            guard magnitude.bitCount <= Self.maximumBits - count else { throw Self.tooLarge }
+            let (whole, bits) = (count / 64, UInt64(count % 64))
+            return try Self.make(count: magnitude.count + whole + 1) { words in
+                for index in 0..<whole { words[index] = 0 }
+                var carry: UInt64 = 0
+                for index in 0..<magnitude.count {
+                    let word = magnitude[index]
+                    words[whole + index] = word << bits | carry
+                    carry = bits == 0 ? 0 : word >> (64 - bits)
+                }
+                words[whole + magnitude.count] = carry
+                return magnitude.isNegative
+            }
         }
     }
 
-    private func twosComplement(_ count: Int) -> [UInt64] {
-        var result = Array(words.prefix(count))
-        result += repeatElement(0, count: count - result.count)
-        if negative { Self.negate(&result) }
-        return result
-    }
-
-    private init(twosComplement words: [UInt64]) {
-        var magnitude = words
-        let negative = (words.last ?? 0) >> 63 != 0
-        if negative { Self.negate(&magnitude) }
-        self.init(magnitude, negative: negative)
-    }
-
-    package init(bitPattern: UInt64, signed: Bool) {
-        if signed {
-            self.init(twosComplement: [bitPattern])
-        } else {
-            self.init([bitPattern])
+    private func shiftedRight(by count: Int) throws -> Self {
+        if let small { return Self(small >> min(count, 127)) }
+        return try withMagnitude { magnitude in
+            let (whole, bits) = (count / 64, UInt64(count % 64))
+            guard whole < magnitude.count else { return magnitude.isNegative ? -.one : .zero }
+            // The result is rounded down, so a negative one is further from zero if it loses a bit.
+            let losesBits =
+                magnitude.isNegative
+                && ((0..<whole).contains { magnitude[$0] != 0 } || magnitude[whole] & ((1 << bits) - 1) != 0)
+            return try Self.make(count: magnitude.count - whole + 1) { words in
+                var carry: UInt64 = losesBits ? 1 : 0
+                for index in whole..<magnitude.count {
+                    var word = magnitude[index] >> bits
+                    if bits > 0, index + 1 < magnitude.count { word |= magnitude[index + 1] << (64 - bits) }
+                    let (sum, overflow) = word.addingReportingOverflow(carry)
+                    words[index - whole] = sum
+                    carry = overflow ? 1 : 0
+                }
+                words[magnitude.count - whole] = carry
+                return magnitude.isNegative
+            }
         }
     }
 
-    /// Both signed and unsigned 64-bit stores retain the same low word.
-    package var lowWord: UInt64 {
-        let magnitude = words.first ?? 0
-        return negative ? 0 &- magnitude : magnitude
-    }
+    enum BitwiseOperation {
+        case and, or, xor
 
-    private func shiftRight(_ count: Int) -> Self {
-        let bits = count % 64
-        var result = Array(twosComplement(words.count + 1).dropFirst(count / 64))
-        if result.isEmpty { return negative ? -.one : .zero }
-        var next: UInt64 = negative ? .max : 0
-        for i in result.indices.reversed() {
-            let word = result[i]
-            result[i] = (word >> bits) | (next << (64 - bits))
-            next = word
+        @inline(__always)
+        func apply(_ a: UInt64, _ b: UInt64) -> UInt64 {
+            switch self {
+            case .and: a & b
+            case .or: a | b
+            case .xor: a ^ b
+            }
         }
-        return Self(twosComplement: result)
     }
 
-    func bitwise(_ other: Self, _ operation: (UInt64, UInt64) -> UInt64) throws -> Self {
-        let count = max(words.count, other.words.count) + 1
-        let result = zip(twosComplement(count), other.twosComplement(count)).map(operation)
-        return try Self(twosComplement: result).checked()
+    func bitwise(_ operation: BitwiseOperation, _ other: Self) throws -> Self {
+        if case .small(let low, let high) = value, case .small(let otherLow, let otherHigh) = other.value {
+            return Self(
+                low: operation.apply(low, otherLow),
+                high: operation.apply(UInt64(bitPattern: high), UInt64(bitPattern: otherHigh))
+            )
+        }
+        return try withMagnitude { a in
+            try other.withMagnitude { b in
+                let count = max(a.count, b.count) + 1
+                return try Self.make(count: count) { words in
+                    var left = JSTwosComplement(a)
+                    var right = JSTwosComplement(b)
+                    for index in 0..<count { words[index] = operation.apply(left.next(), right.next()) }
+                    return JSTwosComplement.makeMagnitude(words, count)
+                }
+            }
+        }
     }
 
+    private init(low: UInt64, high: UInt64) { value = .small(low: low, high: Int64(bitPattern: high)) }
+
+    /// `BigInt.asIntN` and `BigInt.asUintN`.
     func truncated(to bits: Int, signed: Bool) throws -> Self {
-        if bits == 0 { return .zero }
-        if bits > bitCount && (signed || !negative) { return self }
-        guard bits <= Self.maximumBits else { throw Self.tooLarge }
-        let count = (bits + 63) / 64
-        var result = twosComplement(count)
-        let unused = 64 * count - bits
-        let high = result[count - 1] << unused
-        if signed {
-            result[count - 1] = UInt64(bitPattern: Int64(bitPattern: high) >> unused)
-            return Self(twosComplement: result)
+        if bits <= 64 {
+            guard bits > 0 else { return .zero }
+            let unused = UInt64(64 - bits)
+            let high = lowWord << unused
+            return signed
+                ? Self(Int128(Int64(bitPattern: high) >> Int64(unused))) : Self(Int128(high >> unused))
         }
-        result[count - 1] = high >> unused
-        return Self(result)
+        return try withMagnitude { magnitude in
+            if bits > magnitude.bitCount && (signed || !magnitude.isNegative) { return self }
+            guard bits <= Self.maximumBits else { throw Self.tooLarge }
+            let count = (bits + 63) / 64
+            let unused = UInt64(64 * count - bits)
+            return try Self.make(count: count) { words in
+                var source = JSTwosComplement(magnitude)
+                for index in 0..<count { words[index] = source.next() }
+                let high = words[count - 1] << unused
+                if signed {
+                    words[count - 1] = UInt64(bitPattern: Int64(bitPattern: high) >> Int64(unused))
+                    return JSTwosComplement.makeMagnitude(words, count)
+                }
+                words[count - 1] = high >> unused
+                return false
+            }
+        }
+    }
+}
+
+/// The words of an integer that does not fit into its value.
+private final class JSBigIntStorage: ManagedBuffer<JSBigIntStorage.Header, UInt64> {
+    struct Header {
+        var count: Int
+        var isNegative: Bool
+    }
+
+    @inline(__always)
+    static func make(count: Int) -> JSBigIntStorage {
+        let storage = create(minimumCapacity: count) { _ in Header(count: count, isNegative: false) }
+        return unsafeDowncast(storage, to: JSBigIntStorage.self)
+    }
+
+    /// They stay where they are for as long as the storage lives.
+    @inline(__always)
+    var words: UnsafeMutablePointer<UInt64> { withUnsafeMutablePointerToElements { $0 } }
+
+    @inline(__always)
+    var magnitude: JSMagnitude {
+        JSMagnitude(words: words, count: header.count, isNegative: header.isNegative)
+    }
+
+    @inline(__always)
+    func finish(count: Int, _ isNegative: Bool) { header = Header(count: count, isNegative: isNegative) }
+}
+
+/// The magnitude and the sign of an integer. The lowest word comes first, and the highest one is not zero.
+private struct JSMagnitude {
+    let words: UnsafePointer<UInt64>
+    let count: Int
+    let isNegative: Bool
+
+    @inline(__always)
+    subscript(index: Int) -> UInt64 { words[index] }
+
+    @inline(__always)
+    var bitCount: Int { count == 0 ? 0 : count * 64 - words[count - 1].leadingZeroBitCount }
+
+    /// Negative if this magnitude is smaller, and 0 if they are equal.
+    @inline(__always)
+    func compare(_ other: Self) -> Int {
+        if count != other.count { return count < other.count ? -1 : 1 }
+        var index = count
+        while index > 0 {
+            index -= 1
+            if words[index] != other.words[index] { return words[index] < other.words[index] ? -1 : 1 }
+        }
+        return 0
+    }
+
+    /// Writes one word more than this magnitude has, which is not shorter than the other one.
+    @inline(__always)
+    func add(_ other: Self, into result: UnsafeMutablePointer<UInt64>) {
+        var carry: UInt64 = 0
+        for index in 0..<count {
+            let (sum, first) = words[index].addingReportingOverflow(
+                index < other.count ? other.words[index] : 0
+            )
+            let (total, second) = sum.addingReportingOverflow(carry)
+            result[index] = total
+            carry = first || second ? 1 : 0
+        }
+        result[count] = carry
+    }
+
+    /// Writes as many words as this magnitude has, which is not less than the other one.
+    @inline(__always)
+    func subtract(_ other: Self, into result: UnsafeMutablePointer<UInt64>) {
+        var borrow: UInt64 = 0
+        for index in 0..<count {
+            let (difference, first) = words[index].subtractingReportingOverflow(
+                index < other.count ? other.words[index] : 0
+            )
+            let (total, second) = difference.subtractingReportingOverflow(borrow)
+            result[index] = total
+            borrow = first || second ? 1 : 0
+        }
+    }
+
+    /// Writes as many words as both have together.
+    @inline(__always)
+    func multiply(_ other: Self, into result: UnsafeMutablePointer<UInt64>) {
+        for index in 0..<other.count { result[index] = 0 }
+        for index in 0..<count {
+            let factor = UInt128(words[index])
+            var carry: UInt64 = 0
+            for position in 0..<other.count {
+                let sum =
+                    factor &* UInt128(other.words[position]) &+ UInt128(result[index + position])
+                    &+ UInt128(carry)
+                result[index + position] = UInt64(truncatingIfNeeded: sum)
+                carry = UInt64(truncatingIfNeeded: sum >> 64)
+            }
+            result[index + other.count] = carry
+        }
+    }
+
+    /// Returns the remainder, and writes a quotient with as many words if there is a place for it.
+    func divide(by divisor: UInt64, quotient: UnsafeMutablePointer<UInt64>?) -> UInt64 {
+        var remainder: UInt64 = 0
+        if divisor >> 32 == 0 {
+            // Halves of words need only divisions that the processor has.
+            for index in stride(from: count - 1, through: 0, by: -1) {
+                let upper = remainder << 32 | words[index] >> 32
+                let high = upper / divisor
+                let lower = (upper &- high &* divisor) << 32 | words[index] & 0xFFFF_FFFF
+                let low = lower / divisor
+                remainder = lower &- low &* divisor
+                quotient?[index] = high << 32 | low
+            }
+            return remainder
+        }
+        let divisor = JSWordDivisor(divisor)
+        let shift = divisor.shift
+        remainder = shift == 0 ? 0 : words[count - 1] >> (64 - shift)
+        for index in stride(from: count - 1, through: 0, by: -1) {
+            var word = words[index] << shift
+            if shift > 0, index > 0 { word |= words[index - 1] >> (64 - shift) }
+            let step = divisor.divide(high: remainder, low: word)
+            quotient?[index] = step.quotient
+            remainder = step.remainder
+        }
+        return remainder >> shift
+    }
+
+    /// Divides by a magnitude that has at least two words and is not larger, digit by digit. The quotient
+    /// has a word for each position of the divisor below this magnitude. The remainder is written to the
+    /// start of `scratch`, which has room for both magnitudes and one word more.
+    func divide(
+        by other: Self,
+        quotient: UnsafeMutablePointer<UInt64>?,
+        _ scratch: UnsafeMutablePointer<UInt64>
+    ) {
+        // With the highest bit of the divisor set, an estimate from its highest words is nearly right.
+        let shift = UInt64(other.words[other.count - 1].leadingZeroBitCount)
+        let dividend = scratch
+        let divisor = scratch + count + 1
+        Self.shiftLeft(other, by: shift, into: divisor)
+        dividend[count] = shift == 0 ? 0 : words[count - 1] >> (64 - shift)
+        Self.shiftLeft(self, by: shift, into: dividend)
+        let length = other.count
+        let highest = JSWordDivisor(divisor[length - 1])
+        let second = divisor[length - 2]
+        for position in stride(from: count - length, through: 0, by: -1) {
+            let part = dividend + position
+            var estimate = UInt64.max
+            var remainder: UInt64
+            // An estimate that leaves a remainder of more than a word is not too large.
+            var canBeLarge = true
+            if part[length] < highest.divisor {
+                (estimate, remainder) = highest.divide(high: part[length], low: part[length - 1])
+            } else {
+                let (sum, overflow) = part[length - 1].addingReportingOverflow(highest.divisor)
+                (remainder, canBeLarge) = (sum, !overflow)
+            }
+            while canBeLarge {
+                let product = estimate.multipliedFullWidth(by: second)
+                guard (product.high, product.low) > (remainder, part[length - 2]) else { break }
+                estimate -= 1
+                let (sum, overflow) = remainder.addingReportingOverflow(highest.divisor)
+                (remainder, canBeLarge) = (sum, !overflow)
+            }
+            // Subtracts the product, and adds the divisor again if the estimate was one too large.
+            var borrow: UInt64 = 0
+            for index in 0..<length {
+                let product = estimate.multipliedFullWidth(by: divisor[index])
+                let (low, carry) = product.low.addingReportingOverflow(borrow)
+                let (difference, overflow) = part[index].subtractingReportingOverflow(low)
+                part[index] = difference
+                borrow = product.high &+ (carry ? 1 : 0) &+ (overflow ? 1 : 0)
+            }
+            let (top, isTooLarge) = part[length].subtractingReportingOverflow(borrow)
+            part[length] = top
+            if isTooLarge {
+                estimate -= 1
+                var carry: UInt64 = 0
+                for index in 0..<length {
+                    let sum = UInt128(part[index]) &+ UInt128(divisor[index]) &+ UInt128(carry)
+                    part[index] = UInt64(truncatingIfNeeded: sum)
+                    carry = UInt64(truncatingIfNeeded: sum >> 64)
+                }
+                part[length] = part[length] &+ carry
+            }
+            quotient?[position] = estimate
+        }
+        guard shift > 0 else { return }
+        for index in 0..<length {
+            dividend[index] = dividend[index] >> shift | dividend[index + 1] << (64 - shift)
+        }
+    }
+
+    private static func shiftLeft(_ source: Self, by shift: UInt64, into result: UnsafeMutablePointer<UInt64>)
+    {
+        var carry: UInt64 = 0
+        for index in 0..<source.count {
+            let word = source.words[index]
+            result[index] = word << shift | carry
+            carry = shift == 0 ? 0 : word >> (64 - shift)
+        }
+    }
+
+    // MARK: Digits
+
+    @inline(__always)
+    private static func digit(_ value: UInt64) -> UInt8 {
+        UInt8(truncatingIfNeeded: value < 10 ? 0x30 + value : 0x57 + value)
+    }
+
+    /// Writes digits of `bits` bits each in front of `start`.
+    func write(digitsOf bits: Int, into bytes: UnsafeMutablePointer<UInt8>, endingAt start: inout Int) {
+        let total = bitCount
+        var position = 0
+        while position < total {
+            let (word, bit) = (position / 64, position % 64)
+            var value = words[word] >> UInt64(bit)
+            if bit + bits > 64, word + 1 < count { value |= words[word + 1] << UInt64(64 - bit) }
+            start -= 1
+            bytes[start] = Self.digit(value & (1 << UInt64(bits) - 1))
+            position += bits
+        }
+    }
+
+    /// Writes digits in front of `start`.
+    func write(radix: UInt64, into bytes: UnsafeMutablePointer<UInt8>, endingAt start: inout Int) {
+        // The largest power of the radix in a word gives several digits for each division.
+        var width = 19
+        var divisor = JSWordDivisor.largestDecimal
+        if radix != 10 {
+            var scale = radix
+            width = 1
+            while scale <= UInt64.max / radix {
+                scale *= radix
+                width += 1
+            }
+            divisor = JSWordDivisor(scale)
+        }
+        withUnsafeTemporaryAllocation(of: UInt64.self, capacity: count) { buffer in
+            let rest = buffer.baseAddress.unsafelyUnwrapped
+            rest.update(from: words, count: count)
+            var used = count
+            while used > 0 {
+                var chunk: UInt64
+                if used == 1, rest[0] < divisor.divisor >> divisor.shift {
+                    chunk = rest[0]
+                    used = 0
+                } else {
+                    let shift = divisor.shift
+                    var remainder = shift == 0 ? 0 : rest[used - 1] >> (64 - shift)
+                    for index in stride(from: used - 1, through: 0, by: -1) {
+                        var word = rest[index] << shift
+                        if shift > 0, index > 0 { word |= rest[index - 1] >> (64 - shift) }
+                        (rest[index], remainder) = divisor.divide(high: remainder, low: word)
+                    }
+                    chunk = remainder >> shift
+                    while used > 0, rest[used - 1] == 0 { used -= 1 }
+                }
+                // The first digits of the text have no zeros in front.
+                let end = start - width
+                while used > 0 ? start > end : chunk > 0 {
+                    let next = radix == 10 ? chunk / 10 : chunk / radix
+                    start -= 1
+                    bytes[start] = Self.digit(chunk &- next &* radix)
+                    chunk = next
+                }
+            }
+        }
+    }
+}
+
+/// Divides pairs of words by one word with multiplications (Möller and Granlund, "Improved division by
+/// invariant integers").
+private struct JSWordDivisor {
+    /// The divisor, shifted so that its highest bit is set.
+    let divisor: UInt64
+    let shift: UInt64
+    /// The quotient of the largest pair of words and the divisor, without its highest bit.
+    private let reciprocal: UInt64
+
+    /// 10 to the power of 19.
+    static let largestDecimal = JSWordDivisor(
+        divisor: 10_000_000_000_000_000_000,
+        shift: 0,
+        reciprocal: 15_581_492_618_384_294_730
+    )
+
+    private init(divisor: UInt64, shift: UInt64, reciprocal: UInt64) {
+        self.divisor = divisor
+        self.shift = shift
+        self.reciprocal = reciprocal
+    }
+
+    init(_ word: UInt64) {
+        shift = UInt64(word.leadingZeroBitCount)
+        divisor = word << shift
+        reciprocal = divisor.dividingFullWidth((high: ~divisor, low: .max)).quotient
+    }
+
+    /// The upper word is less than the shifted divisor, and both words are shifted like it.
+    @inline(__always)
+    func divide(high: UInt64, low: UInt64) -> (quotient: UInt64, remainder: UInt64) {
+        let product = reciprocal.multipliedFullWidth(by: high)
+        let (fraction, carry) = product.low.addingReportingOverflow(low)
+        var quotient = product.high &+ high &+ (carry ? 1 : 0) &+ 1
+        var remainder = low &- quotient &* divisor
+        if remainder > fraction {
+            quotient &-= 1
+            remainder &+= divisor
+        }
+        if remainder >= divisor {
+            quotient &+= 1
+            remainder &-= divisor
+        }
+        return (quotient, remainder)
+    }
+}
+
+/// Reads the words of an integer in two's complement, with as many of them as the reader wants.
+private struct JSTwosComplement {
+    private let magnitude: JSMagnitude
+    private var index = 0
+    private var carry: UInt64 = 1
+
+    init(_ magnitude: JSMagnitude) { self.magnitude = magnitude }
+
+    @inline(__always)
+    mutating func next() -> UInt64 {
+        let word = index < magnitude.count ? magnitude[index] : 0
+        index += 1
+        guard magnitude.isNegative else { return word }
+        let (sum, overflow) = (~word).addingReportingOverflow(carry)
+        carry = overflow ? 1 : 0
+        return sum
+    }
+
+    /// Replaces the words of a signed integer by those of its magnitude. Returns whether it is negative.
+    static func makeMagnitude(_ words: UnsafeMutablePointer<UInt64>, _ count: Int) -> Bool {
+        guard words[count - 1] >> 63 != 0 else { return false }
+        var carry: UInt64 = 1
+        for index in 0..<count {
+            let (sum, overflow) = (~words[index]).addingReportingOverflow(carry)
+            words[index] = sum
+            carry = overflow ? 1 : 0
+        }
+        return true
     }
 }

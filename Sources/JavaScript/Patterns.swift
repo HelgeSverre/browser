@@ -276,6 +276,14 @@ extension JSInterpreter {
             try step(count: array.elements.count)
             return array.elements.values
         }
+        if case .string(let text) = value, stringIteration.isIntact {
+            try step(count: text.length)
+            var index = 0
+            var characters: [JSValue] = []
+            characters.reserveCapacity(text.length)
+            while let character = text.character(startingAt: &index) { characters.append(.string(character)) }
+            return characters
+        }
         let record = try getIterator(value)
         var values: [JSValue] = []
         while let next = try iteratorStep(record) { values.append(next) }

@@ -401,19 +401,20 @@ extension JSInterpreter {
             } else {
                 separator = try interpreter.toJSString(arguments.at(0))
             }
-            var result = JSString.Builder()
-            for index in 0..<length {
-                try interpreter.step()
-                if index > 0 { result.append(contentsOf: separator) }
-                let element = try view.element(at: index) ?? .undefined
-                if !JSInterpreter.isNullish(element) {
-                    result.append(contentsOf: try interpreter.toJSString(element))
+            return try JSTextBuffer.build { result in
+                for index in 0..<length {
+                    try interpreter.step()
+                    if index > 0 { result.append(contentsOf: separator) }
+                    let element = try view.element(at: index) ?? .undefined
+                    if !JSInterpreter.isNullish(element) {
+                        result.append(contentsOf: try interpreter.toJSString(element))
+                    }
+                    guard result.byteCount <= JSInterpreter.maximumMaterializedBytes else {
+                        throw JSError.range("invalid string length")
+                    }
                 }
-                guard result.byteCount <= JSInterpreter.maximumMaterializedBytes else {
-                    throw JSError.range("invalid string length")
-                }
+                return .string(result.string)
             }
-            return .string(result.string)
         }
 
         // ECMA-262 §23.2.3.32: `%TypedArray%.prototype.toString` is the same function object as
@@ -428,21 +429,22 @@ extension JSInterpreter {
                 operation: "TypedArray.prototype.toLocaleString"
             )
             let length = view.length
-            var result = JSString.Builder()
-            for index in 0..<length {
-                try interpreter.step()
-                if index > 0 { result.append(contentsOf: ",") }
-                let element = try view.element(at: index) ?? .undefined
-                if !JSInterpreter.isNullish(element) {
-                    let convert = try interpreter.getValue(element, "toLocaleString")
-                    let formatted = try interpreter.call(convert, this: element, arguments)
-                    result.append(contentsOf: try interpreter.toJSString(formatted))
+            return try JSTextBuffer.build { result in
+                for index in 0..<length {
+                    try interpreter.step()
+                    if index > 0 { result.append(contentsOf: ",") }
+                    let element = try view.element(at: index) ?? .undefined
+                    if !JSInterpreter.isNullish(element) {
+                        let convert = try interpreter.getValue(element, "toLocaleString")
+                        let formatted = try interpreter.call(convert, this: element, arguments)
+                        result.append(contentsOf: try interpreter.toJSString(formatted))
+                    }
+                    guard result.byteCount <= JSInterpreter.maximumMaterializedBytes else {
+                        throw JSError.range("invalid string length")
+                    }
                 }
-                guard result.byteCount <= JSInterpreter.maximumMaterializedBytes else {
-                    throw JSError.range("invalid string length")
-                }
+                return .string(result.string)
             }
-            return .string(result.string)
         }
 
         // In-place mutation.

@@ -34,8 +34,7 @@ struct JSRegExpLegacyMatch {
     }
 
     func slice(_ start: Int, _ end: Int) -> JSString {
-        let units = text.utf16
-        return JSString(utf16: units[min(start, units.count)..<min(end, units.count)])
+        text.substring(min(start, text.length), min(end, text.length))
     }
 }
 
