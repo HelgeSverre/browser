@@ -335,6 +335,10 @@ final class Box {
     var firstGridBaseline: Double?
     var lastGridBaseline: Double?
     var margin = Edges(), padding = Edges(), border = Edges()
+    /// The margin edges that the parent's `margin-trim` removes from this box.
+    var trimmedMargins: TrimmedEdges = []
+    /// Whether this box's `margin-trim` last set `trimmedMargins` on its children.
+    var trimsChildMargins = false
     var preparedState: (width: Double, scale: Double, generation: UInt64)?
     var lines: [DrawCommand] = []
     var columnRules: [ColumnRuleSegment] = []
@@ -1992,6 +1996,7 @@ final class Engine {
             bottom: box.value("margin-bottom", width, overrides: overrides) ?? marginFallback,
             left: box.value("margin-left", width, overrides: overrides) ?? marginFallback
         )
+        box.margin = box.trimmingMargins(box.margin)
         box.border = Edges(
             top: box.borderWidth(styleKey: "border-top-style", widthKey: "border-top-width", scale: scale),
             right: box.borderWidth(
