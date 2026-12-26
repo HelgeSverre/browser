@@ -113,6 +113,12 @@ public struct StyleSheet: Sendable {
             height: height,
             overridingWith: updated.scriptRegistrations
         )
+        updated.layerRanks = LayerRegistry.activeRanks(
+            updated.layerDeclarations,
+            entryCount: updated.layerCount,
+            at: width,
+            height: height
+        )
         updated.keyframes = KeyframesRule.active(
             keyframeRules,
             at: width,
@@ -120,12 +126,6 @@ public struct StyleSheet: Sendable {
             layerRanks: updated.layerRanks
         )
         updated.counterStyles = CounterStyleRule.active(counterStyleRules, at: width, height: height)
-        updated.layerRanks = LayerRegistry.activeRanks(
-            updated.layerDeclarations,
-            entryCount: updated.layerCount,
-            at: width,
-            height: height
-        )
         return updated
     }
 
