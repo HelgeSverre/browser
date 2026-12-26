@@ -1647,6 +1647,8 @@ private struct InlineLineAccumulator {
     private let clamp: LineClamp?
     /// Whether the line being painted is the last one before a forced break or the end.
     private var endsParagraph = false
+    /// Cached paragraph base direction when `unicode-bidi: plaintext` is active.
+    private var plaintextParagraphRTL: Bool?
     /// The last item that lets the line end before it or inside it.
     private var lastOpportunity: Int?
     /// The number of items without an emergency break between or inside them.
@@ -2635,8 +2637,18 @@ private struct InlineLineAccumulator {
             )
         }
         // Text that starts at the right edge has its indent there.
-        let indented = alignment.isRightToLeft ? left : left + indentation
-        var x = indented + alignment.offset(of: available - (used - hanging), isLast: endsParagraph)
+        let lineAlignment: LineAlignment
+        if alignment.isPlaintext {
+            let isRTL =
+                plaintextParagraphRTL ?? Bidi.firstStrongDirection(in: items) ?? alignment.isRightToLeft
+            plaintextParagraphRTL = isRTL
+            lineAlignment = alignment.withParagraphDirection(rtl: isRTL)
+        } else {
+            lineAlignment = alignment
+        }
+        items = Bidi.reorder(items, container: container, baseRTL: lineAlignment.isRightToLeft)
+        let indented = lineAlignment.isRightToLeft ? left : left + indentation
+        var x = indented + lineAlignment.offset(of: available - (used - hanging), isLast: endsParagraph)
         let lineLeft = x
         let lineEnd = x + used
         // Find the closing edges before emitting backgrounds. A continued
@@ -2958,6 +2970,7 @@ private struct InlineLineAccumulator {
         maxLineEnd = max(maxLineEnd, x - hanging)
         minLineStart = min(minLineStart, lineLeft)
         lines?.append(top: cursor, height: height, boxes: items.lazy.map(\.box))
+        if endsParagraph { plaintextParagraphRTL = nil }
         cursor += height
         clamp?.endLine(at: cursor, restore: restore)
         items.removeAll(keepingCapacity: true)
