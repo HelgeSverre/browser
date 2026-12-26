@@ -545,7 +545,28 @@ struct SVGRenderer {
 
         func appendShape(_ element: Node, transform: CGAffineTransform) {
             let elStyle = fragment.styleOfReference(element) ?? style
-            if elStyle.displayKind.isNone { return }
+            if elStyle.displayKind.isNone || !isVisible(elStyle) { return }
+            if element.tag.lowercased() == "text" {
+                let textLayout = SVGTextLayout(element, style: elStyle, in: fragment)
+                let content = textLayout.content
+                var visibleUnits = [Bool](repeating: false, count: content.units.count)
+                for run in content.runs where isVisible(run.style) {
+                    for index in run.range where index < visibleUnits.count {
+                        visibleUnits[index] = true
+                    }
+                }
+                let renderedGlyphs = textLayout.glyphs.filter { glyph in
+                    let index = glyph.character
+                    return index < visibleUnits.count && visibleUnits[index]
+                        && textLayout.characters[index].isRendered
+                }
+                guard !renderedGlyphs.isEmpty else { return }
+                let outline = textLayout.outline(of: renderedGlyphs)
+                guard !outline.isEmpty else { return }
+                if isEvenOdd(element) { evenOdd = true }
+                combined.addPath(outline, transform: transform)
+                return
+            }
             guard
                 let path = SVGImage.path(
                     for: element,
@@ -675,9 +696,137 @@ struct SVGRenderer {
             var origin = CGAffineTransform(translationX: reference.minX, y: reference.minY)
             guard let path = svgPathData(segments.text)?.copy(using: &origin) else { return nil }
             return (path, evenOdd)
-        case .commands, .url:
+        case .commands(let commands, let start, let evenOdd):
+            guard
+                let path = shapeCommandPath(
+                    from: start,
+                    commands: commands,
+                    reference: reference,
+                    lengths: lengths
+                )
+            else { return nil }
+            return (path, evenOdd)
+        case .url:
             return nil
         }
+    }
+
+    /// CSS Shapes 2 §3.4 `shape()` command list resolved against an SVG reference box.
+    private func shapeCommandPath(
+        from start: CSSClipPath.Point,
+        commands: [CSSClipPath.Command],
+        reference: CGRect,
+        lengths: CSSLength
+    ) -> CGPath? {
+        let diagonal = hypot(reference.width, reference.height) / 2.0.squareRoot()
+        func offset(_ p: CSSClipPath.Point) -> CGPoint? {
+            guard let x = lengths.resolve(p.x, basis: reference.width),
+                let y = lengths.resolve(p.y, basis: reference.height),
+                x.isFinite, y.isFinite
+            else { return nil }
+            return CGPoint(x: x, y: y)
+        }
+        func point(_ p: CSSClipPath.Point) -> CGPoint? {
+            offset(p).map { CGPoint(x: reference.minX + $0.x, y: reference.minY + $0.y) }
+        }
+        guard var current = point(start) else { return nil }
+        let path = CGMutablePath()
+        path.move(to: current)
+        var subpath = current
+        var quadratic: CGPoint?
+        var cubic: CGPoint?
+
+        func end(_ target: CSSClipPath.Command.Target) -> CGPoint? {
+            if target.isAbsolute { return point(target.point) }
+            return offset(target.point).map { CGPoint(x: current.x + $0.x, y: current.y + $0.y) }
+        }
+        func control(_ control: CSSClipPath.Command.Control, end: CGPoint) -> CGPoint? {
+            let origin =
+                switch control.from {
+                case .origin: reference.origin
+                case .start: current
+                case .end: end
+                }
+            return offset(control.point).map { CGPoint(x: origin.x + $0.x, y: origin.y + $0.y) }
+        }
+        func reflected(_ p: CGPoint?) -> CGPoint {
+            p.map { CGPoint(x: 2 * current.x - $0.x, y: 2 * current.y - $0.y) } ?? current
+        }
+
+        for command in commands {
+            var next = current
+            var nextQuadratic: CGPoint?
+            var nextCubic: CGPoint?
+            switch command {
+            case .move(let target):
+                guard let targetPoint = end(target) else { return nil }
+                next = targetPoint
+                subpath = targetPoint
+                path.move(to: targetPoint)
+            case .line(let target):
+                guard let targetPoint = end(target) else { return nil }
+                next = targetPoint
+                path.addLine(to: targetPoint)
+            case .horizontal(let value, let isAbsolute, _):
+                guard let x = lengths.resolve(value, basis: reference.width), x.isFinite else { return nil }
+                next.x = (isAbsolute ? reference.minX : current.x) + x
+                path.addLine(to: next)
+            case .vertical(let value, let isAbsolute, _):
+                guard let y = lengths.resolve(value, basis: reference.height), y.isFinite else { return nil }
+                next.y = (isAbsolute ? reference.minY : current.y) + y
+                path.addLine(to: next)
+            case .curve(let target, let first, let second):
+                guard let targetPoint = end(target), let startCtrl = control(first, end: targetPoint) else {
+                    return nil
+                }
+                next = targetPoint
+                if let second {
+                    guard let lastCtrl = control(second, end: targetPoint) else { return nil }
+                    path.addCurve(to: targetPoint, control1: startCtrl, control2: lastCtrl)
+                    nextCubic = lastCtrl
+                } else {
+                    path.addQuadCurve(to: targetPoint, control: startCtrl)
+                    nextQuadratic = startCtrl
+                }
+            case .smooth(let target, let last):
+                guard let targetPoint = end(target) else { return nil }
+                next = targetPoint
+                if let last {
+                    guard let lastCtrl = control(last, end: targetPoint) else { return nil }
+                    path.addCurve(to: targetPoint, control1: reflected(cubic), control2: lastCtrl)
+                    nextCubic = lastCtrl
+                } else {
+                    let middle = reflected(quadratic)
+                    path.addQuadCurve(to: targetPoint, control: middle)
+                    nextQuadratic = middle
+                }
+            case .arc(let target, let arc):
+                let isUniform = arc.radii.count == 1
+                guard let targetPoint = end(target),
+                    let rx = lengths.resolve(arc.radii[0], basis: isUniform ? diagonal : reference.width),
+                    let ry = isUniform ? rx : lengths.resolve(arc.radii[1], basis: reference.height),
+                    rx.isFinite, ry.isFinite
+                else { return nil }
+                next = targetPoint
+                addSVGArc(
+                    from: current,
+                    to: targetPoint,
+                    rx: rx,
+                    ry: ry,
+                    rotation: arc.rotation,
+                    large: arc.isLarge,
+                    sweep: arc.isClockwise,
+                    path: path
+                )
+            case .close:
+                path.closeSubpath()
+                next = subpath
+            }
+            current = next
+            quadratic = nextQuadratic
+            cubic = nextCubic
+        }
+        return path
     }
 
     private func applySVGMask(
@@ -1268,9 +1417,22 @@ struct SVGRenderer {
             !resources.filters.contains(ObjectIdentifier(target))
         else { return }
         context.concatenate(fragment.offset(style, lengths))
+        let targetStyle = shown.style(of: target, inheriting: style)
+        let contextBounds =
+            shown.box(of: target, style: targetStyle)
+            .map {
+                $0.applying(shown.elementTransform(of: target, style: targetStyle, viewport: viewport))
+            } ?? .zero
+        // SVG 2 §13.2: `<use>` establishes the context paint element for its shadow tree.
+        let useFill = brush("fill", style: style, bounds: contextBounds)
+        let useStroke = brush("stroke", style: style, bounds: contextBounds)
+        let previousContextPaint = resources.contextPaint
+        resources.contextPaint = (fill: useFill, stroke: useStroke)
+        defer { resources.contextPaint = previousContextPaint }
+
         var inner = self
         inner.fragment = shown
-        inner.render(target, style: shown.style(of: target, inheriting: style))
+        inner.render(target, style: targetStyle)
     }
 
     private func drawForeignObject(_ node: Node, style: ComputedStyle) {
