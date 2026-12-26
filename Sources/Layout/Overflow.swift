@@ -44,6 +44,21 @@ package final class ElementScrollOffsets {
     }
 }
 
+extension OverflowMode {
+    /// Parses an `overflow` keyword with an explicit fallback for empty or unrecognized values
+    /// (such as SVG's user-agent default of `.hidden`).
+    init(_ raw: String, default fallback: OverflowMode) {
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "visible": self = .visible
+        case "hidden": self = .hidden
+        case "clip": self = .clip
+        case "scroll": self = .scroll
+        case "auto": self = .auto
+        default: self = fallback
+        }
+    }
+}
+
 struct Overflow {
     let x: OverflowMode
     let y: OverflowMode

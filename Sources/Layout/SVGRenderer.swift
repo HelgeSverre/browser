@@ -89,9 +89,9 @@ struct SVGRenderer {
     private static let overflowOrigins = OverflowOriginCache()
 
     static func overflowVisibility(of node: Node, style: ComputedStyle) -> (x: Bool, y: Bool) {
-        let fallback = OverflowMode(node["overflow"] ?? "hidden")
-        let x = style["overflow-x"].map(OverflowMode.init) ?? fallback
-        let y = style["overflow-y"].map(OverflowMode.init) ?? fallback
+        let fallback = OverflowMode(node["overflow"] ?? "hidden", default: .hidden)
+        let x = style["overflow-x"].map { OverflowMode($0, default: fallback) } ?? fallback
+        let y = style["overflow-y"].map { OverflowMode($0, default: fallback) } ?? fallback
         return (x == .visible || x == .auto, y == .visible || y == .auto)
     }
 
@@ -1146,7 +1146,9 @@ struct SVGRenderer {
     }
 
     private func clipsOverflow(_ node: Node, style: ComputedStyle) -> Bool {
-        let mode = style["overflow-x"].map(OverflowMode.init) ?? OverflowMode(node["overflow"] ?? "hidden")
+        let mode =
+            style["overflow-x"].map { OverflowMode($0, default: .hidden) }
+            ?? OverflowMode(node["overflow"] ?? "hidden", default: .hidden)
         return mode != .visible && mode != .auto
     }
 
@@ -1173,9 +1175,9 @@ struct SVGRenderer {
         guard resources.foreignObjects.insert(id).inserted else { return }
         defer { resources.foreignObjects.remove(id) }
         // SVG 2 §11.2: clip to the foreignObject viewport unless overflow is visible.
-        let fallback = OverflowMode(node["overflow"] ?? "hidden")
-        let overflowX = style["overflow-x"].map(OverflowMode.init) ?? fallback
-        let overflowY = style["overflow-y"].map(OverflowMode.init) ?? fallback
+        let fallback = OverflowMode(node["overflow"] ?? "hidden", default: .hidden)
+        let overflowX = style["overflow-x"].map { OverflowMode($0, default: fallback) } ?? fallback
+        let overflowY = style["overflow-y"].map { OverflowMode($0, default: fallback) } ?? fallback
         let clips = overflowX != .visible || overflowY != .visible
         if clips { context.clip(to: frame) }
         painter(node, style, frame, clips, context, resources)

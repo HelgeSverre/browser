@@ -49,7 +49,7 @@ extension Box {
     var hasNoAutomaticMinimum: Bool {
         isMinimumScrollContainer
             || (node.tag == "svg" && node.namespace == .svg && style["overflow-x"] == nil
-                && OverflowMode(node["overflow"] ?? "hidden") != .visible)
+                && OverflowMode(node["overflow"] ?? "hidden", default: .hidden) != .visible)
     }
 
     /// Whether scrolling lets the box shrink below its contents. The editor inside an `input` element

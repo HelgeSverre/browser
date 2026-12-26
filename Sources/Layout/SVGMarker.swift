@@ -100,7 +100,8 @@ struct SVGMarker {
         }
 
         let overflow =
-            style["overflow-x"].map(OverflowMode.init) ?? OverflowMode(element["overflow"] ?? "hidden")
+            style["overflow-x"].map { OverflowMode($0, default: .hidden) }
+            ?? OverflowMode(element["overflow"] ?? "hidden", default: .hidden)
         clipsOverflow = overflow != .visible && overflow != .auto
     }
 

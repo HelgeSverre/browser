@@ -1002,7 +1002,8 @@ extension LayoutEngine {
                 let nested = fragment.viewport(of: node, style: style, in: outerViewport)
                 guard nested.frame.width > 0, nested.frame.height > 0 else { return }
                 let overflow =
-                    style["overflow-x"].map(OverflowMode.init) ?? OverflowMode(node["overflow"] ?? "hidden")
+                    style["overflow-x"].map { OverflowMode($0, default: .hidden) }
+                    ?? OverflowMode(node["overflow"] ?? "hidden", default: .hidden)
                 let clips = overflow != .visible && overflow != .auto
                 if clips {
                     let frameTransform = ownTransform.concatenating(parentTransform)

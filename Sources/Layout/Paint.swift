@@ -1611,7 +1611,9 @@ private final class PaintPass {
                 shadow.coveredByOpaqueBackground =
                     shadow.blur == 0 && shadow.spread > 0 && box !== canvasSource
                     && box.border.horizontal == 0 && box.border.vertical == 0
-                    && box.backgroundClipKind == .borderBox
+                    && (box["background-clip"].isEmpty
+                        || (!box["background-clip"].contains(",")
+                            && BackgroundBox(box["background-clip"], default: .paddingBox) == .borderBox))
                     && box.backgroundColor?.w == 1
                 result.displayList.commands.append(.shadow(shadow))
             }
