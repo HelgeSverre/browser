@@ -23,6 +23,7 @@ package final class ElementScrollOffsets {
 
     package var didScroll: ((Node) -> Void)?
     package weak var caretToReveal: Node?
+    var scrollbarStyle: ScrollbarStyle = .overlay
     private let positions = NSMapTable<Node, NSValue>(
         keyOptions: [.weakMemory, .objectPointerPersonality],
         valueOptions: .strongMemory
@@ -44,6 +45,8 @@ package final class ElementScrollOffsets {
 }
 
 struct Overflow {
+    let x: String
+    let y: String
     let clipsX: Bool
     let clipsY: Bool
     let scrollable: Bool
@@ -53,6 +56,8 @@ struct Overflow {
     init(style: ComputedStyle, node: Node) {
         let x = style["overflow-x"] ?? "visible"
         let y = style["overflow-y"] ?? "visible"
+        self.x = x
+        self.y = y
         // The private editor clips and scrolls even with visible outer overflow.
         let editor = node.isTextEntryControl
         let multiline = editor && node.tag == "textarea"
@@ -91,7 +96,8 @@ extension Box {
     /// cells, so the table clips at the outer edge of the borders.
     func overflowClip(in frame: CGRect) -> CGRect {
         let grid = tableGridFrame(in: frame) ?? frame
-        return overflow.clip(hasCollapsedBorders ? grid : grid.inset(by: border))
+        let padding = hasCollapsedBorders ? grid : grid.inset(by: border)
+        return overflow.clip(padding.inset(by: scrollbarGutters))
     }
 
     /// Whether the overflow of the table around this box leaves it alone.
@@ -123,7 +129,11 @@ extension Box {
         // Line advances and child frames start at the content edge. Comparing
         // with the content size preserves the trailing padding at the far edge.
         let used = contentBox(in: frame).size
+        var maxCornerX = 0.0
+        var maxCornerY = 0.0
         func include(_ corner: CGPoint) {
+            maxCornerX = max(maxCornerX, corner.x)
+            maxCornerY = max(maxCornerY, corner.y)
             overflowExtent.width = max(overflowExtent.width, corner.x - used.width)
             overflowExtent.height = max(overflowExtent.height, corner.y - used.height)
         }
@@ -168,11 +178,48 @@ extension Box {
                 startOverflow = max(startOverflow, child.startOverflow - edge)
             }
         }
-        guard isScrollContainer else { return escaped }
+        guard isScrollContainer else {
+            setScrollbarGutters(Edges())
+            return escaped
+        }
         if usesTextControl {
             let field = TextControlGeometry(self, size: used)
             textGeometry = field
             overflowExtent = field.overflowExtent
+        }
+        let initialOverflowsX = overflowExtent.width > 0 || reachableStartOverflow > 0
+        let initialOverflowsY = overflowExtent.height > 0
+        let gutters = Scrollbar.reservedGutters(
+            for: self,
+            style: offsets.scrollbarStyle,
+            overflowsX: initialOverflowsX,
+            overflowsY: initialOverflowsY
+        )
+        setScrollbarGutters(gutters)
+        if gutters.top > 0 || gutters.right > 0 || gutters.bottom > 0 || gutters.left > 0 {
+            let innerUsed = CGSize(
+                width: max(0, used.width - gutters.left - gutters.right),
+                height: max(0, used.height - gutters.top - gutters.bottom)
+            )
+            if usesTextControl {
+                let field = TextControlGeometry(self, size: innerUsed)
+                textGeometry = field
+                overflowExtent = field.overflowExtent
+            } else {
+                // Only expand overflow along axes that already overflowed or unconditionally
+                // reserve a track, so width:auto children laid out before gutter reservation
+                // do not invent spurious cross-axis scrollbars.
+                if initialOverflowsX {
+                    overflowExtent.width += used.width - innerUsed.width
+                } else if overflow.x == "scroll" {
+                    overflowExtent.width = max(overflowExtent.width, maxCornerX - innerUsed.width)
+                }
+                if initialOverflowsY {
+                    overflowExtent.height += used.height - innerUsed.height
+                } else if overflow.y == "scroll" {
+                    overflowExtent.height = max(overflowExtent.height, maxCornerY - innerUsed.height)
+                }
+            }
         }
         let previous = offsets[node]
         var desired = previous
@@ -222,7 +269,12 @@ extension Box {
         guard scrollableExtent != .zero else { return .zero }
         var origin = scrollOrigin
         origin.x += reachableStartOverflow
-        let port = frame.inset(by: border).size
+        let gutters = scrollbarGutters
+        let rawPort = frame.inset(by: border).size
+        let port = CGSize(
+            width: max(0, rawPort.width - gutters.left - gutters.right),
+            height: max(0, rawPort.height - gutters.top - gutters.bottom)
+        )
         // Scrollable area and padding box snap independently to backing
         // pixels. On a reversed axis, keep the fractional layout origin
         // while restricting negative offsets to whole pixels inside it.
@@ -261,7 +313,11 @@ extension Box {
         // in the containing block, including any start padding and border.
         if isInlineContainer, frame.size == .zero { return frame }
         let scroll = contentScroll
-        return flowContent(in: frame).offsetBy(dx: -scroll.x, dy: -scroll.y)
+        let gutters = scrollbarGutters
+        return flowContent(in: frame).offsetBy(
+            dx: gutters.left - scroll.x,
+            dy: gutters.top - scroll.y
+        )
     }
 }
 
