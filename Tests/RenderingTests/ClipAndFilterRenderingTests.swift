@@ -842,4 +842,71 @@ struct ClipAndFilterRenderingTests {
             #expect(maxChannelDifference(software, metal) == 0)
         }
     }
+
+    @Test(
+        "root color-scheme resolves default canvas color and composites body backgrounds",
+        arguments: [false, true]
+    )
+    func rootColorSchemeDefaultCanvas(metal: Bool) throws {
+        if metal && MTLCreateSystemDefaultDevice() == nil { return }
+        let size = CGSize(width: 20, height: 20)
+        let darkCanvas: [UInt8] = [18, 18, 18, 255]
+        let whiteCanvas: [UInt8] = [255, 255, 255, 255]
+
+        // 1. :root { color-scheme: dark } paints dark Canvas (#121212) matching system `Canvas`.
+        let dark = try render(
+            "<div class='swatch'></div>",
+            css: """
+                :root { color-scheme: dark; }
+                body { margin: 0; }
+                .swatch { width: 10px; height: 10px; background: Canvas; }
+                """,
+            size: size,
+            metal: metal
+        )
+        #expect(pixel(dark, x: 15, y: 15) == darkCanvas)
+        #expect(pixel(dark, x: 5, y: 5) == pixel(dark, x: 15, y: 15))
+
+        // 2. :root { color-scheme: light } and `light dark` (under light preference) stay white.
+        for scheme in ["light", "light dark", "normal"] {
+            let light = try render(
+                "",
+                css: ":root { color-scheme: \(scheme); } body { margin: 0; }",
+                size: size,
+                metal: metal
+            )
+            #expect(pixel(light, x: 10, y: 10) == whiteCanvas)
+        }
+
+        // 3. Explicit opaque body background overrides dark canvas.
+        let explicit = try render(
+            "",
+            css: ":root { color-scheme: dark; } body { margin: 0; background: rgb(10, 20, 30); }",
+            size: size,
+            metal: metal
+        )
+        #expect(pixel(explicit, x: 10, y: 10) == [10, 20, 30, 255])
+
+        // 4. Semi-transparent body background composites over dark canvas base.
+        let translucent = try render(
+            "",
+            css: ":root { color-scheme: dark; } body { margin: 0; background: rgba(255, 0, 0, 0.5); }",
+            size: size,
+            metal: metal
+        )
+        let blended = pixel(translucent, x: 10, y: 10)
+        #expect(blended[0] >= 134 && blended[0] <= 139)
+        #expect(blended[1] >= 7 && blended[1] <= 11)
+        #expect(blended[2] >= 7 && blended[2] <= 11)
+        #expect(blended[3] == 255)
+
+        // 5. color-scheme on <body> alone does not alter the root canvas color.
+        let bodyOnly = try render(
+            "",
+            css: "body { margin: 0; color-scheme: dark; }",
+            size: size,
+            metal: metal
+        )
+        #expect(pixel(bodyOnly, x: 10, y: 10) == whiteCanvas)
+    }
 }

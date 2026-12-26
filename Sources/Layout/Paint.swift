@@ -223,7 +223,7 @@ private final class PaintPass {
     }
 
     func run(transparent: Bool) -> LayoutResult {
-        if !transparent { result.displayList.commands.append(.fill(canvas, Color(repeating: 1), radius: 0)) }
+        if !transparent { result.displayList.commands.append(.fill(canvas, canvasBaseColor(), radius: 0)) }
         if canvasGroup == nil { paintCanvasBackground() }
         visit(root, at: CGPoint(x: 0, y: -scroll), in: viewportSpace, context: .root(canvas: canvas))
         // CSS Position 4 §Top Layer: paint top-layer boxes and their ::backdrop
@@ -268,6 +268,16 @@ private final class PaintPass {
             }
         }
         return result
+    }
+
+    /// CSS Color Adjustment 1 §2.2: the root element's used `color-scheme`
+    /// selects the light or dark system `Canvas` background color.
+    private func canvasBaseColor() -> Color {
+        let schemes = splitWhitespace((html?["color-scheme"] ?? "").lowercased())
+        let isDark = schemes.contains("dark") && (engine.sheet.prefersDark || !schemes.contains("light"))
+        return isDark
+            ? Color(Float(0x12) / 255, Float(0x12) / 255, Float(0x12) / 255, 1)
+            : Color(repeating: 1)
     }
 
     private func paintCanvasBackground() {
