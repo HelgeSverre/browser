@@ -853,6 +853,7 @@ final class Box {
     private(set) lazy var isGrid = display.contains("grid")
     var resolvedGridColumns: String?
     var resolvedGridRows: String?
+    var gridGeometry: Engine.GridGeometry?
     private(set) lazy var hasLayoutContainment = style.hasLayoutContainment
     /// Whether a hint or containment makes this box a containing block for fixed descendants.
     private(set) lazy var fixedContainingBlockHint = style.fixedContainingBlockHint
@@ -3287,6 +3288,13 @@ final class Engine {
 
     func position(_ child: Box, in area: CGRect, parent: Box, content: CGRect) {
         let fixed = child.isViewportFixed
+        let usesGridArea =
+            parent.isGrid && !child.isTopLayer && child.positioning != .fixed
+            && (parent.positioning != .static || parent.establishesFixedContainingBlock)
+        let area =
+            usesGridArea
+            ? gridAbsoluteContainingBlock(for: child, in: parent, paddingBox: area)
+            : area
         let w = area.width
         let h = area.height
         definiteHeight.value = h
@@ -3299,13 +3307,20 @@ final class Engine {
         let bottom = child.value("bottom", h)
         let isStatic = (x: left == nil && right == nil, y: top == nil && bottom == nil)
         if !parent.isFlex {
-            let place = child.staticPosition(in: parent, content: content)
-            let origin = fixed ? CGPoint(x: content.minX, y: content.minY) : .zero
-            if isStatic.x {
-                let x = origin.x + place.point.x - area.minX
-                if place.startsAtRight { right = w - x } else { left = x }
+            if usesGridArea {
+                if isStatic.x {
+                    if parent["direction"] == "rtl" { right = 0 } else { left = 0 }
+                }
+                if isStatic.y { top = 0 }
+            } else {
+                let place = child.staticPosition(in: parent, content: content)
+                let origin = fixed ? CGPoint(x: content.minX, y: content.minY) : .zero
+                if isStatic.x {
+                    let x = origin.x + place.point.x - area.minX
+                    if place.startsAtRight { right = w - x } else { left = x }
+                }
+                if isStatic.y { top = origin.y + place.point.y - area.minY }
             }
-            if isStatic.y { top = origin.y + place.point.y - area.minY }
         }
         let justifySelf = absposSelfAlignment(child, property: "justify-self")
         let alignSelf = absposSelfAlignment(child, property: "align-self")
@@ -3393,7 +3408,11 @@ final class Engine {
             ?? (staticOrigin.y + resolvedMargin.top)
         child.frame.origin = CGPoint(x: x, y: y)
         if parent.isGrid, !child.isTopLayer {
-            let shift = staticGridOffset(of: child, in: parent, size: content.size)
+            let shift = staticGridOffset(
+                of: child,
+                in: parent,
+                size: usesGridArea ? area.size : content.size
+            )
             if isStatic.x { child.frame.origin.x += shift.x }
             if isStatic.y { child.frame.origin.y += shift.y }
         }

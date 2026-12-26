@@ -1734,6 +1734,147 @@ struct GridTests {
         #expect(try frame("e").maxX == 200)
     }
 
+    @Test("Absolutely positioned grid children use their grid area as containing block")
+    func gridAbsoluteContainingBlock() throws {
+        let document = HTMLParser.parse(
+            """
+            <!DOCTYPE html><body>
+              <div id="grid">
+                <div id="col2"></div>
+                <div id="pct"></div>
+                <div id="span"></div>
+                <div id="named"></div>
+                <div id="auto-start"></div>
+                <div id="auto-end"></div>
+                <div id="auto-both"></div>
+                <div id="missing-line"></div>
+                <div id="oob-line"></div>
+                <div id="unanchored-span"></div>
+                <div id="reversed"></div>
+                <div id="equal"></div>
+                <div id="static-align"></div>
+                <div id="auto-margin"></div>
+                <div id="fixed"></div>
+              </div>
+              <div id="transformed">
+                <div id="fixed-in-cb"></div>
+              </div>
+              <div id="rtl">
+                <div id="rtl-static"></div>
+              </div>
+            </body>
+            """
+        )
+        let css = """
+            body { margin: 0; }
+            #grid {
+              position: relative;
+              display: grid;
+              grid-template-columns: [a] 50px [b] 100px [c] 80px [d];
+              grid-template-rows: 40px 60px;
+              column-gap: 10px;
+              row-gap: 20px;
+              padding: 15px 25px;
+              width: 250px;
+              height: 120px;
+            }
+            #grid > div { position: absolute; }
+            #col2 { grid-column: 2 / 3; grid-row: 1 / 2; inset: 0; }
+            #pct { grid-column: 2 / 3; grid-row: 2 / 3; left: 10px; top: 5px; width: 50%; height: 50%; }
+            #span { grid-column: 1 / span 2; grid-row: 1 / 3; inset: 0; }
+            #named { grid-column: b / d; grid-row: 2 / 3; inset: 0; }
+            #auto-start { grid-column: auto / 2; grid-row: 1 / 2; inset: 0; }
+            #auto-end { grid-column: 3 / auto; grid-row: 2 / auto; inset: 0; }
+            #auto-both { grid-column: auto / auto; grid-row: auto / auto; inset: 0; }
+            #missing-line { grid-column: nope / 3; grid-row: 1 / 2; inset: 0; }
+            #oob-line { grid-column: 2 / 9; grid-row: 1 / 2; inset: 0; }
+            #unanchored-span { grid-column: span 2 / auto; grid-row: 1 / 2; inset: 0; }
+            #reversed { grid-column: 3 / 1; grid-row: 1 / 2; inset: 0; }
+            #equal { grid-column: 2 / 2; grid-row: 1 / 2; inset: 0; }
+            #static-align {
+              grid-column: 2 / 3;
+              grid-row: 2 / 3;
+              width: 30px;
+              height: 20px;
+              justify-self: end;
+              align-self: center;
+            }
+            #auto-margin {
+              grid-column: 2 / 3;
+              grid-row: 1 / 2;
+              inset: 0;
+              width: 40px;
+              height: 20px;
+              margin: auto;
+            }
+            #grid > #fixed { position: fixed; grid-column: 2 / 3; grid-row: 2 / 3; left: 4px; top: 6px; width: 10px; height: 10px; }
+            #transformed {
+              display: grid;
+              transform: translate(0);
+              grid-template-columns: 100px 100px;
+              grid-template-rows: 50px 50px;
+              width: 200px;
+              height: 100px;
+            }
+            #fixed-in-cb {
+              position: fixed;
+              grid-column: 2 / 3;
+              grid-row: 2 / 3;
+              left: 5px;
+              top: 7px;
+              width: 10px;
+              height: 10px;
+            }
+            #rtl {
+              position: relative;
+              direction: rtl;
+              display: grid;
+              grid-template-columns: 100px 120px;
+              grid-template-rows: 40px;
+              width: 220px;
+              height: 40px;
+            }
+            #rtl-static {
+              position: absolute;
+              grid-column: 2 / 3;
+              grid-row: 1 / 2;
+              width: 20px;
+              height: 10px;
+              justify-self: end;
+            }
+            """
+        let result = LayoutEngine.render(document, css: css, viewport: CGSize(width: 400, height: 300))
+        func frame(_ id: String) throws -> CGRect {
+            let node = try #require(document.descendants.first { $0["id"] == id })
+            return try #require(result.frames[ObjectIdentifier(node)])
+        }
+
+        // Content origin is (25, 15). Columns: [25..75], [85..185], [195..275]. Rows: [15..55], [75..135].
+        // Padding box is (0, 0, 300, 150).
+        #expect(try frame("col2") == CGRect(x: 85, y: 15, width: 100, height: 40))
+        #expect(try frame("pct") == CGRect(x: 95, y: 80, width: 50, height: 30))
+        #expect(try frame("span") == CGRect(x: 25, y: 15, width: 160, height: 120))
+        #expect(try frame("named") == CGRect(x: 85, y: 75, width: 190, height: 60))
+        #expect(try frame("auto-start") == CGRect(x: 0, y: 15, width: 75, height: 40))
+        #expect(try frame("auto-end") == CGRect(x: 195, y: 75, width: 105, height: 75))
+        #expect(try frame("auto-both") == CGRect(x: 0, y: 0, width: 300, height: 150))
+        #expect(try frame("missing-line") == CGRect(x: 0, y: 15, width: 185, height: 40))
+        #expect(try frame("oob-line") == CGRect(x: 85, y: 15, width: 215, height: 40))
+        #expect(try frame("unanchored-span") == CGRect(x: 0, y: 15, width: 300, height: 40))
+        #expect(try frame("reversed") == CGRect(x: 25, y: 15, width: 160, height: 40))
+        #expect(try frame("equal") == CGRect(x: 85, y: 15, width: 215, height: 40))
+        #expect(try frame("static-align") == CGRect(x: 155, y: 95, width: 30, height: 20))
+        #expect(try frame("auto-margin") == CGRect(x: 115, y: 25, width: 40, height: 20))
+        #expect(try frame("fixed") == CGRect(x: 4, y: 6, width: 10, height: 10))
+        let transformed = try frame("transformed")
+        #expect(
+            try frame("fixed-in-cb")
+                == CGRect(x: transformed.minX + 5, y: transformed.minY + 7, width: 10, height: 10)
+        )
+        let rtl = try frame("rtl")
+        #expect(try frame("rtl-static") == CGRect(x: rtl.minX + 100, y: rtl.minY, width: 20, height: 10))
+    }
+
     private func makeEngine() -> Engine {
         Engine(
             viewport: CGSize(width: 400, height: 300),
