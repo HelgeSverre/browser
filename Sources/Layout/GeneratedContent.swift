@@ -2,8 +2,7 @@ import CSS
 import DOM
 import Foundation
 
-/// The parts of CSS Generated Content that form text. Images and quotes decline
-/// to generate a box instead of fabricating a substitute value.
+/// The parts of CSS Generated Content: text, counters, quotes, and images/gradients.
 package enum GeneratedContent {
     enum Quote: String, Equatable {
         case open = "open-quote"
@@ -18,17 +17,23 @@ package enum GeneratedContent {
         case counter(name: String, separator: String?, style: String)
         /// CSS Generated Content 3 §4.2.
         case quote(Quote)
+        /// CSS Generated Content 3 §3.1: `url(...)`, `image-set()`, or CSS gradient function.
+        case image(String)
     }
 
-    private struct Parsed {
+    struct Parsed {
         let items: [Item]
         let altText: [Item]?
     }
 
-    static func items(from value: String?, attribute: (String) -> String?) -> [Item]? {
+    static func parsed(from value: String?, attribute: (String) -> String?) -> Parsed? {
         guard let value else { return nil }
         var parser = Parser(value)
-        return parser.parse(attribute: attribute)?.items
+        return parser.parse(attribute: attribute)
+    }
+
+    static func items(from value: String?, attribute: (String) -> String?) -> [Item]? {
+        parsed(from: value, attribute: attribute)?.items
     }
 
     /// CSSOM preserves the separate strings in the computed content list, including
@@ -53,6 +58,8 @@ package enum GeneratedContent {
                 return "\(function)(\(arguments.joined(separator: ", ")))"
             case .quote(let quote):
                 return quote.rawValue
+            case .image(let source):
+                return source
             }
         }.joined(separator: " ")
     }
@@ -206,10 +213,71 @@ package enum GeneratedContent {
             if take("counters(") {
                 return counter(isNested: true)
             }
+            if allowQuotes, let image = parseImageFunction() {
+                return .image(image)
+            }
             if allowQuotes, let quote = takeQuoteKeyword() {
                 return .quote(quote)
             }
             return nil
+        }
+
+        private static let imageFunctionPrefixes = [
+            "url(",
+            "image-set(", "-webkit-image-set(",
+            "linear-gradient(", "repeating-linear-gradient(",
+            "radial-gradient(", "repeating-radial-gradient(",
+            "conic-gradient(", "repeating-conic-gradient(",
+            "-webkit-linear-gradient(", "-webkit-repeating-linear-gradient(",
+            "-webkit-radial-gradient(", "-webkit-repeating-radial-gradient(",
+            "-webkit-gradient(",
+        ]
+
+        private mutating func parseImageFunction() -> String? {
+            let start = position
+            guard let prefix = Self.imageFunctionPrefixes.first(where: { take($0) }) else {
+                return nil
+            }
+            var depth = 1
+            while position < input.count, depth > 0 {
+                let ch = input[position]
+                position += 1
+                if ch == "\"" || ch == "'" {
+                    while position < input.count {
+                        let inner = input[position]
+                        position += 1
+                        if inner == "\\" {
+                            if position < input.count { position += 1 }
+                            continue
+                        }
+                        if inner == ch { break }
+                    }
+                } else if ch == "(" {
+                    depth += 1
+                } else if ch == ")" {
+                    depth -= 1
+                }
+            }
+            guard depth == 0 else {
+                position = start
+                return nil
+            }
+            let token = String(input[start..<position])
+            let valid: Bool
+            switch prefix {
+            case "url(":
+                valid = !cssResourceURLs(in: token).isEmpty
+            case "image-set(", "-webkit-image-set(":
+                valid = CSSImageSet.parse(token) != nil
+            default:
+                let body = String(token[token.index(token.startIndex, offsetBy: prefix.count)...].dropLast())
+                valid = splitTopLevel(body, separator: ",").count >= 2
+            }
+            guard valid else {
+                position = start
+                return nil
+            }
+            return token
         }
 
         /// CSS Values 5: `attr(<name> <type-or-unit>?, <fallback>?)`.
@@ -374,10 +442,129 @@ package enum GeneratedContent {
 
 extension Engine {
     func generatedContent(_ value: String?, on node: Node) -> [GeneratedContent.Item]? {
-        GeneratedContent.items(from: value) { name in
+        generatedContentParsed(value, on: node)?.items
+    }
+
+    func generatedContentParsed(_ value: String?, on node: Node) -> GeneratedContent.Parsed? {
+        GeneratedContent.parsed(from: value) { name in
             generatedAttributes.insert(name)
             return node[name]
         }
+    }
+
+    private static let gradientFunctionPrefixes = [
+        "linear-gradient(", "repeating-linear-gradient(",
+        "radial-gradient(", "repeating-radial-gradient(",
+        "conic-gradient(", "repeating-conic-gradient(",
+        "-webkit-linear-gradient(", "-webkit-repeating-linear-gradient(",
+        "-webkit-radial-gradient(", "-webkit-repeating-radial-gradient(",
+        "-webkit-gradient(",
+    ]
+
+    private func resolveContentImage(_ source: String, for box: Box) -> ResolvedImageLayer {
+        if let resolved = resolveImageLayer(source, box: box, images: images, scale: scale) {
+            return resolved
+        }
+        let lower = source.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if Self.gradientFunctionPrefixes.contains(where: { lower.hasPrefix($0) }) {
+            return .gradient(lower)
+        }
+        return .empty
+    }
+
+    /// CSS Generated Content 3 §3.1: single `<image>` on an element replaces its children.
+    /// Returns `true` when the element becomes a replaced box displaying that image or gradient.
+    func applyElementReplacedContent(to box: Box) -> Bool {
+        guard let parsed = generatedContentParsed(box.style["content"], on: box.node),
+            parsed.items.count == 1,
+            case .image(let source) = parsed.items[0]
+        else { return false }
+        box.generatedContent = parsed.items
+        switch resolveContentImage(source, for: box) {
+        case .image(let image):
+            box.image = image
+            return true
+        case .gradient(let gradient):
+            box.generatedGradient = gradient
+            return true
+        case .empty:
+            // Preserve the element's normal children when the resource is unavailable.
+            return false
+        }
+    }
+
+    /// Populates a pseudo-element's box with generated text, counters, quotes, and images/gradients.
+    func populateGenerated(_ parsed: GeneratedContent.Parsed, on box: Box) {
+        let items = parsed.items
+        if items.count == 1, case .image(let source) = items[0] {
+            box.generatedContent = items
+            switch resolveContentImage(source, for: box) {
+            case .image(let image):
+                box.image = image
+            case .gradient(let gradient):
+                box.generatedGradient = gradient
+            case .empty:
+                if let altText = parsed.altText, !altText.isEmpty {
+                    addText(altText, to: box)
+                    box.generatedContent = items
+                }
+            }
+            return
+        }
+        guard items.contains(where: { if case .image = $0 { true } else { false } }) else {
+            addText(items, to: box)
+            return
+        }
+        box.generatedContent = items
+        if box.showsCounter || box.showsQuote { usesCounters = true }
+        var children: [Box] = []
+        var textBuffer: [GeneratedContent.Item] = []
+
+        func flushText() {
+            guard !textBuffer.isEmpty else { return }
+            let hasDynamic = textBuffer.contains {
+                switch $0 {
+                case .counter, .quote: true
+                default: false
+                }
+            }
+            let text = textBuffer.map { if case .text(let s) = $0 { s } else { "" } }.joined()
+            textBuffer.removeAll(keepingCapacity: true)
+            guard hasDynamic || !text.isEmpty else { return }
+            let node = Node(tag: "#text", data: text)
+            node.parent = box.node
+            let child = build(node, parent: box)
+            child.isMarkerPart = box.isMarkerPart
+            children.append(child)
+        }
+
+        for item in items {
+            if case .image(let source) = item {
+                flushText()
+                let resolved = resolveContentImage(source, for: box)
+                guard case .empty = resolved else {
+                    let node = Node(tag: "#generated")
+                    node.parent = box.node
+                    var style: ComputedStyle = ["display": "inline"]
+                    for key in ["object-fit", "object-position", "image-rendering", "image-orientation"] {
+                        if let value = box.style[key] { style[key] = value }
+                    }
+                    let child = Box(node: node, style: style, parent: box, engine: self, isGenerated: true)
+                    switch resolved {
+                    case .image(let image): child.image = image
+                    case .gradient(let gradient): child.generatedGradient = gradient
+                    case .empty: break
+                    }
+                    child.isMarkerPart = box.isMarkerPart
+                    children.append(child)
+                    continue
+                }
+            } else {
+                textBuffer.append(item)
+            }
+        }
+        flushText()
+        box.children = children
     }
 
     /// Gives a pseudo-element's box its text. Counters are written once the whole tree exists.

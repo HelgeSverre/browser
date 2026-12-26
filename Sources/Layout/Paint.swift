@@ -1887,7 +1887,9 @@ private final class PaintPass {
         let rect = target.rect
         let content = target.content
         let space = target.space
-        guard box.image != nil || box.node.tag == "svg", rect.intersects(target.viewport) else { return }
+        guard box.image != nil || box.generatedGradient != nil || box.node.tag == "svg",
+            rect.intersects(target.viewport)
+        else { return }
         if let recording,
             box.image?.rasterize != nil
                 || (box.node.tag == "svg" && box.image?.naturalSize != content.size),
@@ -1916,6 +1918,27 @@ private final class PaintPass {
                     clippedTo: clip
                 )
             }
+        } else if let gradientString = box.generatedGradient {
+            let clip = space.snapped(content)
+            guard !clip.isEmpty,
+                let geometry = BackgroundGeometry(
+                    box: box,
+                    area: clip,
+                    visible: clip,
+                    intrinsic: nil,
+                    scale: scale,
+                    size: "100% 100%",
+                    positionX: "0%",
+                    positionY: "0%",
+                    repeatValue: "no-repeat"
+                ),
+                let gradient = Gradient(gradientString, box: box, geometry: geometry)
+            else { return }
+            result.displayList.commands.append(
+                .gradient(gradient, geometry.bounds),
+                bounds: geometry.bounds,
+                clippedTo: clip
+            )
         } else if let image = box.image {
             let fitted = box.objectRect(image.naturalSize, in: content)
             let destination = space.snapped(fitted)
