@@ -102,7 +102,7 @@ final class FileDetailsPanel: KitView {
         let item = record.entry
         entry = item
         self.place = place
-        folderURL = model.state.url
+        folderURL = record.directoryURL
         capabilities = model.capabilityRows(for: item)
 
         let icon = FileBrowserModel.icon(for: item, displayName: record.displayName)
@@ -119,9 +119,8 @@ final class FileDetailsPanel: KitView {
         rebuildContent()
 
         // Load link target on demand for symlinks without a target (e.g. SFTP readlink).
-        if item.kind == .link, item.target == nil, let readLink,
-            let itemURL = place.entryURL(for: item, in: model.state.url)
-        {
+        if item.kind == .link, item.target == nil, let readLink {
+            let itemURL = record.url
             resolvedLinkTarget = "Loading…"
             rebuildContent()
             asyncTask = Task { @MainActor [weak self] in
@@ -134,9 +133,8 @@ final class FileDetailsPanel: KitView {
         }
 
         // Load thumbnail & pixel dimensions asynchronously for local image files.
-        if place.isLocal, item.kind == .file, icon == .fileImage,
-            let itemURL = place.entryURL(for: item, in: model.state.url)
-        {
+        if place.isLocal, item.kind == .file, icon == .fileImage {
+            let itemURL = record.url
             asyncTask = Task { @MainActor [weak self] in
                 let loaded = await Task.detached(priority: .utility) {
                     Self.loadLocalImagePreview(at: itemURL)

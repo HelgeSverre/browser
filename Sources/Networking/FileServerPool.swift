@@ -222,6 +222,22 @@ package actor FileServerPool {
         }
     }
 
+    /// Lists a single directory's entries on the primary connection without querying free space.
+    package func listDirectory(
+        _ address: FileServerAddress,
+        login: ServerLogin
+    ) async throws -> (path: Data, listing: FileListing) {
+        try await withRead(for: address, login: login) { client in
+            switch try await client.open(address.path) {
+            case .directory(let path, let listing):
+                return (path, listing)
+            case .file:
+                client.close()
+                throw URLError(.fileIsDirectory)
+            }
+        }
+    }
+
     /// Reads the target of a symbolic link on a server that supports link resolution (e.g., SFTP).
     package func readLink(
         at address: FileServerAddress,

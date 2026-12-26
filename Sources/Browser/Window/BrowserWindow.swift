@@ -265,7 +265,11 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
         tab.host = nil
         tab.viewport.removeFromSuperview()
         internalViews.removeValue(forKey: tab.id)?.removeFromSuperview()
-        fileViews.removeValue(forKey: tab.id)?.removeFromSuperview()
+        if let removed = fileViews.removeValue(forKey: tab.id) {
+            removed.cancelSearch()
+            removed.removeFromSuperview()
+        }
+        tab.folderSearch.cancelAndClear()
         update { _ = $0.remove(tab.id) }
         if tabs.isEmpty { close() }
         return tab
@@ -329,14 +333,22 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
         if let folder = tab.folder {
             internalViews.removeValue(forKey: tab.id)?.removeFromSuperview()
             if let existing = fileViews[tab.id] {
+                if existing.lastFolderGeneration != tab.folderGeneration {
+                    existing.lastFolderGeneration = tab.folderGeneration
+                    existing.cancelSearch()
+                }
                 existing.update(state: folder)
             } else {
                 let view = makeFileBrowserView(for: tab, state: folder)
+                view.lastFolderGeneration = tab.folderGeneration
                 fileViews[tab.id] = view
                 pages.add(view)
             }
         } else if let page = tab.page {
-            fileViews.removeValue(forKey: tab.id)?.removeFromSuperview()
+            if let removed = fileViews.removeValue(forKey: tab.id) {
+                removed.cancelSearch()
+                removed.removeFromSuperview()
+            }
             internalViews.removeValue(forKey: tab.id)?.removeFromSuperview()
             let view = InternalPageView.make(
                 page,
@@ -352,7 +364,10 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
             pages.add(view)
         } else {
             internalViews.removeValue(forKey: tab.id)?.removeFromSuperview()
-            fileViews.removeValue(forKey: tab.id)?.removeFromSuperview()
+            if let removed = fileViews.removeValue(forKey: tab.id) {
+                removed.cancelSearch()
+                removed.removeFromSuperview()
+            }
         }
         guard tab === shown else { return }
         if tab.page == nil && tab.folder == nil {
@@ -367,7 +382,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
     }
 
     private func makeFileBrowserView(for tab: BrowserTab, state: FileFolderState) -> FileBrowserView {
-        let view = FileBrowserView(state: state)
+        let view = FileBrowserView(state: state, searchController: tab.folderSearch)
         view.hooks.onOpen = { [weak tab] url, inNewTab in
             tab?.openFolderEntry(url, inNewTab: inNewTab)
         }
@@ -391,6 +406,9 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
         }
         view.hooks.onLiveRefresh = { [weak tab] url in
             await tab?.refreshLocalFolderInPlace(url)
+        }
+        view.hooks.onStartRecursiveSearch = { [weak tab] url, query in
+            tab?.startFolderSearch(in: url, query: query) ?? AsyncStream { $0.finish() }
         }
         return view
     }

@@ -155,6 +155,8 @@ final class BrowserTab: Hashable {
     private(set) var folder: FileFolderState? {
         didSet { if folder != oldValue { host?.tab(self, changed: .page) } }
     }
+    let folderSearch = FileSearchController()
+    private(set) var folderGeneration: UInt64 = 0
 
     /// The console of the document shown. Nil for a page the shell draws and until a console exists.
     var console: ConsoleFeed? {
@@ -265,6 +267,7 @@ final class BrowserTab: Hashable {
     }
 
     private func stopDocument() {
+        folderSearch.cancelAndClear()
         loading?.cancel()
         loading = nil
         dismissPreview()
@@ -425,6 +428,7 @@ final class BrowserTab: Hashable {
         if let entry = history.next { visit(entry) }
     }
     func reload() {
+        folderSearch.cancelAndClear()
         if canReload, let entry = history.current { visit(entry, action: .userReload) }
     }
 
@@ -732,6 +736,8 @@ final class BrowserTab: Hashable {
         requested: String? = nil,
         focusPage: Bool = true
     ) {
+        folderSearch.cancelAndClear()
+        folderGeneration &+= 1
         isFullscreen = false
         loading = nil
         dismissPreview()
@@ -914,6 +920,17 @@ final class BrowserTab: Hashable {
 
     func readLinkTarget(for url: URL) async -> Data? {
         try? await session.fileServerReadLink(for: url)
+    }
+
+    /// Starts a cancellable recursive search rooted at `url` (local POSIX or pooled remote BFS).
+    func startFolderSearch(in url: URL, query: String) -> AsyncStream<FileSearchEvent> {
+        if url.isFileURL {
+            return LocalFileSearch.search(in: url, query: query)
+        }
+        let session = self.session
+        return FileServerSearch.search(in: url, query: query) { dirURL in
+            try await session.listFileServerEntries(at: dirURL).listing
+        }
     }
 
     func refreshLocalFolderInPlace(_ url: URL) async -> FileListing? {

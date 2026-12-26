@@ -15,6 +15,7 @@ final class FileBrowserView: KitView {
     private var crumbButtons: [BreadcrumbButton] = []
     private var crumbSeparators: [IconView] = []
     private var chipViews: [FolderChipView] = []
+    let searchScopeControl = FileSearchScopeControl()
     let searchField = CompactField(.search, placeholder: "Search this folder", label: "Search this folder")
     let folderMenuButton = IconButton(.more, label: "Folder menu", size: .strip)
 
@@ -38,11 +39,14 @@ final class FileBrowserView: KitView {
     private let watcher = LocalDirectoryWatcher()
     private let quickLook = LocalFileQuickLook()
     private var liveRefreshTask: Task<Void, Never>?
+    let searchController: FileSearchController
+    var lastFolderGeneration: UInt64 = 0
 
     override var isFlipped: Bool { true }
 
-    init(state: FileFolderState) {
+    init(state: FileFolderState, searchController: FileSearchController = FileSearchController()) {
         self.model = FileBrowserModel(state: state)
+        self.searchController = searchController
         super.init(frame: .zero)
 
         setAccessibilityElement(true)
@@ -57,6 +61,12 @@ final class FileBrowserView: KitView {
         breadcrumbBar.setAccessibilityLabel("Folder path")
         breadcrumbBar.setAccessibilityIdentifier("file-breadcrumbs")
         addSubview(breadcrumbBar)
+
+        searchScopeControl.isHidden = true
+        searchScopeControl.onSelectScope = { [weak self] scope in
+            self?.handleScopeSelection(scope)
+        }
+        addSubview(searchScopeControl)
 
         searchField.setAccessibilityIdentifier("file-search")
         searchField.onChange = { [weak self] query in
@@ -181,9 +191,120 @@ final class FileBrowserView: KitView {
     }
 
     func applyFilter(_ query: String) {
+        if searchField.text != query {
+            searchField.text = query
+        }
+        if model.isRecursiveSearchActive {
+            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed != model.searchState.query {
+                searchController.cancelAndClear()
+                model.clearRecursiveSearch()
+                searchScopeControl.selectedScope = .thisFolder
+                searchField.showsFocus = nil
+                model.setFilter(query)
+                updateSearchChromeVisibility()
+                syncBody()
+                table.update(model: model, preservingSelection: false)
+                rebuildFooterActions()
+                updateFooterTexts()
+                needsLayout = true
+                return
+            }
+        }
         model.setFilter(query)
+        updateSearchChromeVisibility()
         table.update(model: model, preservingSelection: true)
         updateFooterTexts()
+        needsLayout = true
+    }
+
+    /// Starts a recursive search across subfolders inside the current folder.
+    func startRecursiveSearch(query: String) {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        searchField.text = trimmed
+        model.filterQuery = trimmed
+        model.beginRecursiveSearch(query: trimmed)
+        searchScopeControl.selectedScope = .subfoldersToo
+        searchScopeControl.isHidden = false
+        searchField.showsFocus = true
+        isDetailsOpen = false
+
+        syncBody()
+        table.update(model: model, preservingSelection: false)
+        syncDetailsPanel()
+        rebuildFooterActions()
+        updateFooterTexts()
+        needsLayout = true
+
+        if let start = hooks.onStartRecursiveSearch {
+            let stream = start(model.state.url, trimmed)
+            searchController.start(stream: stream) { [weak self] event in
+                self?.handleSearchEvent(event)
+            }
+        }
+        hooks.onRecursiveSearch?(model.state.url, trimmed)
+    }
+
+    /// Stops any active recursive search while keeping all results already found.
+    func stopRecursiveSearch() {
+        searchController.stop()
+        model.stopRecursiveSearch()
+        syncBody()
+        table.update(model: model, preservingSelection: true)
+        rebuildFooterActions()
+        updateFooterTexts()
+        needsLayout = true
+    }
+
+    /// Cancels any active recursive search and returns to the open folder view.
+    func cancelSearch() {
+        searchController.cancelAndClear()
+        guard model.isRecursiveSearchActive else { return }
+        model.clearRecursiveSearch()
+        searchScopeControl.selectedScope = .thisFolder
+        searchField.showsFocus = nil
+        updateSearchChromeVisibility()
+        syncBody()
+        table.update(model: model, preservingSelection: false)
+        syncDetailsPanel()
+        rebuildFooterActions()
+        updateFooterTexts()
+        needsLayout = true
+    }
+
+    private func handleScopeSelection(_ scope: FileSearchScopeControl.Scope) {
+        switch scope {
+        case .thisFolder:
+            cancelSearch()
+        case .subfoldersToo:
+            let query = searchField.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if query.isEmpty {
+                searchScopeControl.selectedScope = .thisFolder
+                focusSearch()
+            } else {
+                startRecursiveSearch(query: query)
+            }
+        }
+    }
+
+    private func handleSearchEvent(_ event: FileSearchEvent) {
+        model.applySearchEvent(event)
+        switch event {
+        case .progress:
+            updateFooterTexts()
+        case .batch, .finished:
+            syncBody()
+            table.update(model: model, preservingSelection: true)
+            rebuildFooterActions()
+            updateFooterTexts()
+            needsLayout = true
+        }
+    }
+
+    private func updateSearchChromeVisibility() {
+        let hasText = !model.filterQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        searchScopeControl.isHidden = !hasText && !model.isRecursiveSearchActive
     }
 
     func navigateToParent() {
@@ -201,7 +322,11 @@ final class FileBrowserView: KitView {
     private func applyState(_ state: FileFolderState, preservingSelection: Bool) {
         let changedFolder = model.state.url != state.url
         if changedFolder {
+            searchController.cancelAndClear()
             searchField.text = ""
+            searchField.showsFocus = nil
+            searchScopeControl.selectedScope = .thisFolder
+            searchScopeControl.isHidden = true
             model.filterQuery = ""
             isDetailsOpen = false
             quickLook.close()
@@ -234,11 +359,12 @@ final class FileBrowserView: KitView {
     }
 
     private func handleLiveDirectoryChange() {
+        guard !model.isRecursiveSearchActive else { return }
         guard case .loaded(let url, _) = model.state, let liveRefresh = hooks.onLiveRefresh else { return }
         liveRefreshTask?.cancel()
         liveRefreshTask = Task { @MainActor [weak self] in
             guard let listing = await liveRefresh(url), !Task.isCancelled, let self else { return }
-            guard self.model.state.url == url else { return }
+            guard self.model.state.url == url, !self.model.isRecursiveSearchActive else { return }
             self.applyState(.loaded(url: url, listing: listing), preservingSelection: true)
         }
     }
@@ -302,7 +428,7 @@ final class FileBrowserView: KitView {
     }
 
     private func syncBody() {
-        let showTable = model.isShowingTable
+        let showTable = model.isShowingTable || model.isRecursiveSearchActive
         table.isHidden = !showTable
         stateView.isHidden = showTable
 
@@ -427,8 +553,7 @@ final class FileBrowserView: KitView {
         rebuildFooterActions()
         updateFooterTexts()
         if model.place?.offers.contains(.quickLook) == true {
-            let urls = selected.compactMap { model.place?.entryURL(for: $0.entry, in: model.state.url) }
-            quickLook.update(urls: urls)
+            quickLook.update(urls: selected.map(\.url))
         }
         needsLayout = true
     }
@@ -482,15 +607,17 @@ final class FileBrowserView: KitView {
         case .quickLook:
             triggerQuickLookOrDetails()
         case .rename:
-            if let first = selected.first { hooks.onRename?(model.state.url, first.entry) }
+            if let first = selected.first { hooks.onRename?(first.directoryURL, first.entry) }
         case .move:
-            hooks.onMove?(model.state.url, selected.map(\.entry))
+            if let first = selected.first { hooks.onMove?(first.directoryURL, selected.map(\.entry)) }
         case .trash:
-            hooks.onTrash?(model.state.url, selected.map(\.entry))
+            if let first = selected.first { hooks.onTrash?(first.directoryURL, selected.map(\.entry)) }
         case .delete:
-            hooks.onDelete?(model.state.url, selected.map(\.entry))
+            if let first = selected.first { hooks.onDelete?(first.directoryURL, selected.map(\.entry)) }
         case .details:
             toggleDetails()
+        case .stopSearch:
+            stopRecursiveSearch()
         }
     }
 
@@ -499,22 +626,18 @@ final class FileBrowserView: KitView {
     @objc private func searchCommitted() {
         let query = searchField.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return }
-        hooks.onRecursiveSearch?(model.state.url, query)
+        startRecursiveSearch(query: query)
     }
 
     private func openSelected(inNewTab: Bool) {
-        guard let place = model.place else { return }
         let selected = table.selectedRecords
         guard !selected.isEmpty else { return }
-        if !inNewTab, selected.count == 1, let first = selected.first,
-            let url = place.entryURL(for: first.entry, in: model.state.url)
-        {
-            hooks.onOpen?(url, false)
+        if !inNewTab, selected.count == 1, let first = selected.first {
+            hooks.onOpen?(first.url, false)
             return
         }
         for (index, record) in selected.enumerated() {
-            guard let url = place.entryURL(for: record.entry, in: model.state.url) else { continue }
-            hooks.onOpen?(url, inNewTab || index > 0)
+            hooks.onOpen?(record.url, inNewTab || index > 0)
         }
     }
 
@@ -522,7 +645,7 @@ final class FileBrowserView: KitView {
         guard let place = model.place, place.offers.contains(.download) else { return }
         let urls = table.selectedRecords.compactMap { record -> URL? in
             guard record.entry.kind != .directory else { return nil }
-            return place.entryURL(for: record.entry, in: model.state.url)
+            return record.url
         }
         guard !urls.isEmpty else { return }
         hooks.onDownload?(urls)
@@ -533,8 +656,7 @@ final class FileBrowserView: KitView {
         let selected = table.selectedRecords
         guard !selected.isEmpty else { return }
         if place.offers.contains(.quickLook) {
-            let urls = selected.compactMap { place.entryURL(for: $0.entry, in: model.state.url) }
-            quickLook.toggle(urls: urls)
+            quickLook.toggle(urls: selected.map(\.url))
         } else if selected.count == 1 {
             toggleDetails()
         }
@@ -547,9 +669,7 @@ final class FileBrowserView: KitView {
         if selected.isEmpty {
             values = [place.copyLocationValue(for: model.state.url)]
         } else {
-            values = selected.compactMap {
-                place.entryURL(for: $0.entry, in: model.state.url).map(place.copyLocationValue(for:))
-            }
+            values = selected.map { place.copyLocationValue(for: $0.url) }
         }
         guard !values.isEmpty else { return }
         NSPasteboard.general.clearContents()
@@ -690,7 +810,8 @@ final class FileBrowserView: KitView {
     func itemMenuElements(for selected: [FileEntryRecord]) -> [MenuElement] {
         guard let place = model.place, !selected.isEmpty else { return [] }
         let single = selected.count == 1 ? selected[0] : nil
-        let urls = selected.compactMap { place.entryURL(for: $0.entry, in: model.state.url) }
+        let targetDir = single?.directoryURL ?? selected[0].directoryURL
+        let urls = selected.map(\.url)
         var elements: [MenuElement] = []
         var nextID = 0
         func makeItem(
@@ -746,10 +867,8 @@ final class FileBrowserView: KitView {
         }
 
         // Open with (only when place offers .openWith and a single local file is selected)
-        if place.offers.contains(.openWith), let single, single.entry.kind != .directory,
-            let fileURL = place.entryURL(for: single.entry, in: model.state.url)
-        {
-            let apps = openWithSubmenu(for: fileURL, nextID: &nextID)
+        if place.offers.contains(.openWith), let single, single.entry.kind != .directory {
+            let apps = openWithSubmenu(for: single.url, nextID: &nextID)
             if !apps.isEmpty {
                 elements.append(makeItem("Open with", submenu: apps, id: "open-with"))
             }
@@ -793,7 +912,7 @@ final class FileBrowserView: KitView {
                 )
             } else if replaceVerdict.isUsable, let onReplace = hooks.onReplace {
                 mutationItems.append(
-                    makeItem("Replace…", id: "replace") { onReplace(self.model.state.url, single.entry) }
+                    makeItem("Replace…", id: "replace") { onReplace(single.directoryURL, single.entry) }
                 )
             }
         }
@@ -805,7 +924,7 @@ final class FileBrowserView: KitView {
                 )
             } else if renameVerdict.isUsable, let onRename = hooks.onRename {
                 mutationItems.append(
-                    makeItem("Rename", id: "rename") { onRename(self.model.state.url, single.entry) }
+                    makeItem("Rename", id: "rename") { onRename(single.directoryURL, single.entry) }
                 )
             }
         }
@@ -814,13 +933,13 @@ final class FileBrowserView: KitView {
             mutationItems.append(makeItem("Move to…", trailing: "Not allowed", enabled: false, id: "move"))
         } else if moveVerdict.isUsable, let onMove = hooks.onMove {
             mutationItems.append(
-                makeItem("Move to…", id: "move") { onMove(self.model.state.url, selected.map(\.entry)) }
+                makeItem("Move to…", id: "move") { onMove(targetDir, selected.map(\.entry)) }
             )
         }
         let dupVerdict = single.map { model.verdict(for: .duplicate, on: $0.entry) } ?? .unknown
         if dupVerdict.isUsable, let onDup = hooks.onDuplicate {
             mutationItems.append(
-                makeItem("Duplicate", id: "duplicate") { onDup(self.model.state.url, selected.map(\.entry)) }
+                makeItem("Duplicate", id: "duplicate") { onDup(targetDir, selected.map(\.entry)) }
             )
         }
         if place.offers.contains(.trash) {
@@ -832,7 +951,7 @@ final class FileBrowserView: KitView {
             } else if trashVerdict.isUsable, let onTrash = hooks.onTrash {
                 mutationItems.append(
                     makeItem("Move to Trash", shortcut: "⌘⌫", id: "trash") {
-                        onTrash(self.model.state.url, selected.map(\.entry))
+                        onTrash(targetDir, selected.map(\.entry))
                     }
                 )
             }
@@ -845,7 +964,7 @@ final class FileBrowserView: KitView {
             } else if delVerdict.isUsable, let onDelete = hooks.onDelete {
                 mutationItems.append(
                     makeItem("Delete…", shortcut: "⌘⌫", id: "delete") {
-                        onDelete(self.model.state.url, selected.map(\.entry))
+                        onDelete(targetDir, selected.map(\.entry))
                     }
                 )
             }
@@ -987,12 +1106,25 @@ final class FileBrowserView: KitView {
             height: FileBrowserStyle.searchHeight
         )
 
+        var leftBoundary = searchX - 10
+        if !searchScopeControl.isHidden {
+            let scopeSize = searchScopeControl.intrinsicContentSize
+            let scopeX = max(14, searchX - 8 - scopeSize.width)
+            searchScopeControl.frame = CGRect(
+                x: scopeX,
+                y: headerY + ((FileBrowserStyle.headerHeight - scopeSize.height) / 2).rounded(),
+                width: scopeSize.width,
+                height: scopeSize.height
+            )
+            leftBoundary = scopeX - 10
+        }
+
         // Compute chips total width so breadcrumbs stay cleanly inside the remaining space.
         var chipsTotalWidth: CGFloat = 0
         for chip in chipViews {
             chipsTotalWidth += chip.intrinsicContentSize.width + 8
         }
-        let maxBreadcrumbsWidth = max(60, searchX - 14 - 10 - chipsTotalWidth)
+        let maxBreadcrumbsWidth = max(60, leftBoundary - 14 - chipsTotalWidth)
         layoutBreadcrumbs(maxWidth: maxBreadcrumbsWidth)
 
         var chipX = breadcrumbBar.frame.maxX + 10
@@ -1124,6 +1256,7 @@ final class FileBrowserView: KitView {
         for button in crumbButtons { button.apply(style) }
         for sep in crumbSeparators { sep.ink = style.text3 }
         for chip in chipViews { chip.apply(style) }
+        searchScopeControl.apply(style)
         bannerView.apply(style)
         table.applyStyle(style)
         stateView.apply(style)
