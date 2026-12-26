@@ -4,10 +4,27 @@ import JavaScript
 import Networking
 import Synchronization
 
-struct WorkerOptions: Sendable {
+struct WorkerOptions: Sendable, Equatable {
     let name: String
     let module: Bool
     let credentials: ScriptCredentials
+
+    init(name: String, module: Bool, credentials: ScriptCredentials) {
+        self.name = name
+        self.module = module
+        self.credentials = credentials
+    }
+
+    init(shared value: JSValue?, in context: JSContext) throws {
+        switch value {
+        case nil, .null, .undefined:
+            self.init(name: "", module: false, credentials: .sameOrigin)
+        case .object:
+            try self.init(value, in: context)
+        default:
+            self.init(name: try context.string(value!), module: false, credentials: .sameOrigin)
+        }
+    }
 
     init(_ value: JSValue?, in context: JSContext) throws {
         func member(_ key: String, default fallback: String) throws -> String {
