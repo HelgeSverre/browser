@@ -611,9 +611,16 @@ final class ClientGeometry {
             x: max(0, box.scrollSize.width - box.size.width),
             y: max(0, box.scrollSize.height - box.size.height)
         )
-        let target = CGPoint(
+        let clamped = CGPoint(
             x: min(max(0, point.x), maxOffset.x),
             y: min(max(0, point.y), maxOffset.y)
+        )
+        let target = layout.snappedScrollOffset(
+            for: node,
+            from: box.scrollOffset,
+            proposed: clamped,
+            maxOffset: maxOffset,
+            portSize: box.size
         )
         let id = ObjectIdentifier(node)
         let delta = CGVector(dx: target.x - box.scrollOffset.x, dy: target.y - box.scrollOffset.y)
@@ -845,9 +852,14 @@ final class ClientGeometry {
 
     func scrollViewport(to value: Double, behavior: ScrollBehavior = .instant) -> Bool {
         guard let viewport, let layout = currentLayout(reader: "scrollViewport") else { return false }
-        let offset = min(
+        let clamped = min(
             max(0, value.isFinite ? value : 0),
             max(0, layout.contentHeight - viewport.size.height)
+        )
+        let offset = layout.snappedViewportScrollOffset(
+            from: viewport.scroll,
+            proposed: clamped,
+            viewportSize: viewport.size
         )
         guard offset != viewport.scroll else {
             viewportSmoothScroll = nil
