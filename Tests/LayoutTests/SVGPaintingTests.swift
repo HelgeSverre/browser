@@ -1819,4 +1819,56 @@ struct SVGPaintingTests {
         #expect(try countPartialAlpha("crispEdges") == 0)
         #expect(try countPartialAlpha("optimizeSpeed") == 0)
     }
+
+    @Test("SVG text honors text-decoration-color, text-decoration-thickness, and text-underline-offset")
+    func svgTextDecorationProperties() throws {
+        let box = CGSize(width: 80, height: 60)
+
+        // 1. Explicit text-decoration-color overrides fill; currentcolor/unset falls back to fill.
+        let redLine = try raster(
+            """
+            <text x="5" y="25" font-size="20" fill="rgb(0,0,255)"
+                  style="text-decoration: underline; text-decoration-color: rgb(255,0,0); text-decoration-thickness: 4px; text-underline-offset: 6px">HH</text>
+            """,
+            size: box
+        )
+        // Underline band sits at y=[31, 35) in red while glyph remains blue above y=25.
+        #expect(redLine.matches(12, 32, Self.red))
+        #expect(redLine.matches(12, 34, Self.red))
+        #expect(redLine.matches(12, 29, Self.clear))
+
+        // 2. currentcolor falls back to element's fill color.
+        let fallbackLine = try raster(
+            """
+            <text x="5" y="25" font-size="20" fill="rgb(0,0,255)"
+                  style="text-decoration: underline; text-decoration-color: currentcolor; text-decoration-thickness: 4px; text-underline-offset: 6px">HH</text>
+            """,
+            size: box
+        )
+        #expect(fallbackLine.matches(12, 32, Self.blue))
+
+        // 3. Percentage thickness and offset resolve against font-size (20px: 20% = 4px, 50% = 10px).
+        let pctLine = try raster(
+            """
+            <text x="5" y="25" font-size="20" fill="rgb(0,255,0)"
+                  style="text-decoration: underline; text-decoration-thickness: 20%; text-underline-offset: 50%">HH</text>
+            """,
+            size: box
+        )
+        // Underline band sits at y=[35, 39).
+        #expect(pctLine.matches(12, 36, Self.lime))
+        #expect(pctLine.matches(12, 38, Self.lime))
+        #expect(pctLine.matches(12, 33, Self.clear))
+
+        // 4. Default (auto/unset) renders a thinner line closer to baseline than thick/offset line.
+        let defaultLine = try raster(
+            """
+            <text x="5" y="25" font-size="20" fill="rgb(255,0,0)"
+                  style="text-decoration: underline">HH</text>
+            """,
+            size: box
+        )
+        #expect(defaultLine.matches(12, 26, Self.red))
+        #expect(defaultLine.matches(12, 32, Self.clear))
+    }
 }
