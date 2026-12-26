@@ -96,7 +96,7 @@ extension Box {
         func collect(_ commands: [DrawCommand]) {
             for command in commands {
                 switch command {
-                case .text:
+                case .text, .strokedText:
                     let isVisible = textSources.indices.contains(run) ? textSources[run].isVisible : !isHidden
                     run += 1
                     if isVisible { result.append(command.opaqueSilhouette.offset(origin)) }

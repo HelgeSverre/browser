@@ -2260,13 +2260,25 @@ private struct InlineLineAccumulator {
                         offset,
                         width in
                         let origin = CGPoint(x: paintX + offset, y: baseline)
-                        let command = DrawCommand.text(
-                            run,
-                            font,
-                            box.textInk,
-                            origin: origin,
-                            spacing: spacing
-                        )
+                        let command: DrawCommand =
+                            if let stroke = box.textStroke {
+                                .strokedText(
+                                    run,
+                                    font,
+                                    box.textInk,
+                                    origin: origin,
+                                    spacing: spacing,
+                                    stroke: stroke
+                                )
+                            } else {
+                                .text(
+                                    run,
+                                    font,
+                                    box.textInk,
+                                    origin: origin,
+                                    spacing: spacing
+                                )
+                            }
                         let (ascent, descent) = lineExtent(of: font)
                         // Selection backgrounds meet at the logical edge even
                         // when the glyphs overlap it. Only adjust the outer runs.
@@ -2574,6 +2586,33 @@ private struct InlineLineAccumulator {
                     retained = max(retained, offset + length)
                     if rtl { origin.x = edge - offset - length }
                     visible.append(.text(painted, font, color, origin: origin, spacing: spacing))
+                case .strokedText(let string, let font, let color, var origin, let spacing, let stroke):
+                    if !rtl, !firstText, origin.x - edge >= limit { continue }
+                    let advance = engine.runWidth(string, font: font, spacing: spacing)
+                    let offset = rtl ? edge - origin.x - advance : origin.x - edge
+                    let remaining = limit - offset
+                    let keepFirst = firstText
+                    firstText = false
+                    guard remaining > 0 || keepFirst else { continue }
+                    var painted = string
+                    var length = advance
+                    if length > remaining {
+                        painted = fittingText(
+                            string,
+                            font: font,
+                            spacing: spacing,
+                            available: remaining,
+                            rtl: rtl,
+                            keepFirst: keepFirst
+                        )
+                        guard !painted.isEmpty else { continue }
+                        length = engine.runWidth(painted, font: font, spacing: spacing)
+                    }
+                    retained = max(retained, offset + length)
+                    if rtl { origin.x = edge - offset - length }
+                    visible.append(
+                        .strokedText(painted, font, color, origin: origin, spacing: spacing, stroke: stroke)
+                    )
                 case .group(_, let effects, let children):
                     if let id = effects.mask?.fragment, id < 0 {
                         visible.append(command)
@@ -2988,6 +3027,32 @@ extension Box {
         return value.isEmpty ? ink : parseColor(value, currentColor: ink) ?? ink
     }
 
+    /// Stroke parameters for `-webkit-text-stroke` and `paint-order` on HTML text.
+    /// Returns `nil` when stroke width or alpha is zero so text uses the fill-only glyph atlas.
+    var textStroke: TextStroke? {
+        guard !isHidden else { return nil }
+        let widthText = self["-webkit-text-stroke-width"].lowercased()
+        let width: Double
+        switch widthText {
+        case "": return nil
+        case "thin": width = 1
+        case "medium": width = 3
+        case "thick": width = 5
+        default:
+            guard let resolved = length(widthText, 0), resolved > 0 else { return nil }
+            width = resolved
+        }
+        let ink = visitedInk ?? color
+        let colorText = self["-webkit-text-stroke-color"]
+        let strokeColor = colorText.isEmpty ? ink : parseColor(colorText, currentColor: ink) ?? ink
+        guard strokeColor.w > 0 else { return nil }
+        let order = splitWhitespace(self["paint-order"].lowercased())
+        let strokeIndex = order.firstIndex(of: "stroke")
+        let fillIndex = order.firstIndex(of: "fill")
+        let strokeFirst = strokeIndex != nil && (fillIndex == nil || strokeIndex! < fillIndex!)
+        return TextStroke(width: width, color: strokeColor, strokeFirst: strokeFirst)
+    }
+
     /// CSS Values 4 §10.12 clamps a negative calculation. Another negative size is invalid.
     func nonNegative(_ size: Double, from token: String) -> Double {
         token.last == ")" ? max(0, size) : size
@@ -3021,8 +3086,12 @@ extension Array where Element == DrawCommand {
 
 extension DrawCommand {
     var isClearText: Bool {
-        if case .text(_, _, let color, _, _) = self { return color.w == 0 }
-        return false
+        switch self {
+        case .text(_, _, let color, _, _): return color.w == 0
+        case .strokedText(_, _, let color, _, _, let stroke):
+            return color.w == 0 && (stroke.width <= 0 || stroke.color.w == 0)
+        default: return false
+        }
     }
 
     fileprivate func fillingTextMasks(from text: [[DrawCommand]]) -> DrawCommand {
@@ -3067,6 +3136,14 @@ extension DrawCommand {
         case .text(let text, let font, var color, let origin, let spacing):
             color.w = 1
             return .text(text, font, color, origin: origin, spacing: spacing)
+        case .strokedText(let text, let font, var color, let origin, let spacing, let stroke):
+            if color.w > 0 { color.w = 1 }
+            let opaqueStroke = TextStroke(
+                width: stroke.width,
+                color: Color(stroke.color.x, stroke.color.y, stroke.color.z, 1),
+                strokeFirst: stroke.strokeFirst
+            )
+            return .strokedText(text, font, color, origin: origin, spacing: spacing, stroke: opaqueStroke)
         case .fill(let rect, var color, let radii):
             color.w = 1
             return .fill(rect, color, radii: radii)

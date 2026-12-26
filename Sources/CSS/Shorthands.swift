@@ -174,6 +174,25 @@ extension CSSParser {
             for (longhand, value) in CSSPropertyValue.textEmphasis(value) ?? [] {
                 output.append(declaration(longhand, value))
             }
+        case "-webkit-text-stroke":
+            let longhands = ["-webkit-text-stroke-width", "-webkit-text-stroke-color"]
+            if expandPendingOrWide(longhands: longhands) { return }
+            let tokens = splitWhitespace(value)
+            guard !tokens.isEmpty, tokens.count <= 2 else { return }
+            var width: String?
+            var color: String?
+            for token in tokens {
+                let lower = token.asciiLowercased
+                if width == nil, lineWidthKeywords.contains(lower) || isLineWidth(token) {
+                    width = lower
+                } else if color == nil, isCSSColor(token) {
+                    color = token
+                } else {
+                    return
+                }
+            }
+            output.append(declaration("-webkit-text-stroke-width", width ?? "0"))
+            output.append(declaration("-webkit-text-stroke-color", color ?? "currentcolor"))
         case "text-wrap", "white-space":
             if expandPendingOrWide(longhands: wrappingLonghands[name, default: []]) { return }
             output.append(contentsOf: wrapping(name, values: splitWhitespace(value), make: declaration))

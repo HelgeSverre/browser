@@ -64,6 +64,12 @@ public struct DisplayList: Sendable {
                     guard color.w > 0, text.contains(where: { !$0.isWhitespace }) else { continue }
                     result.isEmpty = false
                     result.contentCount += 1
+                case .strokedText(let text, _, let color, _, _, let stroke):
+                    guard color.w > 0 || (stroke.width > 0 && stroke.color.w > 0),
+                        text.contains(where: { !$0.isWhitespace })
+                    else { continue }
+                    result.isEmpty = false
+                    result.contentCount += 1
                 case .image(_, let rect, _), .tile(_, let rect, _, _):
                     guard !rect.isEmpty else { continue }
                     result.isEmpty = false
@@ -782,6 +788,20 @@ public enum BitmapSampling: Sendable {
     case linear
 }
 
+/// Stroke parameters for HTML text rendered with `-webkit-text-stroke` and `paint-order`.
+public struct TextStroke: Hashable, Sendable {
+    public let width: Double
+    public let color: Color
+    /// When `true` (`paint-order: stroke fill`), the stroke is painted beneath the fill.
+    public let strokeFirst: Bool
+
+    public init(width: Double, color: Color, strokeFirst: Bool = false) {
+        self.width = width
+        self.color = color
+        self.strokeFirst = strokeFirst
+    }
+}
+
 /// CSS pixels from the top left. Text origins specify the baseline.
 /// CTFont is immutable and safe to share across queues. The SDK does not
 /// declare it Sendable. Text layout objects are local to the renderer.
@@ -790,6 +810,7 @@ public enum DrawCommand: Sendable {
     case stroke(CGRect, Color, width: Double, radii: CornerRadii)
     case shadow(BoxShadow)
     case text(String, CTFont, Color, origin: CGPoint, spacing: TextSpacing)
+    case strokedText(String, CTFont, Color, origin: CGPoint, spacing: TextSpacing, stroke: TextStroke)
     case image(CGImage, CGRect, sampling: BitmapSampling = .auto)
     case tile(CGImage, CGRect, pattern: TilePattern, sampling: BitmapSampling = .auto)
     case gradient(Gradient, CGRect)
@@ -819,6 +840,10 @@ extension DrawCommand {
     package func intersectsVertically(_ area: CGRect) -> Bool {
         if case .text(_, let font, _, let point, _) = self {
             let outset = CTFontGetSize(font) * 2
+            return point.y >= area.minY - outset && point.y <= area.maxY + outset
+        }
+        if case .strokedText(_, let font, _, let point, _, let stroke) = self {
+            let outset = CTFontGetSize(font) * 2 + stroke.width
             return point.y >= area.minY - outset && point.y <= area.maxY + outset
         }
         if case .group(_, let effects, _) = self,
@@ -864,6 +889,11 @@ extension DrawCommand {
             let attributed = attributedText(text, font: font, spacing: spacing)
             let line = CTLineCreateWithAttributedString(attributed)
             return textBounds(line, at: origin).insetBy(dx: -1, dy: -1)
+        case .strokedText(let text, let font, _, let origin, let spacing, let stroke):
+            let attributed = attributedText(text, font: font, spacing: spacing)
+            let line = CTLineCreateWithAttributedString(attributed)
+            let pad = 1 + stroke.width * 0.5
+            return textBounds(line, at: origin).insetBy(dx: -pad, dy: -pad)
         case .group(let bounds, _, _):
             return bounds
         case .clip, .clipOut, .restore:
@@ -920,6 +950,15 @@ extension DrawCommand {
                 origin: CGPoint(x: origin.x + point.x, y: origin.y + point.y),
                 spacing: spacing
             )
+        case .strokedText(let text, let font, let color, let origin, let spacing, let stroke):
+            return .strokedText(
+                text,
+                font,
+                color,
+                origin: CGPoint(x: origin.x + point.x, y: origin.y + point.y),
+                spacing: spacing,
+                stroke: stroke
+            )
         case .group(let bounds, let effects, let commands):
             return .group(
                 bounds: move(bounds),
@@ -942,6 +981,21 @@ extension DrawCommand {
                 shadow.color,
                 origin: CGPoint(x: origin.x + delta.x, y: origin.y + delta.y),
                 spacing: spacing
+            )
+        case .strokedText(let text, let font, let color, let origin, let spacing, let stroke):
+            let fill = color.w > 0 ? shadow.color : color
+            let shadowStroke = TextStroke(
+                width: stroke.width,
+                color: shadow.color,
+                strokeFirst: stroke.strokeFirst
+            )
+            return .strokedText(
+                text,
+                font,
+                fill,
+                origin: CGPoint(x: origin.x + delta.x, y: origin.y + delta.y),
+                spacing: spacing,
+                stroke: shadowStroke
             )
         case .fill(let rect, _, let radii):
             return .fill(rect.offsetBy(dx: delta.x, dy: delta.y), shadow.color, radii: radii)

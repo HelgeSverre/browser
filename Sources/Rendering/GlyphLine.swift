@@ -328,6 +328,7 @@ struct GlyphLine {
     let origin: CGPoint
     let scale: Double
     let shaped: ShapedLine?
+    let stroke: TextStroke?
 
     init(
         _ string: String,
@@ -336,11 +337,13 @@ struct GlyphLine {
         origin: CGPoint,
         spacing: TextSpacing,
         scale: Double,
+        stroke: TextStroke? = nil,
         shapedCache: ResourceCache<ShapedRunKey, ShapedLine>? = nil
     ) {
         self.color = color
         self.origin = origin
         self.scale = scale
+        self.stroke = stroke
         isStyled = fontSynthesis(of: font) != nil
 
         let key = ShapedRunKey(font: ObjectIdentifier(font), text: string, spacing: spacing)
@@ -384,7 +387,8 @@ struct GlyphLine {
         shaped: ShapedLine,
         color: Color,
         origin: CGPoint,
-        scale: Double
+        scale: Double,
+        stroke: TextStroke? = nil
     ) {
         self.line = nil
         isStyled = false
@@ -392,15 +396,18 @@ struct GlyphLine {
         self.color = color
         self.origin = origin
         self.scale = scale
+        self.stroke = stroke
     }
 
     var canUseMask: Bool {
-        shaped != nil && color.w == 1 && color.x.isFinite && color.y.isFinite && color.z.isFinite
+        stroke == nil && shaped != nil && color.w == 1 && color.x.isFinite && color.y.isFinite
+            && color.z.isFinite
     }
 
-    /// Tight device-pixel bounds padded by 2 backing pixels on each side.
+    /// Tight device-pixel bounds padded by 2 backing pixels (plus stroke half-width) on each side.
     /// Returns `.null` when a shaped line contains only zero-area glyphs (e.g. spaces).
     var bounds: CGRect {
+        let strokePad = (stroke?.width ?? 0) * 0.5 * scale
         if let shaped {
             let local = shaped.localBounds
             guard !local.isNull else { return .null }
@@ -408,14 +415,14 @@ struct GlyphLine {
             let originX = origin.x * scale
             // Account for <=0.25px quarter-pixel glyph snapping plus the 2px antialias margin.
             return CGRect(
-                x: originX + local.minX * scale - 2.25,
-                y: baselinePx + local.minY * scale - 2,
-                width: local.width * scale + 4.5,
-                height: local.height * scale + 4
+                x: originX + local.minX * scale - 2.25 - strokePad,
+                y: baselinePx + local.minY * scale - 2 - strokePad,
+                width: local.width * scale + 4.5 + strokePad * 2,
+                height: local.height * scale + 4 + strokePad * 2
             ).integral
         }
         guard let line else { return .null }
-        let padding = 2 / scale
+        let padding = 2 / scale + (stroke?.width ?? 0) * 0.5
         let snappedOrigin = CGPoint(x: origin.x, y: origin.y.snapped(to: scale))
         return pixelRect(
             textBounds(line, at: snappedOrigin).insetBy(dx: -padding, dy: -padding),
@@ -440,6 +447,32 @@ struct GlyphLine {
         let baseline = origin.y.snapped(to: scale)
         guard let shaped else {
             guard let line else { return }
+            if let stroke, stroke.width > 0 {
+                context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
+                func drawFill() {
+                    guard color.w > 0 else { return }
+                    context.setTextDrawingMode(.fill)
+                    context.setFillColor(color.cgColor)
+                    context.textPosition = CGPoint(x: origin.x, y: baseline)
+                    CTLineDraw(line, context)
+                }
+                func drawStroke() {
+                    guard stroke.color.w > 0 else { return }
+                    context.setTextDrawingMode(.stroke)
+                    context.setLineWidth(stroke.width)
+                    context.setStrokeColor(stroke.color.cgColor)
+                    context.textPosition = CGPoint(x: origin.x, y: baseline)
+                    CTLineDraw(line, context)
+                }
+                if stroke.strokeFirst {
+                    drawStroke()
+                    drawFill()
+                } else {
+                    drawFill()
+                    drawStroke()
+                }
+                return
+            }
             if isStyled {
                 context.translateBy(x: origin.x, y: baseline)
                 context.scaleBy(x: 1, y: -1)
@@ -473,6 +506,34 @@ struct GlyphLine {
             positions.reserveCapacity(count)
             for i in 0..<count {
                 positions.append(CGPoint(x: (origin.x + run.relativeX[i]).snapped(to: snapScale), y: 0))
+            }
+            if let stroke, stroke.width > 0, maskBounds == nil {
+                func drawFill() {
+                    guard color.w > 0 else { return }
+                    context.setTextDrawingMode(.fill)
+                    GlyphStyle(run.font).draw(
+                        run.glyphs,
+                        of: run.font,
+                        at: positions,
+                        color: ink,
+                        in: context
+                    )
+                }
+                func drawStroke() {
+                    guard stroke.color.w > 0 else { return }
+                    context.setTextDrawingMode(.stroke)
+                    context.setLineWidth(stroke.width)
+                    context.setStrokeColor(stroke.color.cgColor)
+                    CTFontDrawGlyphs(run.font, run.glyphs, positions, count, context)
+                }
+                if stroke.strokeFirst {
+                    drawStroke()
+                    drawFill()
+                } else {
+                    drawFill()
+                    drawStroke()
+                }
+                continue
             }
             GlyphStyle(run.font).draw(
                 run.glyphs,
@@ -547,13 +608,22 @@ struct GlyphMask {
         color: Color,
         origin: CGPoint,
         spacing: TextSpacing,
-        scale: Double
+        scale: Double,
+        stroke: TextStroke? = nil
     ) -> GlyphLine {
         let key = ShapedRunKey(font: ObjectIdentifier(font), text: string, spacing: spacing)
         if let hit = l1Shaped[key] {
-            return GlyphLine(shaped: hit, color: color, origin: origin, scale: scale)
+            return GlyphLine(shaped: hit, color: color, origin: origin, scale: scale, stroke: stroke)
         }
-        let line = GlyphLine(string, font: font, color: color, origin: origin, spacing: spacing, scale: scale)
+        let line = GlyphLine(
+            string,
+            font: font,
+            color: color,
+            origin: origin,
+            spacing: spacing,
+            scale: scale,
+            stroke: stroke
+        )
         if let shaped = line.shaped {
             l1Shaped[key] = shaped
         }

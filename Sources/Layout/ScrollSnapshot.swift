@@ -190,6 +190,12 @@ package struct ScrollSnapshot: Sendable {
             let maxY = point.y + outset
             guard !minY.isNaN, !maxY.isNaN else { return nil }
             return (minY, maxY)
+        case .strokedText(_, let font, _, let point, _, let stroke):
+            let outset = CTFontGetSize(font) * 2 + stroke.width
+            let minY = point.y - outset
+            let maxY = point.y + outset
+            guard !minY.isNaN, !maxY.isNaN else { return nil }
+            return (minY, maxY)
         case .group(let bounds, let effects, _):
             if effects.transformEffect != nil || effects.hasDescendantTransformEffect {
                 return (-.infinity, .infinity)
