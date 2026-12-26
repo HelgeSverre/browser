@@ -173,6 +173,104 @@ struct LineAlignmentTests {
         #expect(starts(layout.paint(scroll: 0).displayList.commands) == [0, 10])
     }
 
+    @Test func bidiReordersMixedLTRAndRTLText() {
+        // Under direction: ltr, order is "abc", "שלום", "def" left-to-right.
+        let ltr = lines("abc שלום def", style: "direction:ltr; white-space:nowrap", columns: 30)
+        #expect(ltr.count == 1)
+        let ltrTexts = ltr[0].map(\.text).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+        #expect(ltrTexts == ["abc", "שלום", "def"])
+        let ltrStarts = ltr[0].filter { !$0.text.trimmingCharacters(in: .whitespaces).isEmpty }.map(\.start)
+        #expect(ltrStarts.count == 3 && ltrStarts[0] < ltrStarts[1] && ltrStarts[1] < ltrStarts[2])
+
+        // Under direction: rtl, visual order left-to-right is "def", "שלום", "abc".
+        let rtl = lines("abc שלום def", style: "direction:rtl; white-space:nowrap", columns: 30)
+        #expect(rtl.count == 1)
+        let rtlNonSpace = rtl[0].filter { !$0.text.trimmingCharacters(in: .whitespaces).isEmpty }
+        #expect(rtlNonSpace.map(\.text) == ["def", "שלום", "abc"])
+        let rtlStarts = rtlNonSpace.map(\.start)
+        #expect(rtlStarts.count == 3 && rtlStarts[0] < rtlStarts[1] && rtlStarts[1] < rtlStarts[2])
+    }
+
+    @Test func bidiOverrideReversesVisualCharacterOrder() {
+        let override = lines(
+            "abc",
+            style: "unicode-bidi:bidi-override; direction:rtl; white-space:nowrap",
+            columns: 20
+        )
+        #expect(override.count == 1)
+        let ordered = override[0].sorted { $0.start < $1.start }.map(\.text)
+        #expect(ordered == ["c", "b", "a"])
+
+        let ltrOverride = lines(
+            "שלום",
+            style: "unicode-bidi:bidi-override; direction:ltr; white-space:nowrap",
+            columns: 20
+        )
+        #expect(ltrOverride.count == 1)
+        let ltrOrdered = ltrOverride[0].sorted { $0.start < $1.start }.map(\.text)
+        #expect(ltrOrdered == ["ש", "ל", "ו", "ם"])
+    }
+
+    @Test func bidiIsolatePreventsDirectionBleedIntoAdjacentNumbers() {
+        let isolated = lines(
+            "Item <span style='unicode-bidi:isolate;direction:rtl'>שלום</span> 1",
+            style: "direction:ltr; white-space:nowrap",
+            columns: 30
+        )
+        #expect(isolated.count == 1)
+        let parts = isolated[0]
+            .filter { !$0.text.trimmingCharacters(in: .whitespaces).isEmpty }
+            .sorted { $0.start < $1.start }
+            .map(\.text)
+        #expect(parts == ["Item", "שלום", "1"], "isolated=\(isolated[0])")
+    }
+
+    @Test func bidiPlaintextAlignsEachParagraphByFirstStrongCharacter() {
+        let result = lines(
+            "שלום<br>hello",
+            style: "unicode-bidi:plaintext; white-space:nowrap",
+            columns: 20
+        )
+        #expect(result.count == 2)
+        // RTL-leading paragraph aligns right (end near 20 col); LTR-leading aligns left (start == 0).
+        #expect(abs(result[0][0].end - 20) < 0.5)
+        #expect(abs(result[1][0].start) < 0.1)
+    }
+
+    @Test func bidiPairedInlineSpanBordersStayIntact() throws {
+        let document = HTMLParser.parse(
+            "<!doctype html><section>a <span id='s' style='border-left:2px solid red;border-right:4px solid blue;padding:0 3px'>שלום</span> b</section>"
+        )
+        let engine = layout(document, style: "direction:rtl; white-space:nowrap", columns: 30)
+        let commands = engine.paint(scroll: 0).displayList.commands
+        // Ensure no negative-width fills were emitted and the span has positive border/background geometry.
+        func check(_ list: [DrawCommand]) {
+            for command in list {
+                switch command {
+                case .fill(let rect, _, _):
+                    #expect(rect.width >= 0 && rect.height >= 0)
+                case .group(_, _, let children):
+                    check(children)
+                default:
+                    continue
+                }
+            }
+        }
+        check(commands)
+        let span = try #require(document.descendants.first { $0["id"] == "s" })
+        let rect = try #require(engine.clientBoxes(scroll: 0)[ObjectIdentifier(span)]?.rects.first)
+        #expect(rect.width > 0 && rect.height > 0)
+    }
+
+    @Test func pureLTRTextRemainsUnchanged() {
+        let result = lines("alpha beta", style: "direction:ltr; white-space:nowrap", columns: 20)
+        #expect(result.count == 1)
+        let words = result[0].filter { !$0.text.trimmingCharacters(in: .whitespaces).isEmpty }
+        #expect(words.map(\.text) == ["alpha", "beta"])
+        #expect(words[0].start < words[1].start)
+        #expect(abs(words[0].start) < 0.1)
+    }
+
     private let column = 16 * 1233.0 / 2048
 
     /// Lengths in `col` are in columns.

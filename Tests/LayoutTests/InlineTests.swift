@@ -837,11 +837,11 @@ struct InlineTests {
         )
         #expect(atomic.runs.map(\.text).joined() == "a…")
         let atStart = render(
-            "a<span style='display:inline-block;width:30px'>b</span>",
+            "<span style='display:inline-block;width:30px'>b</span>a",
             style: "\(style); overflow:hidden; direction:rtl",
             width: 35
         )
-        #expect(atStart.runs.map(\.text).joined() == "…b")
+        #expect(atStart.runs.sorted { $0.origin.x < $1.origin.x }.map(\.text).joined() == "…b")
     }
 
     @Test func shapedTextAdvancesByItsMeasuredWidth() throws {
