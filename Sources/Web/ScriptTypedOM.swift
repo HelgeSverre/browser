@@ -252,6 +252,15 @@ final class TypedOMInterfaces {
         case skewY = "CSSSkewY"
         case perspective = "CSSPerspective"
         case matrix = "CSSMatrixComponent"
+        case position = "CSSPositionValue"
+        case color = "CSSColorValue"
+        case rgb = "CSSRGB"
+        case hsl = "CSSHSL"
+        case hwb = "CSSHWB"
+        case lab = "CSSLab"
+        case lch = "CSSLCH"
+        case oklab = "CSSOKLab"
+        case oklch = "CSSOKLCH"
 
         init(_ kind: CSSMathOperator) {
             switch kind {
@@ -278,6 +287,7 @@ final class TypedOMInterfaces {
         installMathValues()
         installUnparsedValues()
         installTransforms()
+        installPositionAndColorValues()
     }
 
     // MARK: Interfaces
@@ -321,7 +331,7 @@ final class TypedOMInterfaces {
     }
 
     /// Adds a static operation to the constructor of an interface.
-    private func installStatic(
+    func installStatic(
         _ name: String,
         on prototype: JSObject,
         length: Int,
@@ -419,13 +429,24 @@ final class TypedOMInterfaces {
 
     func make(_ value: CSSTypedValue, property: String) -> JSObject {
         switch value {
-        case .keyword(let keyword): make(.keyword, KeywordStyleValue(keyword))
-        case .number(let number): make(number)
-        case .unparsed(let segments): make(segments)
+        case .keyword(let keyword):
+            if Self.isPositionProperty(property), let position = parsePositionValue(keyword) {
+                return position
+            }
+            return make(.keyword, KeywordStyleValue(keyword))
+        case .number(let number): return make(number)
+        case .unparsed(let segments): return make(segments)
         case .transform(let list):
-            make(.transform, TransformStyleValue(list.map { .object(make($0)) }))
-        case .image(let text): make(.image, OpaqueStyleValue(text, property: property))
-        case .other(let text): make(.styleValue, OpaqueStyleValue(text, property: property))
+            return make(.transform, TransformStyleValue(list.map { .object(make($0)) }))
+        case .image(let text): return make(.image, OpaqueStyleValue(text, property: property))
+        case .other(let text):
+            if Self.isColorProperty(property), let color = parseColorValue(text) {
+                return color
+            }
+            if Self.isPositionProperty(property), let position = parsePositionValue(text) {
+                return position
+            }
+            return make(.styleValue, OpaqueStyleValue(text, property: property))
         }
     }
 
