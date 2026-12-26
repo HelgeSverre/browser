@@ -435,6 +435,18 @@ package struct SVGFilterGraph: Equatable, Sendable {
         )
     }
 
+    /// What `<feImage>` asks its host to rasterize (Filter Effects 1 §9.16).
+    package struct ImageRequest: Equatable, Sendable {
+        /// The `href`: `#id` for an element, otherwise an image resource.
+        package var source: String
+        package var preserveAspectRatio: String?
+        /// The primitive subregion in surface pixels, with omitted sides taken from the filter region.
+        package var subregion: CGRect
+        /// Whether the subregion states its own `x` / `y`.
+        package var hasX: Bool
+        package var hasY: Bool
+    }
+
     package enum Primitive: Equatable, Sendable {
         case gaussianBlur(
             input: Input,
@@ -475,6 +487,8 @@ package struct SVGFilterGraph: Equatable, Sendable {
             result: String?
         )
         case tile(input: Input, subregion: Subregion?, result: String?)
+        /// An element or image the host rasterizes into the primitive subregion.
+        case image(source: String, preserveAspectRatio: String?, subregion: Subregion?, result: String?)
         case convolveMatrix(
             input: Input,
             orderX: Int,
@@ -613,6 +627,8 @@ package struct SVGFilterGraph: Equatable, Sendable {
                 case .table(let values), .discrete(let values):
                     return (values.first ?? 0) > 0
                 }
+            case .image:
+                return true
             case .diffuseLighting(_, _, _, _, let light, _, _):
                 return light != nil
             case .specularLighting(_, _, let k, _, _, let light, _, _):
@@ -665,7 +681,8 @@ package struct SVGFilterGraph: Equatable, Sendable {
             case .diffuseLighting, .specularLighting:
                 padX += 1
                 padY += 1
-            case .colorMatrix, .flood, .blend, .composite, .merge, .tile, .componentTransfer, .turbulence:
+            case .colorMatrix, .flood, .blend, .composite, .merge, .tile, .image, .componentTransfer,
+                .turbulence:
                 break
             }
         }

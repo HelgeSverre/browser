@@ -932,6 +932,16 @@ struct SVGRenderer {
             )
         }
         let surfaceBounds = CGRect(origin: .zero, size: CGSize(width: width, height: height))
+        let images: (SVGFilterGraph.ImageRequest) -> [SIMD4<Float>]? = { request in
+            filterImageLayer(
+                request,
+                ctm: ctm,
+                width: width,
+                height: height,
+                userOrigin: userOrigin,
+                scale: scale
+            )
+        }
 
         for graph in graphs {
             graph.evaluate(
@@ -942,7 +952,8 @@ struct SVGRenderer {
                 surfaceBounds: surfaceBounds,
                 referenceBox: referenceBox,
                 userOrigin: userOrigin,
-                scale: scale
+                scale: scale,
+                images: images
             )
         }
         guard let filteredImage = offscreen.makeImage() else { return }
@@ -950,6 +961,93 @@ struct SVGRenderer {
         context.concatenate(ctm.inverted())
         context.draw(filteredImage, in: CGRect(x: 0, y: 0, width: width, height: height))
         context.restoreGState()
+    }
+
+    /// Filter Effects 1 §9.16. Rasterizes what an `feImage` primitive shows over the whole
+    /// filter surface as premultiplied sRGB. An element renders as `use` would, in the user
+    /// space of the filtered element; any other resource fits its picture into the subregion.
+    private func filterImageLayer(
+        _ request: SVGFilterGraph.ImageRequest,
+        ctm: CGAffineTransform,
+        width: Int,
+        height: Int,
+        userOrigin: CGPoint,
+        scale: Double
+    ) -> [SIMD4<Float>]? {
+        guard stack.hasSpace, !request.source.isEmpty,
+            let space = CGColorSpace(name: CGColorSpace.sRGB),
+            let layer = CGContext(
+                data: nil,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: width * 4,
+                space: space,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ),
+            let rawData = layer.data
+        else { return nil }
+        if request.source.hasPrefix("#") {
+            guard let target = fragment.element(request.source), target.namespace == .svg,
+                let targetStyle = fragment.styleOfReference(target), !targetStyle.displayKind.isNone
+            else { return nil }
+            layer.concatenate(ctm)
+            // A stated origin offsets the element, as the `x` and `y` of a `use` element do.
+            layer.translateBy(
+                x: request.hasX ? (request.subregion.minX - userOrigin.x) / scale : 0,
+                y: request.hasY ? (request.subregion.minY - userOrigin.y) / scale : 0
+            )
+            SVGRenderer(
+                context: layer,
+                resources: resources,
+                host: host,
+                fragment: fragment,
+                viewport: viewport
+            )
+            .render(target, style: targetStyle)
+        } else {
+            resources.hasImages = true
+            let area = request.subregion
+            guard let image = fragment.image(request.source), area.width > 0, area.height > 0,
+                image.naturalSize.width > 0, image.naturalSize.height > 0
+            else { return nil }
+            let natural = CGRect(origin: .zero, size: image.naturalSize)
+            let fitted = natural.applying(
+                SVGImage.viewportTransform(
+                    SVGViewBox(x: 0, y: 0, width: natural.width, height: natural.height),
+                    to: area.size,
+                    preserveAspectRatio: request.preserveAspectRatio
+                )
+            ).offsetBy(dx: area.minX, dy: area.minY)
+            // Surface pixels run downwards from the top row, as the rows of the bitmap do.
+            layer.translateBy(x: 0, y: Double(height))
+            layer.scaleBy(x: 1, y: -1)
+            layer.clip(to: area)
+            layer.interpolationQuality = .high
+            layer.scaleBy(x: 1, y: -1)
+            layer.draw(
+                image.bitmap(for: fitted.size, scale: 1),
+                in: CGRect(x: fitted.minX, y: -fitted.maxY, width: fitted.width, height: fitted.height)
+            )
+        }
+        layer.flush()
+        let bytes = rawData.assumingMemoryBound(to: UInt8.self)
+        let inv255: Float = 1.0 / 255.0
+        var pixels = [SIMD4<Float>](repeating: .zero, count: width * height)
+        for y in 0..<height {
+            let row = bytes.advanced(by: y * layer.bytesPerRow)
+            for x in 0..<width {
+                pixels[y * width + x] =
+                    SIMD4(
+                        Float(row[x * 4]),
+                        Float(row[x * 4 + 1]),
+                        Float(row[x * 4 + 2]),
+                        Float(row[x * 4 + 3])
+                    )
+                    * inv255
+            }
+        }
+        return pixels
     }
 
     private func objectBoundingBox(of node: Node, style: ComputedStyle) -> CGRect? {
