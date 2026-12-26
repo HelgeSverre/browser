@@ -619,4 +619,122 @@ import Testing
         )
         #expect(page.diagnostics.isEmpty)
     }
+
+    @Test func editingHostForwardDeleteMutationRecordsAndDesignModeHTMLGuard() async throws {
+        let page = Page(
+            html: """
+                <div id="host" contenteditable>ab</div>
+                <svg><rect id="shape" width="10" height="10"/></svg>
+                <script>
+                  window.events = [];
+                  window.mutations = [];
+                  window.cancelNext = false;
+                  const host = document.getElementById("host");
+                  host.addEventListener("beforeinput", e => {
+                    window.events.push("before:" + e.inputType + ":" + e.cancelable);
+                    if (window.cancelNext) e.preventDefault();
+                  });
+                  host.addEventListener("input", e => {
+                    window.events.push("input:" + e.inputType + ":" + e.cancelable);
+                  });
+                  const observer = new MutationObserver(records => {
+                    for (const r of records) {
+                      window.mutations.push(r.type + ":" + (r.oldValue ?? "") + "->" + (r.target.data ?? ""));
+                    }
+                  });
+                  observer.observe(host, {
+                    characterData: true,
+                    characterDataOldValue: true,
+                    childList: true,
+                    subtree: true,
+                  });
+                </script>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        let viewport = CGSize(width: 320, height: 160)
+        try await page.prepare(session: session, viewport: LayoutViewport(size: viewport))
+        let host = try #require(page.document.descendants.first { $0["id"] == "host" })
+        let shape = try #require(page.document.descendants.first { $0["id"] == "shape" })
+
+        func send(_ action: DocumentInput.Action) async throws {
+            let event = DocumentInput(documentID: ObjectIdentifier(page.document), action: action)
+            _ = try await page.runDueTask(session: session, input: event)
+        }
+
+        // Focus host and verify canceled forward Delete leaves text untouched.
+        try await send(.focus(ObjectIdentifier(host)))
+        try #require(page.scripts).evaluate("window.cancelNext = true", sourceName: "test")
+        try await send(.key(KeyboardEventDetails(key: "Delete", code: "Delete"), down: true))
+        #expect(host.textContent == "ab")
+
+        // Type, then forward Delete twice (removing "a", then "b" and empty text node).
+        try #require(page.scripts).evaluate("window.cancelNext = false", sourceName: "test")
+        try await send(.key(KeyboardEventDetails(key: "c", code: "KeyC"), down: true))
+        #expect(host.textContent == "abc")
+        try await send(.key(KeyboardEventDetails(key: "Delete", code: "Delete"), down: true))
+        #expect(host.textContent == "bc")
+        try await send(.key(KeyboardEventDetails(key: "Backspace", code: "Backspace"), down: true))
+        #expect(host.textContent == "b")
+        try await send(.key(KeyboardEventDetails(key: "Delete", code: "Delete"), down: true))
+        #expect(host.children.isEmpty)
+
+        // Forward Delete on empty host does not emit an input event.
+        try await send(.key(KeyboardEventDetails(key: "Delete", code: "Delete"), down: true))
+        // Leading <br> is removed by forward Delete.
+        try await send(.key(KeyboardEventDetails(key: "Enter", code: "Enter"), down: true))
+        #expect(host.children.last?.tag == "br")
+        try await send(.key(KeyboardEventDetails(key: "Delete", code: "Delete"), down: true))
+        #expect(host.children.isEmpty)
+
+        // Verify characterData mutation records carry accurate oldValue and new data.
+        try #require(page.scripts).evaluate("document.title = window.mutations.join('|')", sourceName: "test")
+        #expect(
+            page.title
+                == [
+                    "characterData:ab->abc",
+                    "characterData:abc->bc",
+                    "characterData:bc->b",
+                    "characterData:b->",
+                    "childList:->",
+                    "childList:->",
+                    "childList:->",
+                ].joined(separator: "|")
+        )
+
+        // Verify event sequence (canceled beforeinput does not fire input; empty delete does not fire input).
+        try #require(page.scripts).evaluate("document.title = window.events.join('|')", sourceName: "test")
+        #expect(
+            page.title
+                == [
+                    "before:deleteContentForward:true",
+                    "before:insertText:true",
+                    "input:insertText:false",
+                    "before:deleteContentForward:true",
+                    "input:deleteContentForward:false",
+                    "before:deleteContentBackward:true",
+                    "input:deleteContentBackward:false",
+                    "before:deleteContentForward:true",
+                    "input:deleteContentForward:false",
+                    "before:deleteContentForward:true",
+                    "before:insertLineBreak:true",
+                    "input:insertLineBreak:false",
+                    "before:deleteContentForward:true",
+                    "input:deleteContentForward:false",
+                ].joined(separator: "|")
+        )
+
+        // designMode="on" only applies to HTML elements, not SVG elements.
+        try #require(page.scripts).evaluate(
+            "document.designMode = 'on'; document.title = String(document.getElementById('host').isContentEditable) + ':' + String(Boolean(document.getElementById('shape').isContentEditable));",
+            sourceName: "test"
+        )
+        #expect(page.title == "true:false")
+        #expect(host.naturallyFocusable)
+        #expect(!shape.naturallyFocusable)
+        #expect(!shape.isEditable)
+        #expect(page.diagnostics.isEmpty)
+    }
 }
