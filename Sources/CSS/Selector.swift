@@ -1342,7 +1342,8 @@ private struct SelectorParser {
                             part.addSpecificity(list.lazy.map(\.specificity).max() ?? 0)
                         } else if name == "dir" {
                             guard let direction = parseDirArgument(argument) else { return [] }
-                            attributeNames.insert("dir")
+                            attributeNames.formUnion(["dir", "type", "value"])
+                            userActions.insert(.controlValue)
                             part.conditions.append(.dir(direction))
                             part.addSpecificity(100)
                         } else if name == "lang" {
@@ -1671,7 +1672,8 @@ private struct SelectorParser {
             switch name {
             case "dir":
                 guard let direction = parseDirArgument(argument) else { return nil }
-                attributeNames.insert("dir")
+                attributeNames.formUnion(["dir", "type", "value"])
+                userActions.insert(.controlValue)
                 return (.dir(direction), 100)
             case "state":
                 return parseIdentifierArgument(argument).map { (.state($0), 100) }
@@ -1996,6 +1998,9 @@ private func htmlDirectionality(of node: Node) -> String {
 }
 
 private func autoDirectionality(of root: Node) -> String {
+    if isAutoDirectionalityControl(root) {
+        return firstStrongBidiDirection(in: root.controlValue) ?? "ltr"
+    }
     var stack = Array(root.children.reversed())
     while let node = stack.popLast() {
         if node.isText {
@@ -2017,6 +2022,30 @@ private func autoDirectionality(of root: Node) -> String {
         }
     }
     return "ltr"
+}
+
+private func isAutoDirectionalityControl(_ node: Node) -> Bool {
+    guard node.namespace == .html else { return false }
+    if node.tag == "textarea" { return true }
+    guard node.tag == "input" else { return false }
+    return ["text", "search", "tel", "url", "email"].contains(node.inputType)
+}
+
+private func firstStrongBidiDirection(in text: String) -> String? {
+    var isolateDepth = 0
+    for scalar in text.unicodeScalars {
+        switch scalar.value {
+        case 0x2066, 0x2067, 0x2068:  // LRI, RLI, FSI
+            isolateDepth += 1
+        case 0x2069:  // PDI
+            if isolateDepth > 0 { isolateDepth -= 1 }
+        default:
+            if isolateDepth == 0, let direction = strongBidiDirection(scalar) {
+                return direction
+            }
+        }
+    }
+    return nil
 }
 
 private func strongBidiDirection(_ scalar: Unicode.Scalar) -> String? {
