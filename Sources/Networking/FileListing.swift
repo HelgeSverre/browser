@@ -89,6 +89,23 @@ package struct FileListing: Codable, Equatable, Sendable {
     }
 
     package var body: Data { (try? JSONEncoder().encode(self)) ?? Data() }
+
+    /// Returns a copy of this listing with place, resolved path, free space, and read timestamp filled in.
+    package func enriched(
+        place: FilePlace?,
+        path: Data,
+        freeSpace: Int64?,
+        readAt: Date
+    ) -> FileListing {
+        FileListing(
+            entries,
+            access: access,
+            place: place,
+            path: path,
+            freeSpace: freeSpace,
+            readAt: readAt
+        )
+    }
 }
 
 /// When a file was changed or created.

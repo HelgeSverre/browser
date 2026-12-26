@@ -125,4 +125,19 @@ package struct FileServerCapabilities: Equatable, Sendable {
     package func hasExtension(_ name: String) -> Bool {
         extensions[name] != nil
     }
+
+    /// Maps advertised server capabilities to the protocol-agnostic `FileAction` set for `FilePlace`.
+    package var fileActions: Set<FileAction> {
+        var actions: Set<FileAction> = [
+            .list, .open, .searchSubfolders,
+            .download, .upload,
+            .newFolder, .rename, .move, .duplicate, .delete,
+        ]
+        if listsFacts && sftpVersion == nil { actions.insert(.reportAccess) }
+        if supportsAvailableSpace { actions.insert(.freeSpace) }
+        if supportsResume { actions.insert(.resume) }
+        if supportsSetModifiedTime { actions.insert(.preserveDate) }
+        if supportsChangePermissions { actions.insert(.changePermissions) }
+        return actions
+    }
 }

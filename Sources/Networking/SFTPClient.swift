@@ -14,6 +14,7 @@ final class SFTPClient: FileServerClient, @unchecked Sendable {
         case readDirectory = 12
         case realPath = 16
         case stat = 17
+        case readLink = 19
         case status = 101
         case handle = 102
         case data = 103
@@ -211,6 +212,16 @@ final class SFTPClient: FileServerClient, @unchecked Sendable {
         let availableBlocks = try body.uint64()
         let (product, overflow) = fragmentSize.multipliedReportingOverflow(by: availableBlocks)
         return overflow ? Int64.max : Int64(exactly: product)
+    }
+
+    func readLink(at path: Data) async throws -> Data? {
+        let id = try await request(.readLink) { $0.string(path) }
+        var (kind, body) = try await reply(to: id)
+        if kind == .status { return nil }
+        guard kind == .name else { throw URLError(.badServerResponse) }
+        let count = try body.uint32()
+        guard count > 0 else { return nil }
+        return try body.string()
     }
 
     private func closeHandle(_ handle: Data) async {

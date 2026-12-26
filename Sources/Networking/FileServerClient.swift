@@ -14,6 +14,8 @@ package protocol FileServerClient: AnyObject, Sendable {
     func read(_ deliver: (Data) throws -> Void) async throws
     /// Returns free bytes available at `path` if the server advertises space queries (`AVBL` / `statvfs`).
     func availableSpace(at path: Data?) async throws -> Int64?
+    /// Reads the target of a symbolic link at `path` when the server supports link resolution.
+    func readLink(at path: Data) async throws -> Data?
     /// Immediately closes underlying streams and marks the client unusable. Safe to call from cancellation handlers.
     func close()
     /// Gracefully ends the session when closing an idle connection.
@@ -21,6 +23,7 @@ package protocol FileServerClient: AnyObject, Sendable {
 }
 
 extension FileServerClient {
+    func readLink(at path: Data) async throws -> Data? { nil }
     func quit() async { close() }
 }
 

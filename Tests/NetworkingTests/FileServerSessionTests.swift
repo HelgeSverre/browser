@@ -55,6 +55,15 @@ struct FileServerSessionTests {
             #expect(entries.map(\.name) == [Data("inner".utf8), Data("notes.txt".utf8)])
             #expect(entries.map(\.kind) == [.directory, .file])
             #expect(entries.last?.size == 5)
+            let listing = try #require(FileListing(body: response.data))
+            let place = try #require(listing.place)
+            #expect(!place.isLocal)
+            #expect(place.isEncrypted == false)
+            #expect(place.isUnencryptedRemote)
+            #expect(place.offers.contains(.download))
+            #expect(place.offers.contains(.reportAccess) == isModern)
+            #expect(!listing.path.isEmpty)
+            #expect(listing.readAt > Date(timeIntervalSince1970: 0))
         }
     }
 

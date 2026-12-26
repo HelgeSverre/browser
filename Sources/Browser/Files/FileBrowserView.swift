@@ -1,0 +1,1544 @@
+import AppKit
+import Interface
+import Networking
+
+/// Native folder view hosted inside `BrowserWindow`'s `PageContainer` for local, FTP, FTPS, and SFTP
+/// folders. Reads ONLY `FileListing`, `FilePlace`, `FileAccess`, and verdicts — zero protocol checks.
+@MainActor
+final class FileBrowserView: KitView {
+    private(set) var model: FileBrowserModel
+    var hooks = FileBrowserActionHooks()
+
+    // Header
+    private let headerBorder = CALayer()
+    private let breadcrumbBar = NSView()
+    private var crumbButtons: [BreadcrumbButton] = []
+    private var crumbSeparators: [IconView] = []
+    private var chipViews: [FolderChipView] = []
+    let searchField = CompactField(.search, placeholder: "Search this folder", label: "Search this folder")
+    let folderMenuButton = IconButton(.more, label: "Folder menu", size: .strip)
+
+    // Connection lost banner
+    private let bannerView = ConnectionLostBannerView()
+
+    // Main body
+    let table = FileBrowserTable()
+    private let stateView = FolderStateView()
+    let detailsPanel = FileDetailsPanel()
+
+    // Footer
+    private let footerDivider = CALayer()
+    private let statusLabel = NSTextField(labelWithString: "")
+    private var actionButtons: [FooterActionButton] = []
+    private let placeSummaryLabel = NSTextField(labelWithString: "")
+
+    // State & helpers
+    private(set) var isDetailsOpen = false
+    private var activeMenu: PopupMenu?
+    private let watcher = LocalDirectoryWatcher()
+    private let quickLook = LocalFileQuickLook()
+    private var liveRefreshTask: Task<Void, Never>?
+
+    override var isFlipped: Bool { true }
+
+    init(state: FileFolderState) {
+        self.model = FileBrowserModel(state: state)
+        super.init(frame: .zero)
+
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityIdentifier("file-browser")
+        setAccessibilityLabel(state.folderName)
+
+        layer?.addSublayer(headerBorder)
+
+        breadcrumbBar.setAccessibilityElement(true)
+        breadcrumbBar.setAccessibilityRole(.group)
+        breadcrumbBar.setAccessibilityLabel("Folder path")
+        breadcrumbBar.setAccessibilityIdentifier("file-breadcrumbs")
+        addSubview(breadcrumbBar)
+
+        searchField.setAccessibilityIdentifier("file-search")
+        searchField.onChange = { [weak self] query in
+            self?.applyFilter(query)
+        }
+        searchField.editor.target = self
+        searchField.editor.action = #selector(searchCommitted)
+        addSubview(searchField)
+
+        folderMenuButton.opensMenu = true
+        folderMenuButton.setAccessibilityIdentifier("file-folder-menu")
+        folderMenuButton.onPress = { [weak self] in
+            self?.toggleFolderMenu()
+        }
+        addSubview(folderMenuButton)
+
+        bannerView.isHidden = true
+        bannerView.onReconnect = { [weak self] in
+            self?.hooks.onReload?()
+        }
+        addSubview(bannerView)
+
+        table.onSelectionChange = { [weak self] selected in
+            self?.selectionChanged(selected)
+        }
+        table.onOpenSelected = { [weak self] inNewTab in
+            self?.openSelected(inNewTab: inNewTab)
+        }
+        table.onNavigateParent = { [weak self] in
+            self?.navigateToParent()
+        }
+        table.onQuickLookOrDetails = { [weak self] in
+            self?.triggerQuickLookOrDetails()
+        }
+        table.onToggleDetails = { [weak self] in
+            self?.toggleDetails()
+        }
+        table.onFocusSearch = { [weak self] in
+            self?.focusSearch()
+        }
+        table.onToggleHiddenFiles = { [weak self] in
+            self?.toggleHiddenFiles()
+        }
+        table.onCopyLocation = { [weak self] in
+            self?.copySelectedOrFolderLocation()
+        }
+        table.onSortColumn = { [weak self] column in
+            self?.sortBy(column)
+        }
+        table.onContextMenu = { [weak self] row, event in
+            self?.showItemContextMenu(row: row, event: event)
+        }
+        addSubview(table)
+
+        stateView.isHidden = true
+        addSubview(stateView)
+
+        detailsPanel.isHidden = true
+        addSubview(detailsPanel)
+
+        layer?.addSublayer(footerDivider)
+
+        statusLabel.font = TextStyle.label.font
+        statusLabel.setAccessibilityIdentifier("file-status")
+        addSubview(statusLabel)
+
+        placeSummaryLabel.font = TextStyle.label.font
+        placeSummaryLabel.alignment = .right
+        placeSummaryLabel.lineBreakMode = .byTruncatingTail
+        placeSummaryLabel.setAccessibilityIdentifier("file-place-summary")
+        addSubview(placeSummaryLabel)
+
+        watcher.onChange = { [weak self] in
+            self?.handleLiveDirectoryChange()
+        }
+
+        applyState(state, preservingSelection: false)
+    }
+
+    deinit {
+        liveRefreshTask?.cancel()
+    }
+
+    // MARK: - Public API
+
+    func update(state: FileFolderState) {
+        let sameFolder = model.state.url == state.url
+        applyState(state, preservingSelection: sameFolder)
+    }
+
+    func focusSearch() {
+        searchField.focus()
+    }
+
+    func focusPrimaryControl() {
+        if model.isShowingTable {
+            window?.makeFirstResponder(table.tableView)
+        } else if let button = stateView.primaryButton {
+            window?.makeFirstResponder(button)
+        } else {
+            searchField.focus()
+        }
+    }
+
+    func toggleDetails() {
+        guard !table.selectedRecords.isEmpty || isDetailsOpen else { return }
+        isDetailsOpen.toggle()
+        syncDetailsPanel()
+        rebuildFooterActions()
+        needsLayout = true
+    }
+
+    func toggleHiddenFiles() {
+        model.setShowsHiddenFiles(!model.showsHiddenFiles)
+        table.update(model: model, preservingSelection: true)
+        updateFooterTexts()
+    }
+
+    func sortBy(_ column: FileBrowserColumn) {
+        model.toggleSort(column: column)
+        table.update(model: model, preservingSelection: true)
+    }
+
+    func applyFilter(_ query: String) {
+        model.setFilter(query)
+        table.update(model: model, preservingSelection: true)
+        updateFooterTexts()
+    }
+
+    func navigateToParent() {
+        guard let parent = model.state.parentURL else { return }
+        hooks.onNavigate?(parent)
+    }
+
+    /// Key view entry point so Tab from toolbar or initial focus lands cleanly inside the folder view.
+    override var nextValidKeyView: NSView? {
+        model.isShowingTable ? table.tableView : (stateView.primaryButton ?? searchField.editor)
+    }
+
+    // MARK: - State Application
+
+    private func applyState(_ state: FileFolderState, preservingSelection: Bool) {
+        let changedFolder = model.state.url != state.url
+        if changedFolder {
+            searchField.text = ""
+            model.filterQuery = ""
+            isDetailsOpen = false
+            quickLook.close()
+        }
+
+        model.update(state: state)
+        setAccessibilityLabel(state.folderName)
+
+        rebuildBreadcrumbs()
+        rebuildStatusChips()
+        syncBanner()
+        syncBody()
+        table.update(model: model, preservingSelection: preservingSelection)
+        syncDetailsPanel()
+        rebuildFooterActions()
+        updateFooterTexts()
+        configureDirectoryWatcher()
+        refresh()
+        needsLayout = true
+    }
+
+    private func configureDirectoryWatcher() {
+        guard case .loaded(let url, let listing) = model.state,
+            listing.place?.offers.contains(.liveUpdates) == true
+        else {
+            watcher.stop()
+            return
+        }
+        watcher.watch(url: url)
+    }
+
+    private func handleLiveDirectoryChange() {
+        guard case .loaded(let url, _) = model.state, let liveRefresh = hooks.onLiveRefresh else { return }
+        liveRefreshTask?.cancel()
+        liveRefreshTask = Task { @MainActor [weak self] in
+            guard let listing = await liveRefresh(url), !Task.isCancelled, let self else { return }
+            guard self.model.state.url == url else { return }
+            self.applyState(.loaded(url: url, listing: listing), preservingSelection: true)
+        }
+    }
+
+    // MARK: - Header Construction
+
+    private func rebuildBreadcrumbs() {
+        for view in crumbButtons { view.removeFromSuperview() }
+        for view in crumbSeparators { view.removeFromSuperview() }
+        crumbButtons.removeAll()
+        crumbSeparators.removeAll()
+
+        let crumbs = model.state.breadcrumbs()
+        let rootIcon: Icon = model.state.isLocal ? .mac : .server
+        for (index, crumb) in crumbs.enumerated() {
+            if index > 0 {
+                let sep = IconView(.chevronRight, side: 12)
+                breadcrumbBar.addSubview(sep)
+                crumbSeparators.append(sep)
+            }
+            let isLast = index == crumbs.count - 1
+            let button = BreadcrumbButton(
+                title: crumb.label,
+                icon: index == 0 ? rootIcon : nil,
+                isCurrent: isLast
+            )
+            button.setAccessibilityIdentifier("file-crumb-\(index)")
+            button.onPress = { [weak self] in
+                guard !isLast else { return }
+                self?.hooks.onNavigate?(crumb.url)
+            }
+            breadcrumbBar.addSubview(button)
+            crumbButtons.append(button)
+        }
+    }
+
+    private func rebuildStatusChips() {
+        for chip in chipViews { chip.removeFromSuperview() }
+        chipViews.removeAll()
+
+        for chip in model.statusChips() {
+            let view = FolderChipView(chip: chip)
+            addSubview(view)
+            chipViews.append(view)
+        }
+    }
+
+    private func syncBanner() {
+        if case .connectionLost(_, let previous, let host, _) = model.state, previous != nil {
+            let timeText = previous.map { FileTimeFormatter.shortTime(for: $0.readAt) } ?? ""
+            bannerView.configure(
+                title: "\(host) stopped answering.",
+                detail: timeText.isEmpty
+                    ? "This list may be out of date."
+                    : "This list is from \(timeText) and may be out of date."
+            )
+            bannerView.isHidden = false
+        } else {
+            bannerView.isHidden = true
+        }
+    }
+
+    private func syncBody() {
+        let showTable = model.isShowingTable
+        table.isHidden = !showTable
+        stateView.isHidden = showTable
+
+        guard !showTable else { return }
+        switch model.state {
+        case .loaded(let url, let listing):
+            let canAdd = model.verdict(for: .upload, on: nil).isUsable
+            var buttons: [(title: String, isPrimary: Bool, id: String, action: () -> Void)] = []
+            if let onNewFolder = hooks.onNewFolder, model.verdict(for: .newFolder, on: nil).isUsable {
+                buttons.append(("New folder", false, "file-state-new-folder", { onNewFolder(url) }))
+            }
+            let detailText: String =
+                if listing.place?.isLocal == true && canAdd {
+                    "Drop files here to copy them in."
+                } else if canAdd {
+                    "Drop files here to upload them."
+                } else {
+                    "This folder has no items."
+                }
+            stateView.configure(
+                icon: .folder,
+                title: "This folder is empty",
+                detail: detailText,
+                quote: nil,
+                actions: buttons
+            )
+
+        case .macOSPrivate(_, let folderName):
+            stateView.configure(
+                icon: .lock,
+                title: "macOS keeps \(folderName) private",
+                detail:
+                    "Allow Browser under Files & Folders in System Settings to see what is in this folder.",
+                quote: nil,
+                actions: [
+                    ("Try again", false, "file-state-try-again", { [weak self] in self?.hooks.onReload?() }),
+                    (
+                        "Open System Settings",
+                        true,
+                        "file-state-system-settings",
+                        {
+                            if let settingsURL = URL(
+                                string:
+                                    "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders"
+                            ) {
+                                NSWorkspace.shared.open(settingsURL)
+                            }
+                        }
+                    ),
+                ]
+            )
+
+        case .refused(let url, let place, let folderName, let parentURL, let parentName, let message):
+            let subject = place?.serverAccountSubject ?? "Your account"
+            var actions: [(String, Bool, String, () -> Void)] = []
+            if let parentURL {
+                let backTitle = parentName.map { "Back to \($0)" } ?? "Back"
+                actions.append(
+                    (
+                        backTitle, false, "file-state-back",
+                        { [weak self] in self?.hooks.onNavigate?(parentURL) }
+                    )
+                )
+            }
+            if place?.isLocal != true {
+                actions.append(
+                    (
+                        "Log in as someone else",
+                        true,
+                        "file-state-switch-account",
+                        { [weak self] in self?.hooks.onSwitchAccount?(url) }
+                    )
+                )
+            } else {
+                actions.append(
+                    ("Try again", true, "file-state-try-again", { [weak self] in self?.hooks.onReload?() })
+                )
+            }
+            let detail =
+                place?.isLocal == true
+                ? "Your account does not have permission to open this folder."
+                : "The server refused. Another account may have access."
+            stateView.configure(
+                icon: .lock,
+                title: "\(subject) may not open “\(folderName)”",
+                detail: detail,
+                quote: message,
+                actions: actions
+            )
+
+        case .connectionLost(_, _, let host, let message):
+            stateView.configure(
+                icon: .warningMark,
+                title: "\(host) stopped answering",
+                detail: message ?? "The connection was lost before the folder could be listed.",
+                quote: nil,
+                actions: [
+                    ("Try again", true, "file-state-try-again", { [weak self] in self?.hooks.onReload?() })
+                ]
+            )
+
+        case .error(_, _, let folderName, let message):
+            stateView.configure(
+                icon: .warningMark,
+                title: "Could not open “\(folderName)”",
+                detail: message,
+                quote: nil,
+                actions: [
+                    ("Try again", true, "file-state-try-again", { [weak self] in self?.hooks.onReload?() })
+                ]
+            )
+        }
+    }
+
+    // MARK: - Selection, Details & Footer
+
+    private func selectionChanged(_ selected: [FileEntryRecord]) {
+        if selected.count != 1 {
+            isDetailsOpen = false
+        }
+        syncDetailsPanel()
+        rebuildFooterActions()
+        updateFooterTexts()
+        if model.place?.offers.contains(.quickLook) == true {
+            let urls = selected.compactMap { model.place?.entryURL(for: $0.entry, in: model.state.url) }
+            quickLook.update(urls: urls)
+        }
+        needsLayout = true
+    }
+
+    private func syncDetailsPanel() {
+        let selected = table.selectedRecords
+        let show = isDetailsOpen && model.isShowingTable && selected.count == 1
+        detailsPanel.isHidden = !show
+        if show, let first = selected.first {
+            detailsPanel.update(record: first, model: model, readLink: hooks.onReadLink)
+        } else {
+            detailsPanel.update(record: nil, model: model, readLink: nil)
+        }
+    }
+
+    private func rebuildFooterActions() {
+        for button in actionButtons { button.removeFromSuperview() }
+        actionButtons.removeAll()
+
+        let selected = table.selectedRecords
+        let actions = model.bottomBarActions(for: selected, detailsOpen: isDetailsOpen, hooks: hooks)
+        let style = FileBrowserStyle(interfaceTheme)
+        for action in actions {
+            let button = FooterActionButton(action: action)
+            button.apply(style)
+            button.onPress = { [weak self] in
+                self?.performBarAction(action.id)
+            }
+            addSubview(button)
+            actionButtons.append(button)
+        }
+        needsLayout = true
+    }
+
+    private func updateFooterTexts() {
+        let selected = table.selectedRecords
+        let style = FileBrowserStyle(interfaceTheme)
+        statusLabel.stringValue = model.footerStatusText(selectedRows: selected)
+        statusLabel.font = selected.isEmpty ? TextStyle.label.font : TextStyle.labelStrong.font
+        statusLabel.textColor = selected.isEmpty ? style.text2.nsColor : style.text.nsColor
+        placeSummaryLabel.stringValue = model.footerPlaceSummary()
+        placeSummaryLabel.textColor = style.text2.nsColor
+        needsLayout = true
+    }
+
+    private func performBarAction(_ id: FileBarActionID) {
+        let selected = table.selectedRecords
+        switch id {
+        case .download:
+            downloadSelected()
+        case .quickLook:
+            triggerQuickLookOrDetails()
+        case .rename:
+            if let first = selected.first { hooks.onRename?(model.state.url, first.entry) }
+        case .move:
+            hooks.onMove?(model.state.url, selected.map(\.entry))
+        case .trash:
+            hooks.onTrash?(model.state.url, selected.map(\.entry))
+        case .delete:
+            hooks.onDelete?(model.state.url, selected.map(\.entry))
+        case .details:
+            toggleDetails()
+        }
+    }
+
+    // MARK: - Actions
+
+    @objc private func searchCommitted() {
+        let query = searchField.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return }
+        hooks.onRecursiveSearch?(model.state.url, query)
+    }
+
+    private func openSelected(inNewTab: Bool) {
+        guard let place = model.place else { return }
+        let selected = table.selectedRecords
+        guard !selected.isEmpty else { return }
+        if !inNewTab, selected.count == 1, let first = selected.first,
+            let url = place.entryURL(for: first.entry, in: model.state.url)
+        {
+            hooks.onOpen?(url, false)
+            return
+        }
+        for (index, record) in selected.enumerated() {
+            guard let url = place.entryURL(for: record.entry, in: model.state.url) else { continue }
+            hooks.onOpen?(url, inNewTab || index > 0)
+        }
+    }
+
+    private func downloadSelected() {
+        guard let place = model.place, place.offers.contains(.download) else { return }
+        let urls = table.selectedRecords.compactMap { record -> URL? in
+            guard record.entry.kind != .directory else { return nil }
+            return place.entryURL(for: record.entry, in: model.state.url)
+        }
+        guard !urls.isEmpty else { return }
+        hooks.onDownload?(urls)
+    }
+
+    private func triggerQuickLookOrDetails() {
+        guard let place = model.place else { return }
+        let selected = table.selectedRecords
+        guard !selected.isEmpty else { return }
+        if place.offers.contains(.quickLook) {
+            let urls = selected.compactMap { place.entryURL(for: $0.entry, in: model.state.url) }
+            quickLook.toggle(urls: urls)
+        } else if selected.count == 1 {
+            toggleDetails()
+        }
+    }
+
+    private func copySelectedOrFolderLocation() {
+        guard let place = model.place else { return }
+        let selected = table.selectedRecords
+        let values: [String]
+        if selected.isEmpty {
+            values = [place.copyLocationValue(for: model.state.url)]
+        } else {
+            values = selected.compactMap {
+                place.entryURL(for: $0.entry, in: model.state.url).map(place.copyLocationValue(for:))
+            }
+        }
+        guard !values.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(values.joined(separator: "\n"), forType: .string)
+    }
+
+    private func revealInFinder(_ urls: [URL]) {
+        guard model.place?.offers.contains(.revealInFinder) == true, !urls.isEmpty else { return }
+        NSWorkspace.shared.activateFileViewerSelecting(urls)
+    }
+
+    private func openInTerminal(_ folderURL: URL) {
+        guard model.place?.offers.contains(.openInTerminal) == true else { return }
+        let terminalURL = URL(fileURLWithPath: "/System/Applications/Utilities/Terminal.app")
+        let config = NSWorkspace.OpenConfiguration()
+        NSWorkspace.shared.open([folderURL], withApplicationAt: terminalURL, configuration: config)
+    }
+
+    // MARK: - Menus (Item Context Menu & Folder `…` Menu)
+
+    /// Builds menu elements for the folder `…` menu (testable directly).
+    func folderMenuElements() -> [MenuElement] {
+        guard let place = model.place else { return [] }
+        let url = model.state.url
+        var elements: [MenuElement] = []
+        var nextID = 0
+        func makeItem(
+            _ title: String,
+            shortcut: String? = nil,
+            trailing: String? = nil,
+            checked: Bool = false,
+            enabled: Bool = true,
+            id: String,
+            action: (@MainActor () -> Void)? = nil
+        ) -> MenuElement {
+            defer { nextID += 1 }
+            return .item(
+                MenuItem(
+                    id: nextID,
+                    title: title,
+                    trailing: trailing,
+                    shortcut: shortcut,
+                    isChecked: checked,
+                    isEnabled: enabled,
+                    identifier: "file-folder-menu.\(id)",
+                    action: action
+                )
+            )
+        }
+
+        // Group 1: creation / upload / paste
+        let newFolderVerdict = model.verdict(for: .newFolder, on: nil)
+        if newFolderVerdict.isShownInMenu {
+            if case .refused = newFolderVerdict {
+                elements.append(
+                    makeItem("New folder", trailing: "Not allowed", enabled: false, id: "new-folder")
+                )
+            } else if let onNewFolder = hooks.onNewFolder {
+                elements.append(
+                    makeItem("New folder", shortcut: "⇧⌘N", id: "new-folder") { onNewFolder(url) }
+                )
+            }
+        }
+        if let onPaste = hooks.onPaste, place.isLocal {
+            elements.append(makeItem("Paste", shortcut: "⌘V", id: "paste") { onPaste(url) })
+        }
+        if !place.isLocal {
+            let uploadVerdict = model.verdict(for: .upload, on: nil)
+            if uploadVerdict.isShownInMenu {
+                if case .refused = uploadVerdict {
+                    elements.append(
+                        makeItem("Upload files…", trailing: "Not allowed", enabled: false, id: "upload")
+                    )
+                } else if let onUpload = hooks.onUploadFiles {
+                    elements.append(
+                        makeItem("Upload files…", shortcut: "⌘U", id: "upload") { onUpload(url) }
+                    )
+                }
+            }
+        }
+        if !elements.isEmpty { elements.append(.separator) }
+
+        // Group 2: view & copy
+        elements.append(
+            makeItem(
+                "Show hidden files",
+                shortcut: "⇧⌘.",
+                checked: model.showsHiddenFiles,
+                id: "show-hidden"
+            ) { [weak self] in
+                self?.toggleHiddenFiles()
+            }
+        )
+        elements.append(
+            makeItem(place.copyLocationLabel, shortcut: "⌥⌘C", id: "copy-location") { [weak self] in
+                guard let self else { return }
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(place.copyLocationValue(for: url), forType: .string)
+            }
+        )
+
+        // Group 3: place-specific capabilities (Finder/Terminal vs Switch Account/Disconnect)
+        var tail: [MenuElement] = []
+        if place.offers.contains(.revealInFinder) {
+            tail.append(
+                makeItem("Show in Finder", id: "show-in-finder") { [weak self] in
+                    self?.revealInFinder([url])
+                }
+            )
+        }
+        if place.offers.contains(.openInTerminal) {
+            tail.append(
+                makeItem("Open in Terminal", id: "open-in-terminal") { [weak self] in
+                    self?.openInTerminal(url)
+                }
+            )
+        }
+        if !place.isLocal {
+            tail.append(
+                makeItem("Log in as someone else…", id: "switch-account") { [weak self] in
+                    self?.hooks.onSwitchAccount?(url)
+                }
+            )
+            tail.append(
+                makeItem("Disconnect", id: "disconnect") { [weak self] in
+                    self?.hooks.onDisconnect?(url)
+                }
+            )
+        }
+        if !tail.isEmpty {
+            elements.append(.separator)
+            elements.append(contentsOf: tail)
+        }
+        return elements
+    }
+
+    /// Builds context menu elements for the currently selected item(s), honoring the 4-rule verdict table.
+    func itemMenuElements(for selected: [FileEntryRecord]) -> [MenuElement] {
+        guard let place = model.place, !selected.isEmpty else { return [] }
+        let single = selected.count == 1 ? selected[0] : nil
+        let urls = selected.compactMap { place.entryURL(for: $0.entry, in: model.state.url) }
+        var elements: [MenuElement] = []
+        var nextID = 0
+        func makeItem(
+            _ title: String,
+            shortcut: String? = nil,
+            trailing: String? = nil,
+            enabled: Bool = true,
+            submenu: [MenuElement]? = nil,
+            id: String,
+            action: (@MainActor () -> Void)? = nil
+        ) -> MenuElement {
+            defer { nextID += 1 }
+            return .item(
+                MenuItem(
+                    id: nextID,
+                    title: title,
+                    trailing: trailing,
+                    shortcut: shortcut,
+                    isEnabled: enabled,
+                    submenu: submenu,
+                    identifier: "file-item-menu.\(id)",
+                    action: action
+                )
+            )
+        }
+
+        // Open / Open in new tab
+        let openVerdict = single.map { model.verdict(for: .open, on: $0.entry) } ?? .allowed
+        if openVerdict.isShownInMenu {
+            let canOpen = openVerdict.isUsable
+            elements.append(
+                makeItem(
+                    "Open",
+                    shortcut: canOpen ? "↩" : nil,
+                    trailing: canOpen ? nil : "Not allowed",
+                    enabled: canOpen,
+                    id: "open"
+                ) { [weak self] in
+                    self?.openSelected(inNewTab: false)
+                }
+            )
+            elements.append(
+                makeItem(
+                    "Open in new tab",
+                    shortcut: canOpen ? "⌘↩" : nil,
+                    trailing: canOpen ? nil : "Not allowed",
+                    enabled: canOpen,
+                    id: "open-new-tab"
+                ) { [weak self] in
+                    self?.openSelected(inNewTab: true)
+                }
+            )
+        }
+
+        // Open with (only when place offers .openWith and a single local file is selected)
+        if place.offers.contains(.openWith), let single, single.entry.kind != .directory,
+            let fileURL = place.entryURL(for: single.entry, in: model.state.url)
+        {
+            let apps = openWithSubmenu(for: fileURL, nextID: &nextID)
+            if !apps.isEmpty {
+                elements.append(makeItem("Open with", submenu: apps, id: "open-with"))
+            }
+        }
+
+        // Quick Look (only when place offers .quickLook)
+        if place.offers.contains(.quickLook) {
+            elements.append(
+                makeItem("Quick Look", shortcut: "Space", id: "quick-look") { [weak self] in
+                    self?.triggerQuickLookOrDetails()
+                }
+            )
+        }
+
+        // Download (only when place offers .download)
+        if place.offers.contains(.download), selected.contains(where: { $0.entry.kind != .directory }) {
+            let dlVerdict = single.map { model.verdict(for: .download, on: $0.entry) } ?? .allowed
+            if dlVerdict.isShownInMenu {
+                let canDownload = dlVerdict.isUsable
+                elements.append(
+                    makeItem(
+                        "Download",
+                        shortcut: canDownload ? "⌥⌘↓" : nil,
+                        trailing: canDownload ? nil : "Not allowed",
+                        enabled: canDownload,
+                        id: "download"
+                    ) { [weak self] in
+                        self?.downloadSelected()
+                    }
+                )
+            }
+        }
+
+        // Mutation section (shows refused actions greyed out with "Not allowed", and enabled actions when hooked)
+        var mutationItems: [MenuElement] = []
+        if let single, single.entry.kind != .directory, !place.isLocal {
+            let replaceVerdict = model.verdict(for: .upload, on: single.entry)
+            if case .refused = replaceVerdict {
+                mutationItems.append(
+                    makeItem("Replace…", trailing: "Not allowed", enabled: false, id: "replace")
+                )
+            } else if replaceVerdict.isUsable, let onReplace = hooks.onReplace {
+                mutationItems.append(
+                    makeItem("Replace…", id: "replace") { onReplace(self.model.state.url, single.entry) }
+                )
+            }
+        }
+        if let single {
+            let renameVerdict = model.verdict(for: .rename, on: single.entry)
+            if case .refused = renameVerdict {
+                mutationItems.append(
+                    makeItem("Rename", trailing: "Not allowed", enabled: false, id: "rename")
+                )
+            } else if renameVerdict.isUsable, let onRename = hooks.onRename {
+                mutationItems.append(
+                    makeItem("Rename", id: "rename") { onRename(self.model.state.url, single.entry) }
+                )
+            }
+        }
+        let moveVerdict = single.map { model.verdict(for: .move, on: $0.entry) } ?? model.verdict(for: .move)
+        if case .refused = moveVerdict {
+            mutationItems.append(makeItem("Move to…", trailing: "Not allowed", enabled: false, id: "move"))
+        } else if moveVerdict.isUsable, let onMove = hooks.onMove {
+            mutationItems.append(
+                makeItem("Move to…", id: "move") { onMove(self.model.state.url, selected.map(\.entry)) }
+            )
+        }
+        let dupVerdict = single.map { model.verdict(for: .duplicate, on: $0.entry) } ?? .unknown
+        if dupVerdict.isUsable, let onDup = hooks.onDuplicate {
+            mutationItems.append(
+                makeItem("Duplicate", id: "duplicate") { onDup(self.model.state.url, selected.map(\.entry)) }
+            )
+        }
+        if place.offers.contains(.trash) {
+            let trashVerdict = single.map { model.verdict(for: .trash, on: $0.entry) } ?? .unknown
+            if case .refused = trashVerdict {
+                mutationItems.append(
+                    makeItem("Move to Trash", trailing: "Not allowed", enabled: false, id: "trash")
+                )
+            } else if trashVerdict.isUsable, let onTrash = hooks.onTrash {
+                mutationItems.append(
+                    makeItem("Move to Trash", shortcut: "⌘⌫", id: "trash") {
+                        onTrash(self.model.state.url, selected.map(\.entry))
+                    }
+                )
+            }
+        } else if place.offers.contains(.delete) {
+            let delVerdict = single.map { model.verdict(for: .delete, on: $0.entry) } ?? .unknown
+            if case .refused = delVerdict {
+                mutationItems.append(
+                    makeItem("Delete…", trailing: "Not allowed", enabled: false, id: "delete")
+                )
+            } else if delVerdict.isUsable, let onDelete = hooks.onDelete {
+                mutationItems.append(
+                    makeItem("Delete…", shortcut: "⌘⌫", id: "delete") {
+                        onDelete(self.model.state.url, selected.map(\.entry))
+                    }
+                )
+            }
+        }
+        if !mutationItems.isEmpty {
+            elements.append(.separator)
+            elements.append(contentsOf: mutationItems)
+        }
+
+        // Info & system actions
+        elements.append(.separator)
+        elements.append(
+            makeItem(place.copyLocationLabel, shortcut: "⌥⌘C", id: "copy-location") { [weak self] in
+                self?.copySelectedOrFolderLocation()
+            }
+        )
+        if place.offers.contains(.revealInFinder) {
+            elements.append(
+                makeItem("Show in Finder", id: "show-in-finder") { [weak self] in
+                    self?.revealInFinder(urls)
+                }
+            )
+        }
+        if single != nil {
+            elements.append(
+                makeItem("Details", shortcut: "⌘I", id: "details") { [weak self] in
+                    self?.toggleDetails()
+                }
+            )
+        }
+        return elements
+    }
+
+    private func openWithSubmenu(for fileURL: URL, nextID: inout Int) -> [MenuElement] {
+        let appURLs = NSWorkspace.shared.urlsForApplications(toOpen: fileURL)
+        let defaultApp = NSWorkspace.shared.urlForApplication(toOpen: fileURL)
+        var ordered = appURLs
+        if let defaultApp, let idx = ordered.firstIndex(of: defaultApp) {
+            ordered.remove(at: idx)
+            ordered.insert(defaultApp, at: 0)
+        }
+        var items: [MenuElement] = []
+        for appURL in ordered {
+            let name = FileManager.default.displayName(atPath: appURL.path(percentEncoded: false))
+            let title = appURL == defaultApp ? "\(name) (default)" : name
+            let itemID = nextID
+            nextID += 1
+            items.append(
+                .item(
+                    MenuItem(
+                        id: itemID,
+                        title: title,
+                        identifier: "file-open-with.\(KitMenu.slug(name))",
+                        action: {
+                            let config = NSWorkspace.OpenConfiguration()
+                            NSWorkspace.shared.open(
+                                [fileURL],
+                                withApplicationAt: appURL,
+                                configuration: config
+                            )
+                        }
+                    )
+                )
+            )
+        }
+        return items
+    }
+
+    private func toggleFolderMenu() {
+        if let activeMenu, activeMenu.isShown {
+            activeMenu.dismiss()
+            self.activeMenu = nil
+            folderMenuButton.isOn = false
+            return
+        }
+        let elements = folderMenuElements()
+        guard !elements.isEmpty else { return }
+        let popup = PopupMenu(elements, label: "Folder")
+        popup.automationIdentifier = "file-folder-menu-popup"
+        popup.onDismiss = { [weak self, weak popup] in
+            guard let self, self.activeMenu === popup else { return }
+            self.activeMenu = nil
+            self.folderMenuButton.isOn = false
+        }
+        activeMenu = popup
+        folderMenuButton.isOn = true
+        popup.show(relativeTo: folderMenuButton, alignment: .end)
+    }
+
+    private func showItemContextMenu(row: Int, event: NSEvent?) {
+        activeMenu?.dismiss()
+        let selected = table.selectedRecords
+        guard !selected.isEmpty else { return }
+        let elements = itemMenuElements(for: selected)
+        guard !elements.isEmpty else { return }
+        let title = selected.count == 1 ? selected[0].displayName : "\(selected.count) items"
+        let popup = PopupMenu(elements, label: title)
+        popup.automationIdentifier = "file-item-menu-popup"
+        popup.onDismiss = { [weak self, weak popup] in
+            guard let self, self.activeMenu === popup else { return }
+            self.activeMenu = nil
+        }
+        activeMenu = popup
+        let point =
+            event.map { convert($0.locationInWindow, from: nil) }
+            ?? NSPoint(x: 80, y: FileBrowserStyle.headerHeight + 48)
+        popup.show(at: point, in: self)
+    }
+
+    // MARK: - Layout & Theme
+
+    override func layout() {
+        super.layout()
+        let width = bounds.width
+        let height = bounds.height
+
+        headerBorder.frame = CGRect(x: 0, y: 0, width: width, height: 1)
+
+        // Header right-to-left: folderMenuButton, searchField, then chips + breadcrumbs on the left.
+        let headerY: CGFloat = 0
+        let menuSize: CGFloat = 28
+        let menuX = max(14, width - 12 - menuSize)
+        folderMenuButton.frame = CGRect(
+            x: menuX,
+            y: headerY + ((FileBrowserStyle.headerHeight - menuSize) / 2).rounded(),
+            width: menuSize,
+            height: menuSize
+        )
+
+        let searchW = min(
+            FileBrowserStyle.searchWidth,
+            max(FileBrowserStyle.searchMinimumWidth, width * 0.25)
+        )
+        let searchX = max(14, folderMenuButton.frame.minX - 10 - searchW)
+        searchField.frame = CGRect(
+            x: searchX,
+            y: headerY + ((FileBrowserStyle.headerHeight - FileBrowserStyle.searchHeight) / 2).rounded(),
+            width: searchW,
+            height: FileBrowserStyle.searchHeight
+        )
+
+        // Compute chips total width so breadcrumbs stay cleanly inside the remaining space.
+        var chipsTotalWidth: CGFloat = 0
+        for chip in chipViews {
+            chipsTotalWidth += chip.intrinsicContentSize.width + 8
+        }
+        let maxBreadcrumbsWidth = max(60, searchX - 14 - 10 - chipsTotalWidth)
+        layoutBreadcrumbs(maxWidth: maxBreadcrumbsWidth)
+
+        var chipX = breadcrumbBar.frame.maxX + 10
+        for chip in chipViews {
+            let size = chip.intrinsicContentSize
+            chip.frame = CGRect(
+                x: chipX,
+                y: headerY + ((FileBrowserStyle.headerHeight - size.height) / 2).rounded(),
+                width: size.width,
+                height: size.height
+            )
+            chipX += size.width + 8
+        }
+
+        // Body top starts after header (+ optional banner).
+        var bodyTop = FileBrowserStyle.headerHeight
+        if !bannerView.isHidden {
+            let bannerHeight: CGFloat = 44
+            bannerView.frame = CGRect(
+                x: 14,
+                y: bodyTop,
+                width: max(0, width - 28),
+                height: bannerHeight
+            )
+            bodyTop += bannerHeight + 10
+        }
+
+        let footerTop = max(bodyTop, height - FileBrowserStyle.footerHeight)
+        let bodyHeight = max(0, footerTop - bodyTop)
+
+        let detailsW: CGFloat = detailsPanel.isHidden ? 0 : min(FileBrowserStyle.detailsWidth, width * 0.4)
+        let mainW = max(0, width - detailsW)
+
+        table.frame = CGRect(x: 0, y: bodyTop, width: mainW, height: bodyHeight)
+        stateView.frame = CGRect(x: 0, y: bodyTop, width: mainW, height: bodyHeight)
+        if !detailsPanel.isHidden {
+            detailsPanel.frame = CGRect(x: mainW, y: bodyTop, width: detailsW, height: bodyHeight)
+        }
+
+        // Footer
+        footerDivider.frame = CGRect(x: 0, y: footerTop, width: width, height: 1)
+        let footerCenterY = footerTop + (FileBrowserStyle.footerHeight / 2)
+
+        let statusSize = statusLabel.intrinsicContentSize
+        let statusHeight = ceil(statusSize.height)
+        statusLabel.frame = CGRect(
+            x: 18,
+            y: (footerCenterY - statusHeight / 2).rounded(),
+            width: ceil(statusSize.width) + 2,
+            height: statusHeight
+        )
+
+        var actionX = statusLabel.frame.maxX + (statusLabel.stringValue.isEmpty ? 0 : 12)
+        for button in actionButtons {
+            let size = button.intrinsicContentSize
+            button.frame = CGRect(
+                x: actionX,
+                y: (footerCenterY - size.height / 2).rounded(),
+                width: size.width,
+                height: size.height
+            )
+            actionX += size.width + 4
+        }
+
+        let summaryWidth = max(0, width - 18 - actionX - 12)
+        let summaryHeight = ceil(placeSummaryLabel.intrinsicContentSize.height)
+        placeSummaryLabel.frame = CGRect(
+            x: actionX + 12,
+            y: (footerCenterY - summaryHeight / 2).rounded(),
+            width: summaryWidth,
+            height: summaryHeight
+        )
+    }
+
+    private func layoutBreadcrumbs(maxWidth: CGFloat) {
+        let h = FileBrowserStyle.crumbHeight
+        var x: CGFloat = 0
+        var sepIndex = 0
+        for (index, button) in crumbButtons.enumerated() {
+            if index > 0, sepIndex < crumbSeparators.count {
+                let sep = crumbSeparators[sepIndex]
+                sep.frame = CGRect(x: x + 1, y: ((h - 12) / 2).rounded(), width: 12, height: 12)
+                x += 14
+                sepIndex += 1
+            }
+            let natural = button.intrinsicContentSize.width
+            button.frame = CGRect(x: x, y: 0, width: natural, height: h)
+            x += natural
+        }
+        // If breadcrumbs overflow maxWidth, scale down non-last crumbs gracefully so the current folder stays visible.
+        if x > maxWidth, crumbButtons.count > 1 {
+            let overflow = x - maxWidth
+            let shrinkable = crumbButtons.dropLast()
+            let perItem = (overflow / CGFloat(shrinkable.count)).rounded(.up)
+            var rx: CGFloat = 0
+            var sIdx = 0
+            for (index, button) in crumbButtons.enumerated() {
+                if index > 0, sIdx < crumbSeparators.count {
+                    crumbSeparators[sIdx].frame = CGRect(
+                        x: rx + 1,
+                        y: ((h - 12) / 2).rounded(),
+                        width: 12,
+                        height: 12
+                    )
+                    rx += 14
+                    sIdx += 1
+                }
+                let natural = button.intrinsicContentSize.width
+                let w = index == crumbButtons.count - 1 ? natural : max(44, natural - perItem)
+                button.frame = CGRect(x: rx, y: 0, width: w, height: h)
+                rx += w
+            }
+            x = min(rx, maxWidth)
+        }
+        breadcrumbBar.frame = CGRect(
+            x: 14,
+            y: ((FileBrowserStyle.headerHeight - h) / 2).rounded(),
+            width: min(x, maxWidth),
+            height: h
+        )
+    }
+
+    override func refresh() {
+        let style = FileBrowserStyle(interfaceTheme)
+        layer?.backgroundColor = style.page.cgColor
+        headerBorder.backgroundColor = style.border.cgColor
+        footerDivider.backgroundColor = style.border.cgColor
+
+        for button in crumbButtons { button.apply(style) }
+        for sep in crumbSeparators { sep.ink = style.text3 }
+        for chip in chipViews { chip.apply(style) }
+        bannerView.apply(style)
+        table.applyStyle(style)
+        stateView.apply(style)
+        detailsPanel.refresh()
+        for button in actionButtons { button.apply(style) }
+        updateFooterTexts()
+    }
+}
+
+// MARK: - Subcomponents
+
+@MainActor
+private final class BreadcrumbButton: KitControl {
+    private let titleText: String
+    private let isCurrent: Bool
+    private let iconView: IconView?
+    private let label = NSTextField(labelWithString: "")
+
+    override var isFlipped: Bool { true }
+
+    init(title: String, icon: Icon?, isCurrent: Bool) {
+        self.titleText = title
+        self.isCurrent = isCurrent
+        self.iconView = icon.map { IconView($0, side: 15) }
+        super.init(frame: .zero)
+        if let iconView { addSubview(iconView) }
+        label.stringValue = title
+        label.font = isCurrent ? TextStyle.labelStrong.font : TextStyle.body.font
+        label.lineBreakMode = .byTruncatingTail
+        label.cell?.usesSingleLineMode = true
+        label.setAccessibilityElement(false)
+        addSubview(label)
+    }
+
+    override var intrinsicContentSize: NSSize {
+        let iconW: CGFloat = iconView == nil ? 0 : 15 + 7
+        let textW =
+            ceil(label.sizeThatFits(NSSize(width: CGFloat.greatestFiniteMagnitude, height: 24)).width) + 4
+        return NSSize(width: 7 + iconW + textW + 7, height: FileBrowserStyle.crumbHeight)
+    }
+
+    override func layout() {
+        super.layout()
+        var x: CGFloat = 7
+        if let iconView {
+            iconView.frame = CGRect(
+                x: x,
+                y: ((bounds.height - 15) / 2).rounded(),
+                width: 15,
+                height: 15
+            )
+            x += 15 + 7
+        }
+        let lineH = ceil(label.intrinsicContentSize.height)
+        label.frame = CGRect(
+            x: x,
+            y: ((bounds.height - lineH) / 2).rounded(),
+            width: max(0, bounds.width - x - 7),
+            height: lineH
+        )
+    }
+
+    override func refresh() {
+        apply(FileBrowserStyle(interfaceTheme))
+    }
+
+    func apply(_ style: FileBrowserStyle) {
+        let hovered = interaction.contains(.hovered) || interaction.contains(.pressed)
+        layer?.cornerRadius = 6
+        layer?.backgroundColor = (!isCurrent && hovered) ? style.hover.cgColor : NSColor.clear.cgColor
+        let ink = (isCurrent || hovered) ? style.text : style.text2
+        label.textColor = ink.nsColor
+        iconView?.ink = ink
+        setGlow(interaction.contains(.focused) ? interfaceTheme.palette.glow : nil, cornerRadius: 6)
+    }
+
+    override func accessibilityLabel() -> String? { titleText }
+}
+
+@MainActor
+private final class FolderChipView: NSView {
+    private let chip: FileFolderChip
+    private let iconView: IconView
+    private let label = NSTextField(labelWithString: "")
+
+    override var isFlipped: Bool { true }
+
+    init(chip: FileFolderChip) {
+        self.chip = chip
+        self.iconView = IconView(chip.icon, side: 13)
+        self.iconView.lineWidth = 2
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = 6
+        addSubview(iconView)
+        label.stringValue = chip.title
+        label.font = TextStyle.captionStrong.font
+        label.setAccessibilityElement(false)
+        addSubview(label)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.staticText)
+        setAccessibilityLabel(chip.title)
+        setAccessibilityIdentifier(chip.identifier)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(
+            width: 8 + 13 + 5 + ceil(label.intrinsicContentSize.width) + 8,
+            height: FileBrowserStyle.chipHeight
+        )
+    }
+
+    override func layout() {
+        super.layout()
+        iconView.frame = CGRect(x: 8, y: ((bounds.height - 13) / 2).rounded(), width: 13, height: 13)
+        let h = ceil(label.intrinsicContentSize.height)
+        label.frame = CGRect(
+            x: 8 + 13 + 5,
+            y: ((bounds.height - h) / 2).rounded(),
+            width: max(0, bounds.width - 34),
+            height: h
+        )
+    }
+
+    func apply(_ style: FileBrowserStyle) {
+        layer?.backgroundColor = (chip.isWarning ? style.warnBg : style.tile).cgColor
+        let fg = chip.isWarning ? style.warnInk : style.text2
+        iconView.ink = fg
+        label.textColor = fg.nsColor
+    }
+}
+
+@MainActor
+private final class ConnectionLostBannerView: NSView {
+    private let iconView = IconView(.warningMark, side: 16)
+    private let textLabel = NSTextField(labelWithString: "")
+    private let reconnectButton = Button("Reconnect", kind: .secondary, size: .medium)
+    private var titleText = ""
+    private var detailText = ""
+
+    var onReconnect: (() -> Void)?
+
+    override var isFlipped: Bool { true }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.cornerRadius = 10
+        layer?.borderWidth = 1
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityIdentifier("file-connection-lost-banner")
+
+        iconView.lineWidth = 2
+        addSubview(iconView)
+
+        textLabel.lineBreakMode = .byTruncatingTail
+        addSubview(textLabel)
+
+        reconnectButton.setAccessibilityIdentifier("file-banner-reconnect")
+        reconnectButton.onPress = { [weak self] in self?.onReconnect?() }
+        addSubview(reconnectButton)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func configure(title: String, detail: String) {
+        titleText = title
+        detailText = detail
+        setAccessibilityLabel("\(title) \(detail)")
+    }
+
+    func apply(_ style: FileBrowserStyle) {
+        layer?.backgroundColor = style.warnBg.cgColor
+        layer?.borderColor = style.warnRing.cgColor
+        iconView.ink = style.warn
+        let str = NSMutableAttributedString(
+            string: titleText,
+            attributes: [.font: TextStyle.labelStrong.font, .foregroundColor: style.text.nsColor]
+        )
+        if !detailText.isEmpty {
+            str.append(
+                NSAttributedString(
+                    string: " " + detailText,
+                    attributes: [.font: TextStyle.body.font, .foregroundColor: style.text2.nsColor]
+                )
+            )
+        }
+        textLabel.attributedStringValue = str
+    }
+
+    override func layout() {
+        super.layout()
+        iconView.frame = CGRect(x: 12, y: ((bounds.height - 16) / 2).rounded(), width: 16, height: 16)
+        let btnSize = reconnectButton.intrinsicContentSize
+        reconnectButton.frame = CGRect(
+            x: max(36, bounds.width - 8 - btnSize.width),
+            y: ((bounds.height - btnSize.height) / 2).rounded(),
+            width: btnSize.width,
+            height: btnSize.height
+        )
+        let textH = ceil(textLabel.intrinsicContentSize.height)
+        textLabel.frame = CGRect(
+            x: 38,
+            y: ((bounds.height - textH) / 2).rounded(),
+            width: max(0, reconnectButton.frame.minX - 48),
+            height: textH
+        )
+    }
+}
+
+@MainActor
+private final class FooterActionButton: KitControl {
+    private let barAction: FileBarAction
+    private let iconView: IconView
+    private let label = NSTextField(labelWithString: "")
+
+    override var isFlipped: Bool { true }
+
+    init(action: FileBarAction) {
+        self.barAction = action
+        self.iconView = IconView(action.icon, side: 15)
+        super.init(frame: .zero)
+        addSubview(iconView)
+        label.stringValue = action.title
+        label.font = TextStyle.compactStrong.font
+        label.setAccessibilityElement(false)
+        addSubview(label)
+        setAccessibilityIdentifier("file-action-\(action.id.rawValue)")
+    }
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(
+            width: 10 + 15 + 6 + ceil(label.intrinsicContentSize.width) + 10,
+            height: FileBrowserStyle.actionButtonHeight
+        )
+    }
+
+    override func layout() {
+        super.layout()
+        iconView.frame = CGRect(x: 10, y: ((bounds.height - 15) / 2).rounded(), width: 15, height: 15)
+        let h = ceil(label.intrinsicContentSize.height)
+        label.frame = CGRect(
+            x: 10 + 15 + 6,
+            y: ((bounds.height - h) / 2).rounded(),
+            width: max(0, bounds.width - 41),
+            height: h
+        )
+    }
+
+    override func refresh() {
+        apply(FileBrowserStyle(interfaceTheme))
+    }
+
+    func apply(_ style: FileBrowserStyle) {
+        let hovered = interaction.contains(.hovered) || interaction.contains(.pressed)
+        layer?.cornerRadius = 7
+        layer?.backgroundColor = (barAction.isActive || hovered) ? style.hover.cgColor : NSColor.clear.cgColor
+        let fg = barAction.isDestructive ? style.danger : style.text
+        iconView.ink = fg
+        label.textColor = fg.nsColor
+        setGlow(interaction.contains(.focused) ? interfaceTheme.palette.glow : nil, cornerRadius: 7)
+    }
+
+    override func accessibilityLabel() -> String? { barAction.title }
+    override func accessibilityValue() -> Any? { barAction.isActive ? 1 : 0 }
+}
+
+@MainActor
+private final class FolderStateView: NSView {
+    private let iconView = IconView(.folder, side: 36)
+    private let titleLabel = NSTextField(wrappingLabelWithString: "")
+    private let detailLabel = NSTextField(wrappingLabelWithString: "")
+    private let quoteContainer = NSView()
+    private let quoteLabel = NSTextField(labelWithString: "")
+    private var actionButtons: [Button] = []
+
+    var primaryButton: Button? { actionButtons.last }
+
+    override var isFlipped: Bool { true }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityIdentifier("file-state")
+
+        iconView.lineWidth = 1.25
+        addSubview(iconView)
+
+        titleLabel.font = TextStyle.heading.font
+        titleLabel.alignment = .center
+        titleLabel.setAccessibilityIdentifier("file-state-title")
+        addSubview(titleLabel)
+
+        detailLabel.font = TextStyle.body.font
+        detailLabel.alignment = .center
+        detailLabel.setAccessibilityIdentifier("file-state-detail")
+        addSubview(detailLabel)
+
+        quoteContainer.wantsLayer = true
+        quoteContainer.layer?.cornerRadius = 6
+        quoteContainer.isHidden = true
+        addSubview(quoteContainer)
+
+        quoteLabel.font = NSFont.monospacedSystemFont(ofSize: TextStyle.caption.size, weight: .regular)
+        quoteLabel.alignment = .center
+        quoteLabel.setAccessibilityIdentifier("file-state-quote")
+        quoteContainer.addSubview(quoteLabel)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func configure(
+        icon: Icon,
+        title: String,
+        detail: String,
+        quote: String?,
+        actions: [(title: String, isPrimary: Bool, id: String, action: () -> Void)]
+    ) {
+        iconView.icon = icon
+        titleLabel.stringValue = title
+        detailLabel.stringValue = detail
+        setAccessibilityLabel("\(title). \(detail)")
+
+        if let quote, !quote.isEmpty {
+            quoteLabel.stringValue = quote
+            quoteContainer.isHidden = false
+        } else {
+            quoteLabel.stringValue = ""
+            quoteContainer.isHidden = true
+        }
+
+        for button in actionButtons { button.removeFromSuperview() }
+        actionButtons.removeAll()
+        for spec in actions {
+            let button = Button(spec.title, kind: spec.isPrimary ? .primary : .secondary, size: .regular)
+            button.setAccessibilityIdentifier(spec.id)
+            button.onPress = spec.action
+            addSubview(button)
+            actionButtons.append(button)
+        }
+        needsLayout = true
+    }
+
+    func apply(_ style: FileBrowserStyle) {
+        iconView.ink = style.text3
+        titleLabel.textColor = style.text.nsColor
+        detailLabel.textColor = style.text2.nsColor
+        quoteContainer.layer?.backgroundColor = style.tile.cgColor
+        quoteLabel.textColor = style.text2.nsColor
+        for button in actionButtons { button.needsDisplay = true }
+    }
+
+    override func layout() {
+        super.layout()
+        let contentW = min(400, max(200, bounds.width - 48))
+        let titleH = ceil(
+            titleLabel.sizeThatFits(NSSize(width: contentW, height: .greatestFiniteMagnitude)).height
+        )
+        let detailH = ceil(
+            detailLabel.sizeThatFits(NSSize(width: contentW, height: .greatestFiniteMagnitude)).height
+        )
+        let quoteSize = quoteLabel.intrinsicContentSize
+        let quoteH: CGFloat = quoteContainer.isHidden ? 0 : ceil(quoteSize.height) + 12
+        let buttonsH: CGFloat = actionButtons.isEmpty ? 0 : 32
+
+        var totalH: CGFloat = 36 + 16 + titleH + 8 + detailH
+        if quoteH > 0 { totalH += 12 + quoteH }
+        if buttonsH > 0 { totalH += 20 + buttonsH }
+
+        var y = max(24, ((bounds.height - totalH) / 2).rounded())
+        iconView.frame = CGRect(x: ((bounds.width - 36) / 2).rounded(), y: y, width: 36, height: 36)
+        y += 36 + 16
+
+        titleLabel.frame = CGRect(
+            x: ((bounds.width - contentW) / 2).rounded(),
+            y: y,
+            width: contentW,
+            height: titleH
+        )
+        y += titleH + 8
+
+        detailLabel.frame = CGRect(
+            x: ((bounds.width - contentW) / 2).rounded(),
+            y: y,
+            width: contentW,
+            height: detailH
+        )
+        y += detailH
+
+        if quoteH > 0 {
+            y += 12
+            let qW = min(bounds.width - 48, ceil(quoteSize.width) + 20)
+            quoteContainer.frame = CGRect(
+                x: ((bounds.width - qW) / 2).rounded(),
+                y: y,
+                width: qW,
+                height: quoteH
+            )
+            quoteLabel.frame = CGRect(x: 10, y: 6, width: qW - 20, height: quoteH - 12)
+            y += quoteH
+        }
+
+        if !actionButtons.isEmpty {
+            y += 20
+            let widths = actionButtons.map { $0.intrinsicContentSize.width }
+            let totalW = widths.reduce(0, +) + CGFloat(max(0, actionButtons.count - 1)) * 8
+            var bx = ((bounds.width - totalW) / 2).rounded()
+            for (index, button) in actionButtons.enumerated() {
+                button.frame = CGRect(x: bx, y: y, width: widths[index], height: 32)
+                bx += widths[index] + 8
+            }
+        }
+    }
+}

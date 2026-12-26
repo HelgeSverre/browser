@@ -196,11 +196,39 @@ package actor FileServerPool {
         try await withRead(for: address, login: login) { client in
             switch try await client.open(address.path) {
             case .directory(let path, let listing):
-                return (path, listing)
+                let place = FilePlace.server(
+                    address,
+                    account: login.user,
+                    offers: client.capabilities.fileActions,
+                    isEncrypted: address.service != .ftp
+                )
+                let freeSpace: Int64?
+                if client.capabilities.supportsAvailableSpace, client.isUsable {
+                    freeSpace = (try? await client.availableSpace(at: path)) ?? nil
+                } else {
+                    freeSpace = nil
+                }
+                let enriched = listing.enriched(
+                    place: place,
+                    path: path,
+                    freeSpace: freeSpace,
+                    readAt: Date()
+                )
+                return (path, enriched)
             case .file:
                 client.close()
                 throw URLError(.fileIsDirectory)
             }
+        }
+    }
+
+    /// Reads the target of a symbolic link on a server that supports link resolution (e.g., SFTP).
+    package func readLink(
+        at address: FileServerAddress,
+        login: ServerLogin
+    ) async throws -> Data? {
+        try await withRead(for: address, login: login) { client in
+            try await client.readLink(at: address.path)
         }
     }
 

@@ -172,6 +172,68 @@ extension BrowserSession {
         return try await fileServerPool.availableSpace(at: address, login: login)
     }
 
+    /// Downloads a file from a file server directly into `downloadFolder` regardless of media type.
+    package func downloadFileServerFile(at url: URL, to downloadFolder: URL) async throws -> Download? {
+        guard let address = FileServerAddress(url), let place = address.url else { throw URLError(.badURL) }
+        guard let login = login(for: address), let target = address.url(with: login) else {
+            throw LoginRequired(url: place, server: address.server, user: address.user, message: nil)
+        }
+        let response = try await exchange(
+            place,
+            nil,
+            downloadFolder,
+            nil,
+            sending: target,
+            forceDownload: true
+        ).response
+        return response.download
+    }
+
+    /// Reads the target of a symbolic link on a file server on demand (e.g. SFTP `SSH_FXP_READLINK`).
+    package func fileServerReadLink(for url: URL) async throws -> Data? {
+        let (address, login) = try resolvedFileServerLogin(for: url)
+        return try await fileServerPool.readLink(at: address, login: login)
+    }
+
+    /// Closes any kept connection for the server and account associated with `url`.
+    package func disconnectFileServer(for url: URL) async {
+        guard let address = FileServerAddress(url), let login = login(for: address) else { return }
+        await fileServerPool.close(for: address, login: login)
+    }
+
+    /// Clears the in-memory login for `url`'s server and closes its pooled connection, returning a
+    /// `LoginRequired` prompt for the caller to present immediately.
+    @discardableResult
+    package func forgetFileServerLogin(for url: URL) async -> LoginRequired? {
+        guard let address = FileServerAddress(url), let place = address.url else { return nil }
+        if let login = login(for: address) {
+            await fileServerPool.close(for: address, login: login)
+        }
+        logins[address.server] = nil
+        return LoginRequired(url: place, server: address.server, user: nil, message: nil)
+    }
+
+    /// Returns a `FilePlace` describing the server and currently active account for `url`, useful
+    /// when a folder cannot be listed (e.g. permission refused).
+    package func fileServerPlace(for url: URL) async -> FilePlace? {
+        guard let address = FileServerAddress(url) else { return nil }
+        let resolvedLogin = login(for: address)
+        let account = resolvedLogin?.user ?? address.user ?? "anonymous"
+        let cached =
+            if let resolvedLogin {
+                await fileServerPool.cachedCapabilities(for: address, login: resolvedLogin)
+            } else {
+                nil as FileServerCapabilities?
+            }
+        let offers = cached?.fileActions ?? FileServerCapabilities.ftpDefault.fileActions
+        return FilePlace.server(
+            address,
+            account: account,
+            offers: offers,
+            isEncrypted: address.service != .ftp
+        )
+    }
+
     private func resolvedFileServerLogin(for url: URL) throws -> (FileServerAddress, ServerLogin) {
         guard let address = FileServerAddress(url), let place = address.url else { throw URLError(.badURL) }
         guard let login = login(for: address) else {
@@ -212,9 +274,13 @@ extension BrowserSession {
         _ downloadFolder: URL?,
         _ hop: NetworkLog.Hop?,
         over connection: GeminiConnection? = nil,
-        sending target: URL? = nil
+        sending target: URL? = nil,
+        forceDownload: Bool = false
     ) async throws -> ExchangeResult {
         var request = URLRequest(url: target ?? url, cachePolicy: .reloadIgnoringLocalCacheData)
+        if forceDownload {
+            request.setValue("1", forHTTPHeaderField: FileServerProtocol.forceDownloadHeader)
+        }
         hop?.prepare(&request)
         let name = connection?.attach(to: &request)
         defer { name.map { _ = GeminiConnection.remove($0) } }

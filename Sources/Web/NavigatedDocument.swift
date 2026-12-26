@@ -2,6 +2,7 @@ import DOM
 import Foundation
 import HTML
 import Networking
+import UniformTypeIdentifiers
 
 /// HTML §7.5: a navigation response commits a document chosen by its MIME
 /// type. Only `text/html` bytes (or an unlabelled response) reach the HTML
@@ -35,15 +36,11 @@ enum NavigatedDocument {
         {
             return document
         }
-        if let address = FileServerAddress(response.url),
-            let document = FileServerDocument.content(for: response, at: address)
-        {
-            return document
+        if response.url.isFileServerAddress, response.mimeType == "text/plain" {
+            return GopherDocument.text(response.data)
         }
-        if response.url.isFileURL,
-            let document = FileServerDocument.localContent(for: response)
-        {
-            return document
+        if response.url.isFileURL, response.mimeType == "application/octet-stream" {
+            return unsupportedLocalFile(for: response)
         }
         guard let type = response.mimeType?.trimmingCharacters(in: .whitespaces).lowercased()
         else { return nil }
@@ -165,6 +162,39 @@ enum NavigatedDocument {
         document.quirksMode = false
         document.descendants.first(where: { $0.tag == "img" })?
             .setAttribute("src", value: source)
+        return document
+    }
+
+    private static let localFileStyle = Array(
+        "body{font:14px/1.5 -apple-system,sans-serif;margin:24px;max-width:48em}"
+            .appending("h1{font-size:18px;margin:0 0 12px}")
+            .appending("p{margin:6px 0}")
+            .appending("button{margin-top:12px;padding:6px 12px;font:inherit}").utf8
+    )
+
+    /// Minimal description page for a local file whose binary content cannot be rendered in a tab.
+    private static func unsupportedLocalFile(for response: Response) -> Node {
+        let fileName = response.url.lastPathComponent
+        let ext = response.url.pathExtension
+        let kindDescription =
+            ext.isEmpty
+            ? "Binary file"
+            : (UTType(filenameExtension: ext)?.localizedDescription ?? "\(ext.uppercased()) file")
+        let sizeText = Int64(response.data.count).formatted(.byteCount(style: .file))
+        let document = generatedDocument(
+            "<h1></h1><p data-file-kind></p><p data-file-size></p>"
+                + "<button type=\"button\" data-action=\"open-external\">Open in another app</button>",
+            style: localFileStyle,
+            titled: fileName
+        )
+        document.documentCharset = WebTextEncoding.utf8.documentName
+        document.descendants.first { $0.tag == "h1" }?.append(Node(tag: "#text", data: fileName))
+        document.descendants.first { $0["data-file-kind"] != nil }?.append(
+            Node(tag: "#text", data: kindDescription)
+        )
+        document.descendants.first { $0["data-file-size"] != nil }?.append(
+            Node(tag: "#text", data: sizeText)
+        )
         return document
     }
 }
