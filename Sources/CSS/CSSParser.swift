@@ -834,6 +834,12 @@ final class CSSParser {
                 var rule = CSSRule(kind: .fontFeatureValues, selectorText: "", style: nil)
                 rule.fontFeatureValuesRule = value
                 return rule
+            case "@counter-style":
+                guard let value = CSSCounterStyleRuleValue.parse(prelude: prelude, body: String(body))
+                else { return nil }
+                var rule = CSSRule(kind: .counterStyle, selectorText: "", style: nil)
+                rule.counterStyleRule = value
+                return rule
             case "@page":
                 guard let pages = CSSRule.parsePageSelectors(String(prelude.dropFirst(name.count))) else {
                     return nil

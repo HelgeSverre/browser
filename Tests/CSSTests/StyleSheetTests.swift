@@ -2476,6 +2476,12 @@ struct StyleSheetTests {
         #expect(custom["wide-only"] == nil)
         #expect(sheet.resized(to: CGSize(width: 600, height: 400)).counterStyles["wide-only"] != nil)
         #expect(StyleSheet.supportsCondition("at-rule(@counter-style)") == true)
+
+        // CSSOM rule emission for valid @counter-style rules.
+        let cssomRules = StyleSheet.cssRules(in: css, viewportWidth: 400).compactMap(\.counterStyleRule)
+        #expect(cssomRules.contains { $0.name == "CaseTest" && $0.system == "cyclic" })
+        #expect(!cssomRules.contains { $0.name == "none" })
+        #expect(!cssomRules.contains { $0.name == "bad-alpha" })
     }
 
     @Test func nestedLayersInsideStyleRulesAndMediaOrder() {

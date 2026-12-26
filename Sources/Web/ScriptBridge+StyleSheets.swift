@@ -16,6 +16,7 @@ struct RuleInterfaces {
     private let fontFace: JSObject
     private let fontFeatureValues: JSObject
     private let fontFeatureValuesMap: JSObject
+    private let counterStyle: JSObject
     private let page: JSObject
     private let supports: JSObject
     private let layerBlock: JSObject
@@ -87,6 +88,7 @@ struct RuleInterfaces {
             rule: rule,
             mapPrototype: fontFeatureValuesMap
         )
+        counterStyle = Self.installCounterStyleRule(in: context, rule: rule)
         page = context.installHostInterface("CSSPageRule", inheriting: rule) { interface in
             interface.accessor(
                 "selectorText",
@@ -349,6 +351,29 @@ struct RuleInterfaces {
         }
     }
 
+    /// CSS Counter Styles 3 §5.1.
+    private static func installCounterStyleRule(in context: JSContext, rule: JSObject) -> JSObject {
+        context.installHostInterface("CSSCounterStyleRule", inheriting: rule) { interface in
+            for descriptor in CSSCounterStyleRuleValue.Descriptor.allCases {
+                interface.accessor(
+                    descriptor.rawValue,
+                    get: { receiver in
+                        let binding = try RuleBinding.from(receiver, kind: .counterStyle)
+                        guard let value = binding.rule.counterStyleRule else {
+                            throw JSError.type("Expected a CSSCounterStyleRule")
+                        }
+                        return .string(value[descriptor])
+                    },
+                    set: { [weak context] receiver, newValue in
+                        let binding = try RuleBinding.from(receiver, kind: .counterStyle)
+                        guard let text = try context?.string(newValue) else { return }
+                        binding.rule.counterStyleRule?.set(descriptor, to: text)
+                    }
+                )
+            }
+        }
+    }
+
     /// CSS Properties and Values 1 §6.1.
     private static func installPropertyRule(in context: JSContext, rule: JSObject) -> JSObject {
         func definition(_ receiver: JSValue) throws -> CSSPropertyRuleValue {
@@ -585,6 +610,7 @@ struct RuleInterfaces {
         case .nestedDeclarations: declarations
         case .fontFace: fontFace
         case .fontFeatureValues: fontFeatureValues
+        case .counterStyle: counterStyle
         case .page: page
         case .supports: supports
         case .layerBlock: layerBlock
