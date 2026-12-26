@@ -79,14 +79,20 @@ extension Raster {
                 }
 
             case .svgFilter(let graph):
+                let surfaceWidth = width
+                let surfaceHeight = height
                 graph.evaluate(
                     buffer: &buffer,
-                    width: width,
-                    height: height,
+                    width: surfaceWidth,
+                    height: surfaceHeight,
                     surfaceBounds: resolvedSurface,
                     referenceBox: resolvedReference,
                     userOrigin: resolvedReference.origin,
-                    scale: scale
+                    scale: scale,
+                    images: {
+                        graph.embeddedImageLayer(for: $0, width: surfaceWidth, height: surfaceHeight)
+                    },
+                    paint: { graph.embeddedPaintLayer(for: $0, count: count) }
                 )
             }
         }
