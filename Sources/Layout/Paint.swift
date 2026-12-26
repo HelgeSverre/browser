@@ -1316,7 +1316,8 @@ private final class PaintPass {
 
     private func hasInlineContent(_ box: Box) -> Bool {
         !box.lines.isEmpty || !box.interactionFragments.isEmpty || box.isReplaced || box.select != nil
-            || box.usesNativeRange || box.isFileInput || inlineLayers[ObjectIdentifier(box.node)] != nil
+            || box.usesNativeRange || box.isFileInput || box.usesNativeColor
+            || inlineLayers[ObjectIdentifier(box.node)] != nil
     }
 
     private func childContext(
@@ -1787,6 +1788,12 @@ private final class PaintPass {
         }
         if box.usesNativeMeter, !target.isHidden, target.bounds.intersects(target.viewport) {
             box.paintMeter(in: target.space.snapped(target.content), commands: &result.displayList.commands)
+        }
+        if box.usesNativeColor, !target.isHidden, target.bounds.intersects(target.viewport) {
+            box.paintColorInput(
+                in: target.space.snapped(target.content),
+                commands: &result.displayList.commands
+            )
         }
         if let field = box.textGeometry, !target.isHidden {
             paintTextControl(field, in: target)
