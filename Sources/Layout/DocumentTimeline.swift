@@ -2537,7 +2537,8 @@ package final class DocumentTimeline {
             advanceEvents(for: previous, at: time)
         }
 
-        // 1. Resolve transitions against `previous` (only when `previous` has a resolved base style).
+        // 1. Resolve transitions against `previous`, or seed entry transitions from `@starting-style`
+        //    when an element is newly rendered or returning from `display: none` (CSS Transitions 2 §5).
         var transitions: [String: TransitionInstance] = [:]
         if let previous, previous.hasResolvedBaseStyle {
             var candidates = Set<String>()
@@ -2665,6 +2666,55 @@ package final class DocumentTimeline {
                     )
                     let from = fromSample.value ?? beforeBase
                     if let started = rule.start(from: from, to: target, context: context) {
+                        let inst = TransitionInstance(
+                            handle: allocateHandle(),
+                            creationOrder: allocateCreationOrder(),
+                            rule: started,
+                            at: time
+                        )
+                        inst.hasDispatchedRun = true
+                        pendingEvents.append(
+                            .transition(
+                                TransitionLifecycleEvent(
+                                    kind: .run,
+                                    target: node,
+                                    propertyName: started.property,
+                                    elapsedTime: started.startEventElapsedTime(),
+                                    pseudoElement: Self.formatPseudo(key.pseudo)
+                                )
+                            )
+                        )
+                        transitions[prop] = inst
+                    }
+                }
+            }
+        } else if hasTransitionRule && sheet.hasStartingStyle {
+            let starting = sheet.startingStyle(
+                for: node,
+                pseudoElement: key.pseudo,
+                inheriting: parentStyle,
+                rootFontSize: context.rootFontSize
+            )
+            let candidates = Set(
+                style.changedNames(from: starting).filter {
+                    CSSInterpolation.kind(for: $0) != .notAnimatable
+                }
+            )
+            if !candidates.isEmpty {
+                let transitionRules = sheet.cssTransitions(style: style, properties: candidates)
+                for prop in candidates {
+                    guard let rule = transitionRules[prop] else { continue }
+                    let beforeBase = starting[prop] ?? CSSInterpolation.initialValue(for: prop)
+                    let afterBase = style[prop] ?? CSSInterpolation.initialValue(for: prop)
+                    guard
+                        !CSSInterpolation.valuesEqual(
+                            property: prop,
+                            beforeBase,
+                            afterBase,
+                            context: context
+                        )
+                    else { continue }
+                    if let started = rule.start(from: beforeBase, to: afterBase, context: context) {
                         let inst = TransitionInstance(
                             handle: allocateHandle(),
                             creationOrder: allocateCreationOrder(),

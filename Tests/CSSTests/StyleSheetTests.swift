@@ -972,12 +972,12 @@ struct StyleSheetTests {
 
         for rule in [
             "@import", "@namespace", "@layer", "@media", "@MEDIA", "@container", "@supports",
-            "@scope", "@font-face", "@keyframes", "@-webkit-keyframes", "@property",
+            "@scope", "@starting-style", "@font-face", "@keyframes", "@-webkit-keyframes", "@property",
         ] {
             #expect(StyleSheet.supports("at-rule(\(rule))"), "\(rule)")
         }
         for rule in [
-            "@charset", "@page", "@starting-style", "@position-try", "@unknown",
+            "@charset", "@page", "@position-try", "@unknown",
             "media", "@ media", "@media; foo: bar", "@", "\"@media\"", "",
         ] {
             #expect(!StyleSheet.supports("at-rule(\(rule))"), "\(rule)")
@@ -986,7 +986,7 @@ struct StyleSheetTests {
         #expect(StyleSheet.supports("font-format(woff2) and font-tech(variations) and at-rule(@layer)"))
         #expect(StyleSheet.supports("font-format(svg) or at-rule(@container)"))
         #expect(StyleSheet.supports("not (font-format('woff2'))"))
-        #expect(StyleSheet.supports("not at-rule(@starting-style)"))
+        #expect(StyleSheet.supports("not at-rule(@position-try)"))
         #expect(!StyleSheet.supports("font-format(woff2) and at-rule(@page)"))
 
         let sheet = StyleSheet(
@@ -994,7 +994,7 @@ struct StyleSheetTests {
             p { color: red; background-color: white; border-top-style: none; }
             @supports font-format(woff2) and font-tech(variations) { p { color: green; } }
             @supports at-rule(@container) and (not font-tech(palettes)) { p { background-color: blue; } }
-            @supports at-rule(@starting-style) or font-format(embedded-opentype) {
+            @supports at-rule(@position-try) or font-format(embedded-opentype) {
                 p { border-top-style: solid; }
             }
             """,
@@ -2597,6 +2597,53 @@ struct StyleSheetTests {
         #expect(nestedMediaSheet.style(for: anonNode)["color"] == "red")
         #expect(nestedMediaSheet.mediaChanges(at: 10000))
         #expect(nestedMediaSheet.resized(to: 10000).style(for: anonNode)["color"] == "blue")
+    }
+
+    @Test func startingStyleParsesTopLevelAndNestedWithoutAffectingNormalCascade() {
+        let css = """
+            .box { opacity: 1; background-color: blue; }
+            @starting-style { .box { opacity: 0; } }
+            .nested {
+              opacity: 1;
+              @starting-style {
+                opacity: 0.2;
+                margin-left: 10px;
+              }
+            }
+            .media-box { opacity: 1; }
+            @starting-style {
+              @media (min-width: 500px) {
+                .media-box { opacity: 0.3; }
+              }
+            }
+            """
+        let sheet = StyleSheet(css, viewportWidth: 800)
+        #expect(sheet.hasStartingStyle)
+        #expect(StyleSheet.supports("at-rule(@starting-style)"))
+
+        let box = Node(tag: "div", attributes: ["class": "box"])
+        #expect(sheet.style(for: box)["opacity"] == "1")
+        #expect(sheet.startingStyle(for: box)["opacity"] == "0")
+        #expect(sheet.startingStyle(for: box)["background-color"] == "blue")
+
+        let nested = Node(tag: "div", attributes: ["class": "nested"])
+        #expect(sheet.style(for: nested)["opacity"] == "1")
+        #expect(sheet.style(for: nested)["margin-left"] == nil)
+        #expect(sheet.startingStyle(for: nested)["opacity"] == "0.2")
+        #expect(sheet.startingStyle(for: nested)["margin-left"] == "10px")
+
+        // Nested @media inside @starting-style respects viewport width.
+        let mediaBox = Node(tag: "div", attributes: ["class": "media-box"])
+        #expect(sheet.startingStyle(for: mediaBox)["opacity"] == "0.3")
+        let narrow = StyleSheet(css, viewportWidth: 400)
+        #expect(narrow.startingStyle(for: mediaBox)["opacity"] == "1")
+
+        // CSSOM preserves @starting-style rule kind and serializes cleanly.
+        let rules = StyleSheet.cssRules(in: "@starting-style { .box { opacity: 0; } }", viewportWidth: 800)
+        #expect(rules.count == 1)
+        #expect(rules[0].kind == .startingStyle)
+        #expect(rules[0].cssText.hasPrefix("@starting-style {"))
+        #expect(rules[0].children.count == 1)
     }
 }
 
