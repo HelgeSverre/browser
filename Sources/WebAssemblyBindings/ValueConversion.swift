@@ -200,7 +200,10 @@ extension WebAssemblyHost {
             return (reference?.payload as? ExternalValue)?.value ?? .null
         case .function(let function):
             guard let function else { return .null }
-            return try export(.function(function), name: "")
+            return try export(
+                .function(function),
+                name: function.moduleFunctionIndex.map(String.init) ?? ""
+            )
         }
     }
 }
