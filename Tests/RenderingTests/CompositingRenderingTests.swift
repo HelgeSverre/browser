@@ -917,4 +917,72 @@ struct CompositingRenderingTests {
         #expect(isClose(clipped[0], [0, 255, 0]))
         #expect(isClose(clipped[1], [0, 255, 255]))
     }
+
+    @Test(
+        "image(<color>) and cross-fade() render solid colors, fallbacks, and weighted blends",
+        arguments: renderers
+    )
+    func imageFunctionAndCrossFadeRendering(metal: Bool) throws {
+        // 1. image(red)
+        let solid = try colors(
+            "<div></div>",
+            css: "div { width:20px; height:20px; background-image: image(red); }",
+            at: [(10, 10)],
+            metal: metal
+        )
+        #expect(isClose(solid[0], [255, 0, 0]))
+
+        // 2. image(currentColor)
+        let currentColor = try colors(
+            "<div></div>",
+            css:
+                "div { width:20px; height:20px; color: rgb(0, 128, 255); background-image: image(currentColor); }",
+            at: [(10, 10)],
+            metal: metal
+        )
+        #expect(isClose(currentColor[0], [0, 128, 255]))
+
+        // 3. image(url(missing), green) fallback
+        let fallback = try colors(
+            "<div></div>",
+            css:
+                "div { width:20px; height:20px; background-image: image(url(missing.png), rgb(0, 200, 0)); }",
+            at: [(10, 10)],
+            metal: metal
+        )
+        #expect(isClose(fallback[0], [0, 200, 0]))
+
+        // 4. cross-fade(25% image(red), 75% image(blue)) -> (64, 0, 191)
+        let weighted = try colors(
+            "<div></div>",
+            css:
+                "div { width:20px; height:20px; background-image: cross-fade(25% image(red), 75% image(blue)); }",
+            at: [(10, 10)],
+            metal: metal
+        )
+        #expect(isClose(weighted[0], [64, 0, 191], within: 3))
+
+        // 5. Unweighted cross-fade(image(red), image(blue)) -> (128, 0, 128)
+        let equal = try colors(
+            "<div></div>",
+            css: "div { width:20px; height:20px; background-image: cross-fade(image(red), image(blue)); }",
+            at: [(10, 10)],
+            metal: metal
+        )
+        #expect(isClose(equal[0], [128, 0, 128], within: 3))
+
+        // 6. Gradient cross-fade(50% linear-gradient(red, red), 50% linear-gradient(lime, lime)) -> (128, 128, 0)
+        let gradients = try colors(
+            "<div></div>",
+            css: """
+                div {
+                  width: 20px; height: 20px;
+                  background-image: cross-fade(50% linear-gradient(red, red), 50% linear-gradient(rgb(0, 255, 0), rgb(0, 255, 0)));
+                }
+                """,
+            at: [(10, 10)],
+            metal: metal
+        )
+        #expect(isClose(gradients[0], [128, 128, 0], within: 3))
+    }
 }

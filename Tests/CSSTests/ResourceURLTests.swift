@@ -87,4 +87,73 @@ struct ResourceURLTests {
             #expect(CSSImageSet.parse(invalid) == nil)
         }
     }
+
+    @Test("image() and cross-fade() validate syntax strictly and normalize weights")
+    func imageAndCrossFadeValidation() throws {
+        // Valid image() forms.
+        for valid in [
+            "image(red)",
+            "image(currentColor)",
+            "image(ltr red)",
+            #"image(url("a.png"), green)"#,
+            #"image("a.png", rgb(0, 128, 0))"#,
+            "image(url(a.png), url(b.png))",
+        ] {
+            #expect(
+                CSSPropertyValue.normalized(valid, for: "background-image") != nil,
+                "Expected valid: \(valid)"
+            )
+        }
+        // Invalid image() forms.
+        for invalid in [
+            "image()",
+            "image(ltr)",
+            "image(red, )",
+            "image(red, blue)",
+            "image(notacolor)",
+            "image(url(a b))",
+            "image(red",
+        ] {
+            #expect(
+                CSSPropertyValue.normalized(invalid, for: "background-image") == nil,
+                "Expected invalid: \(invalid)"
+            )
+        }
+
+        // Valid cross-fade() forms and weight normalization.
+        let explicit = try #require(CSSCrossFade.parse("cross-fade(25% image(red), 75% image(blue))"))
+        #expect(explicit.normalizedWeights() == [0.25, 0.75])
+
+        let reversed = try #require(CSSCrossFade.parse("cross-fade(red 25%, blue)"))
+        #expect(reversed.normalizedWeights() == [0.25, 0.75])
+
+        let equal = try #require(CSSCrossFade.parse("cross-fade(image(red), image(blue))"))
+        #expect(equal.normalizedWeights() == [0.5, 0.5])
+
+        let overflow = try #require(CSSCrossFade.parse("cross-fade(80% red, 80% blue, green)"))
+        #expect(overflow.normalizedWeights() == [0.5, 0.5, 0.0])
+
+        #expect(
+            CSSPropertyValue.normalized(
+                "cross-fade(40% linear-gradient(red, yellow), 60% rgb(0, 0, 255))",
+                for: "background-image"
+            ) != nil
+        )
+        // Invalid cross-fade() forms.
+        for invalid in [
+            "cross-fade()",
+            "cross-fade(red, )",
+            "cross-fade(-10% red, blue)",
+            "cross-fade(120% red, blue)",
+            "cross-fade(25% 50% red)",
+            "cross-fade(none, red)",
+            "cross-fade(notacolor, red)",
+            "cross-fade(red",
+        ] {
+            #expect(
+                CSSPropertyValue.normalized(invalid, for: "background-image") == nil,
+                "Expected invalid: \(invalid)"
+            )
+        }
+    }
 }
