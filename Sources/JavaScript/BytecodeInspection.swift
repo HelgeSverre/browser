@@ -141,6 +141,10 @@ extension JSBytecode {
                     if Self.value(ofOperand: operand.word)! + count > registerCount {
                         return "word \(word): the window of \(instruction.opcode) ends after the registers"
                     }
+                case .count
+                where instruction.opcode.stopsFunction
+                    && (Int(operand.word) > registerCount || !instruction.keepsOperands):
+                    return "word \(word): \(instruction.opcode) keeps registers behind the last one"
                 case .plan where plans[operand.word].pointee.count != Int(words[word + index]):
                     return "word \(word): the window of \(instruction.opcode) does not fit its plan"
                 default: break
@@ -265,6 +269,31 @@ extension JSBytecode {
         case .writeCache: if writeCaches.index(ofDistance: word) == nil { return "is not a cache" }
         }
         return nil
+    }
+}
+
+extension JSInstruction {
+    /// Whether the operands of an instruction that stops the function are in the registers it keeps.
+    fileprivate var keepsOperands: Bool {
+        guard let live = operands.first(where: { $0.kind == .count })?.word else { return true }
+        return operands.allSatisfy { kind, word in
+            guard let index = JSBytecode.value(ofOperand: word) else { return true }
+            return switch kind {
+            case .update: index < live
+            case .pair: index + 1 < live
+            default: true
+            }
+        }
+    }
+}
+
+extension JSOpcode {
+    /// Whether the function can go on at the instruction after its frame has ended.
+    fileprivate var stopsFunction: Bool {
+        switch self {
+        case .createGenerator, .yield, .yieldStar, .await: true
+        default: false
+        }
     }
 }
 

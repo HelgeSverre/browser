@@ -28,6 +28,8 @@ class JSFunction: JSObject {
         case apply
         /// `Reflect.apply`.
         case reflectApply
+        /// `next` of a generator.
+        case resume
     }
 
     /// A function that a script defines. The caller registers it with the realm of `shapes`.

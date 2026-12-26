@@ -46,6 +46,8 @@ struct JSFrame {
     var caller: JSFramePointer?
     /// The number of evaluated functions below this one.
     var sourceDepth: Int
+    /// The coroutine that the function goes on for. Without the flag `isCoroutine` this has no value.
+    var coroutine: Unmanaged<JSCoroutine>
 
     @inline(__always) var environment: JSScope { JSScope.record(of: scope) }
 }

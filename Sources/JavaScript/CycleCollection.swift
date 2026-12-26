@@ -541,6 +541,7 @@ extension JSObject: JSReferenceHolder {
         case .classElements(let state): graph.visit(record: state)
         case .iteration(let state): graph.visit(record: state)
         case .generator(let state): graph.visit(record: state)
+        case .coroutine(let state): graph.visit(record: state)
         case .regExpIteration(let state): graph.visit(record: state)
         case .collection(let state): graph.visit(record: state)
         case .weakCollection(let state): graph.visit(record: state)
@@ -608,7 +609,11 @@ extension JSPromise: JSReferenceHolder {
 
 extension JSPromiseReaction: JSReferenceHolder {
     func visitReferences(_ graph: inout JSReferenceGraph) {
-        graph.visit(handler)
+        switch handler {
+        case .none: break
+        case .function(let function): graph.visit(function)
+        case .resume(let coroutine): graph.visit(record: coroutine)
+        }
         graph.visit(record: capability)
     }
 }

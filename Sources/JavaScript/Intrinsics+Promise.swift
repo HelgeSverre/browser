@@ -76,6 +76,18 @@ final class JSPromiseCapability {
     }
 }
 
+/// What a promise does when it settles, apart from settling the promise of a capability.
+enum JSReactionHandler {
+    /// The result passes on to the capability.
+    case none
+    case function(JSValue)
+    /// An async function goes on. One reaction serves both ways to settle.
+    case resume(JSCoroutine)
+
+    /// The handler that a script gives to `then`, which can be any value.
+    init(_ value: JSValue) { self = JSInterpreter.isCallable(value) ? .function(value) : .none }
+}
+
 final class JSPromiseReaction {
     enum Kind {
         case fulfill
@@ -83,14 +95,14 @@ final class JSPromiseReaction {
     }
 
     let kind: Kind
-    let handler: JSValue?
+    let handler: JSReactionHandler
     let capability: JSPromiseCapability?
     /// HTML's HostMakeJobCallback keeps the active script for a built-in handler such as `eval`.
     let referrer: JSDynamicImportReferrer?
 
     init(
         kind: Kind,
-        handler: JSValue?,
+        handler: JSReactionHandler,
         capability: JSPromiseCapability?,
         referrer: JSDynamicImportReferrer?
     ) {
@@ -197,6 +209,8 @@ enum JSJob {
     case callback(JSObject, JSValue, [JSValue])
     case hostMicrotask(() throws -> Void)
     case promiseReaction(JSPromiseReaction, JSValue)
+    /// An async function goes on behind an `await`, or throws the value there.
+    case resume(JSCoroutine, JSIteratorOperation, JSValue)
     case promiseResolveThenable(JSObject, JSObject, JSObject, JSDynamicImportReferrer?)
 }
 
@@ -209,6 +223,8 @@ extension JSInterpreter {
             try operation()
         case .promiseReaction(let reaction, let argument):
             try runPromiseReaction(reaction, argument: argument)
+        case .resume(let coroutine, let operation, let value):
+            try settle(coroutine, operation, value)
         case .promiseResolveThenable(let promise, let thenable, let then, let referrer):
             let saved = beginCode(strict: strict, referrer: referrer)
             defer { endCode(saved) }
@@ -329,7 +345,13 @@ extension JSInterpreter {
         if state == .rejected && !slots.isHandled {
             promiseRejectionTracker?(.rejected(promise, reason: result))
         }
-        for reaction in reactions { try enqueuePromiseReaction(reaction, argument: result) }
+        for reaction in reactions {
+            if case .resume(let coroutine) = reaction.handler {
+                try enqueueResumption(of: coroutine, state == .fulfilled ? .next : .throw, result)
+            } else {
+                try enqueuePromiseReaction(reaction, argument: result)
+            }
+        }
     }
 
     func performPromiseThen(_ promise: JSObject, onFulfilled: JSValue, onRejected: JSValue) throws -> JSObject
@@ -358,13 +380,13 @@ extension JSInterpreter {
         let referrer = activeReferrer
         let fulfillReaction = JSPromiseReaction(
             kind: .fulfill,
-            handler: JSInterpreter.isCallable(onFulfilled) ? onFulfilled : nil,
+            handler: JSReactionHandler(onFulfilled),
             capability: capability,
             referrer: referrer
         )
         let rejectReaction = JSPromiseReaction(
             kind: .reject,
-            handler: JSInterpreter.isCallable(onRejected) ? onRejected : nil,
+            handler: JSReactionHandler(onRejected),
             capability: capability,
             referrer: referrer
         )
@@ -381,9 +403,36 @@ extension JSInterpreter {
         slots.isHandled = true
     }
 
+    /// Makes an async function go on when `value` has settled. That takes one job, unless `value` is an
+    /// object with a `then` of its own.
+    func resume(_ coroutine: JSCoroutine, when value: JSValue) throws {
+        guard case .object = value else { return try enqueueResumption(of: coroutine, .next, value) }
+        let promise = try promiseResolve(value)
+        let slots = try requirePromise(.object(promise), "await").slots
+        switch slots.state {
+        case .pending:
+            guard slots.fulfillReactions.count < limits.maximumQueuedJobs else {
+                throw JSError.budgetExceeded("maximumQueuedJobs reached")
+            }
+            let reaction = JSPromiseReaction(
+                kind: .fulfill,
+                handler: .resume(coroutine),
+                capability: nil,
+                referrer: nil
+            )
+            slots.fulfillReactions.append(reaction)
+            slots.rejectReactions.append(reaction)
+        case .fulfilled: try enqueueResumption(of: coroutine, .next, slots.result)
+        case .rejected:
+            try enqueueResumption(of: coroutine, .throw, slots.result)
+            if !slots.isHandled { promiseRejectionTracker?(.handled(promise)) }
+        }
+        slots.isHandled = true
+    }
+
     private func runPromiseReaction(_ reaction: JSPromiseReaction, argument: JSValue) throws {
         let target = reaction.capability?.promise
-        guard let handler = reaction.handler else {
+        guard case .function(let handler) = reaction.handler else {
             guard let target else { return }
             switch reaction.kind {
             case .fulfill: try resolvePromise(target, with: argument)
@@ -731,8 +780,31 @@ extension JSInterpreter {
         {
             return promise
         }
-        let capability = newPromiseCapability()
-        try resolvePromise(capability.promise, with: value)
-        return capability.promise
+        let promise = makePromise()
+        try resolvePromise(promise, with: value)
+        return promise
+    }
+
+    /// Calls `resume` when `value` has settled.
+    func awaitValue<Owner: JSReferenceHolder>(
+        _ value: JSValue,
+        capturing owner: Owner,
+        resume: @escaping (Owner, JSInterpreter, Result<JSValue, Error>) throws -> Void
+    ) throws {
+        let promise = try promiseResolve(value)
+        let fulfill = makeBuiltin("", 1, capturing: owner) { owner, interpreter, arguments in
+            try resume(owner, interpreter, .success(arguments.at(0)))
+            return .undefined
+        }
+        let reject = makeBuiltin("", 1, capturing: owner) { owner, interpreter, arguments in
+            try resume(owner, interpreter, .failure(JSThrow(value: arguments.at(0))))
+            return .undefined
+        }
+        try performPromiseThen(
+            promise,
+            onFulfilled: .object(fulfill),
+            onRejected: .object(reject),
+            capability: nil
+        )
     }
 }

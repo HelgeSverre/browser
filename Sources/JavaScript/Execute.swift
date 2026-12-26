@@ -368,10 +368,7 @@ extension JSInterpreter {
         case .getIterator:
             try getIterator(frame, pc)
             length = 3
-        case .iteratorNext: length = try iteratorNext(frame, pc) ? 4 : Int(pc[3])
-        case .iteratorValue:
-            try iteratorValue(frame, pc)
-            length = 3
+        case .iteratorNext, .iteratorValue: return started(try iteratorNext(frame, pc))
         case .iteratorRest:
             try iteratorRest(frame, pc)
             length = 3
@@ -388,6 +385,30 @@ extension JSInterpreter {
         case .restObject:
             try restObject(frame, pc)
             length = 5
+
+        // MARK: Coroutines
+        // Each of these functions returns no frame if other code goes on.
+        case .createGenerator:
+            guard let caller = try createGenerator(frame, pc) else { return (nil, pc) }
+            return started(caller)
+        case .yield:
+            guard let target = yieldValue(frame, pc) else { return (nil, pc) }
+            return started(target)
+        case .getDelegate:
+            try getDelegate(frame, pc)
+            length = 3
+        case .yieldStar:
+            guard let target = try yieldStar(frame, pc) else { return (nil, pc) }
+            return started(target)
+        case .await:
+            guard let caller = try awaitValue(frame, pc) else { return (nil, pc) }
+            return started(caller)
+        case .returnAsync:
+            guard let caller = try returnFromAsync(frame, pc) else { return (nil, pc) }
+            return started(caller)
+        case .returnGenerator:
+            guard let target = returnFromGenerator(frame, pc) else { return (nil, pc) }
+            return started(target)
 
         // MARK: Completion
         case .return:
@@ -1982,7 +2003,9 @@ private func handler(of opcode: JSOpcode) -> JSHandler {
         .applyElementsTo, .construct,
         .constructWithSpread, .superCall, .superCallWithSpread, .getSuperConstructor, .bindOuterThis,
         .matchPattern, .throw, .getIterator, .iteratorRest,
-        .iteratorClose, .forInStart, .forInNext, .restObject, .getDisposer, .dispose:
+        .iteratorClose, .forInStart, .forInNext, .restObject, .getDisposer, .dispose, .createGenerator,
+        .yield,
+        .getDelegate, .yieldStar, .returnGenerator, .await, .returnAsync:
         runSlowly
     }
 }

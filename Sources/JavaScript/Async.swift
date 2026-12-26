@@ -2066,30 +2066,6 @@ final class JSAsyncExecution: JSReferenceHolder {
     }
 }
 
-extension JSInterpreter {
-    func awaitValue<Owner: JSReferenceHolder>(
-        _ value: JSValue,
-        capturing owner: Owner,
-        resume: @escaping (Owner, JSInterpreter, Result<JSValue, Error>) throws -> Void
-    ) throws {
-        let promise = try promiseResolve(value)
-        let fulfill = makeBuiltin("", 1, capturing: owner) { owner, interpreter, arguments in
-            try resume(owner, interpreter, .success(arguments.at(0)))
-            return .undefined
-        }
-        let reject = makeBuiltin("", 1, capturing: owner) { owner, interpreter, arguments in
-            try resume(owner, interpreter, .failure(JSThrow(value: arguments.at(0))))
-            return .undefined
-        }
-        try performPromiseThen(
-            promise,
-            onFulfilled: .object(fulfill),
-            onRejected: .object(reject),
-            capability: nil
-        )
-    }
-}
-
 /// The pending continuation of an `await`, which its fulfill and reject functions share.
 private final class JSAwaitContinuation: JSReferenceHolder {
     // A temporary iterator may be released while an outstanding request still needs its generator.

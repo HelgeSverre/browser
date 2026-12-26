@@ -119,7 +119,8 @@ struct BytecodeTests {
             case .arguments: 1
             case .jump: length
             case .backJump: -2
-            case .cost, .count: 1
+            // A delegation keeps the two registers of its iterator.
+            case .cost, .count: opcode == .yieldStar ? 2 : 1
             }
         }
         let code = code(

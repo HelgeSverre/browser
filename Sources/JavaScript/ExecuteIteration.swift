@@ -37,6 +37,13 @@ extension JSInterpreter {
                 // A hole takes what the prototypes have for it.
                 return try get(iterator, String(index))
             }
+            if let coroutine = resumable(iterator, registers + 1) {
+                let (value, outcome) = try resume(coroutine, .next, .undefined)
+                if outcome == .value { return value }
+                if outcome == .result, let value = try iteratorStepValue(value) { return value }
+                registers.store(.undefined)
+                return nil
+            }
             let result = try call(registers[1], this: .object(iterator), [])
             if let value = try iteratorStepValue(result) { return value }
             registers.store(.undefined)
@@ -47,19 +54,38 @@ extension JSInterpreter {
         }
     }
 
-    /// Stores the next value. Returns false if there is none.
+    /// Stores the next value of a loop or of an array pattern. Returns the frame to go on in, which is
+    /// that of a generator if it is one that has the value.
     @inline(never)
-    func iteratorNext(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws -> Bool {
-        _ = begin(frame, pc)
-        guard let value = try nextValue(of: register(2, frame, pc)) else { return false }
-        register(1, frame, pc).store(value)
-        return true
+    func iteratorNext(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws -> JSFramePointer {
+        let isLoop = begin(frame, pc) == .iteratorNext
+        let registers = register(2, frame, pc)
+        let target = register(1, frame, pc)
+        if case .object(let iterator) = registers.pointee,
+            let coroutine = resumable(iterator, registers + 1)
+        {
+            do {
+                try step()
+                return try enter(coroutine, .undefined, result: target)
+            } catch {
+                registers.store(.undefined)
+                throw error
+            }
+        }
+        let value = try nextValue(of: registers)
+        if value != nil || !isLoop { target.store(value ?? .undefined) }
+        frame.pointee.instruction = pc + (isLoop ? value == nil ? Int(pc[3]) : 4 : 3)
+        return frame
     }
 
+    /// The iteration that a `yield*` delegates to. Every result object of it reaches the script.
     @inline(never)
-    func iteratorValue(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+    func getDelegate(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
         _ = begin(frame, pc)
-        register(1, frame, pc).store(try nextValue(of: register(2, frame, pc)) ?? .undefined)
+        let registers = register(1, frame, pc)
+        let (iterator, next) = try openIterator(register(2, frame, pc).pointee)
+        (registers + 1).store(next)
+        registers.store(.object(iterator))
     }
 
     @inline(never)

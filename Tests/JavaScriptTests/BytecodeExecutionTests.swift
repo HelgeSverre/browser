@@ -1092,8 +1092,11 @@ struct BytecodeExecutionTests {
             ("class extends Object {}", nil), ("class extends Object { constructor() { super(); } }", nil),
             ("class extends Object { constructor() { const f = () => super(); f(); } }", nil),
             ("class extends Object { constructor() { super(); eval('1'); } }", .directEval),
-            ("async function () {}", .suspends), ("async () => 1", .suspends),
-            ("function* () {}", .suspends), ("async function* () {}", .suspends),
+            ("async function () {}", nil), ("async (a = 1) => { for (const b of await a) await b; }", nil),
+            ("async (a) => { for await (const b of a); }", .suspends),
+            ("async () => { await using a = null; }", .suspends), ("async () => eval('1')", .directEval),
+            ("function* () {}", nil), ("function* (a = 1) { const [b] = yield* a; return b; }", nil),
+            ("function* () { eval('1'); }", .directEval), ("async function* () {}", .suspends),
             ("function () { return eval('1'); }", .directEval),
             ("function () { return () => eval('1'); }", .directEval),
             ("function (o) { with (o) return a; }", .with),
@@ -1395,6 +1398,217 @@ struct BytecodeExecutionTests {
         #expect(try context.interpreter.invoke(evaluated, this: .undefined, []).description == expected)
         #expect(code(of: compiled) != nil)
         #expect(code(of: evaluated) == nil)
+    }
+
+    @Test(
+        "Generators go on where they have stopped in both engines",
+        arguments: [
+            // What each kind of resumption does before the first statement, at a yield and after the end.
+            (
+                "function* g() {E const x = yield 1; log(x); return x * 2; } const i = g(); show(i.next('lost')); show(i.next(4)); show(i.next()); show(i.return(5)); fails(() => i.throw(6));",
+                "1- 4 8+ undefined+ 5+ !6"
+            ),
+            (
+                "function* g() {E log('no'); } const i = g(), k = g(); show(i.return(1)); show(i.next()); fails(() => k.throw(2)); show(k.next());",
+                "1+ undefined+ !2 undefined+"
+            ),
+            // Nested finally blocks, which can stop the generator themselves.
+            (
+                "function* g() {E try { try { yield 1; } finally { log('a'); yield 2; } } finally { log('b'); yield 3; } } const i = g(); show(i.next()); show(i.return(9)); show(i.next()); show(i.next()); show(i.next());",
+                "1- a 2- b 3- 9+ undefined+"
+            ),
+            (
+                "function* g() {E try { try { yield 1; } finally { log('a'); yield 2; } } catch (e) { log('c' + e); throw e + 1; } finally { log('b'); yield 3; } } const i = g(); show(i.next()); show(i.throw(9)); show(i.next()); fails(() => i.next()); show(i.next());",
+                "1- a 2- c9 b 3- !10 undefined+"
+            ),
+            // An error of the engine is the same object after the block has stopped, also with others between.
+            (
+                "function* g() {E try { null.x; } finally { yield 1; } } const a = g(), b = g(); show(a.next()); show(b.next()); try { a.next(); } catch (e) { log(e instanceof TypeError); } try { b.return(4); log('kept'); } catch { log('lost'); }",
+                "1- 1- true kept"
+            ),
+            (
+                "function* g() {E for (const x of [1, 2]) { try { throw x; } catch (e) { try { yield e; } finally { if (x == 1) continue; } } } } for (const x of g()) log(x);",
+                "1 2"
+            ),
+            (
+                "function* g() {E try { yield 1; } finally { return 2; } } const i = g(), k = g(); i.next(); k.next(); show(i.throw(3)); show(k.return(4));",
+                "2+ 2+"
+            ),
+            // Leaving a loop closes its iterator, and a generator that has failed has nothing to close.
+            (
+                "function* g() {E for (const x of source()) yield x; } const i = g(), k = g(); i.next(); k.next(); show(i.return(3)); fails(() => k.throw(4)); for (const x of g()) break; const [a] = g(); log(a);",
+                "closed 3+ closed !4 closed closed 0"
+            ),
+            (
+                "function* g() {E try { yield 1; throw 2; } finally { log('f'); } } fails(() => { for (const x of g()) log(x); }); fails(() => { const [a, b] = g(); }); fails(() => [...g()]); fails(() => new Map(g()));",
+                "1 f !2 f !2 f !2 f !TypeError"
+            ),
+            // A delegate gets every resumption, and its results leave the generator as they are.
+            (
+                "function* h() { try { log(yield 1); yield 2; } finally { log('h'); } return 3; } function* g() {E log(yield* h()); return yield* h(); } const i = g(); show(i.next()); show(i.next('v')); show(i.next()); show(i.return(7)); show(i.next());",
+                "1- v 2- h 3 1- h 7+ undefined+"
+            ),
+            (
+                "function* h() { try { yield 1; } catch (e) { log('h' + e); yield 2; } } function* g() {E yield* h(); yield 3; } const i = g(); i.next(); show(i.throw(8)); show(i.next()); fails(() => i.throw(9)); show(i.next());",
+                "h8 2- 3- !9 undefined+"
+            ),
+            (
+                "function* g() {E return yield* source({next(v) { log('n' + v); return {done: false, get value() { log('read'); return 1; }}; }}); } const i = g(); log('value' in i.next(4)); i.next(5); show(i.return(6)); show(i.next());",
+                "nundefined true n5 closed undefined+ undefined+"
+            ),
+            (
+                "function* g() {E try { yield* source(); } catch (e) { log(e.name); yield 'c'; } } const i = g(); i.next(); show(i.throw(1)); const k = (function* () {E yield* source({return: null}); })(); k.next(); show(k.return(2));",
+                "closed TypeError c- 2+"
+            ),
+            (
+                "function* g(o) {E return yield* source(o); } const i = g({return: v => ({done: false, value: v + 1})}), k = g({throw: v => ({done: true, value: v + 2})}), l = g({return: () => 1}); i.next(); k.next(); l.next(); show(i.return(1)); show(i.next()); show(k.throw(1)); fails(() => l.return(1)); show(l.next());",
+                "2- 1- 3+ !TypeError undefined+"
+            ),
+            (
+                "function* w(n) {E if (n > 0) { yield* w(n - 1); yield n; yield* w(n - 1); } } log([...w(3)].join('')); let s = 0; for (const x of w(5)) s += x; log(s);",
+                "1213121 57"
+            ),
+            // A `return` closes the iterations of patterns that it leaves, the inner ones first.
+            (
+                "const own = (name, value) => source({next: () => ({done: false, value}), return() { log(name); return name == 'bad' ? 1 : {done: true}; }}); function* g() {E const [a, [b = yield 1]] = own('outer', own('inner')); } const i = g(); i.next(); log('m'); show(i.return(2)); const k = (function* () {E [{}[yield 3]] = own('bad'); })(); k.next(); fails(() => k.return(4));",
+                "m inner outer 2+ bad !TypeError"
+            ),
+            // A generator cannot resume itself.
+            (
+                "let i; function* g() {E fails(() => i.next()); fails(() => { for (const x of i); }); fails(() => i.return()); fails(() => { const [a] = i; }); yield 1; } i = g(); show(i.next()); show(i.next());",
+                "!TypeError !TypeError !TypeError !TypeError 1- undefined+"
+            ),
+            // Values and names that are in use at a yield.
+            (
+                "function* g(a, b = a + 1, ...r) {E a += yield [a, b, r]; const o = {a, [yield a]: yield b}; return Math.max(yield o, ...(yield 0)) + `${yield 1}`; } const i = g(1, undefined, 3); log(JSON.stringify(i.next().value)); show(i.next(4)); show(i.next('k')); log(JSON.stringify(i.next(6).value)); i.next(7); i.next([8, 9]); show(i.next('!'));",
+                "[1,2,[3]] 5- 2- {\"a\":5,\"k\":6} 9!+"
+            ),
+            (
+                "function* g() {E const f = []; for (let i = 0; i < 3; i++) { f.push(() => i); yield i; { let i = 'in'; f.push(() => i); yield; } } return f.map(f => f()).join(); } let r; const i = g(); while (!(r = i.next()).done); log(r.value);",
+                "0,in,1,in,2,in"
+            ),
+            (
+                "function* g() {E class A { static [yield 1] = 2; [yield 3]() { return 4; } } undeclaredByTheTest = 1; delete globalThis.undeclaredByTheTest; return A.x + new A().y(); } const i = g(), k = g(); i.next(); i.next('x'); show(i.next('y')); k.next(); show(k.return(5));",
+                "6+ 5+"
+            ),
+            // Parameters run at the call, the statements at the first resumption.
+            (
+                "function* g(a = log('p')) {E log('s'); yield; } const i = g(); log('m'); i.next(); fails(() => (function* (a = (() => { throw 1; })()) {E})());",
+                "p m s !1"
+            ),
+            (
+                "function* g() {E } function* k() {E } k.prototype = 1; log(g() instanceof g); log(Object.getPrototypeOf(k()) === Object.getPrototypeOf(g.prototype)); fails(() => new g()); fails(() => g().next.call({})); const n = g().next; function* two() {E yield 1; yield 2; } const i = two(); show(n.call(i)); show(Reflect.apply(n, i, [])); show(n.apply(i));",
+                "true true !TypeError !TypeError 1- 2- undefined+"
+            ),
+        ]
+    )
+    func generatorRules(body: String, expected: String) throws {
+        #expect(try log(of: body, expected))
+    }
+
+    @Test(
+        "Async functions go on where they have stopped in both engines",
+        arguments: [
+            // The code up to the first await runs at the call, and errors reject the promise.
+            (
+                "async function f(a) {E log('in'); if (a) throw a; } const p = f(); log('out'); f(1).catch(e => log('c' + e)); (async function (a = null.x) {E })().catch(e => log(e.name)); log(p instanceof Promise); p.then(log);",
+                "in out in true c1 TypeError undefined"
+            ),
+            // Each kind of value takes its own number of jobs.
+            (
+                "(async function () {E for (let i = 0; i < 6; i++) { await 0; log(i); } })(); const go = (n, f) => { (async function () {E try { await f(); } catch {} log(n); })(); }; go('v', () => 1); go('p', () => Promise.resolve(1)); go('r', () => Promise.reject(1)); go('t', () => ({then(r) { log('then'); r(); }})); go('a', async function () {E return 1; }); go('q', async function () {E return Promise.resolve(1); }); go('w', async function () {E return await 1; }); Promise.resolve().then(() => log('x')).then(() => log('y')).then(() => log('z'));",
+                "0 v p r then a x 1 t w y 2 q z 3 4 5"
+            ),
+            (
+                "let go; const wait = new Promise(r => go = r); const f = async function (n) {E log(n + await wait); }; f('a'); wait.then(() => log('b')); f('c'); go(1); f('d');",
+                "a1 b c1 d1"
+            ),
+            // Blocks that stop again on the way out.
+            (
+                "const f = async function (v) {E try { try { await 0; if (v) throw v; return 'r'; } finally { await 1; log('a'); } } catch (e) { log(e); return await 'c'; } finally { await 2; log('b'); } }; f().then(log); f('t').then(log);",
+                "a a t b r b c"
+            ),
+            (
+                "(async function () {E for (const x of [1, 2, 3]) { try { await x; if (x == 1) continue; break; } finally { await 0; log(x); } } })(); (async function () {E try { await null.x; } finally { await 0; log('f'); } })().catch(e => log(e.name)); (async function () {E try { throw 1; } finally { await 0; return 2; } })().then(log);",
+                "f 1 TypeError 2 2"
+            ),
+            (
+                "(async function () {E for (const x of source()) { await 0; if (x) throw 'e'; } })().catch(log); (async function () {E for (const x of source()) return await x; })().then(log);",
+                "closed closed 0 e"
+            ),
+            // What is in use at an await.
+            (
+                "(async function (a, ...r) {E a += await (a = 5); const o = {a, [await 'k']: await r}; log(JSON.stringify([o, ...await r, await this, arguments.length]) + `${await 1}${await 2}`); const f = []; for (let i = 0; i < 2; i++) { f.push(() => i); await 0; } log(f.map(f => f())); class A { static [await 's'] = 1; } log(A.s); }).call(true, 1, 2, 3);",
+                "[{\"a\":6,\"k\":[2,3]},2,3,true,3]12 0,1 1"
+            ),
+            // The results of a promise that resolves with itself, of a getter that throws and of a subclass.
+            (
+                "let p; p = (async function () {E await 0; return p; })(); p.catch(e => log(e.name)); (async function () {E try { await {get then() { throw 'g'; }}; } catch (e) { log(e); } class P extends Promise {} log(await P.resolve('s')); return {then: 1}; })().then(v => log(v.then));",
+                "g TypeError s 1"
+            ),
+        ]
+    )
+    func asyncRules(body: String, expected: String) throws {
+        #expect(try log(of: body, expected))
+    }
+
+    @Test("A function of a block becomes the value of its variable where it is declared")
+    func functionsOfBlocks() throws {
+        let context = JSContext()
+        try context.evaluate(
+            """
+            var log = [];
+            (() => { var f = 1; { log.push(typeof f, (() => f)().name); inner(); f = 2; function f() {} } log.push(f); function inner() { log.push(f); } })();
+            [...(function* () { { yield; function g() {} } log.push(typeof g); })()];
+            (async () => { switch (await 1) { case await 1: function h() {} } log.push(typeof h); })();
+            """
+        )
+        try context.performMicrotaskCheckpoint()
+        #expect(try context.evaluate("log.join()").description == "function,f,1,2,function,function")
+    }
+
+    @Test("An error that a script cannot observe ends a generator and an async function without their blocks")
+    func hiddenErrorsEndCoroutines() throws {
+        let context = JSContext(limits: .init(maximumSteps: 10_000))
+        try context.evaluate(
+            """
+            var log = [];
+            function* spin() { try { yield 1; for (;;); } finally { log.push('finally'); } }
+            async function turn() { try { await 1; for (;;); } finally { log.push('finally'); } }
+            var stream = spin(); stream.next();
+            """
+        )
+        #expect(throws: JSError.budgetExceeded("maximumSteps reached")) {
+            try context.evaluate("for (const item of stream);")
+        }
+        #expect(try context.evaluate("stream.next().done + ' ' + log.length").description == "true 0")
+        try context.evaluate("turn().then(() => log.push('then'), () => log.push('catch'));")
+        let checkpoint = try context.performMicrotaskCheckpoint()
+        #expect(checkpoint.uncaughtErrors == [.budgetExceeded("maximumSteps reached")])
+        #expect(try context.evaluate("log.length").description == "0")
+    }
+
+    /// Runs statements twice: with the functions as bytecode, and with a direct eval in place of each `E`,
+    /// which leaves the function to the evaluator of the syntax tree.
+    private func log(of body: String, _ expected: String) throws -> Bool {
+        let helpers = """
+            const lines = [], log = v => { lines.push(String(v)); };
+            const show = r => log(r.value + (r.done ? '+' : '-'));
+            const fails = f => { try { f(); log('no error'); } catch (e) { log('!' + (e?.name ?? e)); } };
+            const source = o => ({
+                n: 0, [Symbol.iterator]() { return this; }, next() { return {done: false, value: this.n++}; },
+                return() { log('closed'); return {done: true}; }, ...o,
+            });
+            """
+        return try ["", "eval('');"].allSatisfy { statement in
+            let context = JSContext()
+            let code = body.replacingOccurrences(of: "{E", with: "{" + statement)
+            try context.evaluate("\(helpers) (() => { \(code) })()")
+            try context.performMicrotaskCheckpoint()
+            let found = try context.evaluate("lines.join(' ')").description
+            if found != expected { Issue.record("found \(found)") }
+            return found == expected
+        }
     }
 
     @Test("Long chains of members, calls and assignments compile without nesting")

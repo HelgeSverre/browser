@@ -91,6 +91,7 @@ final class JSInterpreter {
         /// long as none of them has a `return`.
         var returnlessIterators: (receiver: UInt32, hops: JSShapeHops) = (.max, (0, 0, 0, 0, 0))
         var constructorPrototype = JSRememberedSlot()
+        var generatorPrototype = JSRememberedSlot()
         var frameStack = JSFrameStack()
         var bindingEpoch: UInt64 = 0
         /// The innermost compiled function.
@@ -129,6 +130,8 @@ final class JSInterpreter {
     /// The errors that have entered `finally` blocks of bytecode that are still running, the outermost
     /// first.
     var pendingErrors: [PendingError] = []
+    /// What the coroutine that has just handed a value to other code has done.
+    var deliveredOutcome = JSCoroutine.Outcome.returned
     var activations = 0
     var callDepth: Int {
         @inline(__always) get { executionState.pointee.callDepth }
@@ -650,6 +653,14 @@ final class JSInterpreter {
 
     func enqueuePromiseReaction(_ reaction: JSPromiseReaction, argument: JSValue) throws {
         try enqueueJob(.promiseReaction(reaction, argument))
+    }
+
+    func enqueueResumption(
+        of coroutine: JSCoroutine,
+        _ operation: JSIteratorOperation,
+        _ value: JSValue
+    ) throws {
+        try enqueueJob(.resume(coroutine, operation, value))
     }
 
     func enqueuePromiseResolveThenable(_ promise: JSObject, thenable: JSObject, then: JSObject) throws {
@@ -2026,6 +2037,9 @@ final class JSInterpreter {
         _ arguments: [JSValue]
     ) throws -> JSValue {
         if node.isAsync && !node.isGenerator {
+            if !closure.hasWith, let code = try compiledCode(for: node) {
+                return try run(code, function, this: this, arguments, newTarget: nil)
+            }
             return .object(
                 try startAsyncUser(node, closure: closure, function: function, this: this, arguments)
             )

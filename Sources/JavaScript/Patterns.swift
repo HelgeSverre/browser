@@ -234,6 +234,13 @@ extension JSInterpreter {
     func iteratorStep(_ record: JSIteratorRecord) throws -> JSValue? {
         do {
             try step()
+            if case .object(let next) = record.next, let coroutine = resumable(record.iterator, next) {
+                let (value, outcome) = try resume(coroutine, .next, .undefined)
+                if outcome == .value { return value }
+                if outcome == .result, let value = try iteratorStepValue(value) { return value }
+                record.done = true
+                return nil
+            }
             let value = try iteratorStepValue(call(record.next, this: .object(record.iterator), []))
             if value == nil { record.done = true }
             return value

@@ -271,6 +271,27 @@ enum JSOpcode: UInt8, CaseIterable {
     /// An object with the enumerable properties of a value, except those whose keys are in a window.
     case restObject
 
+    // MARK: Coroutines
+    // Each instruction that stops the function names the first register that has only temporaries which
+    // nothing reads again.
+    /// Stops a generator function in front of its statements and returns the generator to the caller.
+    case createGenerator
+    /// Stops the generator and hands the value of the register over. The register gets the value that the
+    /// generator is resumed with. For `next` it goes on at the jump, for `return` behind this
+    /// instruction, where it leaves its statements, and `throw` throws the value here.
+    case yield
+    /// The iteration that a `yield*` delegates to, which is never an array.
+    case getDelegate
+    /// Resumes the iterator of a delegation and stops the generator with its result. It runs again each
+    /// time that the generator is resumed. After the last result it goes on as `yield` does.
+    case yieldStar
+    case returnGenerator
+    /// Stops an async function until the value of the register has settled. The register gets the result,
+    /// or the instruction throws the reason of a rejection. The first `await` returns to the caller.
+    case await
+    /// Resolves the promise of an async function.
+    case returnAsync
+
     // MARK: Completion
     case `return`
     case `throw`
@@ -379,7 +400,7 @@ extension JSOpcode {
         case .jumpIfTrue, .jumpIfFalse, .jumpIfNullish, .jumpIfNotNullish, .jumpIfNotUndefined:
             Format(.source, .jump)
         case .switchInteger, .switchNumber: Format(.source, .table, continues: false)
-        case .getIterator: Format(.pair, .source)
+        case .getIterator, .getDelegate: Format(.pair, .source)
         case .iteratorNext: Format(.destination, .pair, .jump)
         case .iteratorValue, .iteratorRest: Format(.destination, .pair)
         case .iteratorClose, .endFinally, .getDisposer: Format(.pair)
@@ -442,7 +463,11 @@ extension JSOpcode {
             .constructWithSpread, .superCall, .superCallWithSpread:
             Format(.destination, .window, .arguments)
         case .matchPattern: Format(.destination, .window, .count, .pattern, .jump)
-        case .return, .throw: Format(.source, continues: false)
+        case .createGenerator: Format(.count)
+        case .yield: Format(.update, .count, .jump)
+        case .yieldStar: Format(.update, .pair, .count, .jump)
+        case .await: Format(.update, .count)
+        case .return, .throw, .returnGenerator, .returnAsync: Format(.source, continues: false)
         }
     }
 }
@@ -542,6 +567,8 @@ struct JSBytecodeEntry {
     var forwardsArguments = false
     /// Every call returns an object and uses no receiver.
     var returnsObject = false
+    /// A call returns a promise, also when the function throws.
+    var isAsync = false
     /// The register behind the parameters, and behind the array of `takesRest`, receives an object with all
     /// arguments.
     var takesArguments = false
@@ -652,6 +679,7 @@ final class JSBytecode {
     /// Nil if no name or `this` value has to outlive the frame.
     let environment: UnsafeMutablePointer<JSFunctionEnvironment>?
     let entry: JSBytecodeEntry
+    var isAsync: Bool { entry.isAsync }
     /// Whether a call only has to fill the registers.
     let isCalledPlainly: Bool
     /// The same if the receiver is an object.
@@ -666,6 +694,14 @@ final class JSBytecode {
     /// The words of an instruction that enters a function.
     @inline(__always)
     static var callLength: Int { 4 }
+    @inline(__always)
+    static var createGeneratorLength: Int { 2 }
+    @inline(__always)
+    static var yieldLength: Int { 4 }
+    @inline(__always)
+    static var yieldStarLength: Int { 5 }
+    @inline(__always)
+    static var awaitLength: Int { 3 }
 
     init(
         name: String?,

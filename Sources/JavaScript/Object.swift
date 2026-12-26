@@ -470,6 +470,7 @@ public class JSObject: CustomStringConvertible {
         case classElements(JSClassElements)
         case iteration(JSIterationState)
         case generator(JSGeneratorExecution)
+        case coroutine(JSCoroutine)
         case collection(JSCollection)
         case weakCollection(JSWeakCollection)
         case weakRef(JSWeakRef)
@@ -782,6 +783,15 @@ public class JSObject: CustomStringConvertible {
         set { builtinSlots = newValue.map(BuiltinSlots.iteration) }
     }
     /// The internal slots of a synchronous generator iterator.
+    /// The body of a generator that runs as bytecode.
+    final var coroutine: JSCoroutine? {
+        get {
+            if case .coroutine(let record) = builtinSlots { return record }
+            return nil
+        }
+        set { builtinSlots = newValue.map(BuiltinSlots.coroutine) }
+    }
+    /// The body of a generator that the evaluator runs.
     final var generator: JSGeneratorExecution? {
         get {
             if case .generator(let record) = builtinSlots { return record }

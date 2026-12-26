@@ -1802,6 +1802,79 @@ struct JavaScriptTests {
         #expect(cyclic == nil)
     }
 
+    @Test(
+        "a cycle pass frees a stopped generator with everything that it holds",
+        arguments: [
+            "yield", "local + (yield)", "local.call(local, yield)", "[local, yield]", "yield* [local, local]",
+            "yield* (function* () { const inner = local; yield; return inner; })()",
+            "for (const item of [local, local]) yield item", "try { throw local } finally { yield }",
+            "try { throw local } catch (error) { let own = () => error; yield own }",
+            "try { null.x } finally { local.pending = local; yield }", "class A { static [yield] = local }",
+        ]
+    )
+    func cyclePassFreesStoppedGenerator(statement: String) throws {
+        let context = JSContext()
+        for steps in ["", "local.generator.next();"] {
+            weak var cyclic: JSObject?
+            do {
+                let result = try context.evaluate(
+                    """
+                    (() => {
+                        const local = {};
+                        local.generator = (function* (parameter) { \(statement) })(local);
+                        \(steps)
+                        return local;
+                    })()
+                    """
+                )
+                guard case .object(let object) = result else {
+                    Issue.record("expected an object")
+                    return
+                }
+                cyclic = object
+            }
+            #expect(cyclic != nil)
+            context.collectCycles()
+            #expect(cyclic == nil)
+        }
+    }
+
+    @Test("a cycle pass leaves what running and stopped generators hold")
+    func cyclePassKeepsNestedGenerators() throws {
+        let context = JSContext()
+        let collect = context.interpreter.makeBuiltin("collect", 0) { interpreter, _, _, _ in
+            _ = interpreter.realm.collectCycles(in: interpreter, cache: nil)
+            return .undefined
+        }
+        context.setGlobal("collect", value: .object(collect))
+        let result = try context.evaluate(
+            """
+            (() => {
+                const log = [];
+                function* inner(tag) {
+                    const own = { tag };
+                    own.self = own;
+                    try {
+                        collect();
+                        for (const item of [{ n: 1 }, { n: 2 }]) { collect(); yield own.self.tag + item.n; collect(); }
+                    } finally { collect(); log.push(own.self.tag); }
+                }
+                function* outer() {
+                    const kept = [{ tag: 'k' }];
+                    kept.push(kept);
+                    yield* inner('a');
+                    collect();
+                    for (const item of inner('b')) { collect(); yield item + kept[1][0].tag; }
+                }
+                const stream = outer();
+                for (const item of stream) { collect(); log.push(item); if (item === 'b1k') break; }
+                return log.join();
+            })()
+            """
+        )
+        #expect(result.description == "a1,a2,a,b1k,b")
+    }
+
     @Test("a pending key keeps its source only until destructuring completes")
     func cyclePassReleasesBoundSource() throws {
         let context = JSContext()

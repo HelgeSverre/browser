@@ -54,9 +54,10 @@ extension JSInterpreter {
         )
         defineTag(generatorFunctionPrototype, isAsync ? "AsyncGeneratorFunction" : "GeneratorFunction")
         defineTag(generatorPrototype, isAsync ? "AsyncGenerator" : "Generator")
-        method(generatorPrototype, "next", 1) { interpreter, this, arguments, _ in
+        let next = method(generatorPrototype, "next", 1) { interpreter, this, arguments, _ in
             try interpreter.resumeGenerator(this, kind: .next, arguments: arguments, isAsync: isAsync)
         }
+        if !isAsync { next.forwarding = .resume }
         method(generatorPrototype, "return", 1) { interpreter, this, arguments, _ in
             try interpreter.resumeGenerator(this, kind: .return, arguments: arguments, isAsync: isAsync)
         }

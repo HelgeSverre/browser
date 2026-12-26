@@ -17,6 +17,11 @@ extension JSInterpreter {
         let failure: (any Error)?
         /// The frames of the error, which the block replaces with those of its own statements.
         let unwinding: JSTrace?
+
+        /// The same error for the next frame of a function that has been stopped.
+        func moved(to frame: JSFramePointer) -> PendingError {
+            PendingError(frame: frame, register: register, failure: failure, unwinding: unwinding)
+        }
     }
 
     /// The `throw` statement. Returns the function that handles the value, ready to go on. Without
@@ -24,12 +29,13 @@ extension JSInterpreter {
     @inline(never)
     func raise(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) -> JSFramePointer? {
         _ = begin(frame, pc)
-        let value = register(1, frame, pc).pointee
+        return raise(register(1, frame, pc).pointee)
+    }
+
+    /// The same for a value that arrives at the instruction where the innermost function has stopped.
+    func raise(_ value: JSValue) -> JSFramePointer? {
         snapshotUnwinding()
-        var error: (any Error)?
-        if let target = handlerFrame(for: &error, thrown: value) { return target }
-        executionState.pointee.failure = error ?? JSThrow(value: value)
-        return nil
+        return handlerFrame(for: nil, thrown: value)
     }
 
     /// The same for an error of the instruction at `pc`, which `frame` was running.
@@ -46,16 +52,14 @@ extension JSInterpreter {
             entered.pointee.flags = entered.pointee.flags.union(.ignoresHandlers)
         }
         snapshotUnwinding()
-        var failure: (any Error)? = error
-        if let target = handlerFrame(for: &failure, thrown: nil) { return target }
-        state.pointee.failure = failure
-        return nil
+        return handlerFrame(for: error, thrown: nil)
     }
 
     /// The function with the innermost handler for an error or a thrown value, ready to go on there. The
-    /// functions above it have ended. Nil if those that `execute` runs have none, and then all of them
-    /// have ended. A failed attempt to close an iteration replaces the error.
-    private func handlerFrame(for error: inout (any Error)?, thrown value: JSValue?) -> JSFramePointer? {
+    /// functions above it have ended. An async function without one rejects its promise, and its caller
+    /// goes on. Nil if all functions that `execute` runs have ended, with the error in `failure` unless
+    /// the last one was such an async function.
+    private func handlerFrame(for error: (any Error)?, thrown value: JSValue?) -> JSFramePointer? {
         let state = executionState
         // The value of an error is made when the first handler needs it, and once.
         var thrown = value
@@ -72,7 +76,7 @@ extension JSInterpreter {
                     guard handler.start <= word, word < handler.end else { continue }
                     if thrown == nil, let error { thrown = catchValue(for: error) }
                     // No handler runs for an error that a script cannot observe.
-                    guard let thrown else { return abandon(frame) }
+                    guard let thrown else { return abandon(frame, error) }
                     // The error can have left an expression that is stricter than the function.
                     state.pointee.strict = code.strict
                     // A call that failed can have left arguments above the registers.
@@ -93,8 +97,7 @@ extension JSInterpreter {
                             try closeIteration(register, afterThrow: true)
                         } catch let failure {
                             // Only an error that no script observes leaves the attempt.
-                            error = failure
-                            return abandon(frame)
+                            return abandon(frame, failure)
                         }
                         if state.pointee.hasSourceStack { sourceStack?.unwinding = unwinding }
                         continue
@@ -109,14 +112,26 @@ extension JSInterpreter {
                     return frame
                 }
             }
+            if code.isAsync {
+                if thrown == nil, let error { thrown = catchValue(for: error) }
+                guard let thrown else { return abandon(frame, error) }
+                do { return try reject(frame, thrown) } catch let failure {
+                    return abandon(frame, failure)
+                }
+            }
+            let isCoroutine = frame.pointee.flags.contains(.isCoroutine)
             unwind(to: frame.pointee.caller)
             if isLast { break }
+            // An iteration whose generator has failed has ended, and nothing closes it.
+            if isCoroutine, let caller = state.pointee.frame { endIteration(of: caller) }
         }
+        state.pointee.failure = error ?? value.map(JSThrow.init)
         return nil
     }
 
     /// Ends the functions that `execute` runs, from `frame` down.
-    private func abandon(_ frame: JSFramePointer) -> JSFramePointer? {
+    private func abandon(_ frame: JSFramePointer, _ error: (any Error)?) -> JSFramePointer? {
+        executionState.pointee.failure = error
         var last = frame
         while !last.pointee.flags.contains(.isEntry), let caller = last.pointee.caller { last = caller }
         unwind(to: last.pointee.caller)

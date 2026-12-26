@@ -387,7 +387,8 @@ extension JSInterpreter {
 
     /// Makes the registers of a function plain and goes back to its caller.
     @inline(__always)
-    private func pop(_ frame: JSFramePointer) -> JSFramePointer? {
+    @discardableResult
+    func pop(_ frame: JSFramePointer) -> JSFramePointer? {
         let state = executionState
         var register = frame.pointee.registers + JSBytecode.functionRegister
         let end = frame.pointee.registers + frame.pointee.code._withUnsafeGuaranteedRef { $0.registerCount }
@@ -412,7 +413,8 @@ extension JSInterpreter {
             // A call that failed can have left arguments above the registers of its caller.
             let start = frame.pointee.registers + JSBytecode.functionRegister
             clear(start, count: executionState.pointee.frameStack.top - start)
-            _ = pop(frame)
+            completeCoroutine(of: frame)
+            pop(frame)
         }
     }
 
@@ -464,7 +466,7 @@ extension JSInterpreter {
             return nil
         }
         if let code = function.code { return code }
-        guard !node.isAsync, !node.isGenerator, !closure.hasWith, let code = try compiledCode(for: node)
+        guard !closure.hasWith, let code = try compiledCode(for: node)
         else { return nil }
         function.code = Unmanaged.passUnretained(code)
         return function.code
@@ -591,6 +593,13 @@ extension JSInterpreter {
             let list = (arguments + 2).take()
             clear(window, count: 2)
             return try call(window + 2, elementsOf: list, frame, pc)
+        case .resume:
+            guard case .object(let iterator) = window[1], let coroutine = resumable(iterator, window) else {
+                break
+            }
+            let value = count > 0 ? arguments.take() : .undefined
+            if count > 1 { clear(arguments + 1, count: count - 1) }
+            return try enter(coroutine, value, result: register(1, frame, pc))
         case .call, .apply, .reflectApply: break
         }
         return try callWithList(window, count, frame, pc)
