@@ -21,10 +21,7 @@ struct ColumnFragmentSlice: Equatable {
 extension Box {
     /// CSS Multicol 1 §2: a non-replaced block container with a positive `column-count` or non-auto `column-width`.
     var isMultiColumn: Bool {
-        switch display {
-        case "block", "flow-root", "inline-block", "list-item": break
-        default: return false
-        }
+        guard displayKind.isBlockAlignableContainer else { return false }
         guard !isFlex, !isGrid, !isTable, !isReplaced, !usesTextControl, select == nil,
             nativeControlSize == nil
         else { return false }
