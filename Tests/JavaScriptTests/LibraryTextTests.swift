@@ -89,7 +89,7 @@ struct LibraryTextTests {
                     { sensitivity: "case" }, { ignorePunctuation: true }];
                 options.every(option => {
                     const kept = new Intl.Collator("\(locale)", option);
-                    for (let i = 0; i < 20; i++) kept.compare("a", "b");
+                    for (let i = 0; i < 1000; i++) kept.compare("a", "b");
                     return texts.every((text, i) => {
                         const other = texts[(i * 7 + 3) % texts.length];
                         return kept.compare(text, other) === text.localeCompare(other, "\(locale)", option);

@@ -238,13 +238,15 @@ extension JSInterpreter {
     /// Snapshot at construction, before a later throw or a change to the error's
     /// prototype. Reading own data slots avoids running user-defined getters.
     func captureStack(on error: JSObject, name: String, unwinding: Bool = false) {
-        var text = name
-        if let message = error.dataString("message"), !message.isEmpty {
-            text += ": " + message
+        var title = JSString(name)
+        if case .data(.string(let message)) = error.storedProperty(.string("message"))?.slot,
+            message.length > 0
+        {
+            title = title.appending(": ", message)
         }
-        guard let sourceStack else { return error.defineOwn("stack", .hidden(.string(text))) }
+        guard let sourceStack else { return error.defineOwn("stack", .hidden(.string(title))) }
         let trace = (unwinding ? sourceStack.unwinding : nil) ?? sourceStack.trace
-        error.defineStack(JSErrorStack(title: text, trace))
+        error.defineStack(JSErrorStack(title: title.text, trace))
     }
 
     /// `Error.captureStackTrace`. A function argument hides its topmost call and every call

@@ -181,8 +181,8 @@ final class JSCollator {
         }
     }
 
-    /// Makes the table for ASCII characters once there were some comparisons, because it takes longer than
-    /// one.
+    /// Makes the table for ASCII characters after many comparisons, because it takes as long as thousands
+    /// of them.
     private final class LazyTable {
         private var comparisons = 0
         private var table: JSCollationTable?
@@ -192,7 +192,7 @@ final class JSCollator {
             if let table { return table }
             comparisons += 1
             // Numbers in a text and characters that some levels ignore have an order of their own.
-            if comparisons == 16, !collator.numeric, !collator.ignorePunctuation {
+            if comparisons == 1000, !collator.numeric, !collator.ignorePunctuation {
                 table = JSCollationTable(collator.collator.handle)
             }
             return table
