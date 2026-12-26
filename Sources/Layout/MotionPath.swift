@@ -287,7 +287,8 @@ extension Box {
                 start: .pi,
                 end: 3 * .pi / 2
             )
-            path.closeSubpath()
+            // The four edges and four corner arcs already close at (minX + tl.width, minY);
+            // omitting closeSubpath() avoids a phantom chord back to the last addPath moveToPoint.
             return path
 
         case .polygon(let points, _):

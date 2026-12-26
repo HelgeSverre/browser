@@ -767,7 +767,22 @@ struct TransformAnimationTests {
         )
         #expect(approx(mapped(polyWrap, 10, 10), CGPoint(x: 10, y: 120)))
 
-        // 5. Degenerate zero-radius circle places element at center without NaN.
+        // 5. Rounded inset(20px round 10px) starts at (bounds.minX + 10, bounds.minY) and has no phantom close chord.
+        let roundedStart = try transform(
+            css: "offset-path: inset(20px round 10px); offset-distance: 0%; offset-rotate: 0deg;"
+        )
+        #expect(approx(mapped(roundedStart, 10, 10), CGPoint(x: 30, y: 20)))
+        let roundedHalf = try transform(
+            css: "offset-path: inset(20px round 10px); offset-distance: 50%; offset-rotate: 0deg;"
+        )
+        #expect(approx(mapped(roundedHalf, 10, 10), CGPoint(x: 170, y: 180)))
+        let roundedEnd = try transform(
+            css: "offset-path: inset(20px round 10px); offset-distance: 99%; offset-rotate: 0deg;"
+        )
+        let roundedEndPt = mapped(roundedEnd, 10, 10)
+        #expect(roundedEndPt.x >= 20 && roundedEndPt.x <= 30 && roundedEndPt.y >= 20 && roundedEndPt.y <= 30)
+
+        // 6. Degenerate zero-radius circle places element at center without NaN.
         let zeroCircle = try transform(
             css: "offset-path: circle(0px at 80px 60px); offset-distance: 50%; offset-rotate: 0deg;"
         )
