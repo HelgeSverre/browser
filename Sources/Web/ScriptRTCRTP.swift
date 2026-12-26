@@ -98,6 +98,8 @@ final class ScriptRTCRtpSender: JSReferenceHolder {
     // the peer connection, so only the record itself traces and drops this edge.
     var wrapperObject: JSObject?
     var dtlsTransport: JSObject?
+    var dtmfSender: ScriptRTCDTMFSender?
+    weak var transceiver: ScriptRTCRtpTransceiver?
     weak var peerState: ScriptRTCRtpPeerState?
     var onTrackChanged: (() -> Void)?
 
@@ -149,6 +151,7 @@ final class ScriptRTCRtpSender: JSReferenceHolder {
         if let wrapperObject { graph.visit(.object(wrapperObject)) }
         if let dtlsTransport { graph.visit(.object(dtlsTransport)) }
         if let trackObject { graph.visit(.object(trackObject)) }
+        if let dtmfSender { graph.visit(record: dtmfSender) }
         streamObjects.claimStorage()
         for stream in streamObjects { graph.visit(.object(stream)) }
     }
@@ -157,6 +160,8 @@ final class ScriptRTCRtpSender: JSReferenceHolder {
         if let wrapperObject, let track = trackObject?.hostState as? ScriptMediaTrack {
             track.detach(from: wrapperObject)
         }
+        dtmfSender?.releaseReferences()
+        dtmfSender = nil
         trackObject = nil
         streamObjects.removeAll()
         dtlsTransport = nil
@@ -253,6 +258,7 @@ final class ScriptRTCRtpTransceiver: JSReferenceHolder {
         self.sender = sender
         self.receiver = receiver
         self.direction = direction
+        sender.transceiver = self
     }
 
     func setDirection(_ direction: String, notifyPeer: Bool = true) throws {
@@ -385,22 +391,29 @@ enum ScriptRTCRtpBindings {
         let sender: JSObject
         let receiver: JSObject
         let transceiver: JSObject
+        let dtmf: ScriptRTCDTMFBindings.Artifacts?
     }
 
     static func install(
         in context: JSContext,
+        events: EventInterfaces? = nil,
+        timers: ScriptTimers? = nil,
         validateTrack: @escaping TrackValidator,
         validateStream: @escaping (JSValue) throws -> JSObject,
         makeRemoteTrack: @escaping RemoteTrackFactory
     ) -> Prototypes {
+        let dtmf = events.map { ScriptRTCDTMFBindings.install(in: context, events: $0) }
         let sender = installSender(
             in: context,
+            events: events,
+            timers: timers,
+            dtmf: dtmf,
             validateTrack: validateTrack,
             validateStream: validateStream
         )
         let receiver = installReceiver(in: context)
         let transceiver = installTransceiver(in: context)
-        return Prototypes(sender: sender, receiver: receiver, transceiver: transceiver)
+        return Prototypes(sender: sender, receiver: receiver, transceiver: transceiver, dtmf: dtmf)
     }
 
     static func makeTransceiver(
@@ -453,6 +466,9 @@ enum ScriptRTCRtpBindings {
 
     private static func installSender(
         in context: JSContext,
+        events: EventInterfaces?,
+        timers: ScriptTimers?,
+        dtmf: ScriptRTCDTMFBindings.Artifacts?,
         validateTrack: @escaping TrackValidator,
         validateStream: @escaping (JSValue) throws -> JSObject
     ) -> JSObject {
@@ -464,6 +480,25 @@ enum ScriptRTCRtpBindings {
             interface.getter("transport") { receiver in
                 let state: ScriptRTCRtpSender = try require(receiver, expected: "RTCRtpSender")
                 return state.dtlsTransport.map(JSValue.object) ?? .null
+            }
+            interface.getter("dtmf") { [weak context, weak events, weak timers] receiver in
+                let sender: ScriptRTCRtpSender = try require(receiver, expected: "RTCRtpSender")
+                guard sender.kind == "audio" else { return .null }
+                if let existing = sender.dtmfSender?.wrapperObject { return .object(existing) }
+                guard let context, let events, let timers, let dtmf else { return .null }
+                let dtmfState = ScriptRTCDTMFSender(
+                    sender: sender,
+                    context: context,
+                    events: events,
+                    timers: timers,
+                    toneEventPrototype: dtmf.toneEventPrototype,
+                    toneSlot: dtmf.toneSlot
+                )
+                let dtmfObject = context.makeHostObject(prototype: dtmf.senderPrototype)
+                dtmfObject.hostState = dtmfState
+                dtmfState.wrapperObject = dtmfObject
+                sender.dtmfSender = dtmfState
+                return .object(dtmfObject)
             }
             interface.method("getParameters", length: 0) { receiver, _ in
                 let sender: ScriptRTCRtpSender = try require(receiver, expected: "RTCRtpSender")

@@ -642,6 +642,8 @@ enum ScriptWebRTC {
         let trackEvent = installTrackEvent(in: context, events: events)
         let rtpPrototypes = ScriptRTCRtpBindings.install(
             in: context,
+            events: events,
+            timers: timers,
             validateTrack: { value in
                 let (object, track) = try ScriptMediaTrack.require(value)
                 return (object, track.kind.rawValue)
