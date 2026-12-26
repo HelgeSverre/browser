@@ -108,6 +108,12 @@ public final class WebAssemblyFunction: Equatable {
         return Identity(owner: ObjectIdentifier(self), index: nil)
     }
 
+    /// Module function index for a guest function, accounting for imported functions.
+    package var moduleFunctionIndex: Int? {
+        guard case .guest(let instance, let index) = body else { return nil }
+        return instance.importedFunctionCount + index
+    }
+
     package struct Identity: Hashable {
         let owner: ObjectIdentifier
         let index: Int?
