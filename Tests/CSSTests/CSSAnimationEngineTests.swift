@@ -2217,4 +2217,280 @@ struct CSSAnimationEngineTests {
             )
         )
     }
+
+    @Test(
+        "Interpolation supports aspect-ratio, zoom, -webkit-text-stroke-width, font-size-adjust, and background-image"
+    )
+    func aspectRatioZoomStrokeWidthFontSizeAdjustAndBackgroundImage() {
+        let context = CSSInterpolationContext(fontSize: 16, rootFontSize: 16)
+
+        // 1. aspect-ratio: log-ratio interpolation for matching <ratio> / auto <ratio>.
+        #expect(CSSInterpolation.kind(for: "aspect-ratio") == .continuous)
+        #expect(CSSInterpolation.initialValue(for: "aspect-ratio") == "auto")
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "aspect-ratio",
+                from: "1 / 1",
+                to: "4 / 1",
+                progress: 0.5
+            ) == "2 / 1"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "aspect-ratio",
+                from: "1 / 2",
+                to: "2 / 1",
+                progress: 0.5
+            ) == "1 / 1"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "aspect-ratio",
+                from: "auto 1 / 1",
+                to: "4 / 1 auto",
+                progress: 0.5
+            ) == "auto 2 / 1"
+        )
+        #expect(
+            CSSInterpolation.composite(
+                property: "aspect-ratio",
+                underlying: "2 / 1",
+                effect: "3 / 1",
+                operation: .add
+            ) == "6 / 1"
+        )
+        #expect(CSSInterpolation.valuesEqual(property: "aspect-ratio", "16 / 9", "32 / 18"))
+        #expect(CSSInterpolation.valuesEqual(property: "aspect-ratio", "auto 2 / 1", "2 auto"))
+        #expect(
+            !CSSInterpolation.canSmoothlyInterpolate(
+                property: "aspect-ratio",
+                from: "auto",
+                to: "16 / 9"
+            )
+        )
+        #expect(
+            !CSSInterpolation.canSmoothlyInterpolate(
+                property: "aspect-ratio",
+                from: "auto 16 / 9",
+                to: "16 / 9"
+            )
+        )
+        #expect(
+            !CSSInterpolation.canSmoothlyInterpolate(
+                property: "aspect-ratio",
+                from: "0 / 1",
+                to: "2 / 1"
+            )
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "aspect-ratio",
+                from: "auto",
+                to: "2 / 1",
+                progress: 0.25
+            ) == "auto"
+        )
+
+        // 2. zoom: non-negative number or percentage.
+        #expect(CSSInterpolation.kind(for: "zoom") == .continuous)
+        #expect(CSSInterpolation.initialValue(for: "zoom") == "1")
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "zoom",
+                from: "100%",
+                to: "2",
+                progress: 0.5
+            ) == "1.5"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "zoom",
+                from: "1",
+                to: "2",
+                progress: -2.0
+            ) == "0"
+        )
+        #expect(
+            CSSInterpolation.composite(
+                property: "zoom",
+                underlying: "120%",
+                effect: "0.3",
+                operation: .add
+            ) == "1.5"
+        )
+        #expect(CSSInterpolation.valuesEqual(property: "zoom", "150%", "1.5"))
+        #expect(!CSSInterpolation.canSmoothlyInterpolate(property: "zoom", from: "-1", to: "2"))
+
+        // 3. -webkit-text-stroke-width: <line-width>.
+        #expect(CSSInterpolation.kind(for: "-webkit-text-stroke-width") == .continuous)
+        #expect(CSSInterpolation.initialValue(for: "-webkit-text-stroke-width") == "0px")
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "-webkit-text-stroke-width",
+                from: "thin",
+                to: "thick",
+                progress: 0.5,
+                context: context
+            ) == "3px"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "-webkit-text-stroke-width",
+                from: "0px",
+                to: "1em",
+                progress: 0.25,
+                context: context
+            ) == "4px"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "-webkit-text-stroke-width",
+                from: "2px",
+                to: "6px",
+                progress: -1.0,
+                context: context
+            ) == "0px"
+        )
+        #expect(
+            CSSInterpolation.composite(
+                property: "-webkit-text-stroke-width",
+                underlying: "thin",
+                effect: "2px",
+                operation: .add,
+                context: context
+            ) == "3px"
+        )
+        #expect(
+            CSSInterpolation.valuesEqual(
+                property: "-webkit-text-stroke-width",
+                "medium",
+                "3px",
+                context: context
+            )
+        )
+
+        // 4. font-size-adjust: matching metric basis + non-negative number.
+        #expect(CSSInterpolation.kind(for: "font-size-adjust") == .continuous)
+        #expect(CSSInterpolation.initialValue(for: "font-size-adjust") == "none")
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "font-size-adjust",
+                from: "0.4",
+                to: "ex-height 0.8",
+                progress: 0.5
+            ) == "0.6"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "font-size-adjust",
+                from: "cap-height 0.5",
+                to: "cap-height 0.9",
+                progress: 0.25
+            ) == "cap-height 0.6"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "font-size-adjust",
+                from: "0.2",
+                to: "0.6",
+                progress: -1.0
+            ) == "0"
+        )
+        #expect(
+            CSSInterpolation.composite(
+                property: "font-size-adjust",
+                underlying: "ch-width 0.3",
+                effect: "ch-width 0.2",
+                operation: .add
+            ) == "ch-width 0.5"
+        )
+        #expect(CSSInterpolation.valuesEqual(property: "font-size-adjust", "0.5", "ex-height 0.5"))
+        #expect(
+            !CSSInterpolation.canSmoothlyInterpolate(
+                property: "font-size-adjust",
+                from: "cap-height 0.5",
+                to: "ex-height 0.8"
+            )
+        )
+        #expect(
+            !CSSInterpolation.canSmoothlyInterpolate(
+                property: "font-size-adjust",
+                from: "none",
+                to: "0.5"
+            )
+        )
+        #expect(
+            !CSSInterpolation.canSmoothlyInterpolate(
+                property: "font-size-adjust",
+                from: "from-font",
+                to: "0.5"
+            )
+        )
+
+        // 5. background-image: per-layer cross-fade() when neither layer is none.
+        #expect(CSSInterpolation.kind(for: "background-image") == .continuous)
+        #expect(CSSInterpolation.initialValue(for: "background-image") == "none")
+        let faded = CSSInterpolation.interpolate(
+            property: "background-image",
+            from: "url(a.png)",
+            to: "url(b.png)",
+            progress: 0.25
+        )
+        #expect(faded == "cross-fade(75% url(\"a.png\"), 25% url(\"b.png\"))")
+        #expect(CSSCrossFade.parse(faded) != nil)
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "background-image",
+                from: "url(a.png)",
+                to: "url(b.png)",
+                progress: 0
+            ) == "url(\"a.png\")"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "background-image",
+                from: "url(a.png)",
+                to: "url(b.png)",
+                progress: 1
+            ) == "url(\"b.png\")"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "background-image",
+                from: "linear-gradient(red, blue), url(a.png)",
+                to: "linear-gradient(green, yellow)",
+                progress: 0.5
+            )
+                == "cross-fade(50% linear-gradient(red, blue), 50% linear-gradient(green, yellow)), cross-fade(50% url(\"a.png\"), 50% linear-gradient(green, yellow))"
+        )
+        #expect(
+            CSSInterpolation.valuesEqual(
+                property: "background-image",
+                "url(a.png)",
+                "url(\"a.png\"), url(\"a.png\")"
+            )
+        )
+        #expect(
+            !CSSInterpolation.canSmoothlyInterpolate(
+                property: "background-image",
+                from: "none",
+                to: "url(a.png)"
+            )
+        )
+        #expect(
+            !CSSInterpolation.canSmoothlyInterpolate(
+                property: "background-image",
+                from: "url(a.png), none",
+                to: "url(b.png), url(c.png)"
+            )
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "background-image",
+                from: "none",
+                to: "url(a.png)",
+                progress: 0.75
+            ) == "url(a.png)"
+        )
+    }
 }
