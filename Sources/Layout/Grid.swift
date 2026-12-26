@@ -493,7 +493,8 @@ extension Engine {
                 gap: columnOrigin.gap,
                 explicitOffset: columnAxis.offset,
                 lookup: columnAxis.lookup,
-                hasTracks: columnAxis.hasDeclaredOrGeneratedTracks && !columnSizes.isEmpty
+                hasTracks: columnAxis.hasDeclaredOrGeneratedTracks && !columnSizes.isEmpty,
+                isRTL: isRTL
             ),
             rows: GridAxisGeometry(
                 starts: rowStarts.map { rowOrigin.start + $0 },
@@ -501,7 +502,8 @@ extension Engine {
                 gap: rowOrigin.gap,
                 explicitOffset: rowAxis.offset,
                 lookup: rowAxis.lookup,
-                hasTracks: rowAxis.hasDeclaredOrGeneratedTracks && !rowSizes.isEmpty
+                hasTracks: rowAxis.hasDeclaredOrGeneratedTracks && !rowSizes.isEmpty,
+                isRTL: false
             )
         )
         return contentHeight
@@ -1184,7 +1186,8 @@ extension Engine {
             gap: 0,
             explicitOffset: 0,
             lookup: GridLineLookup(lineNames: [], areas: [:], explicitTrackCount: 0),
-            hasTracks: false
+            hasTracks: false,
+            isRTL: false
         )
 
         let starts: [Double]
@@ -1193,6 +1196,7 @@ extension Engine {
         let explicitOffset: Int
         let lookup: GridLineLookup
         let hasTracks: Bool
+        let isRTL: Bool
 
         func resolve(
             for item: Box,
@@ -1202,6 +1206,12 @@ extension Engine {
         ) -> (start: Double, end: Double) {
             let (rawStart, rawEnd) = lookup.placementSides(for: item, axis: axis)
             let range = resolveLines(start: rawStart, end: rawEnd, axis: axis)
+            if isRTL {
+                let right =
+                    range.start.map { $0 >= ends.count ? starts[starts.count - 1] : ends[$0] } ?? paddingEnd
+                let left = range.end.map { $0 <= 0 ? ends[0] : starts[$0 - 1] } ?? paddingStart
+                return (left, max(left, right))
+            }
             let start = range.start.map { startEdge(of: $0) } ?? paddingStart
             let end = range.end.map { endEdge(of: $0) } ?? paddingEnd
             return (start, max(start, end))

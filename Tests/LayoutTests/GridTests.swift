@@ -2459,6 +2459,33 @@ struct GridTests {
         #expect(try frame("right", in: alignDoc, res: alignRes).minX == 280)
         #expect(try frame("selfStart", in: alignDoc, res: alignRes).minX == 100)
         #expect(try frame("selfEnd", in: alignDoc, res: alignRes).minX == 80)
+
+        // Absolutely positioned items in an RTL grid resolve multi-column spans and auto edges
+        // against the mirrored tracks (col 1 = [120..220], col 2 = [0..120]).
+        let (absDoc, absRes) = render(
+            """
+            <main>
+              <div id=span-all></div>
+              <div id=auto-start></div>
+              <div id=start-auto></div>
+            </main>
+            """,
+            css: """
+                main{position:relative;display:grid;direction:rtl;width:220px;height:40px;grid-template-columns:100px 120px;grid-template-rows:40px}
+                div{position:absolute;inset:0;grid-row:1 / 2}
+                #span-all{grid-column:1 / 3}
+                #auto-start{grid-column:auto / 2}
+                #start-auto{grid-column:2 / auto}
+                """,
+            width: 240
+        )
+        #expect(try frame("span-all", in: absDoc, res: absRes) == CGRect(x: 0, y: 0, width: 220, height: 40))
+        #expect(
+            try frame("auto-start", in: absDoc, res: absRes) == CGRect(x: 120, y: 0, width: 100, height: 40)
+        )
+        #expect(
+            try frame("start-auto", in: absDoc, res: absRes) == CGRect(x: 0, y: 0, width: 120, height: 40)
+        )
     }
 
     private func makeEngine() -> Engine {
