@@ -223,6 +223,12 @@ struct LineAlignmentTests {
             .sorted { $0.start < $1.start }
             .map(\.text)
         #expect(parts == ["Item", "שלום", "1"], "isolated=\(isolated[0])")
+
+        // Deeply nested isolate controls past UAX #9 maxDepth (125) must not overflow the stack.
+        let deep = String(repeating: "\u{2066}", count: 300) + "abc"
+        let deepLines = lines(deep, style: "direction:ltr; white-space:nowrap", columns: 40)
+        #expect(deepLines.count == 1)
+        #expect(deepLines[0].contains { $0.text.contains("abc") })
     }
 
     @Test func bidiPlaintextAlignsEachParagraphByFirstStrongCharacter() {

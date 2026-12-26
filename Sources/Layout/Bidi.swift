@@ -530,11 +530,6 @@ enum Bidi {
             switch cls {
             case .lri, .rli, .fsi:
                 let end = findMatchingPDI(from: index)
-                // Treat the isolate as an opaque neutral in the enclosing sequence.
-                levels[index] = current.level
-                resolved[index] = current.override == .ltr ? .l : current.override == .rtl ? .r : .on
-                outerIndices.append(index)
-
                 // Determine isolate's inner base level.
                 let innerBase: UInt8
                 switch cls {
@@ -547,10 +542,20 @@ enum Bidi {
                     let isRTL = firstStrongInClasses(innerSlice) ?? (baseLevel & 1 == 1)
                     innerBase = isRTL ? nextOdd(current.level) : nextEven(current.level)
                 }
-                let clampedBase = innerBase <= maxDepth ? innerBase : current.level
+                guard innerBase <= maxDepth else {
+                    // UAX #9 X5a–X5c: overflow isolates do not recurse or open a new embedding level.
+                    levels[index] = current.level
+                    resolved[index] = .bn
+                    index += 1
+                    continue
+                }
+                // Treat the isolate as an opaque neutral in the enclosing sequence.
+                levels[index] = current.level
+                resolved[index] = current.override == .ltr ? .l : current.override == .rtl ? .r : .on
+                outerIndices.append(index)
                 if index + 1 < end {
                     let subClasses = Array(classes[(index + 1)..<end])
-                    let subLevels = resolveLevels(classes: subClasses, baseLevel: clampedBase)
+                    let subLevels = resolveLevels(classes: subClasses, baseLevel: innerBase)
                     for (offset, subLevel) in subLevels.enumerated() {
                         levels[index + 1 + offset] = subLevel
                     }
