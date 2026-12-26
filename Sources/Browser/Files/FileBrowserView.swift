@@ -36,6 +36,11 @@ final class FileBrowserView: KitView {
     // State & helpers
     private(set) var isDetailsOpen = false
     private var activeMenu: PopupMenu?
+    private(set) var activeOverlay: NSView?
+    private(set) var mutationController: FileMutationController?
+    private let noticeBar = FileMutationNoticeBar()
+    private var noticeDismissTask: Task<Void, Never>?
+    private var pendingRenameName: Data?
     private let watcher = LocalDirectoryWatcher()
     private let quickLook = LocalFileQuickLook()
     private var liveRefreshTask: Task<Void, Never>?
@@ -119,13 +124,70 @@ final class FileBrowserView: KitView {
         table.onContextMenu = { [weak self] row, event in
             self?.showItemContextMenu(row: row, event: event)
         }
+        table.onNewFolderShortcut = { [weak self] in
+            guard let self, self.model.verdict(for: .newFolder, on: nil).isUsable else { return }
+            self.hooks.onNewFolder?(self.model.state.url)
+        }
+        table.onRenameShortcut = { [weak self] in
+            guard let self, let first = self.table.selectedRecords.first,
+                self.model.verdict(for: .rename, on: first.entry).isUsable
+            else { return }
+            self.hooks.onRename?(self.model.state.url, first.entry)
+        }
+        table.onTrashShortcut = { [weak self] in
+            guard let self else { return }
+            let selected = self.table.selectedRecords
+            guard !selected.isEmpty else { return }
+            if self.model.place?.offers.contains(.trash) == true {
+                guard selected.allSatisfy({ self.model.verdict(for: .trash, on: $0.entry).isUsable })
+                else { return }
+                self.hooks.onTrash?(self.model.state.url, selected.map(\.entry))
+            } else if self.model.place?.offers.contains(.delete) == true {
+                guard selected.allSatisfy({ self.model.verdict(for: .delete, on: $0.entry).isUsable })
+                else { return }
+                self.hooks.onDelete?(self.model.state.url, selected.map(\.entry))
+            }
+        }
+        table.onUndoShortcut = { [weak self] in
+            self?.hooks.onUndo?()
+        }
+        table.onCopyShortcut = { [weak self] in
+            guard let self else { return }
+            let selected = self.table.selectedRecords
+            guard !selected.isEmpty else { return }
+            self.hooks.onCopyItems?(self.model.state.url, selected.map(\.entry))
+        }
+        table.onPasteShortcut = { [weak self] in
+            guard let self else { return }
+            self.hooks.onPaste?(self.model.state.url)
+        }
+        table.onRenameCommit = { [weak self] record, newName in
+            guard let self else { return }
+            self.hooks.onRenameCommit?(self.model.state.url, record.entry, newName)
+        }
+        table.onDropFiles = { [weak self] targetFolder, urls, isCopy in
+            guard let self else { return }
+            let destination = targetFolder ?? self.model.state.url
+            self.hooks.onDropInto?(destination, urls, isCopy)
+        }
         addSubview(table)
+
+        registerForDraggedTypes([.fileURL])
 
         stateView.isHidden = true
         addSubview(stateView)
 
         detailsPanel.isHidden = true
         addSubview(detailsPanel)
+
+        noticeBar.isHidden = true
+        noticeBar.onUndo = { [weak self] in
+            self?.hooks.onUndo?()
+        }
+        noticeBar.onDismiss = { [weak self] in
+            self?.showNotice(nil)
+        }
+        addSubview(noticeBar)
 
         layer?.addSublayer(footerDivider)
 
@@ -148,6 +210,7 @@ final class FileBrowserView: KitView {
 
     deinit {
         liveRefreshTask?.cancel()
+        noticeDismissTask?.cancel()
     }
 
     // MARK: - Public API
@@ -312,6 +375,346 @@ final class FileBrowserView: KitView {
         hooks.onNavigate?(parent)
     }
 
+    @discardableResult
+    func beginInlineRename(forName name: Data? = nil) -> Bool {
+        table.beginInlineRename(forName: name)
+    }
+
+    func undoLastChange() {
+        hooks.onUndo?()
+    }
+
+    var canUndoFileChange: Bool {
+        mutationController?.canUndo ?? false
+    }
+
+    /// Attaches a protocol-agnostic `FileMutationController` and wires mutation hooks cleanly.
+    func attachMutationController(_ controller: FileMutationController) {
+        mutationController = controller
+        controller.onConflict = { [weak self] prompt in
+            guard let self else { return .cancel }
+            return await self.presentConflictSheet(prompt)
+        }
+        controller.onConfirmPermanentDelete = { [weak self] items in
+            guard let self else { return false }
+            return await self.presentDeleteConfirmSheet(items)
+        }
+        controller.onNotice = { [weak self] notice in
+            self?.showNotice(notice)
+        }
+        controller.onDidCreateOrRename = { [weak self] name, startRename in
+            guard let self, startRename else { return }
+            let nameData = Data(name.utf8)
+            if self.table.beginInlineRename(forName: nameData) {
+                self.pendingRenameName = nil
+            } else {
+                self.pendingRenameName = nameData
+            }
+        }
+        controller.onRefreshNeeded = { [weak self] url in
+            guard let self, self.model.state.url == url else { return }
+            self.handleLiveDirectoryChange()
+        }
+
+        hooks.onNewFolder = { [weak self, weak controller] url in
+            guard let self, let controller else { return }
+            Task { @MainActor in
+                _ = await controller.makeFolder(in: url, startRename: true)
+            }
+            _ = self
+        }
+        hooks.onRename = { [weak self] _, entry in
+            self?.table.beginInlineRename(forName: entry.name)
+        }
+        hooks.onRenameCommit = { [weak controller] folderURL, entry, newName in
+            guard let controller else { return }
+            Task { @MainActor in
+                _ = await controller.rename(item: entry, in: folderURL, to: newName)
+            }
+        }
+        hooks.onMove = { [weak self, weak controller] folderURL, entries in
+            guard let self, let controller else { return }
+            self.presentDestinationSheet(
+                verb: "Move",
+                entries: entries,
+                in: folderURL,
+                controller: controller,
+                isCopy: false
+            )
+        }
+        hooks.onCopyTo = { [weak self, weak controller] folderURL, entries in
+            guard let self, let controller else { return }
+            self.presentDestinationSheet(
+                verb: "Copy",
+                entries: entries,
+                in: folderURL,
+                controller: controller,
+                isCopy: true
+            )
+        }
+        hooks.onDuplicate = { [weak controller] folderURL, entries in
+            guard let controller else { return }
+            Task { @MainActor in
+                _ = await controller.duplicate(entries: entries, in: folderURL)
+            }
+        }
+        hooks.onCopyItems = { [weak self] folderURL, entries in
+            guard let self, let place = self.model.place else { return }
+            let urls = entries.compactMap { place.entryURL(for: $0, in: folderURL) }
+            FileMutationController.writeFileURLs(urls, to: .general)
+        }
+        hooks.onPaste = { [weak self, weak controller] folderURL in
+            guard let self, let controller else { return }
+            let urls = FileMutationController.readFileURLs(from: .general)
+            guard !urls.isEmpty else { return }
+            Task { @MainActor in
+                _ = await controller.transferURLs(
+                    urls,
+                    to: folderURL,
+                    copy: true,
+                    currentFolderURL: self.model.state.url
+                )
+            }
+        }
+        hooks.onTrash = { [weak controller] folderURL, entries in
+            guard let controller else { return }
+            Task { @MainActor in
+                _ = await controller.trashOrDelete(entries: entries, in: folderURL)
+            }
+        }
+        hooks.onDelete = { [weak controller] folderURL, entries in
+            guard let controller else { return }
+            Task { @MainActor in
+                _ = await controller.trashOrDelete(entries: entries, in: folderURL)
+            }
+        }
+        hooks.onChangePermissions = { [weak self, weak controller] folderURL, entry in
+            guard let self, let controller else { return }
+            self.presentPermissionsSheet(for: entry, in: folderURL, controller: controller)
+        }
+        hooks.onDropInto = { [weak self, weak controller] destinationFolder, urls, isCopy in
+            guard let self, let controller else { return }
+            Task { @MainActor in
+                _ = await controller.transferURLs(
+                    urls,
+                    to: destinationFolder,
+                    copy: isCopy,
+                    currentFolderURL: self.model.state.url
+                )
+            }
+        }
+        hooks.onUndo = { [weak controller] in
+            guard let controller else { return }
+            Task { @MainActor in
+                _ = await controller.undo()
+            }
+        }
+        rebuildFooterActions()
+        syncBody()
+    }
+
+    func detachMutationController() {
+        mutationController = nil
+        dismissActiveOverlay()
+        showNotice(nil)
+        hooks.onNewFolder = nil
+        hooks.onRename = nil
+        hooks.onRenameCommit = nil
+        hooks.onMove = nil
+        hooks.onCopyTo = nil
+        hooks.onDuplicate = nil
+        hooks.onCopyItems = nil
+        hooks.onPaste = nil
+        hooks.onTrash = nil
+        hooks.onDelete = nil
+        hooks.onChangePermissions = nil
+        hooks.onDropInto = nil
+        hooks.onUndo = nil
+        rebuildFooterActions()
+        syncBody()
+    }
+
+    func showNotice(_ notice: FileMutationNotice?) {
+        noticeDismissTask?.cancel()
+        noticeDismissTask = nil
+        guard let notice else {
+            noticeBar.isHidden = true
+            needsLayout = true
+            return
+        }
+        noticeBar.configure(notice: notice, style: FileBrowserStyle(interfaceTheme))
+        noticeBar.isHidden = false
+        needsLayout = true
+        if !notice.isError {
+            noticeDismissTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(6))
+                guard !Task.isCancelled else { return }
+                self?.noticeBar.isHidden = true
+            }
+        }
+    }
+
+    func dismissActiveOverlay() {
+        activeOverlay?.removeFromSuperview()
+        activeOverlay = nil
+    }
+
+    func mountOverlay(_ overlay: NSView) {
+        dismissActiveOverlay()
+        overlay.frame = bounds
+        addSubview(overlay)
+        activeOverlay = overlay
+        window?.makeFirstResponder(overlay)
+    }
+
+    func presentConflictSheet(_ prompt: FileConflictPrompt) async -> FileConflictDecision {
+        await withCheckedContinuation { continuation in
+            let sheet = FileConflictOverlayView(prompt: prompt)
+            var resumed = false
+            sheet.onDecision = { [weak self] decision in
+                guard !resumed else { return }
+                resumed = true
+                self?.dismissActiveOverlay()
+                continuation.resume(returning: decision)
+            }
+            mountOverlay(sheet)
+        }
+    }
+
+    func presentDeleteConfirmSheet(_ items: [FileListing.Entry]) async -> Bool {
+        await withCheckedContinuation { continuation in
+            let firstName = items.count == 1 ? FileBrowserModel.decodeName(items[0].name) : nil
+            let sheet = FileDeleteConfirmOverlayView(itemCount: items.count, itemName: firstName)
+            var resumed = false
+            sheet.onDecision = { [weak self] confirmed in
+                guard !resumed else { return }
+                resumed = true
+                self?.dismissActiveOverlay()
+                continuation.resume(returning: confirmed)
+            }
+            mountOverlay(sheet)
+        }
+    }
+
+    func presentDestinationSheet(
+        verb: String,
+        entries: [FileListing.Entry],
+        in folderURL: URL,
+        controller: FileMutationController,
+        isCopy: Bool
+    ) {
+        let firstName = entries.count == 1 ? FileBrowserModel.decodeName(entries[0].name) : nil
+        let disablingSources = entries.compactMap { entry -> URL? in
+            guard entry.kind == .directory else { return nil }
+            return model.place?.entryURL(for: entry, in: folderURL)
+        }
+        let sheet = FileMovePopoverView(
+            verb: verb,
+            itemCount: entries.count,
+            itemName: firstName,
+            currentFolder: folderURL,
+            disablingSources: disablingSources,
+            loadRows: { query in
+                await controller.destinationRows(
+                    around: folderURL,
+                    searchQuery: query,
+                    disablingSources: disablingSources
+                )
+            }
+        )
+        sheet.onCancel = { [weak self] in
+            self?.dismissActiveOverlay()
+        }
+        sheet.onConfirm = { [weak self, weak controller] destination in
+            self?.dismissActiveOverlay()
+            guard let controller else { return }
+            Task { @MainActor in
+                if isCopy {
+                    _ = await controller.copy(entries: entries, from: folderURL, to: destination)
+                } else {
+                    _ = await controller.move(entries: entries, from: folderURL, to: destination)
+                }
+            }
+        }
+        sheet.onNewFolder = { [weak controller] parent in
+            guard let controller else { return nil }
+            return await controller.makeFolder(in: parent, name: nil, startRename: false)
+        }
+        mountOverlay(sheet)
+    }
+
+    func presentPermissionsSheet(
+        for entry: FileListing.Entry,
+        in folderURL: URL,
+        controller: FileMutationController
+    ) {
+        let name = FileBrowserModel.decodeName(entry.name)
+        let sheet = FilePermissionsOverlayView(itemName: name, initialMode: entry.mode ?? 0o644)
+        sheet.onCancel = { [weak self] in
+            self?.dismissActiveOverlay()
+        }
+        sheet.onApply = { [weak self, weak controller] mode in
+            self?.dismissActiveOverlay()
+            guard let controller else { return }
+            Task { @MainActor in
+                _ = await controller.changePermissions(of: entry, in: folderURL, to: mode)
+            }
+        }
+        mountOverlay(sheet)
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if let activeOverlay {
+            return activeOverlay.performKeyEquivalent(with: event)
+        }
+        // Never intercept Undo/Paste/NewFolder while typing inside a text field.
+        if window?.firstResponder is NSTextView {
+            return super.performKeyEquivalent(with: event)
+        }
+        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
+        if chars == "n" && mods == [.command, .shift] {
+            if model.verdict(for: .newFolder, on: nil).isUsable {
+                hooks.onNewFolder?(model.state.url)
+                return true
+            }
+        }
+        if chars == "z" && mods == [.command] {
+            if canUndoFileChange {
+                hooks.onUndo?()
+                return true
+            }
+        }
+        if chars == "v" && mods == [.command] {
+            if let onPaste = hooks.onPaste, model.place?.isLocal == true {
+                onPaste(model.state.url)
+                return true
+            }
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    // MARK: - Empty-state Drop Destination
+
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        guard model.place != nil,
+            !FileMutationController.readFileURLs(from: sender.draggingPasteboard).isEmpty
+        else { return [] }
+        return NSEvent.modifierFlags.contains(.option) ? .copy : .move
+    }
+
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        guard model.place != nil else { return false }
+        let urls = FileMutationController.readFileURLs(from: sender.draggingPasteboard)
+        guard !urls.isEmpty else { return false }
+        let isCopy =
+            NSEvent.modifierFlags.contains(.option)
+            || (!NSEvent.modifierFlags.contains(.command)
+                && !sender.draggingSourceOperationMask.contains(.move))
+        hooks.onDropInto?(model.state.url, urls, isCopy)
+        return true
+    }
+
     /// Key view entry point so Tab from toolbar or initial focus lands cleanly inside the folder view.
     override var nextValidKeyView: NSView? {
         model.isShowingTable ? table.tableView : (stateView.primaryButton ?? searchField.editor)
@@ -340,6 +743,11 @@ final class FileBrowserView: KitView {
         syncBanner()
         syncBody()
         table.update(model: model, preservingSelection: preservingSelection)
+        if let pending = pendingRenameName {
+            if table.beginInlineRename(forName: pending) {
+                pendingRenameName = nil
+            }
+        }
         syncDetailsPanel()
         rebuildFooterActions()
         updateFooterTexts()
@@ -936,10 +1344,24 @@ final class FileBrowserView: KitView {
                 makeItem("Move to…", id: "move") { onMove(targetDir, selected.map(\.entry)) }
             )
         }
+        if place.isLocal, let onCopyTo = hooks.onCopyTo {
+            mutationItems.append(
+                makeItem("Copy to…", id: "copy-to") {
+                    onCopyTo(self.model.state.url, selected.map(\.entry))
+                }
+            )
+        }
         let dupVerdict = single.map { model.verdict(for: .duplicate, on: $0.entry) } ?? .unknown
         if dupVerdict.isUsable, let onDup = hooks.onDuplicate {
             mutationItems.append(
                 makeItem("Duplicate", id: "duplicate") { onDup(targetDir, selected.map(\.entry)) }
+            )
+        }
+        if place.isLocal, let onCopyItems = hooks.onCopyItems {
+            mutationItems.append(
+                makeItem("Copy", shortcut: "⌘C", id: "copy") {
+                    onCopyItems(self.model.state.url, selected.map(\.entry))
+                }
             )
         }
         if place.offers.contains(.trash) {
@@ -987,6 +1409,20 @@ final class FileBrowserView: KitView {
                     self?.revealInFinder(urls)
                 }
             )
+        }
+        if let single, place.offers.contains(.changePermissions) {
+            let permVerdict = model.verdict(for: .changePermissions, on: single.entry)
+            if case .refused = permVerdict {
+                elements.append(
+                    makeItem("Permissions…", trailing: "Not allowed", enabled: false, id: "permissions")
+                )
+            } else if permVerdict.isUsable, let onPerm = hooks.onChangePermissions {
+                elements.append(
+                    makeItem("Permissions…", id: "permissions") {
+                        onPerm(self.model.state.url, single.entry)
+                    }
+                )
+            }
         }
         if single != nil {
             elements.append(
@@ -1197,6 +1633,19 @@ final class FileBrowserView: KitView {
             width: summaryWidth,
             height: summaryHeight
         )
+
+        if !noticeBar.isHidden {
+            let barSize = noticeBar.intrinsicContentSize
+            let barW = min(max(220, barSize.width), max(220, mainW - 36))
+            let barH: CGFloat = 34
+            noticeBar.frame = CGRect(
+                x: ((mainW - barW) / 2).rounded(),
+                y: max(bodyTop + 8, footerTop - barH - 12),
+                width: barW,
+                height: barH
+            )
+        }
+        activeOverlay?.frame = bounds
     }
 
     private func layoutBreadcrumbs(maxWidth: CGFloat) {
@@ -1261,8 +1710,105 @@ final class FileBrowserView: KitView {
         table.applyStyle(style)
         stateView.apply(style)
         detailsPanel.refresh()
+        noticeBar.refreshStyle(style)
         for button in actionButtons { button.apply(style) }
         updateFooterTexts()
+    }
+}
+
+@MainActor
+private final class FileMutationNoticeBar: NSView {
+    private let iconView = IconView(.infoMark, side: 14)
+    private let messageLabel = NSTextField(labelWithString: "")
+    private let undoButton = Button("Undo", kind: .secondary, size: .small)
+    private let closeButton = IconButton(.close, label: "Dismiss", size: .strip)
+    private var currentNotice: FileMutationNotice?
+
+    var onUndo: (() -> Void)?
+    var onDismiss: (() -> Void)?
+
+    override var isFlipped: Bool { true }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.cornerRadius = 9
+        layer?.borderWidth = 1
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityIdentifier("file-mutation-notice")
+
+        addSubview(iconView)
+
+        messageLabel.font = TextStyle.compactStrong.font
+        messageLabel.lineBreakMode = .byTruncatingMiddle
+        messageLabel.setAccessibilityIdentifier("file-mutation-notice-text")
+        addSubview(messageLabel)
+
+        undoButton.setAccessibilityIdentifier("file-mutation-notice-undo")
+        undoButton.onPress = { [weak self] in self?.onUndo?() }
+        addSubview(undoButton)
+
+        closeButton.setAccessibilityIdentifier("file-mutation-notice-close")
+        closeButton.onPress = { [weak self] in self?.onDismiss?() }
+        addSubview(closeButton)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func configure(notice: FileMutationNotice, style: FileBrowserStyle) {
+        currentNotice = notice
+        iconView.icon = notice.isError ? .warningMark : .check
+        messageLabel.stringValue = notice.message
+        undoButton.isHidden = !notice.offersUndo
+        setAccessibilityLabel(notice.message)
+        refreshStyle(style)
+        invalidateIntrinsicContentSize()
+        needsLayout = true
+    }
+
+    func refreshStyle(_ style: FileBrowserStyle) {
+        let isError = currentNotice?.isError == true
+        layer?.backgroundColor = (isError ? style.warnBg : style.surface).cgColor
+        layer?.borderColor = (isError ? style.warnRing : style.border).cgColor
+        iconView.ink = isError ? style.warn : style.green
+        messageLabel.textColor = (isError ? style.warnInk : style.text).nsColor
+        undoButton.isOnPanel = true
+    }
+
+    override var intrinsicContentSize: NSSize {
+        let msgW = ceil(messageLabel.intrinsicContentSize.width)
+        let undoW: CGFloat = undoButton.isHidden ? 0 : undoButton.intrinsicContentSize.width + 8
+        return NSSize(width: 12 + 14 + 8 + msgW + undoW + 6 + 24 + 6, height: 34)
+    }
+
+    override func layout() {
+        super.layout()
+        iconView.frame = CGRect(x: 12, y: ((bounds.height - 14) / 2).rounded(), width: 14, height: 14)
+        closeButton.frame = CGRect(
+            x: bounds.width - 28,
+            y: ((bounds.height - 24) / 2).rounded(),
+            width: 24,
+            height: 24
+        )
+        var rightEdge = closeButton.frame.minX - 4
+        if !undoButton.isHidden {
+            let uw = undoButton.intrinsicContentSize.width
+            undoButton.frame = CGRect(
+                x: rightEdge - uw,
+                y: ((bounds.height - 22) / 2).rounded(),
+                width: uw,
+                height: 22
+            )
+            rightEdge = undoButton.frame.minX - 8
+        }
+        let msgH = ceil(messageLabel.intrinsicContentSize.height)
+        messageLabel.frame = CGRect(
+            x: 34,
+            y: ((bounds.height - msgH) / 2).rounded(),
+            width: max(0, rightEdge - 34),
+            height: msgH
+        )
     }
 }
 

@@ -327,12 +327,18 @@ struct FileBrowserActionHooks {
     // Extension hooks for #2078 (local mutations) and #2079 (remote mutations)
     var onNewFolder: ((URL) -> Void)?
     var onRename: ((URL, FileListing.Entry) -> Void)?
+    var onRenameCommit: ((URL, FileListing.Entry, String) -> Void)?
     var onMove: ((URL, [FileListing.Entry]) -> Void)?
+    var onCopyTo: ((URL, [FileListing.Entry]) -> Void)?
     var onDuplicate: ((URL, [FileListing.Entry]) -> Void)?
+    var onCopyItems: ((URL, [FileListing.Entry]) -> Void)?
     var onTrash: ((URL, [FileListing.Entry]) -> Void)?
     var onDelete: ((URL, [FileListing.Entry]) -> Void)?
     var onReplace: ((URL, FileListing.Entry) -> Void)?
     var onPaste: ((URL) -> Void)?
+    var onChangePermissions: ((URL, FileListing.Entry) -> Void)?
+    var onDropInto: ((_ destinationFolder: URL, _ urls: [URL], _ isCopy: Bool) -> Void)?
+    var onUndo: (() -> Void)?
 
     // Extension hooks for #2080 (upload drop zone & file picker)
     var onUploadFiles: ((URL) -> Void)?
@@ -1072,6 +1078,16 @@ struct FileBrowserModel: Sendable {
     static func decodeName(_ data: Data) -> String {
         if let utf8 = String(validating: data, as: UTF8.self) { return utf8 }
         return String(decoding: data, as: UTF8.self)
+    }
+
+    /// Splits a filename into `(stem, extension)` matching Finder's rename & Keep Both selection:
+    /// dotfiles (`.gitignore`) and folders keep the whole name as `stem`.
+    static func splitName(_ name: String, isDirectory: Bool) -> (stem: String, ext: String) {
+        guard !isDirectory else { return (name, "") }
+        guard let dot = name.lastIndex(of: "."), dot != name.startIndex else { return (name, "") }
+        let afterDot = name.index(after: dot)
+        guard afterDot < name.endIndex else { return (name, "") }
+        return (String(name[..<dot]), String(name[afterDot...]))
     }
 
     static func icon(for entry: FileListing.Entry, displayName: String) -> Icon {

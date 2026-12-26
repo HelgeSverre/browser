@@ -210,6 +210,42 @@ package enum LocalFileListing {
         )
     }
 
+    /// Reads metadata for a single local path (without following symlinks), or nil if absent.
+    package static func entry(at url: URL) -> FileListing.Entry? {
+        let rawPath = url.path(percentEncoded: false)
+        let trimmed = rawPath.count > 1 && rawPath.hasSuffix("/") ? String(rawPath.dropLast()) : rawPath
+        let name = Data((trimmed as NSString).lastPathComponent.utf8)
+        var fullPathCString = Data(trimmed.utf8)
+        fullPathCString.append(0)
+        let parentPath = parentDirectoryPath(of: trimmed)
+        let isReadOnly =
+            (try? url.resourceValues(forKeys: [.volumeIsReadOnlyKey]).volumeIsReadOnly) ?? false
+        let dirImmutable: Bool = {
+            guard let parentPath else { return false }
+            var info = stat()
+            errno = 0
+            guard stat(parentPath, &info) == 0 else { return false }
+            return (info.st_flags & UInt32(UF_IMMUTABLE)) != 0
+        }()
+        let dirWriteRefusal: FileAccess.Refusal? =
+            isReadOnly
+            ? .disk
+            : dirImmutable
+                ? .disk
+                : parentPath.flatMap { checkAccess($0, mode: W_OK | X_OK) }
+        var userCache: [uid_t: String] = [:]
+        var groupCache: [gid_t: String] = [:]
+        return makeEntry(
+            name: name,
+            fullPathCString: fullPathCString,
+            isReadOnly: isReadOnly,
+            dirWriteRefusal: dirWriteRefusal,
+            dirImmutable: dirImmutable,
+            userCache: &userCache,
+            groupCache: &groupCache
+        )
+    }
+
     private static func makeEntry(
         name: Data,
         fullPathCString: Data,

@@ -338,6 +338,13 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
                     existing.cancelSearch()
                 }
                 existing.update(state: folder)
+                if let backend = tab.makeFileMutationBackend(for: folder.place) {
+                    if existing.mutationController == nil {
+                        existing.attachMutationController(FileMutationController(backend: backend))
+                    }
+                } else if existing.mutationController != nil {
+                    existing.detachMutationController()
+                }
             } else {
                 let view = makeFileBrowserView(for: tab, state: folder)
                 view.lastFolderGeneration = tab.folderGeneration
@@ -409,6 +416,9 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
         }
         view.hooks.onStartRecursiveSearch = { [weak tab] url, query in
             tab?.startFolderSearch(in: url, query: query) ?? AsyncStream { $0.finish() }
+        }
+        if let backend = tab.makeFileMutationBackend(for: state.place) {
+            view.attachMutationController(FileMutationController(backend: backend))
         }
         return view
     }

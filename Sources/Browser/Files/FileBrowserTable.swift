@@ -32,6 +32,16 @@ final class FileBrowserTable: NSView, NSTableViewDataSource, NSTableViewDelegate
     var onCopyLocation: (() -> Void)?
     var onSortColumn: ((FileBrowserColumn) -> Void)?
     var onContextMenu: ((_ row: Int, _ event: NSEvent?) -> Void)?
+    var onNewFolderShortcut: (() -> Void)?
+    var onRenameShortcut: (() -> Void)?
+    var onTrashShortcut: (() -> Void)?
+    var onUndoShortcut: (() -> Void)?
+    var onCopyShortcut: (() -> Void)?
+    var onPasteShortcut: (() -> Void)?
+    var onRenameCommit: ((FileEntryRecord, String) -> Void)?
+    var onDropFiles: ((_ targetFolder: URL?, _ urls: [URL], _ isCopy: Bool) -> Void)?
+    private(set) var editingRow: Int?
+    private var highlightedDropRow: Int = -1
 
     override var isFlipped: Bool { true }
 
@@ -65,6 +75,9 @@ final class FileBrowserTable: NSView, NSTableViewDataSource, NSTableViewDelegate
         tableView.delegate = self
         tableView.target = self
         tableView.doubleAction = #selector(handleDoubleClick)
+        tableView.setDraggingSourceOperationMask([.move, .copy], forLocal: true)
+        tableView.setDraggingSourceOperationMask([.move, .copy], forLocal: false)
+        tableView.registerForDraggedTypes([.fileURL])
         tableView.setAccessibilityIdentifier("file-table")
 
         tableView.onKeyCommand = { [weak self] command in
@@ -305,7 +318,89 @@ final class FileBrowserTable: NSView, NSTableViewDataSource, NSTableViewDelegate
         case .copyLocation:
             onCopyLocation?()
             return true
+        case .newFolder:
+            onNewFolderShortcut?()
+            return true
+        case .rename:
+            guard selectedRecords.count == 1 else { return false }
+            onRenameShortcut?()
+            return true
+        case .trash:
+            guard !selectedRecords.isEmpty else { return false }
+            onTrashShortcut?()
+            return true
+        case .undo:
+            onUndoShortcut?()
+            return true
+        case .copy:
+            guard !selectedRecords.isEmpty else { return false }
+            onCopyShortcut?()
+            return true
+        case .paste:
+            onPasteShortcut?()
+            return true
         }
+    }
+
+    /// Starts Finder-style inline editing on the row matching `name` (or currently selected single row).
+    @discardableResult
+    func beginInlineRename(forName name: Data? = nil) -> Bool {
+        let targetRow: Int?
+        if let name {
+            targetRow = (0..<model.visibleCount).first { model.record(at: $0).entry.name == name }
+        } else {
+            let selected = tableView.selectedRowIndexes
+            targetRow = selected.count == 1 ? selected.first : nil
+        }
+        guard let row = targetRow, row >= 0, row < model.visibleCount else { return false }
+        endInlineRename()
+        tableView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        tableView.scrollRowToVisible(row)
+        guard let nameColIndex = model.columns.firstIndex(of: .name),
+            let cell = tableView.view(atColumn: nameColIndex, row: row, makeIfNecessary: true)
+                as? FileNameCellView
+        else { return false }
+        let record = model.record(at: row)
+        editingRow = row
+        cell.beginEditing(
+            initialName: record.displayName,
+            isFolder: record.isFolder,
+            style: style,
+            onCommit: { [weak self] newName in
+                guard let self else { return }
+                self.editingRow = nil
+                self.window?.makeFirstResponder(self.tableView)
+                if newName != record.displayName {
+                    self.onRenameCommit?(record, newName)
+                }
+            },
+            onCancel: { [weak self] in
+                guard let self else { return }
+                self.editingRow = nil
+                self.window?.makeFirstResponder(self.tableView)
+            }
+        )
+        return true
+    }
+
+    func endInlineRename() {
+        guard let row = editingRow else { return }
+        editingRow = nil
+        if let nameColIndex = model.columns.firstIndex(of: .name),
+            let cell = tableView.view(atColumn: nameColIndex, row: row, makeIfNecessary: false)
+                as? FileNameCellView
+        {
+            cell.cancelEditing()
+        }
+    }
+
+    var activeRenameField: NSTextField? {
+        guard let row = editingRow,
+            let nameColIndex = model.columns.firstIndex(of: .name),
+            let cell = tableView.view(atColumn: nameColIndex, row: row, makeIfNecessary: false)
+                as? FileNameCellView
+        else { return nil }
+        return cell.renameField
     }
 
     // MARK: - NSTableViewDataSource
@@ -324,6 +419,7 @@ final class FileBrowserTable: NSView, NSTableViewDataSource, NSTableViewDelegate
         rowView.identifier = identifier
         rowView.applyStyle(style)
         rowView.isHovered = (row == hoveredRow)
+        rowView.isDropTarget = (row == highlightedDropRow)
         return rowView
     }
 
@@ -395,6 +491,96 @@ final class FileBrowserTable: NSView, NSTableViewDataSource, NSTableViewDelegate
         return model.record(at: row).displayName
     }
 
+    // MARK: - Drag & Drop (Folders, Tabs, and Finder)
+
+    func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> (any NSPasteboardWriting)? {
+        guard row >= 0, row < model.visibleCount, let place = model.place, place.isLocal else { return nil }
+        let record = model.record(at: row)
+        return place.entryURL(for: record.entry, in: model.state.url) as NSURL?
+    }
+
+    func tableView(
+        _ tableView: NSTableView,
+        validateDrop info: any NSDraggingInfo,
+        proposedRow row: Int,
+        proposedDropOperation dropOperation: NSTableView.DropOperation
+    ) -> NSDragOperation {
+        guard model.place != nil else { return [] }
+        let urls = FileMutationController.readFileURLs(from: info.draggingPasteboard)
+        guard !urls.isEmpty else { return [] }
+
+        if dropOperation == .on, row >= 0, row < model.visibleCount, model.record(at: row).isFolder {
+            setDropHighlight(row)
+        } else {
+            tableView.setDropRow(-1, dropOperation: .on)
+            setDropHighlight(-1)
+        }
+
+        let isOption = NSEvent.modifierFlags.contains(.option)
+        if isOption { return .copy }
+        let isCommand = NSEvent.modifierFlags.contains(.command)
+        if isCommand { return .move }
+        let mask = info.draggingSourceOperationMask
+        return mask.contains(.move) ? .move : .copy
+    }
+
+    func tableView(
+        _ tableView: NSTableView,
+        acceptDrop info: any NSDraggingInfo,
+        row: Int,
+        dropOperation: NSTableView.DropOperation
+    ) -> Bool {
+        defer { setDropHighlight(-1) }
+        guard let place = model.place else { return false }
+        let urls = FileMutationController.readFileURLs(from: info.draggingPasteboard)
+        guard !urls.isEmpty else { return false }
+
+        let targetFolder: URL?
+        if dropOperation == .on, row >= 0, row < model.visibleCount, model.record(at: row).isFolder {
+            targetFolder = place.entryURL(for: model.record(at: row).entry, in: model.state.url)
+        } else {
+            targetFolder = nil
+        }
+
+        let isOption = NSEvent.modifierFlags.contains(.option)
+        let isCommand = NSEvent.modifierFlags.contains(.command)
+        let isCopy: Bool =
+            if isOption {
+                true
+            } else if isCommand {
+                false
+            } else {
+                !info.draggingSourceOperationMask.contains(.move)
+            }
+        onDropFiles?(targetFolder, urls, isCopy)
+        return true
+    }
+
+    func tableView(
+        _ tableView: NSTableView,
+        draggingSession session: NSDraggingSession,
+        endedAt screenPoint: NSPoint,
+        operation: NSDragOperation
+    ) {
+        setDropHighlight(-1)
+    }
+
+    private func setDropHighlight(_ next: Int) {
+        guard next != highlightedDropRow else { return }
+        let previous = highlightedDropRow
+        highlightedDropRow = next
+        if previous >= 0, previous < tableView.numberOfRows,
+            let rowView = tableView.rowView(atRow: previous, makeIfNecessary: false) as? FileTableRowView
+        {
+            rowView.isDropTarget = false
+        }
+        if next >= 0, next < tableView.numberOfRows,
+            let rowView = tableView.rowView(atRow: next, makeIfNecessary: false) as? FileTableRowView
+        {
+            rowView.isDropTarget = true
+        }
+    }
+
     private func refreshVisibleCellColors() {
         tableView.enumerateAvailableRowViews { rowView, _ in
             let selected = rowView.isSelected
@@ -419,6 +605,12 @@ final class KeyHandlingTableView: NSTableView {
         case find
         case toggleHidden
         case copyLocation
+        case newFolder
+        case rename
+        case trash
+        case undo
+        case copy
+        case paste
     }
 
     var onKeyCommand: ((Command) -> Bool)?
@@ -453,6 +645,24 @@ final class KeyHandlingTableView: NSTableView {
         if chars == "c" && mods == [.command, .option] {
             if onKeyCommand?(.copyLocation) == true { return }
         }
+        if chars == "n" && mods == [.command, .shift] {
+            if onKeyCommand?(.newFolder) == true { return }
+        }
+        if event.keyCode == 120 && mods.isEmpty {  // F2
+            if onKeyCommand?(.rename) == true { return }
+        }
+        if (event.keyCode == 51 || event.keyCode == 117) && mods == [.command] {  // Cmd+Delete
+            if onKeyCommand?(.trash) == true { return }
+        }
+        if chars == "z" && mods == [.command] {
+            if onKeyCommand?(.undo) == true { return }
+        }
+        if chars == "c" && mods == [.command] {
+            if onKeyCommand?(.copy) == true { return }
+        }
+        if chars == "v" && mods == [.command] {
+            if onKeyCommand?(.paste) == true { return }
+        }
         super.keyDown(with: event)
     }
 
@@ -476,6 +686,9 @@ private final class FileTableRowView: NSTableRowView {
     var isHovered = false {
         didSet { if isHovered != oldValue { needsDisplay = true } }
     }
+    var isDropTarget = false {
+        didSet { if isDropTarget != oldValue { needsDisplay = true } }
+    }
 
     func applyStyle(_ newStyle: FileBrowserStyle) {
         style = newStyle
@@ -488,6 +701,15 @@ private final class FileTableRowView: NSTableRowView {
     }
 
     override func drawBackground(in dirtyRect: NSRect) {
+        if isDropTarget {
+            style.selection.nsColor.setFill()
+            let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 6, yRadius: 6)
+            path.fill()
+            style.accent.nsColor.setStroke()
+            path.lineWidth = 1.5
+            path.stroke()
+            return
+        }
         guard !isSelected, isHovered else { return }
         style.tile.nsColor.setFill()
         NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
@@ -589,10 +811,15 @@ private protocol FileTableCellView: AnyObject {
 }
 
 @MainActor
-private final class FileNameCellView: NSTableCellView, FileTableCellView {
+private final class FileNameCellView: NSTableCellView, FileTableCellView, NSTextFieldDelegate {
     private let iconView = IconView(.file, side: 16)
     private let nameLabel = NSTextField(labelWithString: "")
     private let targetLabel = NSTextField(labelWithString: "")
+    private(set) var renameField: NSTextField?
+    private var renameOriginal = ""
+    private var renameCommit: ((String) -> Void)?
+    private var renameCancel: (() -> Void)?
+    private var renameFinished = false
     private var isFolder = false
     private var isSubdued = false
 
@@ -616,6 +843,105 @@ private final class FileNameCellView: NSTableCellView, FileTableCellView {
 
     required init?(coder: NSCoder) { nil }
 
+    func beginEditing(
+        initialName: String,
+        isFolder: Bool,
+        style: FileBrowserStyle,
+        onCommit: @escaping (String) -> Void,
+        onCancel: @escaping () -> Void
+    ) {
+        cancelEditing()
+        renameOriginal = initialName
+        renameCommit = onCommit
+        renameCancel = onCancel
+        renameFinished = false
+
+        let field = NSTextField()
+        field.cell = PaddedTextFieldCell(textCell: initialName)
+        field.isEditable = true
+        field.isSelectable = true
+        field.stringValue = initialName
+        field.font = TextStyle.compact.font
+        field.textColor = style.text.nsColor
+        field.backgroundColor = style.field.nsColor
+        field.drawsBackground = true
+        field.isBordered = false
+        field.isBezeled = false
+        field.focusRingType = .none
+        field.wantsLayer = true
+        field.layer?.cornerRadius = 5
+        field.layer?.borderWidth = 1.5
+        field.layer?.borderColor = style.accent.cgColor
+        field.cell?.usesSingleLineMode = true
+        field.cell?.isScrollable = true
+        field.delegate = self
+        field.setAccessibilityIdentifier("file-rename-field")
+        field.setAccessibilityLabel("Rename \(initialName)")
+        addSubview(field)
+        renameField = field
+        nameLabel.isHidden = true
+        targetLabel.isHidden = true
+        layout()
+
+        window?.makeFirstResponder(field)
+        if let editor = field.currentEditor() as? NSTextView {
+            editor.insertionPointColor = style.text.nsColor
+            let (stem, _) = FileBrowserModel.splitName(initialName, isDirectory: isFolder)
+            let stemLength = (stem as NSString).length
+            editor.setSelectedRange(NSRange(location: 0, length: stemLength))
+        }
+    }
+
+    func cancelEditing() {
+        guard renameField != nil else { return }
+        renameFinished = true
+        let field = renameField
+        renameField = nil
+        renameCommit = nil
+        renameCancel = nil
+        field?.delegate = nil
+        field?.removeFromSuperview()
+        nameLabel.isHidden = false
+        if !targetLabel.stringValue.isEmpty { targetLabel.isHidden = false }
+    }
+
+    private func finishEditing(commit: Bool) {
+        guard !renameFinished, let field = renameField else { return }
+        renameFinished = true
+        let newValue = field.stringValue
+        let commitHandler = renameCommit
+        let cancelHandler = renameCancel
+        renameField = nil
+        renameCommit = nil
+        renameCancel = nil
+        field.delegate = nil
+        field.removeFromSuperview()
+        nameLabel.isHidden = false
+        if !targetLabel.stringValue.isEmpty { targetLabel.isHidden = false }
+
+        if commit, !newValue.isEmpty, newValue != renameOriginal {
+            commitHandler?(newValue)
+        } else {
+            cancelHandler?()
+        }
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+            finishEditing(commit: true)
+            return true
+        }
+        if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+            finishEditing(commit: false)
+            return true
+        }
+        return false
+    }
+
+    func controlTextDidEndEditing(_ notification: Notification) {
+        finishEditing(commit: true)
+    }
+
     func configure(
         icon: Icon,
         isFolder: Bool,
@@ -625,6 +951,7 @@ private final class FileNameCellView: NSTableCellView, FileTableCellView {
         style: FileBrowserStyle,
         isSelected: Bool
     ) {
+        if renameField != nil { cancelEditing() }
         self.isFolder = isFolder
         self.isSubdued = isSubdued
         iconView.icon = icon
@@ -646,6 +973,11 @@ private final class FileNameCellView: NSTableCellView, FileTableCellView {
         iconView.ink = isFolder ? style.folder : style.text2
         nameLabel.textColor = (isSubdued && !isSelected) ? style.text2.nsColor : style.text.nsColor
         targetLabel.textColor = style.text3.nsColor
+        if let renameField {
+            renameField.textColor = style.text.nsColor
+            renameField.backgroundColor = style.field.nsColor
+            renameField.layer?.borderColor = style.accent.cgColor
+        }
     }
 
     override func layout() {
@@ -655,6 +987,21 @@ private final class FileNameCellView: NSTableCellView, FileTableCellView {
         let available = max(0, bounds.width - textX - 10)
         let lineHeight = ceil(nameLabel.intrinsicContentSize.height)
         let y = ((bounds.height - lineHeight) / 2).rounded()
+
+        if let renameField {
+            let nameW = ceil(
+                nameLabel.sizeThatFits(NSSize(width: CGFloat.greatestFiniteMagnitude, height: 24)).width
+            )
+            let boxW = min(max(180, nameW + 48), available + 6)
+            let boxH: CGFloat = 24
+            renameField.frame = CGRect(
+                x: textX - 4,
+                y: ((bounds.height - boxH) / 2).rounded(),
+                width: boxW,
+                height: boxH
+            )
+            return
+        }
 
         if targetLabel.isHidden {
             nameLabel.frame = CGRect(x: textX, y: y, width: available, height: lineHeight)
@@ -714,6 +1061,56 @@ private final class FileTextCellView: NSTableCellView, FileTableCellView {
             y: ((bounds.height - lineHeight) / 2).rounded(),
             width: max(0, bounds.width - 20),
             height: lineHeight
+        )
+    }
+}
+
+private final class PaddedTextFieldCell: NSTextFieldCell {
+    private let insetX: CGFloat = 5
+
+    override func drawingRect(forBounds rect: NSRect) -> NSRect {
+        let base = super.drawingRect(forBounds: rect)
+        let size = cellSize(forBounds: rect)
+        let y = rect.minY + ((rect.height - size.height) / 2).rounded()
+        return NSRect(
+            x: base.minX + insetX,
+            y: y,
+            width: max(0, base.width - insetX * 2),
+            height: size.height
+        )
+    }
+
+    override func edit(
+        withFrame rect: NSRect,
+        in controlView: NSView,
+        editor textObj: NSText,
+        delegate: Any?,
+        event: NSEvent?
+    ) {
+        super.edit(
+            withFrame: drawingRect(forBounds: rect),
+            in: controlView,
+            editor: textObj,
+            delegate: delegate,
+            event: event
+        )
+    }
+
+    override func select(
+        withFrame rect: NSRect,
+        in controlView: NSView,
+        editor textObj: NSText,
+        delegate: Any?,
+        start selStart: Int,
+        length selLength: Int
+    ) {
+        super.select(
+            withFrame: drawingRect(forBounds: rect),
+            in: controlView,
+            editor: textObj,
+            delegate: delegate,
+            start: selStart,
+            length: selLength
         )
     }
 }
