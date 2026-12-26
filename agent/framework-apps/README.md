@@ -16,7 +16,7 @@ node agent/framework-apps/run.mjs serve                    # open the pages in a
 
 A page passes when the text of its elements matches exactly and it reports no uncaught error, unhandled rejection or failed resource. The server adds a script to each page that watches for that text and reports the result, so nothing depends on a debugging protocol. The expected text comes from the data in `run.mjs`, never from a browser.
 
-**Content** is the time from the start of the navigation until the last expected text is in the document. **Load** is the start of the `load` event. `time` starts a new process with an empty profile for each load, in turns, so both browsers pay for a cold start.
+**Content** is the time from the start of the navigation until the last expected text is in the document. **Load** is the start of the `load` event. `time` alternates between the browsers, and the server forbids caching. Chrome reuses one tab that has opened every page before, because a new Chrome process spends about 100 ms on its first text whatever the page. This browser starts a new process each time. The comparison therefore favors Chrome.
 
 Lock files pin every package. Packages are installed without their install scripts and stay in `agent/output/framework-apps/` with the built pages.
 

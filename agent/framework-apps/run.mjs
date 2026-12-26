@@ -186,9 +186,13 @@ function serve(request, response) {
 
 let runs = 0;
 
+function address(page, origin, run) {
+    return `${origin}${page.path}?page=${encodeURIComponent(page.id)}&run=${run}${page.hash}`;
+}
+
 async function open(name, page, origin) {
     const run = `${name}-${++runs}`;
-    const url = `${origin}${page.path}?page=${encodeURIComponent(page.id)}&run=${run}${page.hash}`;
+    const url = address(page, origin, run);
     const folder = mkdtempSync(join(tmpdir(), "framework-apps-"));
     const [program, args] = name === "chrome"
         ? [chromePath, ["--headless=new", `--user-data-dir=${folder}/profile`, `--window-size=${page.width},900`, "--no-first-run", "--no-default-browser-check", "--use-mock-keychain", "--disable-background-networking", "--disable-component-update", "--disable-sync", "--disable-extensions", "--remote-debugging-port=0", url]]
@@ -213,6 +217,57 @@ async function open(name, page, origin) {
         }
         rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
+}
+
+/** One Chrome tab that stays open. A new process would spend about 100 ms on its first text, whatever
+    the page. The server forbids caching, so every load still fetches and compiles everything. */
+async function startChrome(origin) {
+    const folder = mkdtempSync(join(tmpdir(), "framework-apps-"));
+    const child = spawn(chromePath, ["--headless=new", `--user-data-dir=${folder}/profile`, "--window-size=1280,900", "--no-first-run", "--no-default-browser-check", "--use-mock-keychain", "--disable-background-networking", "--disable-component-update", "--disable-sync", "--disable-extensions", "--remote-debugging-port=0", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
+    const endpoint = await new Promise((resolve, reject) => {
+        let messages = "";
+        child.stderr.on("data", (part) => {
+            messages += part;
+            const found = messages.match(/DevTools listening on (ws:\S+)/);
+            if (found) resolve(found[1]);
+        });
+        child.on("error", reject);
+        child.on("exit", () => reject(Error(`Chrome did not start: ${messages}`)));
+    });
+    const socket = new WebSocket(endpoint), replies = new Map();
+    await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
+    socket.onmessage = ({ data }) => {
+        const { id, result, error } = JSON.parse(data);
+        if (error) replies.get(id)?.reject(Error(error.message)); else replies.get(id)?.resolve(result);
+        replies.delete(id);
+    };
+    let calls = 0;
+    const call = (method, params = {}, sessionId) => new Promise((resolve, reject) => {
+        replies.set(++calls, { resolve, reject });
+        socket.send(JSON.stringify({ id: calls, method, params, sessionId }));
+    });
+    const { targetId } = await call("Target.createTarget", { url: "about:blank" });
+    const { sessionId } = await call("Target.attachToTarget", { targetId, flatten: true });
+    return {
+        async open(page) {
+            const run = `chrome-${++runs}`;
+            const report = new Promise((resolve) => {
+                waiting.set(run, resolve);
+                setTimeout(resolve, 20000, { content: null, text: [], errors: ["no report within 20 seconds"] }).unref();
+            });
+            await call("Emulation.setDeviceMetricsOverride", { width: page.width, height: 900, deviceScaleFactor: 1, mobile: false }, sessionId);
+            await call("Page.navigate", { url: address(page, origin, run) }, sessionId);
+            const result = await report;
+            waiting.delete(run);
+            return result;
+        },
+        async close() {
+            const ended = new Promise((resolve) => child.once("exit", resolve));
+            child.kill("SIGKILL");
+            await ended;
+            rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+        },
+    };
 }
 
 const correct = (page, result) => result.content !== null && result.errors.length === 0 && JSON.stringify(result.text) === JSON.stringify(page.expected);
@@ -248,19 +303,22 @@ async function check(list, origin) {
 
 async function time(list, origin) {
     const rows = list.map((page) => ({ id: page.id, group: page.group, ...Object.fromEntries(names.map((name) => [name, []])) }));
+    const chrome = names.includes("chrome") ? await startChrome(origin) : null;
+    for (const page of chrome ? list : []) await chrome.open(page);
     // Rounds and browsers alternate, so load on the machine affects all pages alike.
     for (let round = 0; round < +options.rounds; round++) {
         for (const [index, page] of list.entries()) {
             for (const name of round % 2 ? names.toReversed() : names) {
-                const result = await open(name, page, origin);
+                const result = await (name === "chrome" ? chrome.open(page) : open(name, page, origin));
                 if (correct(page, result)) rows[index][name].push(result);
                 else console.log(`FAIL ${name} ${page.id}: ${result.errors[0] ?? "wrong text"}`);
             }
         }
     }
+    await chrome?.close();
     const value = (row, name, key) => row[name].length ? median(row[name].map((result) => result[key])) : null;
     const show = (number) => number === null ? "–" : number.toFixed(0);
-    console.log(`\nMedian of ${options.rounds} loads in fresh processes, ms\n\n| Page | ${names.map((name) => `Content, ${name}`).join(" | ")} | ${names.map((name) => `Load, ${name}`).join(" | ")} |\n| --- |${" ---: |".repeat(2 * names.length)}`);
+    console.log(`\nMedian of ${options.rounds} loads with empty caches, ms. This browser starts a new process for each load; Chrome reuses one tab.\n\n| Page | ${names.map((name) => `Content, ${name}`).join(" | ")} | ${names.map((name) => `Load, ${name}`).join(" | ")} |\n| --- |${" ---: |".repeat(2 * names.length)}`);
     for (const row of rows) {
         console.log(`| ${row.id} | ${names.map((name) => show(value(row, name, "content"))).join(" | ")} | ${names.map((name) => show(value(row, name, "load"))).join(" | ")} |`);
     }
