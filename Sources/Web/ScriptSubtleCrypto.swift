@@ -11,6 +11,7 @@ enum ScriptSubtleCrypto {
     private enum KeyAlgorithmInfo {
         case hmac(hash: CryptoHash, bitLength: Int)
         case aes(name: String, bitLength: Int)
+        case chacha20Poly1305
         case ec(name: String, curve: CryptoCurve)
         case okp(name: String)
         case rsa(name: String, modulusLength: Int, publicExponent: [UInt8], hash: CryptoHash)
@@ -20,6 +21,7 @@ enum ScriptSubtleCrypto {
             switch self {
             case .hmac: "HMAC"
             case .aes(let name, _): name
+            case .chacha20Poly1305: "ChaCha20-Poly1305"
             case .ec(let name, _): name
             case .okp(let name): name
             case .rsa(let name, _, _, _): name
@@ -272,6 +274,8 @@ enum ScriptSubtleCrypto {
             obj["length"] = .number(Double(bitLength))
         case .aes(_, let bitLength):
             obj["length"] = .number(Double(bitLength))
+        case .chacha20Poly1305:
+            break
         case .ec(_, let curve):
             obj["namedCurve"] = .string(curve.rawValue)
         case .okp:
@@ -296,11 +300,15 @@ enum ScriptSubtleCrypto {
         case "sha-256": "SHA-256"
         case "sha-384": "SHA-384"
         case "sha-512": "SHA-512"
+        case "sha3-256": "SHA3-256"
+        case "sha3-384": "SHA3-384"
+        case "sha3-512": "SHA3-512"
         case "hmac": "HMAC"
         case "aes-gcm": "AES-GCM"
         case "aes-cbc": "AES-CBC"
         case "aes-ctr": "AES-CTR"
         case "aes-kw": "AES-KW"
+        case "chacha20-poly1305": "ChaCha20-Poly1305"
         case "ecdsa": "ECDSA"
         case "ecdh": "ECDH"
         case "ed25519": "Ed25519"
@@ -531,6 +539,9 @@ enum ScriptSubtleCrypto {
             context: context
         )
         let hash = try requireHashMember(in: obj, operation: operation, context: context)
+        guard !hash.isSHA3 else {
+            throw SubtleCryptoError.notSupported("\(hash.rawValue) is not supported for \(operation)")
+        }
         return (modulusLength, publicExponent, hash)
     }
 
@@ -608,6 +619,22 @@ enum ScriptSubtleCrypto {
                 type: .secret,
                 extractable: extractable,
                 algorithm: .aes(name: alg.name, bitLength: length),
+                usages: valid,
+                material: .raw(bytes: bytes)
+            )
+            return makeKeyObject(state, prototype: keyPrototype, in: context)
+
+        case "ChaCha20-Poly1305":
+            let valid = try validateUsages(
+                usages,
+                allowed: [.encrypt, .decrypt, .wrapKey, .unwrapKey],
+                allowEmpty: false
+            )
+            let bytes = try CryptoRandom.bytes(count: CryptoChaCha20Poly1305.keyByteLength)
+            let state = CryptoKeyState(
+                type: .secret,
+                extractable: extractable,
+                algorithm: .chacha20Poly1305,
                 usages: valid,
                 material: .raw(bytes: bytes)
             )
@@ -974,6 +1001,44 @@ enum ScriptSubtleCrypto {
                 material: .raw(bytes: bytes)
             )
 
+        case "ChaCha20-Poly1305":
+            let valid = try validateUsages(
+                usages,
+                allowed: [.encrypt, .decrypt, .wrapKey, .unwrapKey],
+                allowEmpty: false
+            )
+            let bytes: [UInt8]
+            if format == "raw" {
+                bytes = rawBytes!
+            } else if format == "jwk" {
+                let obj = jwk!
+                try validateJWKCommon(
+                    obj,
+                    expectedKty: "oct",
+                    expectedAlg: "C20P",
+                    extractable: extractable,
+                    usages: valid,
+                    context: context
+                )
+                bytes = try requireJWKBytes("k", in: obj, context: context)
+            } else {
+                throw SubtleCryptoError.notSupported(
+                    "Unsupported format '\(format)' for ChaCha20-Poly1305"
+                )
+            }
+            guard bytes.count == CryptoChaCha20Poly1305.keyByteLength else {
+                throw SubtleCryptoError.data(
+                    "Invalid ChaCha20-Poly1305 key length: \(bytes.count) bytes"
+                )
+            }
+            return CryptoKeyState(
+                type: .secret,
+                extractable: extractable,
+                algorithm: .chacha20Poly1305,
+                usages: valid,
+                material: .raw(bytes: bytes)
+            )
+
         case "PBKDF2", "HKDF":
             guard format == "raw" else {
                 throw SubtleCryptoError.notSupported("Unsupported format '\(format)' for \(alg.name)")
@@ -1044,6 +1109,9 @@ enum ScriptSubtleCrypto {
 
         case "RSASSA-PKCS1-v1_5", "RSA-PSS", "RSA-OAEP":
             let hash = try requireHashMember(in: alg.object, operation: alg.name, context: context)
+            guard !hash.isSHA3 else {
+                throw SubtleCryptoError.notSupported("\(hash.rawValue) is not supported for \(alg.name)")
+            }
             return try importRSAKey(
                 algName: alg.name,
                 hash: hash,
@@ -1193,6 +1261,9 @@ enum ScriptSubtleCrypto {
 
         case .ecdsaPrivate(let curve, let x963, _):
             let hash = try requireHashMember(in: alg.object, operation: "ECDSA", context: context)
+            guard !hash.isSHA3 else {
+                throw SubtleCryptoError.notSupported("\(hash.rawValue) is not supported for ECDSA")
+            }
             signature = try signECDSA(curve: curve, x963: x963, hash: hash, data: data)
 
         case .ed25519Private(let raw, _):
@@ -1253,6 +1324,9 @@ enum ScriptSubtleCrypto {
 
         case .ecdsaPublic(let curve, let x963, _):
             let hash = try requireHashMember(in: alg.object, operation: "ECDSA", context: context)
+            guard !hash.isSHA3 else {
+                throw SubtleCryptoError.notSupported("\(hash.rawValue) is not supported for ECDSA")
+            }
             valid = verifyECDSA(curve: curve, x963: x963, hash: hash, signature: signature, data: data)
 
         case .ed25519Public(let raw):
@@ -1352,6 +1426,27 @@ enum ScriptSubtleCrypto {
                 plaintext: plaintext
             )
 
+        case ("ChaCha20-Poly1305", .raw(let keyBytes)):
+            let iv = try requireBufferMember(
+                "iv",
+                in: alg.object,
+                operation: "ChaCha20-Poly1305",
+                context: context
+            )
+            let aad =
+                try optionalBufferMember(
+                    "additionalData",
+                    in: alg.object,
+                    operation: "ChaCha20-Poly1305",
+                    context: context
+                ) ?? []
+            return try CryptoChaCha20Poly1305.encrypt(
+                key: keyBytes,
+                iv: iv,
+                additionalData: aad,
+                plaintext: plaintext
+            )
+
         case ("AES-CBC", .raw(let keyBytes)):
             let iv = try requireBufferMember("iv", in: alg.object, operation: "AES-CBC", context: context)
             return try CryptoAES.encryptCBC(key: keyBytes, iv: iv, plaintext: plaintext)
@@ -1418,6 +1513,27 @@ enum ScriptSubtleCrypto {
                 iv: iv,
                 additionalData: aad,
                 tagLength: tagLength,
+                ciphertextAndTag: ciphertext
+            )
+
+        case ("ChaCha20-Poly1305", .raw(let keyBytes)):
+            let iv = try requireBufferMember(
+                "iv",
+                in: alg.object,
+                operation: "ChaCha20-Poly1305",
+                context: context
+            )
+            let aad =
+                try optionalBufferMember(
+                    "additionalData",
+                    in: alg.object,
+                    operation: "ChaCha20-Poly1305",
+                    context: context
+                ) ?? []
+            return try CryptoChaCha20Poly1305.decrypt(
+                key: keyBytes,
+                iv: iv,
+                additionalData: aad,
                 ciphertextAndTag: ciphertext
             )
 
@@ -1517,6 +1633,8 @@ enum ScriptSubtleCrypto {
                 throw SubtleCryptoError.operation("Derived AES key length must be 128, 192, or 256")
             }
             derivedBitLength = len
+        case "ChaCha20-Poly1305":
+            derivedBitLength = CryptoChaCha20Poly1305.keyByteLength * 8
         case "HMAC":
             let hash = try requireHashMember(in: derivedAlg.object, operation: "HMAC", context: context)
             if let len = try optionalIntegerMember("length", in: derivedAlg.object, context: context) {
@@ -1851,6 +1969,8 @@ enum ScriptSubtleCrypto {
                     return [UInt8](try priv.signature(for: SHA384.hash(data: data)).rawRepresentation)
                 case .sha512:
                     return [UInt8](try priv.signature(for: SHA512.hash(data: data)).rawRepresentation)
+                case .sha3_256, .sha3_384, .sha3_512:
+                    throw SubtleCryptoError.notSupported("\(hash.rawValue) is not supported for ECDSA")
                 }
             case .p384:
                 let priv = try P384.Signing.PrivateKey(x963Representation: x963)
@@ -1863,6 +1983,8 @@ enum ScriptSubtleCrypto {
                     return [UInt8](try priv.signature(for: SHA384.hash(data: data)).rawRepresentation)
                 case .sha512:
                     return [UInt8](try priv.signature(for: SHA512.hash(data: data)).rawRepresentation)
+                case .sha3_256, .sha3_384, .sha3_512:
+                    throw SubtleCryptoError.notSupported("\(hash.rawValue) is not supported for ECDSA")
                 }
             case .p521:
                 let priv = try P521.Signing.PrivateKey(x963Representation: x963)
@@ -1875,6 +1997,8 @@ enum ScriptSubtleCrypto {
                     return [UInt8](try priv.signature(for: SHA384.hash(data: data)).rawRepresentation)
                 case .sha512:
                     return [UInt8](try priv.signature(for: SHA512.hash(data: data)).rawRepresentation)
+                case .sha3_256, .sha3_384, .sha3_512:
+                    throw SubtleCryptoError.notSupported("\(hash.rawValue) is not supported for ECDSA")
                 }
             }
         } catch {
@@ -1901,6 +2025,7 @@ enum ScriptSubtleCrypto {
             case .sha256: pub.isValidSignature(sig, for: SHA256.hash(data: data))
             case .sha384: pub.isValidSignature(sig, for: SHA384.hash(data: data))
             case .sha512: pub.isValidSignature(sig, for: SHA512.hash(data: data))
+            case .sha3_256, .sha3_384, .sha3_512: false
             }
         case .p384:
             guard let pub = try? P384.Signing.PublicKey(x963Representation: x963),
@@ -1911,6 +2036,7 @@ enum ScriptSubtleCrypto {
             case .sha256: pub.isValidSignature(sig, for: SHA256.hash(data: data))
             case .sha384: pub.isValidSignature(sig, for: SHA384.hash(data: data))
             case .sha512: pub.isValidSignature(sig, for: SHA512.hash(data: data))
+            case .sha3_256, .sha3_384, .sha3_512: false
             }
         case .p521:
             guard let pub = try? P521.Signing.PublicKey(x963Representation: x963),
@@ -1921,6 +2047,7 @@ enum ScriptSubtleCrypto {
             case .sha256: pub.isValidSignature(sig, for: SHA256.hash(data: data))
             case .sha384: pub.isValidSignature(sig, for: SHA384.hash(data: data))
             case .sha512: pub.isValidSignature(sig, for: SHA512.hash(data: data))
+            case .sha3_256, .sha3_384, .sha3_512: false
             }
         }
     }
@@ -2520,9 +2647,13 @@ enum ScriptSubtleCrypto {
             obj["k"] = .string(CryptoBase64URL.encode(bytes))
             switch key.algorithm {
             case .hmac(let hash, _):
-                obj["alg"] = .string(hash.jwkHMACAlg)
+                if let alg = hash.jwkHMACAlg {
+                    obj["alg"] = .string(alg)
+                }
             case .aes(let name, let bitLength):
                 obj["alg"] = .string(jwkAESAlgName(algName: name, bitLength: bitLength))
+            case .chacha20Poly1305:
+                obj["alg"] = .string("C20P")
             default:
                 break
             }
