@@ -1924,4 +1924,165 @@ import Testing
         #expect(host.textContent == "c")
         #expect(page.diagnostics.isEmpty)
     }
+
+    @Test func editingHostSupportsWordAndLineNavigationDeletionSelectAllAndUndo() async throws {
+        let page = Page(
+            html: """
+                <div id="host" contenteditable><span>alpha </span><span>beta</span><br>gamma delta</div>
+                <script>
+                  window.events = [];
+                  window.cancelBefore = false;
+                  const host = document.getElementById("host");
+                  host.addEventListener("beforeinput", e => {
+                    window.events.push("before:" + e.inputType);
+                    if (window.cancelBefore) e.preventDefault();
+                  });
+                  host.addEventListener("input", e => {
+                    window.events.push("input:" + e.inputType);
+                  });
+                </script>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(
+            session: session,
+            viewport: LayoutViewport(size: CGSize(width: 320, height: 160))
+        )
+        let host = try #require(page.document.descendants.first { $0["id"] == "host" })
+        let hostID = ObjectIdentifier(host)
+        let scripts = try #require(page.scripts)
+        @discardableResult func send(_ action: DocumentInput.Action) async throws -> String? {
+            let event = DocumentInput(documentID: ObjectIdentifier(page.document), action: action)
+            return try await page.runDueTask(session: session, input: event)?.clipboardText
+        }
+        func key(_ name: String, meta: Bool = false, alt: Bool = false, shift: Bool = false) async throws {
+            var details = KeyboardEventDetails(key: name, code: name)
+            details.modifiers.metaKey = meta
+            details.modifiers.altKey = alt
+            details.modifiers.shiftKey = shift
+            _ = try await send(.key(details, down: true))
+        }
+        func eval(_ source: String) throws -> String {
+            try scripts.context.evaluate(source).description
+        }
+
+        // 1. Cmd+A selects all text across spans and <br>, even before any range exists.
+        try await send(.focus(hostID))
+        try await key("a", meta: true)
+        #expect(try eval("getSelection().toString()") == "alpha betagamma delta")
+
+        // 2. Option+ArrowLeft/Right and Option+Shift+ArrowLeft/Right navigate/extend by word across spans.
+        try await key("ArrowLeft")
+        #expect(try eval("getSelection().isCollapsed") == "true")
+        try await key("ArrowRight", alt: true, shift: true)
+        #expect(try eval("getSelection().toString()") == "alpha")
+        try await key("ArrowRight", alt: true, shift: true)
+        #expect(try eval("getSelection().toString()") == "alpha beta")
+        try await key("ArrowLeft", alt: true, shift: true)
+        #expect(try eval("getSelection().toString()") == "alpha ")
+
+        // Move to start of second line via Option+ArrowRight -> then Cmd+ArrowLeft/Right stay on that line.
+        try await key("ArrowRight")
+        try await key("ArrowRight", alt: true)
+        try await key("ArrowRight", alt: true)
+        try await key("ArrowLeft", meta: true, shift: true)
+        #expect(try eval("getSelection().toString()") == "gamma")
+        try await key("ArrowRight", meta: true)
+        try await key("ArrowLeft", meta: true, shift: true)
+        #expect(try eval("getSelection().toString()") == "gamma delta")
+
+        // 3. Option+Backspace emits deleteWordBackward and deletes one word; undo/redo restores it.
+        try await key("ArrowRight")
+        _ = try eval("window.events = [];")
+        try await key("Backspace", alt: true)
+        #expect(
+            try eval("document.getElementById('host').innerHTML")
+                == "<span>alpha </span><span>beta</span><br>gamma "
+        )
+        #expect(try eval("window.events.join(',')") == "before:deleteWordBackward,input:deleteWordBackward")
+
+        // Undo restores "delta", redo deletes it again.
+        try await key("z", meta: true)
+        #expect(
+            try eval("document.getElementById('host').innerHTML")
+                == "<span>alpha </span><span>beta</span><br>gamma delta"
+        )
+        try await key("z", meta: true, shift: true)
+        #expect(
+            try eval("document.getElementById('host').innerHTML")
+                == "<span>alpha </span><span>beta</span><br>gamma "
+        )
+
+        // 4. Cmd+Backspace emits deleteSoftLineBackward and clears only the current soft line (preserving <br>).
+        try await key("ArrowRight", meta: true)
+        _ = try eval("window.events = [];")
+        try await key("Backspace", meta: true)
+        #expect(
+            try eval("document.getElementById('host').innerHTML")
+                == "<span>alpha </span><span>beta</span><br>"
+        )
+        #expect(
+            try eval("window.events.join(',')")
+                == "before:deleteSoftLineBackward,input:deleteSoftLineBackward"
+        )
+
+        // Cmd+Backspace at the start of an empty line after <br> is a no-op (does not delete line 1).
+        _ = try eval("window.events = [];")
+        try await key("Backspace", meta: true)
+        #expect(
+            try eval("document.getElementById('host').innerHTML")
+                == "<span>alpha </span><span>beta</span><br>"
+        )
+        #expect(try eval("window.events.join(',')") == "before:deleteSoftLineBackward")
+
+        // Undo restores "gamma " and then "delta".
+        try await key("z", meta: true)
+        try await key("z", meta: true)
+        #expect(
+            try eval("document.getElementById('host').innerHTML")
+                == "<span>alpha </span><span>beta</span><br>gamma delta"
+        )
+
+        // 5. Option+Delete emits deleteWordForward; Cmd+Delete emits deleteSoftLineForward; cancelable beforeinput blocks deletion.
+        _ = try eval(
+            """
+            (() => {
+              const first = document.getElementById('host').firstChild.firstChild;
+              const r = document.createRange();
+              r.setStart(first, 0); r.setEnd(first, 0);
+              const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+              window.events = []; window.cancelBefore = true;
+            })()
+            """
+        )
+        try await key("Delete", alt: true)
+        #expect(
+            try eval("document.getElementById('host').innerHTML")
+                == "<span>alpha </span><span>beta</span><br>gamma delta"
+        )
+        #expect(try eval("window.events.join(',')") == "before:deleteWordForward")
+
+        _ = try eval("window.events = []; window.cancelBefore = false;")
+        try await key("Delete", alt: true)
+        #expect(
+            try eval("document.getElementById('host').innerHTML")
+                == "<span> </span><span>beta</span><br>gamma delta"
+        )
+        #expect(try eval("window.events.join(',')") == "before:deleteWordForward,input:deleteWordForward")
+
+        _ = try eval("window.events = [];")
+        try await key("Delete", meta: true)
+        #expect(try eval("document.getElementById('host').querySelector('br') !== null") == "true")
+        #expect(try eval("document.getElementById('host').textContent") == "gamma delta")
+        #expect(
+            try eval("window.events.join(',')") == "before:deleteSoftLineForward,input:deleteSoftLineForward"
+        )
+
+        // 6. perform(.selectAll) command works on editing hosts as well.
+        _ = try await send(.edit(.selectAll, target: hostID))
+        #expect(try eval("getSelection().toString()") == "gamma delta")
+        #expect(page.diagnostics.isEmpty)
+    }
 }
