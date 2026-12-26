@@ -130,9 +130,13 @@ final class ClientGeometry {
         _ = currentLayout(reader: "ensureLayout")
     }
     func usesStyleAttribute(_ name: String) -> Bool {
-        (layout ?? measurement)?.usesStyleAttribute(name) ?? true
+        (layout ?? measurement ?? presentedCandidate ?? measurementCandidate)?.usesStyleAttribute(name)
+            ?? true
     }
     private var measurement: LayoutEngine?
+    private weak var presentedCandidate: LayoutEngine?
+    private var measurementCandidate: LayoutEngine?
+    private var retainedBoxes: [ObjectIdentifier: ClientBox]?
     private var textChange: (parent: Node, previous: [Node])?
     private(set) var viewport: LayoutViewport?
     /// A script can measure a frame before the embedding page first paints it.
@@ -287,6 +291,9 @@ final class ClientGeometry {
     func didPresent(_ layout: LayoutEngine, viewport: LayoutViewport) {
         let previous = self.viewport?.scroll
         measurement = nil
+        presentedCandidate = nil
+        measurementCandidate = nil
+        retainedBoxes = nil
         textChange = nil
         self.layout = layout
         awaitsPresentation = false
@@ -306,6 +313,9 @@ final class ClientGeometry {
         previous: [Node]? = nil,
         reason: String = "dom"
     ) {
+        let currentPresented = layout
+        let currentMeasurement = measurement
+        let currentBoxes = boxes
         layout = nil
         awaitsPresentation = true
         boxes = nil
@@ -314,6 +324,25 @@ final class ClientGeometry {
         if trace != nil, !pendingTriggers.contains(reason) {
             pendingTriggers.append(reason)
         }
+        // Isolated style/attribute mutations can reuse the prior box tree when
+        // damage classification proves the change is paint-only or out-of-flow
+        // repositioning.
+        if reason == "style-attribute", parent == nil, textChange == nil {
+            if let currentPresented {
+                presentedCandidate = currentPresented
+                measurementCandidate = nil
+                retainedBoxes = currentBoxes
+            } else if let currentMeasurement {
+                presentedCandidate = nil
+                measurementCandidate = currentMeasurement
+                retainedBoxes = currentBoxes
+            }
+            measurement = nil
+            return
+        }
+        presentedCandidate = nil
+        measurementCandidate = nil
+        retainedBoxes = nil
         // Only a provisional layout can be reflowed in place. Remember the
         // original children across textContent writes and detached insertions.
         if let parent, measurement != nil {
@@ -471,6 +500,28 @@ final class ClientGeometry {
             }
             self.measurement = nil
         }
+        if let candidate = presentedCandidate ?? measurementCandidate {
+            let wasPresented = candidate === presentedCandidate
+            let savedBoxes = retainedBoxes
+            presentedCandidate = nil
+            measurementCandidate = nil
+            retainedBoxes = nil
+            switch candidate.updateForGeometry() {
+            case .unchanged, .paintOnly:
+                if wasPresented { layout = candidate } else { measurement = candidate }
+                boxes = savedBoxes
+                if !pendingTriggers.isEmpty { pendingTriggers.removeAll(keepingCapacity: true) }
+                return candidate
+            case .repositionedOutOfFlow:
+                if wasPresented { layout = candidate } else { measurement = candidate }
+                boxes = nil
+                cachedHitRegions = nil
+                if !pendingTriggers.isEmpty { pendingTriggers.removeAll(keepingCapacity: true) }
+                return candidate
+            case .rebuild:
+                break
+            }
+        }
         guard let viewport = resolveViewport() else { return nil }
         // Consecutive script reads and writes can share a synchronous measurement
         // until a style change, resize or real paint replaces it.
@@ -530,6 +581,19 @@ final class ClientGeometry {
 
     func box(for node: Node) -> ClientBox? {
         box(for: node, reader: "box")
+    }
+
+    /// Fast-path definite-extent reads (`offsetWidth`, `offsetHeight`,
+    /// `clientWidth`, `clientHeight`) when layout is invalidated by style or
+    /// text edits and the target's dimensions are provably independent of the
+    /// rest of the document. Returns `nil` when a clean layout already exists
+    /// or when full layout is required.
+    func definiteDimension(for node: Node, isClient: Bool, isHorizontal: Bool) -> Double? {
+        if layout != nil || (measurement != nil && textChange == nil) { return nil }
+        guard let candidate = presentedCandidate ?? measurementCandidate ?? measurement else {
+            return nil
+        }
+        return candidate.definiteDimension(for: node, isClient: isClient, isHorizontal: isHorizontal)
     }
 
     private func box(for node: Node, reader: String) -> ClientBox? {
@@ -648,7 +712,15 @@ final class ClientGeometry {
     }
 
     func interactionLayout() -> LayoutResult? {
-        guard let viewport, let layout = currentLayout(reader: "interactionLayout") else { return nil }
+        guard let viewport, var layout = currentLayout(reader: "interactionLayout") else { return nil }
+        if layout.requiresPaintRebuild {
+            self.layout = nil
+            measurement = nil
+            boxes = nil
+            cachedHitRegions = nil
+            guard let rebuilt = currentLayout(reader: "interactionLayout") else { return nil }
+            layout = rebuilt
+        }
         let savedPresent = layout.didPresent
         let savedObserver = layout.paintObserver
         layout.didPresent = nil

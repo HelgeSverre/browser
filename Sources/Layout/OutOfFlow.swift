@@ -707,6 +707,114 @@ extension Engine {
         }
     }
 
+    /// Recomputes only the origin and resolved auto margins of an already-laid-out
+    /// out-of-flow box whose size is known not to change under updated inset styles.
+    func repositionOutOfFlowOrigin(
+        _ child: Box,
+        in area: CGRect,
+        parent: Box,
+        content: CGRect
+    ) -> (origin: CGPoint, margin: Edges) {
+        let fixed = child.isViewportFixed
+        let w = area.width
+        let h = area.height
+        let marginFallback = child.value("margin", w) ?? 0
+        var resolvedMargin = Edges(
+            top: child.value("margin-top", w) ?? marginFallback,
+            right: child.value("margin-right", w) ?? marginFallback,
+            bottom: child.value("margin-bottom", w) ?? marginFallback,
+            left: child.value("margin-left", w) ?? marginFallback
+        )
+        var left = child.value("left", w)
+        var right = child.value("right", w)
+        var top = child.value("top", h)
+        let bottom = child.value("bottom", h)
+        let isStatic = (x: left == nil && right == nil, y: top == nil && bottom == nil)
+        if !parent.isFlex {
+            let place = child.staticPosition(in: parent, content: content)
+            let origin = fixed ? CGPoint(x: content.minX, y: content.minY) : .zero
+            if isStatic.x {
+                let x = origin.x + place.point.x - area.minX
+                if place.startsAtRight { right = w - x } else { left = x }
+            }
+            if isStatic.y { top = origin.y + place.point.y - area.minY }
+        }
+        let justifySelf = absposSelfAlignment(child, property: "justify-self")
+        let alignSelf = absposSelfAlignment(child, property: "align-self")
+        var alignOffsetX = 0.0
+        if let left, let right {
+            let remaining = w - left - right - child.frame.width
+            let autoLeft = child["margin-left"] == "auto"
+            let autoRight = child["margin-right"] == "auto"
+            if autoLeft && autoRight {
+                if remaining >= 0 {
+                    resolvedMargin.left = (remaining / 2).layoutUnit()
+                    resolvedMargin.right = remaining - resolvedMargin.left
+                } else if parent.directionKind.isRTL {
+                    resolvedMargin.right = 0
+                    resolvedMargin.left = remaining
+                } else {
+                    resolvedMargin.left = 0
+                    resolvedMargin.right = remaining
+                }
+            } else if autoLeft {
+                resolvedMargin.left = remaining - resolvedMargin.right
+            } else if autoRight {
+                resolvedMargin.right = remaining - resolvedMargin.left
+            } else if !isStatic.x {
+                alignOffsetX = absposAlignOffset(
+                    justifySelf,
+                    available: w - left - right - resolvedMargin.horizontal,
+                    used: Double(child.frame.width),
+                    containerRTL: parent.directionKind.isRTL,
+                    selfRTL: child.directionKind.isRTL,
+                    isInline: true
+                )
+            }
+        }
+        var alignOffsetY = 0.0
+        if let top, let bottom {
+            let remaining = h - top - bottom - child.frame.height
+            let autoTop = child["margin-top"] == "auto"
+            let autoBottom = child["margin-bottom"] == "auto"
+            if autoTop && autoBottom {
+                let half = max(0, remaining / 2).layoutUnit()
+                resolvedMargin.top = half
+                resolvedMargin.bottom = max(0, remaining - half)
+            } else if autoTop {
+                resolvedMargin.top = remaining - resolvedMargin.bottom
+            } else if autoBottom {
+                resolvedMargin.bottom = remaining - resolvedMargin.top
+            } else if !isStatic.y {
+                alignOffsetY = absposAlignOffset(
+                    alignSelf,
+                    available: h - top - bottom - resolvedMargin.vertical,
+                    used: Double(child.frame.height),
+                    containerRTL: false,
+                    selfRTL: false,
+                    isInline: false
+                )
+            }
+        }
+        var staticOrigin = CGPoint.zero
+        if parent.isFlex, isStatic.x || isStatic.y {
+            staticOrigin = staticFlexOffset(of: child, in: parent, size: content.size)
+            if fixed {
+                staticOrigin.x += content.minX
+                staticOrigin.y += content.minY
+            }
+        }
+        let x =
+            left.map { area.minX + $0 + resolvedMargin.left + alignOffsetX }
+            ?? right.map { area.maxX - $0 - child.frame.width - resolvedMargin.right }
+            ?? (staticOrigin.x + resolvedMargin.left)
+        let y =
+            top.map { area.minY + $0 + resolvedMargin.top + alignOffsetY }
+            ?? bottom.map { area.maxY - $0 - child.frame.height - resolvedMargin.bottom }
+            ?? (staticOrigin.y + resolvedMargin.top)
+        return (CGPoint(x: x, y: y), resolvedMargin)
+    }
+
     private func absposSelfAlignment(
         _ child: Box,
         property: String,

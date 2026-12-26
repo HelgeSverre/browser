@@ -180,7 +180,7 @@ final class Box {
     // recascades. Formatting and painting use the flattened children.
     fileprivate var childrenBeforeFlattening: [Box]?
     var styleChildren: [Box] { childrenBeforeFlattening ?? children }
-    fileprivate var hiddenChildren: [Node] = []
+    var hiddenChildren: [Node] = []
     var display: String
     var isListItem: Bool
     var generatedContent: [GeneratedContent.Item] = []
@@ -210,7 +210,9 @@ final class Box {
     var lineHeight: Double { specifiedLineHeight ?? fontMetrics.normalHeight }
     var usesNormalLineHeight: Bool { specifiedLineHeight == nil }
     private(set) var spacing: TextSpacing
+    var styleGeneration: UInt64 = 0
     var inlineTextCache: InlineTextCache?
+    var inlineLayoutCache: InlineLayoutCache?
     /// Whether the text before this one ends inside a word.
     var continuesWord = false
     var color: Color
@@ -817,6 +819,7 @@ final class Box {
             fonts: fonts,
             language: node.elementAncestors.first.flatMap(contentLanguage)
         )
+        styleGeneration &+= 1
     }
 
     private static let typographyProperties = Set([
@@ -940,6 +943,7 @@ final class Box {
 
         let changed = !changedKeys.isEmpty || descendant.changed
         guard changed else { return (false, false, false) }
+        if !changedKeys.isEmpty { styleGeneration &+= 1 }
 
         let fixedContainingBlockChanged =
             wasFixedContainingBlock != establishesFixedContainingBlock
@@ -1002,6 +1006,7 @@ final class Box {
             }
             if !childChanged.isEmpty {
                 anyChanged = true
+                child.styleGeneration &+= 1
                 let childTypography = !childChanged.isDisjoint(with: Self.typographyProperties)
                 if childTypography {
                     child.refreshTypography(parent: self, fonts: fonts)
@@ -1096,6 +1101,7 @@ final class Box {
         let letter = style["letter-spacing"].flatMap { lengths.resolve($0, basis: fontSize) } ?? 0
         let word = style["word-spacing"].flatMap { lengths.resolve($0, basis: fontSize) } ?? 0
         spacing = TextSpacing(letter: letter, word: word)
+        styleGeneration &+= 1
     }
 }
 
@@ -1873,6 +1879,7 @@ final class Engine {
                     }
                 }
                 box.color = parseColor(box.style["color"] ?? "") ?? parent?.color ?? Color(0, 0, 0, 1)
+                box.styleGeneration &+= 1
                 if box.isGenerated || box.pseudoElement != nil || box.node.isElement {
                     update.changedBoxes.append((box, parent))
                 }
@@ -1938,7 +1945,7 @@ final class Engine {
         return true
     }
 
-    private func generatedContentMatches(_ box: Box) -> Bool {
+    func generatedContentMatches(_ box: Box) -> Bool {
         if box.isListItem, !markerMatches(box) { return false }
         let children = box.styleChildren.dropFirst(box.markerBox == nil ? 0 : 1)
         for (pseudo, child) in [("before", children.first), ("after", children.last)] {
@@ -1978,7 +1985,7 @@ final class Engine {
         "text-align", "text-align-last", "text-justify", "text-indent", "direction",
     ]
 
-    private static let paintOnlyProperties: Set<String> = [
+    static let paintOnlyProperties: Set<String> = [
         "accent-color", "backdrop-filter", "background-attachment", "background-blend-mode",
         "background-clip",
         "background-color", "background-image", "background-origin", "background-position",
@@ -1989,7 +1996,7 @@ final class Engine {
         "mix-blend-mode", "opacity", "pointer-events", "visibility",
     ]
 
-    private static let scrollGeometryInvalidatingProperties: Set<String> = [
+    static let scrollGeometryInvalidatingProperties: Set<String> = [
         "visibility", "cursor", "pointer-events", "outline-style", "box-shadow",
         "opacity", "filter", "backdrop-filter", "clip-path", "transform", "mix-blend-mode",
     ]
