@@ -8,6 +8,7 @@ package final class WebAssemblyHost {
     let context: JSContext
     let namespace: JSObject
     let limits: WebAssemblyExecutionLimits
+    let jsTag = WebAssemblyTag(parameters: [.nullable(.external)])
     private let execution: WebAssemblyExecutionContext
 
     private var prototypes: [String: JSObject] = [:]
@@ -57,7 +58,8 @@ package final class WebAssemblyHost {
         var bounds = MemoryBuffer.executionLimits(in: context)
         bounds.fuel = fuel
         limits = bounds
-        execution = WebAssemblyExecutionContext(limits: bounds) { [weak context] in
+        execution = WebAssemblyExecutionContext(limits: bounds, propagatesExceptions: true) {
+            [weak context] in
             Task.isCancelled || context?.interruptionRequested != false
         }
         namespace = context.installHostNamespace("WebAssembly")
@@ -70,6 +72,7 @@ package final class WebAssemblyHost {
         installTable()
         installGlobal()
         installTag()
+        installException()
         installOperations()
         installStreaming("compileStreaming", consume: consumeResponse) { _ in .compile }
         installStreaming("instantiateStreaming", consume: consumeResponse) { .instantiate(try $0.imports) }
@@ -317,6 +320,8 @@ package final class WebAssemblyHost {
                 return (item.name, try export(value, name: functionName))
             }
             return Instance(exports: context.frozenRecord(entries))
+        } catch let thrown as WebAssemblyThrownException {
+            throw try jsException(for: thrown.exception)
         } catch let failure as WebAssemblyLinkError {
             throw context.hostError("LinkError", String(describing: failure))
         } catch let trap as WebAssemblyTrap {
