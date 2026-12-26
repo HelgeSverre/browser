@@ -8,8 +8,7 @@ extension Box {
     }
 
     var usesNativeColor: Bool {
-        isColorInput && self["appearance"].lowercased() != "none"
-            && self["-webkit-appearance"].lowercased() != "none"
+        isColorInput && appearanceKind != .none && webkitAppearanceKind != .none
     }
 
     /// Parses an HTML `<input type="color">` simple color string (`#rrggbb`),

@@ -39,7 +39,7 @@ enum RubyLayout {
         var pendingBase: [Box] = []
 
         func collectTextBoxes(from box: Box, into target: inout [Box]) {
-            guard box.display != "none", box.node.tag != "rp" else { return }
+            guard !box.displayKind.isNone, box.node.tag != "rp" else { return }
             if box.node.tag == "#text" {
                 target.append(box)
                 return
@@ -59,7 +59,7 @@ enum RubyLayout {
         func walk(_ box: Box) {
             for child in box.children {
                 let tag = child.node.tag
-                guard child.display != "none", tag != "rp" else { continue }
+                guard !child.displayKind.isNone, tag != "rp" else { continue }
                 if tag == "rt" {
                     var annotation: [Box] = []
                     collectTextBoxes(from: child, into: &annotation)
@@ -150,8 +150,8 @@ enum RubyLayout {
         prepared.reserveCapacity(boxes.count)
         for box in boxes {
             engine.prepare(box, width: availableWidth)
-            let mode = box["white-space-collapse"].lowercased()
-            let collapses = mode.isEmpty || mode == "collapse" || mode == "preserve-breaks"
+            let mode = box.whiteSpaceCollapseKind
+            let collapses = mode == .collapse || mode == .preserveBreaks
             let raw = collapses ? collapseASCIIWhitespace(box.node.data) : box.node.data
             let transformed = box.textTransform.apply(to: raw, continuesWord: false)
             prepared.append((box, transformed, collapses))

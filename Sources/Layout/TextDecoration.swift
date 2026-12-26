@@ -563,7 +563,8 @@ extension Double {
 
 extension Box {
     private static func isAtomicInline(_ display: String) -> Bool {
-        display != "inline" && (display.hasPrefix("inline") || display.hasPrefix("-webkit-inline"))
+        let kind = Display(display)
+        return kind.isInlinePrefixed || kind == .webkitInlineBox
     }
 
     /// Whether the children are the items of a flex or grid container, which are block-level
@@ -578,11 +579,10 @@ extension Box {
         style: ComputedStyle,
         outOfFlow: Bool
     ) -> Box? {
-        let float = style["float"] ?? "none"
-        guard !outOfFlow, float.isEmpty || float == "none" else { return nil }
+        guard !outOfFlow, !style.floatSideKind.isFloating else { return nil }
         guard isAtomicInline(display) else { return parent }
         var container = parent
-        while let box = container, box.display == "contents" { container = box.decorationParent }
+        while let box = container, box.displayKind.isContents { container = box.decorationParent }
         return container?.blockifiesChildren == true ? parent : nil
     }
 
@@ -592,7 +592,7 @@ extension Box {
         var current: Box? = self
         while let box = current {
             // A box without a principal box of its own draws nothing.
-            if box.node.tag != "#text", box.display != "contents",
+            if box.node.tag != "#text", !box.displayKind.isContents,
                 let line = box.style["text-decoration-line"], line != "none"
             {
                 result.append(box)

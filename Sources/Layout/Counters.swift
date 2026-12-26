@@ -105,7 +105,7 @@ private struct CounterPass {
             return
         }
         // An element without a box of its own leaves counters alone (CSS Lists 3 §4.5).
-        if let changes = box.counterChanges, box.display != "contents" {
+        if let changes = box.counterChanges, !box.displayKind.isContents {
             apply(changes, parent: parent, created: &created)
         }
         if box.showsCounter || box.showsQuote {

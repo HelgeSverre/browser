@@ -38,9 +38,10 @@ struct FirstLineStyle {
         sheet: StyleSheet,
         inherited: FirstLineStyle?
     ) -> FirstLineStyle? {
+        let display = box.displayKind
         guard box.node.isElement, !box.isGenerated,
             !box.isFlex, !box.isGrid, !box.isTable, !box.isReplaced,
-            !box.display.hasPrefix("inline"), box.display != "none", box.display != "contents"
+            !(display == .inline || display.isInlinePrefixed), !display.isNone, !display.isContents
         else { return nil }
 
         let rules = sheet.match(box.node, pseudoElement: "first-line")

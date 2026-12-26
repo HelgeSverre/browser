@@ -19,14 +19,16 @@ struct LineAlignment {
     let justification: Justification
     let isRightToLeft: Bool
     let isPlaintext: Bool
-    private let lineKeyword: String
-    private let lastKeyword: String
+    private let lineAlign: TextAlign
+    private let lastAlign: TextAlign?
 
     init(_ box: Box) {
-        let rtl = box["direction"].lowercased() == "rtl"
-        let plaintext = box["unicode-bidi"].lowercased() == "plaintext"
-        let keyword = box["text-align"]
-        let lastKeyword = box["text-align-last"]
+        let rtl = box.directionKind.isRTL
+        let plaintext = box.unicodeBidiKind == .plaintext
+        let lineAlign = box.textAlignKind
+        let rawLast = box["text-align-last"].trimmingCharacters(in: .whitespacesAndNewlines)
+        let lastAlign: TextAlign? =
+            (rawLast.isEmpty || rawLast.asciiLowercased == "auto") ? nil : TextAlign(rawLast)
         let justification: Justification =
             switch box["text-justify"] {
             case "none": .none
@@ -35,8 +37,8 @@ struct LineAlignment {
             default: .auto
             }
         self.init(
-            lineKeyword: keyword,
-            lastKeyword: lastKeyword,
+            lineAlign: lineAlign,
+            lastAlign: lastAlign,
             justification: justification,
             isRightToLeft: rtl,
             isPlaintext: plaintext
@@ -44,41 +46,41 @@ struct LineAlignment {
     }
 
     private init(
-        lineKeyword: String,
-        lastKeyword: String,
+        lineAlign: TextAlign,
+        lastAlign: TextAlign?,
         justification: Justification,
         isRightToLeft: Bool,
         isPlaintext: Bool
     ) {
-        self.lineKeyword = lineKeyword
-        self.lastKeyword = lastKeyword
+        self.lineAlign = lineAlign
+        self.lastAlign = lastAlign
         self.justification = justification
         self.isRightToLeft = isRightToLeft
         self.isPlaintext = isPlaintext
-        func position(_ keyword: String) -> Position {
+        func position(_ keyword: TextAlign) -> Position {
             switch keyword {
-            case "left", "-webkit-left": .left
-            case "right", "-webkit-right": .right
-            case "center", "-webkit-center": .center
-            case "justify": .justify
-            case "end": isRightToLeft ? .left : .right
-            default: isRightToLeft ? .right : .left
+            case .left, .webkitLeft: .left
+            case .right, .webkitRight: .right
+            case .center, .webkitCenter: .center
+            case .justify: .justify
+            case .end: isRightToLeft ? .left : .right
+            case .start, .matchParent: isRightToLeft ? .right : .left
             }
         }
-        line = position(lineKeyword)
+        line = position(lineAlign)
         last =
-            if !lastKeyword.isEmpty, lastKeyword != "auto" {
-                position(lastKeyword)
+            if let lastAlign {
+                position(lastAlign)
             } else {
-                line == .justify ? position("start") : line
+                line == .justify ? position(.start) : line
             }
     }
 
     func withParagraphDirection(rtl: Bool) -> LineAlignment {
         guard rtl != isRightToLeft else { return self }
         return LineAlignment(
-            lineKeyword: lineKeyword,
-            lastKeyword: lastKeyword,
+            lineAlign: lineAlign,
+            lastAlign: lastAlign,
             justification: justification,
             isRightToLeft: rtl,
             isPlaintext: isPlaintext

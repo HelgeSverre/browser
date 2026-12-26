@@ -60,7 +60,10 @@ extension Engine {
             } else {
                 var advance = minimumIntrinsicWidth(of: child, width: width) + child.margin.horizontal
                 if floatSide(of: child) == nil {
-                    if child.display.hasPrefix("inline") { advance += indent.advance(at: start) }
+                    let childDisplay = child.displayKind
+                    if childDisplay == .inline || childDisplay.isInlinePrefixed {
+                        advance += indent.advance(at: start)
+                    }
                     start = .soft
                 }
                 result = max(result, advance)

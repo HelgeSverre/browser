@@ -51,7 +51,7 @@ extension Engine {
                 return nil
             }
             var style = cascadedStyle(for: node, parent: container)
-            guard style["display"] != "none" else { return nil }
+            guard !style.displayKind.isNone else { return nil }
             style["display"] = "block"
             style["position"] = "static"
             style["float"] = "none"
@@ -65,7 +65,7 @@ extension Engine {
             return row
         }
         return box.node.listBoxItems.compactMap { item in
-            guard let row = styled(item), !Box.isVisibilityHidden(row["visibility"]) else {
+            guard let row = styled(item), !row.visibilityKind.isHidden else {
                 return nil
             }
             return row

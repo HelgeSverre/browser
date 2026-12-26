@@ -12,10 +12,24 @@ enum Bidi {
         case plaintext
 
         init(_ box: Box) {
-            let raw = box["unicode-bidi"].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if !raw.isEmpty, raw != "normal", let parsed = Mode(rawValue: raw) {
-                self = parsed
+            switch box.unicodeBidiKind {
+            case .embed:
+                self = .embed
                 return
+            case .isolate:
+                self = .isolate
+                return
+            case .bidiOverride:
+                self = .bidiOverride
+                return
+            case .isolateOverride:
+                self = .isolateOverride
+                return
+            case .plaintext:
+                self = .plaintext
+                return
+            case .normal:
+                break
             }
             // HTML §15.3.1 defaults for <bdo>, <bdi>, and dir="auto".
             let tag = box.node.tag
@@ -445,7 +459,7 @@ enum Bidi {
                 case .edge(_, let context, _): context
                 }
             while let context = current {
-                if Mode(context.box) != .normal || context.box["direction"].lowercased() == "rtl" {
+                if Mode(context.box) != .normal || context.box.directionKind.isRTL {
                     return true
                 }
                 current = context.parent
@@ -466,7 +480,7 @@ enum Bidi {
         } else if box.node["dir"]?.lowercased() == "auto" {
             return [.fsi]
         } else {
-            rtl = box["direction"].lowercased() == "rtl"
+            rtl = box.directionKind.isRTL
         }
         switch mode {
         case .normal, .plaintext:

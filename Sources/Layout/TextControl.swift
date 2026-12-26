@@ -194,7 +194,7 @@ struct TextControlPlaceholderStyle {
         self.fontMetrics = fontMetrics
         self.lineHeight = lineHeight
         spacing = TextSpacing(letter: letter, word: word)
-        textTransform = TextTransform(resolved["text-transform"] ?? "", of: box.node)
+        textTransform = TextTransform(resolved.textTransformKind, of: box.node)
         textShadows = Layout.textShadows(in: resolved, color: color, lengths: lengths)
         textDecoration = TextDecoration(
             style: resolved,
@@ -319,13 +319,13 @@ final class TextControlGeometry {
         } else {
             placeholderText = nil
         }
-        wraps = multiline && node["wrap"]?.asciiLowercased != "off" && box["text-wrap-mode"] != "nowrap"
+        wraps = multiline && node["wrap"]?.asciiLowercased != "off" && box.textWrapModeKind != .nowrap
         let firstTop = multiline ? 0 : (size.height - height) / 2
         let usePlaintext = multiline && !showsPlaceholder && Self.usesAutoDirection(for: box)
         let direction = Self.resolvedDirection(
             for: box,
             rawText: Self.directionSourceText(for: box),
-            fallback: box["direction"]
+            fallback: box.directionKind
         )
         lines = Self.makeLines(
             display,
@@ -333,7 +333,7 @@ final class TextControlGeometry {
             spacing: box.spacing,
             lineHeight: height,
             direction: direction,
-            alignment: box["text-align"],
+            alignment: box.textAlignKind,
             textIndent: TextIndent(box, basis: size.width),
             width: size.width,
             firstTop: firstTop,
@@ -358,7 +358,7 @@ final class TextControlGeometry {
         let direction = resolvedDirection(
             for: box,
             rawText: directionSourceText(for: box),
-            fallback: box["direction"]
+            fallback: box.directionKind
         )
         let lines = makeLines(
             display,
@@ -366,7 +366,7 @@ final class TextControlGeometry {
             spacing: box.spacing,
             lineHeight: box.textControlLineHeight,
             direction: direction,
-            alignment: "start",
+            alignment: .start,
             textIndent: nil,
             width: 0,
             firstTop: 0,
@@ -382,12 +382,12 @@ final class TextControlGeometry {
         let lineH = box.textControlLineHeight
         guard box.node.tag == "textarea" else { return lineH }
         let display = box.textControlContent.text
-        let wraps = box.node["wrap"]?.asciiLowercased != "off" && box["text-wrap-mode"] != "nowrap"
+        let wraps = box.node["wrap"]?.asciiLowercased != "off" && box.textWrapModeKind != .nowrap
         let usePlaintext = usesAutoDirection(for: box)
         let direction = resolvedDirection(
             for: box,
             rawText: directionSourceText(for: box),
-            fallback: box["direction"]
+            fallback: box.directionKind
         )
         let lines = makeLines(
             display,
@@ -395,7 +395,7 @@ final class TextControlGeometry {
             spacing: box.spacing,
             lineHeight: lineH,
             direction: direction,
-            alignment: "start",
+            alignment: .start,
             textIndent: TextIndent(box, basis: width),
             width: max(0, width),
             firstTop: 0,
@@ -427,17 +427,21 @@ final class TextControlGeometry {
     /// Resolves effective directionality for a text control under `dir="auto"`
     /// using the first strong bidi character (UAX #9 P2/P3). `input[type=tel]`
     /// stays `ltr` per HTML §10.3.2.
-    private static func resolvedDirection(for box: Box, rawText: String, fallback: String) -> String {
+    private static func resolvedDirection(
+        for box: Box,
+        rawText: String,
+        fallback: TextDirection
+    ) -> TextDirection {
         guard usesAutoDirection(for: box) else { return fallback }
         if box.node.tag == "input",
             box.node["type"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "tel"
         {
-            return "ltr"
+            return .ltr
         }
-        return firstStrongDirection(in: rawText) ?? "ltr"
+        return firstStrongDirection(in: rawText) ?? .ltr
     }
 
-    private static func firstStrongDirection(in text: String) -> String? {
+    private static func firstStrongDirection(in text: String) -> TextDirection? {
         var isolateDepth = 0
         for scalar in text.unicodeScalars {
             switch Bidi.bidiClass(of: scalar) {
@@ -446,9 +450,9 @@ final class TextControlGeometry {
             case .pdi:
                 if isolateDepth > 0 { isolateDepth -= 1 }
             case .l where isolateDepth == 0:
-                return "ltr"
+                return .ltr
             case .r where isolateDepth == 0, .al where isolateDepth == 0:
-                return "rtl"
+                return .rtl
             default:
                 continue
             }
@@ -479,8 +483,8 @@ final class TextControlGeometry {
         cascade: FontCascade,
         spacing: TextSpacing,
         lineHeight: Double,
-        direction: String,
-        alignment: String,
+        direction: TextDirection,
+        alignment: TextAlign,
         textIndent: TextIndent?,
         width: Double,
         firstTop: Double,
@@ -493,7 +497,7 @@ final class TextControlGeometry {
         for (paragraphIndex, paragraph) in (paragraphs.isEmpty ? [""] : paragraphs).enumerated() {
             let string = String(paragraph)
             let contents = string as NSString
-            let rtl = plaintext ? (firstStrongDirection(in: string) == "rtl") : (direction == "rtl")
+            let rtl = plaintext ? (firstStrongDirection(in: string) == .rtl) : direction.isRTL
             let attributed = NSMutableAttributedString(string: "")
             cascade.forEachRun(in: string) { text, font in
                 attributed.append(
@@ -535,10 +539,10 @@ final class TextControlGeometry {
                 let free = max(0, width - advance - lineIndent)
                 let left: Double =
                     switch alignment {
-                    case "center": rtl ? free / 2 : lineIndent + free / 2
-                    case "right": rtl ? free : lineIndent + free
-                    case "left": rtl ? 0 : lineIndent
-                    case "end": rtl ? 0 : lineIndent + free
+                    case .center: rtl ? free / 2 : lineIndent + free / 2
+                    case .right: rtl ? free : lineIndent + free
+                    case .left: rtl ? 0 : lineIndent
+                    case .end: rtl ? 0 : lineIndent + free
                     default: rtl ? free : lineIndent
                     }
                 lines.append(
@@ -679,7 +683,7 @@ final class TextControlGeometry {
         let selected = displayRange(selection)
         let marked = displayRange(focused ? box.node.markedTextRange : nil)
         let clipsForEllipsis =
-            !focused && box["text-overflow"].asciiLowercased == "ellipsis"
+            !focused && box.textOverflowKind == .ellipsis
             && (box.node.tag == "input" || box.overflow.clipsX)
         let ellipsisWidth =
             clipsForEllipsis ? Self.ellipsisWidth(font: box.font, spacing: box.spacing) : 0
@@ -840,7 +844,7 @@ final class TextControlGeometry {
         let placeholderDirection = Self.resolvedDirection(
             for: box,
             rawText: rawText,
-            fallback: placeholder.style["direction"] ?? ""
+            fallback: placeholder.style.directionKind
         )
         let placeholderLines = Self.makeLines(
             transformed,
@@ -848,14 +852,14 @@ final class TextControlGeometry {
             spacing: placeholder.spacing,
             lineHeight: placeholderLineHeight,
             direction: placeholderDirection,
-            alignment: placeholder.style["text-align"] ?? "",
+            alignment: placeholder.style.textAlignKind,
             textIndent: TextIndent(box, basis: contentSize.width),
             width: contentSize.width,
             firstTop: firstTop,
             wraps: wraps
         )
         let clipsForEllipsis =
-            !focused && box["text-overflow"].asciiLowercased == "ellipsis"
+            !focused && box.textOverflowKind == .ellipsis
             && (box.node.tag == "input" || box.overflow.clipsX)
         let ellipsisWidth =
             clipsForEllipsis

@@ -42,7 +42,9 @@ extension Box {
     var markerBox: Box? { styleChildren.first.flatMap { $0.markerContent == nil ? nil : $0 } }
 
     /// An inline list item has no block edge for a marker to be outside of.
-    fileprivate var hasOutsideMarker: Bool { display != "inline" && self["list-style-position"] != "inside" }
+    fileprivate var hasOutsideMarker: Bool {
+        displayKind != .inline && listStylePositionKind != .inside
+    }
 
     /// The first baseline of a line or block below this box's content edge, for a marker outside it.
     /// Floats are not part of the first line.
@@ -50,11 +52,12 @@ extension Box {
         var result = firstLineBaseline
         func visit(_ children: [Box]) -> Bool {
             for child in children
-            where !child.outOfFlow && ["", "none"].contains(child["float"].lowercased()) {
+            where !child.outOfFlow && !child.floatSideKind.isFloating {
                 if child.isInlineContainer {
                     // An inline around blocks leaves them in this box's coordinates.
                     if visit(child.children) { return true }
-                } else if !child.display.hasPrefix("inline"), child.node.tag != "#text",
+                } else if !(child.displayKind == .inline || child.displayKind.isInlinePrefixed),
+                    child.node.tag != "#text",
                     let baseline = child.leadingBaseline
                 {
                     let y = child.frame.minY + baseline
@@ -69,7 +72,8 @@ extension Box {
     }
 
     private var leadingBaseline: Double? {
-        guard display == "block" || display == "flow-root" else { return firstBaseline }
+        let display = displayKind
+        guard display == .block || display == .flowRoot else { return firstBaseline }
         return firstContentBaseline.map { border.top + padding.top + flowOffsetY + $0 } ?? firstBaseline
     }
 
@@ -95,7 +99,7 @@ extension Box {
         let pixels = (side * scale).rounded(.up)
         guard pixels >= 1, pixels <= Double(DecodedImage.maximumTextureDimension) else { return nil }
         let pixelCount = Int(pixels)
-        let isRTL = self["direction"] == "rtl"
+        let isRTL = directionKind.isRTL
         if let markerImage,
             markerImage.color == color,
             markerImage.shape == shape,
@@ -169,7 +173,7 @@ extension Engine {
                     containers: item.childContainers,
                     rootFontSize: item.rootFontSize
                 )
-                if webkitStyle["display"]?.asciiLowercased == "none" {
+                if webkitStyle.displayKind.isNone {
                     result["content"] = "none"
                 } else if let content = webkitStyle["content"], content != "normal" {
                     result["content"] = content
@@ -211,7 +215,7 @@ extension Engine {
             // The affixes surround the counter in the direction of the marker, which is isolated.
             // Inside the item, the line places boxes from left to right.
             var items: [GeneratedContent.Item] = []
-            if item.hasOutsideMarker && style["direction"] == "rtl" {
+            if item.hasOutsideMarker && style.directionKind.isRTL {
                 if !suffix.isEmpty { items.append(.text(String(suffix.reversed()))) }
                 items.append(counter)
                 if !prefix.isEmpty { items.append(.text(String(prefix.reversed()))) }
@@ -299,7 +303,7 @@ extension Engine {
         // Floats from before the list item move its first line and the marker beside it.
         let span = floats.span(at: max(0, top), lineHeight: lineHeight, before: count)
         let x =
-            item["direction"] == "rtl"
+            item.directionKind.isRTL
             ? span.right + item.padding.right + item.border.right + marker.margin.left
             : span.left - item.padding.left - item.border.left - marker.margin.right - marker.frame.width
         marker.frame.origin = CGPoint(x: x, y: top + above + marker.margin.top)
@@ -339,6 +343,6 @@ extension Box {
         style["height"] = "\(size.height)px"
         style["margin-top"] = "\(top)px"
         style["margin-bottom"] = "\(bottom)px"
-        style[isOutsideMarker && item["direction"] == "rtl" ? "margin-left" : "margin-right"] = "\(gap)px"
+        style[isOutsideMarker && item.directionKind.isRTL ? "margin-left" : "margin-right"] = "\(gap)px"
     }
 }
