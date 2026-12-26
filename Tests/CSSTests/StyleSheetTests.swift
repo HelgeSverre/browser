@@ -2554,8 +2554,8 @@ struct StyleSheetTests {
         )
         #expect(stmtSheet.style(for: anonNode)["color"] == "red")
 
-        // @layer statements and blocks inside a non-matching @media block still establish
-        // parse-order layer registration while their rules remain gated by @media.
+        // Per CSS Cascade 5 §6.4.3, layer declarations inside a non-matching @media block
+        // do NOT establish layer order; resizing to match @media flips layer order.
         let mediaSource = """
             @media (min-width: 9999px) {
               @layer high, low;
@@ -2565,7 +2565,10 @@ struct StyleSheetTests {
             @layer high { .box { color: red; } }
             """
         let directMedia = StyleSheet(mediaSource, viewportWidth: 320)
-        #expect(directMedia.style(for: anonNode)["color"] == "blue")
+        #expect(directMedia.style(for: anonNode)["color"] == "red")
+        #expect(directMedia.mediaChanges(at: 10000))
+        let directWide = directMedia.resized(to: 10000)
+        #expect(directWide.style(for: anonNode)["color"] == "blue")
 
         let parsed = StyleSheet.parseAuthorSheet(mediaSource, viewportWidth: 320)
         let resolvedMedia = StyleSheet(
@@ -2573,7 +2576,27 @@ struct StyleSheetTests {
             userAgent: "",
             viewportWidth: 320
         )
-        #expect(resolvedMedia.style(for: anonNode)["color"] == "blue")
+        #expect(resolvedMedia.style(for: anonNode)["color"] == "red")
+        #expect(resolvedMedia.mediaChanges(at: 10000))
+        let resolvedWide = resolvedMedia.resized(to: 10000)
+        #expect(resolvedWide.style(for: anonNode)["color"] == "blue")
+
+        // Nested @media inside a style rule containing @layer also defers layer ordering.
+        let nestedMediaSheet = StyleSheet(
+            """
+            .box {
+              @media (min-width: 9999px) {
+                @layer first { color: yellow; }
+              }
+              @layer second { color: blue; }
+              @layer first { color: red; }
+            }
+            """,
+            viewportWidth: 320
+        )
+        #expect(nestedMediaSheet.style(for: anonNode)["color"] == "red")
+        #expect(nestedMediaSheet.mediaChanges(at: 10000))
+        #expect(nestedMediaSheet.resized(to: 10000).style(for: anonNode)["color"] == "blue")
     }
 }
 

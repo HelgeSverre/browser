@@ -87,7 +87,7 @@ final class CSSParser {
             switch step {
             case .layer(let name, let parent):
                 let outer = parent.map { opened[$0] } ?? .unlayered
-                opened.append(layers.resolve(name, in: outer) ?? outer)
+                opened.append(layers.resolve(name, in: outer, media: media) ?? outer)
             case .sheet(let index, let layer, let conditions):
                 let sheet = sheets[index]
                 usesDisplayMode = usesDisplayMode || sheet.usesDisplayMode
@@ -197,7 +197,9 @@ final class CSSParser {
                             statement.layerNames = names
                             parsed.styleRules.append(statement)
                         } else {
-                            for name in names { _ = layers.resolve(name, in: frame.layer) }
+                            for name in names {
+                                _ = layers.resolve(name, in: frame.layer, media: frame.media)
+                            }
                         }
                     }
                 } else if isImport || isCharset {
@@ -277,7 +279,9 @@ final class CSSParser {
                     )
                 } else if isLayer {
                     let name = suffix.trimmingASCIIWhitespace()
-                    guard let child = layers.resolve(name, in: frame.layer) else { continue }
+                    guard let child = layers.resolve(name, in: frame.layer, media: frame.media) else {
+                        continue
+                    }
                     frames.append(
                         RuleFrame(
                             source: body,
@@ -503,7 +507,7 @@ final class CSSParser {
                         )
                     } else if keyword == "@layer" && (suffix.isEmpty || suffix.first?.isWhitespace == true) {
                         let name = suffix.trimmingASCIIWhitespace()
-                        guard let child = layers.resolve(name, in: layer) else { continue }
+                        guard let child = layers.resolve(name, in: layer, media: media) else { continue }
                         appendStyleRules(
                             in: content,
                             offset: offset

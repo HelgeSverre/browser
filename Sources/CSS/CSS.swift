@@ -20,6 +20,9 @@ public struct StyleSheet: Sendable {
     package let fontFaces: [FontFaceRule]
     private let counterStyleRules: [CounterStyleRule]
     package private(set) var counterStyles: [String: CounterStyle]
+    private var layerDeclarations: [LayerRegistry.Declaration] = []
+    private var layerCount = 0
+    private var layerRanks: [Int] = []
     private let registrationRules: [RegisteredPropertyRule]
     private var scriptRegistrations: [String: PropertyRegistration] = [:]
     private let keyframeRules: [KeyframesRule]
@@ -66,6 +69,11 @@ public struct StyleSheet: Sendable {
             || shadowSheets.values.contains(where: \.hasSelectionRules)
     }
 
+    private func rankedLayer(_ layer: Layer, origin: Origin) -> Layer {
+        guard origin == .author, !layerRanks.isEmpty, !layer.path.isEmpty else { return layer }
+        return Layer(path: layer.path.map { $0 < layerRanks.count ? layerRanks[$0] : $0 })
+    }
+
     package func withShadowSheets(_ sheets: [ObjectIdentifier: StyleSheet]) -> StyleSheet {
         var result = self
         result.shadowSheets = sheets.mapValues { $0.preferring(dark: prefersDark) }
@@ -105,8 +113,19 @@ public struct StyleSheet: Sendable {
             height: height,
             overridingWith: updated.scriptRegistrations
         )
-        updated.keyframes = KeyframesRule.active(keyframeRules, at: width, height: height)
+        updated.keyframes = KeyframesRule.active(
+            keyframeRules,
+            at: width,
+            height: height,
+            layerRanks: updated.layerRanks
+        )
         updated.counterStyles = CounterStyleRule.active(counterStyleRules, at: width, height: height)
+        updated.layerRanks = LayerRegistry.activeRanks(
+            updated.layerDeclarations,
+            entryCount: updated.layerCount,
+            at: width,
+            height: height
+        )
         return updated
     }
 
@@ -139,6 +158,17 @@ public struct StyleSheet: Sendable {
     private func mediaChanges(width: Double, height: Double?) -> Bool {
         guard width != viewportWidth || height != viewportHeight else { return false }
         if shadowSheets.values.contains(where: { $0.mediaChanges(width: width, height: height) }) {
+            return true
+        }
+        if !layerDeclarations.isEmpty,
+            layerRanks
+                != LayerRegistry.activeRanks(
+                    layerDeclarations,
+                    entryCount: layerCount,
+                    at: width,
+                    height: height
+                )
+        {
             return true
         }
         if registeredProperties
@@ -188,13 +218,27 @@ public struct StyleSheet: Sendable {
         self.viewportWidth = viewportWidth
         self.viewportHeight = viewportHeight
         userStyles = nil
-        let parsed = CSSParser(css, viewportWidth: viewportWidth).parse()
+        var layers = LayerRegistry()
+        let parsed = CSSParser(css, viewportWidth: viewportWidth).parse(layers: &layers)
         fontFaces = parsed.fontFaces
         counterStyleRules = parsed.counterStyles
         counterStyles = CounterStyleRule.active(counterStyleRules, at: viewportWidth, height: viewportHeight)
+        layerDeclarations = layers.declarations
+        layerCount = layers.entries.count
+        layerRanks = LayerRegistry.activeRanks(
+            layerDeclarations,
+            entryCount: layerCount,
+            at: viewportWidth,
+            height: viewportHeight
+        )
         registrationRules = parsed.registrations
         keyframeRules = parsed.keyframes
-        keyframes = KeyframesRule.active(keyframeRules, at: viewportWidth, height: viewportHeight)
+        keyframes = KeyframesRule.active(
+            keyframeRules,
+            at: viewportWidth,
+            height: viewportHeight,
+            layerRanks: layerRanks
+        )
         registeredProperties = Self.activeRegistrations(
             parsed.registrations,
             at: viewportWidth,
@@ -214,9 +258,11 @@ public struct StyleSheet: Sendable {
     /// have lower cascade priority than author rules, so author `color: inherit`
     /// correctly replaces a default link color.
     public init(author css: String, userAgent userAgentCSS: String, viewportWidth: Double) {
-        let parsed = CSSParser(css, viewportWidth: viewportWidth).parse()
+        var layers = LayerRegistry()
+        let parsed = CSSParser(css, viewportWidth: viewportWidth).parse(layers: &layers)
         self.init(
             author: parsed,
+            layers: layers,
             userAgent: userAgentCSS,
             viewportWidth: viewportWidth,
             viewportHeight: nil
@@ -224,9 +270,11 @@ public struct StyleSheet: Sendable {
     }
 
     public init(author css: String, userAgent userAgentCSS: String, viewport: CGSize) {
-        let parsed = CSSParser(css, viewportWidth: viewport.width).parse()
+        var layers = LayerRegistry()
+        let parsed = CSSParser(css, viewportWidth: viewport.width).parse(layers: &layers)
         self.init(
             author: parsed,
+            layers: layers,
             userAgent: userAgentCSS,
             viewportWidth: viewport.width,
             viewportHeight: viewport.height
@@ -245,6 +293,7 @@ public struct StyleSheet: Sendable {
         for sheet in authorSheets { author += sheet.resolved(in: &layers) }
         self.init(
             author: author,
+            layers: layers,
             userAgent: userAgentCSS,
             user: user,
             viewportWidth: viewportWidth,
@@ -265,6 +314,7 @@ public struct StyleSheet: Sendable {
 
     private init(
         author: ParsedStyleSheet,
+        layers: LayerRegistry,
         userAgent userAgentCSS: String,
         user: UserStyles? = nil,
         viewportWidth: Double,
@@ -277,9 +327,22 @@ public struct StyleSheet: Sendable {
         fontFaces = ua.fontFaces + author.fontFaces
         counterStyleRules = ua.counterStyles + author.counterStyles
         counterStyles = CounterStyleRule.active(counterStyleRules, at: viewportWidth, height: viewportHeight)
+        layerDeclarations = layers.declarations
+        layerCount = layers.entries.count
+        layerRanks = LayerRegistry.activeRanks(
+            layerDeclarations,
+            entryCount: layerCount,
+            at: viewportWidth,
+            height: viewportHeight
+        )
         registrationRules = ua.registrations + author.registrations
         keyframeRules = ua.keyframes + author.keyframes
-        keyframes = KeyframesRule.active(keyframeRules, at: viewportWidth, height: viewportHeight)
+        keyframes = KeyframesRule.active(
+            keyframeRules,
+            at: viewportWidth,
+            height: viewportHeight,
+            layerRanks: layerRanks
+        )
         registeredProperties = Self.activeRegistrations(
             registrationRules,
             at: viewportWidth,
@@ -340,6 +403,7 @@ public struct StyleSheet: Sendable {
         return ParsedAuthorStyleSheet(
             parsed: parsed,
             layers: layers.entries,
+            layerDeclarations: layers.declarations,
             usesDisplayMode: parser.usesDisplayMode
         )
     }
@@ -1198,7 +1262,7 @@ public struct StyleSheet: Sendable {
                     candidates[declaration.name, default: []].append(
                         Candidate(
                             declaration: declaration,
-                            layer: rule.layer,
+                            layer: rankedLayer(rule.layer, origin: rule.origin),
                             inline: false,
                             origin: rule.origin,
                             specificity: specificity,
@@ -1338,7 +1402,7 @@ public struct StyleSheet: Sendable {
                     record(
                         Candidate(
                             declaration: declaration,
-                            layer: rule.layer,
+                            layer: rankedLayer(rule.layer, origin: rule.origin),
                             inline: false,
                             origin: rule.origin,
                             specificity: specificity,
@@ -2218,16 +2282,39 @@ struct LayerRegistry {
         let name: String
     }
 
+    struct Declaration: Sendable {
+        let id: Int
+        let media: MediaQuery?
+    }
+
     private var named: [Entry: Int] = [:]
     private(set) var entries: [Entry] = []
+    private(set) var declarations: [Declaration] = []
+    private var unconditional: Set<Int> = []
 
-    mutating func register(_ name: String, parent: Int?) -> Int {
+    mutating func register(
+        _ name: String,
+        parent: Int?,
+        media: MediaQuery? = nil,
+        record shouldRecord: Bool = true
+    ) -> Int {
         let entry = Entry(parent: parent, name: name)
-        if let id = named[entry] { return id }
-        let id = entries.count
-        entries.append(entry)
-        if !name.isEmpty { named[entry] = id }
+        let id: Int
+        if let existing = named[entry] {
+            id = existing
+        } else {
+            id = entries.count
+            entries.append(entry)
+            if !name.isEmpty { named[entry] = id }
+        }
+        if shouldRecord { record(id, media: media) }
         return id
+    }
+
+    mutating func record(_ id: Int, media: MediaQuery?) {
+        if unconditional.contains(id) { return }
+        if media == nil { unconditional.insert(id) }
+        declarations.append(Declaration(id: id, media: media))
     }
 
     static func validName(_ name: String) -> Bool {
@@ -2235,17 +2322,42 @@ struct LayerRegistry {
         return parts.allSatisfy { !$0.isEmpty && !$0.contains(where: { $0.isWhitespace || $0 == "," }) }
     }
 
-    mutating func resolve(_ name: String, in parent: Layer) -> Layer? {
+    mutating func resolve(_ name: String, in parent: Layer, media: MediaQuery? = nil) -> Layer? {
         var path = parent.path
         if name.isEmpty {
-            path.append(register(name, parent: path.last))
+            path.append(register(name, parent: path.last, media: media))
         } else {
             guard Self.validName(name) else { return nil }
             for part in name.split(separator: ".") {
-                path.append(register(String(part), parent: path.last))
+                path.append(register(String(part), parent: path.last, media: media))
             }
         }
         return Layer(path: path)
+    }
+
+    /// Computes active layer ranks for the given viewport per CSS Cascade 5 §6.4.3.
+    /// Layer declarations inside non-matching `@media` do not establish order.
+    /// Returns `[]` when no conditional layer declarations exist.
+    static func activeRanks(
+        _ declarations: [Declaration],
+        entryCount: Int,
+        at width: Double,
+        height: Double?
+    ) -> [Int] {
+        guard declarations.contains(where: { $0.media != nil }), entryCount > 0 else { return [] }
+        var ranks = [Int](repeating: -1, count: entryCount)
+        var nextRank = 0
+        for decl in declarations where decl.id < entryCount && ranks[decl.id] < 0 {
+            if decl.media?.matches(width, height: height) != false {
+                ranks[decl.id] = nextRank
+                nextRank += 1
+            }
+        }
+        for id in 0..<entryCount where ranks[id] < 0 {
+            ranks[id] = nextRank
+            nextRank += 1
+        }
+        return ranks
     }
 }
 
@@ -2299,6 +2411,7 @@ struct ParsedStyleSheet: Sendable {
 package struct ParsedAuthorStyleSheet: Sendable {
     fileprivate let parsed: ParsedStyleSheet
     fileprivate let layers: [LayerRegistry.Entry]
+    fileprivate let layerDeclarations: [LayerRegistry.Declaration]
     package let usesDisplayMode: Bool
 
     /// Bind resource references when attaching a sheet, without changing CSSOM text.
@@ -2314,7 +2427,12 @@ package struct ParsedAuthorStyleSheet: Sendable {
                 return .url(resolve(url, face.importedSheet))
             }
         }
-        return Self(parsed: result, layers: layers, usesDisplayMode: usesDisplayMode)
+        return Self(
+            parsed: result,
+            layers: layers,
+            layerDeclarations: layerDeclarations,
+            usesDisplayMode: usesDisplayMode
+        )
     }
 
     /// Layer IDs are local to this parse. Replay declarations in source order, including
@@ -2322,14 +2440,18 @@ package struct ParsedAuthorStyleSheet: Sendable {
     /// An import nests all of them, and its unlayered rules, in the layer it names.
     fileprivate func resolved(
         in registry: inout LayerRegistry,
-        under parent: Layer = .unlayered
+        under parent: Layer = .unlayered,
+        media: MediaQuery? = nil
     ) -> ParsedStyleSheet {
-        guard !layers.isEmpty || parent != .unlayered else { return parsed }
+        guard !layers.isEmpty || !layerDeclarations.isEmpty || parent != .unlayered else { return parsed }
         var ids: [Int] = []
         ids.reserveCapacity(layers.count)
         for layer in layers {
             let outer = layer.parent.map { ids[$0] } ?? parent.path.last
-            ids.append(registry.register(layer.name, parent: outer))
+            ids.append(registry.register(layer.name, parent: outer, record: false))
+        }
+        for decl in layerDeclarations {
+            registry.record(ids[decl.id], media: MediaQuery.combining(media, decl.media))
         }
         guard parent != .unlayered || !ids.elementsEqual(layers.indices) else { return parsed }
 
@@ -2347,7 +2469,7 @@ package struct ParsedAuthorStyleSheet: Sendable {
         media: MediaQuery?,
         layers registry: inout LayerRegistry
     ) -> ParsedStyleSheet {
-        var result = resolved(in: &registry, under: layer)
+        var result = resolved(in: &registry, under: layer, media: media)
         for i in result.fontFaces.indices { result.fontFaces[i].importedSheet = index }
         guard let media else { return result }
         func condition(_ inner: MediaQuery?) -> MediaQuery? { MediaQuery.combining(media, inner) }
