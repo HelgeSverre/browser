@@ -8,11 +8,7 @@ import Graphics
 /// `position-area`.
 final class AnchorRegistry {
     /// CSS Anchor Positioning 1 §4.1 built-in flip tactics for `position-try-fallbacks`.
-    enum FlipTactic: String, Equatable, Sendable {
-        case flipBlock = "flip-block"
-        case flipInline = "flip-inline"
-        case flipStart = "flip-start"
-    }
+    typealias FlipTactic = CSSPositionTryTactic
 
     private struct ResolvedAnchorSide {
         let name: String?
@@ -44,43 +40,15 @@ final class AnchorRegistry {
     ]
 
     /// One comma-separated `position-try-fallbacks` option: an optional `@position-try`
-    /// name combined with flip tactics that apply to that rule's values.
-    struct TryOption: Equatable, Sendable {
-        var rule: String?
-        var tactics: [FlipTactic] = []
-    }
+    /// name combined with flip tactics, or a `<position-area>` fallback.
+    typealias TryOption = CSSPositionTryFallback
 
-    /// Parses `position-try-fallbacks` options: `[<dashed-ident> || <try-tactic>+]#`.
-    /// Rejects malformed options and options that repeat a tactic. Whether a name
-    /// refers to an existing `@position-try` rule is decided by `tryOptions(for:)`.
+    /// Parses `position-try-fallbacks` options:
+    /// `[ [ <dashed-ident> || <try-tactic> ] | <position-area> ]#`.
+    /// Rejects malformed lists. Whether a name refers to an existing `@position-try`
+    /// rule is decided by `orderedTryFallbacks(for:in:containerDirection:)`.
     static func parseTryFallbacks(_ raw: String) -> [TryOption] {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed.asciiLowercased != "none" else { return [] }
-        var options: [TryOption] = []
-        for entry in trimmed.split(separator: ",") {
-            let tokens = splitWhitespace(String(entry))
-            guard !tokens.isEmpty else { continue }
-            var option = TryOption()
-            var valid = true
-            for token in tokens {
-                if CSSAnchorName.isDashedIdent(token) {
-                    guard option.rule == nil else {
-                        valid = false
-                        break
-                    }
-                    option.rule = token
-                } else if let tactic = FlipTactic(rawValue: token.asciiLowercased),
-                    !option.tactics.contains(tactic)
-                {
-                    option.tactics.append(tactic)
-                } else {
-                    valid = false
-                    break
-                }
-            }
-            if valid { options.append(option) }
-        }
-        return options
+        CSSPositionTryFallbacks.parse(raw) ?? []
     }
 
     static func parseTryOrder(_ raw: String) -> CSSPositionTryOrder {
@@ -135,7 +103,9 @@ final class AnchorRegistry {
         let isVertical = box.writingModeKind.isVertical
         let scored = fallbacks.map { option in
             let declarations = rule(named: option.rule)?.declarations ?? [:]
-            guard let positionArea = CSSPositionArea(declarations["position-area"] ?? box["position-area"]),
+            guard
+                let positionArea = option.positionArea
+                    ?? CSSPositionArea(declarations["position-area"] ?? box["position-area"]),
                 let name = CSSPositionAnchor.name(
                     from: declarations["position-anchor"] ?? box["position-anchor"]
                 ),
@@ -378,9 +348,13 @@ final class AnchorRegistry {
     ) -> AnchorLayoutOverride? {
         let tactics = option.tactics
         let tryRule = rule(named: option.rule)
-        // A `@position-try` rule replaces the box's own values before any flip tactic applies.
+        // A `<position-area>` fallback acts as a `@position-try` setting `position-area`,
+        // and a `@position-try` rule replaces the box's own values before any flip tactic applies.
         func specified(_ property: String) -> String? {
-            tryRule?.declarations[property] ?? box.style[property]
+            if property == "position-area", let fallbackArea = option.positionArea {
+                return fallbackArea.serialized
+            }
+            return tryRule?.declarations[property] ?? box.style[property]
         }
         let defaultAnchor = CSSPositionAnchor.name(from: specified("position-anchor") ?? "")
         let containerRTL = containerDirection.isRTL
@@ -402,8 +376,8 @@ final class AnchorRegistry {
 
         var effectiveArea: CGRect?
         let rawArea = specified("position-area") ?? ""
-        if !rawArea.isEmpty, rawArea != "none",
-            let positionArea = CSSPositionArea(rawArea),
+        if let positionArea = option.positionArea
+            ?? (!rawArea.isEmpty && rawArea != "none" ? CSSPositionArea(rawArea) : nil),
             let name = defaultAnchor,
             let anchor = acceptableAnchor(named: name, for: box)
         {

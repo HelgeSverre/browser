@@ -326,6 +326,14 @@ enum CSSPropertyValue {
             return CSSPositionAnchor.normalized(input)
         case "position-area":
             return CSSPositionArea.normalized(input)
+        case "position-try-fallbacks":
+            return CSSPositionTryFallbacks.normalized(input)
+        case "position-try-order":
+            return CSSPositionTryOrder.normalized(input)
+        case "position-try":
+            return CSSPositionTryShorthand.normalized(input)
+        case "position-visibility":
+            return CSSPositionVisibility.normalized(input)
         case "z-index":
             if input.asciiLowercased == "auto" { return "auto" }
             return normalizedInteger(input)

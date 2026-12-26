@@ -106,6 +106,15 @@ extension CSSParser {
         case "container-name", "container-type":
             guard let normalized = CSSPropertyValue.normalized(value, for: name) else { return }
             output.append(declaration(name, normalized))
+        case "position-try":
+            let longhands = ["position-try-order", "position-try-fallbacks"]
+            if expandPendingOrWide(longhands: longhands) { return }
+            guard let parsed = CSSPositionTryShorthand.parse(value) else { return }
+            output.append(declaration("position-try-order", parsed.order))
+            output.append(declaration("position-try-fallbacks", parsed.fallbacks))
+        case "position-try-fallbacks", "position-try-order", "position-visibility":
+            guard let normalized = CSSPropertyValue.normalized(value, for: name) else { return }
+            output.append(declaration(name, normalized))
         case "overflow":
             if expandPendingOrWide(longhands: ["overflow-x", "overflow-y"]) { return }
             guard let normalized = CSSPropertyValue.normalized(value, for: name) else { return }

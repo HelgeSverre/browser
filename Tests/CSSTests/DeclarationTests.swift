@@ -2468,6 +2468,125 @@ struct DeclarationTests {
         }
     }
 
+    @Test("position-try-fallbacks validates <position-area> and tactics, and position-try expands")
+    func positionTryValidationAndShorthand() {
+        for (input, expected) in [
+            ("none", "none"),
+            ("NONE", "none"),
+            ("flip-block", "flip-block"),
+            ("FLIP-BLOCK FLIP-INLINE", "flip-block flip-inline"),
+            ("--above", "--above"),
+            ("--MyRule flip-block", "--MyRule flip-block"),
+            ("flip-block --MyRule", "--MyRule flip-block"),
+            ("flip-block flip-inline --above", "--above flip-block flip-inline"),
+            ("top", "top"),
+            ("TOP SPAN-LEFT", "top span-left"),
+            ("center center", "center"),
+            ("top span-all", "top"),
+            ("block-start inline-end", "block-start inline-end"),
+            (
+                "--above, top span-left, flip-block, bottom right",
+                "--above, top span-left, flip-block, bottom right"
+            ),
+        ] {
+            #expect(
+                StyleSheet.supports("position-try-fallbacks: \(input)"),
+                "position-try-fallbacks: \(input)"
+            )
+            #expect(
+                CSSParser.normalizedValue(input, for: "position-try-fallbacks") == expected,
+                "\(input)"
+            )
+        }
+        for invalid in [
+            "",
+            "none, top",
+            "top, none",
+            "flip-block,",
+            ", flip-block",
+            "flip-block, , top",
+            "flip-block flip-block",
+            "--a --b",
+            "flip-block --a flip-inline",
+            "top flip-block",
+            "flip-block top",
+            "--a top",
+            "top bottom",
+            "normal",
+            "most-width",
+            "bogus",
+        ] {
+            #expect(
+                !StyleSheet.supports("position-try-fallbacks: \(invalid)"),
+                "position-try-fallbacks: \(invalid)"
+            )
+        }
+
+        // Shorthand expansion: `<'position-try-order'>? <'position-try-fallbacks'>`.
+        func expanded(_ value: String) -> [String: String] {
+            Dictionary(
+                uniqueKeysWithValues: CSSParser.declarations("position-try: \(value)").map {
+                    ($0.name, $0.value)
+                }
+            )
+        }
+        #expect(
+            expanded("none") == [
+                "position-try-order": "normal", "position-try-fallbacks": "none",
+            ]
+        )
+        #expect(
+            expanded("top, flip-block") == [
+                "position-try-order": "normal", "position-try-fallbacks": "top, flip-block",
+            ]
+        )
+        #expect(
+            expanded("most-width top left, --above flip-block") == [
+                "position-try-order": "most-width",
+                "position-try-fallbacks": "top left, --above flip-block",
+            ]
+        )
+        #expect(
+            expanded("normal bottom") == [
+                "position-try-order": "normal", "position-try-fallbacks": "bottom",
+            ]
+        )
+        #expect(
+            expanded("MOST-HEIGHT NONE") == [
+                "position-try-order": "most-height", "position-try-fallbacks": "none",
+            ]
+        )
+        #expect(
+            expanded("inherit") == [
+                "position-try-order": "inherit", "position-try-fallbacks": "inherit",
+            ]
+        )
+
+        for valid in [
+            "none",
+            "top",
+            "top left, flip-block",
+            "most-width top, bottom",
+            "most-inline-size --a flip-inline, left",
+            "normal flip-start",
+        ] {
+            #expect(StyleSheet.supports("position-try: \(valid)"), "position-try: \(valid)")
+        }
+        for invalid in [
+            "",
+            "most-width",
+            "normal",
+            "flip-block most-width",
+            "most-width, flip-block",
+            "most-width most-height flip-block",
+            "most-width bogus",
+            "most-width none, top",
+        ] {
+            #expect(!StyleSheet.supports("position-try: \(invalid)"), "position-try: \(invalid)")
+            #expect(CSSParser.declarations("position-try: \(invalid)").isEmpty, "position-try: \(invalid)")
+        }
+    }
+
     @Test("text-emphasis-skip validates keywords and combinations")
     func textEmphasisSkipValidation() {
         for valid in [

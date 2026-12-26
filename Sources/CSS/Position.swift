@@ -688,6 +688,131 @@ package struct CSSPositionArea: Sendable, Equatable {
     }
 }
 
+/// CSS Anchor Positioning 1 §4.1 `<try-tactic>`: `flip-block || flip-inline || flip-start`.
+package enum CSSPositionTryTactic: String, Sendable, Equatable {
+    case flipBlock = "flip-block"
+    case flipInline = "flip-inline"
+    case flipStart = "flip-start"
+}
+
+/// One comma-separated option in CSS Anchor Positioning 1 §4.1 `position-try-fallbacks`:
+/// `[ <dashed-ident> || <try-tactic> ] | <position-area>`.
+package struct CSSPositionTryFallback: Sendable, Equatable {
+    package var rule: String?
+    package var tactics: [CSSPositionTryTactic]
+    package var positionArea: CSSPositionArea?
+
+    package init(
+        rule: String? = nil,
+        tactics: [CSSPositionTryTactic] = [],
+        positionArea: CSSPositionArea? = nil
+    ) {
+        self.rule = rule
+        self.tactics = tactics
+        self.positionArea = positionArea
+    }
+
+    package init?(_ input: String) {
+        let tokens = splitWhitespace(input)
+        guard !tokens.isEmpty else { return nil }
+        if let first = tokens.first,
+            CSSAnchorName.isDashedIdent(first)
+                || CSSPositionTryTactic(rawValue: first.asciiLowercased) != nil
+        {
+            var parsedRule: String?
+            var ruleIndex: Int?
+            var parsedTactics: [CSSPositionTryTactic] = []
+            for (index, token) in tokens.enumerated() {
+                if CSSAnchorName.isDashedIdent(token) {
+                    guard parsedRule == nil else { return nil }
+                    parsedRule = token
+                    ruleIndex = index
+                } else if let tactic = CSSPositionTryTactic(rawValue: token.asciiLowercased),
+                    !parsedTactics.contains(tactic)
+                {
+                    parsedTactics.append(tactic)
+                } else {
+                    return nil
+                }
+            }
+            if let ruleIndex, !parsedTactics.isEmpty,
+                ruleIndex != 0 && ruleIndex != tokens.count - 1
+            {
+                return nil
+            }
+            self.rule = parsedRule
+            self.tactics = parsedTactics
+            self.positionArea = nil
+            return
+        }
+        guard let area = CSSPositionArea(input) else { return nil }
+        self.rule = nil
+        self.tactics = []
+        self.positionArea = area
+    }
+
+    package var serialized: String {
+        if let positionArea { return positionArea.serialized }
+        var parts: [String] = []
+        if let rule { parts.append(rule) }
+        parts.append(contentsOf: tactics.map(\.rawValue))
+        return parts.joined(separator: " ")
+    }
+}
+
+/// CSS Anchor Positioning 1 §4.1:
+/// `position-try-fallbacks: none | [ [ <dashed-ident> || <try-tactic> ] | <position-area> ]#`.
+package enum CSSPositionTryFallbacks {
+    package static func parse(_ input: String) -> [CSSPositionTryFallback]? {
+        let trimmed = input.trimmingCSSWhitespace()
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.asciiLowercased == "none" { return [] }
+        let parts = CSSComponentScanner.splitTopLevel(trimmed, separator: ",", keepEmptyLast: true)
+        guard !parts.isEmpty else { return nil }
+        var result: [CSSPositionTryFallback] = []
+        result.reserveCapacity(parts.count)
+        for part in parts {
+            guard let option = CSSPositionTryFallback(part) else { return nil }
+            result.append(option)
+        }
+        return result
+    }
+
+    package static func normalized(_ input: String) -> String? {
+        guard let options = parse(input) else { return nil }
+        if options.isEmpty { return "none" }
+        return options.map(\.serialized).joined(separator: ", ")
+    }
+}
+
+/// CSS Anchor Positioning 1 §4.3:
+/// `position-try: <'position-try-order'>? <'position-try-fallbacks'>`.
+package enum CSSPositionTryShorthand {
+    package static func parse(_ input: String) -> (order: String, fallbacks: String)? {
+        let trimmed = input.trimmingCSSWhitespace()
+        guard !trimmed.isEmpty else { return nil }
+        let firstEnd = trimmed.firstIndex(where: { isCSSWhitespace($0) || $0 == "," }) ?? trimmed.endIndex
+        let firstToken = String(trimmed[..<firstEnd])
+        if let order = CSSPositionTryOrder(cssValue: firstToken) {
+            guard firstEnd < trimmed.endIndex, isCSSWhitespace(trimmed[firstEnd]) else { return nil }
+            let rest = String(trimmed[firstEnd...]).trimmingCSSWhitespace()
+            guard !rest.isEmpty, let fallbacks = CSSPositionTryFallbacks.normalized(rest) else {
+                return nil
+            }
+            return (order.rawValue, fallbacks)
+        }
+        guard let fallbacks = CSSPositionTryFallbacks.normalized(trimmed) else { return nil }
+        return (CSSPositionTryOrder.normal.rawValue, fallbacks)
+    }
+
+    package static func normalized(_ input: String) -> String? {
+        guard let parsed = parse(input) else { return nil }
+        return parsed.order == CSSPositionTryOrder.normal.rawValue
+            ? parsed.fallbacks
+            : "\(parsed.order) \(parsed.fallbacks)"
+    }
+}
+
 /// CSS Anchor Positioning 1 §4.2 `position-try-order`.
 package enum CSSPositionTryOrder: String, CaseIterable, Sendable, Equatable {
     case normal = "normal"
