@@ -171,6 +171,7 @@ enum FileBrowserColumn: String, CaseIterable, Hashable, Sendable {
     case name
     case size
     case kind
+    case folder
     case changed
     case permissions
     case access
@@ -180,6 +181,7 @@ enum FileBrowserColumn: String, CaseIterable, Hashable, Sendable {
         case .name: "Name"
         case .size: "Size"
         case .kind: "Kind"
+        case .folder: "Folder"
         case .changed: "Changed"
         case .permissions: "Permissions and owner"
         case .access: "Your access"
@@ -205,6 +207,10 @@ enum FileBrowserColumn: String, CaseIterable, Hashable, Sendable {
         case (.remoteAccess, .size), (.remotePermissions, .size): 0.12
         case (.remoteAccess, .changed), (.remotePermissions, .changed): 0.20
         case (.remoteAccess, .access), (.remotePermissions, .permissions): 0.22
+        case (.search, .name): 0.44
+        case (.search, .size): 0.12
+        case (.search, .folder): 0.24
+        case (.search, .changed): 0.20
         default: 0.20
         }
     }
@@ -215,12 +221,14 @@ enum FileBrowserColumnLayout: Equatable, Sendable {
     case local
     case remoteAccess
     case remotePermissions
+    case search
 
     var columns: [FileBrowserColumn] {
         switch self {
         case .local: [.name, .size, .kind, .changed]
         case .remoteAccess: [.name, .size, .changed, .access]
         case .remotePermissions: [.name, .size, .changed, .permissions]
+        case .search: [.name, .size, .folder, .changed]
         }
     }
 }
@@ -275,7 +283,7 @@ struct FileCapabilityRow: Equatable, Sendable {
     }
 }
 
-/// Contextual action buttons shown in the bottom bar when items are selected.
+/// Contextual action buttons shown in the bottom bar when items are selected (or Stop while searching).
 enum FileBarActionID: String, Equatable, Sendable {
     case download
     case quickLook
@@ -284,6 +292,7 @@ enum FileBarActionID: String, Equatable, Sendable {
     case trash
     case delete
     case details
+    case stopSearch
 }
 
 struct FileBarAction: Equatable, Sendable {
@@ -318,12 +327,18 @@ struct FileBrowserActionHooks {
     // Extension hooks for #2078 (local mutations) and #2079 (remote mutations)
     var onNewFolder: ((URL) -> Void)?
     var onRename: ((URL, FileListing.Entry) -> Void)?
+    var onRenameCommit: ((URL, FileListing.Entry, String) -> Void)?
     var onMove: ((URL, [FileListing.Entry]) -> Void)?
+    var onCopyTo: ((URL, [FileListing.Entry]) -> Void)?
     var onDuplicate: ((URL, [FileListing.Entry]) -> Void)?
+    var onCopyItems: ((URL, [FileListing.Entry]) -> Void)?
     var onTrash: ((URL, [FileListing.Entry]) -> Void)?
     var onDelete: ((URL, [FileListing.Entry]) -> Void)?
     var onReplace: ((URL, FileListing.Entry) -> Void)?
     var onPaste: ((URL) -> Void)?
+    var onChangePermissions: ((URL, FileListing.Entry) -> Void)?
+    var onDropInto: ((_ destinationFolder: URL, _ urls: [URL], _ isCopy: Bool) -> Void)?
+    var onUndo: (() -> Void)?
 
     // Extension hooks for #2080 (upload drop zone & file picker)
     var onUploadFiles: ((URL) -> Void)?
@@ -331,15 +346,33 @@ struct FileBrowserActionHooks {
 
     // Extension hook for #2081 (recursive search when pressing Return in filter field)
     var onRecursiveSearch: ((URL, String) -> Void)?
+    /// Starts a protocol-agnostic recursive search stream rooted at `url` for `query`.
+    var onStartRecursiveSearch: ((URL, String) -> AsyncStream<FileSearchEvent>)?
 
     init() {}
 }
 
+/// State of an active or completed recursive subfolder search.
+struct FileSearchState: Equatable, Sendable {
+    var isActive: Bool = false
+    var query: String = ""
+    var isRunning: Bool = false
+    var wasStopped: Bool = false
+    var foldersRead: Int = 0
+    var foldersSkipped: Int = 0
+    var stoppedError: String?
+}
+
 /// Lightweight indexed entry for fast 50,000-row filtering and sorting.
+/// Keyed by full `url` so two search results with the same filename in different folders stay distinct.
 struct FileEntryRecord: Sendable {
+    let url: URL
+    let directoryURL: URL
     let entry: FileListing.Entry
     let displayName: String
     let lowercaseName: String
+    let relativeFolderLabel: String?
+    let lowercaseFolderLabel: String
     let isHidden: Bool
     let isFolder: Bool
     let sortSize: Int64
@@ -355,8 +388,10 @@ struct FileBrowserModel: Sendable {
     var filterQuery: String = ""
     var showsHiddenFiles: Bool = false
     var refusals = FileSessionRefusals()
+    private(set) var searchState = FileSearchState()
 
     private(set) var allRecords: [FileEntryRecord] = []
+    private(set) var searchResults: [FileSearchResult] = []
     private(set) var visibleIndices: [Int] = []
     private(set) var columnLayout: FileBrowserColumnLayout = .local
 
@@ -367,8 +402,12 @@ struct FileBrowserModel: Sendable {
 
     var place: FilePlace? { state.place }
     var listing: FileListing? { state.listing }
+    var isRecursiveSearchActive: Bool { searchState.isActive }
 
     var isShowingTable: Bool {
+        if searchState.isActive {
+            return !allRecords.isEmpty
+        }
         switch state {
         case .loaded(_, let listing):
             return !listing.entries.isEmpty
@@ -380,6 +419,7 @@ struct FileBrowserModel: Sendable {
     }
 
     var isTableDimmed: Bool {
+        if searchState.isActive { return false }
         if case .connectionLost = state { return true }
         return false
     }
@@ -387,6 +427,7 @@ struct FileBrowserModel: Sendable {
     var columns: [FileBrowserColumn] { columnLayout.columns }
 
     var totalItemCount: Int {
+        if searchState.isActive { return allRecords.count }
         if showsHiddenFiles { return allRecords.count }
         return allRecords.count { !$0.isHidden }
     }
@@ -399,14 +440,71 @@ struct FileBrowserModel: Sendable {
 
     /// Rebuilds the entry index and column layout from `state`.
     mutating func update(state newState: FileFolderState) {
+        let folderChanged = state.url != newState.url
         let placeChanged = state.place?.isLocal != newState.place?.isLocal
         state = newState
+        if folderChanged {
+            searchState = FileSearchState()
+            searchResults = []
+        }
         rebuildIndex()
         if placeChanged, !columns.contains(sortColumn) {
             sortColumn = .name
             sortAscending = true
             applyFilterAndSort()
         }
+    }
+
+    /// Enters recursive search mode for `query`, clearing any prior results.
+    mutating func beginRecursiveSearch(query: String) {
+        searchState = FileSearchState(
+            isActive: true,
+            query: query.trimmingCharacters(in: .whitespacesAndNewlines),
+            isRunning: true,
+            wasStopped: false,
+            foldersRead: 0,
+            foldersSkipped: 0,
+            stoppedError: nil
+        )
+        searchResults = []
+        rebuildIndex()
+    }
+
+    /// Applies an incremental event from a running recursive search.
+    mutating func applySearchEvent(_ event: FileSearchEvent) {
+        guard searchState.isActive else { return }
+        switch event {
+        case .batch(let matches, let foldersRead, let foldersSkipped):
+            searchState.foldersRead = foldersRead
+            searchState.foldersSkipped = foldersSkipped
+            searchResults.append(contentsOf: matches)
+            appendSearchRecords(matches)
+            applyFilterAndSort()
+        case .progress(let foldersRead, let foldersSkipped):
+            searchState.foldersRead = foldersRead
+            searchState.foldersSkipped = foldersSkipped
+        case .finished(let foldersRead, let foldersSkipped, let wasCancelled, let stoppedError):
+            searchState.foldersRead = foldersRead
+            searchState.foldersSkipped = foldersSkipped
+            searchState.isRunning = false
+            searchState.wasStopped = searchState.wasStopped || wasCancelled
+            searchState.stoppedError = stoppedError
+        }
+    }
+
+    /// Marks the active recursive search as stopped while preserving every match already found.
+    mutating func stopRecursiveSearch() {
+        guard searchState.isActive else { return }
+        searchState.isRunning = false
+        searchState.wasStopped = true
+    }
+
+    /// Leaves recursive search mode and restores the open folder listing.
+    mutating func clearRecursiveSearch() {
+        guard searchState.isActive || !searchResults.isEmpty else { return }
+        searchState = FileSearchState()
+        searchResults = []
+        rebuildIndex()
     }
 
     mutating func setFilter(_ query: String) {
@@ -438,6 +536,19 @@ struct FileBrowserModel: Sendable {
     }
 
     private mutating func rebuildIndex() {
+        if searchState.isActive {
+            columnLayout = .search
+            if !columnLayout.columns.contains(sortColumn) {
+                sortColumn = .name
+                sortAscending = true
+            }
+            allRecords = []
+            allRecords.reserveCapacity(searchResults.count)
+            appendSearchRecords(searchResults)
+            applyFilterAndSort()
+            return
+        }
+
         guard let listing = state.listing else {
             allRecords = []
             visibleIndices = []
@@ -450,6 +561,8 @@ struct FileBrowserModel: Sendable {
             sortAscending = true
         }
 
+        let directoryURL = state.url
+        let place = state.place
         var records: [FileEntryRecord] = []
         records.reserveCapacity(listing.entries.count)
         for entry in listing.entries {
@@ -463,11 +576,18 @@ struct FileBrowserModel: Sendable {
                 timestamp = -.infinity
             }
             let barred = entry.access.verdict(on: .open) == .refused
+            let entryURL =
+                place?.entryURL(for: entry, in: directoryURL)
+                ?? directoryURL.appendingPathComponent(name, isDirectory: isFolder)
             records.append(
                 FileEntryRecord(
+                    url: entryURL,
+                    directoryURL: directoryURL,
                     entry: entry,
                     displayName: name,
                     lowercaseName: name.lowercased(),
+                    relativeFolderLabel: nil,
+                    lowercaseFolderLabel: "",
                     isHidden: isHidden,
                     isFolder: isFolder,
                     sortSize: entry.size ?? -1,
@@ -478,6 +598,44 @@ struct FileBrowserModel: Sendable {
         }
         allRecords = records
         applyFilterAndSort()
+    }
+
+    private mutating func appendSearchRecords(_ results: [FileSearchResult]) {
+        let rootName = state.folderName
+        allRecords.reserveCapacity(allRecords.count + results.count)
+        for result in results {
+            let entry = result.entry
+            let name = Self.decodeName(entry.name)
+            let isHidden = name.hasPrefix(".")
+            let isFolder = entry.kind == .directory
+            let timestamp: Double
+            if case .instant(let date) = entry.modified {
+                timestamp = date.timeIntervalSince1970
+            } else {
+                timestamp = -.infinity
+            }
+            let barred = entry.access.verdict(on: .open) == .refused
+            let folderLabel =
+                result.relativeFolder.isEmpty
+                ? rootName
+                : ([rootName] + result.relativeFolder).joined(separator: " / ")
+            allRecords.append(
+                FileEntryRecord(
+                    url: result.url,
+                    directoryURL: result.directoryURL,
+                    entry: entry,
+                    displayName: name,
+                    lowercaseName: name.lowercased(),
+                    relativeFolderLabel: folderLabel,
+                    lowercaseFolderLabel: folderLabel.lowercased(),
+                    isHidden: isHidden,
+                    isFolder: isFolder,
+                    sortSize: entry.size ?? -1,
+                    sortTimestamp: timestamp,
+                    isBarred: barred
+                )
+            )
+        }
     }
 
     /// Chooses columns purely from `FilePlace` and `FileListing` facts — never protocol names.
@@ -494,12 +652,13 @@ struct FileBrowserModel: Sendable {
     }
 
     mutating func applyFilterAndSort() {
+        let isSearching = searchState.isActive
         let query = filterQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let showHidden = showsHiddenFiles
+        let showHidden = showsHiddenFiles || isSearching
         var filtered: [Int] = []
         filtered.reserveCapacity(allRecords.count)
 
-        if query.isEmpty {
+        if isSearching || query.isEmpty {
             if showHidden {
                 filtered = Array(allRecords.indices)
             } else {
@@ -523,20 +682,38 @@ struct FileBrowserModel: Sendable {
         filtered.sort { lhsIndex, rhsIndex in
             let a = records[lhsIndex]
             let b = records[rhsIndex]
-            // Folders always sort before non-folders regardless of sort column or direction.
-            if a.isFolder != b.isFolder {
+            // Normal folder view always groups folders first; recursive search sorts all matches flat.
+            if !isSearching && a.isFolder != b.isFolder {
                 return a.isFolder
             }
             let order: ComparisonResult
             switch col {
             case .name:
                 order = Self.naturalCompare(a.displayName, b.displayName)
+                if order == .orderedSame, isSearching {
+                    let folderOrder = Self.naturalCompare(
+                        a.relativeFolderLabel ?? "",
+                        b.relativeFolderLabel ?? ""
+                    )
+                    if folderOrder != .orderedSame {
+                        return asc
+                            ? (folderOrder == .orderedAscending)
+                            : (folderOrder == .orderedDescending)
+                    }
+                }
             case .size:
                 if a.sortSize != b.sortSize {
                     order = a.sortSize < b.sortSize ? .orderedAscending : .orderedDescending
                 } else {
                     order = Self.naturalCompare(a.displayName, b.displayName)
                 }
+            case .folder:
+                let fa = a.relativeFolderLabel ?? ""
+                let fb = b.relativeFolderLabel ?? ""
+                order =
+                    fa == fb
+                    ? Self.naturalCompare(a.displayName, b.displayName)
+                    : Self.naturalCompare(fa, fb)
             case .changed:
                 if a.sortTimestamp != b.sortTimestamp {
                     order = a.sortTimestamp < b.sortTimestamp ? .orderedAscending : .orderedDescending
@@ -654,14 +831,6 @@ struct FileBrowserModel: Sendable {
     // MARK: - Bottom bar & Details
 
     func footerStatusText(selectedRows: [FileEntryRecord]) -> String {
-        switch state {
-        case .loaded(_, let listing) where listing.entries.isEmpty:
-            return "No items"
-        case .macOSPrivate, .refused, .error:
-            return ""
-        default:
-            break
-        }
         if !selectedRows.isEmpty {
             let hasFolder = selectedRows.contains(where: \.isFolder)
             let totalBytes = selectedRows.reduce(Int64(0)) { $0 + max(0, $1.entry.size ?? 0) }
@@ -669,6 +838,42 @@ struct FileBrowserModel: Sendable {
                 return "\(selectedRows.count) selected, \(Self.formatSize(totalBytes))"
             }
             return "\(selectedRows.count) selected"
+        }
+        if searchState.isActive {
+            let count = allRecords.count
+            let read = searchState.foldersRead
+            let skipped = searchState.foldersSkipped
+            if searchState.isRunning {
+                var parts = ["\(count) found", "\(read) \(read == 1 ? "folder" : "folders") read"]
+                if skipped > 0 { parts.append("\(skipped) skipped") }
+                return parts.joined(separator: ", ")
+            }
+            if searchState.wasStopped {
+                var parts = [
+                    "\(count) found",
+                    "stopped after \(read) \(read == 1 ? "folder" : "folders")",
+                ]
+                if skipped > 0 { parts.append("\(skipped) skipped") }
+                return parts.joined(separator: ", ")
+            }
+            if let error = searchState.stoppedError, !error.isEmpty {
+                var parts = ["\(count) found", "stopped: \(error)"]
+                if skipped > 0 { parts.append("\(skipped) skipped") }
+                return parts.joined(separator: ", ")
+            }
+            var parts = ["\(count) \(count == 1 ? "result" : "results")"]
+            if skipped > 0 {
+                parts.append("\(skipped) \(skipped == 1 ? "folder" : "folders") skipped")
+            }
+            return parts.joined(separator: ", ")
+        }
+        switch state {
+        case .loaded(_, let listing) where listing.entries.isEmpty:
+            return "No items"
+        case .macOSPrivate, .refused, .error:
+            return ""
+        default:
+            break
         }
         let total = totalItemCount
         if !filterQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -713,7 +918,21 @@ struct FileBrowserModel: Sendable {
         detailsOpen: Bool,
         hooks: FileBrowserActionHooks
     ) -> [FileBarAction] {
-        guard !selectedRows.isEmpty, isShowingTable, let place = state.place else { return [] }
+        if selectedRows.isEmpty {
+            if searchState.isActive && searchState.isRunning {
+                return [
+                    FileBarAction(
+                        id: .stopSearch,
+                        title: "Stop",
+                        icon: .stop,
+                        isDestructive: false,
+                        isActive: false
+                    )
+                ]
+            }
+            return []
+        }
+        guard isShowingTable, let place = state.place else { return [] }
         let single = selectedRows.count == 1 ? selectedRows[0] : nil
         var actions: [FileBarAction] = []
 
@@ -859,6 +1078,16 @@ struct FileBrowserModel: Sendable {
     static func decodeName(_ data: Data) -> String {
         if let utf8 = String(validating: data, as: UTF8.self) { return utf8 }
         return String(decoding: data, as: UTF8.self)
+    }
+
+    /// Splits a filename into `(stem, extension)` matching Finder's rename & Keep Both selection:
+    /// dotfiles (`.gitignore`) and folders keep the whole name as `stem`.
+    static func splitName(_ name: String, isDirectory: Bool) -> (stem: String, ext: String) {
+        guard !isDirectory else { return (name, "") }
+        guard let dot = name.lastIndex(of: "."), dot != name.startIndex else { return (name, "") }
+        let afterDot = name.index(after: dot)
+        guard afterDot < name.endIndex else { return (name, "") }
+        return (String(name[..<dot]), String(name[afterDot...]))
     }
 
     static func icon(for entry: FileListing.Entry, displayName: String) -> Icon {

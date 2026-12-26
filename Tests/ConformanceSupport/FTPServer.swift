@@ -20,6 +20,12 @@ package final class FTPServerController: @unchecked Sendable {
         var transferStartedWaiters: [CheckedContinuation<Void, Never>] = []
         var transferStarted = false
         var transferRelease: (() -> Void)?
+        var unreadableDirectories: Set<String> = []
+        var symlinks: [String: String] = [:]
+        var holdListingDirectories: Set<String> = []
+        var listingStartedWaiters: [CheckedContinuation<Void, Never>] = []
+        var listingStarted = false
+        var listingRelease: (() -> Void)?
     }
 
     private let state = Mutex(State())
@@ -28,13 +34,19 @@ package final class FTPServerController: @unchecked Sendable {
         maxConnections: Int? = nil,
         loginDirectory: String = "/",
         extraFeatures: [String] = [],
-        availableSpace: Int64? = nil
+        availableSpace: Int64? = nil,
+        unreadableDirectories: Set<String> = [],
+        symlinks: [String: String] = [:],
+        holdListingDirectories: Set<String> = []
     ) {
         state.withLock {
             $0.maxConnections = maxConnections
             $0.loginDirectory = loginDirectory
             $0.extraFeatures = extraFeatures
             $0.availableSpace = availableSpace
+            $0.unreadableDirectories = unreadableDirectories
+            $0.symlinks = symlinks
+            $0.holdListingDirectories = holdListingDirectories
         }
     }
 
@@ -86,9 +98,33 @@ package final class FTPServerController: @unchecked Sendable {
         release?()
     }
 
+    /// Suspends until a held `MLSD`/`LIST` request has sent `150` and is waiting to transmit.
+    package func waitForHeldListing() async {
+        await withCheckedContinuation { continuation in
+            let alreadyStarted = state.withLock { s -> Bool in
+                if s.listingStarted { return true }
+                s.listingStartedWaiters.append(continuation)
+                return false
+            }
+            if alreadyStarted { continuation.resume() }
+        }
+    }
+
+    /// Releases the currently held `MLSD`/`LIST` response.
+    package func releaseHeldListing() {
+        let release = state.withLock { s -> (() -> Void)? in
+            let action = s.listingRelease
+            s.listingRelease = nil
+            return action
+        }
+        release?()
+    }
+
     fileprivate var loginDirectory: String { state.withLock { $0.loginDirectory } }
     fileprivate var extraFeatures: [String] { state.withLock { $0.extraFeatures } }
     fileprivate var availableSpace: Int64? { state.withLock { $0.availableSpace } }
+    fileprivate var unreadableDirectories: Set<String> { state.withLock { $0.unreadableDirectories } }
+    fileprivate var symlinks: [String: String] { state.withLock { $0.symlinks } }
 
     fileprivate func accept(_ session: FTPServerSession) -> Bool {
         state.withLock { s in
@@ -130,6 +166,20 @@ package final class FTPServerController: @unchecked Sendable {
             s.transferRelease = release
             let waiting = s.transferStartedWaiters
             s.transferStartedWaiters.removeAll()
+            return (true, waiting)
+        }
+        for waiter in waiters { waiter.resume() }
+        return held
+    }
+
+    fileprivate func takeHoldListing(directory: String, release: @escaping @Sendable () -> Void) -> Bool {
+        let (held, waiters) = state.withLock { s -> (Bool, [CheckedContinuation<Void, Never>]) in
+            guard s.holdListingDirectories.contains(directory) else { return (false, []) }
+            s.holdListingDirectories.remove(directory)
+            s.listingStarted = true
+            s.listingRelease = release
+            let waiting = s.listingStartedWaiters
+            s.listingStartedWaiters.removeAll()
             return (true, waiting)
         }
         for waiter in waiters { waiter.resume() }
@@ -297,7 +347,13 @@ private final class FTPServerSession: @unchecked Sendable {
 
     private func answer(_ command: String, _ argument: String) {
         let path = resolve(argument)
-        let isDirectory = path.isEmpty || files.keys.contains { $0.hasPrefix(path + "/") }
+        let unreadable = controller?.unreadableDirectories ?? []
+        let symlinks = controller?.symlinks ?? [:]
+        let isDirectory =
+            path.isEmpty
+            || unreadable.contains(path)
+            || files.keys.contains { $0.hasPrefix(path + "/") }
+            || symlinks.keys.contains { $0.hasPrefix(path + "/") }
         switch command {
         case "USER":
             user = argument
@@ -333,6 +389,7 @@ private final class FTPServerSession: @unchecked Sendable {
         case "EPSV" where isModern: listen { "229 Extended (|||\($0)|)" }
         case "PASV": listen { "227 Passive (127,0,0,1,\($0 >> 8),\($0 & 0xFF))" }
         case "CWD":
+            if unreadable.contains(path) { return reply("550 \(path): Permission denied") }
             guard isDirectory else { return reply("550 No such directory") }
             directory = path
             reply("250 Done")
@@ -341,27 +398,64 @@ private final class FTPServerSession: @unchecked Sendable {
         case "RETR":
             guard let file = files[path] else { return reply("550 No such file") }
             transfer(file, mayHold: true)
-        case "MLSD" where isModern: transfer(listing { "type=\($0);size=\($1); \($2)" })
+        case "MLSD" where isModern:
+            transfer(
+                listing { type, size, name, linkTarget in
+                    if let linkTarget {
+                        "type=OS.unix=slink:\(linkTarget);size=0; \(name)"
+                    } else {
+                        "type=\(type);size=\(size); \(name)"
+                    }
+                },
+                mayHoldListing: true
+            )
         case "LIST":
             transfer(
-                listing { type, size, name in
-                    "\(type == "dir" ? "d" : "-")rw-r--r-- 1 owner group \(size) Jan 31 12:00 \(name)"
-                }
+                listing { type, size, name, linkTarget in
+                    if let linkTarget {
+                        "lrwxr-xr-x 1 owner group 0 Jan 31 12:00 \(name) -> \(linkTarget)"
+                    } else {
+                        "\(type == "dir" ? "d" : "-")rw-r--r-- 1 owner group \(size) Jan 31 12:00 \(name)"
+                    }
+                },
+                mayHoldListing: true
             )
         default: reply("500 What?")
         }
     }
 
-    private func listing(_ line: (_ type: String, _ size: Int, _ name: String) -> String) -> Data {
+    private func listing(
+        _ line: (_ type: String, _ size: Int, _ name: String, _ linkTarget: String?) -> String
+    ) -> Data {
         let start = directory.isEmpty ? "" : directory + "/"
         var lines: Set<String> = []
         for (path, data) in files where path.hasPrefix(start) {
             let parts = path.dropFirst(start.count).split(separator: "/")
             lines.insert(
-                line(parts.count > 1 ? "dir" : "file", parts.count > 1 ? 0 : data.count, String(parts[0]))
+                line(
+                    parts.count > 1 ? "dir" : "file",
+                    parts.count > 1 ? 0 : data.count,
+                    String(parts[0]),
+                    nil
+                )
             )
         }
-        return Data(lines.map { $0 + "\r\n" }.joined().utf8)
+        if let controller {
+            for dir in controller.unreadableDirectories where dir.hasPrefix(start) {
+                let parts = dir.dropFirst(start.count).split(separator: "/")
+                guard let first = parts.first else { continue }
+                lines.insert(line("dir", 0, String(first), nil))
+            }
+            for (linkPath, target) in controller.symlinks where linkPath.hasPrefix(start) {
+                let parts = linkPath.dropFirst(start.count).split(separator: "/")
+                if parts.count == 1 {
+                    lines.insert(line("link", 0, String(parts[0]), target))
+                } else if let first = parts.first {
+                    lines.insert(line("dir", 0, String(first), nil))
+                }
+            }
+        }
+        return Data(lines.sorted().map { $0 + "\r\n" }.joined().utf8)
     }
 
     // MARK: Data connection
@@ -388,11 +482,24 @@ private final class FTPServerSession: @unchecked Sendable {
         listener.start(queue: queue)
     }
 
-    private func transfer(_ data: Data, mayHold: Bool = false) {
+    private func transfer(_ data: Data, mayHold: Bool = false, mayHoldListing: Bool = false) {
         reply("150 Here it comes")
         outgoing = data
         if mayHold, let controller {
             let isHeld = controller.takeHoldTransfer { [weak self] in
+                guard let self else { return }
+                queue.async {
+                    self.holdingTransfer = false
+                    self.sendOutgoing()
+                }
+            }
+            if isHeld {
+                holdingTransfer = true
+                return
+            }
+        }
+        if mayHoldListing, let controller {
+            let isHeld = controller.takeHoldListing(directory: directory) { [weak self] in
                 guard let self else { return }
                 queue.async {
                     self.holdingTransfer = false

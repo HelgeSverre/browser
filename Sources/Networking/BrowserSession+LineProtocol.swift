@@ -166,6 +166,12 @@ extension BrowserSession {
         return try await fileServerPool.list(address, login: login)
     }
 
+    /// Lists a single directory's entries through this session's pool without querying free space.
+    package func listFileServerEntries(at url: URL) async throws -> (path: Data, listing: FileListing) {
+        let (address, login) = try resolvedFileServerLogin(for: url)
+        return try await fileServerPool.listDirectory(address, login: login)
+    }
+
     /// Queries free bytes on a file server (`AVBL` on FTP, `statvfs@openssh.com` on SFTP) if offered.
     package func fileServerAvailableSpace(for url: URL) async throws -> Int64? {
         let (address, login) = try resolvedFileServerLogin(for: url)
