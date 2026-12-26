@@ -534,6 +534,134 @@ extension SVGFilterGraph {
         }
     }
 
+    /// Evaluates the embedded `FillPaint` / `StrokePaint` payload into a premultiplied sRGB buffer.
+    package func embeddedPaintLayer(for source: PaintSource, count: Int) -> [SIMD4<Float>]? {
+        guard count > 0 else { return nil }
+        let color = source == .fill ? fillPaint : strokePaint
+        guard let color else { return nil }
+        return [SIMD4<Float>](repeating: color, count: count)
+    }
+
+    /// Evaluates a pre-resolved `<feImage>` bitmap into a premultiplied sRGB surface buffer,
+    /// honoring `preserveAspectRatio` (`meet` / `slice` / `none` and `xMin|xMid|xMax`/`YMin|YMid|YMax`).
+    package func embeddedImageLayer(
+        for request: ImageRequest,
+        width: Int,
+        height: Int
+    ) -> [SIMD4<Float>]? {
+        guard width > 0, height > 0, width <= Int.max / 4 / height,
+            let resolved = resolvedImages[request.source],
+            request.subregion.width > 0, request.subregion.height > 0,
+            resolved.naturalSize.width > 0, resolved.naturalSize.height > 0,
+            resolved.naturalSize.width.isFinite, resolved.naturalSize.height.isFinite
+        else { return nil }
+
+        let area = request.subregion
+        let fitted = Self.fittedImageRect(
+            naturalSize: resolved.naturalSize,
+            in: area,
+            preserveAspectRatio: request.preserveAspectRatio
+        )
+        guard fitted.minX.isFinite, fitted.minY.isFinite,
+            fitted.width.isFinite, fitted.height.isFinite,
+            fitted.width > 0, fitted.height > 0
+        else { return nil }
+
+        var bytes = [SIMD4<UInt8>](repeating: .zero, count: width * height)
+        let drew = bytes.withUnsafeMutableBytes { raw -> Bool in
+            guard
+                let space = CGColorSpace(name: CGColorSpace.sRGB),
+                let context = CGContext(
+                    data: raw.baseAddress,
+                    width: width,
+                    height: height,
+                    bitsPerComponent: 8,
+                    bytesPerRow: width * 4,
+                    space: space,
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                        | CGBitmapInfo.byteOrder32Big.rawValue
+                )
+            else { return false }
+            // Surface pixels run top-down; flip into CGContext, clip to subregion, then unflip for CGImage.
+            context.translateBy(x: 0, y: CGFloat(height))
+            context.scaleBy(x: 1, y: -1)
+            context.clip(to: area)
+            context.interpolationQuality = .high
+            context.scaleBy(x: 1, y: -1)
+            context.draw(
+                resolved.bitmap,
+                in: CGRect(x: fitted.minX, y: -fitted.maxY, width: fitted.width, height: fitted.height)
+            )
+            context.flush()
+            return true
+        }
+        guard drew else { return nil }
+        let inv255: Float = 1.0 / 255.0
+        return bytes.map { SIMD4<Float>($0) * inv255 }
+    }
+
+    private enum AspectAlignX { case min, mid, max }
+    private enum AspectAlignY { case min, mid, max }
+    private enum AspectMeetOrSlice { case meet, slice }
+
+    private static func fittedImageRect(
+        naturalSize: CGSize,
+        in area: CGRect,
+        preserveAspectRatio: String?
+    ) -> CGRect {
+        let sx = area.width / naturalSize.width
+        let sy = area.height / naturalSize.height
+        let tokens =
+            preserveAspectRatio?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .split(whereSeparator: \.isWhitespace)
+            .map(String.init) ?? []
+        let effective = tokens.first == "defer" ? Array(tokens.dropFirst()) : tokens
+        let alignToken = effective.first ?? "xmidymid"
+        if alignToken == "none" {
+            return area
+        }
+        let alignX: AspectAlignX
+        let alignY: AspectAlignY
+        switch alignToken {
+        case "xminymin": (alignX, alignY) = (.min, .min)
+        case "xmidymin": (alignX, alignY) = (.mid, .min)
+        case "xmaxymin": (alignX, alignY) = (.max, .min)
+        case "xminymid": (alignX, alignY) = (.min, .mid)
+        case "xmidymid": (alignX, alignY) = (.mid, .mid)
+        case "xmaxymid": (alignX, alignY) = (.max, .mid)
+        case "xminymax": (alignX, alignY) = (.min, .max)
+        case "xmidymax": (alignX, alignY) = (.mid, .max)
+        case "xmaxymax": (alignX, alignY) = (.max, .max)
+        default: (alignX, alignY) = (.mid, .mid)
+        }
+        let mode: AspectMeetOrSlice = effective.count >= 2 && effective[1] == "slice" ? .slice : .meet
+        let scale = mode == .slice ? max(sx, sy) : min(sx, sy)
+        let drawnW = naturalSize.width * scale
+        let drawnH = naturalSize.height * scale
+        let excessX = area.width - drawnW
+        let excessY = area.height - drawnH
+        let offsetX: Double =
+            switch alignX {
+            case .min: 0
+            case .mid: excessX / 2
+            case .max: excessX
+            }
+        let offsetY: Double =
+            switch alignY {
+            case .min: 0
+            case .mid: excessY / 2
+            case .max: excessY
+            }
+        return CGRect(
+            x: area.minX + offsetX,
+            y: area.minY + offsetY,
+            width: drawnW,
+            height: drawnH
+        )
+    }
+
     /// Evaluates the filter graph in-place on premultiplied sRGB `SIMD4<Float>` pixels.
     package func evaluate(
         buffer: inout [SIMD4<Float>],
@@ -649,6 +777,8 @@ extension SVGFilterGraph {
                     let resolved: [SIMD4<Float>]
                     if let layer = paint?(source), layer.count == count {
                         resolved = layer
+                    } else if let embedded = embeddedPaintLayer(for: source, count: count) {
+                        resolved = embedded
                     } else {
                         resolved = [SIMD4<Float>](repeating: .zero, count: count)
                     }
@@ -1037,21 +1167,25 @@ extension SVGFilterGraph {
                 outputSpace = .sRGB
                 let clip = clipBounds(for: subregion)
                 currentBounds = clip
-                guard clip.x0 < clip.x1 && clip.y0 < clip.y1, let images else { break }
+                guard clip.x0 < clip.x1 && clip.y0 < clip.y1 else { break }
                 let rect = subregionRect(subregion)
-                guard rect.minX.isFinite, rect.minY.isFinite, rect.width.isFinite, rect.height.isFinite,
-                    let layer = images(
-                        ImageRequest(
-                            source: source,
-                            preserveAspectRatio: preserveAspectRatio,
-                            subregion: rect,
-                            hasX: subregion?.x != nil,
-                            hasY: subregion?.y != nil
-                        )
-                    ),
-                    layer.count == count
+                guard rect.minX.isFinite, rect.minY.isFinite, rect.width.isFinite, rect.height.isFinite
                 else { break }
-                copyRegion(from: layer, into: &output, width: width, clip: clip)
+                let request = ImageRequest(
+                    source: source,
+                    preserveAspectRatio: preserveAspectRatio,
+                    subregion: rect,
+                    hasX: subregion?.x != nil,
+                    hasY: subregion?.y != nil
+                )
+                let resolvedLayer: [SIMD4<Float>]?
+                if let layer = images?(request), layer.count == count {
+                    resolvedLayer = layer
+                } else {
+                    resolvedLayer = embeddedImageLayer(for: request, width: width, height: height)
+                }
+                guard let resolvedLayer, resolvedLayer.count == count else { break }
+                copyRegion(from: resolvedLayer, into: &output, width: width, clip: clip)
 
             case .convolveMatrix(
                 let input,

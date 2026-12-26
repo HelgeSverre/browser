@@ -585,23 +585,50 @@ package struct SVGFilterGraph: Equatable, Sendable {
         }
     }
 
+    /// A pre-decoded `<feImage>` bitmap attached when resolving HTML `filter` / `backdrop-filter`.
+    package struct ResolvedImage: Equatable, Sendable {
+        package let bitmap: CGImage
+        package let naturalSize: CGSize
+
+        package init(bitmap: CGImage, naturalSize: CGSize? = nil) {
+            self.bitmap = bitmap
+            self.naturalSize = naturalSize ?? CGSize(width: bitmap.width, height: bitmap.height)
+        }
+
+        package static func == (lhs: ResolvedImage, rhs: ResolvedImage) -> Bool {
+            lhs.bitmap === rhs.bitmap && lhs.naturalSize == rhs.naturalSize
+        }
+    }
+
     package var regionUnits: Units
     package var primitiveUnits: Units
     /// Normalized fractions for `objectBoundingBox`, or CSS/user coordinates for `userSpaceOnUse`.
     package var region: CGRect
     /// Ordered primitives inside `<filter>`. An empty list produces transparent output (Filter Effects 1 §6).
     package var steps: [Step]
+    /// Pre-resolved `<feImage>` bitmaps keyed by raw `href`, used when no SVG host callback is supplied.
+    package var resolvedImages: [String: ResolvedImage]
+    /// Pre-resolved premultiplied sRGB `FillPaint` color for HTML elements without an SVG paint callback.
+    package var fillPaint: Color?
+    /// Pre-resolved premultiplied sRGB `StrokePaint` color for HTML elements without an SVG paint callback.
+    package var strokePaint: Color?
 
     package init(
         regionUnits: Units,
         primitiveUnits: Units,
         region: CGRect,
-        steps: [Step]
+        steps: [Step],
+        resolvedImages: [String: ResolvedImage] = [:],
+        fillPaint: Color? = nil,
+        strokePaint: Color? = nil
     ) {
         self.regionUnits = regionUnits
         self.primitiveUnits = primitiveUnits
         self.region = region
         self.steps = steps
+        self.resolvedImages = resolvedImages
+        self.fillPaint = fillPaint
+        self.strokePaint = strokePaint
     }
 
     /// Resolves the filter effects region in device/surface pixels.
@@ -642,13 +669,19 @@ package struct SVGFilterGraph: Equatable, Sendable {
 
     /// True when the graph can emit opaque/visible pixels from an empty transparent input.
     package var generatesPixelsWithoutInput: Bool {
-        steps.contains { step in
+        let hasFill = (fillPaint?.w ?? 0) > 0
+        let hasStroke = (strokePaint?.w ?? 0) > 0
+        func inputProvidesPixels(_ input: Input) -> Bool {
+            (input == .fillPaint && hasFill) || (input == .strokePaint && hasStroke)
+        }
+        return steps.contains { step in
             switch step.primitive {
             case .flood(let color, _, _):
                 return color.w > 0
             case .turbulence(let type, let fx, let fy, let octaves, _, _, _, _):
                 return fx >= 0 && fy >= 0 && (octaves > 0 || type == .fractalNoise)
-            case .componentTransfer(_, _, _, _, let alphaFn, _, _):
+            case .componentTransfer(let input, _, _, _, let alphaFn, _, _):
+                if inputProvidesPixels(input) { return true }
                 switch alphaFn {
                 case .identity:
                     return false
@@ -666,8 +699,20 @@ package struct SVGFilterGraph: Equatable, Sendable {
                 return light != nil
             case .specularLighting(_, _, let k, _, _, let light, _, _, _, _):
                 return light != nil && k > 0
-            default:
-                return false
+            case .gaussianBlur(let input, _, _, _, _, _),
+                .colorMatrix(let input, _, _, _),
+                .offset(let input, _, _, _, _),
+                .dropShadow(let input, _, _, _, _, _, _, _),
+                .morphology(let input, _, _, _, _, _),
+                .tile(let input, _, _),
+                .convolveMatrix(let input, _, _, _, _, _, _, _, _, _, _, _, _, _):
+                return inputProvidesPixels(input)
+            case .blend(let input1, let input2, _, _, _),
+                .composite(let input1, let input2, _, _, _),
+                .displacementMap(let input1, let input2, _, _, _, _, _):
+                return inputProvidesPixels(input1) || inputProvidesPixels(input2)
+            case .merge(let inputs, _, _):
+                return inputs.contains(where: inputProvidesPixels)
             }
         }
     }
