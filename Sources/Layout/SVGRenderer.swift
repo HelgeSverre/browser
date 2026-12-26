@@ -20,6 +20,8 @@ struct SVGRenderer {
         fileprivate var markers: [Node] = []
         /// The masks whose contents are being rasterized, preventing reference cycles.
         fileprivate var masks: Set<ObjectIdentifier> = []
+        /// The `<clipPath>` elements currently being collected, preventing reference cycles.
+        fileprivate var clips: Set<ObjectIdentifier> = []
         /// The `<filter>` elements currently being evaluated, preventing reference cycles.
         fileprivate var filters: Set<ObjectIdentifier> = []
         /// The resolved fill and stroke brushes of the element currently painting a marker.
@@ -294,38 +296,43 @@ struct SVGRenderer {
         let maskType = (maskStyle["mask-type"] ?? svgAttribute(maskElement, "mask-type") ?? "luminance")
             .lowercased()
         let usesAlpha = usesAlphaMode ?? (maskType == "alpha")
-        if !usesAlpha, let data = context.data {
-            let bytes = data.assumingMemoryBound(to: UInt8.self)
-            func linearize(_ channel: Double) -> Double {
-                channel <= 0.04045 ? channel / 12.92 : pow((channel + 0.055) / 1.055, 2.4)
-            }
-            var rowOffset = 0
-            for _ in 0..<context.height {
-                var offset = rowOffset
-                for _ in 0..<context.width {
-                    let a = bytes[offset + 3]
-                    if a == 0 {
-                        bytes[offset] = 0
-                        bytes[offset + 1] = 0
-                        bytes[offset + 2] = 0
-                    } else {
-                        let alpha = Double(a)
-                        let r = linearize(Double(bytes[offset]) / alpha)
-                        let g = linearize(Double(bytes[offset + 1]) / alpha)
-                        let b = linearize(Double(bytes[offset + 2]) / alpha)
-                        let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
-                        let masked = UInt8(min(255, max(0, (luminance * alpha).rounded())))
-                        bytes[offset] = masked
-                        bytes[offset + 1] = masked
-                        bytes[offset + 2] = masked
-                        bytes[offset + 3] = masked
-                    }
-                    offset += 4
-                }
-                rowOffset += context.bytesPerRow
-            }
+        if !usesAlpha {
+            convertLuminanceToAlpha(in: context)
         }
         return context.makeImage().map { ($0, targetRect) }
+    }
+
+    private static func convertLuminanceToAlpha(in context: CGContext) {
+        guard let data = context.data else { return }
+        let bytes = data.assumingMemoryBound(to: UInt8.self)
+        func linearize(_ channel: Double) -> Double {
+            channel <= 0.04045 ? channel / 12.92 : pow((channel + 0.055) / 1.055, 2.4)
+        }
+        var rowOffset = 0
+        for _ in 0..<context.height {
+            var offset = rowOffset
+            for _ in 0..<context.width {
+                let a = bytes[offset + 3]
+                if a == 0 {
+                    bytes[offset] = 0
+                    bytes[offset + 1] = 0
+                    bytes[offset + 2] = 0
+                } else {
+                    let alpha = Double(a)
+                    let r = linearize(Double(bytes[offset]) / alpha)
+                    let g = linearize(Double(bytes[offset + 1]) / alpha)
+                    let b = linearize(Double(bytes[offset + 2]) / alpha)
+                    let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
+                    let masked = UInt8(min(255, max(0, (luminance * alpha).rounded())))
+                    bytes[offset] = masked
+                    bytes[offset + 1] = masked
+                    bytes[offset + 2] = masked
+                    bytes[offset + 3] = masked
+                }
+                offset += 4
+            }
+            rowOffset += context.bytesPerRow
+        }
     }
 
     /// SVG 2 §8.4. The initial coordinate system uses CSS pixels. Only
@@ -370,13 +377,412 @@ struct SVGRenderer {
         let transform = fragment.elementTransform(of: node, style: style, viewport: viewport)
         if !transform.isIdentity { context.concatenate(transform) }
         let filterValue = style["filter"] ?? svgAttribute(node, "filter")
-        composite(svgOpacity(style["opacity"])) {
-            if let filterValue, !filterValue.isEmpty, filterValue.lowercased() != "none" {
-                drawFiltered(node, style: style, filterValue: filterValue)
-            } else {
-                drawContents(of: node, style: style)
+        let clipValue = style["clip-path"] ?? svgAttribute(node, "clip-path")
+        let maskValue = style["mask-image"] ?? style["mask"] ?? svgAttribute(node, "mask")
+        let blendMode = Self.cgBlendMode(from: style["mix-blend-mode"])
+        let isolated = style["isolation"]?.lowercased() == "isolate"
+        // SVG 2 / Filter Effects / CSS Masking order:
+        // element -> filter -> clip-path -> mask -> opacity + mix-blend-mode.
+        composite(svgOpacity(style["opacity"]), blendMode: blendMode, isolated: isolated) {
+            applySVGMask(maskValue, on: node, style: style) {
+                applySVGClipPath(clipValue, on: node, style: style) {
+                    if let filterValue, !filterValue.isEmpty, filterValue.lowercased() != "none" {
+                        drawFiltered(node, style: style, filterValue: filterValue)
+                    } else {
+                        drawContents(of: node, style: style)
+                    }
+                }
             }
         }
+    }
+
+    private static func cgBlendMode(from raw: String?) -> CGBlendMode {
+        guard let raw, !raw.isEmpty else { return .normal }
+        switch raw.lowercased() {
+        case "normal": return .normal
+        case "multiply": return .multiply
+        case "screen": return .screen
+        case "overlay": return .overlay
+        case "darken": return .darken
+        case "lighten": return .lighten
+        case "color-dodge": return .colorDodge
+        case "color-burn": return .colorBurn
+        case "hard-light": return .hardLight
+        case "soft-light": return .softLight
+        case "difference": return .difference
+        case "exclusion": return .exclusion
+        case "hue": return .hue
+        case "saturation": return .saturation
+        case "color": return .color
+        case "luminosity": return .luminosity
+        case "plus-lighter": return .plusLighter
+        default: return .normal
+        }
+    }
+
+    private func applySVGClipPath(
+        _ raw: String?,
+        on node: Node,
+        style: ComputedStyle,
+        _ draw: () -> Void
+    ) {
+        guard let raw, !raw.isEmpty, raw.lowercased() != "none",
+            let parsed = CSSClipPath(raw)
+        else {
+            draw()
+            return
+        }
+        let clipResult: (path: CGPath, evenOdd: Bool)?
+        switch parsed.shape {
+        case .url(let reference):
+            guard
+                let clipElement = fragment.element(reference)
+                    ?? svgFragmentElement(reference, tag: "clippath", from: node),
+                clipElement.tag.lowercased() == "clippath"
+            else {
+                draw()
+                return
+            }
+            let clipID = ObjectIdentifier(clipElement)
+            guard resources.clips.insert(clipID).inserted else {
+                draw()
+                return
+            }
+            defer { resources.clips.remove(clipID) }
+            clipResult = resolveSVGClipPath(clipElement, for: node, style: style)
+        default:
+            let reference =
+                objectBoundingBox(of: node, style: style) ?? CGRect(origin: .zero, size: viewport)
+            clipResult = basicClipShapePath(
+                parsed.shape,
+                reference: reference,
+                lengths: fragment.lengths(style)
+            )
+        }
+        guard let (path, evenOdd) = clipResult else {
+            draw()
+            return
+        }
+        guard !path.isEmpty else { return }
+        context.saveGState()
+        context.addPath(path)
+        context.clip(using: evenOdd ? .evenOdd : .winding)
+        draw()
+        context.restoreGState()
+    }
+
+    private func resolveSVGClipPath(
+        _ clipElement: Node,
+        for node: Node,
+        style: ComputedStyle
+    ) -> (path: CGPath, evenOdd: Bool)? {
+        let units = (svgAttribute(clipElement, "clipPathUnits") ?? "userSpaceOnUse").lowercased()
+        let isObjectBBox = units == "objectboundingbox"
+        var rootTransform = SVGImage.transform(of: clipElement)
+        let lengthViewport: CGSize
+        if isObjectBBox {
+            guard let bbox = objectBoundingBox(of: node, style: style),
+                bbox.width > 0, bbox.height > 0
+            else { return (CGMutablePath(), false) }
+            rootTransform = rootTransform.concatenating(
+                CGAffineTransform(translationX: bbox.minX, y: bbox.minY)
+                    .scaledBy(x: bbox.width, y: bbox.height)
+            )
+            lengthViewport = CGSize(width: 1, height: 1)
+        } else {
+            lengthViewport = viewport
+        }
+        let baseLengths = SVGLengthContext(viewport: lengthViewport, lengths: fragment.lengths(style))
+        let combined = CGMutablePath()
+        var evenOdd = false
+
+        func isEvenOdd(_ element: Node) -> Bool {
+            let clipStyle = fragment.styleOfReference(element)
+            let value = clipStyle?["clip-rule"] ?? svgAttribute(element, "clip-rule")
+            if let value, value.lowercased() == "evenodd" { return true }
+            if let inline = element["style"], inline.lowercased().contains("clip-rule") {
+                for part in inline.split(separator: ";") {
+                    let pair = part.split(separator: ":", maxSplits: 1)
+                    if pair.count == 2,
+                        pair[0].trimmingCharacters(in: .whitespaces).lowercased() == "clip-rule",
+                        pair[1].trimmingCharacters(in: .whitespaces).lowercased() == "evenodd"
+                    {
+                        return true
+                    }
+                }
+            }
+            return false
+        }
+
+        func appendShape(_ element: Node, transform: CGAffineTransform) {
+            let elStyle = fragment.styleOfReference(element) ?? style
+            if elStyle["display"] == "none" { return }
+            guard
+                let path = SVGImage.path(
+                    for: element,
+                    number: { attr, axis in
+                        element[attr].flatMap { baseLengths.value($0, axis) }
+                    }
+                ), !path.isEmpty
+            else { return }
+            if isEvenOdd(element) { evenOdd = true }
+            combined.addPath(path, transform: transform)
+        }
+
+        func collect(from element: Node, transform: CGAffineTransform) {
+            for child in element.renderedSVGChildren {
+                let tag = child.tag.lowercased()
+                let childTransform = SVGImage.transform(of: child).concatenating(transform)
+                if tag == "g" {
+                    let id = ObjectIdentifier(child)
+                    guard resources.clips.insert(id).inserted else { continue }
+                    defer { resources.clips.remove(id) }
+                    collect(from: child, transform: childTransform)
+                } else if tag == "use" {
+                    guard let href = child["href"] ?? child["xlink:href"],
+                        let target = fragment.element(href)
+                            ?? svgFragmentElement(href, tag: nil, from: child)
+                    else { continue }
+                    let id = ObjectIdentifier(target)
+                    guard resources.clips.insert(id).inserted else { continue }
+                    defer { resources.clips.remove(id) }
+                    let dx = child["x"].flatMap { baseLengths.value($0, .horizontal) } ?? 0
+                    let dy = child["y"].flatMap { baseLengths.value($0, .vertical) } ?? 0
+                    let useTransform = CGAffineTransform(translationX: dx, y: dy).concatenating(
+                        childTransform
+                    )
+                    if target.tag.lowercased() == "g" {
+                        collect(from: target, transform: useTransform)
+                    } else {
+                        appendShape(target, transform: useTransform)
+                    }
+                } else {
+                    appendShape(child, transform: childTransform)
+                }
+            }
+        }
+
+        collect(from: clipElement, transform: rootTransform)
+        return (combined, evenOdd)
+    }
+
+    private func basicClipShapePath(
+        _ shape: CSSClipPath.Shape,
+        reference: CGRect,
+        lengths: CSSLength
+    ) -> (path: CGPath, evenOdd: Bool)? {
+        let diagonal = hypot(reference.width, reference.height) / 2.0.squareRoot()
+        func point(_ p: CSSClipPath.Point) -> CGPoint? {
+            guard let x = lengths.resolve(p.x, basis: reference.width),
+                let y = lengths.resolve(p.y, basis: reference.height)
+            else { return nil }
+            return CGPoint(x: reference.minX + x, y: reference.minY + y)
+        }
+        func radius(_ value: String, _ distances: [Double], basis: Double) -> Double? {
+            switch value {
+            case "closest-side": distances.min()
+            case "farthest-side": distances.max()
+            default: lengths.resolve(value, basis: basis).map { max(0, $0) }
+            }
+        }
+        switch shape {
+        case .box:
+            return (CGPath(rect: reference, transform: nil), false)
+        case .inset(let inset):
+            let edges = inset.edges.enumerated().compactMap { index, edge in
+                lengths.resolve(edge, basis: index % 2 == 0 ? reference.height : reference.width)
+            }
+            guard edges.count == 4 else { return nil }
+            let extentX = edges[3] + edges[1]
+            let extentY = edges[0] + edges[2]
+            let x = extentX > reference.width ? edges[3] * reference.width / extentX : edges[3]
+            let y = extentY > reference.height ? edges[0] * reference.height / extentY : edges[0]
+            let w = max(0, reference.width - extentX)
+            let h = max(0, reference.height - extentY)
+            let rect = CGRect(x: reference.minX + x, y: reference.minY + y, width: w, height: h)
+            guard let radii = inset.radii else {
+                return (CGPath(rect: rect, transform: nil), false)
+            }
+            let horizontal = radii.x.compactMap { lengths.resolve($0, basis: w).map { max(0, $0) } }
+            let vertical = radii.y.compactMap { lengths.resolve($0, basis: h).map { max(0, $0) } }
+            guard horizontal.count == 4, vertical.count == 4 else { return nil }
+            let corners = zip(horizontal, vertical).map { CGSize(width: $0, height: $1) }
+            let fitted = CornerRadii(
+                topLeft: corners[0],
+                topRight: corners[1],
+                bottomRight: corners[2],
+                bottomLeft: corners[3]
+            ).fitted(to: rect.size)
+            return (fitted.path(in: rect), false)
+        case .ellipse(let ellipse):
+            guard let center = point(ellipse.center) else { return nil }
+            let horizontal: [Double] = [abs(center.x - reference.minX), abs(reference.maxX - center.x)]
+            let vertical: [Double] = [abs(center.y - reference.minY), abs(reference.maxY - center.y)]
+            let rx: Double
+            let ry: Double
+            if ellipse.isCircle {
+                guard let r = radius(ellipse.radii[0], horizontal + vertical, basis: diagonal) else {
+                    return nil
+                }
+                rx = r
+                ry = r
+            } else {
+                guard let x = radius(ellipse.radii[0], horizontal, basis: reference.width),
+                    let y = radius(ellipse.radii[1], vertical, basis: reference.height)
+                else { return nil }
+                rx = x
+                ry = y
+            }
+            let rect = CGRect(x: center.x - rx, y: center.y - ry, width: rx * 2, height: ry * 2)
+            return (CGPath(ellipseIn: rect, transform: nil), false)
+        case .polygon(let points, let evenOdd):
+            let vertices = points.compactMap(point)
+            guard vertices.count == points.count else { return nil }
+            let path = CGMutablePath()
+            path.addLines(between: vertices)
+            path.closeSubpath()
+            return (path, evenOdd)
+        case .path(let segments, let evenOdd):
+            var origin = CGAffineTransform(translationX: reference.minX, y: reference.minY)
+            guard let path = svgPathData(segments.text)?.copy(using: &origin) else { return nil }
+            return (path, evenOdd)
+        case .commands, .url:
+            return nil
+        }
+    }
+
+    private func applySVGMask(
+        _ raw: String?,
+        on node: Node,
+        style: ComputedStyle,
+        _ draw: () -> Void
+    ) {
+        guard let raw, !raw.isEmpty, raw.lowercased() != "none" else {
+            draw()
+            return
+        }
+        var reference: String?
+        var explicitAlpha: Bool?
+        for token in splitWhitespace(raw) {
+            let lower = token.lowercased()
+            if lower == "alpha" {
+                explicitAlpha = true
+            } else if lower == "luminance" {
+                explicitAlpha = false
+            } else if reference == nil, case .url(let url, _)? = CSSPaintValue(token) {
+                reference = url
+            }
+        }
+        guard let reference,
+            let maskElement = fragment.element(reference)
+                ?? svgFragmentElement(reference, tag: "mask", from: node),
+            maskElement.tag.lowercased() == "mask"
+        else {
+            draw()
+            return
+        }
+        let maskID = ObjectIdentifier(maskElement)
+        guard resources.masks.insert(maskID).inserted else {
+            draw()
+            return
+        }
+        defer { resources.masks.remove(maskID) }
+
+        let maskUnits = (svgAttribute(maskElement, "maskUnits") ?? "objectBoundingBox").lowercased()
+        let isUnitsObjectBBox = maskUnits == "objectboundingbox"
+        let cssLengths = fragment.lengths(style)
+        let area: CGRect
+        if isUnitsObjectBBox {
+            guard let bbox = objectBoundingBox(of: node, style: style), bbox.width > 0, bbox.height > 0
+            else { return }
+            area = bbox
+        } else {
+            area = CGRect(origin: .zero, size: viewport)
+        }
+        let unitsLengths = SVGLengthContext(
+            viewport: isUnitsObjectBBox ? CGSize(width: 1, height: 1) : area.size,
+            lengths: cssLengths
+        )
+        let rx = unitsLengths.value(svgAttribute(maskElement, "x") ?? "-10%", .horizontal) ?? -0.1
+        let ry = unitsLengths.value(svgAttribute(maskElement, "y") ?? "-10%", .vertical) ?? -0.1
+        let rw = unitsLengths.value(svgAttribute(maskElement, "width") ?? "120%", .horizontal) ?? 1.2
+        let rh = unitsLengths.value(svgAttribute(maskElement, "height") ?? "120%", .vertical) ?? 1.2
+        let maskRegion =
+            isUnitsObjectBBox
+            ? CGRect(
+                x: area.minX + rx * area.width,
+                y: area.minY + ry * area.height,
+                width: rw * area.width,
+                height: rh * area.height
+            )
+            : CGRect(x: area.minX + rx, y: area.minY + ry, width: rw, height: rh)
+        let clipBounds = context.boundingBoxOfClipPath
+        let targetRect = clipBounds.isInfinite ? maskRegion : maskRegion.intersection(clipBounds)
+        guard !targetRect.isNull, targetRect.width > 0, targetRect.height > 0 else { return }
+
+        let ctm = context.ctm
+        let scale = max(hypot(ctm.a, ctm.b), hypot(ctm.c, ctm.d))
+        guard scale > 0, scale.isFinite,
+            let maskContext = Self.makeContext(targetRect.size, scaleX: scale, scaleY: scale)
+        else {
+            draw()
+            return
+        }
+        maskContext.translateBy(x: -targetRect.minX, y: -targetRect.minY)
+        let contentUnits = (svgAttribute(maskElement, "maskContentUnits") ?? "userSpaceOnUse").lowercased()
+        let isContentObjectBBox = contentUnits == "objectboundingbox"
+        let contentViewport: CGSize
+        if isContentObjectBBox {
+            guard let bbox = objectBoundingBox(of: node, style: style), bbox.width > 0, bbox.height > 0
+            else { return }
+            maskContext.translateBy(x: bbox.minX, y: bbox.minY)
+            maskContext.scaleBy(x: bbox.width, y: bbox.height)
+            contentViewport = CGSize(width: 1, height: 1)
+        } else {
+            contentViewport = viewport
+        }
+
+        let maskStyle = fragment.styleOfReference(maskElement) ?? style
+        let maskFragment = SVGBounds(
+            maskElement,
+            style: maskStyle,
+            size: contentViewport,
+            in: fragment
+        )
+        let maskRenderer = SVGRenderer(
+            context: maskContext,
+            resources: resources,
+            host: host,
+            fragment: maskFragment,
+            viewport: contentViewport
+        )
+        maskRenderer.drawChildren(of: maskElement, style: maskStyle)
+
+        let maskMode = (style["mask-mode"] ?? "").lowercased()
+        let maskType = (maskStyle["mask-type"] ?? svgAttribute(maskElement, "mask-type") ?? "luminance")
+            .lowercased()
+        let usesAlpha =
+            explicitAlpha
+            ?? (maskMode == "alpha" ? true : maskMode == "luminance" ? false : maskType == "alpha")
+        if !usesAlpha {
+            Self.convertLuminanceToAlpha(in: maskContext)
+        }
+        guard let maskBitmap = maskContext.makeImage() else { return }
+
+        context.saveGState()
+        context.scaleBy(x: 1, y: -1)
+        context.clip(
+            to: CGRect(
+                x: targetRect.minX,
+                y: -targetRect.maxY,
+                width: targetRect.width,
+                height: targetRect.height
+            ),
+            mask: maskBitmap
+        )
+        context.scaleBy(x: 1, y: -1)
+        draw()
+        context.restoreGState()
     }
 
     private func drawFiltered(_ node: Node, style: ComputedStyle, filterValue: String) {
@@ -521,6 +927,16 @@ struct SVGRenderer {
         switch node.tag {
         case "path", "rect", "circle", "ellipse", "line", "polyline", "polygon":
             return SVGImage.path(for: node, style: style, lengths: lengths(style))?.boundingBoxOfPath
+        case "use":
+            guard let shown = fragment.instance(of: node, style: style, lengths: lengths(style)),
+                let target = shown.instance?.target,
+                let targetBox = objectBoundingBox(
+                    of: target,
+                    style: shown.style(of: target, inheriting: style)
+                )
+            else { return nil }
+            let offset = fragment.offset(style, lengths(style))
+            return targetBox.applying(offset)
         case "image":
             return fragment.imageFrame(of: node, style: style, lengths: lengths(style))
         case "g", "svg", "symbol", "a", "switch":
@@ -643,11 +1059,17 @@ struct SVGRenderer {
         )
     }
 
-    /// The contents of an element with an opacity blend as one image.
-    func composite(_ opacity: Float, _ draw: () -> Void) {
-        guard opacity < 1 else { return draw() }
+    /// The contents of an element with an opacity, blend mode, or isolation blend as one image.
+    func composite(
+        _ opacity: Float,
+        blendMode: CGBlendMode = .normal,
+        isolated: Bool = false,
+        _ draw: () -> Void
+    ) {
         guard opacity > 0 else { return }
+        guard opacity < 1 || blendMode != .normal || isolated else { return draw() }
         context.saveGState()
+        context.setBlendMode(blendMode)
         context.setAlpha(CGFloat(opacity))
         context.beginTransparencyLayer(auxiliaryInfo: nil)
         draw()

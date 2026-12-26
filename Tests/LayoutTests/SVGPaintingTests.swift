@@ -1236,4 +1236,110 @@ struct SVGPaintingTests {
         #expect(stroked[7, 20][0] > 100 && stroked[7, 20][0] < 160)
         #expect(stroked[7, 20][3] > 100 && stroked[7, 20][3] < 160)
     }
+
+    @Test("inner SVG clip-path supports userSpaceOnUse, objectBoundingBox, evenodd, CSS shapes, and cycles")
+    func innerSVGClipPathUnitsRulesAndCycles() throws {
+        let img = try raster(
+            """
+            <defs>
+              <clipPath id="LeftHalf">
+                <rect x="0" y="0" width="10" height="20"/>
+              </clipPath>
+              <clipPath id="TopHalfOBB" clipPathUnits="objectBoundingBox">
+                <rect x="0" y="0" width="1" height="0.5"/>
+              </clipPath>
+              <clipPath id="Donut">
+                <path clip-rule="evenodd" d="M40 0 H60 V20 H40 Z M46 6 H54 V14 H46 Z"/>
+              </clipPath>
+              <clipPath id="Cyclic">
+                <use href="#Cyclic"/>
+                <rect x="80" y="0" width="10" height="20"/>
+              </clipPath>
+            </defs>
+            <rect x="0" y="0" width="20" height="20" fill="red" clip-path="url(#LeftHalf)"/>
+            <rect x="20" y="0" width="20" height="20" fill="lime" clip-path="url(#TopHalfOBB)"/>
+            <rect x="40" y="0" width="20" height="20" fill="blue" clip-path="url(#Donut)"/>
+            <rect x="60" y="0" width="20" height="20" fill="red" style="clip-path: circle(5px at 50% 50%)"/>
+            <rect x="80" y="0" width="20" height="20" fill="lime" clip-path="url(#Cyclic)"/>
+            """,
+            size: CGSize(width: 100, height: 20)
+        )
+        // userSpaceOnUse left half
+        #expect(img.matches(5, 10, Self.red))
+        #expect(img.matches(15, 10, Self.clear))
+        // objectBoundingBox top half
+        #expect(img.matches(30, 5, Self.lime))
+        #expect(img.matches(30, 15, Self.clear))
+        // evenodd donut hole
+        #expect(img.matches(42, 10, Self.blue))
+        #expect(img.matches(50, 10, Self.clear))
+        // CSS basic shape circle() centered on [60..80, 0..20] -> (70, 10)
+        #expect(img.matches(70, 10, Self.red))
+        #expect(img.matches(61, 1, Self.clear))
+        // Cyclic <clipPath> terminates cleanly and still applies valid shape.
+        #expect(img.matches(85, 10, Self.lime))
+        #expect(img.matches(95, 10, Self.clear))
+    }
+
+    @Test("inner SVG mask supports top-to-bottom luminance, alpha mode, OBB units, and cycles")
+    func innerSVGMaskOrientationAlphaAndCycles() throws {
+        let img = try raster(
+            """
+            <defs>
+              <mask id="TopWhite" maskUnits="userSpaceOnUse" x="0" y="0" width="20" height="20">
+                <rect x="0" y="0" width="20" height="10" fill="white"/>
+                <rect x="0" y="10" width="20" height="10" fill="black"/>
+              </mask>
+              <mask id="AlphaTop" mask-type="alpha" maskUnits="userSpaceOnUse" x="20" y="0" width="20" height="20">
+                <rect x="20" y="0" width="20" height="10" fill="black"/>
+                <rect x="20" y="10" width="20" height="10" fill="white" fill-opacity="0"/>
+              </mask>
+              <mask id="OBBMask" maskUnits="objectBoundingBox" maskContentUnits="objectBoundingBox">
+                <rect x="0" y="0" width="0.5" height="1" fill="white"/>
+              </mask>
+              <mask id="SelfMask" maskUnits="userSpaceOnUse" x="60" y="0" width="20" height="20">
+                <rect x="60" y="0" width="20" height="20" fill="white" mask="url(#SelfMask)"/>
+              </mask>
+            </defs>
+            <rect x="0" y="0" width="20" height="20" fill="red" mask="url(#TopWhite)"/>
+            <rect x="20" y="0" width="20" height="20" fill="lime" mask="url(#AlphaTop)"/>
+            <rect x="40" y="0" width="20" height="20" fill="blue" mask="url(#OBBMask)"/>
+            <rect x="60" y="0" width="20" height="20" fill="red" mask="url(#SelfMask)"/>
+            """,
+            size: CGSize(width: 80, height: 20)
+        )
+        // Luminance mask: top half white (visible), bottom half black (hidden).
+        #expect(img.matches(10, 5, Self.red))
+        #expect(img.matches(10, 15, Self.clear))
+        // Alpha mask: opaque black keeps top half visible; alpha=0 hides bottom half.
+        #expect(img.matches(30, 5, Self.lime))
+        #expect(img.matches(30, 15, Self.clear))
+        // objectBoundingBox mask: left half visible, right half hidden.
+        #expect(img.matches(45, 10, Self.blue))
+        #expect(img.matches(55, 10, Self.clear))
+        // Self-referencing mask terminates cleanly and reveals masked rect.
+        #expect(img.matches(70, 10, Self.red))
+    }
+
+    @Test("inner SVG mix-blend-mode composites overlapping shapes cleanly")
+    func innerSVGMixBlendMode() throws {
+        let img = try raster(
+            """
+            <rect x="0" y="0" width="20" height="20" fill="rgb(255,255,0)"/>
+            <rect x="0" y="0" width="20" height="20" fill="rgb(0,255,255)" style="mix-blend-mode: multiply"/>
+            <rect x="20" y="0" width="20" height="20" fill="rgb(255,0,0)"/>
+            <rect x="20" y="0" width="20" height="20" fill="rgb(0,255,0)" style="mix-blend-mode: difference"/>
+            <g style="mix-blend-mode: multiply">
+              <rect x="40" y="0" width="20" height="20" fill="rgb(255,255,0)"/>
+            </g>
+            """,
+            size: CGSize(width: 60, height: 20)
+        )
+        // yellow (1,1,0) * cyan (0,1,1) = lime (0,1,0)
+        #expect(img.matches(10, 10, Self.lime))
+        // difference(red (1,0,0), lime (0,1,0)) = yellow (1,1,0)
+        #expect(img.matches(30, 10, [255, 255, 0, 255]))
+        // Over transparent backdrop, multiply preserves source color.
+        #expect(img.matches(50, 10, [255, 255, 0, 255]))
+    }
 }
