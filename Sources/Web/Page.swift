@@ -993,14 +993,16 @@ public final class Page {
         let offset: Double
         if let requested {
             offset = requested
-        } else if let anchor = scrollAnchor, let previousScroll = location.history.scroll,
-            previousScroll > 0
-        {
-            offset = layout.anchoredScrollOffset(
-                for: anchor,
-                from: previousScroll,
-                viewportHeight: viewport.height
-            )
+        } else if let previousScroll = location.history.scroll, previousScroll > 0 {
+            if let anchor = scrollAnchor {
+                offset = layout.anchoredScrollOffset(
+                    for: anchor,
+                    from: previousScroll,
+                    viewportHeight: viewport.height
+                )
+            } else {
+                offset = max(0, min(max(0, layout.contentHeight - viewport.height), previousScroll))
+            }
         } else {
             offset = url.fragment(percentEncoded: true).map { layout.fragmentScrollOffset($0, from: 0) } ?? 0
         }

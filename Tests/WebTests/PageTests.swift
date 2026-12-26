@@ -962,6 +962,10 @@ import Web
         )
         _ = page.layout(viewport: viewport)
         #expect(try await currentScroll() == "200")
+
+        // A second relayout with overflow-anchor: none (scrollAnchor is now nil) still preserves scroll.
+        _ = page.layout(viewport: viewport)
+        #expect(try await currentScroll() == "200")
     }
 
     @Test func cssEscapeSerializesIdentifiersForSelectors() async throws {
