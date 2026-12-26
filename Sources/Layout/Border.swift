@@ -181,8 +181,8 @@ extension Box {
         let dstMidW = max(0, Double(area.width) - widths.left - widths.right)
         let dstMidH = max(0, Double(area.height) - widths.top - widths.bottom)
 
-        let srcXs = (0.0, slices.left, slices.left + srcMidW)
-        let srcYs = (0.0, slices.top, slices.top + srcMidH)
+        let srcXs = (0.0, slices.left, Double(imageSize.width) - slices.right)
+        let srcYs = (0.0, slices.top, Double(imageSize.height) - slices.bottom)
         let dstXs = (Double(area.minX), Double(area.minX) + widths.left, Double(area.maxX) - widths.right)
         let dstYs = (Double(area.minY), Double(area.minY) + widths.top, Double(area.maxY) - widths.bottom)
 
@@ -433,20 +433,25 @@ private enum BorderImageSource {
         guard tile > 0, extent > 0 else {
             return AxisTiling(origin: start, tileSize: extent, gap: 0, count: 1)
         }
+        let ratio = extent / tile
+        guard ratio.isFinite, ratio >= 0 else {
+            return AxisTiling(origin: start, tileSize: extent, gap: 0, count: 1)
+        }
+        let safeMax = Double(Int32.max / 2)
         switch mode {
         case .stretch:
             return AxisTiling(origin: start, tileSize: extent, gap: 0, count: 1)
         case .round:
-            let count = max(1, Int((extent / tile).rounded()))
+            let count = max(1, Int(min(ratio.rounded(), safeMax)))
             return AxisTiling(origin: start, tileSize: extent / Double(count), gap: 0, count: count)
         case .repeat:
-            let whole = floor(extent / tile)
-            let remainder = extent - whole * tile
-            let count = max(1, Int(whole) + (remainder > 0 ? 2 : 0))
+            let clamped = min(floor(ratio), safeMax)
+            let remainder = extent - clamped * tile
+            let count = max(1, Int(clamped) + (remainder > 0 ? 2 : 0))
             let origin = remainder > 0 ? start + (remainder - tile) / 2 : start
             return AxisTiling(origin: origin, tileSize: tile, gap: 0, count: count)
         case .space:
-            let count = Int(floor(extent / tile))
+            let count = Int(min(floor(ratio), safeMax))
             guard count >= 1 else {
                 return AxisTiling(origin: start + (extent - tile) / 2, tileSize: tile, gap: 0, count: 1)
             }

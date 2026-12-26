@@ -24,6 +24,9 @@ struct BorderImageTests {
         #expect(sliceLeadingFill.left == .number(12))
         #expect(BorderImageSlice.parse("-5") == nil)
         #expect(BorderImageSlice.parse("fill fill 10") == nil)
+        #expect(BorderImageSlice.parse("10 fill 20") == nil)
+        #expect(BorderImageWidth.parse("-10px") == nil)
+        #expect(BorderImageOutset.parse("-10px") == nil)
 
         let width = try #require(BorderImageWidth.parse("10px 2 auto"))
         let resolved = width.resolve(
@@ -139,6 +142,14 @@ struct BorderImageTests {
             return nil
         }
         #expect(outsetImages.contains(CGRect(x: 15, y: 15, width: 10, height: 10)))
+
+        // Default border-image-slice: 100% still emits all 4 corners (not just top-left).
+        let defaultSlice = render("border-image-slice: 100%;")
+        let defaultCornerImages = defaultSlice.commands.compactMap { cmd -> CGRect? in
+            if case .image(_, let rect, _) = cmd { return rect }
+            return nil
+        }
+        #expect(defaultCornerImages.count == 4)
 
         // Repeat modes emit `.tile` commands for the 4 edges.
         for mode in ["repeat", "round", "space"] {

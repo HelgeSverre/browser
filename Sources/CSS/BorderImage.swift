@@ -42,10 +42,11 @@ package struct BorderImageSlice: Equatable, Sendable {
         guard !tokens.isEmpty else { return nil }
         var fill = false
         var values: [Value] = []
-        for token in tokens {
+        for (index, token) in tokens.enumerated() {
             let lower = token.lowercased()
             if lower == "fill" {
-                guard !fill else { return nil }
+                // CSS Backgrounds 3 §6.2: `fill` is only valid before or after all slice values.
+                guard !fill, index == 0 || index == tokens.count - 1 else { return nil }
                 fill = true
             } else if lower.hasSuffix("%") {
                 guard let number = cssNumber(String(lower.dropLast())), number.isFinite, number >= 0 else {
@@ -117,7 +118,7 @@ package struct BorderImageWidth: Equatable, Sendable {
             } else if let number = cssNumber(lower) {
                 guard number.isFinite, number >= 0 else { return nil }
                 values.append(.number(number))
-            } else if isLengthOrPercentage(lower) {
+            } else if !lower.hasPrefix("-"), isLengthOrPercentage(lower) {
                 values.append(.length(token))
             } else {
                 return nil
@@ -197,7 +198,7 @@ package struct BorderImageOutset: Equatable, Sendable {
             if let number = cssNumber(lower) {
                 guard number.isFinite, number >= 0 else { return nil }
                 values.append(.number(number))
-            } else if !lower.hasSuffix("%"), isLengthOrPercentage(lower) {
+            } else if !lower.hasPrefix("-"), !lower.hasSuffix("%"), isLengthOrPercentage(lower) {
                 values.append(.length(token))
             } else {
                 return nil
