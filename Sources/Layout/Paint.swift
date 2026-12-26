@@ -1237,7 +1237,8 @@ private final class PaintPass {
                         from: filterStart,
                         clippedTo: innerClip,
                         in3DContext: false,
-                        recording: recording
+                        recording: recording,
+                        referenceBounds: frame.bounds
                     )
                     result.displayList.commands.append(.restore)
                     var outerEffects = effects
@@ -1269,7 +1270,8 @@ private final class PaintPass {
                     from: start,
                     clippedTo: inTransform ? .infinite : canvas,
                     in3DContext: in3DContext,
-                    recording: recording
+                    recording: recording,
+                    referenceBounds: frame.bounds
                 )
             }
         } else if clipsDirectly {
@@ -2409,9 +2411,11 @@ extension Array where Element == DrawCommand {
         from start: Int,
         clippedTo clip: CGRect = .infinite,
         in3DContext: Bool = false,
-        recording: ScrollSnapshot.Recording? = nil
+        recording: ScrollSnapshot.Recording? = nil,
+        referenceBounds: CGRect? = nil
     ) {
-        guard start < count || effects.backdrop != nil else { return }
+        let generatesPixels = effects.generatesPixelsWithoutInput
+        guard start < count || effects.backdrop != nil || generatesPixels else { return }
         guard !effects.isAlwaysTransparent else {
             removeSubrange(start...)
             return
@@ -2423,7 +2427,10 @@ extension Array where Element == DrawCommand {
         effects.hasDescendantTransformEffect = hasDescendantTransform
         effects.readsBackdrop = effects.readsBackdrop(under: contents)
         let hasLiveTransform = effects.transformEffect != nil || hasDescendantTransform
-        guard var bounds = effects.paintBounds(of: contents) else {
+        guard
+            var bounds = effects.paintBounds(of: contents)
+                ?? (generatesPixels ? referenceBounds : nil)
+        else {
             if hasLiveTransform {
                 append(.group(bounds: .null, effects: effects, commands: contents))
             }

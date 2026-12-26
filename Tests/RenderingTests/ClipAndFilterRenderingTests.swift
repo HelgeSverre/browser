@@ -969,6 +969,191 @@ struct ClipAndFilterRenderingTests {
     }
 
     @Test(
+        "SVG feComponentTransfer, feTurbulence, and feDisplacementMap render accurately with Software and Metal parity"
+    )
+    func svgFilterComponentTransferTurbulenceDisplacement() throws {
+        let size = CGSize(width: 160, height: 100)
+        let html = """
+            <svg width="0" height="0" style="position:absolute">
+              <defs>
+                <filter id="CTLinear" x="0" y="0" width="100%" height="100%">
+                  <feComponentTransfer>
+                    <feFuncR type="linear" slope="-1" intercept="1"/>
+                    <feFuncG type="linear" slope="0" intercept="0.5"/>
+                    <feFuncB type="identity"/>
+                    <feFuncA type="linear" slope="0" intercept="1"/>
+                  </feComponentTransfer>
+                </filter>
+                <filter id="CTTable" x="0" y="0" width="100%" height="100%">
+                  <feComponentTransfer>
+                    <feFuncR type="table" tableValues="0 1"/>
+                    <feFuncG type="table" tableValues="0.5"/>
+                    <feFuncB type="table" tableValues=""/>
+                  </feComponentTransfer>
+                </filter>
+                <filter id="CTDiscrete" x="0" y="0" width="100%" height="100%">
+                  <feComponentTransfer>
+                    <feFuncR type="discrete" tableValues="0 0.5 1"/>
+                    <feFuncG type="discrete" tableValues="0 1"/>
+                    <feFuncB type="discrete" tableValues=""/>
+                  </feComponentTransfer>
+                </filter>
+                <filter id="CTGamma" x="0" y="0" width="100%" height="100%">
+                  <feComponentTransfer>
+                    <feFuncR type="gamma" amplitude="1" exponent="2" offset="0"/>
+                    <feFuncG type="gamma" amplitude="1" exponent="-1" offset="0"/>
+                    <feFuncB type="gamma" amplitude="0" exponent="-1" offset="0.5"/>
+                  </feComponentTransfer>
+                </filter>
+                <filter id="TurbA" x="0" y="0" width="100%" height="100%">
+                  <feTurbulence type="turbulence" baseFrequency="0.1" numOctaves="2" seed="3"/>
+                </filter>
+                <filter id="TurbB" x="0" y="0" width="100%" height="100%">
+                  <feTurbulence type="turbulence" baseFrequency="0.1" numOctaves="2" seed="7"/>
+                </filter>
+                <filter id="Fractal" x="0" y="0" width="100%" height="100%">
+                  <feTurbulence type="fractalNoise" baseFrequency="0.08" numOctaves="2" seed="3" stitchTiles="stitch"/>
+                </filter>
+                <filter id="TurbNeg" x="0" y="0" width="100%" height="100%">
+                  <feTurbulence type="turbulence" baseFrequency="-0.1" numOctaves="2" seed="1"/>
+                </filter>
+                <filter id="TurbZeroOct" x="0" y="0" width="100%" height="100%">
+                  <feTurbulence type="fractalNoise" baseFrequency="0.1" numOctaves="0" seed="1"/>
+                </filter>
+                <filter id="DispPos" x="-50%" y="-50%" width="200%" height="200%">
+                  <feFlood flood-color="rgb(255,0,0)" result="map"/>
+                  <feDisplacementMap in="SourceGraphic" in2="map" scale="12" xChannelSelector="R" yChannelSelector="A"/>
+                </filter>
+                <filter id="DispNeg" x="-50%" y="-50%" width="200%" height="200%">
+                  <feFlood flood-color="rgb(255,0,0)" result="map"/>
+                  <feDisplacementMap in="SourceGraphic" in2="map" scale="-12" xChannelSelector="R" yChannelSelector="A"/>
+                </filter>
+                <filter id="DispZero" x="0" y="0" width="100%" height="100%">
+                  <feFlood flood-color="rgb(255,0,0)" result="map"/>
+                  <feDisplacementMap in="SourceGraphic" in2="map" scale="0" xChannelSelector="R" yChannelSelector="B"/>
+                </filter>
+                <filter id="DispBlack" x="-50%" y="-50%" width="200%" height="200%">
+                  <feFlood flood-color="rgb(0,0,0)" result="map"/>
+                  <feDisplacementMap in="SourceGraphic" in2="map" scale="12" xChannelSelector="R" yChannelSelector="A"/>
+                </filter>
+              </defs>
+            </svg>
+            <div id="ctlinear"></div>
+            <div id="cttable"></div>
+            <div id="ctdiscrete"></div>
+            <div id="ctgamma"></div>
+            <div id="turba"></div>
+            <div id="turbb"></div>
+            <div id="fractal"></div>
+            <div id="turbneg"></div>
+            <div id="turbzero"></div>
+            <div id="disppos"></div>
+            <div id="dispneg"></div>
+            <div id="dispzero"></div>
+            <div id="dispblack"></div>
+            """
+        let css = """
+            body { margin: 0; background: white; }
+            div { position: absolute; width: 16px; height: 16px; }
+            #ctlinear { left: 4px; top: 4px; background: rgba(255, 0, 0, 0); filter: url(#CTLinear); }
+            #cttable { left: 24px; top: 4px; background: rgb(128, 0, 64); filter: url(#CTTable); }
+            #ctdiscrete { left: 44px; top: 4px; background: rgb(128, 200, 64); filter: url(#CTDiscrete); }
+            #ctgamma { left: 64px; top: 4px; background: rgb(128, 0, 0); filter: url(#CTGamma); }
+            #turba { left: 4px; top: 28px; width: 20px; height: 20px; filter: url(#TurbA); }
+            #turbb { left: 28px; top: 28px; width: 20px; height: 20px; filter: url(#TurbB); }
+            #fractal { left: 52px; top: 28px; width: 20px; height: 20px; filter: url(#Fractal); }
+            #turbneg { left: 76px; top: 28px; width: 20px; height: 20px; filter: url(#TurbNeg); }
+            #turbzero { left: 100px; top: 28px; width: 20px; height: 20px; filter: url(#TurbZeroOct); }
+            #disppos { left: 16px; top: 60px; width: 10px; height: 10px; background: blue; filter: url(#DispPos); }
+            #dispneg { left: 46px; top: 60px; width: 10px; height: 10px; background: blue; filter: url(#DispNeg); }
+            #dispzero { left: 76px; top: 60px; width: 10px; height: 10px; background: blue; filter: url(#DispZero); }
+            #dispblack { left: 106px; top: 60px; width: 10px; height: 10px; background: blue; filter: url(#DispBlack); }
+            """
+        let blue: [UInt8] = [0, 0, 255, 255]
+        let white: [UInt8] = [255, 255, 255, 255]
+
+        func verify(_ img: CGImage) {
+            // Linear turns transparent pixel into opaque rgb(255, 128, 0).
+            let ctLin = pixel(img, x: 10, y: 10)
+            #expect(ctLin[0] == 255 && ctLin[1] >= 127 && ctLin[1] <= 128 && ctLin[2] == 0 && ctLin[3] == 255)
+
+            // Table keeps R≈128, sets constant G≈128 (single value), leaves B=64 (empty = identity).
+            let ctTab = pixel(img, x: 30, y: 10)
+            #expect(
+                abs(Int(ctTab[0]) - 128) <= 2 && abs(Int(ctTab[1]) - 128) <= 2 && ctTab[2] == 64
+                    && ctTab[3] == 255
+            )
+
+            // Discrete maps R=0.502 -> bin 1 (0.5 -> 128), G=0.784 -> bin 1 (1.0 -> 255), B=64 (empty = identity).
+            let ctDisc = pixel(img, x: 50, y: 10)
+            #expect(abs(Int(ctDisc[0]) - 128) <= 2 && ctDisc[1] == 255 && ctDisc[2] == 64 && ctDisc[3] == 255)
+
+            // Gamma: R=(128/255)^2≈64, G=(0^-1)*1+0 -> clamped 255, B=amplitude 0 -> offset 128.
+            let ctGam = pixel(img, x: 70, y: 10)
+            #expect(
+                abs(Int(ctGam[0]) - 64) <= 2 && ctGam[1] == 255 && abs(Int(ctGam[2]) - 128) <= 2
+                    && ctGam[3] == 255
+            )
+
+            // Turbulence produces non-uniform noise and varies by seed.
+            var turbASamples: Set<[UInt8]> = []
+            var turbDiffCount = 0
+            for dy in [4, 10, 16] {
+                for dx in [4, 10, 16] {
+                    let a = pixel(img, x: 4 + dx, y: 28 + dy)
+                    let b = pixel(img, x: 28 + dx, y: 28 + dy)
+                    turbASamples.insert(a)
+                    if a != b { turbDiffCount += 1 }
+                }
+            }
+            #expect(turbASamples.count > 1)
+            #expect(turbDiffCount > 0)
+
+            // FractalNoise with stitchTiles produces non-uniform output.
+            var fractalSamples: Set<[UInt8]> = []
+            for dy in [4, 10, 16] {
+                for dx in [4, 10, 16] {
+                    fractalSamples.insert(pixel(img, x: 52 + dx, y: 28 + dy))
+                }
+            }
+            #expect(fractalSamples.count > 1)
+
+            // Negative baseFrequency renders safely as transparent (shows white background).
+            #expect(pixel(img, x: 86, y: 38) == white)
+
+            // fractalNoise with numOctaves=0 produces neutral 0.5 gray composited over white (~191).
+            let zeroOct = pixel(img, x: 110, y: 38)
+            #expect(
+                abs(Int(zeroOct[0]) - 191) <= 2 && abs(Int(zeroOct[1]) - 191) <= 2
+                    && abs(Int(zeroOct[2]) - 191) <= 2
+            )
+
+            // DisplacementMap with R=1, A=1, scale=+12 shifts x=[16..26) left by 6px to [10..20), y up by 6px to [54..64).
+            #expect(pixel(img, x: 12, y: 56) == blue)
+            #expect(pixel(img, x: 24, y: 68) == white)
+
+            // Negative scale=-12 shifts x=[46..56) right by 6px to [52..62), y down by 6px to [66..76).
+            #expect(pixel(img, x: 58, y: 72) == blue)
+            #expect(pixel(img, x: 48, y: 62) == white)
+
+            // Zero scale leaves source box in place.
+            #expect(pixel(img, x: 80, y: 65) == blue)
+
+            // Black map (R=0, A=1, scale=+12) shifts x=[106..116) right by 6px to [112..122), y up by 6px to [54..64).
+            #expect(pixel(img, x: 118, y: 56) == blue)
+            #expect(pixel(img, x: 108, y: 68) == white)
+        }
+
+        let software = try render(html, css: css, size: size, metal: false)
+        verify(software)
+        if MTLCreateSystemDefaultDevice() != nil {
+            let metal = try render(html, css: css, size: size, metal: true)
+            verify(metal)
+            #expect(maxChannelDifference(software, metal) == 0)
+        }
+    }
+
+    @Test(
         "root color-scheme resolves default canvas color and composites body backgrounds",
         arguments: [false, true]
     )

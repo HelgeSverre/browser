@@ -397,6 +397,26 @@ package struct SVGFilterGraph: Equatable, Sendable {
         case none
     }
 
+    package enum TransferFunction: Equatable, Sendable {
+        case identity
+        case table([Float])
+        case discrete([Float])
+        case linear(slope: Float, intercept: Float)
+        case gamma(amplitude: Float, exponent: Float, offset: Float)
+    }
+
+    package enum TurbulenceType: Equatable, Sendable {
+        case fractalNoise
+        case turbulence
+    }
+
+    package enum ColorChannel: Equatable, Sendable {
+        case r
+        case g
+        case b
+        case a
+    }
+
     package enum Primitive: Equatable, Sendable {
         case gaussianBlur(
             input: Input,
@@ -448,6 +468,34 @@ package struct SVGFilterGraph: Equatable, Sendable {
             targetY: Int?,
             edgeMode: EdgeMode,
             preserveAlpha: Bool,
+            subregion: Subregion?,
+            result: String?
+        )
+        case componentTransfer(
+            input: Input,
+            red: TransferFunction,
+            green: TransferFunction,
+            blue: TransferFunction,
+            alpha: TransferFunction,
+            subregion: Subregion?,
+            result: String?
+        )
+        case turbulence(
+            type: TurbulenceType,
+            baseFrequencyX: Double,
+            baseFrequencyY: Double,
+            numOctaves: Int,
+            seed: Float,
+            stitchTiles: Bool,
+            subregion: Subregion?,
+            result: String?
+        )
+        case displacementMap(
+            input1: Input,
+            input2: Input,
+            scale: Double,
+            xChannelSelector: ColorChannel,
+            yChannelSelector: ColorChannel,
             subregion: Subregion?,
             result: String?
         )
@@ -508,6 +556,31 @@ package struct SVGFilterGraph: Equatable, Sendable {
         }
     }
 
+    /// True when the graph can emit opaque/visible pixels from an empty transparent input.
+    package var generatesPixelsWithoutInput: Bool {
+        primitives.contains { primitive in
+            switch primitive {
+            case .flood(let color, _, _):
+                return color.w > 0
+            case .turbulence(let type, let fx, let fy, let octaves, _, _, _, _):
+                return fx >= 0 && fy >= 0 && (octaves > 0 || type == .fractalNoise)
+            case .componentTransfer(_, _, _, _, let alphaFn, _, _):
+                switch alphaFn {
+                case .identity:
+                    return false
+                case .linear(_, let intercept):
+                    return intercept > 0
+                case .gamma(let amplitude, let exponent, let offset):
+                    return offset > 0 || (exponent < 0 && amplitude > 0)
+                case .table(let values), .discrete(let values):
+                    return (values.first ?? 0) > 0
+                }
+            default:
+                return false
+            }
+        }
+    }
+
     /// Conservative input padding in device pixels needed by blurs, shadows, and offsets in this graph.
     package func expandedInputBounds(for output: CGRect, referenceBox: CGRect, scale: Double) -> CGRect {
         guard scale.isFinite, scale > 0, !output.isNull, !output.isEmpty else { return output }
@@ -541,7 +614,13 @@ package struct SVGFilterGraph: Equatable, Sendable {
             case .convolveMatrix(_, let orderX, let orderY, _, _, _, _, _, _, _, _, _):
                 padX += Double(min(max(0, orderX), 256))
                 padY += Double(min(max(0, orderY), 256))
-            case .colorMatrix, .flood, .blend, .composite, .merge, .tile:
+            case .displacementMap(_, _, let scaleFactor, _, _, _, _):
+                if scaleFactor.isFinite {
+                    let half = 0.5 * min(abs(scaleFactor), limit)
+                    padX += ceil(half * min(unitX, limit)) + 1
+                    padY += ceil(half * min(unitY, limit)) + 1
+                }
+            case .colorMatrix, .flood, .blend, .composite, .merge, .tile, .componentTransfer, .turbulence:
                 break
             }
         }
@@ -696,6 +775,15 @@ public struct GroupEffects: Sendable {
 
     package var hasSVGFilter: Bool {
         filters.contains(where: \.isSVGFilter)
+    }
+
+    package var generatesPixelsWithoutInput: Bool {
+        filters.contains { operation in
+            if case .svgFilter(let graph) = operation {
+                return graph.generatesPixelsWithoutInput
+            }
+            return false
+        }
     }
 
     /// Returns the ordered color matrices when no spatial filter is present,
