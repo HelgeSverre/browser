@@ -960,4 +960,201 @@ struct CSSAnimationEngineTests {
         #expect(roundTrip.count == 1)
         #expect(roundTrip.first?.keyframesRule?.name == "my anim")
     }
+
+    @Test func animationCompositionValidationCyclingAndValues() throws {
+        #expect(StyleSheet.supports("animation-composition: replace"))
+        #expect(StyleSheet.supports("animation-composition: add"))
+        #expect(StyleSheet.supports("animation-composition: accumulate"))
+        #expect(StyleSheet.supports("animation-composition: REPLACE, Add, accumulate"))
+        #expect(!StyleSheet.supports("animation-composition: multiply"))
+        #expect(!StyleSheet.supports("animation-composition: add replace"))
+        #expect(!StyleSheet.supports("animation-composition: add,"))
+        #expect(
+            CSSParser.normalizedValue("ADD, Accumulate", for: "animation-composition") == "add, accumulate"
+        )
+
+        // animation-composition cycles across animation-name and is ignored inside @keyframes.
+        let sheet = StyleSheet(
+            """
+            @keyframes a {
+                from { opacity: 0.2; animation-composition: add; }
+                to { opacity: 0.2; }
+            }
+            @keyframes b { from { opacity: 0.3; } to { opacity: 0.3; } }
+            @keyframes c { from { opacity: 0.1; } to { opacity: 0.1; } }
+            .box {
+                animation-composition: add, accumulate;
+                animation: a 1s linear, b 1s linear, c 1s linear;
+            }
+            """,
+            viewportWidth: 800
+        )
+        let node = Node(tag: "div", attributes: ["class": "box"])
+        let style = sheet.style(for: node)
+        #expect(style["animation-composition"] == "add, accumulate")
+        let (rules, _) = sheet.cssAnimations(for: node, style: style)
+        #expect(rules.map(\.composition) == [.add, .accumulate, .add])
+
+        // Numbers, lengths/percentages, and colors.
+        #expect(
+            CSSInterpolation.composite(
+                property: "opacity",
+                underlying: "0.4",
+                effect: "0.5",
+                operation: .add
+            ) == "0.9"
+        )
+        #expect(
+            CSSInterpolation.composite(
+                property: "opacity",
+                underlying: "0.7",
+                effect: "0.6",
+                operation: .accumulate
+            ) == "1"
+        )
+        #expect(
+            CSSInterpolation.composite(
+                property: "z-index",
+                underlying: "2",
+                effect: "3",
+                operation: .add
+            ) == "5"
+        )
+        #expect(
+            CSSInterpolation.composite(
+                property: "margin-left",
+                underlying: "10px",
+                effect: "20px",
+                operation: .add
+            ) == "30px"
+        )
+        #expect(
+            CSSInterpolation.composite(
+                property: "margin-left",
+                underlying: "10%",
+                effect: "15px",
+                operation: .accumulate
+            ) == "calc(10% + 15px)"
+        )
+        #expect(
+            CSSInterpolation.composite(
+                property: "color",
+                underlying: "rgb(100, 0, 0)",
+                effect: "rgb(50, 120, 0)",
+                operation: .add
+            ) == "rgb(150, 120, 0)"
+        )
+        #expect(
+            CSSInterpolation.composite(
+                property: "color",
+                underlying: "rgba(255, 0, 0, 0.5)",
+                effect: "rgba(0, 0, 255, 0.5)",
+                operation: .add
+            ) == "rgb(128, 0, 128)"
+        )
+
+        // Transforms: add concatenates; accumulate merges matching functions pairwise.
+        #expect(
+            CSSInterpolation.composite(
+                property: "transform",
+                underlying: "translateX(10px)",
+                effect: "rotate(45deg)",
+                operation: .add
+            ) == "translate(10px, 0px) rotate(45deg)"
+        )
+        #expect(
+            CSSInterpolation.composite(
+                property: "transform",
+                underlying: "translateX(10px) rotate(10deg)",
+                effect: "translateX(20px) rotate(20deg)",
+                operation: .accumulate
+            ) == "translate(30px, 0px) rotate(30deg)"
+        )
+        #expect(
+            CSSInterpolation.composite(
+                property: "transform",
+                underlying: "scale(2)",
+                effect: "scale(3)",
+                operation: .add
+            ) == "scale(2, 2) scale(3, 3)"
+        )
+        #expect(
+            CSSInterpolation.composite(
+                property: "transform",
+                underlying: "scale(2)",
+                effect: "scale(3)",
+                operation: .accumulate
+            ) == "scale(4, 4)"
+        )
+        #expect(
+            CSSInterpolation.composite(
+                property: "transform",
+                underlying: "translateX(10px)",
+                effect: "rotate(30deg)",
+                operation: .accumulate
+            ) == "translate(10px, 0px) rotate(30deg)"
+        )
+
+        // Individual transform properties.
+        #expect(
+            CSSInterpolation.composite(
+                property: "scale",
+                underlying: "2",
+                effect: "3",
+                operation: .add
+            ) == "6"
+        )
+        #expect(
+            CSSInterpolation.composite(
+                property: "scale",
+                underlying: "2",
+                effect: "3",
+                operation: .accumulate
+            ) == "4"
+        )
+
+        // Shadows and filters.
+        #expect(
+            CSSInterpolation.composite(
+                property: "box-shadow",
+                underlying: "rgb(255, 0, 0) 2px 4px 0px 0px",
+                effect: "rgb(0, 0, 255) 1px 2px 3px 0px",
+                operation: .accumulate
+            ) == "rgb(255, 0, 255) 3px 6px 3px 0px"
+        )
+        #expect(
+            CSSInterpolation.composite(
+                property: "box-shadow",
+                underlying: "rgb(255, 0, 0) 2px 4px 0px 0px",
+                effect: "rgb(0, 0, 255) 1px 2px 3px 0px inset",
+                operation: .accumulate
+            ) == "rgb(255, 0, 0) 2px 4px 0px 0px, rgb(0, 0, 255) 1px 2px 3px 0px inset"
+        )
+        #expect(
+            CSSInterpolation.composite(
+                property: "filter",
+                underlying: "brightness(1.5) blur(2px)",
+                effect: "brightness(1.2) blur(3px)",
+                operation: .accumulate
+            ) == "brightness(1.7) blur(5px)"
+        )
+
+        // Discrete properties fall back to replace.
+        #expect(
+            CSSInterpolation.composite(
+                property: "visibility",
+                underlying: "visible",
+                effect: "hidden",
+                operation: .add
+            ) == "hidden"
+        )
+        #expect(
+            CSSInterpolation.composite(
+                property: "text-align",
+                underlying: "left",
+                effect: "right",
+                operation: .accumulate
+            ) == "right"
+        )
+    }
 }

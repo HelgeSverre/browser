@@ -405,6 +405,7 @@ extension StyleSheet {
         element: CSSElementContext
     ) -> [CSSAnimationEffect] {
         let lists = MotionLists(style, shorthand: .animation)
+        let compositions = style["animation-composition"].map { splitTopLevel($0, separator: ",") } ?? []
         var resolver = CustomPropertyResolver(values: style.customProperties, registrations: registrations)
         let names = lists.values["animation-name"] ?? []
         return names.enumerated().compactMap { index, token in
@@ -414,6 +415,11 @@ extension StyleSheet {
                 parentStyle: parentStyle,
                 element: element
             )
+            let composition: AnimationComposition =
+                compositions.isEmpty
+                ? .replace
+                : AnimationComposition(rawValue: compositions[index % compositions.count].lowercased())
+                    ?? .replace
             return CSSAnimationEffect(
                 name: name,
                 properties: stops,
@@ -427,7 +433,8 @@ extension StyleSheet {
                 fill: lists["animation-fill-mode", index].flatMap {
                     AnimationFill(rawValue: $0.lowercased())
                 } ?? .none,
-                paused: lists["animation-play-state", index]?.lowercased() == "paused"
+                paused: lists["animation-play-state", index]?.lowercased() == "paused",
+                composition: composition
             )
         }
     }

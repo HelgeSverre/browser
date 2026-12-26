@@ -102,23 +102,85 @@ package enum TransformInterpolation {
                 return false
             }
         }
+
+        var cssText: String {
+            let f = CSSInterpolation.formatNumber
+            switch self {
+            case .translate(let v, let is3D):
+                if is3D || abs(v.z) > 1e-12 {
+                    return "translate3d(\(f(v.x))px, \(f(v.y))px, \(f(v.z))px)"
+                }
+                return "translate(\(f(v.x))px, \(f(v.y))px)"
+            case .scale(let s, let is3D):
+                if is3D || abs(s.z - 1) > 1e-12 {
+                    return "scale3d(\(f(s.x)), \(f(s.y)), \(f(s.z)))"
+                }
+                return "scale(\(f(s.x)), \(f(s.y)))"
+            case .rotate(let axis, let degrees, let is3D):
+                if !is3D && abs(axis.x) < 1e-12 && abs(axis.y) < 1e-12 {
+                    return "rotate(\(f(axis.z < 0 ? -degrees : degrees))deg)"
+                }
+                return "rotate3d(\(f(axis.x)), \(f(axis.y)), \(f(axis.z)), \(f(degrees))deg)"
+            case .skew(let x, let y):
+                return "skew(\(f(x))deg, \(f(y))deg)"
+            case .skewX(let x):
+                return "skewX(\(f(x))deg)"
+            case .skewY(let y):
+                return "skewY(\(f(y))deg)"
+            case .perspective(let invDepth):
+                return abs(invDepth) < 1e-12 ? "perspective(none)" : "perspective(\(f(-1 / invDepth))px)"
+            case .matrix(let m, let is3D):
+                return TransformInterpolation.matrixString(for: m, is2D: !is3D)
+            }
+        }
+
+        func accumulated(with other: Function) -> Function? {
+            switch (self, other) {
+            case (.translate(let va, let d3a), .translate(let vb, let d3b)):
+                return .translate(va + vb, is3D: d3a || d3b)
+            case (.scale(let sa, let d3a), .scale(let sb, let d3b)):
+                return .scale(sa + sb - SIMD3(1, 1, 1), is3D: d3a || d3b)
+            case (.rotate(let axA, let degA, let d3a), .rotate(let axB, let degB, let d3b)):
+                let lenA = simd_length(axA)
+                let lenB = simd_length(axB)
+                if lenA == 0 && lenB == 0 { return .rotate(axis: SIMD3(0, 0, 1), degrees: 0, is3D: false) }
+                if lenA == 0 { return .rotate(axis: axB, degrees: degB, is3D: d3a || d3b) }
+                if lenB == 0 { return .rotate(axis: axA, degrees: degA, is3D: d3a || d3b) }
+                let na = axA / lenA
+                let nb = axB / lenB
+                if simd_dot(na, nb) >= 1 - 1e-9 {
+                    return .rotate(axis: na, degrees: degA + degB, is3D: d3a || d3b)
+                }
+                if simd_dot(na, nb) <= -1 + 1e-9 {
+                    return .rotate(axis: na, degrees: degA - degB, is3D: d3a || d3b)
+                }
+                return nil
+            case (.skew(let xa, let ya), .skew(let xb, let yb)):
+                return .skew(x: xa + xb, y: ya + yb)
+            case (.skewX(let xa), .skewX(let xb)):
+                return .skewX(xa + xb)
+            case (.skewY(let ya), .skewY(let yb)):
+                return .skewY(ya + yb)
+            case (.perspective(let pa), .perspective(let pb)):
+                return .perspective(min(0, pa + pb))
+            default:
+                return nil
+            }
+        }
     }
 
-    /// Interpolates two CSS `transform` values at eased progress `progress`.
-    /// Returns `nil` when both inputs are `none` (or when either fails to parse).
-    package static func interpolate(
+    /// Interpolates two CSS `transform` values into a list of typed functions when possible,
+    /// preserving primitive structure for downstream `add` / `accumulate` composition.
+    private static func interpolateFunctions(
         from: String,
         to: String,
         progress: Double,
-        context: CSSInterpolationContext = .init()
-    ) -> Result? {
+        context: CSSInterpolationContext
+    ) -> (functions: [Function], usedDiscreteFallback: Bool)? {
         guard let fromList = parseList(from, context: context),
             let toList = parseList(to, context: context)
         else { return nil }
-
-        if fromList.isEmpty && toList.isEmpty {
-            return nil
-        }
+        if fromList.isEmpty && toList.isEmpty { return nil }
 
         let effectiveFrom = fromList.isEmpty ? toList.map(\.identity) : fromList
         let effectiveTo = toList.isEmpty ? fromList.map(\.identity) : toList
@@ -130,9 +192,10 @@ package enum TransformInterpolation {
             prefixCount += 1
         }
 
-        var combined = matrix_identity_double4x4
+        var result: [Function] = []
+        result.reserveCapacity(prefixCount + 1)
         for i in 0..<prefixCount {
-            combined = combined * interpolateFunction(effectiveFrom[i], effectiveTo[i], progress: progress)
+            result.append(interpolatePrimitive(effectiveFrom[i], effectiveTo[i], progress: progress))
         }
 
         var usedDiscreteFallback = false
@@ -150,15 +213,187 @@ package enum TransformInterpolation {
             } else if !both2D, let m = interpolateMatrix3D(tailA, tailB, progress: progress) {
                 tailMatrix = m
             } else {
-                // Uninvertible / degenerate matrix falls back to discrete 50% flip.
                 usedDiscreteFallback = true
                 tailMatrix = progress < 0.5 ? tailA : tailB
             }
-            combined = combined * tailMatrix
+            result.append(.matrix(sanitizeMatrix(tailMatrix), is3D: !is2DMatrix(tailMatrix)))
         }
+        return (result, usedDiscreteFallback)
+    }
 
+    private static func compositeFunctions(
+        underlying: String,
+        effect: String,
+        operation: AnimationComposition,
+        context: CSSInterpolationContext
+    ) -> [Function]? {
+        guard let baseList = parseList(underlying, context: context),
+            let effectList = parseList(effect, context: context)
+        else { return nil }
+        switch operation {
+        case .replace:
+            return effectList
+        case .add:
+            return baseList + effectList
+        case .accumulate:
+            if baseList.isEmpty { return effectList }
+            if effectList.isEmpty { return baseList }
+            if baseList.count == effectList.count {
+                var merged: [Function] = []
+                merged.reserveCapacity(baseList.count)
+                var allMatched = true
+                for (lhs, rhs) in zip(baseList, effectList) {
+                    guard let combined = lhs.accumulated(with: rhs) else {
+                        allMatched = false
+                        break
+                    }
+                    merged.append(combined)
+                }
+                if allMatched { return merged }
+            }
+            return baseList + effectList
+        }
+    }
+
+    package static func interpolateCSSText(
+        from: String,
+        to: String,
+        progress: Double,
+        context: CSSInterpolationContext = .init()
+    ) -> String? {
+        guard
+            let interpolated = interpolateFunctions(from: from, to: to, progress: progress, context: context)
+        else { return nil }
+        return interpolated.functions.isEmpty
+            ? "none" : interpolated.functions.map(\.cssText).joined(separator: " ")
+    }
+
+    package static func compositeCSSText(
+        underlying: String,
+        effect: String,
+        operation: AnimationComposition,
+        context: CSSInterpolationContext = .init()
+    ) -> String? {
+        guard
+            let list = compositeFunctions(
+                underlying: underlying,
+                effect: effect,
+                operation: operation,
+                context: context
+            )
+        else { return nil }
+        return list.isEmpty ? "none" : list.map(\.cssText).joined(separator: " ")
+    }
+
+    package static func composite(
+        underlying: String,
+        effect: String,
+        operation: AnimationComposition,
+        context: CSSInterpolationContext = .init()
+    ) -> Result? {
+        guard
+            let list = compositeFunctions(
+                underlying: underlying,
+                effect: effect,
+                operation: operation,
+                context: context
+            )
+        else { return nil }
+        if list.isEmpty { return nil }
+        let matrix = sanitizeMatrix(list.reduce(matrix_identity_double4x4) { $0 * $1.matrix })
+        return Result(matrix: matrix, is2D: is2DMatrix(matrix))
+    }
+
+    package static func compositeTranslate(
+        underlying: String,
+        effect: String,
+        operation: AnimationComposition,
+        context: CSSInterpolationContext = .init()
+    ) -> String? {
+        guard operation != .replace else { return effect }
+        let baseText = underlying.trimmingCharacters(in: .cssWhitespace)
+        let effectText = effect.trimmingCharacters(in: .cssWhitespace)
+        if effectText.lowercased() == "none" { return baseText.isEmpty ? "none" : baseText }
+        if baseText.isEmpty || baseText.lowercased() == "none" { return effectText }
+        guard let a = parseTranslateProperty(baseText), let b = parseTranslateProperty(effectText),
+            let x = CSSInterpolation.addLengthPercent(a.x, b.x, context: context),
+            let y = CSSInterpolation.addLengthPercent(a.y, b.y, context: context),
+            let z = CSSInterpolation.addLengthPercent(a.z, b.z, context: context)
+        else { return effect }
+        if z != "0px" && z != "0%" { return "\(x) \(y) \(z)" }
+        if y != "0px" && y != "0%" { return "\(x) \(y)" }
+        return x
+    }
+
+    package static func compositeRotate(
+        underlying: String,
+        effect: String,
+        operation: AnimationComposition
+    ) -> String? {
+        guard operation != .replace else { return effect }
+        guard let a = parseRotateProperty(underlying), let b = parseRotateProperty(effect) else {
+            return effect
+        }
+        if b.isNone { return underlying }
+        if a.isNone { return effect }
+        let na = simd_normalize(a.axis)
+        let nb = simd_normalize(b.axis)
+        let degrees: Double
+        if simd_dot(na, nb) >= 1 - 1e-9 {
+            degrees = a.degrees + b.degrees
+        } else if simd_dot(na, nb) <= -1 + 1e-9 {
+            degrees = a.degrees - b.degrees
+        } else {
+            return effect
+        }
+        let f = CSSInterpolation.formatNumber
+        if abs(na.x) < 1e-12 && abs(na.y) < 1e-12 {
+            return "\(f(na.z < 0 ? -degrees : degrees))deg"
+        }
+        if abs(na.x - 1) < 1e-12 && abs(na.y) < 1e-12 && abs(na.z) < 1e-12 { return "x \(f(degrees))deg" }
+        if abs(na.y - 1) < 1e-12 && abs(na.x) < 1e-12 && abs(na.z) < 1e-12 { return "y \(f(degrees))deg" }
+        return "\(f(na.x)) \(f(na.y)) \(f(na.z)) \(f(degrees))deg"
+    }
+
+    package static func compositeScale(
+        underlying: String,
+        effect: String,
+        operation: AnimationComposition
+    ) -> String? {
+        guard operation != .replace else { return effect }
+        guard let a = parseScaleProperty(underlying), let b = parseScaleProperty(effect) else {
+            return effect
+        }
+        let s = operation == .add ? (a * b) : (a + b - SIMD3(1, 1, 1))
+        let f = CSSInterpolation.formatNumber
+        if abs(s.z - 1) > 1e-9 { return "\(f(s.x)) \(f(s.y)) \(f(s.z))" }
+        if abs(s.x - s.y) > 1e-9 { return "\(f(s.x)) \(f(s.y))" }
+        return f(s.x)
+    }
+
+    /// Interpolates two CSS `transform` values at eased progress `progress`.
+    /// Returns `nil` when both inputs are `none` (or when either fails to parse).
+    package static func interpolate(
+        from: String,
+        to: String,
+        progress: Double,
+        context: CSSInterpolationContext = .init()
+    ) -> Result? {
+        guard
+            let interpolated = interpolateFunctions(
+                from: from,
+                to: to,
+                progress: progress,
+                context: context
+            )
+        else { return nil }
+        let combined = interpolated.functions.reduce(matrix_identity_double4x4) { $0 * $1.matrix }
         let clean = sanitizeMatrix(combined)
-        return Result(matrix: clean, is2D: is2DMatrix(clean), usedDiscreteFallback: usedDiscreteFallback)
+        return Result(
+            matrix: clean,
+            is2D: is2DMatrix(clean),
+            usedDiscreteFallback: interpolated.usedDiscreteFallback
+        )
     }
 
     /// Semantic equality check for two CSS `transform` lists without baking them
@@ -786,47 +1021,48 @@ package enum TransformInterpolation {
 
     // MARK: - Primitive Interpolation
 
-    private static func interpolateFunction(
+    private static func interpolatePrimitive(
         _ a: Function,
         _ b: Function,
         progress: Double
-    ) -> simd_double4x4 {
+    ) -> Function {
         switch (a, b) {
         case (.translate(let va, let d3a), .translate(let vb, let d3b)):
-            return Function.translate(va + (vb - va) * progress, is3D: d3a || d3b).matrix
+            return .translate(va + (vb - va) * progress, is3D: d3a || d3b)
         case (.scale(let sa, let d3a), .scale(let sb, let d3b)):
-            return Function.scale(sa + (sb - sa) * progress, is3D: d3a || d3b).matrix
+            return .scale(sa + (sb - sa) * progress, is3D: d3a || d3b)
         case (.rotate(let axA, let degA, let d3a), .rotate(let axB, let degB, let d3b)):
             let lenA = simd_length(axA)
             let lenB = simd_length(axB)
             if lenA == 0 && lenB == 0 {
-                return matrix_identity_double4x4
+                return .rotate(axis: SIMD3(0, 0, 1), degrees: 0, is3D: false)
             }
             if lenA == 0 {
-                return Function.rotate(axis: axB, degrees: degB * progress, is3D: d3a || d3b).matrix
+                return .rotate(axis: axB, degrees: degB * progress, is3D: d3a || d3b)
             }
             if lenB == 0 {
-                return Function.rotate(axis: axA, degrees: degA * (1 - progress), is3D: d3a || d3b).matrix
+                return .rotate(axis: axA, degrees: degA * (1 - progress), is3D: d3a || d3b)
             }
             let na = axA / lenA
             let nb = axB / lenB
             if simd_dot(na, nb) >= 1 - 1e-9 {
                 let degrees = degA + (degB - degA) * progress
-                return Function.rotate(axis: na, degrees: degrees, is3D: d3a || d3b).matrix
+                return .rotate(axis: na, degrees: degrees, is3D: d3a || d3b)
             }
             let qa = quaternion(axis: na, degrees: degA)
             let qb = quaternion(axis: nb, degrees: degB)
-            return simd_double4x4(slerp(qa, qb, progress))
+            let matrix = sanitizeMatrix(simd_double4x4(slerp(qa, qb, progress)))
+            return .matrix(matrix, is3D: !is2DMatrix(matrix))
         case (.skew(let xa, let ya), .skew(let xb, let yb)):
-            return Function.skew(x: xa + (xb - xa) * progress, y: ya + (yb - ya) * progress).matrix
+            return .skew(x: xa + (xb - xa) * progress, y: ya + (yb - ya) * progress)
         case (.skewX(let xa), .skewX(let xb)):
-            return Function.skewX(xa + (xb - xa) * progress).matrix
+            return .skewX(xa + (xb - xa) * progress)
         case (.skewY(let ya), .skewY(let yb)):
-            return Function.skewY(ya + (yb - ya) * progress).matrix
+            return .skewY(ya + (yb - ya) * progress)
         case (.perspective(let pa), .perspective(let pb)):
-            return Function.perspective(min(0, pa + (pb - pa) * progress)).matrix
+            return .perspective(min(0, pa + (pb - pa) * progress))
         default:
-            return progress < 0.5 ? a.matrix : b.matrix
+            return progress < 0.5 ? a : b
         }
     }
 
