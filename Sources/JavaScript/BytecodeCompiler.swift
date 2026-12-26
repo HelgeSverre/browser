@@ -9,7 +9,7 @@ import Platform
 struct JSBytecodeCompiler {
     enum Failure: Error {
         /// The function uses syntax that has no instructions, whoever calls it.
-        case unsupportedSyntax
+        case unsupported(JSEvaluatorReason)
         /// This call has too little native stack left to compile the function.
         case stackExhausted
     }
@@ -93,6 +93,8 @@ struct JSBytecodeCompiler {
         case declaration(String)
         case member(Reference)
         case pattern(JSPattern)
+        /// Finding the target has thrown an error.
+        case invalid
     }
 
     /// Where an expression leaves its value.
@@ -108,6 +110,8 @@ struct JSBytecodeCompiler {
         case named(object: Int, JSString, PackedASCII?)
         case element(object: Int, key: Int)
         case privateName(object: Int, String)
+        case superNamed(base: Int, receiver: Int, JSString, PackedASCII?)
+        case superElement(base: Int, receiver: Int, key: Int)
     }
 
     /// A member or a call in a chain of them.
@@ -144,6 +148,8 @@ struct JSBytecodeCompiler {
     private var chainExits: [JSBytecodeAssembler.Label] = []
     /// The members and calls of the chains being compiled, those of the innermost chain last.
     private var links: [Link] = []
+    /// The register that has `new.target`, unless the function is an arrow function or does not use it.
+    private var newTargetRegister: Int?
     /// The registers up to here belong to names, and those above to temporaries.
     private var nameLimit = 0
     private var nextRegister = 0
@@ -154,13 +160,13 @@ struct JSBytecodeCompiler {
 
     /// Throws a `Failure` when another engine has to run `node`.
     static func compile(_ node: JSFunctionNode, stackLimit: NativeStackLimit) throws -> JSBytecode {
-        guard !node.isAsync, !node.isGenerator, !node.usesDirectEval,
-            node.kind != .derivedConstructor
-        else { throw Failure.unsupportedSyntax }
+        if node.isAsync || node.isGenerator { throw Failure.unsupported(.suspends) }
+        if node.usesDirectEval { throw Failure.unsupported(.directEval) }
+        if node.kind == .derivedConstructor { throw Failure.unsupported(.derivedConstructor) }
         guard let names = JSFunctionNames.names(of: node, stackLimit: stackLimit) else {
             throw Failure.stackExhausted
         }
-        guard !names.isOpen else { throw Failure.unsupportedSyntax }
+        if names.isOpen { throw Failure.unsupported(.directEval) }
         var compiler = JSBytecodeCompiler(node, names, stackLimit)
         return try compiler.function()
     }
@@ -233,9 +239,11 @@ struct JSBytecodeCompiler {
         }
         declare(ownDeclarations.lexicals, ownDeclarations.functions, captured, in: &declared)
         scopes.append(declared)
+        if names.usesNewTarget, !node.isArrow { entry.newTargetRegister = register() }
+        newTargetRegister = entry.newTargetRegister
         nameLimit = nextRegister
         let needsReceiver = !node.isArrow && (node.usesThis || node.usesFunctionObject)
-        let holdsFunction = !node.isArrow && node.usesFunctionObject
+        let holdsFunction = !node.isArrow && names.capturesFunction
         let holdsReceiver = needsReceiver && (holdsFunction || names.capturesThis)
         var environment: JSFunctionEnvironment?
         if !captured.isEmpty || holdsReceiver {
@@ -433,7 +441,9 @@ struct JSBytecodeCompiler {
 
     /// Gives the variable of the function the value that a function of a block has in a register.
     private mutating func hoist(_ name: String, from register: Int) throws {
-        guard let variable = scopes[variableScope][JSString(name)] else { throw Failure.unsupportedSyntax }
+        guard let variable = scopes[variableScope][JSString(name)] else {
+            preconditionFailure("a function of a block has a variable")
+        }
         if let target = variable.register {
             move(register, into: target)
         } else {
@@ -565,7 +575,7 @@ struct JSBytecodeCompiler {
                 try compiler.iterations(end, next, while: condition) { try $0.statement(body) }
             }
         case .for(let initializer, let test, let update, let body, let perIteration, _):
-            if initializer?.isResourceDeclaration == true { throw Failure.unsupportedSyntax }
+            if initializer?.isResourceDeclaration == true { throw Failure.unsupported(.resourceDeclaration) }
             func compile(_ compiler: inout JSBytecodeCompiler, copiesRecord: Bool) throws {
                 if let initializer { try compiler.statement(initializer) }
                 if copiesRecord { compiler.assembler.emit(.copyScope) }
@@ -587,11 +597,11 @@ struct JSBytecodeCompiler {
             }
         case .break(let label):
             let target = target { $0.end != nil && (label.map($0.labels.contains) ?? $0.isBreakable) }
-            guard let target else { throw Failure.unsupportedSyntax }
+            guard let target else { preconditionFailure("a jump has a target") }
             leave(.jump(enclosure: target, toNext: false), records: records.count)
         case .continue(let label):
             let target = target { $0.next != nil && label.map($0.labels.contains) != false }
-            guard let target else { throw Failure.unsupportedSyntax }
+            guard let target else { preconditionFailure("a jump has a target") }
             leave(.jump(enclosure: target, toNext: true), records: records.count)
         case .labeled(let name, let body):
             let end = assembler.makeLabel()
@@ -607,15 +617,15 @@ struct JSBytecodeCompiler {
             assembler.emit(.evaluate, .register(register), .expression(.class(node)))
             initialize(name, register)
         case .forIn(let kind, let target, let object, let body, let iteration, let layout):
-            guard iteration != .awaitOf, kind?.isResource != true, target.isCompilable else {
-                throw Failure.unsupportedSyntax
-            }
+            if kind?.isResource == true { throw Failure.unsupported(.resourceDeclaration) }
+            if iteration == .awaitOf { throw Failure.unsupported(.suspends) }
             try iterate(kind, target, object, body, isOf: iteration == .of, layout, labels)
         case .try(let block, let parameter, let handler, let finalizer):
             try attempt(block, parameter, handler, finalizer)
         case .switch(let subject, let cases, let declarations, _):
             try choose(subject, cases, declarations)
-        case .moduleDefault, .with: throw Failure.unsupportedSyntax
+        case .with: throw Failure.unsupported(.with)
+        case .moduleDefault: preconditionFailure("a function exports nothing")
         }
     }
 
@@ -745,7 +755,7 @@ struct JSBytecodeCompiler {
     }
 
     private mutating func variables(_ kind: JSVariableKind, _ declarators: [JSVariableDeclarator]) throws {
-        if kind.isResource { throw Failure.unsupportedSyntax }
+        if kind.isResource { throw Failure.unsupported(.resourceDeclaration) }
         for declarator in declarators {
             if let pattern = declarator.pattern {
                 let firstTemporary = nextRegister
@@ -1227,7 +1237,7 @@ struct JSBytecodeCompiler {
             if element.initializer == nil, let name = variable.name, name.isInitialized, !name.isConstant {
                 value = name.register
             }
-        case .member, .pattern: break
+        case .member, .pattern, .invalid: break
         }
         let register = value ?? self.register()
         try read(&self, register)
@@ -1266,7 +1276,13 @@ struct JSBytecodeCompiler {
             }
             assembler.emit(.requireObject, .register(base), .count(1))
             return .member(reference)
-        case .target: throw Failure.unsupportedSyntax
+        case .target(.privateMember(let object, let name)):
+            return .member(.privateName(object: unnamed(try operand(object)), name))
+        case .target(.superMember(let key)):
+            return .member(try superReference(key, outlivesNames: true))
+        case .target(let expression):
+            try reject(target: expression)
+            return .invalid
         case .object, .array: return .pattern(pattern)
         }
     }
@@ -1285,7 +1301,15 @@ struct JSBytecodeCompiler {
         case .declaration(let name): initialize(name, value)
         case .member(let reference): write(value, to: reference)
         case .pattern(let pattern): try destructure(pattern, from: value, mode)
+        case .invalid: break
         }
+    }
+
+    /// Runs an assignment target that is none, which only a call in code that is not strict can be, and
+    /// throws the error for it.
+    private mutating func reject(target: JSExpression) throws {
+        try effect(target)
+        assembler.emit(.throwReferenceError, .constant(.string("invalid assignment target")))
     }
 
     // MARK: Expressions
@@ -1298,6 +1322,7 @@ struct JSBytecodeCompiler {
         switch expression {
         case _ where expression.staysEvaluated: break
         case .this: if !node.isArrow { return JSBytecode.thisRegister }
+        case .newTarget: if let newTargetRegister { return newTargetRegister }
         case .identifier(let identifier):
             if let name = resolve(identifier.name), name.isInitialized, let register = name.register {
                 return register
@@ -1365,8 +1390,9 @@ struct JSBytecodeCompiler {
             // No other code can reach a name in a register, neither closures nor evaluated syntax.
             case .spread(let operand): rest.append(operand)
             case _ where expression.staysEvaluated: break
-            case .literal, .identifier, .this, .function, .regExp: break
-            case .unary(_, let operand), .optionalChain(let operand),
+            case .literal, .identifier, .this, .function, .regExp, .newTarget, .importMeta: break
+            case .unary(_, let operand), .optionalChain(let operand), .superMember(let operand),
+                .privateIn(_, let operand),
                 .privateMember(let operand, _), .optionalPrivateMember(let operand, _):
                 rest.append(operand)
             case .member(let object, let key, _), .optionalMember(let object, let key):
@@ -1378,6 +1404,12 @@ struct JSBytecodeCompiler {
                     rest.append(property.value)
                 }
             case .template(_, let substitutions): rest += substitutions
+            case .taggedTemplate(let tag, _, let substitutions):
+                rest.append(tag)
+                rest += substitutions
+            case .dynamicImport(let specifier, let options):
+                rest.append(specifier)
+                if let options { rest.append(options) }
             case .binary(let left, _, let right): rest += [left, right]
             case .conditional(let condition, let consequent, let alternative):
                 rest += [condition, consequent, alternative]
@@ -1419,7 +1451,10 @@ struct JSBytecodeCompiler {
                 assembler.emit(.getVariable, .register(result.register), variable(identifier.name))
             }
         case .this where node.isArrow: assembler.emit(.getOuterThis, .register(result.register))
-        case .this, .assignment, .update(_, _, true):
+        case .newTarget where node.isArrow:
+            assembler.emit(.getOuterNewTarget, .register(result.register))
+        case .importMeta: assembler.emit(.importMeta, .register(result.register))
+        case .this, .newTarget, .assignment, .update(_, _, true):
             move(try operand(expression, scratch: result), into: result.register)
         case .update(.identifier(let identifier), let delta, _):
             postUpdate(identifier.name, by: delta, into: result.register)
@@ -1436,8 +1471,26 @@ struct JSBytecodeCompiler {
             guard let last = items.last else { return load(.undefined, into: result.register) }
             for item in items.dropLast() { try effect(item) }
             try value(last, into: result)
-        case .member, .privateMember, .optionalMember, .optionalPrivateMember, .call, .optionalCall:
+        case .member, .privateMember, .optionalMember, .optionalPrivateMember, .call, .optionalCall,
+            .taggedTemplate:
             try chain(expression, into: result)
+        case .superMember(let key):
+            read(try superReference(key, scratch: result), into: result.register)
+        case .privateIn(let name, let operand):
+            assembler.emit(
+                .hasPrivate,
+                .register(result.register),
+                .register(try self.operand(operand, scratch: result)),
+                .constant(.string(JSString(name)))
+            )
+        case .dynamicImport(let specifier, let options):
+            let window = try window([specifier] + (options.map { [$0] } ?? []))
+            assembler.emit(
+                .dynamicImport,
+                .register(result.register),
+                .register(window),
+                .count(options == nil ? 1 : 2)
+            )
         case .optionalChain(let chain):
             let exit = assembler.makeLabel()
             let end = assembler.makeLabel()
@@ -1461,7 +1514,9 @@ struct JSBytecodeCompiler {
             let value = stable(try operand(source, scratch: result), for: pattern)
             try destructure(pattern, from: value, .assign)
             move(value, into: result.register)
-        default: throw Failure.unsupportedSyntax
+        case .await, .yield, .yieldStar: throw Failure.unsupported(.suspends)
+        case .class, .superCall, .spread:
+            preconditionFailure("the syntax around the expression handles it")
         }
     }
 
@@ -1613,6 +1668,16 @@ struct JSBytecodeCompiler {
         }
         if operation == .delete {
             switch operand {
+            case .identifier(let identifier):
+                // No declaration of a function can be undone.
+                if resolve(identifier.name) != nil { return load(.boolean(false), into: result.register) }
+                assembler.emit(.deleteVariable, .register(result.register), variable(identifier.name))
+                return
+            case .superMember(let key):
+                if node.isArrow { assembler.emit(.getOuterThis, .register(register())) }
+                try effect(key)
+                let message = JSString("a 'super' property cannot be deleted")
+                return assembler.emit(.throwReferenceError, .constant(.string(message)))
             case .member(let object, let key, _): return try delete(object, key, into: result)
             case .optionalChain(.member(let object, let key, _)),
                 .optionalChain(.optionalMember(let object, let key)):
@@ -1666,7 +1731,9 @@ struct JSBytecodeCompiler {
             assembler.emit(opcode, .register(register), .register(left), .constant(.number(number)))
             return
         }
-        guard let opcode = JSOpcode(operation) else { throw Failure.unsupportedSyntax }
+        guard let opcode = JSOpcode(operation) else {
+            preconditionFailure("\(operation) does not always evaluate its right operand")
+        }
         let firstTemporary = nextRegister
         defer { nextRegister = firstTemporary }
         let second = try operand(right)
@@ -1703,8 +1770,45 @@ struct JSBytecodeCompiler {
             return try reference(to: base, key, packed: packed, before: sibling, convertsKey: convertsKey)
         case .privateMember(let object, let name):
             return .privateName(object: try operand(object, before: sibling, scratch: scratch), name)
-        default: throw Failure.unsupportedSyntax
+        case .superMember(let key):
+            return try superReference(key, before: sibling, convertsKey: convertsKey)
+        default: preconditionFailure("the target is no member")
         }
+    }
+
+    /// Evaluates the receiver, the key and the start of the lookup of `super[key]`, in this order. The
+    /// base goes into `base` if that is given, and the receiver into `receiver`.
+    private mutating func superReference(
+        _ key: JSExpression,
+        before sibling: JSExpression = .literal(.undefined),
+        scratch: Destination? = nil,
+        base: Int? = nil,
+        receiver: Int? = nil,
+        convertsKey: Bool = false,
+        outlivesNames: Bool = false
+    ) throws -> Reference {
+        var this = JSBytecode.thisRegister
+        if node.isArrow {
+            this = receiver ?? register()
+            assembler.emit(.getOuterThis, .register(this))
+        } else if let receiver {
+            move(this, into: receiver)
+            this = receiver
+        }
+        let base = base ?? (scratch?.isScratch == true ? scratch?.register : nil) ?? register()
+        if case .literal(.string(let name)) = key, !JSObject.isCanonicalNumber(name, name.packedASCII) {
+            assembler.emit(.getSuperBase, .register(base))
+            return .superNamed(base: base, receiver: this, name, name.packedASCII)
+        }
+        var name = try operand(key, before: sibling)
+        if outlivesNames { name = unnamed(name) }
+        assembler.emit(.getSuperBase, .register(base))
+        if convertsKey, !key.isLiteral {
+            let converted = temporary().register
+            assembler.emit(.toPropertyKey, .register(converted), .register(base), .register(name))
+            name = converted
+        }
+        return .superElement(base: base, receiver: this, key: name)
     }
 
     private mutating func reference(
@@ -1749,7 +1853,11 @@ struct JSBytecodeCompiler {
             return .element(object: object, key: kept(key, in: chain, &assigned))
         case .privateMember(let object, let name):
             return .privateName(object: kept(try operand(object), in: chain, &assigned), name)
-        default: throw Failure.unsupportedSyntax
+        case .superMember(let key):
+            let reference = try superReference(key)
+            guard case .superElement(let base, let receiver, let key) = reference else { return reference }
+            return .superElement(base: base, receiver: receiver, key: kept(key, in: chain, &assigned))
+        default: preconditionFailure("the target is no member")
         }
     }
 
@@ -1779,6 +1887,23 @@ struct JSBytecodeCompiler {
             assembler.emit(.getElement, .register(register), .register(object), .register(key))
         case .privateName(let object, let name):
             assembler.emit(.getPrivate, .register(register), .register(object), .constant(.string(name)))
+        case .superNamed(let base, let receiver, let name, let packed):
+            assembler.emit(
+                .getSuperNamed,
+                .register(register),
+                .register(base),
+                .name(name, packed),
+                .register(receiver),
+                .cache
+            )
+        case .superElement(let base, let receiver, let key):
+            assembler.emit(
+                .getSuper,
+                .register(register),
+                .register(base),
+                .register(key),
+                .register(receiver)
+            )
         }
     }
 
@@ -1790,6 +1915,18 @@ struct JSBytecodeCompiler {
             assembler.emit(.setElement, .register(object), .register(key), .register(register))
         case .privateName(let object, let name):
             assembler.emit(.setPrivate, .register(object), .constant(.string(name)), .register(register))
+        case .superNamed(let base, let receiver, let name, _):
+            let key = self.register()
+            load(.string(name), into: key)
+            write(register, to: .superElement(base: base, receiver: receiver, key: key))
+        case .superElement(let base, let receiver, let key):
+            assembler.emit(
+                .setSuper,
+                .register(base),
+                .register(key),
+                .register(receiver),
+                .register(register)
+            )
         }
     }
 
@@ -1800,6 +1937,10 @@ struct JSBytecodeCompiler {
         to target: JSExpression,
         scratch: Destination?
     ) throws -> Int {
+        guard target.isAssignableMember else {
+            try reject(target: target)
+            return register()
+        }
         if operation == .assign {
             guard case .assignment(let second, .assign, _) = value, second.isAssignableMember else {
                 let reference = try reference(to: target, before: value)
@@ -1842,6 +1983,10 @@ struct JSBytecodeCompiler {
         by delta: Double,
         scratch: Destination? = nil
     ) throws -> Int {
+        guard target.isAssignableMember else {
+            try reject(target: target)
+            return register()
+        }
         let reference = try reference(to: target, convertsKey: true)
         let result = if let scratch, scratch.isScratch { scratch } else { temporary() }
         read(reference, into: result.register)
@@ -1856,6 +2001,7 @@ struct JSBytecodeCompiler {
         by delta: Double,
         into result: Destination
     ) throws {
+        guard target.isAssignableMember else { return try reject(target: target) }
         let reference = try reference(to: target, convertsKey: true)
         let new = temporary().register
         read(reference, into: new)
@@ -1913,6 +2059,10 @@ struct JSBytecodeCompiler {
             link.function = register()
             let receiver = register()
             destination = Destination(register: callee.isMember ? receiver : link.function, isScratch: true)
+        case .taggedTemplate(let tag, _, _):
+            link.function = register()
+            let receiver = register()
+            destination = Destination(register: tag.isMember ? receiver : link.function, isScratch: true)
         case .member(let object, _, _), .optionalMember(let object, _), .privateMember(let object, _),
             .optionalPrivateMember(let object, _):
             if object.isLink, !destination.isScratch { destination = temporary() }
@@ -1963,6 +2113,8 @@ struct JSBytecodeCompiler {
                 isStarted: start != nil,
                 into: result
             )
+        case .taggedTemplate(let tag, let site, let substitutions):
+            try call(tag, substitutions, template: site, link.function, isStarted: start != nil, into: result)
         default: break
         }
         nextRegister = link.firstTemporary
@@ -1974,6 +2126,7 @@ struct JSBytecodeCompiler {
         _ callee: JSExpression,
         _ arguments: [JSExpression],
         isOptional: Bool = false,
+        template: JSTemplateSite? = nil,
         _ function: Int,
         isStarted: Bool,
         into result: Destination
@@ -1989,6 +2142,12 @@ struct JSBytecodeCompiler {
         nextRegister = receiver + 1
         if isOptional {
             assembler.emit(.jumpIfNullish, .register(function), .label(chainExits[chainExits.count - 1]))
+        }
+        if let template {
+            assembler.emit(.templateObject, .register(register()), .template(template))
+            _ = try window(arguments)
+            let opcode = hasReceiver ? JSOpcode.callMethod : .call
+            return enter(opcode, callee, window: function, arguments.count + 1, into: result)
         }
         if arguments.contains(where: \.isSpread) {
             if !hasReceiver { assembler.emit(.loadUndefined, .register(receiver)) }
@@ -2063,8 +2222,8 @@ struct JSBytecodeCompiler {
     /// that register as it is.
     private mutating func callee(_ callee: JSExpression, _ function: Int, _ receiver: Int) throws -> Bool {
         switch callee {
-        case .superMember:
-            assembler.emit(.evaluateCallee, .register(function), .count(2), .expression(callee))
+        case .superMember(let key):
+            read(try superReference(key, base: function, receiver: receiver), into: function)
             return true
         case .optionalChain(let chain):
             // In parentheses the chain ends here, but its last member still provides the receiver.
@@ -2523,15 +2682,15 @@ extension JSExpression {
     /// Whether this is a member that an assignment can store to.
     fileprivate var isAssignableMember: Bool {
         switch self {
-        case .member, .privateMember: true
+        case .member, .privateMember, .superMember: true
         default: false
         }
     }
 
-    /// Whether this is a member or a call, which `JSBytecodeCompiler.chain` compiles.
+    /// Whether this is a member or a call, also one with a template, which `JSBytecodeCompiler.chain` compiles.
     fileprivate var isLink: Bool {
         switch self {
-        case .call, .optionalCall: true
+        case .call, .optionalCall, .taggedTemplate: true
         default: isMember
         }
     }
@@ -2540,7 +2699,8 @@ extension JSExpression {
     /// member that is its function, or else its function. Nil for anything else.
     fileprivate var chainStart: JSExpression? {
         switch self {
-        case .call(let callee, _, _), .optionalCall(let callee, _, _): callee.calledObject
+        case .call(let callee, _, _), .optionalCall(let callee, _, _), .taggedTemplate(let callee, _, _):
+            callee.calledObject
         case .member(let object, _, _), .optionalMember(let object, _), .privateMember(let object, _),
             .optionalPrivateMember(let object, _):
             object

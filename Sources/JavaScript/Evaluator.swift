@@ -1316,7 +1316,7 @@ extension JSInterpreter {
             let reference = try superReference(key, in: scope)
             return try getSuper(reference, try toPropertyKey(reference.key))
         case .superCall(let arguments): return try callSuper(arguments, in: scope)
-        case .newTarget: return functionScope(of: scope)?.newTarget.map(JSValue.object) ?? .undefined
+        case .newTarget: return newTarget(in: scope)
         case .regExp(let pattern): return .object(makeRegExp(pattern))
         default: preconditionFailure("expression classification changed")
         }
@@ -1650,7 +1650,7 @@ extension JSInterpreter {
     }
 
     /// `GetTemplateObject`: the frozen strings array of a tagged template, created once per site.
-    private func templateObject(for site: JSTemplateSite) -> JSObject {
+    func templateObject(for site: JSTemplateSite) -> JSObject {
         if let object = site.object { return object }
         let strings = makeArray(site.cooked.map { $0.map(JSValue.string) ?? .undefined })
         let raw = makeArray(site.raw.map(JSValue.string))
@@ -1810,19 +1810,22 @@ extension JSInterpreter {
             _ = try evaluate(key, in: scope)
             throw JSError.reference("a 'super' property cannot be deleted")
         case .identifier(let identifier):
-            guard let holder = try lookup(identifier, in: scope) else { return true }
-            guard let object = holder.object else {
-                guard holder.bindings[identifier.name]?.flags.contains(.deletable) == true else {
-                    return false
-                }
-                holder.bindings[identifier.name] = nil
-                return true
-            }
-            return try deleteProperty(object, identifier.name)
+            return try deleteIdentifier(identifier, in: scope)
         default:
             _ = try evaluate(operand, in: scope)
             return true
         }
+    }
+
+    /// `delete name`. Returns false for a name that a declaration has made.
+    func deleteIdentifier(_ identifier: JSIdentifier, in scope: JSScope) throws -> Bool {
+        guard let holder = try lookup(identifier, in: scope) else { return true }
+        guard let object = holder.object else {
+            guard holder.bindings[identifier.name]?.flags.contains(.deletable) == true else { return false }
+            holder.bindings[identifier.name] = nil
+            return true
+        }
+        return try deleteProperty(object, identifier.name)
     }
 
     func assignmentReference(_ target: JSExpression, in scope: JSScope) throws -> JSReference {

@@ -161,6 +161,67 @@ extension JSInterpreter {
         }
     }
 
+    @inline(never)
+    func hasPrivate(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        _ = begin(frame, pc)
+        let name = text(3, frame, pc).text
+        let value = try hasPrivate(name, in: register(2, frame, pc).pointee, scope: frame.pointee.environment)
+        register(1, frame, pc).store(value)
+    }
+
+    // MARK: Super properties
+
+    private func object(_ value: JSValue) -> JSObject? {
+        if case .object(let object) = value { return object }
+        return nil
+    }
+
+    @inline(never)
+    func getSuperBase(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        _ = begin(frame, pc)
+        var method = object(frame.pointee.registers[JSBytecode.functionRegister])
+        if method?.asFunction?.node?.isArrow == true {
+            method = functionScope(of: frame.pointee.environment)?.function
+        }
+        register(1, frame, pc).store(try superBase(of: method).map(JSValue.object) ?? .null)
+    }
+
+    @inline(never)
+    func getSuperNamed(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        _ = begin(frame, pc)
+        guard case .object(let base) = register(2, frame, pc).pointee else {
+            throw JSError.type("cannot read a 'super' property of null")
+        }
+        let name = name(3, frame, pc)
+        let value = try readNamed(
+            of: register(4, frame, pc).pointee,
+            from: base,
+            name.pointee.text,
+            name.pointee.packed,
+            bytecode(of: frame).readCaches.element(at: pc[5])
+        )
+        register(1, frame, pc).store(value)
+    }
+
+    /// Reads or assigns a `super` property whose key is in a register.
+    @inline(never)
+    func accessSuper(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        let isRead = begin(frame, pc) == .getSuper
+        // An assignment has the value where a read has nothing: behind the others.
+        let first = isRead ? 2 : 1
+        let reference = JSSuperReference(
+            base: object(register(first, frame, pc).pointee),
+            receiver: register(first + 2, frame, pc).pointee,
+            key: register(first + 1, frame, pc).pointee
+        )
+        let key = reference.base == nil ? "" : try toPropertyKey(reference.key)
+        if isRead {
+            register(1, frame, pc).store(try getSuper(reference, key))
+        } else {
+            try putSuper(reference, key, register(4, frame, pc).pointee)
+        }
+    }
+
     // MARK: Arrays
 
     /// The values of a window, which holds `undefined` afterwards.
@@ -292,7 +353,23 @@ extension JSInterpreter {
         register(1, frame, pc).store(.object(makeRegExp(pattern)))
     }
 
+    @inline(never)
+    func dynamicImport(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        _ = begin(frame, pc)
+        let values = takeWindow(register(2, frame, pc), Int(pc[3]))
+        register(1, frame, pc).store(
+            try dynamicImport(values[0], options: values.count > 1 ? values[1] : nil)
+        )
+    }
+
     // MARK: Templates
+
+    @inline(never)
+    func templateObject(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        _ = begin(frame, pc)
+        let site = bytecode(of: frame).templates[pc[2]].pointee
+        register(1, frame, pc).store(.object(templateObject(for: site)))
+    }
 
     @inline(never)
     func appendSubstitution(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {

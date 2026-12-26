@@ -132,7 +132,8 @@ extension JSInterpreter {
         case .move:
             register(1, frame, pc).store(register(2, frame, pc).pointee)
             length = 3
-        case .throwUninitialized, .throwConstantAssignment: try throwNameError(frame, pc)
+        case .throwUninitialized, .throwConstantAssignment, .throwReferenceError:
+            try throwNameError(frame, pc)
 
         // MARK: Operators
         case .add, .subtract, .multiply, .divide, .remainder, .bitwiseAnd, .bitwiseOr, .bitwiseXor,
@@ -232,8 +233,11 @@ extension JSInterpreter {
         case .hoistFunction:
             try hoistFunction(frame, pc)
             length = 3
-        case .getOuterThis:
-            try getOuterThis(frame, pc)
+        case .deleteVariable:
+            try deleteVariable(frame, pc)
+            length = 3
+        case .getOuterThis, .getOuterNewTarget, .importMeta:
+            try getOuterValue(frame, pc)
             length = 2
 
         // MARK: Environment records
@@ -266,6 +270,18 @@ extension JSInterpreter {
         case .getPrivate, .setPrivate:
             try accessPrivate(frame, pc)
             length = 4
+        case .hasPrivate:
+            try hasPrivate(frame, pc)
+            length = 4
+        case .getSuperBase:
+            try getSuperBase(frame, pc)
+            length = 2
+        case .getSuperNamed:
+            try getSuperNamed(frame, pc)
+            length = 6
+        case .getSuper, .setSuper:
+            try accessSuper(frame, pc)
+            length = 5
         case .deleteMember:
             try deleteMember(frame, pc)
             length = 4
@@ -307,6 +323,12 @@ extension JSInterpreter {
         case .appendSubstitution:
             try appendSubstitution(frame, pc)
             length = 4
+        case .templateObject:
+            try templateObject(frame, pc)
+            length = 3
+        case .dynamicImport:
+            try dynamicImport(frame, pc)
+            length = 4
         case .evaluate:
             try evaluate(frame, pc)
             length = 3
@@ -319,9 +341,6 @@ extension JSInterpreter {
         case .applyElements, .applyElementsTo: return started(try applyElements(frame, pc))
         case .construct, .constructWithSpread: return started(try construct(frame, pc))
         case .matchPattern: length = try matchPattern(frame, pc) ? Int(pc[5]) : 6
-        case .evaluateCallee:
-            try evaluateCallee(frame, pc)
-            length = 4
 
         // MARK: Iteration and patterns
         case .getIterator:
@@ -1828,13 +1847,17 @@ private func handler(of opcode: JSOpcode) -> JSHandler {
     case .iteratorValue: runIteratorValue
     case .requireObject: runRequireObject
     case .endFinally: runEndFinally
-    case .throwUninitialized, .throwConstantAssignment, .power, .instanceOf, .isIn, .typeOf, .looselyEqual,
+    case .throwUninitialized, .throwConstantAssignment, .throwReferenceError, .power, .instanceOf, .isIn,
+        .typeOf, .looselyEqual,
         .looselyNotEqual, .typeOfVariable, .decrementVariable, .postDecrementVariable, .hoistFunction,
-        .getOuterThis, .pushScope, .popScope, .copyScope, .getPrivate, .setPrivate, .deleteMember,
+        .deleteVariable, .getOuterThis, .getOuterNewTarget, .importMeta, .pushScope, .popScope, .copyScope,
+        .getPrivate, .setPrivate, .hasPrivate, .getSuperBase,
+        .getSuperNamed, .getSuper, .setSuper, .deleteMember,
         .toPropertyKey, .newArray, .appendElements, .appendSpread, .appendHoles, .newObject,
         .newObjectFromPlan, .defineProperty, .defineComputedProperty, .newFunction, .newRegExp,
-        .appendSubstitution, .evaluate, .callWithSpread, .applyElements, .applyElementsTo, .construct,
-        .constructWithSpread, .matchPattern, .evaluateCallee, .throw, .getIterator, .iteratorRest,
+        .appendSubstitution, .templateObject, .dynamicImport, .evaluate, .callWithSpread, .applyElements,
+        .applyElementsTo, .construct,
+        .constructWithSpread, .matchPattern, .throw, .getIterator, .iteratorRest,
         .iteratorClose, .forInStart, .forInNext, .restObject:
         runSlowly
     }

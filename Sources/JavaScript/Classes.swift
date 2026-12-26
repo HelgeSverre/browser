@@ -18,6 +18,11 @@ extension JSInterpreter {
         return nil
     }
 
+    /// The `new.target` of the innermost non-arrow function around `scope`.
+    func newTarget(in scope: JSScope) -> JSValue {
+        functionScope(of: scope)?.newTarget.map(JSValue.object) ?? .undefined
+    }
+
     /// Evaluates `super[key]` up to the point where the key is converted: `this` is checked first,
     /// then the key expression runs, then the lookup base is captured.
     func superReference(_ key: JSExpression, in scope: JSScope) throws -> JSSuperReference {
@@ -26,10 +31,16 @@ extension JSInterpreter {
     }
 
     func superReference(receiver: JSValue, key: JSValue, in scope: JSScope) throws -> JSSuperReference {
-        guard let home = functionScope(of: scope)?.function?.homeObject else {
+        let base = try superBase(of: functionScope(of: scope)?.function)
+        return JSSuperReference(base: base, receiver: receiver, key: key)
+    }
+
+    /// Where `super` properties of a method are looked up first.
+    func superBase(of method: JSObject?) throws -> JSObject? {
+        guard let home = method?.homeObject else {
             throw JSError.syntax("'super' is only valid in a method")
         }
-        return JSSuperReference(base: prototype(of: home), receiver: receiver, key: key)
+        return prototype(of: home)
     }
 
     func getSuper(_ reference: JSSuperReference, _ key: JSPropertyKey) throws -> JSValue {

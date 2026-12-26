@@ -32,6 +32,7 @@ struct JSBytecodeAssembler {
         case function(JSFunctionNode)
         case pattern(JSRegExpState)
         case expression(JSExpression)
+        case template(JSTemplateSite)
         case block(JSBlockEnvironment)
         case variable(Variable)
         /// A cache that belongs to this instruction.
@@ -144,6 +145,7 @@ struct JSBytecodeAssembler {
             case (.function, .function(let node)): append(node, to: \.functions)
             case (.pattern, .pattern(let pattern)): append(pattern, to: \.patterns)
             case (.expression, .expression(let expression)): append(expression, to: \.expressions)
+            case (.template, .template(let site)): append(site, to: \.templates)
             case (.block, .block(let block)): append(block, to: \.blocks)
             case (.variable, .variable(let variable)):
                 words.append(Int32(variable.index * MemoryLayout<JSEnvironmentSite>.stride))

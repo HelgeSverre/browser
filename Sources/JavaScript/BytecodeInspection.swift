@@ -73,6 +73,7 @@ extension JSBytecode {
         case .function: return text(ofIndex: word, "function", in: functions)
         case .pattern: return text(ofIndex: word, "pattern", in: patterns)
         case .expression: return text(ofIndex: word, "expression", in: expressions)
+        case .template: return text(ofIndex: word, "template", in: templates)
         case .block: return text(ofIndex: word, "block", in: blocks)
         case .variable:
             guard let index = variables.index(ofDistance: word) else { return "invalid \(word)" }
@@ -257,6 +258,7 @@ extension JSBytecode {
         case .function: if !functions.holds(word) { return "is not a function" }
         case .pattern: if !patterns.holds(word) { return "is not a pattern" }
         case .expression: if !expressions.holds(word) { return "is not an expression" }
+        case .template: if !templates.holds(word) { return "is not a template" }
         case .block: if !blocks.holds(word) { return "is not a block" }
         case .variable: if variables.index(ofDistance: word) == nil { return "is not a variable" }
         case .readCache: if readCaches.index(ofDistance: word) == nil { return "is not a cache" }

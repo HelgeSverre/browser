@@ -14,6 +14,10 @@ final class JSFunctionNames {
     fileprivate(set) var captured: [ObjectIdentifier: Set<JSString>] = [:]
     /// An arrow function or evaluated syntax reads `this` from the environment.
     fileprivate(set) var capturesThis = false
+    /// The same for the function object or `new.target`.
+    fileprivate(set) var capturesFunction = false
+    /// The function itself reads `new.target`.
+    fileprivate(set) var usesNewTarget = false
     /// The body of a function with parameter expressions has a scope of its own, whose identity is the
     /// layout of the body. The list uses a name from outside that the body declares again, a function of
     /// the list holds a name that the body declares again, or the body declares `arguments` beside the
@@ -37,30 +41,8 @@ extension JSExpression {
     /// Rare syntax that a compiled function leaves to the syntax-tree evaluator.
     var staysEvaluated: Bool {
         switch self {
-        case .taggedTemplate, .dynamicImport, .importMeta, .class, .superMember, .superCall, .newTarget,
-            .privateIn, .await, .yield, .yieldStar, .spread:
-            return true
-        case .unary(.delete, .identifier), .unary(.delete, .superMember): return true
-        case .assignment(let target, _, _), .update(let target, _, _):
-            switch target {
-            case .identifier, .member, .privateMember: return false
-            default: return true
-            }
-        case .destructure(let pattern, _): return !pattern.isCompilable
-        default: return false
-        }
-    }
-}
-
-extension JSPattern {
-    var isCompilable: Bool {
-        switch self {
-        case .target(.identifier), .target(.member): return true
-        case .target: return false
-        case .object(let properties, let rest):
-            return properties.allSatisfy(\.element.pattern.isCompilable) && rest?.isCompilable != false
-        case .array(let elements, let rest):
-            return elements.allSatisfy { $0?.pattern.isCompilable != false } && rest?.isCompilable != false
+        case .class, .superCall: true
+        default: false
         }
     }
 }
@@ -147,7 +129,8 @@ private final class JSNameAnalysis {
             return
         }
         if inner.isOpen { names.isOpen = true }
-        if node.isArrow, node.usesThis { names.capturesThis = true }
+        if node.isArrow, node.usesThis || node.usesFunctionObject { names.capturesThis = true }
+        if node.isArrow, node.usesFunctionObject { names.capturesFunction = true }
         let ownName = node.bindsOwnName ? node.name.map { JSString($0) } : nil
         for name in inner.free where name != ownName {
             reference(name, captured: true)
@@ -318,7 +301,10 @@ private final class JSNameAnalysis {
     /// Visits an expression except for the operand that it returns. Long chains nest there.
     private func visitParts(of expression: JSExpression, evaluated: Bool) -> JSExpression? {
         switch expression {
-        case .literal, .importMeta, .newTarget, .regExp: break
+        case .literal, .importMeta, .regExp: break
+        case .newTarget:
+            names.usesNewTarget = true
+            if evaluated { names.capturesFunction = true }
         case .identifier(let identifier): reference(identifier.name, captured: evaluated)
         case .this: if evaluated { names.capturesThis = true }
         case .array(let elements):
@@ -338,8 +324,8 @@ private final class JSNameAnalysis {
         case .template(_, let expressions), .sequence(let expressions):
             visit(expressions, evaluated: evaluated)
         case .taggedTemplate(let tag, _, let expressions):
-            visit(tag, evaluated: evaluated)
             visit(expressions, evaluated: evaluated)
+            return tag
         case .conditional(let condition, let consequent, let alternative):
             visit(condition, evaluated: evaluated)
             visit(consequent, evaluated: evaluated)
@@ -347,12 +333,15 @@ private final class JSNameAnalysis {
         case .function(let node): visit(nested: node)
         case .class(let node): visit(node)
         case .superMember(let operand):
-            names.capturesThis = true
+            if evaluated {
+                names.capturesThis = true
+                names.capturesFunction = true
+            }
             visit(operand, evaluated: evaluated)
         case .unary(_, let operand): return operand
         case .await(let operand), .yieldStar(let operand), .spread(let operand), .privateIn(_, let operand):
             visit(operand, evaluated: evaluated)
-        // Long chains of members and calls nest in the object and in the function.
+        // Long chains of members, calls and templates nest in the object and in the function.
         case .optionalChain(let operand), .privateMember(let operand, _),
             .optionalPrivateMember(let operand, _):
             return operand
@@ -381,6 +370,7 @@ private final class JSNameAnalysis {
             visit(target, evaluated: evaluated)
         case .superCall(let arguments):
             names.capturesThis = true
+            names.capturesFunction = true
             visit(arguments, evaluated: evaluated)
         case .destructure(let pattern, let source):
             visit(source, evaluated: evaluated)

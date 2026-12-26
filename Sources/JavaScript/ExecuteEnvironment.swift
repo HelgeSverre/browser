@@ -187,9 +187,25 @@ extension JSInterpreter {
     }
 
     @inline(never)
-    func getOuterThis(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+    func deleteVariable(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
         _ = begin(frame, pc)
-        register(1, frame, pc).store(try thisValue(in: frame.pointee.environment))
+        let identifier = variable(2, frame, pc).pointee.identifier
+        let deleted = try deleteIdentifier(identifier, in: frame.pointee.environment)
+        register(1, frame, pc).store(.boolean(deleted))
+    }
+
+    /// An instruction that reads what an outer function or the module provides.
+    @inline(never)
+    func getOuterValue(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        let opcode = begin(frame, pc)
+        let scope = frame.pointee.environment
+        let value: JSValue
+        switch opcode {
+        case .getOuterThis: value = try thisValue(in: scope)
+        case .getOuterNewTarget: value = newTarget(in: scope)
+        default: value = try importMeta(in: scope)
+        }
+        register(1, frame, pc).store(value)
     }
 
     @inline(never)

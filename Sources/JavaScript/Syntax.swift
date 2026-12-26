@@ -63,6 +63,19 @@ struct JSDeclarations {
     var isEmpty: Bool { lexicals.isEmpty && functions.isEmpty }
 }
 
+/// Why the syntax-tree evaluator runs a function.
+enum JSEvaluatorReason {
+    /// An async function or a generator can stop in the middle of an expression.
+    case suspends
+    /// `super()` gives a derived constructor its `this`.
+    case derivedConstructor
+    /// Direct `eval` in the function or in one inside it can reach every name.
+    case directEval
+    case with
+    /// A declaration with `using`.
+    case resourceDeclaration
+}
+
 final class JSFunctionNode {
     /// A slice keeps the shared script scalars alive without retaining the token cache.
     /// Dynamic functions parse the two wrapped strings independently.
@@ -149,8 +162,8 @@ final class JSFunctionNode {
     }
     /// Raw, non-owning pointer mirroring `compiled` so calls do not retain/release.
     private(set) var compiledRaw: UnsafeMutableRawPointer?
-    /// Cleared when the syntax-tree evaluator has to run this function.
-    var canCompile = true
+    /// Why the syntax-tree evaluator has to run this function, once a call has found that out.
+    var evaluatorReason: JSEvaluatorReason?
     /// The slots that the last object of this constructor used, to make room for the next one at once.
     private(set) var instanceSlots: UInt8 = 0
     /// Cached call-shape flags computed when parsing finishes.

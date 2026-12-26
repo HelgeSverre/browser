@@ -133,7 +133,8 @@ extension JSInterpreter {
         newTarget: JSObject?
     ) throws -> JSFramePointer {
         if code._withUnsafeGuaranteedRef({
-            $0.isCalledPlainly || $0.isCalledPlainlyOnObjects && (window + 1).isObject
+            ($0.isCalledPlainly || $0.isCalledPlainlyOnObjects && (window + 1).isObject)
+                && (newTarget == nil || $0.entry.newTargetRegister == nil)
         }) {
             return try pushFrame(code, window, count, result: result, flags: flags, steps: steps)
         }
@@ -238,6 +239,9 @@ extension JSInterpreter {
                 this.store(try receiver(this.pointee, strict: false))
             }
             if code.environment != nil { enterEnvironment(frame, newTarget: newTarget) }
+            if let register = entry.newTargetRegister, let newTarget {
+                registers[register] = .object(newTarget)
+            }
             if let rest { registers[code.parameterCount] = .object(rest) }
             guard let arguments else { return }
             if entry.mirrorsParameters, let node = window.pointee.scriptNode {
@@ -658,16 +662,6 @@ extension JSInterpreter {
     }
 
     @inline(never)
-    func evaluateCallee(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
-        _ = begin(frame, pc)
-        let syntax = bytecode(of: frame).expressions[pc[3]].pointee
-        let (function, receiver) = try evaluateCallee(syntax, in: frame.pointee.environment)
-        let window = register(1, frame, pc)
-        window.store(function)
-        (window + 1).store(receiver)
-    }
-
-    @inline(never)
     func matchPattern(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws -> Bool {
         _ = begin(frame, pc)
         let window = register(2, frame, pc)
@@ -735,7 +729,11 @@ extension JSInterpreter {
         }
         let result = register(1, frame, pc)
         if code._withUnsafeGuaranteedRef({ $0.isConstructedPlainly }) {
-            return try pushFrame(code, window, count, result: result, flags: flags, steps: 0)
+            let entered = try pushFrame(code, window, count, result: result, flags: flags, steps: 0)
+            if let register = code._withUnsafeGuaranteedRef({ $0.entry.newTargetRegister }) {
+                entered.pointee.registers[register] = .object(object)
+            }
+            return entered
         }
         return try prepareFrame(
             code,
@@ -773,7 +771,7 @@ extension JSInterpreter {
     @inline(__always)
     func compiledCode(for node: JSFunctionNode) throws -> JSBytecode? {
         if let code = node.compiled { return code }
-        return node.canCompile ? try compile(node) : nil
+        return node.evaluatorReason == nil ? try compile(node) : nil
     }
 
     @inline(never)
@@ -783,11 +781,11 @@ extension JSInterpreter {
                 node,
                 stackLimit: executionState.pointee.stackLimit
             )
-        } catch JSBytecodeCompiler.Failure.stackExhausted {
+        } catch JSBytecodeCompiler.Failure.unsupported(let reason) {
+            node.evaluatorReason = reason
+        } catch {
             // A call with more room on the stack can compile the function.
             throw JSError.range("native stack nesting is too deep")
-        } catch {
-            node.canCompile = false
         }
         return node.compiled
     }

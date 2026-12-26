@@ -592,6 +592,11 @@ struct BytecodeExecutionTests {
                 "const r = []; function it(close) { return {[Symbol.iterator]() { return this; }, next: () => ({value: 1, done: false}), return: close}; } try { for (const x of it(() => { throw 'close'; })) { try { break; } catch (e) { r.push('inner'); } finally { r.push('f'); } } } catch (e) { r.push('outer' + e); } function* g() { try { yield 1; yield 2; } finally { r.push('gen'); } } for (const x of g()) break; return r + '';",
                 "f,outerclose,gen"
             ),
+            // Without a prototype `super` fails before its key is converted and after the value.
+            (
+                "const r = [], k = {toString() { r.push('key'); return 'k'; }}, o = {__proto__: null, f() { for (const g of [() => super[k], () => { super[k] = r.push('v'); }, () => super[k]++, () => super.m()]) try { g(); } catch (e) { r.push(e.name); } }}; o.f(); return r.join();",
+                "TypeError,v,TypeError,TypeError,TypeError"
+            ),
         ]
     )
     func results(body: String, expected: String) throws {
@@ -1074,6 +1079,41 @@ struct BytecodeExecutionTests {
     }
 
     @Test(
+        "Each form of a function has instructions or a reason to have none",
+        arguments: [
+            ("function () {}", nil), ("() => this", nil), ("{m() { return super.m; }}.m", nil),
+            ("class { constructor() { this.a = 1; } }", nil), ("class {}", nil),
+            ("function () { return new.target; }", nil), ("function () { return () => new.target; }", nil),
+            ("function (t) { return t`a${1}`; }", nil), ("function () { return import('a'); }", nil),
+            ("function () { return delete a; }", nil), ("function () { return class { #a = 1; }; }", nil),
+            ("function () { return async () => { await 1; }; }", nil),
+            ("function () { return function* () { yield 1; }; }", nil),
+            ("class extends Object {}", .derivedConstructor),
+            ("class extends Object { constructor() { super(); } }", .derivedConstructor),
+            ("async function () {}", .suspends), ("async () => 1", .suspends),
+            ("function* () {}", .suspends), ("async function* () {}", .suspends),
+            ("function () { return eval('1'); }", .directEval),
+            ("function () { return () => eval('1'); }", .directEval),
+            ("function (o) { with (o) return a; }", .with),
+            ("function (o) { using a = o; }", .resourceDeclaration),
+            ("function (l) { for (using a of l); }", .resourceDeclaration),
+        ] as [(String, JSEvaluatorReason?)]
+    )
+    func forms(source: String, reason: JSEvaluatorReason?) throws {
+        let context = JSContext()
+        let function = try function(source, in: context)
+        let node = try #require(function.scriptFunction).node.takeUnretainedValue()
+        var found: JSEvaluatorReason?
+        do {
+            _ = try JSBytecodeCompiler.compile(
+                node,
+                stackLimit: context.interpreter.executionState.pointee.stackLimit
+            )
+        } catch JSBytecodeCompiler.Failure.unsupported(let reason) { found = reason }
+        #expect(found == reason)
+    }
+
+    @Test(
         "A name keeps its value when the call that would give it another one throws",
         arguments: [
             ("x = fails();", "[1]"), ("x = o.fails();", "'text'"), ("x ||= fails();", "''"),
@@ -1157,6 +1197,58 @@ struct BytecodeExecutionTests {
             (
                 "class C { #p = 0; q; r; set(v) { return this.#p = this.q = this.r = v; } get() { return [this.#p, this.q, this.r].join(); } } const c = new C; return c.set(4) + ':' + c.get();",
                 "4:4,4,4"
+            ),
+            // `super` reads and writes with the receiver of the method.
+            (
+                "const p = {a: 1, get g() { return this.id; }, set s(v) { this.seen = v; }, m(x) { return this.id + x; }}; const o = {__proto__: p, id: 7, f() { let k = 'a'; super.s = super.g; super.b = super[k] = super.a + 1; return [super.a, super.m(1), super[(k = 'm', k)](2), super.m?.(3), super.z?.(4), (() => super.m(5))(), this.a, this.b, this.seen].join(); }}; return o.f();",
+                "1,8,9,10,,12,2,2,7"
+            ),
+            (
+                "const o = {__proto__: {a: 1}, f() { const r = [super.a++, ++super.a, super.a--, super.a += 4, super.z ??= 5, super.a &&= 6]; [super.p, super['q']] = [7, 8]; ({x: super.x, ...super.r} = {x: 9, y: 1}); let s = 0; for (super.v of [1, 2]) s += this.v; return [r, s, this.a, this.p, this.q, this.x, this.r.y].join(); }}; return o.f();",
+                "1,2,1,5,5,6,3,6,7,8,9,1"
+            ),
+            (
+                "let n = 0; const o = {f() { for (const g of [() => { delete super[n++]; }, () => { delete super.a; }]) try { g(); } catch (e) { n += e.name; } return n; }}; return o.f();",
+                "1ReferenceErrorReferenceError"
+            ),
+            // The prototype is found before the value and after the key.
+            (
+                "const log = [], o = {__proto__: {set a(v) { log.push('old' + v); }}, f() { super.a = (Object.setPrototypeOf(o, {}), 1); const key = () => (Object.setPrototypeOf(o, {b: 'new'}), 'b'); return super[key()]; }}; return o.f() + log;",
+                "newold1"
+            ),
+            (
+                "function F(a) { let b = a; this.r = [new.target === F, (() => new.target === F)(), b].join(); } const o = {}; F.call(o, 1); class G {} return new F(2).r + ':' + o.r + ':' + Reflect.construct(F, [3], G).r;",
+                "true,true,2:false,false,1:false,false,3"
+            ),
+            (
+                "function f(a = new.target, ...rest) { return {r: [a === f, rest, typeof new.target].join()}; } return new f(void 0, 1, 2).r + ':' + f(1).r;",
+                "true,1,2,function:false,,undefined"
+            ),
+            (
+                "const seen = [], tag = (s, ...v) => { seen.push(s); return s.raw.join('|') + v.join(); }; let x = 1; const o = {n: 3, t(s, v) { return this.n + s[0] + v; }}; let r = ''; for (let i = 0; i < 2; i++) r += tag`a${x}\\n${x = 5}`; return [r, seen[0] === seen[1], Object.isFrozen(seen[0]), o.t`b${4}`, tag``].join();",
+                "a|\\n|1,5a|\\n|5,5,true,true,3b4,"
+            ),
+            (
+                "const log = [], chain = (s, v) => { log.push(s[0] + v); return chain; }; chain`a${1}``b``${2}`; try { log.missing`${log.push('c')}`; } catch (e) { log.push(e.name); } return log.join();",
+                "a1,bundefined,2,c,TypeError"
+            ),
+            // `delete` removes no declared name.
+            (
+                "let a = 1; var b; globalThis.made = 1; const c = () => a; return [delete a, delete b, delete made, typeof made, delete missing, delete arguments, delete c, a].join();",
+                "false,false,true,undefined,true,false,false,1"
+            ),
+            // A call is a target that runs and then fails.
+            (
+                "const log = [], f = () => { log.push('f'); return {}; }; for (const g of [() => { f() = log.push('no'); }, () => { f() += 1; }, () => f()++, () => { for (f() of [1]) ; }]) try { g(); } catch (e) { log.push(e.name); } return log.join();",
+                "f,ReferenceError,f,ReferenceError,f,ReferenceError,f,ReferenceError"
+            ),
+            (
+                "class C { #x = 1; #y; r(o) { let p = this; [p.#x, p, this.#y] = [5, o, 6]; ({a: this.#y = 9} = {}); const r = [this.#x, o.#x, this.#y]; for (this.#y of [7, 8]) ; return [...r, this.#y, #x in this, #x in {}].join(); } } return new C().r(new C());",
+                "5,1,9,8,true,false"
+            ),
+            (
+                "let log = ''; const p = import({toString() { log += 'key'; throw 1; }}); p.catch(() => {}); try { import(missing); } catch (e) { log += e.name; } return (p instanceof Promise) + log;",
+                "truekeyReferenceError"
             ),
             // `call` and `apply` without arguments.
             (

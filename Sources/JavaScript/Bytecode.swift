@@ -18,6 +18,8 @@ enum JSOpcode: UInt8, CaseIterable {
     case throwUninitialized
     /// Throws the TypeError for the assignment of a constant.
     case throwConstantAssignment
+    /// Throws a ReferenceError with a message.
+    case throwReferenceError
 
     // MARK: Arithmetic
     case add
@@ -136,8 +138,14 @@ enum JSOpcode: UInt8, CaseIterable {
     case postDecrementVariable
     /// Assigns the function of a block to the `var` of the function around it.
     case hoistFunction
+    /// `delete name` for a name that the function does not declare.
+    case deleteVariable
     /// The `this` of the function around an arrow function.
     case getOuterThis
+    /// The `new.target` of the function around an arrow function.
+    case getOuterNewTarget
+    /// `import.meta` of the module around the function.
+    case importMeta
 
     // MARK: Environment records
     case pushScope
@@ -155,6 +163,14 @@ enum JSOpcode: UInt8, CaseIterable {
     case setElement
     case getPrivate
     case setPrivate
+    /// `#name in object`.
+    case hasPrivate
+    /// Where the lookup of a `super` property starts: the prototype of the home object, which can be null.
+    case getSuperBase
+    // The object with the property and the receiver of a getter or setter are in two registers.
+    case getSuperNamed
+    case getSuper
+    case setSuper
     /// `delete object[key]`.
     case deleteMember
     /// The property key for a value, if several instructions use it. Throws if the first operand has no
@@ -181,6 +197,10 @@ enum JSOpcode: UInt8, CaseIterable {
     case newRegExp
     /// Adds a substitution of a template and the text behind it to a string.
     case appendSubstitution
+    /// The array of strings that a tagged template passes to its function.
+    case templateObject
+    /// The promise of `import()`. The window has the specifier, and the options if there are any.
+    case dynamicImport
 
     /// Leaves an expression to the evaluator of the syntax tree. All names in it are in records.
     case evaluate
@@ -205,8 +225,6 @@ enum JSOpcode: UInt8, CaseIterable {
     /// Calls `match` with a pattern of the source, without creating an object for the pattern, and jumps.
     /// Goes on if the window has another function or receiver.
     case matchPattern
-    /// Leaves a callee to the evaluator, which puts the function and the receiver in a window.
-    case evaluateCallee
 
     // MARK: Iteration
     // An iteration lives in two registers: the iterator and its `next` method, or an array that nothing
@@ -285,6 +303,8 @@ enum JSOperandKind {
     case block
     /// An index into `JSBytecode.expressions`.
     case expression
+    /// An index into `JSBytecode.templates`.
+    case template
     /// The first of two registers that follow each other, which the instruction reads and writes.
     case pair
     /// The first word of a table in `JSBytecode.jumpTables`.
@@ -315,7 +335,8 @@ extension JSOpcode {
         case .loadConstant: Format(.destination, .constant)
         case .loadUndefined, .loadNull, .loadTrue, .loadFalse: Format(.destination)
         case .move: Format(.destination, .source)
-        case .throwUninitialized, .throwConstantAssignment: Format(.constant, continues: false)
+        case .throwUninitialized, .throwConstantAssignment, .throwReferenceError:
+            Format(.constant, continues: false)
         case .add, .subtract, .multiply, .divide, .remainder, .power, .bitwiseAnd, .bitwiseOr, .bitwiseXor,
             .leftShift, .rightShift, .unsignedRightShift, .less, .greater, .lessOrEqual, .greaterOrEqual,
             .strictlyEqual, .strictlyNotEqual, .looselyEqual, .looselyNotEqual, .instanceOf, .isIn:
@@ -353,6 +374,11 @@ extension JSOpcode {
         case .setElement: Format(.source, .source, .source)
         case .getPrivate: Format(.destination, .source, .constant)
         case .setPrivate: Format(.source, .constant, .source)
+        case .hasPrivate: Format(.destination, .source, .constant)
+        case .getSuperBase: Format(.destination)
+        case .getSuperNamed: Format(.destination, .source, .name, .source, .readCache)
+        case .getSuper: Format(.destination, .source, .source, .source)
+        case .setSuper: Format(.source, .source, .source, .source)
         case .newArray: Format(.destination, .window, .count)
         case .appendElements: Format(.source, .window, .count)
         case .appendSpread: Format(.source, .source)
@@ -364,15 +390,17 @@ extension JSOpcode {
         case .newFunction: Format(.destination, .function)
         case .newRegExp: Format(.destination, .pattern)
         case .appendSubstitution: Format(.update, .source, .constant)
+        case .templateObject: Format(.destination, .template)
+        case .dynamicImport: Format(.destination, .window, .count)
         case .loop: Format(.backJump, .cost, continues: false)
         case .getVariable, .typeOfVariable, .resolveVariable, .incrementVariable, .decrementVariable,
-            .postIncrementVariable, .postDecrementVariable:
+            .postIncrementVariable, .postDecrementVariable, .deleteVariable:
             Format(.destination, .variable)
         case .setVariable, .initializeVariable: Format(.variable, .source)
         case .resolveAndGetVariable: Format(.destination, .destination, .variable)
         case .setResolvedVariable: Format(.variable, .source, .source)
         case .hoistFunction: Format(.name, .source)
-        case .getOuterThis: Format(.destination)
+        case .getOuterThis, .getOuterNewTarget, .importMeta: Format(.destination)
         case .pushScope: Format(.block)
         case .popScope, .copyScope: Format()
         case .evaluate: Format(.destination, .expression)
@@ -380,7 +408,6 @@ extension JSOpcode {
             .constructWithSpread:
             Format(.destination, .window, .arguments)
         case .matchPattern: Format(.destination, .window, .count, .pattern, .jump)
-        case .evaluateCallee: Format(.window, .count, .expression)
         case .return, .throw: Format(.source, continues: false)
         }
     }
@@ -421,6 +448,7 @@ struct JSCodeTables {
     var functions: [JSFunctionNode] = []
     var patterns: [JSRegExpState] = []
     var expressions: [JSExpression] = []
+    var templates: [JSTemplateSite] = []
     var blocks: [JSBlockEnvironment] = []
     var variables: [JSEnvironmentSite] = []
     var callees: [JSCallee] = []
@@ -482,6 +510,8 @@ struct JSBytecodeEntry {
     var mirrorsParameters = false
     /// The register behind the parameters receives an array of the arguments without a parameter.
     var takesRest = false
+    /// The register that receives the `new.target` of a function that `new` has entered.
+    var newTargetRegister: Int?
 
     /// Whether a call has to pass the arguments that have no parameter.
     var takesEveryArgument: Bool { takesArguments || takesRest }
@@ -567,6 +597,7 @@ final class JSBytecode {
     let functions: JSCodeTable<JSFunctionNode>
     let patterns: JSCodeTable<JSRegExpState>
     let expressions: JSCodeTable<JSExpression>
+    let templates: JSCodeTable<JSTemplateSite>
     let blocks: JSCodeTable<JSBlockEnvironment>
     let variables: JSCodeTable<JSEnvironmentSite>
     let readCaches: JSCodeTable<JSReadCache>
@@ -625,6 +656,7 @@ final class JSBytecode {
         functions = JSCodeTable(tables.functions)
         patterns = JSCodeTable(tables.patterns)
         expressions = JSCodeTable(tables.expressions)
+        templates = JSCodeTable(tables.templates)
         blocks = JSCodeTable(tables.blocks)
         variables = JSCodeTable(tables.variables)
         handlers = JSCodeTable(tables.handlers)
@@ -661,6 +693,7 @@ final class JSBytecode {
         functions.deallocate()
         patterns.deallocate()
         expressions.deallocate()
+        templates.deallocate()
         blocks.deallocate()
         variables.deallocate()
         handlers.deallocate()
