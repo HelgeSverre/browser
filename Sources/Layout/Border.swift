@@ -23,6 +23,55 @@ extension Box {
         ).fitted(to: size)
     }
 
+    /// Fast-path physical border width using typed `BorderStorage` (`0=top, 1=right, 2=bottom, 3=left`).
+    func borderWidth(side: Int, scale: Double) -> Double {
+        let typed = style.borderStyleAndWidth(side: side)
+        if let lineStyle = typed.style {
+            guard lineStyle.drawsBorder else { return 0 }
+            let width: Double
+            if let dim = typed.width {
+                switch dim {
+                case .thin: width = 1
+                case .medium: width = 3
+                case .thick: width = 5
+                default: width = lengths.resolve(dim, basis: 0) ?? 0
+                }
+            } else {
+                let widthKey = Self.borderWidthKeys[side]
+                let value = style[widthKey] ?? ""
+                width = Self.resolveBorderWidthString(value, lengths: lengths)
+            }
+            return width > 0 ? max(1, floor(width * scale)) / scale : 0
+        }
+        return borderWidth(
+            styleKey: Self.borderStyleKeys[side],
+            widthKey: Self.borderWidthKeys[side],
+            scale: scale
+        )
+    }
+
+    private static let borderStyleKeys = [
+        "border-top-style", "border-right-style", "border-bottom-style", "border-left-style",
+    ]
+    private static let borderWidthKeys = [
+        "border-top-width", "border-right-width", "border-bottom-width", "border-left-width",
+    ]
+
+    private static func resolveBorderWidthString(_ value: String, lengths: CSSLength) -> Double {
+        switch value {
+        case "", "medium": 3
+        case "thin": 1
+        case "thick": 5
+        default:
+            switch value.lowercased() {
+            case "thin": 1
+            case "medium": 3
+            case "thick": 5
+            default: lengths.resolve(value, basis: 0) ?? 0
+            }
+        }
+    }
+
     /// CSS Values §6 snaps positive widths to at least one device pixel.
     func borderWidth(styleKey: String, widthKey: String, scale: Double) -> Double {
         guard let rawStyle = style[styleKey], !rawStyle.isEmpty,
@@ -30,20 +79,7 @@ extension Box {
         else { return 0 }
         let borderStyle = rawStyle.lowercased()
         guard borderStyle != "none", borderStyle != "hidden" else { return 0 }
-        let value = style[widthKey] ?? ""
-        let width: Double =
-            switch value {
-            case "", "medium": 3
-            case "thin": 1
-            case "thick": 5
-            default:
-                switch value.lowercased() {
-                case "thin": 1
-                case "medium": 3
-                case "thick": 5
-                default: lengths.resolve(value, basis: 0) ?? 0
-                }
-            }
+        let width = Self.resolveBorderWidthString(style[widthKey] ?? "", lengths: lengths)
         return width > 0 ? max(1, floor(width * scale)) / scale : 0
     }
 

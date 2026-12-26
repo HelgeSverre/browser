@@ -202,8 +202,10 @@ struct FirstLetterStyle {
                 containers: container.childContainers,
                 rootFontSize: container.rootFontSize
             )
-            for (property, value) in style.properties where allowedProperties.contains(property) {
-                merged[property] = value
+            style.forEachProperty { property, value in
+                if allowedProperties.contains(property) {
+                    merged[property] = value
+                }
             }
         }
         guard !merged.isEmpty else { return nil }

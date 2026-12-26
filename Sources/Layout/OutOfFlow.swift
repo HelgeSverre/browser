@@ -797,8 +797,8 @@ extension Engine {
             }
             if isStatic.y { top = origin.y + place.point.y - area.minY }
         }
-        let justifySelf = absposSelfAlignment(child, property: "justify-self")
-        let alignSelf = absposSelfAlignment(child, property: "align-self")
+        let justifySelf = absposSelfAlignment(child, in: parent, property: "justify-self")
+        let alignSelf = absposSelfAlignment(child, in: parent, property: "align-self")
         var alignOffsetX = 0.0
         if let left, let right {
             let remaining = w - left - right - child.frame.width

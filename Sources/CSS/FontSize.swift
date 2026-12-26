@@ -1,6 +1,6 @@
 /// What a font size derives from. The generic family `monospace` has a smaller default size, which also
 /// applies to the sizes that derive from the default.
-package enum CSSFontSizeBasis: Equatable, Sendable {
+package enum CSSFontSizeBasis: Equatable, Hashable, Sendable {
     /// A position in the table of absolute keywords.
     case keyword(Int)
     /// A multiple of a size that comes from a keyword.

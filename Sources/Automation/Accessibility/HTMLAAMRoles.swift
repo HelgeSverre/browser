@@ -934,11 +934,7 @@ enum HTMLAAM {
     }
 
     static func styleValue(_ style: ComputedStyle, key: String) -> String? {
-        if let exact = style[key] { return exact }
-        for (k, v) in style.properties where asciiLowercased(k) == key {
-            return v
-        }
-        return nil
+        style.valueCaseInsensitive(key)
     }
 
     static func reason(_ name: String) -> AutomationAXProperty {

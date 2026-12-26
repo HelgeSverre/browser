@@ -53,8 +53,10 @@ struct FirstLineStyle {
                 containers: box.childContainers,
                 rootFontSize: box.rootFontSize
             )
-            for (property, value) in own.properties where allowedProperties.contains(property) {
-                merged[property] = value
+            own.forEachProperty { property, value in
+                if allowedProperties.contains(property) {
+                    merged[property] = value
+                }
             }
         }
         guard !merged.isEmpty else { return nil }
@@ -85,7 +87,7 @@ struct FirstLineStyle {
                             containers: ancestor.childContainers,
                             rootFontSize: ancestor.rootFontSize
                         )
-                        declared = Set(raw.properties.keys)
+                        declared = Set(raw.propertyNames)
                         declaredCache[id] = declared
                     }
                     return declared.contains(property)

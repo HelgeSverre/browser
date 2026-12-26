@@ -75,12 +75,30 @@ extension ComputedStyle {
         "contain", "content-visibility", "will-change", "view-transition-name", "offset-path",
     ]
 
-    var mayStack: Bool { Self.stackingProperties.contains { self[$0] != nil } }
+    var mayStack: Bool { hasStackingProperty }
 }
 
 extension Box {
     var blendMode: BlendMode {
-        style["mix-blend-mode"].flatMap { BlendMode(name: $0.lowercased()) } ?? .normal
+        switch style.mixBlendModeValue {
+        case .normal, .plusDarker: .normal
+        case .multiply: .multiply
+        case .screen: .screen
+        case .overlay: .overlay
+        case .darken: .darken
+        case .lighten: .lighten
+        case .colorDodge: .colorDodge
+        case .colorBurn: .colorBurn
+        case .hardLight: .hardLight
+        case .softLight: .softLight
+        case .difference: .difference
+        case .exclusion: .exclusion
+        case .hue: .hue
+        case .saturation: .saturation
+        case .color: .color
+        case .luminosity: .luminosity
+        case .plusLighter: .plusLighter
+        }
     }
 
     /// Whether an inline box paints its text and backgrounds at a level of its own.
@@ -97,14 +115,14 @@ extension Box {
     /// creates a stacking context paints as if it had a z-index of zero. Returns nil for a box
     /// that paints in normal flow.
     fileprivate func stacking(allowStatic: Bool) -> (level: Int, isolates: Bool)? {
-        if positioning != .static || allowStatic, let level = Int(self["z-index"]) { return (level, true) }
+        if positioning != .static || allowStatic, let level = style.zIndexIntValue { return (level, true) }
         let isolates = positioning == .fixed || positioning == .sticky || hasStackingEffect
         return isolates || positioning != .static ? (0, isolates) : nil
     }
 
     private var hasStackingEffect: Bool {
         if opacityEffect != nil || establishesFixedContainingBlock { return true }
-        if let opacity = style["opacity"], opacity != "1", (normalizedComponent(opacity) ?? 1) < 1 {
+        if style.opacityValue < 1 {
             return true
         }
         if hasClipPath || hasImageMask { return true }
