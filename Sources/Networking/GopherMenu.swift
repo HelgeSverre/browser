@@ -42,7 +42,7 @@ package enum GopherMenu {
         let selector = fields[1]
         if type == UInt8(ascii: "h"), selector.starts(with: "URL:".utf8) {
             let url = URL(string: String(decoding: selector.dropFirst(4), as: UTF8.self))
-            guard let url, ["http", "https", "gemini"].contains(url.scheme?.lowercased()),
+            guard let url, url.hasScheme(.http, .https, .gemini),
                 url.host?.isEmpty == false
             else { return nil }
             return .page(url)

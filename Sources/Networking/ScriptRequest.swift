@@ -21,7 +21,8 @@ package struct HTTPOrigin: Equatable, Sendable {
     package var serialized: String { "\(scheme)://\(host)" }
 
     package init?(_ url: URL) {
-        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+        guard url.hasScheme(.http, .https),
+            let scheme = url.scheme?.lowercased(),
             let host = url.host?.lowercased(), !host.isEmpty,
             url.port.map({ UInt16(exactly: $0) != nil }) ?? true
         else { return nil }

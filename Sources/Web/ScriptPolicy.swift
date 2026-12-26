@@ -70,7 +70,7 @@ struct ScriptPolicy: Sendable {
                 && url.port == nil && url.path.hasPrefix("/")
         }
         guard HTTPOrigin(url) != nil else { return false }
-        return url.scheme?.lowercased() == "https" || url.isLoopbackAddress
+        return url.hasScheme(.https) || url.isLoopbackAddress
     }
 
     mutating func enforce(meta value: String) {
@@ -202,7 +202,7 @@ struct ScriptPolicy: Sendable {
                 let sameOrigin = matchesCSPOrigin(url, documentURL)
                 guard isolatesClient || !opaqueOrigin || !cors,
                     sameOrigin || (url.user == nil && url.password == nil),
-                    url.scheme?.lowercased() == "data" || (url.isFileURL && documentURL.isFileURL)
+                    url.hasScheme(.data) || (url.isFileURL && documentURL.isFileURL)
                         || (url.isWebAddress
                             && (cors || isolatesClient || sameOrigin || !isCredentialless))
                 else { return false }
@@ -227,7 +227,7 @@ struct ScriptPolicy: Sendable {
         ResourceRequestPolicy(
             checkRequest: { url in
                 guard url.user == nil, url.password == nil,
-                    url.scheme?.lowercased() == "data" || matchesCSPOrigin(url, documentURL)
+                    url.hasScheme(.data) || matchesCSPOrigin(url, documentURL)
                         || (url.isWebAddress && documentURL.isWebAddress
                             && embedderPolicy != "credentialless")
                 else { return false }
@@ -258,7 +258,7 @@ struct ScriptPolicy: Sendable {
         ResourceRequestPolicy(
             checkRequest: { url in
                 guard url.user == nil, url.password == nil,
-                    url.scheme?.lowercased() == "data" || matchesCSPOrigin(url, documentURL)
+                    url.hasScheme(.data) || matchesCSPOrigin(url, documentURL)
                         || (url.isWebAddress && documentURL.isWebAddress
                             && embedderPolicy != "credentialless")
                 else { return false }
@@ -437,7 +437,7 @@ struct ScriptPolicy: Sendable {
         case "same-origin": return false
         case "same-site":
             guard let site = documentURL.siteDomain, site == response.url.siteDomain else { return false }
-            return documentURL.scheme?.lowercased() == "https" || response.url.scheme?.lowercased() != "https"
+            return documentURL.hasScheme(.https) || !response.url.hasScheme(.https)
         case "cross-origin": return true
         default: return embedderPolicy != "require-corp"
         }
@@ -637,7 +637,7 @@ func cspSourceMatches(_ source: String, url: URL, documentURL: URL) -> Bool {
         if matchesCSPOrigin(url, documentURL) { return true }
         // CSP permits a secure upgrade here. Other same-origin checks
         // (including worker loading and response access) remain exact.
-        guard documentURL.scheme?.lowercased() == "http", url.scheme?.lowercased() == "https",
+        guard documentURL.hasScheme(.http), url.hasScheme(.https),
             let source = HTTPOrigin(documentURL), let target = HTTPOrigin(url)
         else { return false }
         return source.hostname == target.hostname && source.port == target.port

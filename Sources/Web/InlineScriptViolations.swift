@@ -18,7 +18,7 @@ extension ScriptBridge {
                     address,
                     documentURL: policies.documentURL,
                     options: options,
-                    resolvedBlob: address.scheme?.lowercased() == "blob"
+                    resolvedBlob: address.hasScheme(.blob)
                 )
             else { continue }
             fetches.reporting?.recordCSPViolation(

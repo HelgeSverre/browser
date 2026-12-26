@@ -500,8 +500,8 @@ public actor BrowserSession {
             throw ContentBlocked(url: url, rule: rule)
         }
         let secure =
-            owner.scheme?.lowercased() == "https"
-            || ancestors.contains { $0.scheme?.lowercased() == "https" }
+            owner.hasScheme(.https)
+            || ancestors.contains { $0.hasScheme(.https) }
         if secure, destination.scheme == "http", !destination.isLoopbackAddress {
             throw BrowserSessionError.mixedContent
         }
@@ -931,7 +931,7 @@ public actor BrowserSession {
     private static func metadata(for url: URL, site: FetchMetadata.Site, options: RequestOptions)
         -> FetchMetadata?
     {
-        guard url.scheme?.lowercased() == "https" || url.isLoopbackAddress else { return nil }
+        guard url.hasScheme(.https) || url.isLoopbackAddress else { return nil }
         let destination = options.destination
         let mode =
             if destination.isNavigation {
@@ -969,7 +969,7 @@ public actor BrowserSession {
         let context = options.clientHints
         let timingForDocument = options.timingForDocument
         let cookieSite = site.flatMap(schemefulSite)
-        let requiresHTTPS = kind == .subresource && secureContext?.scheme?.lowercased() == "https"
+        let requiresHTTPS = kind == .subresource && secureContext?.hasScheme(.https) == true
         var hints = context ?? (kind == .navigation ? .navigation : nil)
         hints?.network = networkHints
         let collectTiming = kind == .navigation || timingForDocument
@@ -1017,7 +1017,7 @@ public actor BrowserSession {
                     }
                 }
                 let check = try script?.prepare(for: current)
-                guard !requiresHTTPS || current.scheme?.lowercased() == "https" else {
+                guard !requiresHTTPS || current.hasScheme(.https) else {
                     throw BrowserSessionError.mixedContent
                 }
                 // Once a hop crosses sites, returning to the original site cannot
@@ -1477,7 +1477,7 @@ public actor BrowserSession {
 }
 
 extension URL {
-    fileprivate var isHTTP: Bool { ["http", "https"].contains(scheme?.lowercased() ?? "") }
+    fileprivate var isHTTP: Bool { hasScheme(.http, .https) }
 }
 
 private enum RequestKind {
@@ -1608,7 +1608,7 @@ struct CookieStore: Sendable {
             hostOnly = true
         }
         let path = parsed.path.flatMap { $0.hasPrefix("/") ? $0 : nil } ?? defaultPath(for: url)
-        let isHTTPS = url.scheme?.lowercased() == "https"
+        let isHTTPS = url.hasScheme(.https)
         guard !parsed.secure || isHTTPS, parsed.sameSite != .none || parsed.secure,
             parsed.acceptsPrefix(hostOnly: hostOnly, resolvedPath: path)
         else { return }
@@ -1696,7 +1696,7 @@ struct CookieStore: Sendable {
         guard url.isHTTP, let host = url.host?.lowercased(), !host.isEmpty else {
             throw ScriptCookieError.validation("CookieStore requires an HTTP(S) URL")
         }
-        guard url.scheme?.lowercased() == "https" else {
+        guard url.hasScheme(.https) else {
             throw ScriptCookieError.validation("CookieStore requires a secure HTTPS URL")
         }
         try Self.validateScriptNameAndValue(name: name, value: value)
@@ -1928,7 +1928,7 @@ struct CookieLookup: Equatable, Sendable {
 
     init?(url: URL, source: CookieSource) {
         guard url.isHTTP, let host = url.host else { return nil }
-        secure = url.scheme?.lowercased() == "https"
+        secure = url.hasScheme(.https)
         self.host = host.lowercased()
         let path = url.path
         self.path = path.isEmpty ? "/" : path
