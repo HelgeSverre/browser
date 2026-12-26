@@ -1766,4 +1766,159 @@ struct CSSAnimationEngineTests {
         )
         #expect(CSSInterpolation.valuesEqual(property: "stroke-dashoffset", "12", "12px"))
     }
+
+    @Test("stroke-dasharray, border-spacing, text-emphasis-color, and SVG geometry properties interpolate")
+    func strokeDasharrayBorderSpacingTextEmphasisAndSVGGeometry() {
+        // stroke-dasharray: repeatable-list LCM interpolation; `none` and empty fall back discretely.
+        #expect(CSSInterpolation.kind(for: "stroke-dasharray") == .continuous)
+        #expect(CSSInterpolation.initialValue(for: "stroke-dasharray") == "none")
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "stroke-dasharray",
+                from: "10 20",
+                to: "30px, 60px",
+                progress: 0.5
+            ) == "20px, 40px"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "stroke-dasharray",
+                from: "0 5",
+                to: "15 20 25",
+                progress: 0.2
+            ) == "3px, 8px, 5px, 7px, 4px, 9px"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "stroke-dasharray",
+                from: "0%",
+                to: "100% 50%",
+                progress: 0.5
+            ) == "50%, 25%"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "stroke-dasharray",
+                from: "10px",
+                to: "20px",
+                progress: -2.0
+            ) == "0px"
+        )
+        #expect(
+            CSSInterpolation.composite(
+                property: "stroke-dasharray",
+                underlying: "10px",
+                effect: "5px 15px",
+                operation: .add
+            ) == "15px, 25px"
+        )
+        #expect(CSSInterpolation.valuesEqual(property: "stroke-dasharray", "10 20", "10px, 20px"))
+        #expect(CSSInterpolation.valuesEqual(property: "stroke-dasharray", "10", "10px, 10px"))
+        #expect(
+            !CSSInterpolation.canSmoothlyInterpolate(
+                property: "stroke-dasharray",
+                from: "none",
+                to: "10px 20px"
+            )
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "stroke-dasharray",
+                from: "none",
+                to: "10px 20px",
+                progress: 0.25
+            ) == "none"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "stroke-dasharray",
+                from: "none",
+                to: "10px 20px",
+                progress: 0.75
+            ) == "10px 20px"
+        )
+        #expect(
+            !CSSInterpolation.canSmoothlyInterpolate(property: "stroke-dasharray", from: "", to: "10px")
+        )
+
+        // border-spacing: 1-or-2 non-negative lengths (percentages rejected).
+        #expect(CSSInterpolation.kind(for: "border-spacing") == .continuous)
+        #expect(CSSInterpolation.initialValue(for: "border-spacing") == "0px")
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "border-spacing",
+                from: "4px",
+                to: "12px 20px",
+                progress: 0.5
+            ) == "8px 12px"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "border-spacing",
+                from: "4px 4px",
+                to: "12px",
+                progress: 0.5
+            ) == "8px"
+        )
+        #expect(
+            CSSInterpolation.composite(
+                property: "border-spacing",
+                underlying: "4px 6px",
+                effect: "2px",
+                operation: .add
+            ) == "6px 8px"
+        )
+        #expect(CSSInterpolation.valuesEqual(property: "border-spacing", "10px", "10px 10px"))
+        #expect(
+            !CSSInterpolation.canSmoothlyInterpolate(property: "border-spacing", from: "10%", to: "20%")
+        )
+
+        // text-emphasis-color: continuous color interpolation with initial `currentcolor`.
+        #expect(CSSInterpolation.kind(for: "text-emphasis-color") == .continuous)
+        #expect(CSSInterpolation.initialValue(for: "text-emphasis-color") == "currentcolor")
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "text-emphasis-color",
+                from: "rgb(0, 0, 0)",
+                to: "rgb(200, 100, 50)",
+                progress: 0.5
+            ) == "rgb(100, 50, 25)"
+        )
+
+        // SVG geometry properties: cx/cy/x/y signed <length-percentage>; r/rx/ry non-negative (`auto` discrete).
+        for signedProp in ["cx", "cy", "x", "y"] {
+            #expect(CSSInterpolation.kind(for: signedProp) == .continuous)
+            #expect(CSSInterpolation.initialValue(for: signedProp) == "0px")
+            #expect(
+                CSSInterpolation.interpolate(property: signedProp, from: "-10px", to: "30px", progress: 0.5)
+                    == "10px"
+            )
+            #expect(
+                CSSInterpolation.interpolate(property: signedProp, from: "0%", to: "50%", progress: 0.5)
+                    == "25%"
+            )
+            #expect(CSSInterpolation.valuesEqual(property: signedProp, "12", "12px"))
+        }
+        for radiusProp in ["r", "rx", "ry"] {
+            #expect(CSSInterpolation.kind(for: radiusProp) == .continuous)
+            #expect(
+                CSSInterpolation.interpolate(property: radiusProp, from: "10px", to: "50px", progress: 0.25)
+                    == "20px"
+            )
+            #expect(
+                CSSInterpolation.interpolate(property: radiusProp, from: "10px", to: "20px", progress: -2.0)
+                    == "0px"
+            )
+        }
+        #expect(CSSInterpolation.initialValue(for: "r") == "0px")
+        #expect(CSSInterpolation.initialValue(for: "rx") == "auto")
+        #expect(CSSInterpolation.initialValue(for: "ry") == "auto")
+        #expect(!CSSInterpolation.canSmoothlyInterpolate(property: "rx", from: "auto", to: "10px"))
+        #expect(
+            CSSInterpolation.interpolate(property: "rx", from: "auto", to: "10px", progress: 0.25) == "auto"
+        )
+        #expect(
+            CSSInterpolation.interpolate(property: "rx", from: "auto", to: "10px", progress: 0.75) == "10px"
+        )
+    }
 }
