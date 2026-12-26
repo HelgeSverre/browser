@@ -131,12 +131,10 @@ enum Scrollbar {
         let reserveStable = gutter.stable && blockAxisIsGutter
 
         let reservesVertical =
-            overflow.y == "scroll"
-            || (style == .classic && overflow.allowsWheelY && overflowsY)
+            (style == .classic && (overflow.y == "scroll" || (overflow.allowsWheelY && overflowsY)))
             || (!verticalMode && reserveStable)
         let reservesHorizontal =
-            overflow.x == "scroll"
-            || (style == .classic && overflow.allowsWheelX && overflowsX)
+            (style == .classic && (overflow.x == "scroll" || (overflow.allowsWheelX && overflowsX)))
             || (verticalMode && reserveStable)
 
         var edges = Edges()
@@ -431,6 +429,9 @@ enum Scrollbar {
         func shouldPaintTrack(_ reservesSpace: Bool) -> Bool {
             (reservesSpace || customColors != nil) && trackColor.w > 0
         }
+        func shouldPaintThumb(_ reservesSpace: Bool) -> Bool {
+            reservesSpace || customColors != nil
+        }
 
         var commands: [DrawCommand] = []
         if shouldPaintTrack(geom.verticalReservesSpace), let track = geom.verticalTrack {
@@ -442,7 +443,7 @@ enum Scrollbar {
         if let corner = geom.corner, trackColor.w > 0 {
             commands.append(.fill(corner.snapped(to: scale), trackColor, radius: 0))
         }
-        if let thumb = geom.verticalThumb {
+        if shouldPaintThumb(geom.verticalReservesSpace), let thumb = geom.verticalThumb {
             let snapped = thumb.snapped(to: scale)
             let radius = min(snapped.width, snapped.height) / 2
             let color = geom.verticalReservesSpace ? reservedThumbColor : overlayThumbColor
@@ -450,7 +451,7 @@ enum Scrollbar {
                 commands.append(.fill(snapped, color, radius: radius))
             }
         }
-        if let thumb = geom.horizontalThumb {
+        if shouldPaintThumb(geom.horizontalReservesSpace), let thumb = geom.horizontalThumb {
             let snapped = thumb.snapped(to: scale)
             let radius = min(snapped.width, snapped.height) / 2
             let color = geom.horizontalReservesSpace ? reservedThumbColor : overlayThumbColor

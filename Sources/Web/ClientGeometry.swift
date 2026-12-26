@@ -611,10 +611,7 @@ final class ClientGeometry {
             x: max(0, box.scrollSize.width - box.size.width),
             y: max(0, box.scrollSize.height - box.size.height)
         )
-        let clamped = CGPoint(
-            x: min(max(0, point.x), maxOffset.x),
-            y: min(max(0, point.y), maxOffset.y)
-        )
+        let clamped = layout.clampedScrollOffset(for: box, to: point)
         let target = layout.snappedScrollOffset(
             for: node,
             from: box.scrollOffset,

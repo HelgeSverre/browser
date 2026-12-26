@@ -288,12 +288,21 @@ extension Box {
         )
     }
 
-    func setScrollOffset(_ point: CGPoint, wheel: Bool = false) {
+    private func clampedScrollPosition(for point: CGPoint) -> CGPoint {
         let limit = scrollLimit
         func clamp(_ value: CGFloat, to edge: CGFloat) -> CGFloat {
             edge < 0 ? min(0, max(edge, value)) : min(edge, max(0, value))
         }
-        let position = CGPoint(x: clamp(point.x, to: limit.x), y: clamp(point.y, to: limit.y))
+        return CGPoint(x: clamp(point.x, to: limit.x), y: clamp(point.y, to: limit.y))
+    }
+
+    func clampedScrollOffset(for point: CGPoint) -> CGPoint {
+        let position = clampedScrollPosition(for: point)
+        return CGPoint(x: position.x.snapped(to: scale), y: position.y.snapped(to: scale))
+    }
+
+    func setScrollOffset(_ point: CGPoint, wheel: Bool = false) {
+        let position = clampedScrollPosition(for: point)
         scrollOffset = CGPoint(x: position.x.snapped(to: scale), y: position.y.snapped(to: scale))
         wheelOffset = wheel ? position : scrollOffset
     }

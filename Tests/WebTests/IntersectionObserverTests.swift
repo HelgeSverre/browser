@@ -407,7 +407,7 @@ import Web
                   window.onscroll = () => document.title += "/event";
                   scrollBy(0, "30");
                   log.push(scrollY);
-                  scrollBy({behavior: "smooth", left: 5, top: 25});
+                  scrollBy({behavior: "instant", left: 5, top: 25});
                   log.push(scrollY);
                   scrollBy({top: Infinity});
                   log.push(scrollY);

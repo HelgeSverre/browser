@@ -103,7 +103,7 @@ struct ScrollbarGutterTests {
         #expect(try box(id: "overlay-both", in: overlay).scrollbarGutters == Edges(right: 15, left: 15))
         #expect(try box(id: "overlay-thin", in: overlay).scrollbarGutters == Edges(right: 8, left: 8))
         #expect(try box(id: "overlay-none", in: overlay).scrollbarGutters == Edges())
-        #expect(try box(id: "overlay-scroll", in: overlay).scrollbarGutters == Edges(right: 15))
+        #expect(try box(id: "overlay-scroll", in: overlay).scrollbarGutters == Edges())
         #expect(try box(id: "overlay-hidden-stable", in: overlay).scrollbarGutters == Edges(right: 15))
         #expect(try box(id: "visible-stable", in: overlay).scrollbarGutters == Edges())
         #expect(try box(id: "clip-stable", in: overlay).scrollbarGutters == Edges())
@@ -150,6 +150,14 @@ struct ScrollbarGutterTests {
         )
         #expect(!overlayGeom.verticalReservesSpace)
         #expect(overlayGeom.verticalThumb != nil)
+        #expect(
+            Scrollbar.drawCommands(
+                for: overlayBox,
+                in: CGRect(x: 0, y: 0, width: 200, height: 100),
+                style: .overlay,
+                scale: 1
+            ).isEmpty
+        )
         #expect(classicGeom.verticalReservesSpace)
         #expect(classicGeom.verticalTrack == CGRect(x: 185, y: 0, width: 15, height: 100))
         #expect(classicGeom.verticalThumb != nil)

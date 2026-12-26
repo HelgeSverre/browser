@@ -631,6 +631,11 @@ public final class LayoutEngine {
         return CGVector(dx: next.x - previous.x, dy: next.y - previous.y)
     }
 
+    package func clampedScrollOffset(for client: ClientBox, to point: CGPoint) -> CGPoint {
+        guard let box = client.scrollContainer else { return client.scrollOffset }
+        return box.clampedScrollOffset(for: point)
+    }
+
     package func scroll(_ client: ClientBox, to point: CGPoint) -> Bool {
         guard let box = client.scrollContainer else { return false }
         return scroll(box, to: point) != .zero
