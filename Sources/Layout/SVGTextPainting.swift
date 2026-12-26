@@ -95,13 +95,17 @@ extension SVGRenderer {
         }
         for glyph in glyphs {
             let character = layout.characters[glyph.character]
-            let y = glyph.offset.y + character.baseline
+            let localX =
+                glyph.offset.x - (character.isVertical && character.isUpright ? character.inlineWidth / 2 : 0)
+            let localY = glyph.offset.y + character.baseline
             guard character.rotation == 0, character.stretch == 1 else {
                 flush()
                 context.saveGState()
                 context.concatenate(character.space)
-                context.scaleBy(x: character.stretch, y: 1)
-                show(glyph.font, [glyph.id], [CGPoint(x: glyph.offset.x, y: -y)])
+                let scaleX = (character.isVertical && character.isUpright) ? 1.0 : character.stretch
+                let scaleY = (character.isVertical && character.isUpright) ? character.stretch : 1.0
+                context.scaleBy(x: scaleX, y: scaleY)
+                show(glyph.font, [glyph.id], [CGPoint(x: localX, y: -localY)])
                 context.restoreGState()
                 continue
             }
@@ -110,7 +114,7 @@ extension SVGRenderer {
                 font = glyph.font
             }
             ids.append(glyph.id)
-            positions.append(CGPoint(x: character.origin.x + glyph.offset.x, y: -(character.origin.y + y)))
+            positions.append(CGPoint(x: character.origin.x + localX, y: -(character.origin.y + localY)))
         }
         flush()
     }
@@ -222,15 +226,20 @@ extension SVGTextLayout {
         let path = CGMutablePath()
         for glyph in glyphs {
             let character = characters[glyph.character]
+            let localX =
+                glyph.offset.x - (character.isVertical && character.isUpright ? character.inlineWidth / 2 : 0)
+            let localY = glyph.offset.y + character.baseline
+            let scaleX = (character.isVertical && character.isUpright) ? 1.0 : character.stretch
+            let scaleY = (character.isVertical && character.isUpright) ? character.stretch : 1.0
             let transform = CGAffineTransform(
                 a: 1,
                 b: 0,
                 c: 0,
                 d: -1,
-                tx: glyph.offset.x,
-                ty: glyph.offset.y + character.baseline
+                tx: localX,
+                ty: localY
             )
-            .concatenating(CGAffineTransform(scaleX: character.stretch, y: 1))
+            .concatenating(CGAffineTransform(scaleX: scaleX, y: scaleY))
             .concatenating(character.space)
             if let outline = GlyphStyle(glyph.font).outline(of: glyph.id, in: glyph.font) {
                 path.addPath(outline, transform: transform)
@@ -247,6 +256,9 @@ extension SVGTextLayout {
         kind: SVGRenderer.Decoration = .underline,
         scale: Double = 1
     ) -> CGPath {
+        if writingMode.isVertical {
+            return verticalLine(range, frame, style: style, kind: kind, scale: scale)
+        }
         let path = CGMutablePath()
         var pending: CGRect?
         func emit(_ rect: CGRect, transform: CGAffineTransform? = nil) {
@@ -275,6 +287,67 @@ extension SVGTextLayout {
             }
             let placed = part.offsetBy(dx: character.origin.x, dy: character.origin.y)
             if let line = pending, line.minY == placed.minY, abs(line.maxX - placed.minX) < 0.01 {
+                pending = line.union(placed)
+            } else {
+                flush()
+                pending = placed
+            }
+        }
+        flush()
+        return path
+    }
+
+    /// Vertical text decoration line (underline on line-under edge, overline on line-over edge,
+    /// line-through down the central axis) running along the vertical inline progression.
+    private func verticalLine(
+        _ range: Range<Int>,
+        _ frame: (top: Double, thickness: Double),
+        style: SVGRenderer.DecorationStyle,
+        kind: SVGRenderer.Decoration,
+        scale: Double
+    ) -> CGPath {
+        let path = CGMutablePath()
+        var pending: CGRect?
+        func emitVertical(_ rect: CGRect) {
+            guard rect.width > 0, rect.height > 0 else { return }
+            let horizontal = CGRect(x: 0, y: 0, width: rect.height, height: rect.width)
+            let segment = decorationPath(for: horizontal, style: style, kind: kind, scale: scale)
+            // Rotate +90° clockwise around top-right of `rect` so horizontal [0..span] x [0..thickness]
+            // maps onto vertical [rect.minX..rect.maxX] x [rect.minY..rect.maxY].
+            let transform = CGAffineTransform(
+                a: 0,
+                b: 1,
+                c: -1,
+                d: 0,
+                tx: rect.maxX,
+                ty: rect.minY
+            )
+            path.addPath(segment, transform: transform)
+        }
+        func flush() {
+            if let pending { emitVertical(pending) }
+            pending = nil
+        }
+        let visible = range.map { characters[$0] }.filter { $0.startsCluster && $0.isRendered }
+        let overIsRight = writingMode != .sidewaysLR
+        for character in visible.sorted(by: { $0.origin.y < $1.origin.y }) {
+            let halfExtent = max(character.ascent + character.descent, character.inlineWidth) / 2
+            let xOffset: Double
+            switch kind {
+            case .strike:
+                xOffset = -frame.thickness / 2
+            case .overline:
+                xOffset = overIsRight ? halfExtent : -halfExtent - frame.thickness
+            case .underline:
+                xOffset = overIsRight ? -halfExtent - frame.thickness : halfExtent
+            }
+            let placed = CGRect(
+                x: character.origin.x + xOffset,
+                y: character.origin.y,
+                width: frame.thickness,
+                height: character.advance
+            )
+            if let line = pending, abs(line.minX - placed.minX) < 0.01, abs(line.maxY - placed.minY) < 0.01 {
                 pending = line.union(placed)
             } else {
                 flush()

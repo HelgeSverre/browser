@@ -129,21 +129,37 @@ package struct SVGTextLayout {
         /// Characters that do not fit on a text path are not rendered.
         package fileprivate(set) var isRendered = true
         fileprivate var isRightToLeft = false
-        fileprivate var ascent = 0.0
-        fileprivate var descent = 0.0
+        /// True when laid out in a vertical `writing-mode` (`vertical-rl`, `vertical-lr`, `tb`, `tb-rl`, `sideways-*`).
+        package fileprivate(set) var isVertical = false
+        /// True when a vertical character keeps upright orientation (0° base rotation) rather than sideways (±90°).
+        package fileprivate(set) var isUpright = false
+        /// Horizontal advance of the cluster, used to center upright glyphs on the vertical inline axis.
+        fileprivate(set) var inlineWidth = 0.0
+        fileprivate(set) var ascent = 0.0
+        fileprivate(set) var descent = 0.0
         /// The distance from the position down to the alphabetic baseline of the glyphs.
         fileprivate(set) var baseline = 0.0
-        /// How much `textLength` widens the glyphs.
+        /// How much `textLength` widens the glyphs along the inline axis.
         fileprivate(set) var stretch = 1.0
 
-        /// Maps the character to user space, with its left edge at the origin.
+        /// Maps the character to user space, with its inline start at the origin.
         var space: CGAffineTransform {
             CGAffineTransform(translationX: origin.x, y: origin.y).rotated(by: rotation * .pi / 180)
         }
-        package var start: CGPoint { CGPoint(x: isRightToLeft ? advance : 0, y: 0).applying(space) }
-        package var end: CGPoint { CGPoint(x: isRightToLeft ? 0 : advance, y: 0).applying(space) }
+        package var start: CGPoint {
+            if isVertical && isUpright { return origin }
+            return CGPoint(x: isRightToLeft ? advance : 0, y: 0).applying(space)
+        }
+        package var end: CGPoint {
+            if isVertical && isUpright { return CGPoint(x: 0, y: advance).applying(space) }
+            return CGPoint(x: isRightToLeft ? 0 : advance, y: 0).applying(space)
+        }
         private var cell: CGRect {
-            CGRect(x: 0, y: baseline - ascent, width: advance, height: ascent + descent)
+            if isVertical && isUpright {
+                let width = max(inlineWidth, 0)
+                return CGRect(x: -width / 2, y: 0, width: width, height: advance)
+            }
+            return CGRect(x: 0, y: baseline - ascent, width: advance, height: ascent + descent)
         }
         package var extent: CGRect {
             rotation == 0 ? cell.offsetBy(dx: origin.x, dy: origin.y) : cell.applying(space)
@@ -165,8 +181,11 @@ package struct SVGTextLayout {
     package let content: SVGTextContent
     package private(set) var characters: [Character]
     private(set) var glyphs: [Glyph] = []
+    /// Effective writing mode of the `<text>` element.
+    let writingMode: SVGTextWritingMode
 
     init(_ text: Node, style: ComputedStyle, in fragment: SVGBounds) {
+        writingMode = SVGTextWritingMode(style["writing-mode"])
         content = SVGTextContent(text, style: style) { fragment.style(of: $0, inheriting: $1) }
         characters = Array(repeating: Character(), count: content.units.count)
         guard !characters.isEmpty else { return }
@@ -194,18 +213,28 @@ package struct SVGTextLayout {
     /// Lay out the whole text on one line, as CSS does, before SVG moves any character.
     private mutating func shape(direction: String?, in fragment: SVGBounds) {
         let attributed = NSMutableAttributedString()
+        var runMetrics: [(letterSpacing: Double, wordSpacing: Double, fontSize: Double)] = []
+        runMetrics.reserveCapacity(content.runs.count)
         for run in content.runs {
             let lengths = fragment.lengths(run.style)
             let size = fragment.fontSize(run.style)
             func spacing(_ name: String) -> Double {
                 run.style[name].flatMap { lengths.resolve($0, basis: size) } ?? 0
             }
+            let letterSpacing = spacing("letter-spacing")
+            let wordSpacing = spacing("word-spacing")
+            runMetrics.append((letterSpacing, wordSpacing, size))
             let cascade = Box.cascade(style: run.style, size: size, fonts: fragment.fonts)
-            let gaps = TextSpacing(letter: spacing("letter-spacing"), word: spacing("word-spacing"))
+            let gaps = TextSpacing(letter: letterSpacing, word: wordSpacing)
             cascade.forEachRun(in: text(of: run)) { text, font in
                 attributed.append(attributedText(text, font: font, spacing: gaps, keepsLength: true))
             }
-            let baseline = SVGBaseline(run.style["dominant-baseline"]).offset(in: cascade)
+            let rawBaseline = run.style["dominant-baseline"]
+            let effectiveBaseline =
+                (writingMode.isVertical && (rawBaseline == nil || rawBaseline == "auto"))
+                ? "central"
+                : rawBaseline
+            let baseline = SVGBaseline(effectiveBaseline).offset(in: cascade)
             let metrics = cascade.metrics(scale: 1)
             for index in run.range {
                 characters[index].ascent = metrics.ascent
@@ -266,6 +295,94 @@ package struct SVGTextLayout {
             let next = position + 1 < visual.count ? characters[visual[position + 1]].origin.x : width
             characters[index].advance = max(0, next - characters[index].origin.x)
         }
+
+        guard writingMode.isVertical else { return }
+
+        var runOfCharacter = [Int](repeating: 0, count: characters.count)
+        for (runIndex, run) in content.runs.enumerated() {
+            for index in run.range { runOfCharacter[index] = runIndex }
+        }
+        var firstGlyphOfCharacter: [Int: Glyph] = [:]
+        for glyph in glyphs where firstGlyphOfCharacter[glyph.character] == nil {
+            firstGlyphOfCharacter[glyph.character] = glyph
+        }
+
+        var cursorY = 0.0
+        for index in visual {
+            let runIdx = runOfCharacter[index]
+            let runStyle = content.runs[runIdx].style
+            let metrics = runMetrics[runIdx]
+            let hAdvance = characters[index].advance
+            let upright = isClusterUpright(at: index, style: runStyle)
+            characters[index].isVertical = true
+            characters[index].isUpright = upright
+            characters[index].origin = CGPoint(x: 0, y: cursorY)
+
+            if upright {
+                characters[index].inlineWidth = max(0, hAdvance - metrics.letterSpacing)
+                let boxHeight = characters[index].ascent + characters[index].descent
+                var baseVerticalAdvance = boxHeight > 0 ? boxHeight : metrics.fontSize
+                if let glyph = firstGlyphOfCharacter[index] {
+                    var gid = glyph.id
+                    var adv = CGSize.zero
+                    CTFontGetAdvancesForGlyphs(glyph.font, .vertical, &gid, &adv, 1)
+                    let reported = abs(adv.height) > 0 ? abs(adv.height) : abs(adv.width)
+                    if reported.isFinite, reported > metrics.fontSize * 0.2 {
+                        baseVerticalAdvance = max(baseVerticalAdvance, reported)
+                    }
+                }
+                let isSpace = content.units[index] == 32
+                let vAdvance = max(
+                    0,
+                    baseVerticalAdvance + metrics.letterSpacing + (isSpace ? metrics.wordSpacing : 0)
+                )
+                characters[index].advance = vAdvance
+                characters[index].baseline =
+                    (vAdvance + characters[index].ascent - characters[index].descent) / 2
+                characters[index].rotation = 0
+                cursorY += vAdvance
+            } else {
+                characters[index].inlineWidth = characters[index].ascent + characters[index].descent
+                characters[index].advance = hAdvance
+                characters[index].rotation = writingMode == .sidewaysLR ? -90 : 90
+                cursorY += hAdvance
+            }
+        }
+    }
+
+    private func isClusterUpright(at index: Int, style: ComputedStyle) -> Bool {
+        if writingMode == .sidewaysRL || writingMode == .sidewaysLR {
+            return false
+        }
+        let orientation = SVGTextOrientation(style["text-orientation"])
+        switch orientation {
+        case .upright:
+            return true
+        case .sideways:
+            return false
+        case .mixed:
+            // CSS Writing Modes 3 §7.2: legacy `glyph-orientation-vertical` overrides default `mixed`.
+            switch SVGGlyphOrientationVertical(style["glyph-orientation-vertical"]) {
+            case .upright:
+                return true
+            case .sideways:
+                return false
+            case .auto:
+                return firstScalar(at: index).map(isVerticallyUprightScalar) ?? false
+            }
+        }
+    }
+
+    private func firstScalar(at index: Int) -> Unicode.Scalar? {
+        guard content.units.indices.contains(index) else { return nil }
+        let first = content.units[index]
+        if UTF16.isLeadSurrogate(first), index + 1 < content.units.count {
+            let second = content.units[index + 1]
+            if UTF16.isTrailSurrogate(second) {
+                return UTF16.decode(UTF16.EncodedScalar([first, second]))
+            }
+        }
+        return Unicode.Scalar(first)
     }
 
     /// DOM methods count the characters of the source, so a transformation applies only to
@@ -288,9 +405,15 @@ package struct SVGTextLayout {
         range.filter { characters[$0].startsCluster }
     }
 
-    /// The left and right edges of a range on its line.
-    private func edges(of clusters: [Int]) -> (left: Double, right: Double) {
-        clusters.reduce((Double.infinity, -Double.infinity)) { edges, index in
+    /// The start and end inline edges of a range (X in horizontal mode, Y in vertical mode).
+    private func edges(of clusters: [Int]) -> (start: Double, end: Double) {
+        if writingMode.isVertical {
+            return clusters.reduce((Double.infinity, -Double.infinity)) { edges, index in
+                let top = characters[index].origin.y
+                return (min(edges.0, top), max(edges.1, top + characters[index].advance))
+            }
+        }
+        return clusters.reduce((Double.infinity, -Double.infinity)) { edges, index in
             let left = characters[index].origin.x
             return (min(edges.0, left), max(edges.1, left + characters[index].advance))
         }
@@ -304,6 +427,7 @@ package struct SVGTextLayout {
         var dx = x
         var dy = x
         var paths: [(range: Range<Int>, element: Node, style: ComputedStyle)] = []
+        var userRotations = [Double](repeating: 0, count: count)
         // Ancestors come first, so a descendant overrides their values.
         for (element, style, range) in content.elements.reversed() where !range.isEmpty {
             if ["textPath", "textpath"].contains(element.tag) {
@@ -331,9 +455,12 @@ package struct SVGTextLayout {
             // The last angle also applies to the characters after it.
             if let last = angles.last {
                 for (offset, index) in range.enumerated() {
-                    characters[index].rotation = offset < angles.count ? angles[offset] : last
+                    userRotations[index] = offset < angles.count ? angles[offset] : last
                 }
             }
+        }
+        for index in 0..<count {
+            characters[index].rotation += userRotations[index]
         }
         // Inside a path the vertical coordinate is a distance from the path.
         for path in paths { for index in path.range.dropFirst() { y[index] = nil } }
@@ -384,26 +511,39 @@ package struct SVGTextLayout {
                 }
             }
             guard shift != 0 else { continue }
-            for index in range { characters[index].origin.y += shift }
+            if writingMode.isVertical {
+                let sign = writingMode == .sidewaysLR ? 1.0 : -1.0
+                for index in range { characters[index].origin.x += sign * shift }
+            } else {
+                for index in range { characters[index].origin.y += shift }
+            }
         }
     }
 
     /// SVG 2 §11.5.1 "resolve text length". Nested adjusted elements move as one unit.
     private mutating func fitTextLengths(in fragment: SVGBounds) {
         var resolved: [Range<Int>] = []
+        let inlineAxis: SVGAxis = writingMode.isVertical ? .vertical : .horizontal
         for (element, style, range) in content.elements where !range.isEmpty {
             guard let text = element["textLength"],
-                let target = fragment.lengths(of: element, style: style).value(text, .horizontal),
-                target >= 0
+                let target = fragment.lengths(of: element, style: style).value(text, inlineAxis),
+                target >= 0, target.isFinite
             else { continue }
             let clusters = clusters(in: range)
-            let (left, right) = edges(of: clusters)
-            let delta = target - (right - left)
+            let (startEdge, endEdge) = edges(of: clusters)
+            guard startEdge.isFinite, endEdge.isFinite else { continue }
+            let delta = target - (endEdge - startEdge)
             if element["lengthAdjust"] == "spacingAndGlyphs" {
-                guard right > left else { continue }
-                let scale = target / (right - left)
+                guard endEdge > startEdge else { continue }
+                let scale = target / (endEdge - startEdge)
                 for index in range {
-                    characters[index].origin.x = left + (characters[index].origin.x - left) * scale
+                    if writingMode.isVertical {
+                        characters[index].origin.y =
+                            startEdge + (characters[index].origin.y - startEdge) * scale
+                    } else {
+                        characters[index].origin.x =
+                            startEdge + (characters[index].origin.x - startEdge) * scale
+                    }
                     characters[index].advance *= scale
                     characters[index].stretch *= scale
                 }
@@ -412,16 +552,33 @@ package struct SVGTextLayout {
                     !resolved.contains { $0.contains(index) && index != $0.lowerBound }
                 }
                 guard units.count > 1 else { continue }
-                var visual = units.sorted { characters[$0].origin.x < characters[$1].origin.x }[...]
+                var visual =
+                    units.sorted {
+                        writingMode.isVertical
+                            ? characters[$0].origin.y < characters[$1].origin.y
+                            : characters[$0].origin.x < characters[$1].origin.x
+                    }[...]
                 let step = delta / Double(units.count - 1)
                 var shift = 0.0
                 while let index = visual.popFirst() {
                     let unit = resolved.last { $0.contains(index) } ?? index..<index + 1
-                    for member in unit { characters[member].origin.x += shift }
+                    for member in unit {
+                        if writingMode.isVertical {
+                            characters[member].origin.y += shift
+                        } else {
+                            characters[member].origin.x += shift
+                        }
+                    }
                     shift += step
                 }
             }
-            for index in range.upperBound..<characters.count { characters[index].origin.x += delta }
+            for index in range.upperBound..<characters.count {
+                if writingMode.isVertical {
+                    characters[index].origin.y += delta
+                } else {
+                    characters[index].origin.x += delta
+                }
+            }
             resolved.append(range)
         }
     }
@@ -440,25 +597,38 @@ package struct SVGTextLayout {
         for (position, start) in starts.enumerated() {
             let end = position + 1 < starts.count ? starts[position + 1] : characters.count
             let clusters = clusters(in: start..<end)
-            let (left, right) = edges(of: clusters)
+            let (startEdge, endEdge) = edges(of: clusters)
             let first = characters[start]
-            let naturalEdge = first.isRightToLeft ? first.origin.x + first.advance : first.origin.x
-            let reference = x[start].map { $0 + (dx[start] ?? 0) } ?? naturalEdge + pen
-            if let y = y[start] { baseline = y + (dy[start] ?? 0) - first.origin.y }
             let style = content.runs[styles[start]].style
             let isRightToLeft = style.directionKind.isRTL
-            let anchored =
-                switch style["text-anchor"] {
-                case "middle": (left + right) / 2
-                case "end": isRightToLeft ? left : right
-                default: isRightToLeft ? right : left
-                }
-            for index in start..<end {
-                characters[index].origin.x += reference - anchored
-                characters[index].origin.y += baseline
+            let anchor = SVGTextAnchor(style["text-anchor"])
+            let anchored: Double
+            switch anchor {
+            case .middle: anchored = (startEdge + endEdge) / 2
+            case .end: anchored = isRightToLeft ? startEdge : endEdge
+            case .start: anchored = isRightToLeft ? endEdge : startEdge
             }
-            // A later chunk without its own x continues from this one.
-            pen = reference - anchored
+
+            if writingMode.isVertical {
+                let naturalEdge = first.origin.y
+                let reference = y[start].map { $0 + (dy[start] ?? 0) } ?? naturalEdge + pen
+                if let x = x[start] { baseline = x + (dx[start] ?? 0) - first.origin.x }
+                for index in start..<end {
+                    characters[index].origin.x += baseline
+                    characters[index].origin.y += reference - anchored
+                }
+                pen = reference - anchored
+            } else {
+                let naturalEdge = first.isRightToLeft ? first.origin.x + first.advance : first.origin.x
+                let reference = x[start].map { $0 + (dx[start] ?? 0) } ?? naturalEdge + pen
+                if let y = y[start] { baseline = y + (dy[start] ?? 0) - first.origin.y }
+                for index in start..<end {
+                    characters[index].origin.x += reference - anchored
+                    characters[index].origin.y += baseline
+                }
+                // A later chunk without its own x continues from this one.
+                pen = reference - anchored
+            }
         }
     }
 
@@ -509,6 +679,129 @@ package struct SVGTextLayout {
             )
             characters[index].rotation += angle * 180 / .pi
         }
+    }
+}
+
+/// Effective SVG `writing-mode` including legacy SVG 1.1 keywords (`tb`, `tb-rl`, `lr`, `rl`).
+enum SVGTextWritingMode: Equatable, Sendable {
+    case horizontalTB
+    case verticalRL
+    case verticalLR
+    case sidewaysRL
+    case sidewaysLR
+
+    init(_ raw: String?) {
+        guard let keyword = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+            !keyword.isEmpty
+        else {
+            self = .horizontalTB
+            return
+        }
+        switch keyword {
+        case "vertical-rl", "tb", "tb-rl": self = .verticalRL
+        case "vertical-lr": self = .verticalLR
+        case "sideways-rl": self = .sidewaysRL
+        case "sideways-lr": self = .sidewaysLR
+        default: self = .horizontalTB
+        }
+    }
+
+    var isVertical: Bool { self != .horizontalTB }
+}
+
+private enum SVGTextOrientation: Equatable {
+    case mixed
+    case upright
+    case sideways
+
+    init(_ raw: String?) {
+        guard let keyword = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+            !keyword.isEmpty
+        else {
+            self = .mixed
+            return
+        }
+        switch keyword {
+        case "upright": self = .upright
+        case "sideways", "sideways-right": self = .sideways
+        default: self = .mixed
+        }
+    }
+}
+
+private enum SVGGlyphOrientationVertical: Equatable {
+    case auto
+    case upright
+    case sideways
+
+    init(_ raw: String?) {
+        guard let keyword = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+            !keyword.isEmpty, keyword != "auto"
+        else {
+            self = .auto
+            return
+        }
+        guard let degrees = cssAngle(keyword, allowingUnitless: true), degrees.isFinite else {
+            self = .auto
+            return
+        }
+        // SVG 1.1 §10.7.3 rounds to the nearest 90° increment; CSS Writing Modes 3 maps 0° to upright and 90° to sideways.
+        var normalized = degrees.truncatingRemainder(dividingBy: 360)
+        if normalized < 0 { normalized += 360 }
+        let quadrant = Int((normalized / 90).rounded()) % 4
+        self = quadrant == 0 ? .upright : .sideways
+    }
+}
+
+private enum SVGTextAnchor: Equatable {
+    case start
+    case middle
+    case end
+
+    init(_ raw: String?) {
+        guard let keyword = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else {
+            self = .start
+            return
+        }
+        switch keyword {
+        case "middle": self = .middle
+        case "end": self = .end
+        default: self = .start
+        }
+    }
+}
+
+/// UAX #50 vertical orientation classification for `text-orientation: mixed`.
+/// Returns true for CJK, Kana, Hangul, fullwidth, and pictographic characters that stay upright.
+private func isVerticallyUprightScalar(_ scalar: Unicode.Scalar) -> Bool {
+    let v = scalar.value
+    switch v {
+    case 0x1100...0x11FF,  // Hangul Jamo
+        0x2600...0x27BF,  // Misc Symbols & Dingbats
+        0x2E80...0x3007,  // CJK Radicals, Ideographic Symbols (up to 〇)
+        0x3012...0x3013,  // Postal marks
+        0x3020...0x302F,  // Suzhou numerals & diacritics
+        0x3031...0x303F,  // CJK repeat marks
+        0x3040...0x30FB,  // Hiragana & Katakana (excluding 0x30FC prolonged sound mark)
+        0x30FD...0x4DBF,  // Katakana iteration, Bopomofo, Hangul Compat, CJK Ext A
+        0x4E00...0x9FFF,  // CJK Unified Ideographs
+        0xA960...0xA97F,  // Hangul Jamo Extended-A
+        0xAC00...0xD7FF,  // Hangul Syllables & Jamo Extended-B
+        0xF900...0xFAFF,  // CJK Compatibility Ideographs
+        0xFE10...0xFE1F,  // Vertical Forms
+        0xFE30...0xFE6F,  // CJK Compatibility Forms
+        0xFF01...0xFF07,  // Fullwidth punctuation (non-bracket)
+        0xFF0A...0xFF0C,
+        0xFF0E...0xFF19,
+        0xFF1F...0xFF3A,  // Fullwidth Latin uppercase
+        0xFF3C,
+        0xFF41...0xFF5A,  // Fullwidth Latin lowercase
+        0xFFE0...0xFFE6,  // Fullwidth currency/symbols
+        0x1F300...0x1FAFF,  // Emoji & Pictographs
+        0x20000...0x3FFFF:  // CJK Unified Ideographs Ext B–I
+        return true
+    default:
+        return false
     }
 }
 

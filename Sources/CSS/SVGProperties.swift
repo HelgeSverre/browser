@@ -14,6 +14,7 @@ private let svgPresentationProperties = svgPaintProperties.union([
     "font-family", "font-size", "font-style", "font-weight", "text-anchor",
     "letter-spacing", "word-spacing", "direction", "text-decoration",
     "dominant-baseline", "alignment-baseline", "baseline-shift",
+    "writing-mode", "text-orientation", "glyph-orientation-vertical",
     "stop-color", "stop-opacity", "vector-effect", "image-rendering",
 ])
 /// SVG 2 §8.13. Attributes of the same names on other elements are not presentation attributes.
@@ -60,7 +61,7 @@ package func svgPresentationValue(_ raw: String, for name: String) -> String? {
 
 extension CSSPropertyValue {
     private enum SVGGrammar {
-        case paint, marker, color, opacity, dashes, paintOrder, nonnegativeNumber
+        case paint, marker, color, opacity, dashes, paintOrder, nonnegativeNumber, glyphOrientationVertical
         case length(negative: Bool, keywords: Set<String>)
         case keywords(Set<String>)
     }
@@ -84,6 +85,12 @@ extension CSSPropertyValue {
             "stroke-linejoin": .keywords(["miter", "round", "bevel"]),
             "vector-effect": .keywords(["none", "non-scaling-stroke"]),
             "text-anchor": .keywords(["start", "middle", "end"]),
+            "writing-mode": .keywords([
+                "horizontal-tb", "vertical-rl", "vertical-lr", "sideways-rl", "sideways-lr",
+                "lr", "lr-tb", "rl", "rl-tb", "tb", "tb-rl",
+            ]),
+            "text-orientation": .keywords(["mixed", "upright", "sideways", "sideways-right"]),
+            "glyph-orientation-vertical": .glyphOrientationVertical,
             "shape-rendering": .keywords(["auto", "optimizespeed", "crispedges", "geometricprecision"]),
             "color-interpolation": .keywords(["auto", "srgb", "linearrgb"]),
             "color-interpolation-filters": .keywords(["auto", "srgb", "linearrgb"]),
@@ -153,6 +160,13 @@ extension CSSPropertyValue {
                 order.allSatisfy(["fill", "stroke", "markers"].contains)
             else { return nil }
             return order.joined(separator: " ")
+        case .glyphOrientationVertical:
+            let keyword = input.asciiLowercased
+            if keyword == "auto" { return "auto" }
+            if let angle = cssAngle(keyword, allowingUnitless: true), angle.isFinite {
+                return keyword
+            }
+            return nil
         case .keywords(let keywords):
             let keyword = input.asciiLowercased
             return keywords.contains(keyword) ? keyword : nil
