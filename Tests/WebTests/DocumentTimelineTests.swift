@@ -465,9 +465,10 @@ struct DocumentTimelineTests {
                   body { margin: 0; }
                   .tall { height: 1000px; }
                   #scroller { width: 100px; height: 80px; overflow: auto; }
-                  #inner { height: 500px; }
+                  #inner { width: 300px; height: 500px; position: relative; }
+                  #nestedTarget { position: absolute; left: 150px; top: 220px; width: 20px; height: 20px; }
                 </style>
-                <div id="scroller"><div id="inner"></div></div>
+                <div id="scroller"><div id="inner"><div id="nestedTarget"></div></div></div>
                 <div class="tall"></div>
                 <div id="target" style="height: 20px;"></div>
                 """,
@@ -563,17 +564,49 @@ struct DocumentTimelineTests {
         page.clientGeometry?.elementDidScroll(scroller)
         #expect(page.clientGeometry?.nextSmoothScrollDeadline == nil)
 
-        // 5. scrollIntoView({ behavior: "smooth" }) animates cleanly to target.
+        // 5. 2D scrollIntoView({ behavior: "smooth" }) animates both x and y without dropping either axis.
         let t3 = clock.withLock { $0 }
         _ = try await page.evaluateConsole(
-            "document.getElementById('target').scrollIntoView({ behavior: 'smooth' })",
+            "document.getElementById('nestedTarget').scrollIntoView({ block: 'start', inline: 'start', behavior: 'smooth' })",
             in: page.console,
             session: session
         )
         #expect(page.clientGeometry?.nextSmoothScrollDeadline != nil)
         clock.withLock { $0 = t3 + .milliseconds(700) }
         try await runDueTicks()
+        let nestedOffset = try #require(page.clientGeometry?.box(for: scroller)?.scrollOffset)
+        #expect(nestedOffset.x > 0)
+        #expect(nestedOffset.y > 0)
+
+        // 6. scrollIntoView({ behavior: "smooth" }) scrolls viewport cleanly to target.
+        let t4 = clock.withLock { $0 }
+        _ = try await page.evaluateConsole(
+            "document.getElementById('target').scrollIntoView({ behavior: 'smooth' })",
+            in: page.console,
+            session: session
+        )
+        #expect(page.clientGeometry?.nextSmoothScrollDeadline != nil)
+        clock.withLock { $0 = t4 + .milliseconds(700) }
+        try await runDueTicks()
         #expect(try #require(page.clientGeometry?.viewport?.scroll) > 600)
+        #expect(page.clientGeometry?.nextSmoothScrollDeadline == nil)
+
+        // 7. External viewport scroll delivered via didPresent cancels an active smooth viewport scroll.
+        _ = try await page.evaluateConsole(
+            "window.scrollTo({ top: 100, behavior: 'smooth' })",
+            in: page.console,
+            session: session
+        )
+        #expect(page.clientGeometry?.nextSmoothScrollDeadline != nil)
+        if let currentLayout = layout, let currentViewport = page.clientGeometry?.viewport {
+            let external = LayoutViewport(
+                size: currentViewport.size,
+                scroll: currentViewport.scroll + 25,
+                scale: currentViewport.scale,
+                scrollbarStyle: currentViewport.scrollbarStyle
+            )
+            page.clientGeometry?.didPresent(currentLayout, viewport: external)
+        }
         #expect(page.clientGeometry?.nextSmoothScrollDeadline == nil)
     }
 

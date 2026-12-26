@@ -294,7 +294,10 @@ final class ClientGeometry {
         boxes = nil
         cachedHitRegions = nil
         if !pendingTriggers.isEmpty { pendingTriggers.removeAll(keepingCapacity: true) }
-        if let previous, previous != viewport.scroll { didScroll?(nil) }
+        if let previous, previous != viewport.scroll {
+            viewportSmoothScroll = nil
+            didScroll?(nil)
+        }
         resizeObservers?.presented(layout)
     }
 
@@ -726,50 +729,38 @@ final class ClientGeometry {
                 if !ancestorBox.scrollsViewport, let port = ancestorBox.scrollArea {
                     let area = target.area(in: ancestorBox)
                     let previous = ancestorBox.scrollOffset
-                    var delta = CGVector.zero
+                    var dx: CGFloat = 0
+                    var dy: CGFloat = 0
                     if ancestorBox.scrollSize.width > ancestorBox.size.width {
-                        let dx = Self.scrollAxisDelta(
+                        dx = Self.scrollAxisDelta(
                             targetStart: area.minX,
                             targetEnd: area.maxX,
                             containerStart: port.minX,
                             containerEnd: port.maxX,
                             alignment: inline
                         )
-                        if dx != 0 {
-                            let step = scrollWithDelta(
-                                current,
-                                toLeft: previous.x + dx,
-                                top: nil,
-                                behavior: behavior
-                            )
-                            if step.changed {
-                                scrolled = true
-                                delta.dx = step.delta.dx
-                            }
-                        }
                     }
                     if ancestorBox.scrollSize.height > ancestorBox.size.height {
-                        let dy = Self.scrollAxisDelta(
+                        dy = Self.scrollAxisDelta(
                             targetStart: area.minY,
                             targetEnd: area.maxY,
                             containerStart: port.minY,
                             containerEnd: port.maxY,
                             alignment: block
                         )
-                        if dy != 0 {
-                            let step = scrollWithDelta(
-                                current,
-                                toLeft: nil,
-                                top: previous.y + dy,
-                                behavior: behavior
-                            )
-                            if step.changed {
-                                scrolled = true
-                                delta.dy = step.delta.dy
-                            }
+                    }
+                    if dx != 0 || dy != 0 {
+                        let step = scrollWithDelta(
+                            current,
+                            toLeft: dx != 0 ? previous.x + dx : nil,
+                            top: dy != 0 ? previous.y + dy : nil,
+                            behavior: behavior
+                        )
+                        if step.changed {
+                            scrolled = true
+                            target.scroll(by: step.delta)
                         }
                     }
-                    target.scroll(by: delta)
                 }
                 if ancestorBox.isFixedToViewport { stoppedByFixed = true }
             }
