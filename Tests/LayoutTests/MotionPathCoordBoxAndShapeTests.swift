@@ -197,6 +197,7 @@ struct MotionPathCoordBoxAndShapeTests {
                 padding: 20px; border: 10px solid black; margin: 15px;
                 border-radius: 16px;
             }
+            .target { width: 20px; height: 20px; background: red; }
             """
         let html = "<div class='cb'><div class='target'></div></div>"
         let center = CGPoint(x: 55, y: 55)
@@ -204,21 +205,21 @@ struct MotionPathCoordBoxAndShapeTests {
         let borderStart = try targetTransform(
             html: html,
             css: containerCSS
-                + ".target { width: 20px; height: 20px; offset-path: border-box; offset-distance: 0%; offset-rotate: 0deg; }"
+                + ".target { offset-path: border-box; offset-distance: 0%; offset-rotate: 0deg; }"
         )
         #expect(approx(mapped(borderStart, center), CGPoint(x: 31, y: 15)))
 
         let paddingStart = try targetTransform(
             html: html,
             css: containerCSS
-                + ".target { width: 20px; height: 20px; offset-path: padding-box; offset-distance: 0%; offset-rotate: 0deg; }"
+                + ".target { offset-path: padding-box; offset-distance: 0%; offset-rotate: 0deg; }"
         )
         #expect(approx(mapped(paddingStart, center), CGPoint(x: 31, y: 25)))
 
         let contentStart = try targetTransform(
             html: html,
             css: containerCSS
-                + ".target { width: 20px; height: 20px; offset-path: content-box; offset-distance: 0%; offset-rotate: 0deg; }"
+                + ".target { offset-path: content-box; offset-distance: 0%; offset-rotate: 0deg; }"
         )
         #expect(approx(mapped(contentStart, center), CGPoint(x: 45, y: 45)))
 
@@ -226,14 +227,14 @@ struct MotionPathCoordBoxAndShapeTests {
         let contentHalf = try targetTransform(
             html: html,
             css: containerCSS
-                + ".target { width: 20px; height: 20px; offset-path: content-box; offset-distance: 50%; offset-rotate: 0deg; }"
+                + ".target { offset-path: content-box; offset-distance: 50%; offset-rotate: 0deg; }"
         )
         #expect(approx(mapped(contentHalf, center), CGPoint(x: 245, y: 145)))
 
         let marginStart = try targetTransform(
             html: html,
             css: containerCSS
-                + ".target { width: 20px; height: 20px; offset-path: margin-box; offset-distance: 0%; offset-rotate: 0deg; }"
+                + ".target { offset-path: margin-box; offset-distance: 0%; offset-rotate: 0deg; }"
         )
         #expect(approx(mapped(marginStart, center), CGPoint(x: 31, y: 0)))
     }
@@ -246,6 +247,7 @@ struct MotionPathCoordBoxAndShapeTests {
                 width: 200px; height: 100px;
                 padding: 20px; border: 10px solid black; margin: 15px;
             }
+            .target { width: 20px; height: 20px; background: red; }
             """
         let html = "<div class='cb'><div class='target'></div></div>"
         let center = CGPoint(x: 55, y: 55)
@@ -254,21 +256,21 @@ struct MotionPathCoordBoxAndShapeTests {
         let contentEnd = try targetTransform(
             html: html,
             css: containerCSS
-                + ".target { width: 20px; height: 20px; offset-path: shape(from 0% 0%, line to 100% 0%) content-box; offset-distance: 100%; offset-rotate: 0deg; }"
+                + ".target { offset-path: shape(from 0% 0%, line to 100% 0%) content-box; offset-distance: 100%; offset-rotate: 0deg; }"
         )
         #expect(approx(mapped(contentEnd, center), CGPoint(x: 245, y: 45)))
 
         let borderEnd = try targetTransform(
             html: html,
             css: containerCSS
-                + ".target { width: 20px; height: 20px; offset-path: shape(from 0% 0%, line to 100% 0%) border-box; offset-distance: 100%; offset-rotate: 0deg; }"
+                + ".target { offset-path: shape(from 0% 0%, line to 100% 0%) border-box; offset-distance: 100%; offset-rotate: 0deg; }"
         )
         #expect(approx(mapped(borderEnd, center), CGPoint(x: 275, y: 15)))
 
         let paddingEnd = try targetTransform(
             html: html,
             css: containerCSS
-                + ".target { width: 20px; height: 20px; offset-path: shape(from 0% 0%, line to 100% 0%) padding-box; offset-distance: 100%; offset-rotate: 0deg; }"
+                + ".target { offset-path: shape(from 0% 0%, line to 100% 0%) padding-box; offset-distance: 100%; offset-rotate: 0deg; }"
         )
         #expect(approx(mapped(paddingEnd, center), CGPoint(x: 265, y: 25)))
     }
