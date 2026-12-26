@@ -484,6 +484,7 @@ extension Engine {
         var firstLetterBox: Box?
         var firstLetterContext: InlineContext?
         var firstLetterInlineID: ObjectIdentifier?
+        var lineStartY = y
         if let firstLetter, let match = firstLetterMatch {
             let parentBox = match.context?.box ?? container
             let styled = firstLetter.styledBox(
@@ -496,7 +497,12 @@ extension Engine {
             prepare(styled, width: width)
             firstLetterBox = styled
             firstLetterInlineID = ObjectIdentifier(styled)
-            if firstLetter.isFloat {
+            if firstLetter.isDropCap {
+                let initialSpec = firstLetter.initialLetter
+                if let initialSpec {
+                    let raise = max(0, (initialSpec.size - Double(initialSpec.sink)) * container.lineHeight)
+                    lineStartY = y + raise
+                }
                 let floatContext = floats ?? FloatContext(width: width)
                 activeFloats = floatContext
                 let owner = InlineLineAccumulator.interactionOwner(for: match.box.node) ?? container.node
@@ -504,9 +510,11 @@ extension Engine {
                     styled,
                     text: match.prefix,
                     in: container,
-                    at: y,
+                    at: lineStartY,
                     floats: floatContext,
                     owner: owner,
+                    initialLetter: initialSpec,
+                    align: firstLetter.initialLetterAlign,
                     separator: &initialSeparator
                 )
                 if floats == nil { localDropCapBottom = bottom }
@@ -520,7 +528,7 @@ extension Engine {
         var output = InlineLineAccumulator(
             engine: self,
             container: container,
-            y: y,
+            y: lineStartY,
             width: max(0, width),
             floats: activeFloats,
             start: startsBlock ? .first : .soft,
@@ -811,18 +819,61 @@ extension Engine {
         at y: Double,
         floats: FloatContext,
         owner: DOM.Node,
+        initialLetter: FirstLetterStyle.InitialLetter? = nil,
+        align: FirstLetterStyle.InitialLetter.Align = .alphabetic,
         separator: inout TextSource.Separator
     ) -> Double {
         let displayText = box.textTransform.apply(to: text, continuesWord: false)
         let spacing = box.spacing
         let textW = textWidth(displayText, box: box, spacing: spacing)
-        let lineH = box.lineHeight
-        box.frame.size = CGSize(
-            width: textW + box.extras.width,
-            height: lineH + box.extras.height
-        )
-        placeFloat(box, in: floats, at: y)
-        let marginBoxBottom = box.frame.maxY + box.margin.bottom
+        let marginBoxBottom: Double
+        let baseline: Double
+        if let initialLetter {
+            let lineH = container.lineHeight
+            let containerCap = container.capHeight > 0 ? container.capHeight : container.fontSize * 0.72
+            let targetCap = (initialLetter.size - 1) * lineH + containerCap
+            box.frame.size = CGSize(
+                width: textW + box.extras.width,
+                height: targetCap + box.extras.height
+            )
+            let side: FloatSide =
+                floatSide(of: box) ?? (container["direction"].lowercased() == "rtl" ? .right : .left)
+            let outerWidth = box.frame.width + box.margin.horizontal
+            let startY = floats.cleared(max(y, floats.latestTop), by: clearMode(of: box))
+            let span = floats.span(at: startY, lineHeight: lineH)
+            let x = side == .left ? span.left : span.right - outerWidth
+            if align == .borderBox {
+                box.frame.origin = CGPoint(x: x + box.margin.left, y: startY + box.margin.top)
+                baseline =
+                    box.frame.minY + box.border.top + box.padding.top
+                    + box.fontMetrics.baseline(lineHeight: targetCap)
+            } else {
+                let line1Baseline = startY + container.fontMetrics.baseline(lineHeight: lineH)
+                let sinkBaseline = line1Baseline + Double(initialLetter.sink - 1) * lineH
+                let capTop = sinkBaseline - targetCap
+                box.frame.origin = CGPoint(
+                    x: x + box.margin.left,
+                    y: capTop - box.border.top - box.padding.top
+                )
+                baseline = sinkBaseline
+            }
+            let exclusionHeight =
+                Double(initialLetter.sink) * lineH + box.margin.vertical + box.extras.height
+            let exclusionBox = CGRect(x: x, y: startY, width: outerWidth, height: exclusionHeight)
+            floats.add(FloatRecord(side: side, marginBox: exclusionBox))
+            marginBoxBottom = max(exclusionBox.maxY, box.frame.maxY + box.margin.bottom)
+        } else {
+            let lineH = box.lineHeight
+            box.frame.size = CGSize(
+                width: textW + box.extras.width,
+                height: lineH + box.extras.height
+            )
+            placeFloat(box, in: floats, at: y)
+            marginBoxBottom = box.frame.maxY + box.margin.bottom
+            baseline =
+                box.frame.minY + box.border.top + box.padding.top
+                + box.fontMetrics.baseline(lineHeight: lineH)
+        }
         guard !box.isHidden else { return marginBoxBottom }
 
         let space = PaintSpace(scale: scale)
@@ -838,8 +889,6 @@ extension Engine {
         }
         box.paintBorder(in: bounds, radii: radii, viewport: bounds, scale: scale, commands: &container.lines)
 
-        let baseline =
-            box.frame.minY + box.border.top + box.padding.top + box.fontMetrics.baseline(lineHeight: lineH)
         let textX = box.frame.minX + box.border.left + box.padding.left
         let shadowStart = container.lines.count
         let sourceStart = container.textSources.count
