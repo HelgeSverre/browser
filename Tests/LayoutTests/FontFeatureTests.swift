@@ -426,5 +426,28 @@ struct FontFeatureTests {
         #expect(try firstRunFeatures(engine)["ornm"] == 2)
         engine.resize(to: CGSize(width: 600, height: 200))
         #expect(try firstRunFeatures(engine)["ornm"] == 5)
+
+        // PreparedLayout built from a sheet parsed at a different viewport uses the resized media state.
+        let narrowSheet = StyleSheet(
+            """
+            @font-feature-values "Avenir Next" { @ornaments { leaf: 2; } }
+            @media (min-width: 500px) {
+              @font-feature-values "Avenir Next" { @ornaments { leaf: 5; } }
+            }
+            p { font: 16px "Avenir Next"; font-variant-alternates: ornaments(leaf); }
+            """,
+            viewportWidth: 320
+        )
+        let prepared = PreparedLayout(
+            HTMLParser.parse("<p>Abc</p>"),
+            sheet: narrowSheet,
+            viewport: CGSize(width: 600, height: 200),
+            fontSources: [],
+            scale: 1,
+            scrollbarStyle: .overlay,
+            scrollOffsets: ElementScrollOffsets()
+        )
+        let preparedEngine = LayoutEngine(prepared)
+        #expect(try firstRunFeatures(preparedEngine)["ornm"] == 5)
     }
 }

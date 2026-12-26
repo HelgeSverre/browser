@@ -23,14 +23,15 @@ package final class PreparedLayout {
         canvasProvider: LayoutEngine.CanvasProvider? = nil,
         videoControlsProvider: LayoutEngine.VideoControlsProvider? = nil
     ) {
+        let resizedSheet = sheet.resized(to: viewport)
         engine = Engine(
             viewport: viewport,
-            sheet: sheet.resized(to: viewport),
+            sheet: resizedSheet,
             images: images,
             fonts: FontBook(
                 sources: fontSources,
                 viewport: viewport,
-                featureValues: sheet.fontFeatureValues
+                featureValues: resizedSheet.fontFeatureValues
             ),
             scale: scale,
             scrollOffsets: scrollOffsets
