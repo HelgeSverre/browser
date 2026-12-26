@@ -11,6 +11,7 @@ final class SelectControl {
     let selectedLabelWidth: Double
     private let indicatorWidth: CGFloat
     private var indicator: CGImage?
+    private var indicatorColor: Color?
 
     init(_ box: Box, engine: Engine) {
         if box.node.isListBox {
@@ -60,7 +61,7 @@ final class SelectControl {
         guard let width = Int(exactly: ceil(scale) * 10), width > 0, width <= Int.max / 4 / width else {
             return nil
         }
-        if indicator?.width != width {
+        if indicator?.width != width || indicatorColor != color {
             guard
                 let context = CGContext(
                     data: nil,
@@ -85,6 +86,7 @@ final class SelectControl {
             context.addLine(to: CGPoint(x: 9, y: 7))
             context.strokePath()
             indicator = context.makeImage()
+            indicatorColor = color
         }
         let centerX = bounds.maxX - indicatorWidth / 2
         let centerY = floor(bounds.midY * scale) / scale
