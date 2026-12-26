@@ -6,6 +6,7 @@ let svgPaintProperties: Set<String> = [
     "fill", "fill-opacity", "fill-rule", "stroke", "stroke-opacity", "stroke-width",
     "stroke-linecap", "stroke-linejoin", "stroke-miterlimit", "stroke-dasharray",
     "stroke-dashoffset", "paint-order", "marker-start", "marker-mid", "marker-end",
+    "shape-rendering",
 ]
 private let svgPresentationProperties = svgPaintProperties.union([
     "color", "display", "visibility", "opacity",
@@ -82,6 +83,7 @@ extension CSSPropertyValue {
             "stroke-linejoin": .keywords(["miter", "round", "bevel"]),
             "vector-effect": .keywords(["none", "non-scaling-stroke"]),
             "text-anchor": .keywords(["start", "middle", "end"]),
+            "shape-rendering": .keywords(["auto", "optimizespeed", "crispedges", "geometricprecision"]),
         ]
         for name in ["cx", "cy", "x", "y"] { result[name] = .length(negative: true, keywords: []) }
         let baselines: Set<String> = [

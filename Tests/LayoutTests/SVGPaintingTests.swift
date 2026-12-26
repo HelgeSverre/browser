@@ -1765,4 +1765,58 @@ struct SVGPaintingTests {
         #expect(safeSample.matches(7, 7, Self.blue))
         #expect(safeSample.matches(45, 45, Self.clear))
     }
+
+    @Test("SVG shape-rendering parses, inherits, rejects invalid keywords, and toggles antialiasing")
+    func shapeRendering() throws {
+        // 1. Parsing, case normalization, inheritance, and invalid keyword rejection.
+        let html = """
+            <svg xmlns="http://www.w3.org/2000/svg" width="40" height="40">
+              <g id="g" shape-rendering="crispEdges">
+                <rect id="child" x="0" y="0" width="10" height="10"/>
+                <rect id="override" x="0" y="0" width="10" height="10" shape-rendering="geometricPrecision"/>
+                <rect id="bad" x="0" y="0" width="10" height="10" shape-rendering="invalidValue"/>
+              </g>
+              <rect id="speed" x="0" y="0" width="10" height="10" style="shape-rendering: optimizeSpeed"/>
+              <rect id="badcss" x="0" y="0" width="10" height="10" style="shape-rendering: bogus"/>
+            </svg>
+            """
+        let document = HTMLParser.parse(html)
+        let sheet = StyleSheet("", viewportWidth: 40)
+        func find(_ id: String) -> Node? {
+            document.descendants.first { $0["id"] == id }
+        }
+        let gStyle = sheet.style(for: try #require(find("g")))
+        let childStyle = sheet.style(for: try #require(find("child")), inheriting: gStyle)
+        let overrideStyle = sheet.style(for: try #require(find("override")), inheriting: gStyle)
+        let badStyle = sheet.style(for: try #require(find("bad")), inheriting: gStyle)
+        let speedStyle = sheet.style(for: try #require(find("speed")))
+        let badCSSStyle = sheet.style(for: try #require(find("badcss")))
+        #expect(gStyle["shape-rendering"] == "crispedges")
+        #expect(childStyle["shape-rendering"] == "crispedges")
+        #expect(overrideStyle["shape-rendering"] == "geometricprecision")
+        #expect(badStyle["shape-rendering"] == "crispedges")
+        #expect(speedStyle["shape-rendering"]?.lowercased() == "optimizespeed")
+        #expect(badCSSStyle["shape-rendering"] == nil)
+
+        // 2. Diagonal line produces partial-alpha edge pixels under auto/geometricPrecision,
+        //    but binary 0 or 255 alpha pixels under crispEdges/optimizeSpeed.
+        let box = CGSize(width: 40, height: 40)
+        func countPartialAlpha(_ rendering: String) throws -> Int {
+            let body =
+                "<line x1='2' y1='2' x2='38' y2='20' stroke='rgb(255,0,0)' stroke-width='2' shape-rendering='\(rendering)'/>"
+            let pixels = try raster(body, size: box)
+            var count = 0
+            for y in 0..<40 {
+                for x in 0..<40 {
+                    let a = pixels[x, y][3]
+                    if a > 0 && a < 255 { count += 1 }
+                }
+            }
+            return count
+        }
+        #expect(try countPartialAlpha("auto") > 0)
+        #expect(try countPartialAlpha("geometricPrecision") > 0)
+        #expect(try countPartialAlpha("crispEdges") == 0)
+        #expect(try countPartialAlpha("optimizeSpeed") == 0)
+    }
 }
