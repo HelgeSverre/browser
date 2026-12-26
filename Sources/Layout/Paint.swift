@@ -1931,11 +1931,38 @@ private final class PaintPass {
                     width: Double(bitmap.width) / scale,
                     height: Double(bitmap.height) / scale
                 )
-                let destination = CGRect(origin: clip.origin, size: size)
+                let originOffset = SVGRenderer.overflowOrigin(for: box)
+                let overflow = SVGRenderer.overflowVisibility(of: box.node, style: box.style)
+                let destination = CGRect(
+                    x: clip.minX + originOffset.x,
+                    y: clip.minY + originOffset.y,
+                    width: size.width,
+                    height: size.height
+                )
+                let drawClip: CGRect
+                if overflow.x && overflow.y {
+                    drawClip = destination
+                } else if overflow.x {
+                    drawClip = CGRect(
+                        x: destination.minX,
+                        y: clip.minY,
+                        width: destination.width,
+                        height: clip.height
+                    )
+                } else if overflow.y {
+                    drawClip = CGRect(
+                        x: clip.minX,
+                        y: destination.minY,
+                        width: clip.width,
+                        height: destination.height
+                    )
+                } else {
+                    drawClip = clip
+                }
                 result.displayList.commands.append(
                     .image(bitmap, destination),
                     bounds: destination,
-                    clippedTo: clip
+                    clippedTo: drawClip
                 )
             }
         } else if let gradientString = box.generatedGradient {

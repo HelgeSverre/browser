@@ -451,6 +451,222 @@ struct SVGBounds {
         return node === root ? contents : contents.concatenating(own)
     }
 
+    /// Union of painted geometry (fills, strokes, markers, `<use>`, images, and text)
+    /// in the outermost SVG viewport's CSS coordinate system.
+    func paintedBounds(in viewportTransform: CGAffineTransform, viewport: CGSize) -> CGRect? {
+        paintedBounds(
+            of: root,
+            style: rootStyle,
+            transform: viewportTransform,
+            outerViewport: viewport,
+            isRoot: true,
+            activeMarkers: []
+        )
+    }
+
+    private func paintedBounds(
+        of node: Node,
+        style: ComputedStyle,
+        transform: CGAffineTransform,
+        outerViewport: CGSize,
+        isRoot: Bool,
+        activeMarkers: Set<ObjectIdentifier>
+    ) -> CGRect? {
+        guard stack.hasSpace, style["display"] != "none", svgOpacity(style["opacity"]) > 0 else {
+            return nil
+        }
+        let currentTransform: CGAffineTransform
+        if isRoot {
+            currentTransform = SVGImage.transform(of: node).concatenating(transform)
+        } else {
+            let own = elementTransform(of: node, style: style, viewport: outerViewport)
+            currentTransform = own.concatenating(transform)
+        }
+        func union(_ lhs: CGRect?, _ rhs: CGRect?) -> CGRect? {
+            guard let rhs, !rhs.isNull, !rhs.isEmpty,
+                rhs.minX.isFinite, rhs.minY.isFinite, rhs.maxX.isFinite, rhs.maxY.isFinite
+            else { return lhs }
+            return lhs?.union(rhs) ?? rhs
+        }
+        switch node.tag {
+        case "svg" where !isRoot,
+            "symbol" where instance?.target === node:
+            guard !SVGViewBox.disablesRendering(node["viewBox"]) else { return nil }
+            let nested = viewport(of: node, style: style, in: outerViewport)
+            guard nested.frame.width > 0, nested.frame.height > 0 else { return nil }
+            let innerTransform = contentTransform(of: node, in: nested).concatenating(currentTransform)
+            var result: CGRect?
+            for child in node.renderedSVGChildren {
+                result = union(
+                    result,
+                    paintedBounds(
+                        of: child,
+                        style: self.style(of: child, inheriting: style),
+                        transform: innerTransform,
+                        outerViewport: nested.contentSize,
+                        isRoot: false,
+                        activeMarkers: activeMarkers
+                    )
+                )
+            }
+            guard var bounds = result else { return nil }
+            let overflow = SVGRenderer.overflowVisibility(of: node, style: style)
+            if !overflow.x || !overflow.y {
+                let frameBounds = nested.frame.applying(currentTransform)
+                let minX = overflow.x ? bounds.minX : max(bounds.minX, frameBounds.minX)
+                let maxX = overflow.x ? bounds.maxX : min(bounds.maxX, frameBounds.maxX)
+                let minY = overflow.y ? bounds.minY : max(bounds.minY, frameBounds.minY)
+                let maxY = overflow.y ? bounds.maxY : min(bounds.maxY, frameBounds.maxY)
+                guard maxX > minX, maxY > minY else { return nil }
+                bounds = CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+            }
+            return bounds
+        case "svg", "g", "a", "switch":
+            var result: CGRect?
+            for child in node.renderedSVGChildren {
+                result = union(
+                    result,
+                    paintedBounds(
+                        of: child,
+                        style: self.style(of: child, inheriting: style),
+                        transform: currentTransform,
+                        outerViewport: outerViewport,
+                        isRoot: false,
+                        activeMarkers: activeMarkers
+                    )
+                )
+            }
+            return result
+        case "use":
+            let lengths = self.lengths(style, in: outerViewport)
+            guard let shown = instance(of: node, style: style, lengths: lengths),
+                let target = shown.instance?.target,
+                !activeMarkers.contains(ObjectIdentifier(target))
+            else { return nil }
+            let useTransform = offset(style, lengths).concatenating(currentTransform)
+            return shown.paintedBounds(
+                of: target,
+                style: shown.style(of: target, inheriting: style),
+                transform: useTransform,
+                outerViewport: outerViewport,
+                isRoot: false,
+                activeMarkers: activeMarkers
+            )
+        case "image":
+            guard (style["visibility"] ?? "visible") == "visible",
+                node.svgImageSource != nil,
+                let frame = imageFrame(of: node, style: style, lengths: lengths(style, in: outerViewport)),
+                frame.width > 0, frame.height > 0
+            else { return nil }
+            return frame.applying(currentTransform)
+        case "text":
+            guard (style["visibility"] ?? "visible") == "visible",
+                let textBounds = textLayout(of: node)?.bounds(of: node),
+                !textBounds.isNull, !textBounds.isEmpty
+            else { return nil }
+            return textBounds.applying(currentTransform)
+        case "path", "rect", "circle", "ellipse", "line", "polyline", "polygon":
+            guard (style["visibility"] ?? "visible") == "visible" else { return nil }
+            let lengths = self.lengths(style, in: outerViewport)
+            let isDashed = (style["stroke-dasharray"] ?? "none") != "none"
+            guard
+                let path =
+                    isDashed
+                    ? SVGImage.measurablePath(for: node, style: style, lengths: lengths)
+                    : SVGImage.path(for: node, style: style, lengths: lengths),
+                !path.isEmpty
+            else { return nil }
+            let localBounds = path.boundingBoxOfPath
+            if ["rect", "circle", "ellipse"].contains(node.tag),
+                localBounds.width == 0 || localBounds.height == 0
+            {
+                return nil
+            }
+            var result: CGRect?
+            var matrix = currentTransform
+            if (style["fill"] ?? "black") != "none" {
+                let fillBounds = path.copy(using: &matrix)?.boundingBoxOfPath ?? localBounds.applying(matrix)
+                result = union(result, fillBounds)
+            }
+            if let paint = style["stroke"], paint != "none",
+                let stroke = SVGStroke(style, lengths: lengths)
+            {
+                let strokeBounds: CGRect?
+                if style["vector-effect"] == "non-scaling-stroke" {
+                    strokeBounds = path.copy(using: &matrix).map {
+                        stroke.outline(of: $0, node: node).boundingBoxOfPath
+                    }
+                } else {
+                    let outline = stroke.outline(of: path, node: node)
+                    strokeBounds =
+                        outline.copy(using: &matrix)?.boundingBoxOfPath
+                        ?? outline.boundingBoxOfPath.applying(matrix)
+                }
+                result = union(result, strokeBounds)
+            }
+            if SVGMarker.markableShapes.contains(node.tag) {
+                let startMarker = SVGMarker.reference(from: style["marker-start"]).flatMap {
+                    element($0).flatMap { SVGMarker($0, in: self) }
+                }
+                let midMarker = SVGMarker.reference(from: style["marker-mid"]).flatMap {
+                    element($0).flatMap { SVGMarker($0, in: self) }
+                }
+                let endMarker = SVGMarker.reference(from: style["marker-end"]).flatMap {
+                    element($0).flatMap { SVGMarker($0, in: self) }
+                }
+                if startMarker != nil || midMarker != nil || endMarker != nil {
+                    let strokeWidth =
+                        style["stroke-width"].flatMap { svgUserUnits($0) ?? lengths.value($0, .other) } ?? 1
+                    for vertex in SVGMarker.vertices(of: path) {
+                        let marker: SVGMarker?
+                        switch vertex.position {
+                        case .start: marker = startMarker
+                        case .mid: marker = midMarker
+                        case .end: marker = endMarker
+                        }
+                        guard let marker,
+                            !activeMarkers.contains(ObjectIdentifier(marker.element)),
+                            let placement = marker.placement(at: vertex, strokeWidth: strokeWidth)
+                        else { continue }
+                        let placed = placement.concatenating(currentTransform)
+                        let markerTransform = marker.contentsTransform.concatenating(placed)
+                        let markerFragment = SVGBounds(
+                            marker.element,
+                            style: marker.style,
+                            size: marker.contentViewport,
+                            in: self
+                        )
+                        var nextActive = activeMarkers
+                        nextActive.insert(ObjectIdentifier(marker.element))
+                        var markerBounds: CGRect?
+                        for child in marker.element.renderedSVGChildren {
+                            markerBounds = union(
+                                markerBounds,
+                                markerFragment.paintedBounds(
+                                    of: child,
+                                    style: markerFragment.style(of: child, inheriting: marker.style),
+                                    transform: markerTransform,
+                                    outerViewport: marker.contentViewport,
+                                    isRoot: false,
+                                    activeMarkers: nextActive
+                                )
+                            )
+                        }
+                        if marker.clipsOverflow, let bounds = markerBounds {
+                            markerBounds = bounds.intersection(
+                                CGRect(origin: .zero, size: marker.size).applying(placed)
+                            )
+                        }
+                        result = union(result, markerBounds)
+                    }
+                }
+            }
+            return result
+        default:
+            return nil
+        }
+    }
+
     /// SVG stroke bounding box in the element's own user space (CSS Transforms 1 §7.2).
     private func strokeBox(of node: Node, style: ComputedStyle) -> CGRect? {
         guard stack.hasSpace, style["display"] != "none" else { return nil }

@@ -35,34 +35,178 @@ struct SVGRenderer {
     private(set) var viewport: CGSize
     private let stack = NativeStackLimit()
 
+    private final class WeakBox {
+        weak var value: Box?
+        init(_ value: Box) { self.value = value }
+    }
+
+    private final class OverflowOriginCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var entries: [ObjectIdentifier: (box: WeakBox, origin: CGPoint)] = [:]
+
+        func set(_ origin: CGPoint, for box: Box) {
+            let key = ObjectIdentifier(box)
+            lock.lock()
+            defer { lock.unlock() }
+            if origin == .zero {
+                entries.removeValue(forKey: key)
+                return
+            }
+            if entries.count > 64 {
+                entries = entries.filter { $0.value.box.value != nil }
+            }
+            entries[key] = (WeakBox(box), origin)
+        }
+
+        func get(for box: Box) -> CGPoint {
+            let key = ObjectIdentifier(box)
+            lock.lock()
+            defer { lock.unlock() }
+            guard let entry = entries[key], entry.box.value === box else { return .zero }
+            return entry.origin
+        }
+    }
+
+    private static let overflowOrigins = OverflowOriginCache()
+
+    static func overflowVisibility(of node: Node, style: ComputedStyle) -> (x: Bool, y: Bool) {
+        let fallback = node["overflow"] ?? "hidden"
+        let x = (style["overflow-x"] ?? fallback).lowercased()
+        let y = (style["overflow-y"] ?? fallback).lowercased()
+        return (x == "visible" || x == "auto", y == "visible" || y == "auto")
+    }
+
+    static func overflowOrigin(for box: Box) -> CGPoint {
+        overflowOrigins.get(for: box)
+    }
+
+    fileprivate static func recordOverflowOrigin(_ origin: CGPoint, for box: Box) {
+        overflowOrigins.set(origin, for: box)
+    }
+
+    private static func expandedAxis(
+        viewportExtent: Double,
+        paintedMin: Double,
+        paintedMax: Double,
+        scale: Double
+    ) -> (originPx: Int, pixelExtent: Int) {
+        let maxDim = Double(DecodedImage.maximumTextureDimension)
+        let viewportPx = (viewportExtent * scale).rounded(.up)
+        let rawMin = min(0, paintedMin)
+        let rawMax = max(viewportExtent, paintedMax)
+        guard rawMin.isFinite, rawMax.isFinite else {
+            return (0, max(1, Int(min(viewportPx, maxDim))))
+        }
+        var minPx = (rawMin * scale).rounded(.down)
+        var maxPx = (rawMax * scale).rounded(.up)
+        if maxPx - minPx > maxDim {
+            let clampedViewport = min(viewportPx, maxDim)
+            let budget = max(0, maxDim - clampedViewport)
+            let wantNeg = -minPx
+            let wantPos = max(0, maxPx - clampedViewport)
+            let neg = min(wantNeg, max((budget / 2).rounded(.down), budget - wantPos))
+            let pos = min(wantPos, budget - neg)
+            minPx = -neg.rounded(.down)
+            maxPx = clampedViewport + pos.rounded(.down)
+        }
+        return (Int(minPx), max(1, Int(maxPx - minPx)))
+    }
+
     static func rasterize(
         _ fragment: SVGBounds,
         scale: Double,
         currentColor: Color,
         contentSize: CGSize? = nil,
         stretches: Bool = false,
-        appliesRootOpacity: Bool = false
-    ) -> (bitmap: CGImage, hasImages: Bool)? {
+        appliesRootOpacity: Bool = false,
+        allowsOverflow: Bool = false
+    ) -> (bitmap: CGImage, hasImages: Bool, originOffset: CGPoint)? {
         let node = fragment.root
         let size = fragment.rootSize
-        guard node.tag == "svg", let context = makeContext(size, scaleX: scale, scaleY: scale) else {
+        guard node.tag == "svg", scale > 0, scale.isFinite, size.width > 0, size.height > 0 else {
             return nil
         }
-        if SVGViewBox.disablesRendering(node["viewBox"]) { return context.makeImage().map { ($0, false) } }
-        let resources = Resources(currentColor: currentColor)
-        let host = context.ctm
+        if SVGViewBox.disablesRendering(node["viewBox"]) {
+            guard let context = makeContext(size, scaleX: scale, scaleY: scale) else { return nil }
+            return context.makeImage().map { ($0, false, .zero) }
+        }
         // Without a viewBox a standalone image is scaled from its declared dimensions.
         let content = contentSize ?? size
         let declared = SVGViewBox(node["viewBox"])
         let viewBox = declared ?? SVGViewBox(x: 0, y: 0, width: content.width, height: content.height)
         guard viewBox.width > 0, viewBox.height > 0 else { return nil }
-        context.concatenate(
-            SVGImage.viewportTransform(
-                viewBox,
-                to: size,
-                preserveAspectRatio: declared == nil && stretches ? "none" : node["preserveAspectRatio"]
-            )
+        let viewportTransform = SVGImage.viewportTransform(
+            viewBox,
+            to: size,
+            preserveAspectRatio: declared == nil && stretches ? "none" : node["preserveAspectRatio"]
         )
+
+        var originOffset = CGPoint.zero
+        let context: CGContext?
+        let overflow =
+            allowsOverflow
+            ? Self.overflowVisibility(of: node, style: fragment.rootStyle)
+            : (x: false, y: false)
+        if overflow.x || overflow.y,
+            let painted = fragment.paintedBounds(in: viewportTransform, viewport: viewBox.size)
+        {
+            let xAxis =
+                overflow.x
+                ? expandedAxis(
+                    viewportExtent: size.width,
+                    paintedMin: painted.minX,
+                    paintedMax: painted.maxX,
+                    scale: scale
+                )
+                : (
+                    originPx: 0,
+                    pixelExtent: max(
+                        1,
+                        Int(
+                            min(
+                                (size.width * scale).rounded(.up),
+                                Double(DecodedImage.maximumTextureDimension)
+                            )
+                        )
+                    )
+                )
+            let yAxis =
+                overflow.y
+                ? expandedAxis(
+                    viewportExtent: size.height,
+                    paintedMin: painted.minY,
+                    paintedMax: painted.maxY,
+                    scale: scale
+                )
+                : (
+                    originPx: 0,
+                    pixelExtent: max(
+                        1,
+                        Int(
+                            min(
+                                (size.height * scale).rounded(.up),
+                                Double(DecodedImage.maximumTextureDimension)
+                            )
+                        )
+                    )
+                )
+            originOffset = CGPoint(x: Double(xAxis.originPx) / scale, y: Double(yAxis.originPx) / scale)
+            context = makeContext(
+                pixelWidth: xAxis.pixelExtent,
+                pixelHeight: yAxis.pixelExtent,
+                scaleX: scale,
+                scaleY: scale
+            )
+        } else {
+            context = makeContext(size, scaleX: scale, scaleY: scale)
+        }
+        guard let context else { return nil }
+        if originOffset != .zero {
+            context.translateBy(x: -originOffset.x, y: -originOffset.y)
+        }
+        let resources = Resources(currentColor: currentColor)
+        let host = context.ctm
+        context.concatenate(viewportTransform)
         let renderer = SVGRenderer(
             context: context,
             resources: resources,
@@ -73,7 +217,7 @@ struct SVGRenderer {
         var style = fragment.rootStyle
         if !appliesRootOpacity { style["opacity"] = nil }
         renderer.render(node, style: style)
-        return context.makeImage().map { ($0, resources.hasImages) }
+        return context.makeImage().map { ($0, resources.hasImages, originOffset) }
     }
 
     /// Rasterizes an inline SVG `<mask>` element into a mask bitmap whose alpha
@@ -186,7 +330,18 @@ struct SVGRenderer {
     /// the bitmap allocation rounds up, never the viewport for viewBox.
     private static func makeContext(_ size: CGSize, scaleX: Double, scaleY: Double) -> CGContext? {
         guard let width = Int(exactly: (size.width * scaleX).rounded(.up)), width > 0,
-            let height = Int(exactly: (size.height * scaleY).rounded(.up)), height > 0,
+            let height = Int(exactly: (size.height * scaleY).rounded(.up)), height > 0
+        else { return nil }
+        return makeContext(pixelWidth: width, pixelHeight: height, scaleX: scaleX, scaleY: scaleY)
+    }
+
+    private static func makeContext(
+        pixelWidth width: Int,
+        pixelHeight height: Int,
+        scaleX: Double,
+        scaleY: Double
+    ) -> CGContext? {
+        guard width > 0, height > 0,
             width <= Int.max / 4 / height,
             let space = CGColorSpace(name: CGColorSpace.sRGB),
             let context = CGContext(
@@ -642,7 +797,13 @@ extension Engine {
     /// Draws the contents of an `svg` box, which keeps the bitmap until its size changes.
     func rasterizeSVG(_ box: Box, size: CGSize, scale: Double) {
         let fragment = SVGBounds(box, size: size, in: nil, engine: self)
-        let result = SVGRenderer.rasterize(fragment, scale: scale, currentColor: box.color)
+        let result = SVGRenderer.rasterize(
+            fragment,
+            scale: scale,
+            currentColor: box.color,
+            allowsOverflow: true
+        )
+        SVGRenderer.recordOverflowOrigin(result?.originOffset ?? .zero, for: box)
         box.image = result.map { DecodedImage(bitmap: $0.bitmap, naturalSize: size) }
         box.dependsOnSVGImages = result?.hasImages == true
         box.dependsOnViewport = fragment.dependencies.usesViewport
