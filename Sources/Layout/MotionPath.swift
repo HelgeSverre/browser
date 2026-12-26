@@ -38,13 +38,37 @@ extension Box {
             sample = measure.point(at: effectiveDistance)
         case .ray(let degrees, let size, _, let position):
             let boxSize = bounds.size
-            let origin =
-                position?.resolve(in: boxSize, lengths: lengths)
-                ?? CGPoint(x: boxSize.width / 2, y: boxSize.height / 2)
+            let containingSize = CGSize(
+                width: ancestorContainerWidth ?? viewport.width,
+                height: ancestorContainerHeight ?? viewport.height
+            )
+            let resolvedOffsetPosition: CGPoint?
+            let rawOffsetPosition = self["offset-position"].trimmingCharacters(in: .whitespacesAndNewlines)
+            let offsetPositionLower = rawOffsetPosition.asciiLowercased
+            if !offsetPositionLower.isEmpty, offsetPositionLower != "normal",
+                offsetPositionLower != "auto",
+                let parsedPosition = CSSPosition(splitWhitespace(rawOffsetPosition))
+            {
+                resolvedOffsetPosition = parsedPosition.resolve(in: containingSize, lengths: lengths)
+            } else {
+                resolvedOffsetPosition = nil
+            }
+            let origin: CGPoint
+            let extentSize: CGSize
+            if let explicitOrigin = position?.resolve(in: containingSize, lengths: lengths) {
+                origin = explicitOrigin
+                extentSize = containingSize
+            } else if let offsetOrigin = resolvedOffsetPosition {
+                origin = offsetOrigin
+                extentSize = containingSize
+            } else {
+                origin = CGPoint(x: boxSize.width / 2, y: boxSize.height / 2)
+                extentSize = boxSize
+            }
             let radians = degrees * .pi / 180
             // CSS Motion Path 1 §2.1.2: 0deg points up (0, -1), rotating clockwise.
             let dir = SIMD2(sin(radians), -cos(radians))
-            let rayLength = Self.rayExtent(from: origin, direction: dir, size: size, in: boxSize)
+            let rayLength = Self.rayExtent(from: origin, direction: dir, size: size, in: extentSize)
             let distance = lengths.resolve(distanceText, basis: rayLength) ?? 0
             sample = (
                 CGPoint(x: origin.x + dir.x * distance, y: origin.y + dir.y * distance),

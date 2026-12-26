@@ -579,4 +579,101 @@ struct TransformAnimationTests {
         #expect(approx(mapped(composed, 10, 10), CGPoint(x: 50, y: 0)))
         #expect(approx(mapped(composed, 20, 10), CGPoint(x: 70, y: 0)))
     }
+
+    @Test func motionPathOffsetPositionSetsRayStartingOrigin() throws {
+        func transform(html: String = "<div class='target'></div>", css: String, parentCSS: String = "")
+            -> Transform3D?
+        {
+            let document = HTMLParser.parse(html)
+            let result = LayoutEngine.render(
+                document,
+                css: """
+                    body { margin: 0; }
+                    \(parentCSS)
+                    .target { width: 20px; height: 20px; background: red; \(css) }
+                    """,
+                viewport: CGSize(width: 200, height: 200)
+            )
+            return result.displayList.commands.compactMap { command -> Transform3D? in
+                if case .group(_, let effects, _) = command { return effects.transform }
+                return nil
+            }.first
+        }
+        func mapped(_ t: Transform3D, _ x: Double, _ y: Double) -> CGPoint {
+            t.project(CGPoint(x: x, y: y)) ?? .zero
+        }
+        func approx(_ a: CGPoint, _ b: CGPoint, tol: Double = 0.01) -> Bool {
+            abs(a.x - b.x) <= tol && abs(a.y - b.y) <= tol
+        }
+
+        // 1. offset-position sets ray() starting point; offset-distance moves along ray angle.
+        let atStart = try #require(
+            transform(
+                css:
+                    "offset-path: ray(90deg); offset-position: 20px 40px; offset-distance: 0px; offset-rotate: 0deg;"
+            )
+        )
+        #expect(approx(mapped(atStart, 10, 10), CGPoint(x: 20, y: 40)))
+
+        let moved = try #require(
+            transform(
+                css:
+                    "offset-path: ray(90deg); offset-position: 20px 40px; offset-distance: 30px; offset-rotate: 0deg;"
+            )
+        )
+        #expect(approx(mapped(moved, 10, 10), CGPoint(x: 50, y: 40)))
+
+        // 2. Explicit ray(... at <position>) overrides offset-position.
+        let overridden = try #require(
+            transform(
+                css:
+                    "offset-path: ray(90deg at 10px 10px); offset-position: 80px 80px; offset-distance: 25px; offset-rotate: 0deg;"
+            )
+        )
+        #expect(approx(mapped(overridden, 10, 10), CGPoint(x: 35, y: 10)))
+
+        // 3. offset-position: normal and auto fall back to box center (10, 10) for ray().
+        for value in ["normal", "auto"] {
+            let fallback = try #require(
+                transform(
+                    css:
+                        "offset-path: ray(90deg); offset-position: \(value); offset-distance: 30px; offset-rotate: 0deg;"
+                )
+            )
+            #expect(approx(mapped(fallback, 10, 10), CGPoint(x: 40, y: 10)), "\(value)")
+        }
+
+        // 4. Percentage offset-position resolves against containing block (viewport 200x200).
+        let percentViewport = try #require(
+            transform(
+                css:
+                    "offset-path: ray(90deg); offset-position: 50% 50%; offset-distance: 0px; offset-rotate: 0deg;"
+            )
+        )
+        #expect(approx(mapped(percentViewport, 10, 10), CGPoint(x: 100, y: 100)))
+
+        // Distance 100% resolves against containing block extent from (100, 100) to (200, 100).
+        let percentDistance = try #require(
+            transform(
+                css:
+                    "offset-path: ray(90deg); offset-position: 50% 50%; offset-distance: 100%; offset-rotate: 0deg;"
+            )
+        )
+        #expect(approx(mapped(percentDistance, 10, 10), CGPoint(x: 200, y: 100)))
+
+        // Percentage offset-position resolves against query container ancestor when present.
+        let percentContainer = try #require(
+            transform(
+                html: "<div class='cb'><div class='target'></div></div>",
+                css:
+                    "offset-path: ray(90deg); offset-position: 50% 50%; offset-distance: 0px; offset-rotate: 0deg;",
+                parentCSS: ".cb { container-type: size; width: 120px; height: 80px; }"
+            )
+        )
+        #expect(approx(mapped(percentContainer, 10, 10), CGPoint(x: 60, y: 40)))
+
+        // 5. offset-path: none ignores offset-position (no transform group emitted).
+        let nonePath = transform(css: "offset-path: none; offset-position: 20px 40px;")
+        #expect(nonePath == nil)
+    }
 }
