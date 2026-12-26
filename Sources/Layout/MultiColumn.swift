@@ -269,7 +269,9 @@ extension Engine {
                         marginTop: 0,
                         marginBottom: 0,
                         breakBefore: false,
-                        breakAfter: false
+                        breakAfter: false,
+                        orphans: fragmentationLineLimit("orphans", on: container),
+                        widows: fragmentationLineLimit("widows", on: container)
                     )
                 } else {
                     [
@@ -349,7 +351,9 @@ extension Engine {
                         marginTop: margin.top,
                         marginBottom: margin.bottom,
                         breakBefore: breakBefore,
-                        breakAfter: breakAfter
+                        breakAfter: breakAfter,
+                        orphans: fragmentationLineLimit("orphans", on: child),
+                        widows: fragmentationLineLimit("widows", on: child)
                     )
                 )
             } else {
@@ -532,6 +536,13 @@ extension Engine {
         return bands
     }
 
+    private func fragmentationLineLimit(_ property: String, on box: Box) -> Int {
+        guard let raw = box.style[property]?.trimmingCharacters(in: .whitespacesAndNewlines),
+            let value = Int(raw), value >= 1
+        else { return 2 }
+        return value
+    }
+
     private func sliceBands(
         _ bands: [(top: Double, bottom: Double)],
         childIndex: Int,
@@ -539,14 +550,43 @@ extension Engine {
         marginTop: Double,
         marginBottom: Double,
         breakBefore: Bool,
-        breakAfter: Bool
+        breakAfter: Bool,
+        orphans: Int,
+        widows: Int
     ) -> [ColumnSlice] {
+        let count = bands.count
+        guard count > 0 else { return [] }
+        let minOrphans = max(1, orphans)
+        let minWidows = max(1, widows)
+        // CSS Fragmentation §4.2: when a block has fewer lines than orphans + widows,
+        // keep it indivisible (overflow-safe comparison).
+        if minOrphans >= count || minWidows > count - minOrphans {
+            return [
+                ColumnSlice(
+                    childIndex: childIndex,
+                    sourceTop: 0,
+                    sourceBottom: totalHeight,
+                    marginTop: marginTop,
+                    marginBottom: marginBottom,
+                    breakBefore: breakBefore,
+                    breakAfter: breakAfter
+                )
+            ]
+        }
+        var groups: [Range<Int>] = [0..<minOrphans]
+        for index in minOrphans..<(count - minWidows) {
+            groups.append(index..<(index + 1))
+        }
+        groups.append((count - minWidows)..<count)
+
         var result: [ColumnSlice] = []
-        for index in bands.indices {
-            let isFirst = index == 0
-            let isLast = index == bands.count - 1
-            let top = isFirst ? 0 : (bands[index - 1].bottom + bands[index].top) / 2
-            let bottom = isLast ? totalHeight : (bands[index].bottom + bands[index + 1].top) / 2
+        result.reserveCapacity(groups.count)
+        for (groupIndex, range) in groups.enumerated() {
+            let isFirst = groupIndex == 0
+            let isLast = groupIndex == groups.count - 1
+            let top = isFirst ? 0 : (bands[range.lowerBound - 1].bottom + bands[range.lowerBound].top) / 2
+            let bottom =
+                isLast ? totalHeight : (bands[range.upperBound - 1].bottom + bands[range.upperBound].top) / 2
             result.append(
                 ColumnSlice(
                     childIndex: childIndex,
