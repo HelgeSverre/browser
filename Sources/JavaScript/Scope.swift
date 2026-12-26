@@ -431,7 +431,8 @@ final class JSScope {
 
     /// The private names of this record of a class body.
     var privateNames: [JSPrivateName] {
-        bindings.keys.compactMap { key in
+        guard bindings.holdsSymbol else { return [] }
+        return bindings.keys.compactMap { key in
             guard key.text.hasPrefix(JSIdentifier.privatePrefix),
                 case .symbol(let symbol)? = bindings[key.text]?.value
             else { return nil }

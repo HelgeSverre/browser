@@ -3201,7 +3201,7 @@ final class JSInterpreter {
             var enclosing = callerScope
             while let scope = enclosing {
                 if scope.object == nil {
-                    context.privateNames.formUnion(scope.privateNames.map { JSString($0.name) })
+                    for name in scope.privateNames { context.privateNames.insert(JSString(name.name)) }
                 }
                 enclosing = scope.parent
             }

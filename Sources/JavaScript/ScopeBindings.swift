@@ -340,6 +340,13 @@ struct JSBindings: ~Copyable {
         }
     }
 
+    /// Whether a short name has a symbol as its value.
+    var holdsSymbol: Bool {
+        guard let values else { return false }
+        for slot in 0..<Int(slotCount) { if case .symbol = values[slot].value { return true } }
+        return false
+    }
+
     /// Visits the storage of every value, that of removed names included.
     mutating func forEachStoredValue(_ body: (inout JSValue) -> Void) {
         if let values { for slot in 0..<Int(slotCount) { body(&values[slot].value) } }

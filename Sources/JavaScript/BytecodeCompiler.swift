@@ -1842,6 +1842,9 @@ struct JSBytecodeCompiler {
 
     /// Evaluates the receiver, the key and the start of the lookup of `super[key]`, in this order. The
     /// base goes into `base` if that is given, and the receiver into `receiver`.
+    ///
+    /// Out of line, because the callers handle every member, and few are of this kind.
+    @inline(never)
     private mutating func superReference(
         _ key: JSExpression,
         before sibling: JSExpression = .literal(.undefined),
@@ -1951,6 +1954,14 @@ struct JSBytecodeCompiler {
             assembler.emit(.getElement, .register(register), .register(object), .register(key))
         case .privateName(let object, let name):
             assembler.emit(.getPrivate, .register(register), .register(object), variable(name.name))
+        case .superNamed, .superElement: readSuper(reference, into: register)
+        }
+    }
+
+    /// The operands of an instruction are in an array on the heap where a function has too many of them.
+    @inline(never)
+    private mutating func readSuper(_ reference: Reference, into register: Int) {
+        switch reference {
         case .superNamed(let base, let receiver, let name, let packed):
             assembler.emit(
                 .getSuperNamed,
@@ -1968,6 +1979,7 @@ struct JSBytecodeCompiler {
                 .register(key),
                 .register(receiver)
             )
+        default: preconditionFailure("the member is not one of super")
         }
     }
 

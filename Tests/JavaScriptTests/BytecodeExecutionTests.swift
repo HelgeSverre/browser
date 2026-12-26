@@ -1292,7 +1292,7 @@ struct BytecodeExecutionTests {
             ),
             // A class is strict in a function that is not, and only the class.
             (
-                "const o = Object.freeze({a: 1}), r = []; for (let i = 0; i < 2; i++) { o.a = 2; try { (class { [(o.a = 3, 'k')]() {} }); } catch (e) { o.a = 4; r.push(e.name); } finally { o.a = 5; } try { (class extends (o.a = 3, Object) {}); } catch (e) { r.push(e.name); } o.a = 6; } return r.join() + o.a;",
+                "const o = Object.freeze({a: 1}), r = [], f = () => 1; for (let i = 0; i < 2; i++) { o.a = 2; try { (class { [(f(), o.a = 3, 'k')]() {} }); } catch (e) { o.a = 4; r.push(e.name); } finally { o.a = 5; } try { (class extends (o.a = 3, Object) {}); } catch (e) { r.push(e.name); } o.a = 6; } return r.join() + o.a;",
                 "TypeError,TypeError,TypeError,TypeError1"
             ),
             // A class that fails leaves the names around it as they were.
