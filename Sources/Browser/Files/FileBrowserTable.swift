@@ -40,6 +40,7 @@ final class FileBrowserTable: NSView, NSTableViewDataSource, NSTableViewDelegate
     var onPasteShortcut: (() -> Void)?
     var onRenameCommit: ((FileEntryRecord, String) -> Void)?
     var onDropFiles: ((_ targetFolder: URL?, _ urls: [URL], _ isCopy: Bool) -> Void)?
+    var onDragHoverChange: ((_ isActive: Bool, _ itemCount: Int, _ targetFolder: URL?) -> Void)?
     private(set) var editingRow: Int?
     private var highlightedDropRow: Int = -1
 
@@ -505,17 +506,32 @@ final class FileBrowserTable: NSView, NSTableViewDataSource, NSTableViewDelegate
         proposedRow row: Int,
         proposedDropOperation dropOperation: NSTableView.DropOperation
     ) -> NSDragOperation {
-        guard model.place != nil else { return [] }
+        guard let place = model.place else {
+            onDragHoverChange?(false, 0, nil)
+            return []
+        }
         let urls = FileMutationController.readFileURLs(from: info.draggingPasteboard)
-        guard !urls.isEmpty else { return [] }
+        guard !urls.isEmpty else {
+            onDragHoverChange?(false, 0, nil)
+            return []
+        }
+        if !place.isLocal && !model.verdict(for: .upload, on: nil).isUsable {
+            onDragHoverChange?(false, 0, nil)
+            return []
+        }
 
+        let targetFolder: URL?
         if dropOperation == .on, row >= 0, row < model.visibleCount, model.record(at: row).isFolder {
             setDropHighlight(row)
+            targetFolder = place.entryURL(for: model.record(at: row).entry, in: model.state.url)
         } else {
             tableView.setDropRow(-1, dropOperation: .on)
             setDropHighlight(-1)
+            targetFolder = nil
         }
+        onDragHoverChange?(true, urls.count, targetFolder)
 
+        if !place.isLocal { return .copy }
         let isOption = NSEvent.modifierFlags.contains(.option)
         if isOption { return .copy }
         let isCommand = NSEvent.modifierFlags.contains(.command)
@@ -530,10 +546,16 @@ final class FileBrowserTable: NSView, NSTableViewDataSource, NSTableViewDelegate
         row: Int,
         dropOperation: NSTableView.DropOperation
     ) -> Bool {
-        defer { setDropHighlight(-1) }
+        defer {
+            setDropHighlight(-1)
+            onDragHoverChange?(false, 0, nil)
+        }
         guard let place = model.place else { return false }
         let urls = FileMutationController.readFileURLs(from: info.draggingPasteboard)
         guard !urls.isEmpty else { return false }
+        if !place.isLocal && !model.verdict(for: .upload, on: nil).isUsable {
+            return false
+        }
 
         let targetFolder: URL?
         if dropOperation == .on, row >= 0, row < model.visibleCount, model.record(at: row).isFolder {
@@ -545,7 +567,9 @@ final class FileBrowserTable: NSView, NSTableViewDataSource, NSTableViewDelegate
         let isOption = NSEvent.modifierFlags.contains(.option)
         let isCommand = NSEvent.modifierFlags.contains(.command)
         let isCopy: Bool =
-            if isOption {
+            if !place.isLocal {
+                true
+            } else if isOption {
                 true
             } else if isCommand {
                 false
@@ -563,6 +587,7 @@ final class FileBrowserTable: NSView, NSTableViewDataSource, NSTableViewDelegate
         operation: NSDragOperation
     ) {
         setDropHighlight(-1)
+        onDragHoverChange?(false, 0, nil)
     }
 
     private func setDropHighlight(_ next: Int) {

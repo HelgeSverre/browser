@@ -39,6 +39,7 @@ final class FileBrowserView: KitView {
     private(set) var activeOverlay: NSView?
     private(set) var mutationController: FileMutationController?
     private let noticeBar = FileMutationNoticeBar()
+    private let dropOverlay = FileDropOverlayView()
     private var noticeDismissTask: Task<Void, Never>?
     private var pendingRenameName: Data?
     private let watcher = LocalDirectoryWatcher()
@@ -167,8 +168,16 @@ final class FileBrowserView: KitView {
         }
         table.onDropFiles = { [weak self] targetFolder, urls, isCopy in
             guard let self else { return }
+            self.setDropOverlayVisible(false)
             let destination = targetFolder ?? self.model.state.url
-            self.hooks.onDropInto?(destination, urls, isCopy)
+            if self.model.place?.isLocal == false, let onDropFiles = self.hooks.onDropFiles {
+                onDropFiles(destination, urls)
+            } else {
+                self.hooks.onDropInto?(destination, urls, isCopy)
+            }
+        }
+        table.onDragHoverChange = { [weak self] active, count, targetFolder in
+            self?.setDropOverlayVisible(active, itemCount: count, targetFolder: targetFolder)
         }
         addSubview(table)
 
@@ -179,6 +188,9 @@ final class FileBrowserView: KitView {
 
         detailsPanel.isHidden = true
         addSubview(detailsPanel)
+
+        dropOverlay.isHidden = true
+        addSubview(dropOverlay)
 
         noticeBar.isHidden = true
         noticeBar.onUndo = { [weak self] in
@@ -731,6 +743,14 @@ final class FileBrowserView: KitView {
                 return true
             }
         }
+        if chars == "u" && mods == [.command] {
+            if model.place?.isLocal == false, model.verdict(for: .upload, on: nil).isUsable,
+                let onUpload = hooks.onUploadFiles
+            {
+                onUpload(model.state.url)
+                return true
+            }
+        }
         if chars == "v" && mods == [.command] {
             if let onPaste = hooks.onPaste, model.place?.isLocal == true {
                 onPaste(model.state.url)
@@ -740,19 +760,64 @@ final class FileBrowserView: KitView {
         return super.performKeyEquivalent(with: event)
     }
 
-    // MARK: - Empty-state Drop Destination
+    // MARK: - Drop Destination & Overlay
+
+    func setDropOverlayVisible(_ visible: Bool, itemCount: Int = 1, targetFolder: URL? = nil) {
+        guard visible, let place = model.place else {
+            dropOverlay.isHidden = true
+            return
+        }
+        let destination = targetFolder ?? model.state.url
+        let folderName = FileMutationController.folderLabel(for: destination, place: place)
+        let noun = itemCount == 1 ? "item" : "items"
+        let verb = place.isLocal ? "Copy" : "Upload"
+        let icon: Icon = place.isLocal ? .moveFolder : .upload
+        dropOverlay.configure(
+            icon: icon,
+            message: "\(verb) \(itemCount) \(noun) to \(folderName)",
+            style: FileBrowserStyle(interfaceTheme)
+        )
+        dropOverlay.isHidden = false
+        needsLayout = true
+    }
+
+    var isDropOverlayVisible: Bool { !dropOverlay.isHidden }
+    var dropOverlayMessage: String { dropOverlay.message }
 
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        guard model.place != nil,
-            !FileMutationController.readFileURLs(from: sender.draggingPasteboard).isEmpty
-        else { return [] }
+        guard let place = model.place else { return [] }
+        let urls = FileMutationController.readFileURLs(from: sender.draggingPasteboard)
+        guard !urls.isEmpty else { return [] }
+        if !place.isLocal && !model.verdict(for: .upload, on: nil).isUsable {
+            return []
+        }
+        setDropOverlayVisible(true, itemCount: urls.count, targetFolder: model.state.url)
+        if !place.isLocal { return .copy }
         return NSEvent.modifierFlags.contains(.option) ? .copy : .move
     }
 
+    override func draggingExited(_ sender: (any NSDraggingInfo)?) {
+        setDropOverlayVisible(false)
+    }
+
+    override func draggingEnded(_ sender: any NSDraggingInfo) {
+        setDropOverlayVisible(false)
+    }
+
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
-        guard model.place != nil else { return false }
+        defer { setDropOverlayVisible(false) }
+        guard let place = model.place else { return false }
         let urls = FileMutationController.readFileURLs(from: sender.draggingPasteboard)
         guard !urls.isEmpty else { return false }
+        if !place.isLocal {
+            guard model.verdict(for: .upload, on: nil).isUsable else { return false }
+            if let onDropFiles = hooks.onDropFiles {
+                onDropFiles(model.state.url, urls)
+            } else {
+                hooks.onDropInto?(model.state.url, urls, true)
+            }
+            return true
+        }
         let isCopy =
             NSEvent.modifierFlags.contains(.option)
             || (!NSEvent.modifierFlags.contains(.command)
@@ -1098,10 +1163,7 @@ final class FileBrowserView: KitView {
 
     private func downloadSelected() {
         guard let place = model.place, place.offers.contains(.download) else { return }
-        let urls = table.selectedRecords.compactMap { record -> URL? in
-            guard record.entry.kind != .directory else { return nil }
-            return record.url
-        }
+        let urls = table.selectedRecords.map(\.url)
         guard !urls.isEmpty else { return }
         hooks.onDownload?(urls)
     }
@@ -1349,7 +1411,7 @@ final class FileBrowserView: KitView {
         }
 
         // Download (only when place offers .download)
-        if place.offers.contains(.download), selected.contains(where: { $0.entry.kind != .directory }) {
+        if place.offers.contains(.download) {
             let dlVerdict = single.map { model.verdict(for: .download, on: $0.entry) } ?? .allowed
             if dlVerdict.isShownInMenu {
                 let canDownload = dlVerdict.isUsable
@@ -1688,6 +1750,7 @@ final class FileBrowserView: KitView {
 
         table.frame = CGRect(x: 0, y: bodyTop, width: mainW, height: bodyHeight)
         stateView.frame = CGRect(x: 0, y: bodyTop, width: mainW, height: bodyHeight)
+        dropOverlay.frame = CGRect(x: 0, y: bodyTop, width: mainW, height: bodyHeight)
         if !detailsPanel.isHidden {
             detailsPanel.frame = CGRect(x: mainW, y: bodyTop, width: detailsW, height: bodyHeight)
         }
@@ -1803,8 +1866,98 @@ final class FileBrowserView: KitView {
         stateView.apply(style)
         detailsPanel.refresh()
         noticeBar.refreshStyle(style)
+        dropOverlay.apply(style)
         for button in actionButtons { button.apply(style) }
         updateFooterTexts()
+    }
+}
+
+@MainActor
+private final class FileDropOverlayView: NSView {
+    private let borderLayer = CALayer()
+    private let pill = NSView()
+    private let iconView = IconView(.upload, side: 16)
+    private let label = NSTextField(labelWithString: "")
+
+    private(set) var message = ""
+
+    override var isFlipped: Bool { true }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityIdentifier("file-drop-overlay")
+
+        borderLayer.borderWidth = 2
+        borderLayer.cornerRadius = 10
+        layer?.addSublayer(borderLayer)
+
+        pill.wantsLayer = true
+        pill.layer?.cornerRadius = 12
+        pill.layer?.borderWidth = 1
+        pill.layer?.shadowOpacity = 0.14
+        pill.layer?.shadowRadius = 16
+        pill.layer?.shadowOffset = CGSize(width: 0, height: -6)
+        addSubview(pill)
+
+        iconView.lineWidth = 2
+        pill.addSubview(iconView)
+
+        label.font = TextStyle.bodyStrong.font
+        label.lineBreakMode = .byTruncatingMiddle
+        label.setAccessibilityIdentifier("file-drop-overlay-label")
+        pill.addSubview(label)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    func configure(icon: Icon, message: String, style: FileBrowserStyle) {
+        iconView.icon = icon
+        self.message = message
+        label.stringValue = message
+        setAccessibilityLabel(message)
+        apply(style)
+        needsLayout = true
+    }
+
+    func apply(_ style: FileBrowserStyle) {
+        let wash = style.accent.nsColor.withAlphaComponent(0.08)
+        borderLayer.backgroundColor = wash.cgColor
+        borderLayer.borderColor = style.accent.cgColor
+        pill.layer?.backgroundColor = style.surface.cgColor
+        pill.layer?.borderColor = style.border.cgColor
+        pill.layer?.shadowColor = NSColor.black.cgColor
+        iconView.ink = style.accent
+        label.textColor = style.text.nsColor
+    }
+
+    override func layout() {
+        super.layout()
+        borderLayer.frame = bounds.insetBy(dx: 8, dy: 4)
+        let textW =
+            ceil(
+                label.sizeThatFits(NSSize(width: CGFloat.greatestFiniteMagnitude, height: 24)).width
+            ) + 6
+        let pillW = min(max(120, 18 + 16 + 10 + textW + 18), max(120, bounds.width - 48))
+        let pillH: CGFloat = 44
+        pill.frame = CGRect(
+            x: ((bounds.width - pillW) / 2).rounded(),
+            y: ((bounds.height - pillH) / 2).rounded(),
+            width: pillW,
+            height: pillH
+        )
+        iconView.frame = CGRect(x: 18, y: ((pillH - 16) / 2).rounded(), width: 16, height: 16)
+        let labelH = ceil(label.intrinsicContentSize.height)
+        label.frame = CGRect(
+            x: 44,
+            y: ((pillH - labelH) / 2).rounded(),
+            width: max(0, pillW - 60),
+            height: labelH
+        )
     }
 }
 
