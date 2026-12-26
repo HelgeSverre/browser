@@ -55,6 +55,62 @@ struct Raster {
             }
         }
     }
+
+    /// Converts premultiplied sRGB mask pixels to linear luminance multiplied by alpha
+    /// (CSS Masking 1 §7.8 / SVG Masking).
+    mutating func convertToLuminanceMask() {
+        func linearize(_ channel: Double) -> Double {
+            channel <= 0.04045 ? channel / 12.92 : pow((channel + 0.055) / 1.055, 2.4)
+        }
+        pixels.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) in
+            let samples = bytes.bindMemory(to: Pixel.self)
+            for index in samples.indices {
+                let pixel = samples[index]
+                let a = pixel.w
+                if a == 0 {
+                    samples[index] = Pixel(0, 0, 0, 0)
+                } else {
+                    let alpha = Double(a)
+                    let r = linearize(Double(pixel.x) / alpha)
+                    let g = linearize(Double(pixel.y) / alpha)
+                    let b = linearize(Double(pixel.z) / alpha)
+                    let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
+                    let masked = UInt8(
+                        min(255, max(0, (luminance * alpha).rounded(.toNearestOrAwayFromZero)))
+                    )
+                    samples[index] = Pixel(masked, masked, masked, masked)
+                }
+            }
+        }
+    }
+
+    /// Composites a source mask layer over this accumulated destination mask layer
+    /// per CSS Masking 1 §7.10 (`subtract` is Porter-Duff `source-out`).
+    mutating func compositeMask(_ source: Raster, using composite: MaskComposite) {
+        source.pixels.withUnsafeBytes { (srcBytes: UnsafeRawBufferPointer) in
+            pixels.withUnsafeMutableBytes { (dstBytes: UnsafeMutableRawBufferPointer) in
+                let src = srcBytes.bindMemory(to: Pixel.self)
+                let dst = dstBytes.bindMemory(to: Pixel.self)
+                for index in dst.indices {
+                    let s = Float(src[index].w) / 255
+                    let d = Float(dst[index].w) / 255
+                    let out: Float
+                    switch composite {
+                    case .add:
+                        out = s + d * (1 - s)
+                    case .subtract:
+                        out = s * (1 - d)
+                    case .intersect:
+                        out = s * d
+                    case .exclude:
+                        out = s * (1 - d) + d * (1 - s)
+                    }
+                    let byte = UInt8(min(255, max(0, (out * 255).rounded(.toNearestOrAwayFromZero))))
+                    dst[index] = Pixel(byte, byte, byte, byte)
+                }
+            }
+        }
+    }
 }
 
 extension GroupEffects {
