@@ -510,4 +510,179 @@ struct ScriptRTCRTPTests {
         #expect(throws: JSError.self) { try sender.replaceTrack(nil, kind: "video") }
         try sender.replaceTrack(nil, kind: nil)
     }
+
+    @Test func dtmfSenderSurfaceValidationAndNegotiatedState() async throws {
+        let page = Page(
+            html: """
+                <script>
+                (async () => {
+                  const errName = fn => {
+                    try { fn(); return "ok"; } catch (e) { return e.name; }
+                  };
+                  const pc = new RTCPeerConnection();
+                  const audioTx = pc.addTransceiver("audio", { direction: "sendonly" });
+                  const videoTx = pc.addTransceiver("video", { direction: "sendonly" });
+                  const dtmf = audioTx.sender.dtmf;
+                  const sameInstance = audioTx.sender.dtmf === dtmf;
+                  const videoNull = videoTx.sender.dtmf === null;
+                  const nonConstructible = errName(() => new RTCDTMFSender()) === "TypeError";
+                  const beforeNeg = !dtmf.canInsertDTMF
+                    && errName(() => dtmf.insertDTMF("123")) === "InvalidStateError";
+
+                  // Negotiate sendonly audio transceiver so canInsertDTMF becomes true.
+                  const answerer = new RTCPeerConnection();
+                  const offer = await pc.createOffer();
+                  await pc.setLocalDescription(offer);
+                  await answerer.setRemoteDescription(offer);
+                  const answer = await answerer.createAnswer();
+                  await answerer.setLocalDescription(answer);
+                  await pc.setRemoteDescription(answer);
+
+                  const afterNeg = dtmf.canInsertDTMF;
+                  const badChar = errName(() => dtmf.insertDTMF("12X")) === "InvalidCharacterError";
+                  dtmf.insertDTMF("1a#,");
+                  const normalized = dtmf.toneBuffer === "1A#,";
+                  dtmf.insertDTMF("");
+                  const cleared = dtmf.toneBuffer === "";
+
+                  const customEvent = new RTCDTMFToneChangeEvent("tonechange", { tone: "9" });
+                  const defaultEvent = new RTCDTMFToneChangeEvent("tonechange");
+                  const eventOk = customEvent instanceof Event
+                    && customEvent instanceof RTCDTMFToneChangeEvent
+                    && customEvent.tone === "9"
+                    && defaultEvent.tone === ""
+                    && !customEvent.bubbles
+                    && !customEvent.cancelable;
+
+                  audioTx.stop();
+                  const afterStop = !dtmf.canInsertDTMF
+                    && errName(() => dtmf.insertDTMF("1")) === "InvalidStateError";
+
+                  document.title = [
+                    dtmf instanceof RTCDTMFSender,
+                    dtmf instanceof EventTarget,
+                    sameInstance,
+                    videoNull,
+                    nonConstructible,
+                    beforeNeg,
+                    afterNeg,
+                    badChar,
+                    normalized,
+                    cleared,
+                    eventOk,
+                    afterStop,
+                  ].join(",");
+                  pc.close();
+                  answerer.close();
+                })();
+                </script>
+                """,
+            url: URL(string: "https://rtp.example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "true,true,true,true,true,true,true,true,true,true,true,true")
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func dtmfSenderClampsTimingFiresToneSequenceWithCommaPauseAndReplacesBuffer() throws {
+        final class ManualClock: @unchecked Sendable {
+            var current = ContinuousClock.now
+        }
+        let clock = ManualClock()
+        let context = JSContext()
+        let events = EventInterfaces(context: context)
+        let timers = ScriptTimers(now: { clock.current })
+        let dtmfArtifacts = ScriptRTCDTMFBindings.install(in: context, events: events)
+        defer {
+            timers.cancelAll()
+            context.invalidate()
+        }
+
+        let sender = ScriptRTCRtpSender(kind: "audio", trackObject: nil, streamObjects: [])
+        let receiver = ScriptRTCRtpReceiver(kind: "audio", trackObject: nil)
+        let transceiver = ScriptRTCRtpTransceiver(kind: "audio", sender: sender, receiver: receiver)
+        transceiver.updateNegotiated(mid: "0", currentDirection: "sendrecv")
+
+        let dtmf = ScriptRTCDTMFSender(
+            sender: sender,
+            context: context,
+            events: events,
+            timers: timers,
+            toneEventPrototype: dtmfArtifacts.toneEventPrototype,
+            toneSlot: dtmfArtifacts.toneSlot
+        )
+        let wrapper = context.makeHostObject(prototype: dtmfArtifacts.senderPrototype)
+        wrapper.hostState = dtmf
+        dtmf.wrapperObject = wrapper
+        sender.dtmfSender = dtmf
+
+        // Install JS ontonechange listener recording (tone, elapsedMs).
+        context.globalObject["dtmf"] = .object(wrapper)
+        try context.evaluate(
+            """
+            globalThis.tones = [];
+            dtmf.ontonechange = e => { globalThis.tones.push(e.tone); };
+            """
+        )
+
+        func advance(by duration: Duration) throws {
+            clock.current += duration
+            while let next = timers.nextDeadline, next <= clock.current {
+                try timers.runNext(in: context)
+            }
+        }
+        func recordedTones() throws -> String {
+            guard case .string(let value) = try context.evaluate("globalThis.tones.join('|')") else {
+                return ""
+            }
+            return value.text
+        }
+
+        // Clamping: duration clamped to [40, 6000], interToneGap clamped to >= 30.
+        try dtmf.insertDTMF("1", duration: 10, interToneGap: 5)
+        #expect(dtmf.lastDurationMs == 40)
+        #expect(dtmf.lastInterToneGapMs == 30)
+        try dtmf.insertDTMF("1,b", duration: 99_999, interToneGap: 10)
+        #expect(dtmf.lastDurationMs == 6000)
+        #expect(dtmf.lastInterToneGapMs == 30)
+        #expect(dtmf.toneBuffer == "1,B")
+
+        // Play "1" at t=0, pause 2000ms for ",", play "B", then final "".
+        try advance(by: .zero)
+        #expect(try recordedTones() == "1")
+        #expect(dtmf.toneBuffer == ",B")
+
+        // After 6030ms (duration + gap), "," is dequeued (2000ms pause, no tonechange emitted).
+        try advance(by: .milliseconds(6029))
+        #expect(try recordedTones() == "1")
+        try advance(by: .milliseconds(1))
+        #expect(try recordedTones() == "1")
+        #expect(dtmf.toneBuffer == "B")
+
+        // After 1999ms, still pausing; at 2000ms, "B" fires.
+        try advance(by: .milliseconds(1999))
+        #expect(try recordedTones() == "1")
+        try advance(by: .milliseconds(1))
+        #expect(try recordedTones() == "1|B")
+        #expect(dtmf.toneBuffer == "")
+
+        // Final empty tonechange fires after duration + gap.
+        try advance(by: .milliseconds(6030))
+        #expect(try recordedTones() == "1|B|")
+
+        // Replacing toneBuffer mid-playout cancels old sequence.
+        try context.evaluate("globalThis.tones = [];")
+        try dtmf.insertDTMF("123", duration: 50, interToneGap: 50)
+        try advance(by: .zero)
+        #expect(try recordedTones() == "1")
+        try dtmf.insertDTMF("9", duration: 40, interToneGap: 30)
+        try advance(by: .zero)
+        #expect(try recordedTones() == "1|9")
+        try advance(by: .milliseconds(70))
+        #expect(try recordedTones() == "1|9|")
+        // Old pending timer from "123" must not fire.
+        try advance(by: .milliseconds(500))
+        #expect(try recordedTones() == "1|9|")
+    }
 }
