@@ -272,13 +272,22 @@ enum FileFolderChip: Equatable, Sendable {
 struct FileCapabilityRow: Equatable, Sendable {
     let label: String
     let verdict: FileActionVerdict
+    let detail: String?
+
+    init(label: String, verdict: FileActionVerdict, detail: String? = nil) {
+        self.label = label
+        self.verdict = verdict
+        self.detail = detail
+    }
 
     var accessibilityValue: String {
         switch verdict {
-        case .allowed: "Allowed"
-        case .unknown: "Unknown"
-        case .refused: "Not allowed"
-        case .notPossible: ""
+        case .allowed: return "Allowed"
+        case .unknown: return "Unknown"
+        case .refused:
+            if let detail, !detail.isEmpty { return "Not allowed: \(detail)" }
+            return "Not allowed"
+        case .notPossible: return ""
         }
     }
 }
@@ -323,6 +332,8 @@ struct FileBrowserActionHooks {
     var onReadLink: ((URL) async -> Data?)?
     /// Refresh a local folder in place (e.g. from `LocalDirectoryWatcher`) without full tab reload.
     var onLiveRefresh: ((URL) async -> FileListing?)?
+    /// Loads cached session refusals for a folder after a server refuses an action.
+    var onLoadRefusals: ((URL) async -> [FileAction: String])?
 
     // Extension hooks for #2078 (local mutations) and #2079 (remote mutations)
     var onNewFolder: ((URL) -> Void)?
@@ -779,6 +790,30 @@ struct FileBrowserModel: Sendable {
         return .unknown
     }
 
+    /// Returns the server's exact refusal words when `action` was refused by a server, or `nil`
+    /// for permission/disk/macOS verdicts that should display a generic label.
+    func serverRefusalText(for action: FileAction, on entry: FileListing.Entry? = nil) -> String? {
+        if let message = refusals.refusal(for: action, in: state.url, entryName: entry?.name),
+            !message.isEmpty
+        {
+            return message
+        }
+        guard let mapped = Self.fileActions(for: action, isFolderScope: entry == nil) else {
+            return nil
+        }
+        let access = entry?.access ?? listing?.access ?? .unknown
+        if case .server(let text) = access.refusal(for: mapped), !text.isEmpty {
+            return text
+        }
+        return nil
+    }
+
+    /// Trailing menu label for a refused action: shows the server's exact words when a server
+    /// refused it, and `"Not allowed"` otherwise.
+    func refusedTrailingText(for action: FileAction, on entry: FileListing.Entry? = nil) -> String {
+        serverRefusalText(for: action, on: entry) ?? "Not allowed"
+    }
+
     private static func fileActions(for action: FileAction, isFolderScope: Bool) -> FileActions? {
         switch action {
         case .open, .download: .open
@@ -1026,35 +1061,75 @@ struct FileBrowserModel: Sendable {
         let openLabel = entry.kind == .directory ? "Open" : "Open and download"
         let openVerdict = verdict(for: .open, on: entry)
         if openVerdict.isShownInDetails {
-            rows.append(FileCapabilityRow(label: openLabel, verdict: openVerdict))
+            rows.append(
+                FileCapabilityRow(
+                    label: openLabel,
+                    verdict: openVerdict,
+                    detail: serverRefusalText(for: .open, on: entry)
+                )
+            )
         }
 
         if entry.kind != .directory {
             let replaceVerdict = itemReplaceVerdict(for: entry)
             if replaceVerdict.isShownInDetails {
-                rows.append(FileCapabilityRow(label: "Replace", verdict: replaceVerdict))
+                let detail: String? =
+                    if let msg = refusals.refusal(for: .upload, in: state.url, entryName: entry.name),
+                        !msg.isEmpty
+                    {
+                        msg
+                    } else if case .server(let msg) = entry.access.refusal(for: .replace), !msg.isEmpty {
+                        msg
+                    } else {
+                        nil
+                    }
+                rows.append(FileCapabilityRow(label: "Replace", verdict: replaceVerdict, detail: detail))
             }
         }
 
         let renameVerdict = verdict(for: .rename, on: entry)
         if renameVerdict.isShownInDetails {
             let label = place.offers.contains(.reportAccess) ? "Rename" : "Rename and move"
-            rows.append(FileCapabilityRow(label: label, verdict: renameVerdict))
+            rows.append(
+                FileCapabilityRow(
+                    label: label,
+                    verdict: renameVerdict,
+                    detail: serverRefusalText(for: .rename, on: entry)
+                )
+            )
         }
 
         let deleteVerdict = verdict(for: .delete, on: entry)
         if deleteVerdict.isShownInDetails {
-            rows.append(FileCapabilityRow(label: "Delete", verdict: deleteVerdict))
+            rows.append(
+                FileCapabilityRow(
+                    label: "Delete",
+                    verdict: deleteVerdict,
+                    detail: serverRefusalText(for: .delete, on: entry)
+                )
+            )
         }
 
         if place.offers.contains(.reportAccess) {
             let uploadVerdict = verdict(for: .upload, on: nil)
             if uploadVerdict.isShownInDetails {
-                rows.append(FileCapabilityRow(label: "Upload to this folder", verdict: uploadVerdict))
+                rows.append(
+                    FileCapabilityRow(
+                        label: "Upload to this folder",
+                        verdict: uploadVerdict,
+                        detail: serverRefusalText(for: .upload, on: nil)
+                    )
+                )
             }
             let newFolderVerdict = verdict(for: .newFolder, on: nil)
             if newFolderVerdict.isShownInDetails {
-                rows.append(FileCapabilityRow(label: "Create folders here", verdict: newFolderVerdict))
+                rows.append(
+                    FileCapabilityRow(
+                        label: "Create folders here",
+                        verdict: newFolderVerdict,
+                        detail: serverRefusalText(for: .newFolder, on: nil)
+                    )
+                )
             }
         }
 

@@ -333,17 +333,30 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
         if let folder = tab.folder {
             internalViews.removeValue(forKey: tab.id)?.removeFromSuperview()
             if let existing = fileViews[tab.id] {
+                let previousIsLocal = existing.model.place?.isLocal
                 if existing.lastFolderGeneration != tab.folderGeneration {
                     existing.lastFolderGeneration = tab.folderGeneration
                     existing.cancelSearch()
                 }
                 existing.update(state: folder)
                 if let backend = tab.makeFileMutationBackend(for: folder.place) {
-                    if existing.mutationController == nil {
+                    if existing.mutationController == nil
+                        || previousIsLocal != folder.place?.isLocal
+                    {
                         existing.attachMutationController(FileMutationController(backend: backend))
+                    } else {
+                        existing.mutationController?.place = folder.place
                     }
                 } else if existing.mutationController != nil {
                     existing.detachMutationController()
+                }
+                if folder.place?.isLocal == false {
+                    Task { @MainActor [weak tab, weak existing] in
+                        guard let tab, let existing else { return }
+                        let refusals = await tab.fileServerRefusals(for: folder.url)
+                        guard existing.model.state.url == folder.url else { return }
+                        existing.applySessionRefusals(refusals)
+                    }
                 }
             } else {
                 let view = makeFileBrowserView(for: tab, state: folder)
@@ -411,14 +424,33 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
         view.hooks.onReadLink = { [weak tab] url in
             await tab?.readLinkTarget(for: url)
         }
-        view.hooks.onLiveRefresh = { [weak tab] url in
-            await tab?.refreshLocalFolderInPlace(url)
+        view.hooks.onLiveRefresh = { [weak tab, weak view] url in
+            guard let tab else { return nil }
+            let listing = await tab.refreshLocalFolderInPlace(url)
+            if !url.isFileURL, let view {
+                let refusals = await tab.fileServerRefusals(for: url)
+                if view.model.state.url == url {
+                    view.applySessionRefusals(refusals)
+                }
+            }
+            return listing
+        }
+        view.hooks.onLoadRefusals = { [weak tab] url in
+            await tab?.fileServerRefusals(for: url) ?? [:]
         }
         view.hooks.onStartRecursiveSearch = { [weak tab] url, query in
             tab?.startFolderSearch(in: url, query: query) ?? AsyncStream { $0.finish() }
         }
         if let backend = tab.makeFileMutationBackend(for: state.place) {
             view.attachMutationController(FileMutationController(backend: backend))
+        }
+        if state.place?.isLocal == false {
+            Task { @MainActor [weak tab, weak view] in
+                guard let tab, let view else { return }
+                let refusals = await tab.fileServerRefusals(for: state.url)
+                guard view.model.state.url == state.url else { return }
+                view.applySessionRefusals(refusals)
+            }
         }
         return view
     }

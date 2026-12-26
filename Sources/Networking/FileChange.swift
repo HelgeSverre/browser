@@ -184,6 +184,13 @@ package protocol FileMutationBackend: Sendable {
     func listSubfolders(in url: URL) async -> [URL]
     func entry(at url: URL) async -> FileListing.Entry?
     func stamp(at url: URL) async -> FileStamp?
+    /// Permanently deletes `items` with cooperative stop and progress reporting.
+    /// Returns `nil` when the backend prefers per-item `.delete` calls.
+    func deleteItems(
+        _ items: [URL],
+        stopToken: RemoteOperationStopToken?,
+        onProgress: (@Sendable (RemoteDeleteProgress) -> Void)?
+    ) async -> RemoteDeleteReport?
 }
 
 extension FileMutationBackend {
@@ -192,4 +199,9 @@ extension FileMutationBackend {
     package func listSubfolders(in url: URL) async -> [URL] { [] }
     package func entry(at url: URL) async -> FileListing.Entry? { nil }
     package func stamp(at url: URL) async -> FileStamp? { nil }
+    package func deleteItems(
+        _ items: [URL],
+        stopToken: RemoteOperationStopToken?,
+        onProgress: (@Sendable (RemoteDeleteProgress) -> Void)?
+    ) async -> RemoteDeleteReport? { nil }
 }
