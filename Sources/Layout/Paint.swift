@@ -175,11 +175,12 @@ final class PaintPass {
         self.selection = selection
         self.controlSelectionPalette = controlSelectionPalette
         self.observesGeometry = observesGeometry
-        // Fixed and sticky boxes do not follow the document translation. Selection
-        // and full-page captures can also change what a line paints.
+        // Fixed, sticky, and content-visibility: auto boxes can change geometry or
+        // skipped subtrees across scroll positions. Selection and full-page captures
+        // can also change what a line paints.
         let canReuse =
-            !engine.hasFixedBoxes && engine.sticky?.followsPage != true && selection == nil
-            && canvasHeight == nil
+            !engine.hasFixedBoxes && !engine.hasAutoContentVisibility && engine.sticky?.followsPage != true
+            && selection == nil && canvasHeight == nil
         let retained =
             canReuse
             ? engine.scrollGeometry.flatMap {

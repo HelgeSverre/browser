@@ -320,7 +320,9 @@ final class Box {
     var ignoresContentHeight = false
     var flowOffsetY = 0.0
     let overflow: Overflow
-    let containment: SizeContainment
+    let baseContainment: SizeContainment
+    let contentVisibility: ContentVisibility
+    var isAutoSkipped = false
     var overflowExtent = CGSize.zero
     /// How far lines that start at the right edge continue past the left one.
     var startOverflow = 0.0
@@ -765,7 +767,14 @@ final class Box {
         hasImageSize = node.tag == "img" && (aspectRatio.value != nil || node.setsSize(in: computed))
         self.style = computed
         overflow = Overflow(style: computed, node: node)
-        containment = SizeContainment(style: computed, display: display, isGenerated: isGenerated)
+        baseContainment = SizeContainment(style: computed, display: display, isGenerated: isGenerated)
+        contentVisibility = ContentVisibility(computed["content-visibility"])
+        if ContentVisibility.applies(display: Display(display), isGenerated: isGenerated)
+            && contentVisibility == .auto
+        {
+            isAutoSkipped = engine.initialAutoSkipped(for: node)
+            engine.hasAutoContentVisibility = true
+        }
         color = parseColor(style["color"] ?? "") ?? parent?.color ?? Color(0, 0, 0, 1)
         let linkHref =
             node.namespace == .svg ? node.svgReference : (node.namespace == .html ? node["href"] : nil)
@@ -1142,6 +1151,10 @@ final class Engine {
     var hasFixedBoxes = false
     var hasAbsoluteBoxes = false
     var hasStickyBoxes = false
+    var hasAutoContentVisibility = false
+    var lastRememberedSizes: [ObjectIdentifier: CGSize] = [:]
+    var autoSkippedNodes: [ObjectIdentifier: Bool] = [:]
+    var lastContentVisibilityScroll = 0.0
     private(set) var sticky: StickyLayout?
     /// Set for any style that can take a box out of the normal paint order.
     var hasPositionedBoxes = false
@@ -1320,6 +1333,7 @@ final class Engine {
             hasFixedBoxes = false
             hasAbsoluteBoxes = false
             hasStickyBoxes = false
+            hasAutoContentVisibility = false
             hasPositionedBoxes = false
         }
         let cascaded = cascadedStyle(for: node, parent: parent, siblings: siblings)
@@ -2039,6 +2053,14 @@ final class Engine {
         discardOtherContainerContents()
         timeline?.update(root, sheet: sheet, viewport: viewport, fonts: fonts)
         relayoutForAnimation(root)
+        if hasAutoContentVisibility {
+            _ = updateContentVisibility(
+                for: root,
+                scroll: lastContentVisibilityScroll,
+                canvasHeight: nil,
+                selection: nil
+            )
+        }
     }
 
     func relayoutForAnimation(_ root: Box) {
@@ -2064,6 +2086,7 @@ final class Engine {
         // Flex and grid can measure an item several times. Clamp positions only
         // against the final geometry, never against a speculative measurement.
         root.resolveOverflow(offsets: scrollOffsets)
+        recordLastRememberedSizes(in: root)
         sticky = hasStickyBoxes ? StickyLayout(in: root, viewport: viewport) : nil
         timeline?.updateReferenceBoxes(root)
         requestPendingFonts()

@@ -41,6 +41,7 @@ final class SelectionPaint {
     private let rectsByContainer: [ObjectIdentifier: [Int: [CGRect]]]
     private let customLayers: [CustomLayer]
     private let highlightedContainers: Set<ObjectIdentifier>
+    let selectedNodeIDs: Set<ObjectIdentifier>
     private let palette: SelectionPalette
     private let engine: Engine
     private var styles: [ObjectIdentifier: Style] = [:]
@@ -48,20 +49,27 @@ final class SelectionPaint {
     init(
         _ fragments: [TextSelectionFragment],
         customHighlights: [CustomLayer] = [],
+        selectedNodes: Set<ObjectIdentifier> = [],
         palette: SelectionPalette,
         engine: Engine
     ) {
         var rects: [ObjectIdentifier: [Int: [CGRect]]] = [:]
+        var allSelectedNodes = selectedNodes
         for fragment in fragments {
             rects[fragment.container, default: [:]][fragment.runIndex, default: []].append(fragment.rect)
+            allSelectedNodes.insert(fragment.node)
+            allSelectedNodes.insert(fragment.sourceNode)
+            allSelectedNodes.insert(fragment.container)
         }
         rectsByContainer = rects
         customLayers = customHighlights
         var containers = Set(rects.keys)
         for layer in customHighlights {
             containers.formUnion(layer.rectsByContainer.keys)
+            allSelectedNodes.formUnion(layer.rectsByContainer.keys)
         }
         highlightedContainers = containers
+        selectedNodeIDs = allSelectedNodes
         self.palette = palette
         self.engine = engine
     }
