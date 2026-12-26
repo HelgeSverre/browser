@@ -311,4 +311,210 @@ struct ScrollSnapTests {
                 == 180
         )
     }
+
+    @Test("RTL horizontal scroll-snap aligns start/center/end in signed negative scroll ranges")
+    func rtlHorizontalScrollSnapAndSignedRanges() throws {
+        let (document, layout) = makeLayout(
+            """
+            <div id="scroller">
+              <div id="track">
+                <div id="c1"></div>
+                <div id="c2"></div>
+                <div id="c3"></div>
+              </div>
+            </div>
+            """,
+            css: """
+                body { margin: 0 }
+                #scroller {
+                  width: 200px;
+                  height: 100px;
+                  overflow-x: auto;
+                  direction: rtl;
+                  scroll-snap-type: x mandatory;
+                }
+                #track { display: flex; width: 450px; height: 100px }
+                #c1, #c2, #c3 { flex: 0 0 150px; height: 100px }
+                #c1 { scroll-snap-align: start }
+                #c2 { scroll-snap-align: center }
+                #c3 { scroll-snap-align: end }
+                """
+        )
+        let scroller = try #require(document.descendants.first { $0["id"] == "scroller" })
+        let port = CGSize(width: 200, height: 100)
+        // RTL track [0..450] with port 200 has scrollOrigin.x = 250, scrollLimit.x = -250.
+        // c1=[300..450] start(right->right) = (450-200)-250 = 0
+        // c2=[150..300] center = (225-100)-250 = -125
+        // c3=[0..150]   end(left->left) = (0-0)-250 = -250
+        #expect(
+            layout.snappedScrollOffset(
+                for: scroller,
+                from: .zero,
+                proposed: CGPoint(x: -40, y: 0),
+                maxOffset: CGPoint(x: -250, y: 0),
+                portSize: port
+            ).x == 0
+        )
+        #expect(
+            layout.snappedScrollOffset(
+                for: scroller,
+                from: .zero,
+                proposed: CGPoint(x: -110, y: 0),
+                maxOffset: CGPoint(x: -250, y: 0),
+                portSize: port
+            ).x == -125
+        )
+        #expect(
+            layout.snappedScrollOffset(
+                for: scroller,
+                from: .zero,
+                proposed: CGPoint(x: -210, y: 0),
+                maxOffset: CGPoint(x: -250, y: 0),
+                portSize: port
+            ).x == -250
+        )
+        // Positive magnitude maxOffset (as passed by ClientGeometry) still snaps within box.scrollLimit [-250, 0].
+        #expect(
+            layout.snappedScrollOffset(
+                for: scroller,
+                from: .zero,
+                proposed: CGPoint(x: -110, y: 0),
+                maxOffset: CGPoint(x: 250, y: 0),
+                portSize: port
+            ).x == -125
+        )
+        // Out-of-range proposed offsets clamp to [-250, 0].
+        #expect(
+            layout.snappedScrollOffset(
+                for: scroller,
+                from: .zero,
+                proposed: CGPoint(x: -999, y: 0),
+                maxOffset: CGPoint(x: -250, y: 0),
+                portSize: port
+            ).x == -250
+        )
+    }
+
+    @Test("RTL scroll-padding, scroll-margin, and scroll-snap-stop: always work across negative ranges")
+    func rtlScrollPaddingAndSnapStopAlways() throws {
+        let (document, layout) = makeLayout(
+            """
+            <div id="padded">
+              <div class="track">
+                <div id="p1"></div>
+                <div id="p2"></div>
+                <div id="p3"></div>
+              </div>
+            </div>
+            <div id="stops">
+              <div class="track">
+                <div id="s0"></div>
+                <div id="s1"></div>
+                <div id="s2"></div>
+              </div>
+            </div>
+            """,
+            css: """
+                body { margin: 0 }
+                #padded, #stops {
+                  width: 200px;
+                  height: 80px;
+                  overflow-x: auto;
+                  direction: rtl;
+                  scroll-snap-type: x mandatory;
+                }
+                #padded { scroll-padding-right: 20px; scroll-padding-left: 15px }
+                .track { display: flex; width: 600px; height: 80px }
+                .track > div { flex: 0 0 200px; height: 80px }
+                #p1 { scroll-snap-align: start }
+                #p2 { scroll-snap-align: start; scroll-margin-right: 10px }
+                #p3 { scroll-snap-align: end }
+                #s0, #s1, #s2 { scroll-snap-align: start }
+                #s1 { scroll-snap-stop: always }
+                """
+        )
+        let padded = try #require(document.descendants.first { $0["id"] == "padded" })
+        let stops = try #require(document.descendants.first { $0["id"] == "stops" })
+        let port = CGSize(width: 200, height: 80)
+        // Track [0..600], port 200 -> scrollOrigin.x = 400, scrollLimit.x = -400.
+        // #p2 is [200..400], scroll-margin-right=10 -> area.maxX=410; scroll-padding-right=20 -> port.maxX=180.
+        // Target = (410 - 180) - 400 = -170.
+        #expect(
+            layout.snappedScrollOffset(
+                for: padded,
+                from: .zero,
+                proposed: CGPoint(x: -160, y: 0),
+                maxOffset: CGPoint(x: -400, y: 0),
+                portSize: port
+            ).x == -170
+        )
+        // #p3 is [0..200], end (left->left): area.minX=0, port.minX=15 -> (0 - 15) - 400 = -415 -> clamped to -400.
+        #expect(
+            layout.snappedScrollOffset(
+                for: padded,
+                from: .zero,
+                proposed: CGPoint(x: -350, y: 0),
+                maxOffset: CGPoint(x: -400, y: 0),
+                portSize: port
+            ).x == -400
+        )
+
+        // scroll-snap-stop: always at #s1 (-200) stops traversal in both directions across [-400, 0].
+        #expect(
+            layout.snappedScrollOffset(
+                for: stops,
+                from: .zero,
+                proposed: CGPoint(x: -400, y: 0),
+                maxOffset: CGPoint(x: -400, y: 0),
+                portSize: port
+            ).x == -200
+        )
+        #expect(
+            layout.snappedScrollOffset(
+                for: stops,
+                from: CGPoint(x: -400, y: 0),
+                proposed: .zero,
+                maxOffset: CGPoint(x: -400, y: 0),
+                portSize: port
+            ).x == -200
+        )
+
+        // Direct unit check for proximity & tie-breaking in negative ranges.
+        let negTargets = [
+            ScrollSnapTarget(offset: -200, always: false),
+            ScrollSnapTarget(offset: 0, always: false),
+        ]
+        // Exact midpoint -100 breaks tie toward scroll origin (0).
+        #expect(
+            ScrollSnap.snapAxis(
+                targets: negTargets,
+                from: 0,
+                proposed: -100,
+                maxOffset: -200,
+                portSize: 200,
+                strictness: .mandatory
+            ) == 0
+        )
+        // Proximity (threshold 60px) snaps -150 to -200, leaves -100 unchanged.
+        #expect(
+            ScrollSnap.snapAxis(
+                targets: negTargets,
+                from: 0,
+                proposed: -150,
+                maxOffset: -200,
+                portSize: 200,
+                strictness: .proximity
+            ) == -200
+        )
+        #expect(
+            ScrollSnap.snapAxis(
+                targets: negTargets,
+                from: 0,
+                proposed: -100,
+                maxOffset: -200,
+                portSize: 200,
+                strictness: .proximity
+            ) == -100
+        )
+    }
 }

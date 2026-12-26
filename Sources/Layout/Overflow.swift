@@ -336,7 +336,7 @@ extension Box {
 
     // CSSOM offsets start at zero even when an axis starts at the far edge.
     // Keep them signed in the document store and translate only when positioning content.
-    private var scrollOrigin: CGPoint {
+    var scrollOrigin: CGPoint {
         guard overflowExtent != .zero, isScrollContainer else { return .zero }
         let rtl = directionKind.isRTL
         let mode = writingModeKind
@@ -348,7 +348,7 @@ extension Box {
 
     /// The far edge of each signed scroll range. Fractional overflow may
     /// leave no movement at all after snapping to the backing pixel grid.
-    fileprivate var scrollLimit: CGPoint {
+    var scrollLimit: CGPoint {
         guard scrollableExtent != .zero else { return .zero }
         var origin = scrollOrigin
         origin.x += reachableStartOverflow
