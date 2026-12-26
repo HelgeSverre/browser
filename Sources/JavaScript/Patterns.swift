@@ -175,54 +175,52 @@ extension JSInterpreter {
         return createAsyncFromSyncIterator(try getIterator(value))
     }
 
+    /// The same without a record. For a synchronous source the object has the iterator behind it, and
+    /// there is no `next` method.
+    func openAsyncIterator(_ value: JSValue) throws -> (iterator: JSObject, next: JSValue) {
+        if let method = try getMethod(value, .symbol(symbols.asyncIterator)) {
+            let record = try getIterator(value, method: method)
+            return (record.iterator, record.next)
+        }
+        let source = makeObject(prototype: nil)
+        source.synchronousIterator = try getIterator(value)
+        return (source, .undefined)
+    }
+
     /// AsyncFromSyncIteratorContinuation awaits the value even for a final result.
     /// Only a failed non-final yield closes the underlying synchronous iterator.
-    private func asyncFromSync(
+    func asyncFromSync(
         _ record: JSIteratorRecord,
         operation: JSIteratorOperation,
         arguments: [JSValue]
     ) throws -> JSValue {
-        let capability = newPromiseCapability()
+        let promise = makePromise()
         do {
             guard let result = try invokeIterator(record, operation: operation, arguments: arguments) else {
                 if operation == .throw {
                     try iteratorClose(record)
                     throw JSError.type("delegate has no throw method")
                 }
-                try resolvePromise(capability.promise, with: iteratorResult(arguments.at(0), done: true))
-                return .object(capability.promise)
+                try resolvePromise(promise, with: iteratorResult(arguments.at(0), done: true))
+                return .object(promise)
             }
             guard case .object(let object) = result else {
                 throw JSError.type("an iterator result must be an object")
             }
             let done = JSInterpreter.toBoolean(try get(object, "done"))
             let value = try get(object, "value")
-            let unwrap = makeBuiltin("", 1) { interpreter, _, arguments, _ in
-                interpreter.iteratorResult(arguments.at(0), done: done)
-            }
-            let wrapper: JSObject
-            var onRejected: JSValue = .undefined
-            if !done && operation != .return {
-                wrapper = try closingOnThrow(record) { try promiseResolve(value) }
-                let close = makeBuiltin("", 1, capturing: record) { record, interpreter, arguments in
-                    try interpreter.iteratorClose(record, afterThrow: true)
-                    throw JSThrow(value: arguments.at(0))
-                }
-                onRejected = .object(close)
+            let closes = !done && operation != .return
+            let step = JSUnwrappedStep(promise: promise, isDone: done, iterator: closes ? record : nil)
+            if closes {
+                try closingOnThrow(record) { try react(to: value, .unwrap(step)) }
             } else {
-                wrapper = try promiseResolve(value)
+                try react(to: value, .unwrap(step))
             }
-            try performPromiseThen(
-                wrapper,
-                onFulfilled: .object(unwrap),
-                onRejected: onRejected,
-                capability: capability
-            )
         } catch {
             guard let reason = catchValue(for: error) else { throw error }
-            try rejectPromise(capability.promise, reason: reason)
+            try rejectPromise(promise, reason: reason)
         }
-        return .object(capability.promise)
+        return .object(promise)
     }
 
     func iteratorStepValue(_ result: JSValue) throws -> JSValue? {

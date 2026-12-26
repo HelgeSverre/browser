@@ -549,7 +549,7 @@ extension JSObject: JSReferenceHolder {
         case .promise(let state): graph.visit(record: state)
         case .dataView(let state): graph.visit(record: state)
         case .iteratorHelper(let state): graph.visit(record: state)
-        case .wrappedIterator(let state): graph.visit(record: state)
+        case .wrappedIterator(let state), .synchronousIterator(let state): graph.visit(record: state)
         case .enumeration(let state): graph.visit(record: state)
         case .typedArray(let state): graph.visit(record: state)
         case .proxy(let state): graph.visit(record: state)
@@ -613,6 +613,7 @@ extension JSPromiseReaction: JSReferenceHolder {
         case .none: break
         case .function(let function): graph.visit(function)
         case .resume(let coroutine): graph.visit(record: coroutine)
+        case .unwrap(let step): graph.visit(record: step)
         }
         graph.visit(record: capability)
     }

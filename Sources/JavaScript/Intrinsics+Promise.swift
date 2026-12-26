@@ -107,9 +107,31 @@ enum JSReactionHandler {
     case function(JSValue)
     /// An async function goes on. One reaction serves both ways to settle.
     case resume(JSCoroutine)
+    /// The value of a synchronous iterator becomes that of an asynchronous one, with one reaction too.
+    case unwrap(JSUnwrappedStep)
 
     /// The handler that a script gives to `then`, which can be any value.
     init(_ value: JSValue) { self = JSInterpreter.isCallable(value) ? .function(value) : .none }
+}
+
+/// A result of a synchronous iterator whose value has to settle.
+final class JSUnwrappedStep: JSReferenceHolder {
+    /// The promise for the result.
+    let promise: JSObject
+    let isDone: Bool
+    /// The iterator to close if the value rejects.
+    let iterator: JSIteratorRecord?
+
+    init(promise: JSObject, isDone: Bool, iterator: JSIteratorRecord?) {
+        self.promise = promise
+        self.isDone = isDone
+        self.iterator = iterator
+    }
+
+    func visitReferences(_ graph: inout JSReferenceGraph) {
+        graph.visit(promise)
+        graph.visit(record: iterator)
+    }
 }
 
 final class JSPromiseReaction {
@@ -235,6 +257,8 @@ enum JSJob {
     case promiseReaction(JSPromiseReaction, JSValue)
     /// An async function goes on behind an `await`, or throws the value there.
     case resume(JSCoroutine, JSIteratorOperation, JSValue)
+    /// The value of a synchronous iterator has settled, or has rejected with the value.
+    case unwrap(JSUnwrappedStep, JSIteratorOperation, JSValue)
     case promiseResolveThenable(JSObject, JSObject, JSObject, JSDynamicImportReferrer?)
 }
 
@@ -249,6 +273,13 @@ extension JSInterpreter {
             try runPromiseReaction(reaction, argument: argument)
         case .resume(let coroutine, let operation, let value):
             try settle(coroutine, operation, value)
+        case .unwrap(let step, let operation, let value):
+            if operation == .throw {
+                if let iterator = step.iterator { try iteratorClose(iterator, afterThrow: true) }
+                try rejectPromise(step.promise, reason: value)
+            } else {
+                try resolvePromise(step.promise, with: iteratorResult(value, done: step.isDone))
+            }
         case .promiseResolveThenable(let promise, let thenable, let then, let referrer):
             let saved = beginCode(strict: strict, referrer: referrer)
             defer { endCode(saved) }
@@ -370,10 +401,10 @@ extension JSInterpreter {
             promiseRejectionTracker?(.rejected(promise, reason: result))
         }
         for reaction in reactions {
-            if case .resume(let coroutine) = reaction.handler {
-                try enqueueResumption(of: coroutine, state == .fulfilled ? .next : .throw, result)
-            } else {
-                try enqueuePromiseReaction(reaction, argument: result)
+            switch reaction.handler {
+            case .resume, .unwrap:
+                try enqueue(reaction.handler, state == .fulfilled ? .next : .throw, result)
+            default: try enqueuePromiseReaction(reaction, argument: result)
             }
         }
     }
@@ -430,7 +461,12 @@ extension JSInterpreter {
     /// Makes an async function go on when `value` has settled. That takes one job, unless `value` is an
     /// object with a `then` of its own.
     func resume(_ coroutine: JSCoroutine, when value: JSValue) throws {
-        guard case .object = value else { return try enqueueResumption(of: coroutine, .next, value) }
+        try react(to: value, .resume(coroutine))
+    }
+
+    /// Runs a handler that one reaction carries out for both ways in which `value` can settle.
+    func react(to value: JSValue, _ handler: JSReactionHandler) throws {
+        guard case .object = value else { return try enqueue(handler, .next, value) }
         let promise = try promiseResolve(value)
         let slots = try requirePromise(.object(promise), "await").slots
         switch slots.state {
@@ -440,15 +476,15 @@ extension JSInterpreter {
             }
             let reaction = JSPromiseReaction(
                 kind: .fulfill,
-                handler: .resume(coroutine),
+                handler: handler,
                 capability: nil,
                 referrer: nil
             )
             slots.fulfillReactions.append(reaction)
             slots.rejectReactions.append(reaction)
-        case .fulfilled: try enqueueResumption(of: coroutine, .next, slots.result)
+        case .fulfilled: try enqueue(handler, .next, slots.result)
         case .rejected:
-            try enqueueResumption(of: coroutine, .throw, slots.result)
+            try enqueue(handler, .throw, slots.result)
             if !slots.isHandled { promiseRejectionTracker?(.handled(promise)) }
         }
         slots.isHandled = true

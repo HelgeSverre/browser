@@ -478,6 +478,7 @@ public class JSObject: CustomStringConvertible {
         case promise(JSPromise)
         case iteratorHelper(JSIteratorHelper)
         case wrappedIterator(JSIteratorRecord)
+        case synchronousIterator(JSIteratorRecord)
         case enumeration(JSPropertyEnumeration)
         case regExp(JSRegExpState)
         case typedArray(JSTypedArray)
@@ -534,6 +535,15 @@ public class JSObject: CustomStringConvertible {
             return nil
         }
         set { builtinSlots = newValue.map(BuiltinSlots.wrappedIterator) }
+    }
+    /// The iterator behind an object that lets a loop wait for the values of a synchronous source. No
+    /// script gets the object.
+    final var synchronousIterator: JSIteratorRecord? {
+        get {
+            if case .synchronousIterator(let record) = builtinSlots { return record }
+            return nil
+        }
+        set { builtinSlots = newValue.map(BuiltinSlots.synchronousIterator) }
     }
     /// Owned bytes and detachment state for an ArrayBuffer object.
     final var arrayBuffer: JSArrayBuffer? {

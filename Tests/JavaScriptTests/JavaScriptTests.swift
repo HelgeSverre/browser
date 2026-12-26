@@ -1840,6 +1840,45 @@ struct JavaScriptTests {
         }
     }
 
+    @Test(
+        "a cycle pass frees a stopped async generator with its body and its requests",
+        arguments: [
+            "yield; await never",
+            "yield; yield* { [Symbol.asyncIterator]() { return this }, next: () => never }",
+            "yield; yield* [local, never]", "yield; for await (const item of [never, local]);",
+            "yield; await using held = { value: local, [Symbol.asyncDispose]: () => never };",
+            "yield; yield; yield", "try { yield; throw local } finally { await never }",
+            "yield; return never",
+        ]
+    )
+    func cyclePassFreesStoppedAsyncGenerator(statement: String) throws {
+        let context = JSContext()
+        weak var cyclic: JSObject?
+        do {
+            let result = try context.evaluate(
+                """
+                (() => {
+                    const never = new Promise(() => {}), local = { never };
+                    local.generator = (async function* (parameter) { \(statement) })(local);
+                    local.first = local.generator.next();
+                    local.second = local.generator.next({ local });
+                    local.third = local.generator.return({ local });
+                    return local;
+                })()
+                """
+            )
+            guard case .object(let object) = result else {
+                Issue.record("expected an object")
+                return
+            }
+            cyclic = object
+        }
+        try context.performMicrotaskCheckpoint()
+        #expect(cyclic != nil)
+        context.collectCycles()
+        #expect(cyclic == nil)
+    }
+
     @Test("a cycle pass leaves what running and stopped generators hold")
     func cyclePassKeepsNestedGenerators() throws {
         let context = JSContext()
@@ -1943,6 +1982,38 @@ struct JavaScriptTests {
         #expect(
             try context.evaluate("log.join('|')").description
                 == "local,first,held gate 0|0 gate 1|local,second,held gate 2|0 gate 3|last gate 4|returned"
+        )
+    }
+
+    @Test("a stopped async generator keeps its queue of requests over each cycle pass")
+    func cyclePassKeepsAsyncGenerator() throws {
+        let context = JSContext()
+        let gates = try (0..<3).map { _ in try context.makePromise() }
+        context.setGlobal("gates", value: try context.makeArray(gates.map(\.value)))
+        try context.evaluate(
+            """
+            var log = [];
+            (() => {
+                const note = async request => { const { value, done } = await request; log.push(value.label + done); };
+                const stream = (async function* () {
+                    const local = { label: 'local' };
+                    try { yield await gates[0]; } finally { log.push((await gates[1]).label); yield local; }
+                })();
+                note(stream.next({}));
+                note(stream.return({ label: 'returned' }));
+                note(stream.next({}));
+                note(stream.return({ then: resolve => gates[2].then(resolve) }));
+            })();
+            """
+        )
+        for (index, gate) in gates.enumerated() {
+            context.collectCycles()
+            try context.resolve(gate, with: context.evaluate("({ label: 'gate \(index)' })"))
+            try context.performMicrotaskCheckpoint()
+        }
+        #expect(
+            try context.evaluate("log.join()").description
+                == "gate 0false,gate 1,localfalse,returnedtrue,gate 2true"
         )
     }
 

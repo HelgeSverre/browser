@@ -666,12 +666,13 @@ final class JSInterpreter {
         try enqueueJob(.promiseReaction(reaction, argument))
     }
 
-    func enqueueResumption(
-        of coroutine: JSCoroutine,
-        _ operation: JSIteratorOperation,
-        _ value: JSValue
-    ) throws {
-        try enqueueJob(.resume(coroutine, operation, value))
+    /// Enqueues the job of a handler that one reaction carries out for both ways to settle.
+    func enqueue(_ handler: JSReactionHandler, _ operation: JSIteratorOperation, _ value: JSValue) throws {
+        switch handler {
+        case .resume(let coroutine): try enqueueJob(.resume(coroutine, operation, value))
+        case .unwrap(let step): try enqueueJob(.unwrap(step, operation, value))
+        case .none, .function: assertionFailure("these take a reaction for each way")
+        }
     }
 
     func enqueuePromiseResolveThenable(_ promise: JSObject, thenable: JSObject, then: JSObject) throws {

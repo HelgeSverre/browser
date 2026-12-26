@@ -1093,10 +1093,10 @@ struct BytecodeExecutionTests {
             ("class extends Object { constructor() { const f = () => super(); f(); } }", nil),
             ("class extends Object { constructor() { super(); eval('1'); } }", .directEval),
             ("async function () {}", nil), ("async (a = 1) => { for (const b of await a) await b; }", nil),
-            ("async (a) => { for await (const b of a); }", .suspends),
-            ("async () => { await using a = null; }", .suspends), ("async () => eval('1')", .directEval),
+            ("async (a) => { for await (const b of a); }", nil),
+            ("async () => { await using a = null; }", nil), ("async () => eval('1')", .directEval),
             ("function* () {}", nil), ("function* (a = 1) { const [b] = yield* a; return b; }", nil),
-            ("function* () { eval('1'); }", .directEval), ("async function* () {}", .suspends),
+            ("function* () { eval('1'); }", .directEval), ("async function* () {}", nil),
             ("function () { return eval('1'); }", .directEval),
             ("function () { return () => eval('1'); }", .directEval),
             ("function (o) { with (o) return a; }", .with),
@@ -1564,6 +1564,91 @@ struct BytecodeExecutionTests {
         ]
     )
     func asyncRules(body: String, expected: String) throws {
+        #expect(try log(of: body, expected))
+    }
+
+    @Test(
+        "Async generators and loops go on where they have stopped in both engines",
+        arguments: [
+            // What waits in the queue, and what each request does before the first statement, at a yield and after the
+            // end.
+            (
+                "async function* g() {E const x = yield 1; log(x); try { yield x * 2; } finally { log('f'); } } const i = g(), all = [i.next('lost'), i.next(4), i.return(5), i.next(), i.return(6), i.throw(7)]; log('out'); for (const p of all) p.then(show, e => log('!' + e)); const k = g(); k.return(1).then(show); k.next().then(show); const l = g(); l.throw(2).catch(log); l.next().then(show);",
+                "out 4 2 undefined+ 1- 1+ undefined+ 8- f 5+ undefined+ 6+ !7"
+            ),
+            // Each kind of value takes its own number of jobs at a yield and at a return.
+            (
+                "const ticks = async function (n) {E for (let i = 0; i < n; i++) { await 0; log(i); } }; ticks(9); const go = (n, f) => { const i = f(); i.next().then(r => { log(n + r.value); return i.next(); }).then(r => log(n + r.value)); }; go('a', async function* () {E yield 1; return 2; }); go('b', async function* () {E yield Promise.resolve(3); return Promise.resolve(4); }); go('c', async function* () {E yield {then(r) { r(5); }}; });",
+                "0 1 a1 b3 2 c5 3 4 a2 b4 5 cundefined 6 7 8"
+            ),
+            // A rejected promise is an error at its yield, and ends the generator at a return.
+            (
+                "async function* g() {E try { yield Promise.reject(1); } catch (e) { log('c' + e); yield 2; } return Promise.reject(3); } const i = g(); i.next().then(show); i.next().then(show, e => log('!' + e)); i.next().then(show);",
+                "c1 2- !3 undefined+"
+            ),
+            // `return` waits for its value: a rejected one is an error at the yield, and otherwise rejects the request.
+            (
+                "const bad = () => { const p = Promise.reject('r'); p.catch(() => {}); return p; }; (async () => { const g = async function* () {E try { yield 1; } catch (e) { log('c' + e); yield 2; } finally { log('f'); } }; let i = g(); await i.next(); show(await i.return(bad())); show(await i.next()); show(await i.next()); i = g(); await i.return(bad()).catch(e => log('!' + e)); show(await i.next()); await i.return(bad()).catch(e => log('!' + e)); show(await i.return(Promise.resolve(3))); i = g(); await i.next(); show(await i.return(Promise.resolve(4))); i = (async function* () {E try { yield 1; } finally { log('x'); await 0; log('y'); } })(); await i.next(); await i.return(bad()).catch(e => log('!' + e)); show(await i.next()); })();",
+                "cr 2- f undefined+ undefined+ !r undefined+ !r 3+ f 4+ x y !r undefined+"
+            ),
+            // A delegate gets every request and has the last word on it.
+            (
+                "const wrap = o => ({[Symbol.asyncIterator]() { return this; }, next(v) { log('n' + v); return {done: false, value: 'v'}; }, ...o}); (async () => { const g = async function* (o) {E try { log(yield* wrap(o)); } finally { log('f'); } return 'end'; }; let i = g({}); show(await i.next(1)); show(await i.next(2)); show(await i.return(3)); i = g({return: v => { log('r' + v); return {done: v == 5, value: v + 'x'}; }}); await i.next(); show(await i.return(4)); show(await i.return(5)); show(await i.next()); i = g({throw: v => ({done: true, value: v + 't'})}); await i.next(); show(await i.throw(6)); i = g({return: () => { log('closed'); return {}; }}); await i.next(); await i.throw(7).catch(e => log(e.name)); i = g({return: () => 1}); await i.next(); await i.return(8).catch(e => log(e.name)); show(await i.next()); })();",
+                "nundefined v- n2 v- f 3+ nundefined r4 4x- r5 f 5x+ undefined+ nundefined 6t f end+ nundefined closed f TypeError nundefined f TypeError undefined+"
+            ),
+            // Delegates of each kind.
+            (
+                "async function* a() {E try { log(yield 1); yield 2; } finally { log('a'); await 0; } return 3; } async function* b() {E log(yield* a()); yield* [4, Promise.resolve(5)]; return yield* (function* () { yield 6; return 7; })(); } (async () => { const i = b(); show(await i.next()); show(await i.next('v')); for (let r; !(r = await i.next()).done || show(r);) show(r); const k = b(); await k.next(); show(await k.return(8)); show(await k.next()); const l = b(); await l.next(); await l.throw(9).catch(log); })();",
+                "1- v 2- a 3 4- 5- 6- 7+ a 8+ undefined+ a 9"
+            ),
+            // Loops over each kind of source.
+            (
+                "(async function () {E for await (const x of [1, Promise.resolve(2), {then(r) { r(3); }}]) log(x); for await (const {a = 'd', ...r} of (async function* () {E yield {b: 1}; yield {a: 2}; })()) log(a + JSON.stringify(r)); let y; for await (y of new Set([4])); log(y); const f = []; for await (let z of [5, 6]) f.push(() => z++); log(f.map(f => f() + f()).join()); label: for await (const x of [1, 2]) for await (const y of [3, 4]) { if (y == 4) continue label; log(x + y); if (x == 2) break label; } try { for await (const x of 5); } catch (e) { log(e.name); } })();",
+                "1 2 3 d{\"b\":1} 2{} 4 11,13 4 5 TypeError"
+            ),
+            // Leaving a loop closes its source and waits for that, and its errors have their usual rank.
+            (
+                "const it = (o = {}) => ({n: 0, [Symbol.asyncIterator]() { return this; }, next() { return {done: false, value: this.n++}; }, return() { log('closed'); return {then(r) { log('waited'); r({}); }}; }, ...o}); (async function () {E for await (const x of it()) if (x) break; try { for await (const x of it()) throw 't'; } catch (e) { log(e); } try { for await (const x of it({return: () => 1})) break; } catch (e) { log(e.name); } try { for await (const x of it({return: () => { throw 'r'; }})) throw 'b'; } catch (e) { log(e); } try { for await (const x of it({return: () => Promise.reject('p')})) break; } catch (e) { log(e); } for await (const x of it({return: null})) break; try { for await (const x of it({next: () => 1})); } catch (e) { log(e.name); } try { for await (const x of it({next: () => { throw 'n'; }})); } catch (e) { log(e); } try { for await (const {a: {b}} of it()); } catch (e) { log(e.name); } return await (async function () {E for await (const x of it()) try { return 'ret'; } finally { log('f'); } })(); })().then(log);",
+                "closed waited closed waited t TypeError b p TypeError n closed waited TypeError f closed waited ret"
+            ),
+            // A promise from a synchronous source that rejects closes the source.
+            (
+                "(async function () {E try { for await (const x of source({next: () => ({done: false, value: Promise.reject('v')})})); } catch (e) { log(e); } for await (const x of source()) { if (x) break; await 0; } })().then(log);",
+                "closed v closed undefined"
+            ),
+            // Blocks that stop again on the way out, also while an error waits.
+            (
+                "async function* g() {E try { try { yield 1; null.x; } finally { yield 2; log(await 'a'); } } catch (e) { log(e.name); throw 'z'; } finally { yield 3; } } (async () => { try { for await (const x of g()) log(x); } catch (e) { log(e); } const i = g(); await i.next(); show(await i.return('r')); show(await i.next()); show(await i.next()); show(await i.next()); })();",
+                "1 2 a TypeError 3 z 2- a 3- r+ undefined+"
+            ),
+            // Parameters run at the call.
+            (
+                "async function* g(a = log('p'), ...r) {E log('s'); yield [this.k, a, r, arguments.length].join(); } const i = g.call({k: 1}, undefined, 2); log('m'); i.next().then(show); try { (async function* (a = null.x) {E })(); } catch (e) { log(e.name); } const p = g.prototype; log(i instanceof g); log(Object.getPrototypeOf(p) === Object.getPrototypeOf((async function* () {}).prototype)); fails(() => new g()); i.next.call({}).catch(e => log(e.name));",
+                "p m s TypeError true true !TypeError TypeError 1,,2,2-"
+            ),
+            // Requests that the generator makes itself, also while it ends.
+            (
+                "let i; const g = async function* () {E i.next('a').then(show); i.return('b').then(show); log(yield 1); try { i.next().then(show); yield 2; } finally { i.next().then(show); log('f'); } }; i = g(); i.next().then(show); (async () => { let k; const h = async function* () {E k.next().then(show); try { return {then(r) { k.next().then(show); log('t'); r('v'); }}; } finally { log('h'); } }; k = h(); show(await k.next()); show(await k.next()); })();",
+                "a t 1- h 2- f v+ undefined+ undefined+ b+ undefined+ undefined+ undefined+"
+            ),
+            // Disposal waits for each resource, in blocks and in loops.
+            (
+                "const s = (n, e) => ({[Symbol.dispose]() { log(n); if (e) throw e; }}), a = (n, e) => ({async [Symbol.asyncDispose]() { log(n); await 0; log(n + n); if (e) throw e; }}); const run = async f => { try { log(await f()); } catch (e) { const t = e => e instanceof SuppressedError ? `(${t(e.error)},${t(e.suppressed)})` : e.name ?? e; log(t(e)); } }; (async () => { await run(async () => {E await using x = a('x'), y = s('y'); using z = s('z'); log('b'); return 'r'; }); await run(async () => {E await using x = a('x', 1), y = s('y', 2); throw 3; }); await run(async () => {E await using x = {}; }); await run(async () => {E await using x = null, y = undefined; return x + '' + y; }); await run(async () => {E for (const n of ['p', 'q', 'r']) { await using x = a(n); if (n == 'p') continue; log('l'); break; } return 'e'; }); await run(async () => {E for (await using x of [a('u'), s('v')]) log('i'); for await (await using x of [a('w')]) return 'j'; }); })();",
+                "b z y x xx r y x xx (1,(2,3)) TypeError nullundefined p pp l q qq e i u uu i v w ww j"
+            ),
+            // A block waits once for resources that have nothing to wait for.
+            (
+                "const f = async (n, f) => {E await f(); log(n); }; f('0', async () => {E { await using a = null; } }); f('1', async () => {E { await using a = {[Symbol.dispose]() { return new Promise(() => {}); }}; } }); f('2', async () => {E { using a = {[Symbol.dispose]() {}}; await using b = null; } }); f('3', async () => {E { await using a = null, b = {async [Symbol.asyncDispose]() {}}; } }); f('n', async () => {E }); Promise.resolve().then(() => log('a')).then(() => log('b')).then(() => log('c')).then(() => log('d')).then(() => log('e'));",
+                "n a 0 1 2 3 b c d e"
+            ),
+            // Disposal in a generator, on each way out.
+            (
+                "const a = n => ({async [Symbol.asyncDispose]() { log(n); await 0; log(n + n); }}); const g = async function* () {E await using x = a('x'); yield 1; for (const n of [1, 2]) { await using y = a('y'); yield n; } }; (async () => { for await (const v of g()) log(v); const i = g(); await i.next(); show(await i.return('r')); const k = g(); await k.next(); await k.throw('t').catch(log); })();",
+                "1 1 y yy 2 y yy x xx x xx r+ x xx t"
+            ),
+        ]
+    )
+    func asyncIterationRules(body: String, expected: String) throws {
         #expect(try log(of: body, expected))
     }
 

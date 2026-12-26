@@ -106,6 +106,90 @@ extension JSInterpreter {
         try iteratorClose(JSIteratorRecord(iterator: iterator, next: next), afterThrow: afterThrow)
     }
 
+    // MARK: Iterations that wait
+
+    @inline(never)
+    func getAsyncIterator(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        _ = begin(frame, pc)
+        let registers = register(1, frame, pc)
+        let (iterator, next) = try openAsyncIterator(register(2, frame, pc).pointee)
+        (registers + 1).store(next)
+        registers.store(.object(iterator))
+    }
+
+    /// Calls a method of the iterator in two registers. Returns nil if it does not have the method.
+    private func callAsync(
+        _ registers: UnsafeMutablePointer<JSValue>,
+        _ operation: JSIteratorOperation,
+        _ arguments: [JSValue]
+    ) throws -> JSValue? {
+        guard case .object(let iterator) = registers.pointee else { return nil }
+        if let source = iterator.synchronousIterator {
+            return try asyncFromSync(source, operation: operation, arguments: arguments)
+        }
+        let method = operation == .next ? registers[1] : try get(iterator, operation.rawValue)
+        if operation != .next, JSInterpreter.isNullish(method) { return nil }
+        return try call(method, this: .object(iterator), arguments)
+    }
+
+    @inline(never)
+    func asyncNext(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        _ = begin(frame, pc)
+        try step()
+        register(1, frame, pc).store(try callAsync(register(2, frame, pc), .next, []) ?? .undefined)
+    }
+
+    /// Returns false if the iterator has no further value.
+    @inline(never)
+    func iteratorResult(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws -> Bool {
+        _ = begin(frame, pc)
+        let target = register(1, frame, pc)
+        guard case .object(let object) = target.pointee else {
+            throw JSError.type("an iterator result must be an object")
+        }
+        let state = executionState
+        let done = try data(of: object, .string("done"), &state.pointee.iteratorDone) ?? get(object, "done")
+        let isDone = JSInterpreter.toBoolean(done)
+        if isDone, pc[2] == 0 { return false }
+        target.store(
+            try data(of: object, .string("value"), &state.pointee.iteratorValue) ?? get(object, "value")
+        )
+        return !isDone
+    }
+
+    /// Returns false if the iterator has no `return`.
+    @inline(never)
+    func asyncClose(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws -> Bool {
+        _ = begin(frame, pc)
+        guard let answer = try callAsync(register(2, frame, pc), .return, []) else { return false }
+        register(1, frame, pc).store(answer)
+        return true
+    }
+
+    @inline(never)
+    func checkClosed(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        _ = begin(frame, pc)
+        guard register(1, frame, pc).isObject else {
+            throw JSError.type("an iterator result must be an object")
+        }
+        if pc[2] == 1 { throw JSError.type("delegate has no throw method") }
+    }
+
+    /// Returns false if the iterator that an async generator delegates to does not have the method.
+    @inline(never)
+    func delegate(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws -> Bool {
+        _ = begin(frame, pc)
+        let slot = register(1, frame, pc)
+        guard case .number(let number) = register(3, frame, pc).pointee else { return false }
+        try step()
+        let operation = JSIteratorOperation(delegation: number)
+        guard let answer = try callAsync(register(2, frame, pc), operation, [slot.pointee]) else {
+            return false
+        }
+        slot.store(answer)
+        return true
+    }
+
     /// The object for an iteration that has gone without one. `position` is that of its second register.
     func arrayIterator(of array: JSObject, at position: Double) -> JSObject {
         let iterator = makeObject(prototype: arrayIteratorPrototypeObject)
@@ -190,6 +274,21 @@ extension JSInterpreter {
         let rest = makeObject()
         try copyDataProperties(from: register(2, frame, pc).pointee, to: rest, excluding: used)
         register(1, frame, pc).store(.object(rest))
+    }
+}
+
+extension JSIteratorOperation {
+    /// The number that stands for the operation in a register of a delegation.
+    var delegation: Double {
+        switch self {
+        case .next: 0
+        case .return: 1
+        case .throw: 2
+        }
+    }
+
+    fileprivate init(delegation: Double) {
+        self = delegation == 0 ? .next : delegation == 1 ? .return : .throw
     }
 }
 

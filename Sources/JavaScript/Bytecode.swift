@@ -259,6 +259,19 @@ enum JSOpcode: UInt8, CaseIterable {
     case iteratorRest
     /// Calls `return` of an iterator that code leaves before its end.
     case iteratorClose
+    // The code of an iteration that waits for each result has an `await` between these instructions.
+    /// Opens an iteration that waits, also of a value that only has an iterator which does not.
+    case getAsyncIterator
+    /// Calls `next` for a loop and stores what it returns.
+    case asyncNext
+    /// Replaces the result of an iterator by its value, or jumps if there is none. The count says whether
+    /// it then has the value of the end.
+    case iteratorResult
+    /// Calls `return` of an iterator and stores what it returns, or jumps if there is no such method.
+    case asyncClose
+    /// Throws if the result of `return` is no object. With the count 1 it always throws, because an
+    /// iterator that a generator delegates to has no `throw`.
+    case checkClosed
     /// Stores what enumerates the property names of a value for `for…in`.
     case forInStart
     /// Stores the next name, or jumps if there is none.
@@ -289,6 +302,14 @@ enum JSOpcode: UInt8, CaseIterable {
     case await
     /// Resolves the promise of an async function.
     case returnAsync
+    /// Settles the promise of the oldest request to an async generator with the value of the register,
+    /// which has settled itself. Goes on with the next request the way `yield` does, or stops the
+    /// generator until there is one.
+    case yieldAsync
+    /// Calls the method of a delegation that the number in the second register stands for, with the value
+    /// of the first one, and stores the result there. Jumps if the iterator has no such method.
+    case delegate
+    case returnAsyncGenerator
 
     // MARK: Completion
     case `return`
@@ -303,6 +324,16 @@ enum JSOpcode: UInt8, CaseIterable {
     /// Disposes of the resources in a window, the last one first, at the start of a `finally` block with
     /// the registers of the first operand. An error replaces the way in which the block was entered.
     case dispose
+    // In a scope with resources whose disposal takes an `await`, each has a third register: whether its
+    // method returns something to wait for, or `undefined` if there is no resource.
+    /// Finds the method for the value of such a resource. The second count is 1 for `await using`.
+    case getAsyncDisposer
+    /// Disposes of the resources in a window until there is something to wait for, and stores that. Jumps
+    /// after the last one. The window starts with two registers that keep whether a wait is still due and
+    /// whether there has been one.
+    case disposeNext
+    /// Makes the value in a register an error that a disposal has thrown.
+    case disposalFailed
 }
 
 /// What the word of an operand means.
@@ -398,11 +429,18 @@ extension JSOpcode {
         case .jumpIfTrue, .jumpIfFalse, .jumpIfNullish, .jumpIfNotNullish, .jumpIfNotUndefined:
             Format(.source, .jump)
         case .switchInteger, .switchNumber: Format(.source, .table, continues: false)
-        case .getIterator: Format(.pair, .source)
+        case .getIterator, .getAsyncIterator: Format(.pair, .source)
+        case .asyncNext: Format(.destination, .pair)
+        case .iteratorResult: Format(.update, .count, .jump)
+        case .asyncClose: Format(.destination, .pair, .jump)
+        case .checkClosed: Format(.source, .count)
         case .iteratorNext: Format(.destination, .pair, .jump)
         case .iteratorValue, .iteratorRest: Format(.destination, .pair)
         case .iteratorClose, .endFinally, .getDisposer: Format(.pair)
         case .dispose: Format(.pair, .window, .count)
+        case .getAsyncDisposer: Format(.window, .count, .count)
+        case .disposeNext: Format(.destination, .pair, .window, .count, .jump)
+        case .disposalFailed: Format(.pair, .source)
         case .forInStart: Format(.destination, .source)
         case .forInNext: Format(.destination, .source, .jump)
         case .requireObject: Format(.source, .count)
@@ -462,10 +500,12 @@ extension JSOpcode {
             Format(.destination, .window, .arguments)
         case .matchPattern: Format(.destination, .window, .count, .pattern, .jump)
         case .createGenerator: Format(.count)
-        case .yield: Format(.update, .count, .jump)
+        case .yield, .yieldAsync: Format(.update, .count, .jump)
+        case .delegate: Format(.update, .pair, .source, .jump)
         case .yieldStar: Format(.update, .pair, .count, .jump)
         case .await: Format(.update, .count)
-        case .return, .throw, .returnGenerator, .returnAsync: Format(.source, continues: false)
+        case .return, .throw, .returnGenerator, .returnAsync, .returnAsyncGenerator:
+            Format(.source, continues: false)
         }
     }
 }
@@ -567,6 +607,8 @@ struct JSBytecodeEntry {
     var returnsObject = false
     /// A call returns a promise, also when the function throws.
     var isAsync = false
+    /// A call returns an async generator.
+    var isAsyncGenerator = false
     /// The register behind the parameters, and behind the array of `takesRest`, receives an object with all
     /// arguments.
     var takesArguments = false

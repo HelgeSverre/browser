@@ -66,8 +66,6 @@ struct JSDeclarations {
 
 /// Why the syntax-tree evaluator runs a function.
 enum JSEvaluatorReason {
-    /// An async function or a generator can stop in the middle of an expression.
-    case suspends
     /// Direct `eval` in the function or in one inside it can reach every name.
     case directEval
     case with

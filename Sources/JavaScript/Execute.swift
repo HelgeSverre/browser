@@ -379,6 +379,17 @@ extension JSInterpreter {
             try forInStart(frame, pc)
             length = 3
         case .forInNext: length = try forInNext(frame, pc) ? 4 : Int(pc[3])
+        case .getAsyncIterator:
+            try getAsyncIterator(frame, pc)
+            length = 3
+        case .asyncNext:
+            try asyncNext(frame, pc)
+            length = 3
+        case .iteratorResult: length = try iteratorResult(frame, pc) ? 4 : Int(pc[3])
+        case .asyncClose: length = try asyncClose(frame, pc) ? 4 : Int(pc[3])
+        case .checkClosed:
+            try checkClosed(frame, pc)
+            length = 3
         case .requireObject:
             try requireObject(frame, pc)
             length = 3
@@ -407,6 +418,14 @@ extension JSInterpreter {
             guard let target = returnFromGenerator(frame, pc) else { return (nil, pc) }
             return started(target)
 
+        case .yieldAsync:
+            guard let target = try yieldAsync(frame, pc) else { return (nil, pc) }
+            return started(target)
+        case .delegate: length = try delegate(frame, pc) ? 5 : Int(pc[4])
+        case .returnAsyncGenerator:
+            try returnFromAsyncGenerator(frame, pc)
+            return (nil, pc)
+
         // MARK: Completion
         case .return:
             guard let caller = try leave(frame, pc) else { return (nil, pc) }
@@ -423,6 +442,13 @@ extension JSInterpreter {
         case .dispose:
             try dispose(frame, pc)
             length = 4
+        case .getAsyncDisposer:
+            try getAsyncDisposer(frame, pc)
+            length = 4
+        case .disposeNext: length = try disposeNext(frame, pc) ? 6 : Int(pc[5])
+        case .disposalFailed:
+            disposalFailed(frame, pc)
+            length = 3
         }
         return (frame, pc + length)
     }
@@ -2002,7 +2028,10 @@ private func handler(of opcode: JSOpcode) -> JSHandler {
         .matchPattern, .throw, .getIterator, .iteratorRest,
         .iteratorClose, .forInStart, .forInNext, .restObject, .getDisposer, .dispose, .createGenerator,
         .yield,
-        .yieldStar, .returnGenerator, .await, .returnAsync:
+        .yieldStar, .returnGenerator, .await, .returnAsync, .getAsyncIterator, .asyncNext, .iteratorResult,
+        .asyncClose, .checkClosed, .yieldAsync, .delegate, .returnAsyncGenerator, .getAsyncDisposer,
+        .disposeNext,
+        .disposalFailed:
         runSlowly
     }
 }

@@ -160,6 +160,8 @@ struct JSBytecodeCompiler {
     private var isInClass = false
     /// The registers of the next resource that the innermost scope with resources declares.
     private var nextResource = 0
+    /// Whether disposing of a resource of that scope can take an `await`.
+    private var awaitsDisposal = false
     /// The registers up to here belong to names, and those above to temporaries.
     private var nameLimit = 0
     private var nextRegister = 0
@@ -170,7 +172,6 @@ struct JSBytecodeCompiler {
 
     /// Throws a `Failure` when another engine has to run `node`.
     static func compile(_ node: JSFunctionNode, stackLimit: NativeStackLimit) throws -> JSBytecode {
-        if node.isAsync, node.isGenerator { throw Failure.unsupported(.suspends) }
         if node.usesDirectEval { throw Failure.unsupported(.directEval) }
         if node.kind == .derivedConstructor, node.isDefaultConstructor { return forwardingConstructor(node) }
         guard let names = JSFunctionNames.names(of: node, stackLimit: stackLimit) else {
@@ -225,7 +226,8 @@ struct JSBytecodeCompiler {
         entry.isDerived = node.kind == .derivedConstructor
         canLackThis = entry.isDerived
         entry.returnsObject = node.returnsObjectWithoutReceiver
-        entry.isAsync = node.isAsync
+        entry.isAsync = node.isAsync && !node.isGenerator
+        entry.isAsyncGenerator = node.isAsync && node.isGenerator
         // With parameter expressions the object exists even if the body declares the name again.
         entry.takesArguments =
             node.usesArguments && !node.isArrow && !node.parameters.contains("arguments")
@@ -741,8 +743,7 @@ struct JSBytecodeCompiler {
             try classDefinition(node, into: Destination(register: register, isScratch: true))
             initialize(name, register)
         case .forIn(let kind, let target, let object, let body, let iteration, let layout):
-            if iteration == .awaitOf || kind == .awaitUsing { throw Failure.unsupported(.suspends) }
-            try iterate(kind, target, object, body, isOf: iteration == .of, layout, labels)
+            try iterate(kind, target, object, body, iteration, layout, labels)
         case .try(let block, let parameter, let handler, let finalizer):
             try attempt(block, parameter, handler, finalizer)
         case .switch(let subject, let cases, let declarations, _):
@@ -883,13 +884,11 @@ struct JSBytecodeCompiler {
     }
 
     private mutating func variables(_ kind: JSVariableKind, _ declarators: [JSVariableDeclarator]) throws {
-        if kind == .awaitUsing { throw Failure.unsupported(.suspends) }
         for declarator in declarators {
             if kind.isResource {
                 let resource = Destination(register: nextResource, isScratch: true)
-                nextResource += 2
                 try value(declarator.initializer ?? .literal(.undefined), into: resource)
-                assembler.emit(.getDisposer, .register(resource.register))
+                hold(kind)
                 initialize(declarator.name, resource.register)
                 continue
             }
@@ -941,10 +940,12 @@ struct JSBytecodeCompiler {
         _ target: JSPattern,
         _ object: JSExpression,
         _ body: JSStatement,
-        isOf: Bool,
+        _ iteration: JSIterationKind,
         _ layout: JSLayoutToken,
         _ labels: [JSString]
     ) throws {
+        let isOf = iteration != .in
+        let isAsync = iteration == .awaitOf
         let isLexical = kind != nil && kind != .var
         let lexicals =
             isLexical
@@ -967,7 +968,11 @@ struct JSBytecodeCompiler {
         let subject = try operand(object)
         let registers = register()
         _ = register()
-        assembler.emit(isOf ? .getIterator : .forInStart, .register(registers), .register(subject))
+        assembler.emit(
+            isAsync ? .getAsyncIterator : isOf ? .getIterator : .forInStart,
+            .register(registers),
+            .register(subject)
+        )
         if record != nil { leaveRecord() }
 
         // A name in a register gets the value of each iteration directly.
@@ -992,21 +997,33 @@ struct JSBytecodeCompiler {
             detour = detours.count - 1
             enclosures.append(.detour(detours.count - 1))
         }
+        // What an error stores that leaves a loop which waits.
+        let completion = isAsync ? register() : 0
+        if isAsync { _ = register() }
+        let answer = isAsync ? register() : 0
         assembler.bind(start)
-        assembler.emit(
-            isOf ? .iteratorNext : .forInNext,
-            .register(value),
-            .register(registers),
-            .label(end)
-        )
+        if isAsync {
+            assembler.emit(.asyncNext, .register(answer), .register(registers))
+            assembler.emit(.await, .register(answer), .count(nextRegister))
+            assembler.emit(.iteratorResult, .register(answer), .count(0), .label(end))
+            move(answer, into: value)
+        } else {
+            assembler.emit(
+                isOf ? .iteratorNext : .forInNext,
+                .register(value),
+                .register(registers),
+                .label(end)
+            )
+        }
         let covered = assembler.makeLabel()
         assembler.bind(covered)
         if let record { enter(record) }
         enclosures.append(.target(Target(labels: labels, end: nil, next: next, recordCount: records.count)))
-        let steps = try disposing(count: kind?.isResource == true ? 1 : 0) { compiler in
-            if kind?.isResource == true {
+        let hasResource = kind?.isResource == true
+        let steps = try disposing(count: hasResource ? 1 : 0, awaits: kind == .awaitUsing) { compiler in
+            if let kind, hasResource {
                 compiler.move(value, into: compiler.nextResource)
-                compiler.assembler.emit(.getDisposer, .register(compiler.nextResource))
+                compiler.hold(kind)
             }
             if item != nil, case .target(.identifier(let identifier)) = target {
                 compiler.markInitialized(identifier.name)
@@ -1024,19 +1041,78 @@ struct JSBytecodeCompiler {
         if let detour {
             let uncovered = assembler.makeLabel()
             assembler.bind(uncovered)
-            assembler.addHandler(.close, from: covered, to: uncovered, register: registers, scopeDepth: 0)
             enclosures.removeLast()
+            if isAsync {
+                closeAfterError(registers, from: covered, to: uncovered, completion, answer)
+            } else {
+                assembler.addHandler(
+                    .close,
+                    from: covered,
+                    to: uncovered,
+                    register: registers,
+                    scopeDepth: 0
+                )
+            }
             // Each jump out of the loop closes the iteration here, where an error of that runs no handler
             // of the loop or of the statements in it.
             for exit in detours[detour].exits {
                 assembler.bind(exit.label)
-                assembler.emit(.iteratorClose, .register(registers))
+                if isAsync {
+                    let closed = assembler.makeLabel()
+                    assembler.emit(
+                        .asyncClose,
+                        .register(answer),
+                        .register(registers),
+                        .label(closed)
+                    )
+                    assembler.emit(.await, .register(answer), .count(nextRegister))
+                    assembler.emit(.checkClosed, .register(answer), .count(0))
+                    assembler.bind(closed)
+                } else {
+                    assembler.emit(.iteratorClose, .register(registers))
+                }
                 let carried = exit.exit == .return ? detours[detour].value : nil
                 leave(exit.exit, records: records.count, value: carried)
             }
         }
         enclosures.removeLast()
         assembler.bind(end)
+    }
+
+    /// Closes an iteration that waits after an error of its loop, and throws the error again. An error of
+    /// the closing is ignored.
+    private mutating func closeAfterError(
+        _ registers: Int,
+        from start: Label,
+        to end: Label,
+        _ completion: Int,
+        _ answer: Int
+    ) {
+        let entry = assembler.makeLabel()
+        let ignored = assembler.makeLabel()
+        let closed = assembler.makeLabel()
+        assembler.bind(entry)
+        assembler.addHandler(
+            .finally,
+            from: start,
+            to: end,
+            target: entry,
+            register: completion,
+            scopeDepth: records.count
+        )
+        assembler.emit(.asyncClose, .register(answer), .register(registers), .label(closed))
+        assembler.emit(.await, .register(answer), .count(nextRegister))
+        assembler.bind(ignored)
+        assembler.addHandler(
+            .catch,
+            from: entry,
+            to: ignored,
+            target: closed,
+            register: answer,
+            scopeDepth: records.count
+        )
+        assembler.bind(closed)
+        assembler.emit(.endFinally, .register(completion))
     }
 
     // MARK: Try
@@ -1141,19 +1217,25 @@ struct JSBytecodeCompiler {
     ) throws {
         guard lexicals.contains(where: \.isConstant) else { return try body(&self) }
         var count = 0
+        var awaits = false
         for statement in statements where statement.isResourceDeclaration {
-            count += statement.declaredResources
+            let declared = statement.declaredResources
+            count += declared.count
+            if declared.awaits { awaits = true }
         }
-        try disposing(count: count, body)
+        try disposing(count: count, awaits: awaits, body)
     }
 
     private mutating func disposing<Value>(
         count: Int,
+        awaits: Bool,
         _ body: (inout JSBytecodeCompiler) throws -> Value
     ) throws -> Value {
         if count == 0 { return try body(&self) }
-        let enclosing = nextResource
-        defer { nextResource = enclosing }
+        let enclosing = (nextResource, awaitsDisposal)
+        defer { (nextResource, awaitsDisposal) = enclosing }
+        awaitsDisposal = awaits
+        if awaits { return try awaitingDisposal(count, body) }
         let resources = register()
         for _ in 1..<(2 * count) { _ = register() }
         nextResource = resources
@@ -1166,6 +1248,72 @@ struct JSBytecodeCompiler {
                 .register(resources),
                 .count(2 * count)
             )
+        }
+    }
+
+    /// The same for resources whose disposal can take an `await`. The code of the block takes them one by
+    /// one, and an error of a disposal becomes the way in which the block was entered.
+    private mutating func awaitingDisposal<Value>(
+        _ count: Int,
+        _ body: (inout JSBytecodeCompiler) throws -> Value
+    ) throws -> Value {
+        let window = register()
+        for _ in 0..<(1 + 3 * count) { _ = register() }
+        nextResource = window + 2
+        assembler.emit(.loadFalse, .register(window))
+        assembler.emit(.loadFalse, .register(window + 1))
+        for index in 0..<count {
+            assembler.emit(.loadUndefined, .register(window + 2 + 3 * index + 1))
+            assembler.emit(.loadUndefined, .register(window + 2 + 3 * index + 2))
+        }
+        return try finally(body) { compiler, registers in
+            let answer = compiler.register()
+            let next = compiler.assembler.makeLabel()
+            let waiting = compiler.assembler.makeLabel()
+            let waited = compiler.assembler.makeLabel()
+            let failed = compiler.assembler.makeLabel()
+            let done = compiler.assembler.makeLabel()
+            compiler.assembler.bind(next)
+            compiler.assembler.emit(
+                .disposeNext,
+                .register(answer),
+                .register(registers),
+                .register(window),
+                .count(2 + 3 * count),
+                .label(done)
+            )
+            compiler.assembler.bind(waiting)
+            compiler.assembler.emit(.await, .register(answer), .count(compiler.nextRegister))
+            compiler.assembler.bind(waited)
+            compiler.assembler.emit(.loop, .label(next), .cost(1))
+            compiler.assembler.bind(failed)
+            compiler.assembler.emit(.disposalFailed, .register(registers), .register(answer))
+            compiler.assembler.emit(.loop, .label(next), .cost(1))
+            compiler.assembler.addHandler(
+                .catch,
+                from: waiting,
+                to: waited,
+                target: failed,
+                register: answer,
+                scopeDepth: compiler.records.count
+            )
+            compiler.assembler.bind(done)
+        }
+    }
+
+    /// Finds the method for the value of the next resource, which is in place.
+    private mutating func hold(_ kind: JSVariableKind) {
+        if awaitsDisposal {
+            assembler.emit(
+                .getAsyncDisposer,
+                .register(nextResource),
+                .count(3),
+                .count(kind == .awaitUsing ? 1 : 0)
+            )
+            nextResource += 3
+        } else {
+            assembler.emit(.getDisposer, .register(nextResource))
+            nextResource += 2
         }
     }
 
@@ -1722,15 +1870,19 @@ struct JSBytecodeCompiler {
             let received = result.isScratch ? result : temporary()
             try value(operand ?? .literal(.undefined), into: received)
             let next = assembler.makeLabel()
+            if node.isAsync { settle(received.register) }
             assembler.emit(
-                .yield,
+                node.isAsync ? .yieldAsync : .yield,
                 .register(received.register),
                 .count(nextRegister),
                 .label(next)
             )
+            // The value that `return` passes has to settle, and a rejection is thrown at the `yield`.
+            if node.isAsync { settle(received.register) }
             returnFromYield(received.register)
             assembler.bind(next)
             move(received.register, into: result.register)
+        case .yieldStar(let operand) where node.isAsync: try delegate(operand, into: result)
         case .yieldStar(let operand):
             let received = result.isScratch ? result : temporary()
             let iteration = register()
@@ -1753,7 +1905,7 @@ struct JSBytecodeCompiler {
         case .await(let operand):
             let received = result.isScratch ? result : temporary()
             try value(operand, into: received)
-            assembler.emit(.await, .register(received.register), .count(nextRegister))
+            settle(received.register)
             move(received.register, into: result.register)
         case .class(let node): try classDefinition(node, into: result)
         case .spread:
@@ -1762,7 +1914,89 @@ struct JSBytecodeCompiler {
     }
 
     private var returnOpcode: JSOpcode {
-        node.isAsync ? .returnAsync : node.isGenerator ? .returnGenerator : .return
+        if node.isAsync { return node.isGenerator ? .returnAsyncGenerator : .returnAsync }
+        return node.isGenerator ? .returnGenerator : .return
+    }
+
+    /// Replaces the value of a register by what it settles with.
+    private mutating func settle(_ register: Int) {
+        assembler.emit(.await, .register(register), .count(nextRegister))
+    }
+
+    /// Compiles the `yield*` of an async generator. Everything that the iterator returns is waited for, so
+    /// its loop is made of instructions that stop the generator one at a time.
+    private mutating func delegate(_ operand: JSExpression, into result: Destination) throws {
+        let received = (result.isScratch ? result : temporary()).register
+        let iteration = register()
+        _ = register()
+        let operation = register()
+        let source = try self.operand(operand, scratch: Destination(register: received, isScratch: true))
+        nextRegister = operation + 1
+        assembler.emit(.getAsyncIterator, .register(iteration), .register(source))
+        assembler.emit(.loadUndefined, .register(received))
+        load(.number(JSIteratorOperation.next.delegation), into: operation)
+        let start = assembler.makeLabel()
+        let missing = assembler.makeLabel()
+        let ended = assembler.makeLabel()
+        assembler.bind(start)
+        assembler.emit(
+            .delegate,
+            .register(received),
+            .register(iteration),
+            .register(operation),
+            .label(missing)
+        )
+        settle(received)
+        assembler.emit(.iteratorResult, .register(received), .count(1), .label(ended))
+        // The generator is resumed here, and passes on how.
+        let stopped = assembler.makeLabel()
+        let next = assembler.makeLabel()
+        let thrown = assembler.makeLabel()
+        assembler.bind(stopped)
+        assembler.emit(.yieldAsync, .register(received), .count(nextRegister), .label(next))
+        settle(received)
+        let resumed = assembler.makeLabel()
+        assembler.bind(resumed)
+        for (label, kind) in [(nil, JSIteratorOperation.return), (next, .next), (thrown, .throw)] {
+            if let label { assembler.bind(label) }
+            // An error leaves the code of a class as strict as the function is.
+            if kind == .throw, isInClass { assembler.emit(.setStrict, .count(1)) }
+            load(.number(kind.delegation), into: operation)
+            assembler.emit(.loop, .label(start), .cost(1))
+        }
+        assembler.addHandler(
+            .catch,
+            from: stopped,
+            to: resumed,
+            target: thrown,
+            register: received,
+            scopeDepth: records.count
+        )
+        // The iterator has no such method. Without a `return` the generator itself returns.
+        let returning = JSBytecodeAssembler.Operand.constant(.number(JSIteratorOperation.return.delegation))
+        let end = assembler.makeLabel()
+        let isThrow = assembler.makeLabel()
+        let lacksThrow = assembler.makeLabel()
+        assembler.bind(missing)
+        assembler.emit(
+            .jumpIfStrictlyNotEqualNumber,
+            .register(operation),
+            returning,
+            .label(isThrow)
+        )
+        settle(received)
+        returnFromYield(received)
+        assembler.bind(isThrow)
+        assembler.emit(.asyncClose, .register(received), .register(iteration), .label(lacksThrow))
+        settle(received)
+        assembler.emit(.checkClosed, .register(received), .count(0))
+        assembler.bind(lacksThrow)
+        assembler.emit(.checkClosed, .register(iteration), .count(1))
+        assembler.bind(ended)
+        assembler.emit(.jumpIfStrictlyNotEqualNumber, .register(operation), returning, .label(end))
+        returnFromYield(received)
+        assembler.bind(end)
+        move(received, into: result.register)
     }
 
     /// What a generator does at a `yield` where `return` has resumed it.
@@ -3053,12 +3287,14 @@ extension JSExpression {
 }
 
 extension JSStatement {
-    /// The number of names that a declaration has.
-    fileprivate var declaredResources: Int {
+    /// The number of names that a declaration of resources has, and whether it is one of `await using`.
+    fileprivate var declaredResources: (count: Int, awaits: Bool) {
         var statement = self
         while case .located(_, let body) = statement { statement = body }
-        if case .variable(_, let declarators) = statement { return declarators.count }
-        return 0
+        if case .variable(let kind, let declarators) = statement {
+            return (declarators.count, kind == .awaitUsing)
+        }
+        return (0, false)
     }
 
     /// Whether the statement is a call of `super()`, after which a constructor has its `this`.

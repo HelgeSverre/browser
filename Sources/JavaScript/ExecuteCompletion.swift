@@ -120,6 +120,14 @@ extension JSInterpreter {
                 }
             }
             let isCoroutine = frame.pointee.flags.contains(.isCoroutine)
+            if isCoroutine, code.entry.isAsyncGenerator {
+                if thrown == nil, let error { thrown = catchValue(for: error) }
+                guard let thrown else { return abandon(frame, error) }
+                do { try rejectRequest(frame, thrown) } catch let failure {
+                    return abandon(frame, failure)
+                }
+                return nil
+            }
             unwind(to: frame.pointee.caller)
             if isLast { break }
             // An iteration whose generator has failed has ended, and nothing closes it.
@@ -206,16 +214,129 @@ extension JSInterpreter {
                 // No other method runs for an error that a script cannot observe.
                 guard let thrown = catchValue(for: error) else { throw error }
                 snapshotUnwinding()
-                if case .number(JSExceptionHandler.thrownCompletion) = completion.pointee {
-                    let both = JSValue.object(makeSuppressedError(thrown, completion[1]))
-                    (completion + 1).store(both)
-                    hold(nil, frame, pc[1])
-                } else {
-                    completion.store(.number(JSExceptionHandler.thrownCompletion))
-                    (completion + 1).store(thrown)
-                    hold(error, frame, pc[1])
-                }
+                add(thrown, error, to: completion, frame, pc[1])
             }
         }
+    }
+
+    /// Makes an error of a disposal the way in which the `finally` block of the resources was entered,
+    /// together with an earlier error. `word` is the operand of the registers in `completion`.
+    private func add(
+        _ thrown: JSValue,
+        _ error: (any Error)?,
+        to completion: UnsafeMutablePointer<JSValue>,
+        _ frame: JSFramePointer,
+        _ word: Int32
+    ) {
+        if case .number(JSExceptionHandler.thrownCompletion) = completion.pointee {
+            (completion + 1).store(.object(makeSuppressedError(thrown, completion[1])))
+            hold(nil, frame, word)
+        } else {
+            completion.store(.number(JSExceptionHandler.thrownCompletion))
+            (completion + 1).store(thrown)
+            hold(error, frame, word)
+        }
+    }
+
+    @inline(never)
+    func disposalFailed(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) {
+        _ = begin(frame, pc)
+        add(register(2, frame, pc).pointee, nil, to: register(1, frame, pc), frame, pc[1])
+    }
+
+    @inline(never)
+    func getAsyncDisposer(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        _ = begin(frame, pc)
+        let resource = register(1, frame, pc)
+        let value = resource.pointee
+        let isAsync = pc[3] != 0
+        if JSInterpreter.isNullish(value) {
+            // Without a method there still is something to wait for.
+            if isAsync { (resource + 2).store(.boolean(true)) }
+            return
+        }
+        let (method, kind) = try disposalMethod(of: value, isAsync: isAsync)
+        if kind == .asyncFromSync {
+            let disposal = JSSynchronousDisposal(value: value, method: method)
+            let wrapper = makeBuiltin("", 0, capturing: disposal) { disposal, interpreter, _ in
+                .object(try interpreter.promise(of: disposal))
+            }
+            (resource + 1).store(.object(wrapper))
+        } else {
+            (resource + 1).store(method)
+        }
+        (resource + 2).store(.boolean(isAsync))
+    }
+
+    /// The promise that settles with what a method does which returns nothing to wait for.
+    private func promise(of disposal: JSSynchronousDisposal) throws -> JSObject {
+        let promise = makePromise()
+        do {
+            _ = try call(disposal.method, this: disposal.value, [])
+            try fulfillPromise(promise, value: .undefined)
+        } catch {
+            guard let reason = catchValue(for: error) else { throw error }
+            try rejectPromise(promise, reason: reason)
+        }
+        return promise
+    }
+
+    /// Returns false when all resources are disposed of.
+    @inline(never)
+    func disposeNext(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws -> Bool {
+        _ = begin(frame, pc)
+        let result = register(1, frame, pc)
+        let completion = register(2, frame, pc)
+        let needsWait = register(3, frame, pc)
+        let hasWaited = needsWait + 1
+        func isWaitDue() -> Bool {
+            guard case .boolean(true) = needsWait.pointee, case .boolean(false) = hasWaited.pointee else {
+                return false
+            }
+            needsWait.store(.boolean(false))
+            result.store(.undefined)
+            return true
+        }
+        for index in stride(from: Int(pc[4]) - 3, to: 0, by: -3) {
+            let resource = needsWait + index
+            guard case .boolean(let isAsync) = resource[2] else { continue }
+            if !isAsync, isWaitDue() { return true }
+            (resource + 2).store(.undefined)
+            let value = resource.take()
+            let method = (resource + 1).take()
+            if case .undefined = method {
+                needsWait.store(.boolean(true))
+                continue
+            }
+            do {
+                let answer = try call(method, this: value, [])
+                guard isAsync else { continue }
+                hasWaited.store(.boolean(true))
+                result.store(answer)
+                return true
+            } catch {
+                // No other method runs for an error that a script cannot observe.
+                guard let thrown = catchValue(for: error) else { throw error }
+                snapshotUnwinding()
+                add(thrown, error, to: completion, frame, pc[2])
+            }
+        }
+        return isWaitDue()
+    }
+}
+
+/// A resource of `await using` that only has a method which returns nothing to wait for.
+private final class JSSynchronousDisposal: JSReferenceHolder {
+    let value: JSValue
+    let method: JSValue
+
+    init(value: JSValue, method: JSValue) {
+        self.value = value
+        self.method = method
+    }
+
+    func visitReferences(_ graph: inout JSReferenceGraph) {
+        graph.visit(value)
+        graph.visit(method)
     }
 }

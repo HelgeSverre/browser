@@ -291,7 +291,7 @@ extension JSOpcode {
     /// Whether the function can go on at the instruction after its frame has ended.
     fileprivate var stopsFunction: Bool {
         switch self {
-        case .createGenerator, .yield, .yieldStar, .await: true
+        case .createGenerator, .yield, .yieldStar, .yieldAsync, .await: true
         default: false
         }
     }

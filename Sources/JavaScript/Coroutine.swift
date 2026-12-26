@@ -16,6 +16,9 @@ final class JSCoroutine {
         /// The function waits for a promise. A job or a reaction of the promise holds the coroutine.
         case awaiting
         case running
+        /// An async generator has ended and settles what is left of its requests. A job or a reaction of a
+        /// promise holds the coroutine, or the code that settles them.
+        case draining
         /// The function has returned or failed, or has ended without having run.
         case completed
     }
@@ -49,6 +52,8 @@ final class JSCoroutine {
     fileprivate var pendingErrors: [JSInterpreter.PendingError] = []
     /// What the call of an async function has returned.
     fileprivate var promise: JSObject?
+    /// What an async generator still has to answer. Nil for any other function.
+    fileprivate let requests: JSGeneratorRequests?
 
     fileprivate init(_ frame: JSFramePointer) {
         code = frame.pointee.code
@@ -57,7 +62,10 @@ final class JSCoroutine {
         let capacity = code._withUnsafeGuaranteedRef { $0.registerCount } - JSBytecode.functionRegister
         slotClass = JSSlotBuffer.sizeClass(for: capacity)
         registers = JSSlotBuffer.allocate(slotClass)
+        requests = code._withUnsafeGuaranteedRef { $0.entry.isAsyncGenerator } ? JSGeneratorRequests() : nil
     }
+
+    var isAsyncGenerator: Bool { requests != nil }
 
     deinit {
         if count > 0 { releaseContents() }
@@ -91,6 +99,50 @@ extension JSCoroutine: JSReferenceHolder {
         for index in 0..<count { graph.visit(registers[index]) }
         if scopeDepth > 0 { graph.visit(JSScope.record(of: scope)) }
         graph.visit(promise)
+        requests?.visitReferences(&graph)
+    }
+}
+
+/// The calls of `next`, `return` and `throw` that an async generator has not answered yet, the oldest one
+/// first. While the generator runs, that is the one it runs for.
+final class JSGeneratorRequests {
+    struct Request {
+        let operation: JSIteratorOperation
+        let value: JSValue
+        let promise: JSObject
+    }
+
+    private var requests: [Request?] = []
+    private var head = 0
+
+    var first: Request? { head < requests.count ? requests[head] : nil }
+    var count: Int { requests.count - head }
+
+    func append(_ request: Request) { requests.append(request) }
+
+    func removeFirst() -> Request? {
+        guard let request = first else { return nil }
+        requests[head] = nil
+        head += 1
+        // The places in front of the head are given up when they are as many as those behind it.
+        if head * 2 >= requests.count {
+            requests.removeFirst(head)
+            head = 0
+        }
+        return request
+    }
+
+    func removeAll() {
+        requests = []
+        head = 0
+    }
+
+    fileprivate func visitReferences(_ graph: inout JSReferenceGraph) {
+        requests.claimStorage()
+        for case let request? in requests {
+            graph.visit(request.value)
+            graph.visit(request.promise)
+        }
     }
 }
 
@@ -177,7 +229,9 @@ extension JSInterpreter {
         frame.pointee.flags = JSFrame.Flags(
             rawValue: frame.pointee.flags.rawValue & ~JSFrame.Flags.isCoroutine.rawValue
         )
-        frame.pointee.coroutine._withUnsafeGuaranteedRef { $0.state = .completed }
+        frame.pointee.coroutine._withUnsafeGuaranteedRef {
+            if $0.state != .draining { $0.state = .completed }
+        }
         frame.pointee.coroutine.release()
     }
 
@@ -266,7 +320,8 @@ extension JSInterpreter {
     @inline(__always)
     func resumable(_ iterator: JSObject, _ next: JSObject) -> JSCoroutine? {
         guard next.asFunction?.forwarding == .resume, case .coroutine(let coroutine) = iterator.builtinSlots,
-            iterator.realm === realm, coroutine.state == .start || coroutine.state == .yielded
+            iterator.realm === realm, coroutine.state == .start || coroutine.state == .yielded,
+            !coroutine.isAsyncGenerator
         else { return nil }
         return coroutine
     }
@@ -289,7 +344,7 @@ extension JSInterpreter {
         if coroutine.state == .start, operation != .next { coroutine.complete() }
         switch coroutine.state {
         case .running: throw JSError.type("generator is already running")
-        case .completed:
+        case .completed, .draining:
             if operation == .throw { throw JSThrow(value: value) }
             return (operation == .return ? value : .undefined, .returned)
         case .start, .yielded, .awaiting: break
@@ -299,6 +354,9 @@ extension JSInterpreter {
 
     /// Goes on with an async function after its `await`, in a job of its own.
     func settle(_ coroutine: JSCoroutine, _ operation: JSIteratorOperation, _ value: JSValue) throws {
+        if let requests = coroutine.requests {
+            return try settle(coroutine, requests, operation, value)
+        }
         guard coroutine.state == .awaiting else { return }
         _ = try run(coroutine, operation, value)
     }
@@ -466,8 +524,9 @@ extension JSInterpreter {
         if case .object(let prototype)? = known {
             iterator = makeObject(prototype: prototype)
         } else {
+            let isAsync = bytecode(of: frame).entry.isAsyncGenerator
             iterator = makeObject(
-                prototype: try prototype(forNew: function, default: generatorPrototypeObject)
+                prototype: try prototype(forNew: function, default: generatorPrototype(isAsync: isAsync))
             )
         }
         let coroutine = JSCoroutine(frame)
@@ -574,7 +633,7 @@ extension JSInterpreter {
                 throw JSError.type("delegate has no throw method")
             }
             if case .object(let function) = method, let inner = iterator.coroutine, inner.state == .yielded,
-                iterator.realm === realm,
+                iterator.realm === realm, !inner.isAsyncGenerator,
                 function.asFunction?.forwarding
                     == (operation == .return ? .resumeWithReturn : .resumeWithThrow)
             {
@@ -689,5 +748,154 @@ extension JSInterpreter {
     private func promise(of frame: JSFramePointer) -> JSObject {
         guard frame.pointee.flags.contains(.isCoroutine) else { return makePromise() }
         return frame.pointee.coroutine._withUnsafeGuaranteedRef { $0.promise } ?? makePromise()
+    }
+
+    // MARK: Async generators
+
+    // Each request has a promise and waits in a list while the generator is busy with an earlier one.
+    // Settling a promise can run a script that makes another request. The generator then still counts as
+    // running, so that request only joins the list.
+
+    /// Carries out `next`, `return` or `throw` of an async generator and returns the promise for it, or
+    /// nil if the object is none that runs as bytecode.
+    func request(_ iterator: JSObject, _ operation: JSIteratorOperation, _ value: JSValue) throws -> JSObject?
+    {
+        guard let coroutine = iterator.coroutine, let requests = coroutine.requests else { return nil }
+        guard requests.count < limits.maximumQueuedJobs else {
+            throw JSError.budgetExceeded("maximumQueuedJobs reached")
+        }
+        if coroutine.state == .start, operation != .next { coroutine.complete() }
+        let request = JSGeneratorRequests.Request(operation: operation, value: value, promise: makePromise())
+        switch coroutine.state {
+        case .awaiting, .running, .draining: requests.append(request)
+        case .start, .yielded:
+            requests.append(request)
+            do { try go(on: coroutine, requests, operation, value) } catch {
+                // The generator has not been entered and stays as it was.
+                guard coroutine.state != .completed, let reason = catchValue(for: error) else { throw error }
+                _ = requests.removeFirst()
+                try rejectPromise(request.promise, reason: reason)
+            }
+        case .completed:
+            requests.append(request)
+            try drain(coroutine, requests)
+        }
+        return request.promise
+    }
+
+    private func go(
+        on coroutine: JSCoroutine,
+        _ requests: JSGeneratorRequests,
+        _ operation: JSIteratorOperation,
+        _ value: JSValue
+    ) throws {
+        do { _ = try run(coroutine, operation, value) } catch {
+            // No request is answered after an error that a script cannot observe.
+            if coroutine.state == .completed { requests.removeAll() }
+            throw error
+        }
+    }
+
+    private func settle(
+        _ coroutine: JSCoroutine,
+        _ requests: JSGeneratorRequests,
+        _ operation: JSIteratorOperation,
+        _ value: JSValue
+    ) throws {
+        switch coroutine.state {
+        case .awaiting: try go(on: coroutine, requests, operation, value)
+        case .draining:
+            // The value of a `return` has settled, for which no statement of the generator runs.
+            if let request = requests.removeFirst() {
+                if operation == .throw {
+                    try rejectPromise(request.promise, reason: value)
+                } else {
+                    try resolvePromise(request.promise, with: iteratorResult(value, done: true))
+                }
+            }
+            try drain(coroutine, requests)
+        default: break
+        }
+    }
+
+    /// Answers the requests to a generator that has ended, up to a `return`, whose value has to settle.
+    private func drain(_ coroutine: JSCoroutine, _ requests: JSGeneratorRequests) throws {
+        coroutine.state = .draining
+        do {
+            while let request = requests.first {
+                if request.operation == .return {
+                    do { return try resume(coroutine, when: request.value) } catch {
+                        guard let reason = catchValue(for: error) else { throw error }
+                        _ = requests.removeFirst()
+                        try rejectPromise(request.promise, reason: reason)
+                        continue
+                    }
+                }
+                _ = requests.removeFirst()
+                if request.operation == .throw {
+                    try rejectPromise(request.promise, reason: request.value)
+                } else {
+                    try resolvePromise(request.promise, with: iteratorResult(.undefined, done: true))
+                }
+            }
+        } catch {
+            requests.removeAll()
+            coroutine.state = .completed
+            throw error
+        }
+        coroutine.state = .completed
+    }
+
+    /// Answers a request with a value and goes on with the next one, or stops.
+    @inline(never)
+    func yieldAsync(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws -> JSFramePointer? {
+        _ = begin(frame, pc)
+        let slot = register(1, frame, pc)
+        let value = slot.take()
+        return try frame.pointee.coroutine._withUnsafeGuaranteedRef { coroutine in
+            guard let requests = coroutine.requests else { return nil }
+            if let request = requests.removeFirst() {
+                try resolvePromise(request.promise, with: iteratorResult(value, done: false))
+            }
+            guard let request = requests.first else {
+                suspend(frame, to: coroutine, .yielded, live: Int(pc[2]), at: pc)
+                return nil
+            }
+            slot.store(request.value)
+            if request.operation == .throw { return raise(request.value) }
+            frame.pointee.instruction =
+                pc + (request.operation == .next ? Int(pc[3]) : JSBytecode.yieldLength)
+            return frame
+        }
+    }
+
+    @inline(never)
+    func returnFromAsyncGenerator(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        _ = begin(frame, pc)
+        let value = register(1, frame, pc).take()
+        try frame.pointee.coroutine._withUnsafeGuaranteedRef { coroutine in
+            guard let requests = coroutine.requests else { return }
+            coroutine.state = .draining
+            if let request = requests.removeFirst() {
+                try resolvePromise(request.promise, with: iteratorResult(value, done: true))
+            }
+            try drain(coroutine, requests)
+        }
+        if frame.pointee.scopeDepth > 0 { leaveScopes(frame) }
+        completeCoroutine(of: frame)
+        pop(frame)
+    }
+
+    /// Ends an async generator that does not handle a value which is thrown.
+    func rejectRequest(_ frame: JSFramePointer, _ reason: JSValue) throws {
+        try frame.pointee.coroutine._withUnsafeGuaranteedRef { coroutine in
+            guard let requests = coroutine.requests else { return }
+            coroutine.state = .draining
+            if let request = requests.removeFirst() {
+                try rejectPromise(request.promise, reason: reason)
+            }
+            try drain(coroutine, requests)
+        }
+        unwind(to: frame.pointee.caller)
     }
 }

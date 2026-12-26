@@ -193,10 +193,15 @@ extension JSInterpreter {
         -> JSValue
     {
         if !isAsync, case .object(let iterator) = value, iterator.realm === realm,
-            let coroutine = iterator.coroutine
+            let coroutine = iterator.coroutine, !coroutine.isAsyncGenerator
         {
             let (value, outcome) = try resume(coroutine, kind, arguments.at(0))
             return outcome == .result ? value : iteratorResult(value, done: outcome == .returned)
+        }
+        if isAsync, case .object(let iterator) = value, iterator.realm === realm,
+            let promise = try request(iterator, kind, arguments.at(0))
+        {
+            return .object(promise)
         }
         guard case .object(let iterator) = value, iterator.realm === realm,
             let generator = iterator.generator, generator.isAsync == isAsync
