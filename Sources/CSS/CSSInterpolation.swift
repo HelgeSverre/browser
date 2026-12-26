@@ -377,6 +377,149 @@ package enum CSSInterpolation {
         }
     }
 
+    /// Web Animations 1 §5.3.2. Combines an interpolated `effect` value with an `underlying`
+    /// value according to `operation` (`replace`, `add`, or `accumulate`). Discrete and
+    /// non-interpolable properties fall back to `replace`.
+    package static func composite(
+        property: String,
+        underlying: String,
+        effect: String,
+        operation: AnimationComposition,
+        context: CSSInterpolationContext = .init()
+    ) -> String {
+        guard operation != .replace else { return effect }
+        let type = propertyType(for: property)
+        let base = underlying.trimmingCharacters(in: .cssWhitespace)
+        let value = effect.trimmingCharacters(in: .cssWhitespace)
+        switch type {
+        case .unitNumber:
+            guard let a = normalizedComponent(base), let b = normalizedComponent(value) else { return effect }
+            return formatNumber(clamp01(a + b))
+        case .integer(let minimum):
+            guard let a = cssNumber(base), a.isFinite, let b = cssNumber(value), b.isFinite else {
+                return effect
+            }
+            var sum = floor(a + b + 0.5)
+            guard sum.isFinite else { return effect }
+            if let minimum { sum = max(minimum, sum) }
+            let clamped = min(Double(Int32.max), max(Double(Int32.min), sum))
+            return String(Int(clamped))
+        case .nonNegativeNumber:
+            guard let a = cssNumber(base), let b = cssNumber(value) else { return effect }
+            return formatNumber(max(0, a + b))
+        case .fontWeight:
+            guard let a = CSSFontWeight.absolute(base), let b = CSSFontWeight.absolute(value) else {
+                return effect
+            }
+            return formatNumber(min(1000, max(1, a + b)))
+        case .fontWidth:
+            guard let a = CSSFontWidth.number(base), let b = CSSFontWidth.number(value) else {
+                return effect
+            }
+            return formatNumber(max(0, a + b)) + "%"
+        case .lineHeight:
+            if let a = cssNumber(base), let b = cssNumber(value), a >= 0, b >= 0 {
+                return formatNumber(max(0, a + b))
+            }
+            return addLengthPercent(base, value, nonNegative: true, context: context) ?? effect
+        case .length(let nonNegative, let allowsPercent):
+            return addLengthPercent(
+                base,
+                value,
+                nonNegative: nonNegative,
+                allowsPercent: allowsPercent,
+                context: context
+            ) ?? effect
+        case .borderWidth:
+            guard let a = resolveBorderWidth(base, context: context),
+                let b = resolveBorderWidth(value, context: context)
+            else { return effect }
+            return formatNumber(max(0, a + b)) + "px"
+        case .borderRadius:
+            let fa = splitWhitespace(base)
+            let tb = splitWhitespace(value)
+            guard (1...2).contains(fa.count), (1...2).contains(tb.count),
+                let rx = addLengthPercent(
+                    fa[0],
+                    tb[0],
+                    nonNegative: true,
+                    context: context
+                ),
+                let ry = addLengthPercent(
+                    fa.count == 2 ? fa[1] : fa[0],
+                    tb.count == 2 ? tb[1] : tb[0],
+                    nonNegative: true,
+                    context: context
+                )
+            else { return effect }
+            return rx == ry ? rx : "\(rx) \(ry)"
+        case .color:
+            guard let a = resolveColor(base, context: context),
+                let b = resolveColor(value, context: context)
+            else { return effect }
+            return serializeColor(addColor(a, b))
+        case .transform:
+            return TransformInterpolation.compositeCSSText(
+                underlying: base,
+                effect: value,
+                operation: operation,
+                context: context
+            ) ?? effect
+        case .translate:
+            return TransformInterpolation.compositeTranslate(
+                underlying: base,
+                effect: value,
+                operation: operation,
+                context: context
+            ) ?? effect
+        case .rotate:
+            return TransformInterpolation.compositeRotate(
+                underlying: base,
+                effect: value,
+                operation: operation
+            ) ?? effect
+        case .scale:
+            return TransformInterpolation.compositeScale(
+                underlying: base,
+                effect: value,
+                operation: operation
+            ) ?? effect
+        case .filter:
+            return compositeFilter(underlying: base, effect: value, operation: operation, context: context)
+                ?? effect
+        case .boxShadow:
+            return compositeShadows(
+                underlying: base,
+                effect: value,
+                operation: operation,
+                isBoxShadow: true,
+                context: context
+            ) ?? effect
+        case .textShadow:
+            return compositeShadows(
+                underlying: base,
+                effect: value,
+                operation: operation,
+                isBoxShadow: false,
+                context: context
+            ) ?? effect
+        case .fontVariations, .clipPath, .position, .backgroundSize,
+            .visibility, .display, .discrete, .notAnimatable:
+            return effect
+        }
+    }
+
+    private static func addColor(_ c1: SIMD4<Float>, _ c2: SIMD4<Float>) -> SIMD4<Float> {
+        let a1 = clamp01(Double(c1.w))
+        let a2 = clamp01(Double(c2.w))
+        let a = clamp01(a1 + a2)
+        guard a.isFinite, a > 1e-9 else { return SIMD4<Float>(0, 0, 0, 0) }
+        let r = clamp01((Double(c1.x) * a1 + Double(c2.x) * a2) / a)
+        let g = clamp01((Double(c1.y) * a1 + Double(c2.y) * a2) / a)
+        let b = clamp01((Double(c1.z) * a1 + Double(c2.z) * a2) / a)
+        return SIMD4<Float>(Float(r), Float(g), Float(b), Float(a))
+    }
+
     // MARK: - Premultiplied sRGB Color Interpolation (CSS Color 4)
 
     package static func interpolateColor(
@@ -637,6 +780,23 @@ package enum CSSInterpolation {
         return LinearLengthPercent(px: v0, percent: pct)
     }
 
+    static func addLengthPercent(
+        _ lhs: String,
+        _ rhs: String,
+        nonNegative: Bool = false,
+        allowsPercent: Bool = true,
+        context: CSSInterpolationContext
+    ) -> String? {
+        guard let a = parseLinearLengthPercent(lhs, context: context, allowsPercent: allowsPercent),
+            let b = parseLinearLengthPercent(rhs, context: context, allowsPercent: allowsPercent)
+        else { return nil }
+        var px = a.px + b.px
+        var pct = a.percent + b.percent
+        if abs(px) < 1e-9 { px = 0 }
+        if abs(pct) < 1e-9 { pct = 0 }
+        return formatLengthPercent(px: px, percent: pct, nonNegative: nonNegative)
+    }
+
     static func interpolateLengthPercent(
         from: String,
         to: String,
@@ -780,6 +940,38 @@ package enum CSSInterpolation {
             }
         }
 
+        func accumulated(with other: FilterOp) -> FilterOp? {
+            switch (self, other) {
+            case (.blur(let a), .blur(let b)):
+                return .blur(max(0, a + b))
+            case (.brightness(let a), .brightness(let b)):
+                return .brightness(max(0, a + b - 1))
+            case (.contrast(let a), .contrast(let b)):
+                return .contrast(max(0, a + b - 1))
+            case (.grayscale(let a), .grayscale(let b)):
+                return .grayscale(clamp01(a + b))
+            case (.hueRotate(let a), .hueRotate(let b)):
+                return .hueRotate(a + b)
+            case (.invert(let a), .invert(let b)):
+                return .invert(clamp01(a + b))
+            case (.opacity(let a), .opacity(let b)):
+                return .opacity(clamp01(a + b - 1))
+            case (.saturate(let a), .saturate(let b)):
+                return .saturate(max(0, a + b - 1))
+            case (.sepia(let a), .sepia(let b)):
+                return .sepia(clamp01(a + b))
+            case (.dropShadow(let ax, let ay, let ab, let ac), .dropShadow(let bx, let by, let bb, let bc)):
+                return .dropShadow(
+                    offsetX: ax + bx,
+                    offsetY: ay + by,
+                    blur: max(0, ab + bb),
+                    color: CSSInterpolation.addColor(ac, bc)
+                )
+            default:
+                return nil
+            }
+        }
+
         var cssText: String {
             switch self {
             case .blur(let v): return "blur(\(formatNumber(v))px)"
@@ -853,6 +1045,33 @@ package enum CSSInterpolation {
             }
         }
         return ops
+    }
+
+    private static func compositeFilter(
+        underlying: String,
+        effect: String,
+        operation: AnimationComposition,
+        context: CSSInterpolationContext
+    ) -> String? {
+        guard let a = parseFilterList(underlying, context: context),
+            let b = parseFilterList(effect, context: context)
+        else { return nil }
+        if a.isEmpty { return b.isEmpty ? "none" : b.map(\.cssText).joined(separator: " ") }
+        if b.isEmpty { return a.map(\.cssText).joined(separator: " ") }
+        if operation == .accumulate && a.count == b.count {
+            var merged: [FilterOp] = []
+            merged.reserveCapacity(a.count)
+            var matched = true
+            for (lhs, rhs) in zip(a, b) {
+                guard let combined = lhs.accumulated(with: rhs) else {
+                    matched = false
+                    break
+                }
+                merged.append(combined)
+            }
+            if matched { return merged.map(\.cssText).joined(separator: " ") }
+        }
+        return (a + b).map(\.cssText).joined(separator: " ")
     }
 
     private static func interpolateFilter(
@@ -967,6 +1186,55 @@ package enum CSSInterpolation {
         }
         if list.isEmpty { return "none" }
         return list.map { serializeShadow($0, isBoxShadow: isBoxShadow) }.joined(separator: ", ")
+    }
+
+    private static func compositeShadows(
+        underlying: String,
+        effect: String,
+        operation: AnimationComposition,
+        isBoxShadow: Bool,
+        context: CSSInterpolationContext
+    ) -> String? {
+        guard let a = parseShadowList(underlying, isBoxShadow: isBoxShadow, context: context),
+            let b = parseShadowList(effect, isBoxShadow: isBoxShadow, context: context)
+        else { return nil }
+        if a.isEmpty {
+            return b.isEmpty
+                ? "none" : b.map { serializeShadow($0, isBoxShadow: isBoxShadow) }.joined(separator: ", ")
+        }
+        if b.isEmpty {
+            return a.map { serializeShadow($0, isBoxShadow: isBoxShadow) }.joined(separator: ", ")
+        }
+        if operation == .accumulate {
+            let count = max(a.count, b.count)
+            var merged: [ParsedShadow] = []
+            merged.reserveCapacity(count)
+            var matched = true
+            for i in 0..<count {
+                if i < a.count && i < b.count {
+                    guard a[i].inset == b[i].inset else {
+                        matched = false
+                        break
+                    }
+                    merged.append(
+                        ParsedShadow(
+                            inset: a[i].inset,
+                            offsetX: a[i].offsetX + b[i].offsetX,
+                            offsetY: a[i].offsetY + b[i].offsetY,
+                            blur: max(0, a[i].blur + b[i].blur),
+                            spread: a[i].spread + b[i].spread,
+                            color: addColor(a[i].color, b[i].color)
+                        )
+                    )
+                } else {
+                    merged.append(i < a.count ? a[i] : b[i])
+                }
+            }
+            if matched {
+                return merged.map { serializeShadow($0, isBoxShadow: isBoxShadow) }.joined(separator: ", ")
+            }
+        }
+        return (a + b).map { serializeShadow($0, isBoxShadow: isBoxShadow) }.joined(separator: ", ")
     }
 
     private static func interpolateShadows(

@@ -237,6 +237,8 @@ private struct CounterPass {
                     if quoteDepth > 0 { quoteDepth -= 1 }
                     return .text("")
                 }
+            case .image:
+                return .text("")
             }
         }
     }
@@ -244,17 +246,61 @@ private struct CounterPass {
     /// Reversed counters know their start only now.
     func finish() {
         for (box, parts) in uses {
-            let text = parts.map { part in
-                switch part {
-                case .text(let text): return text
-                case .counters(_, _, "none"): return ""
-                case .counters(let counters, let separator, let style):
-                    return counters.map { CounterStyle.text(for: $0.number, in: style, custom: customStyles) }
+            let hasImage = box.generatedContent.contains {
+                if case .image = $0 { return true }
+                return false
+            }
+            if !hasImage {
+                let text = parts.map { part in
+                    switch part {
+                    case .text(let text): return text
+                    case .counters(_, _, "none"): return ""
+                    case .counters(let counters, let separator, let style):
+                        return counters.map {
+                            CounterStyle.text(for: $0.number, in: style, custom: customStyles)
+                        }
                         .joined(separator: separator)
+                    }
+                }.joined()
+                guard let node = box.children.last?.node, node.data != text else { continue }
+                node.data = text
+                continue
+            }
+            // Write each contiguous non-image run to its corresponding `#text` child.
+            let textChildren = box.children.filter { $0.node.tag == "#text" }
+            var childIndex = 0
+            var segment = ""
+            var segmentHasDynamic = false
+            func flush() {
+                defer {
+                    segment = ""
+                    segmentHasDynamic = false
                 }
-            }.joined()
-            guard let node = box.children.last?.node, node.data != text else { continue }
-            node.data = text
+                guard segmentHasDynamic || !segment.isEmpty, childIndex < textChildren.count else { return }
+                let node = textChildren[childIndex].node
+                if node.data != segment { node.data = segment }
+                childIndex += 1
+            }
+            for (item, part) in zip(box.generatedContent, parts) {
+                switch item {
+                case .image:
+                    flush()
+                case .counter, .quote:
+                    segmentHasDynamic = true
+                    switch part {
+                    case .text(let text): segment += text
+                    case .counters(_, _, "none"): break
+                    case .counters(let counters, let separator, let style):
+                        segment += counters.map {
+                            CounterStyle.text(for: $0.number, in: style, custom: customStyles)
+                        }
+                        .joined(separator: separator)
+                    }
+                case .text:
+                    if case .text(let text) = part { segment += text }
+                }
+            }
+            flush()
         }
     }
 }

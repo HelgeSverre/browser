@@ -938,6 +938,8 @@ final class Box {
     var color: Color
     private(set) var visitedInk: Color?
     var image: DecodedImage?
+    /// CSS gradient string when generated `content` replaces this box with a gradient.
+    var generatedGradient: String?
     /// Whether the bitmap of an `svg` element shows other images, which can still arrive.
     var dependsOnSVGImages = false
     /// Whether the bitmap of an `svg` element has lengths in units of the viewport.
@@ -956,8 +958,8 @@ final class Box {
         node.tag == "iframe" || node.objectRepresentation == .document
     }
     var isReplaced: Bool {
-        image != nil || canvasSize != nil || autoSizes || node.tag == "svg" || node.tag == "video"
-            || embedsDocument || reservesImage
+        image != nil || generatedGradient != nil || canvasSize != nil || autoSizes || node.tag == "svg"
+            || node.tag == "video" || embedsDocument || reservesImage
     }
     /// Whether an `img` element has a size to keep free for its image. Generated content takes the
     /// place of an image that is missing.
@@ -974,6 +976,7 @@ final class Box {
         // A video is replaced even before metadata and its first frame arrive.
         // Its fallback object size reserves a stable surface for the player.
         if node.tag == "video", image == nil { return (CGSize(width: 300, height: 150), nil) }
+        if generatedGradient != nil { return (CGSize(width: 300, height: 150), nil) }
         if node.tag == "svg" {
             let natural = SVGNaturalSize(node, lengths: lengths)
             return (natural.size, natural.ratio)
@@ -1784,7 +1787,7 @@ extension Array where Element == DrawCommand {
     func textBaseline(last: Bool = false) -> Double? {
         for index in indices {
             switch self[last ? count - index - 1 : index] {
-            case .text(_, _, _, let point, _): return point.y
+            case .text(_, _, _, let point, _), .strokedText(_, _, _, let point, _, _): return point.y
             case .group(_, let effects, let children) where !effects.paintsOnlyShadows:
                 if let baseline = children.textBaseline(last: last) { return baseline }
             default: continue
@@ -2056,6 +2059,12 @@ final class Engine {
         } else if box.display != "none", !box.isReplaced || box.reservesImage, !box.usesTextControl,
             !box.hidesElementChildren
         {
+            if !box.isGenerated, !node.tag.hasPrefix("#"), !box.isReplaced,
+                applyElementReplacedContent(to: box)
+            {
+                prepareFormattingChildren(of: box)
+                return
+            }
             if box.isListItem, !box.isReplaced, let marker = buildMarker(for: box) {
                 box.children.append(marker)
                 box.hasViewportTypography = box.hasViewportTypography || marker.hasViewportTypography
@@ -2230,7 +2239,7 @@ final class Engine {
     private func buildGenerated(_ pseudoElement: String, for node: Node, parent: Box) -> Box? {
         guard let rules = sheet.matchGeneratedContent(node, pseudoElement: pseudoElement) else { return nil }
         let cascaded = cascadedStyle(for: node, parent: parent, rules: rules)
-        guard let content = generatedContent(cascaded["content"], on: node) else {
+        guard let content = generatedContentParsed(cascaded["content"], on: node) else {
             return nil
         }
         let style = resolvedFontSize(in: cascaded, parent: parent)
@@ -2249,7 +2258,7 @@ final class Engine {
         )
         box.hasViewportTypography = hasViewportTypography(cascaded)
         box.counterChanges = CounterChanges(style: style, isListItem: box.isListItem)
-        addText(content, to: box)
+        populateGenerated(content, on: box)
         if box.isListItem, !box.isReplaced, let marker = buildMarker(for: box) {
             box.children.insert(marker, at: 0)
         }
@@ -2521,8 +2530,8 @@ final class Engine {
             }
         }
 
-        if shouldRecascade, !box.node.tag.hasPrefix("#"), !box.isReplaced, box.select == nil,
-            !box.usesTextControl, !box.hidesElementChildren, !generatedContentMatches(box)
+        if shouldRecascade, !box.node.tag.hasPrefix("#"), !box.isReplaced || !box.generatedContent.isEmpty,
+            box.select == nil, !box.usesTextControl, !box.hidesElementChildren, !generatedContentMatches(box)
         {
             return false
         }
@@ -2591,7 +2600,9 @@ final class Engine {
             "word-spacing", "line-height", "white-space-collapse", "text-wrap-mode", "text-wrap-style",
             "text-transform", "text-shadow",
             "text-emphasis-style", "text-emphasis-color", "text-emphasis-position",
-            "-webkit-text-fill-color", "overflow-wrap", "word-break", "line-break", "hyphens",
+            "-webkit-text-fill-color", "-webkit-text-stroke-width", "-webkit-text-stroke-color",
+            "paint-order",
+            "overflow-wrap", "word-break", "line-break", "hyphens",
             "hyphenate-character", "hyphenate-limit-chars",
             "cursor", "pointer-events", "visibility", "tab-size",
         ] + CSSFontProperties.details
@@ -3185,7 +3196,9 @@ final class Engine {
         let childHeight = box.node.tag == "#document" ? height : h
         definiteHeight.value = box.isGrid || box.isTable ? nil : childHeight
         var natural = 0.0
-        if box.node.tag == "#text" {
+        if box.skipsContents {
+            natural = empty ?? 0
+        } else if box.node.tag == "#text" {
             var lines: InlineLines?
             natural = inline([.box(box, nil)], in: box, y: 0, width: w, lines: &lines)
         } else if box.isReplaced {

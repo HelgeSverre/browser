@@ -596,6 +596,11 @@ extension DrawCommand {
             (rect.minY - width / 2, rect.maxY + width / 2)
         case .text(_, let font, _, let origin, _):
             (origin.y - CTFontGetAscent(font), origin.y + CTFontGetDescent(font))
+        case .strokedText(_, let font, _, let origin, _, let stroke):
+            (
+                origin.y - CTFontGetAscent(font) - stroke.width * 0.5,
+                origin.y + CTFontGetDescent(font) + stroke.width * 0.5
+            )
         case .shadow, .clip, .clipOut, .restore, .group:
             nil
         }

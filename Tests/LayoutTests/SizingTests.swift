@@ -1114,4 +1114,89 @@ import Testing
         #expect(try size("sel-short").width < size("sel-fixed").width)
         #expect(try size("sel-long").width > size("sel-short").width)
     }
+
+    @Test func contentVisibilityHiddenSkipsSubtreeAndAppliesSizeContainment() throws {
+        let document = HTMLParser.parse(
+            """
+            <!doctype html>
+            <body>
+              <div id="hidden-zero">
+                <div id="hidden-child">Hidden text</div>
+              </div>
+              <div id="hidden-sized">
+                <div id="sized-child">Skipped child</div>
+              </div>
+              <div id="auto-box">
+                <div id="auto-child">Visible text</div>
+              </div>
+            </body>
+            """
+        )
+        let css = """
+            body { margin: 0; }
+            #hidden-zero {
+              content-visibility: hidden;
+              width: 200px;
+              padding: 4px;
+              border: 2px solid rgb(0, 0, 255);
+              background-color: rgb(255, 0, 0);
+            }
+            #hidden-child { height: 50px; background-color: rgb(0, 255, 0); }
+            #hidden-sized {
+              content-visibility: hidden;
+              width: 150px;
+              contain-intrinsic-size: 100px 30px;
+            }
+            #sized-child { height: 80px; }
+            #auto-box { content-visibility: auto; width: 200px; }
+            #auto-child { height: 40px; background-color: rgb(0, 128, 255); }
+            """
+        let result = LayoutEngine.render(document, css: css, viewport: CGSize(width: 400, height: 300))
+
+        func node(_ id: String) throws -> Node {
+            try #require(document.descendants.first { $0["id"] == id })
+        }
+        func frame(_ id: String) throws -> CGRect {
+            try #require(result.frames[ObjectIdentifier(node(id))])
+        }
+
+        // Hidden box collapses content height to 0 while keeping its own padding and border (4+2)*2 = 12.
+        #expect(try frame("hidden-zero").size == CGSize(width: 212, height: 12))
+        // Hidden box with contain-intrinsic-size uses the intrinsic height (30px).
+        #expect(try frame("hidden-sized").size == CGSize(width: 150, height: 30))
+
+        // Descendants inside content-visibility: hidden are skipped from layout/paint/hits.
+        let hiddenZeroID = ObjectIdentifier(try node("hidden-zero"))
+        let hiddenChildID = ObjectIdentifier(try node("hidden-child"))
+        let sizedChildID = ObjectIdentifier(try node("sized-child"))
+        let autoChildID = ObjectIdentifier(try node("auto-child"))
+        #expect(result.frames[hiddenChildID] == nil)
+        #expect(result.frames[sizedChildID] == nil)
+        #expect(result.hitRegions.contains { $0.nodeID == hiddenZeroID })
+        #expect(!result.hitRegions.contains { $0.nodeID == hiddenChildID })
+        #expect(!result.hitRegions.contains { $0.nodeID == sizedChildID })
+
+        // The hidden element's own background and border still paint; skipped child text does not.
+        let paintedText = result.displayList.commands.compactMap { command -> String? in
+            if case .text(let text, _, _, _, _) = command { return text }
+            return nil
+        }
+        #expect(!paintedText.contains { $0.contains("Hidden") })
+        #expect(!paintedText.contains { $0.contains("Skipped") })
+        #expect(paintedText.contains { $0.contains("Visible") })
+
+        // Own background (red) of #hidden-zero is painted.
+        let hasHiddenBackground = result.displayList.commands.contains { command in
+            if case .fill(let rect, let color, _) = command {
+                return rect.width == 212 && rect.height == 12 && color.x > 0.9 && color.y < 0.1
+            }
+            return false
+        }
+        #expect(hasHiddenBackground)
+
+        // Onscreen content-visibility: auto lays out and renders its children normally.
+        #expect(try frame("auto-box").height == 40)
+        #expect(try frame("auto-child").height == 40)
+        #expect(result.hitRegions.contains { $0.nodeID == autoChildID })
+    }
 }

@@ -199,6 +199,11 @@ struct ScrollGeometry {
                     let outset = CTFontGetSize(font) * 2
                     top = min(top, y - outset)
                     bottom = max(bottom, y + outset)
+                case .strokedText(_, let font, _, let point, _, let stroke):
+                    let y = point.y + offset
+                    let outset = CTFontGetSize(font) * 2 + stroke.width * 0.5
+                    top = min(top, y - outset)
+                    bottom = max(bottom, y + outset)
                 case .fill(let rect, _, _), .tile(_, let rect, _, _):
                     include(rect, offset: offset)
                 case .group(_, let effects, let children)

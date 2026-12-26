@@ -77,7 +77,18 @@ final class RenderedText {
             scrollingClip: CGRect?,
             fixed: Bool
         ) {
-            guard case .text(let value, let font, _, let point, let spacing) = source.command else {
+            let value: String
+            let font: CTFont
+            let point: CGPoint
+            let spacing: TextSpacing
+            switch source.command {
+            case .text(let text, let textFont, _, let origin, let textSpacing),
+                .strokedText(let text, let textFont, _, let origin, let textSpacing, _):
+                value = text
+                font = textFont
+                point = origin
+                spacing = textSpacing
+            default:
                 return nil
             }
             self.source = source

@@ -175,6 +175,7 @@ private struct ColorTextKey: Hashable {
     let spacing: TextSpacing
     let scale: Double
     let phaseX: Double
+    let stroke: TextStroke?
 }
 
 private struct StandaloneMaskRun {
@@ -1003,22 +1004,24 @@ final class GPUCompositor {
                 }
             case .gradient(let gradient, let rect):
                 let gradientOrigin = gradient.origin * scale
+                let isConic = gradient.conicStartAngle != nil
                 let axis = gradient.direction ?? .zero
                 var stops = [gradient.pattern?.deviceGeometry(scale: scale) ?? .zero]
                 for stop in gradient.stops {
-                    stops.append(SIMD4(Float(stop.offset * scale), 0, 0, 0))
+                    let offset = isConic ? Float(stop.offset) : Float(stop.offset * scale)
+                    stops.append(SIMD4(offset, 0, 0, 0))
                     stops.append(stop.color)
                 }
                 let geometry = SIMD4<Float>(
                     Float(gradientOrigin.x),
                     Float(gradientOrigin.y),
-                    Float(axis.x),
-                    Float(axis.y)
+                    isConic ? Float(gradient.conicStartAngle ?? 0) : Float(axis.x),
+                    isConic ? 0 : Float(axis.y)
                 )
                 try encodeItem(
                     pixelRect(rect, scale: scale),
                     color: geometry,
-                    kind: .gradient,
+                    kind: isConic ? .conicGradient : .gradient,
                     parameterCount: gradient.stops.count,
                     lineWidth: gradient.repeating ? 1 : 0,
                     aspectRatio: Float(gradient.aspectRatio),
@@ -1061,6 +1064,21 @@ final class GPUCompositor {
                     origin: textOrigin,
                     spacing: spacing,
                     scale: scale,
+                    clips: clips,
+                    transparencyLayer: transparencyLayer,
+                    plainLayer: plainLayer,
+                    isolated: isolated != nil,
+                    context: pass
+                )
+            case .strokedText(let string, let font, let color, let textOrigin, let spacing, let stroke):
+                try encodeText(
+                    string,
+                    font: font,
+                    color: color,
+                    origin: textOrigin,
+                    spacing: spacing,
+                    scale: scale,
+                    stroke: stroke,
                     clips: clips,
                     transparencyLayer: transparencyLayer,
                     plainLayer: plainLayer,
@@ -1122,6 +1140,28 @@ final class GPUCompositor {
                                     origin: textOrigin,
                                     spacing: spacing,
                                     scale: scale,
+                                    clips: clips,
+                                    transparencyLayer: transparencyLayer,
+                                    plainLayer: plainLayer,
+                                    isolated: false,
+                                    context: pass
+                                )
+                            case .strokedText(
+                                let string,
+                                let font,
+                                let color,
+                                let textOrigin,
+                                let spacing,
+                                let stroke
+                            ):
+                                try encodeText(
+                                    string,
+                                    font: font,
+                                    color: color,
+                                    origin: textOrigin,
+                                    spacing: spacing,
+                                    scale: scale,
+                                    stroke: stroke,
                                     clips: clips,
                                     transparencyLayer: transparencyLayer,
                                     plainLayer: plainLayer,
@@ -1273,6 +1313,7 @@ final class GPUCompositor {
         origin textOrigin: CGPoint,
         spacing: TextSpacing,
         scale: Double,
+        stroke: TextStroke? = nil,
         clips: ClipStack,
         transparencyLayer: Bool,
         plainLayer: Bool,
@@ -1293,6 +1334,7 @@ final class GPUCompositor {
             origin: textOrigin,
             spacing: spacing,
             scale: scale,
+            stroke: stroke,
             shapedCache: shapedRuns
         )
         let lineBounds = line.bounds
@@ -1539,7 +1581,8 @@ final class GPUCompositor {
             color: color,
             spacing: spacing,
             scale: scale,
-            phaseX: position.x - pixels.x
+            phaseX: position.x - pixels.x,
+            stroke: stroke
         )
         let run = try colorText.value(for: colorKey) {
             let texture = try makeTexture(from: line.rasterize(in: lineBounds))

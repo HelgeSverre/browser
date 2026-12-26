@@ -100,11 +100,20 @@ struct KeyframesRule: Sendable {
 
     /// CSS Cascade §6.4. The highest layer wins a name collision. A later
     /// definition in the same layer replaces the whole rule, even if empty.
-    static func active(_ rules: [Self], at width: Double, height: Double? = nil) -> [String: Self] {
+    static func active(
+        _ rules: [Self],
+        at width: Double,
+        height: Double? = nil,
+        layerRanks: [Int] = []
+    ) -> [String: Self] {
+        func ranked(_ layer: Layer, origin: Origin) -> Layer {
+            guard origin == .author, !layerRanks.isEmpty, !layer.path.isEmpty else { return layer }
+            return Layer(path: layer.path.map { $0 < layerRanks.count ? layerRanks[$0] : $0 })
+        }
         var active: [String: Self] = [:]
         for rule in rules where rule.media?.matches(width, height: height) != false {
             if let previous = active[rule.name], previous.origin == rule.origin,
-                previous.layer > rule.layer
+                ranked(previous.layer, origin: previous.origin) > ranked(rule.layer, origin: rule.origin)
             {
                 continue
             }
@@ -396,6 +405,7 @@ extension StyleSheet {
         element: CSSElementContext
     ) -> [CSSAnimationEffect] {
         let lists = MotionLists(style, shorthand: .animation)
+        let compositions = style["animation-composition"].map { splitTopLevel($0, separator: ",") } ?? []
         var resolver = CustomPropertyResolver(values: style.customProperties, registrations: registrations)
         let names = lists.values["animation-name"] ?? []
         return names.enumerated().compactMap { index, token in
@@ -405,6 +415,11 @@ extension StyleSheet {
                 parentStyle: parentStyle,
                 element: element
             )
+            let composition: AnimationComposition =
+                compositions.isEmpty
+                ? .replace
+                : AnimationComposition(rawValue: compositions[index % compositions.count].lowercased())
+                    ?? .replace
             return CSSAnimationEffect(
                 name: name,
                 properties: stops,
@@ -418,7 +433,8 @@ extension StyleSheet {
                 fill: lists["animation-fill-mode", index].flatMap {
                     AnimationFill(rawValue: $0.lowercased())
                 } ?? .none,
-                paused: lists["animation-play-state", index]?.lowercased() == "paused"
+                paused: lists["animation-play-state", index]?.lowercased() == "paused",
+                composition: composition
             )
         }
     }

@@ -44,9 +44,19 @@ extension LayoutEngine {
             if box.clipsContents { clip = clip.intersection(box.overflowClip(in: frame)) }
             let content = box.scrolledContent(in: frame)
             let text = box.textSources.reduce(CGRect.null) { bounds, source in
-                guard source.isVisible, case .text(let text, _, let color, _, _) = source.command,
-                    color.w > 0, text.contains(where: { !$0.isWhitespace })
-                else { return bounds }
+                guard source.isVisible else { return bounds }
+                let hasInk: Bool
+                switch source.command {
+                case .text(let text, _, let color, _, _):
+                    hasInk = color.w > 0 && text.contains(where: { !$0.isWhitespace })
+                case .strokedText(let text, _, let color, _, _, let stroke):
+                    hasInk =
+                        (color.w > 0 || (stroke.width > 0 && stroke.color.w > 0))
+                        && text.contains(where: { !$0.isWhitespace })
+                default:
+                    hasInk = false
+                }
+                guard hasInk else { return bounds }
                 return bounds.union(source.bounds.offsetBy(dx: content.minX, dy: content.minY))
             }
             let visible = area(text.intersection(clip))

@@ -87,7 +87,7 @@ final class CSSParser {
             switch step {
             case .layer(let name, let parent):
                 let outer = parent.map { opened[$0] } ?? .unlayered
-                opened.append(layers.resolve(name, in: outer) ?? outer)
+                opened.append(layers.resolve(name, in: outer, media: media) ?? outer)
             case .sheet(let index, let layer, let conditions):
                 let sheet = sheets[index]
                 usesDisplayMode = usesDisplayMode || sheet.usesDisplayMode
@@ -197,7 +197,9 @@ final class CSSParser {
                             statement.layerNames = names
                             parsed.styleRules.append(statement)
                         } else {
-                            for name in names { _ = layers.resolve(name, in: frame.layer) }
+                            for name in names {
+                                _ = layers.resolve(name, in: frame.layer, media: frame.media)
+                            }
                         }
                     }
                 } else if isImport || isCharset {
@@ -277,7 +279,9 @@ final class CSSParser {
                     )
                 } else if isLayer {
                     let name = suffix.trimmingASCIIWhitespace()
-                    guard let child = layers.resolve(name, in: frame.layer) else { continue }
+                    guard let child = layers.resolve(name, in: frame.layer, media: frame.media) else {
+                        continue
+                    }
                     frames.append(
                         RuleFrame(
                             source: body,
@@ -349,6 +353,7 @@ final class CSSParser {
                     media: frame.media,
                     containers: frame.containers,
                     scopes: frame.scopes,
+                    layers: &layers,
                     namespaces: namespaces,
                     implicitScopeRoot: implicitScopeRoot,
                     origin: origin,
@@ -448,6 +453,7 @@ final class CSSParser {
         media: MediaQuery?,
         containers: [ContainerQuery],
         scopes: [ScopeCondition],
+        layers: inout LayerRegistry,
         namespaces: NamespaceMap,
         implicitScopeRoot: ObjectIdentifier?,
         origin: Origin,
@@ -477,8 +483,10 @@ final class CSSParser {
                 }
             case .rule(let prelude, let content):
                 if prelude.utf8.first == 0x40 {
-                    if String(prelude.prefix(6)).asciiLowercased == "@media" {
-                        let query = MediaQuery(String(prelude.dropFirst(6)), preferences: preferences)
+                    let keyword = String(prelude.prefix(6)).asciiLowercased
+                    let suffix = prelude.dropFirst(6)
+                    if keyword == "@media" {
+                        let query = MediaQuery(String(suffix), preferences: preferences)
                         usesDisplayMode = usesDisplayMode || query.usesDisplayMode
                         let combined = media.map { $0.combined(with: query) } ?? query
                         appendStyleRules(
@@ -491,6 +499,26 @@ final class CSSParser {
                             media: combined,
                             containers: containers,
                             scopes: scopes,
+                            layers: &layers,
+                            namespaces: namespaces,
+                            implicitScopeRoot: implicitScopeRoot,
+                            origin: origin,
+                            depth: depth + 1
+                        )
+                    } else if keyword == "@layer" && (suffix.isEmpty || suffix.first?.isWhitespace == true) {
+                        let name = suffix.trimmingASCIIWhitespace()
+                        guard let child = layers.resolve(name, in: layer, media: media) else { continue }
+                        appendStyleRules(
+                            in: content,
+                            offset: offset
+                                + body.utf8.distance(from: body.startIndex, to: content.startIndex),
+                            selectors: selectors,
+                            to: &rules,
+                            layer: child,
+                            media: media,
+                            containers: containers,
+                            scopes: scopes,
+                            layers: &layers,
                             namespaces: namespaces,
                             implicitScopeRoot: implicitScopeRoot,
                             origin: origin,
@@ -507,6 +535,7 @@ final class CSSParser {
                             media: media,
                             containers: containers + [query],
                             scopes: scopes,
+                            layers: &layers,
                             namespaces: namespaces,
                             implicitScopeRoot: implicitScopeRoot,
                             origin: origin,
@@ -524,6 +553,7 @@ final class CSSParser {
                             media: media,
                             containers: containers,
                             scopes: scopes,
+                            layers: &layers,
                             namespaces: namespaces,
                             implicitScopeRoot: implicitScopeRoot,
                             origin: origin,
@@ -544,6 +574,7 @@ final class CSSParser {
                             media: media,
                             containers: containers,
                             scopes: scopes + [scope],
+                            layers: &layers,
                             namespaces: namespaces,
                             implicitScopeRoot: implicitScopeRoot,
                             origin: origin,
@@ -562,6 +593,7 @@ final class CSSParser {
                         media: media,
                         containers: containers,
                         scopes: scopes,
+                        layers: &layers,
                         namespaces: namespaces,
                         implicitScopeRoot: implicitScopeRoot,
                         origin: origin,

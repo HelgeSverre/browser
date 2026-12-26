@@ -249,6 +249,19 @@ final class SoftwarePass {
                 text.draw(in: context)
                 contextDirty = true
 
+            case .strokedText(let string, let font, let color, let origin, let spacing, let stroke):
+                let text = glyphMask.makeGlyphLine(
+                    string,
+                    font: font,
+                    color: color,
+                    origin: origin,
+                    spacing: spacing,
+                    scale: scale,
+                    stroke: stroke
+                )
+                text.draw(in: context)
+                contextDirty = true
+
             case .tile(let image, let rect, let pattern, let sampling):
                 guard pattern.isValid else { continue }
                 let size = CGSize(width: pattern.size.width * scale, height: pattern.size.height * scale)
@@ -946,9 +959,20 @@ public final class MetalRenderer {
             uint count = uniforms.parameterCount;
             stops += 1;
             local -= uniforms.color.xy;
-            float2 axis = uniforms.color.zw;
-            local.y *= uniforms.aspectRatio;
-            float d = all(axis == float2(0)) ? length(local) : dot(local, axis);
+            float d;
+            if (uniforms.kind == \(RenderKind.conicGradient.rawValue)) {
+                d = 0.0;
+                if (any(local != float2(0.0))) {
+                    d = precise::atan2(local.x, -local.y) * \(Float(0.5 / Double.pi))f - uniforms.color.z;
+                    d -= floor(d);
+                    // Metal may fuse the multiply-subtract; guard negative-zero underflow rounding to 1.0.
+                    if (d >= 1.0) d = 0.0;
+                }
+            } else {
+                float2 axis = uniforms.color.zw;
+                local.y *= uniforms.aspectRatio;
+                d = all(axis == float2(0)) ? length(local) : dot(local, axis);
+            }
             float start = stops[0].x;
             float period = stops[(count - 1) * 2].x - start;
             if (uniforms.lineWidth > 0.0 && period > 0.0) {
@@ -1004,6 +1028,7 @@ public final class MetalRenderer {
             constexpr int kindStroke = \(RenderKind.stroke.rawValue);
             constexpr int kindImageTexture = \(RenderKind.imageTexture.rawValue);
             constexpr int kindGradient = \(RenderKind.gradient.rawValue);
+            constexpr int kindConicGradient = \(RenderKind.conicGradient.rawValue);
             constexpr int kindTile = \(RenderKind.tile.rawValue);
             constexpr int kindNearestTile = \(RenderKind.nearestTile.rawValue);
 
@@ -1031,7 +1056,7 @@ public final class MetalRenderer {
             }
             constexpr sampler linearSampler(coord::normalized, address::clamp_to_edge, filter::linear);
             constexpr sampler nearestSampler(coord::normalized, address::clamp_to_edge, filter::nearest);
-            if (kind == kindGradient || kind == kindTile || kind == kindNearestTile) {
+            if (kind == kindGradient || kind == kindConicGradient || kind == kindTile || kind == kindNearestTile) {
                 float4 pattern = (kind == kindTile || kind == kindNearestTile) ? uniforms.color : parameters[0];
                 float2 local = point - uniforms.rect.xy;
                 return patternColor(local, pattern, uniforms, parameters, source) * coverage;
@@ -1420,6 +1445,7 @@ enum RenderKind: Int32 {
     case isolatedGlyphMask = 11
     case alphaMaskText = 12
     case nearestTile = 13
+    case conicGradient = 14
 }
 
 func pixelRect(_ rect: CGRect, scale: Double) -> CGRect {
@@ -1579,14 +1605,31 @@ private func paintPattern(
 private func paintGradient(_ gradient: Gradient, rect: CGRect, in context: CGContext) throws {
     // Use the same device-space precision as Metal at discontinuous color stops.
     let scale = Double(abs(context.ctm.a))
-    let stops = gradient.stops.map { (offset: Float($0.offset * scale), color: $0.color) }
+    let isConic = gradient.conicStartAngle != nil
+    let stops = gradient.stops.map {
+        (offset: isConic ? Float($0.offset) : Float($0.offset * scale), color: $0.color)
+    }
     let period = stops[stops.count - 1].offset - stops[0].offset
     let origin = SIMD2<Float>(gradient.origin * scale)
     let axis = gradient.direction.map { SIMD2<Float>($0) }
+    let startAngle = gradient.conicStartAngle ?? 0
     try paintPattern(gradient.pattern, rect: rect, in: context) { point in
         var vector = SIMD2<Float>(point * scale) - origin
-        vector.y *= Float(gradient.aspectRatio)
-        var distance = axis.map { simd_dot(vector, $0) } ?? simd_length(vector)
+        var distance: Float
+        if isConic {
+            distance = 0
+            if vector.x != 0 || vector.y != 0 {
+                // Compute in Double so atan2(0, -1) rounds to exact 0.5 turns like Metal's precise::atan2.
+                var turns =
+                    atan2(Double(vector.x), Double(-vector.y)) * (0.5 / Double.pi) - startAngle
+                turns -= floor(turns)
+                distance = Float(turns)
+                if distance >= 1 { distance = 0 }
+            }
+        } else {
+            vector.y *= Float(gradient.aspectRatio)
+            distance = axis.map { simd_dot(vector, $0) } ?? simd_length(vector)
+        }
         if gradient.repeating, period > 0 {
             distance -= floor((distance - stops[0].offset) / period) * period
         }

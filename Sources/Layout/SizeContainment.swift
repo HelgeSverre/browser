@@ -11,6 +11,11 @@ enum SizeContainment {
             self = .none
             return
         }
+        // CSS Containment 2 §4.1: `content-visibility: hidden` skips contents and applies size containment.
+        if !isGenerated && style["content-visibility"]?.asciiLowercased == "hidden" {
+            self = .both
+            return
+        }
         let contained = style["contain"].map { splitWhitespace($0.asciiLowercased) } ?? []
         // Query containers are elements. Generated boxes ignore the property here.
         let container = isGenerated ? nil : style["container-type"]?.asciiLowercased
@@ -25,6 +30,12 @@ enum SizeContainment {
 }
 
 extension Box {
+    /// CSS Containment 2 §4.1. Whether this box skips layout, painting, and hit-testing of its contents.
+    var skipsContents: Bool {
+        !isGenerated && display != "none" && display != "contents" && !display.contains("table")
+            && self["content-visibility"].asciiLowercased == "hidden"
+    }
+
     /// CSS Sizing 4 §6.1. The size that the style gives in place of the contents. A last remembered
     /// size is not kept, so `auto` has no effect.
     fileprivate func containedSize(_ axis: String, logical: String) -> Double? {

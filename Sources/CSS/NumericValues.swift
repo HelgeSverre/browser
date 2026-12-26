@@ -226,6 +226,7 @@ enum CSSPropertyValue {
         switch name {
         case "animation-duration", "animation-delay", "animation-iteration-count", "animation-name",
             "animation-direction", "animation-fill-mode", "animation-play-state", "animation-timing-function",
+            "animation-composition",
             "transition-property", "transition-duration", "transition-delay", "transition-timing-function",
             "transition-behavior":
             return MotionShorthand.normalizedList(input, for: name)

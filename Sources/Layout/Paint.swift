@@ -726,7 +726,8 @@ private final class PaintPass {
             }
             result.displayList.commands.append(clipCommand)
         }
-        if !frame.isHidden {
+        let skipsContents = frame.box.skipsContents
+        if !skipsContents && !frame.isHidden {
             paintTableBorders(
                 of: frame.box,
                 at: frame.scrolledOrigin,
@@ -740,31 +741,33 @@ private final class PaintPass {
 
         // Flex and grid items ignore float. In normal flow, let ordinary
         // blocks share the queues, keeping clips and effects self-contained.
-        let layers = frame.flow ?? flowPaint(of: frame.box)
-        if let layers {
-            if hasInlineContent(frame.box) {
-                layers.inline.append { self.paintContents(of: frame) }
-            }
-            visitChildren(of: frame, outsideClip: false) { child, bandChecked in
-                if order?.deferred.contains(ObjectIdentifier(child)) == true {
-                    paintChild(child, in: frame, bandChecked: bandChecked)
-                } else if engine.floatSide(of: child) != nil {
-                    layers.floats.append { self.paintChild(child, in: frame, bandChecked: bandChecked) }
-                } else if child.display.hasPrefix("inline") {
-                    layers.inline.append { self.paintChild(child, in: frame, bandChecked: bandChecked) }
-                } else if child.display != "block" || child.clipsContents || child.hasTransformEffect
-                    || child.isReplaced && child.hasBorderRadius
-                {
-                    paintChild(child, in: frame, bandChecked: bandChecked)
-                } else {
-                    paintChild(child, in: frame, flow: layers, bandChecked: bandChecked)
+        let layers = skipsContents ? nil : (frame.flow ?? flowPaint(of: frame.box))
+        if !skipsContents {
+            if let layers {
+                if hasInlineContent(frame.box) {
+                    layers.inline.append { self.paintContents(of: frame) }
                 }
-            }
-            if frame.flow == nil { layers.finish() }
-        } else {
-            paintContents(of: frame)
-            visitChildren(of: frame, outsideClip: false) { child, bandChecked in
-                paintChild(child, in: frame, bandChecked: bandChecked)
+                visitChildren(of: frame, outsideClip: false) { child, bandChecked in
+                    if order?.deferred.contains(ObjectIdentifier(child)) == true {
+                        paintChild(child, in: frame, bandChecked: bandChecked)
+                    } else if engine.floatSide(of: child) != nil {
+                        layers.floats.append { self.paintChild(child, in: frame, bandChecked: bandChecked) }
+                    } else if child.display.hasPrefix("inline") {
+                        layers.inline.append { self.paintChild(child, in: frame, bandChecked: bandChecked) }
+                    } else if child.display != "block" || child.clipsContents || child.hasTransformEffect
+                        || child.isReplaced && child.hasBorderRadius
+                    {
+                        paintChild(child, in: frame, bandChecked: bandChecked)
+                    } else {
+                        paintChild(child, in: frame, flow: layers, bandChecked: bandChecked)
+                    }
+                }
+                if frame.flow == nil { layers.finish() }
+            } else {
+                paintContents(of: frame)
+                visitChildren(of: frame, outsideClip: false) { child, bandChecked in
+                    paintChild(child, in: frame, bandChecked: bandChecked)
+                }
             }
         }
         if let scrollLayer = frame.scrollLayer, !scrollLayer.isEmpty {
@@ -1756,10 +1759,27 @@ private final class PaintPass {
 
     /// Whether a command of a line can show in the viewport.
     private func isNear(_ command: DrawCommand, at origin: CGPoint = .zero, viewport: CGRect) -> Bool {
-        guard case .text(let text, let font, _, let point, _) = command else { return true }
+        let text: String
+        let font: CTFont
+        let point: CGPoint
+        let strokePad: Double
+        switch command {
+        case .text(let value, let textFont, _, let textOrigin, _):
+            text = value
+            font = textFont
+            point = textOrigin
+            strokePad = 0
+        case .strokedText(let value, let textFont, _, let textOrigin, _, let stroke):
+            text = value
+            font = textFont
+            point = textOrigin
+            strokePad = stroke.width * 0.5
+        default:
+            return true
+        }
         if text == " " { return false }
         if viewport.isInfinite { return true }
-        let outset = CTFontGetSize(font) * 2
+        let outset = CTFontGetSize(font) * 2 + strokePad
         let y = point.y + origin.y
         return y >= -outset && y <= viewport.height + outset
             && point.x + origin.x <= viewport.width + outset
@@ -1887,7 +1907,9 @@ private final class PaintPass {
         let rect = target.rect
         let content = target.content
         let space = target.space
-        guard box.image != nil || box.node.tag == "svg", rect.intersects(target.viewport) else { return }
+        guard box.image != nil || box.generatedGradient != nil || box.node.tag == "svg",
+            rect.intersects(target.viewport)
+        else { return }
         if let recording,
             box.image?.rasterize != nil
                 || (box.node.tag == "svg" && box.image?.naturalSize != content.size),
@@ -1916,6 +1938,27 @@ private final class PaintPass {
                     clippedTo: clip
                 )
             }
+        } else if let gradientString = box.generatedGradient {
+            let clip = space.snapped(content)
+            guard !clip.isEmpty,
+                let geometry = BackgroundGeometry(
+                    box: box,
+                    area: clip,
+                    visible: clip,
+                    intrinsic: nil,
+                    scale: scale,
+                    size: "100% 100%",
+                    positionX: "0%",
+                    positionY: "0%",
+                    repeatValue: "no-repeat"
+                ),
+                let gradient = Gradient(gradientString, box: box, geometry: geometry)
+            else { return }
+            result.displayList.commands.append(
+                .gradient(gradient, geometry.bounds),
+                bounds: geometry.bounds,
+                clippedTo: clip
+            )
         } else if let image = box.image {
             let fitted = box.objectRect(image.naturalSize, in: content)
             let destination = space.snapped(fitted)

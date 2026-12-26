@@ -717,4 +717,207 @@ extension LayoutEngine {
     package func svgTextLayout(of text: Node) -> SVGTextLayout? {
         svgFragment(of: text)?.textLayout(of: text)
     }
+
+    private static let nonRenderedSVGContainers: Set<String> = [
+        "defs", "clippath", "mask", "pattern", "marker", "symbol",
+        "lineargradient", "radialgradient", "filter", "title", "desc",
+        "metadata", "style", "script",
+    ]
+
+    /// Transformed axis-aligned client rects in viewport CSS pixels for an inline SVG descendant.
+    /// Returns empty when the element is unrendered (e.g. `display: none` or inside `<defs>`).
+    package func svgClientRects(of node: Node, contentTransform: CGAffineTransform) -> [CGRect] {
+        guard node.namespace == .svg, let fragment = svgFragment(of: node),
+            !SVGViewBox.disablesRendering(fragment.root["viewBox"])
+        else { return [] }
+        for ancestor in node.elementAncestors {
+            if ancestor === fragment.root { break }
+            if Self.nonRenderedSVGContainers.contains(ancestor.tag.lowercased()) { return [] }
+        }
+        guard let style = fragment.style(of: node), style["display"] != "none",
+            let localBox = fragment.box(of: node, style: style), !localBox.isNull
+        else { return [] }
+        let toViewport = fragment.transform(from: node, toOutermost: true).concatenating(contentTransform)
+        return [localBox.applying(toViewport)]
+    }
+
+    /// Hit-tests rendered inline SVG descendants inside `outermost` at a viewport CSS point,
+    /// returning matches topmost-first while respecting `pointer-events`, `visibility`, and transforms.
+    package func svgHitTargets(
+        at point: CGPoint,
+        outermost: Node,
+        contentTransform: CGAffineTransform
+    ) -> [Node] {
+        guard outermost.namespace == .svg, let fragment = svgFragment(of: outermost),
+            !SVGViewBox.disablesRendering(fragment.root["viewBox"]),
+            abs(contentTransform.a * contentTransform.d - contentTransform.b * contentTransform.c) > 1e-12
+        else { return [] }
+        let svgPoint = point.applying(contentTransform.inverted())
+        var hits: [Node] = []
+
+        func hitTest(
+            _ node: Node,
+            style: ComputedStyle,
+            parentTransform: CGAffineTransform,
+            outerViewport: CGSize,
+            in fragment: SVGBounds,
+            targetNode: Node?,
+            inheritedPointerEvents: String
+        ) {
+            let isInstancedSymbol = node.tag == "symbol" && fragment.instance?.target === node
+            guard style["display"] != "none",
+                isInstancedSymbol || !Self.nonRenderedSVGContainers.contains(node.tag.lowercased())
+            else { return }
+            let pointerEvents = (style["pointer-events"] ?? node["pointer-events"] ?? inheritedPointerEvents)
+                .lowercased()
+            let isRoot = node === fragment.root && targetNode == nil
+            let isNestedViewport = node.tag == "svg" && !isRoot
+            let ownTransform = fragment.elementTransform(of: node, style: style, viewport: outerViewport)
+            let nodeToParent: CGAffineTransform
+            let nextViewport: CGSize
+            if isRoot {
+                let nested = fragment.viewport(of: node, style: style, in: outerViewport)
+                nodeToParent = fragment.contentTransform(of: node, in: nested)
+                nextViewport = nested.contentSize
+            } else if isNestedViewport {
+                if SVGViewBox.disablesRendering(node["viewBox"]) { return }
+                let nested = fragment.viewport(of: node, style: style, in: outerViewport)
+                guard nested.frame.width > 0, nested.frame.height > 0 else { return }
+                let clips = !["visible", "auto"].contains(style["overflow-x"] ?? node["overflow"] ?? "hidden")
+                if clips {
+                    let frameTransform = ownTransform.concatenating(parentTransform)
+                    if abs(frameTransform.a * frameTransform.d - frameTransform.b * frameTransform.c) > 1e-12
+                    {
+                        let local = svgPoint.applying(frameTransform.inverted())
+                        if !nested.frame.contains(local) { return }
+                    }
+                }
+                nodeToParent = fragment.contentTransform(of: node, in: nested).concatenating(ownTransform)
+                nextViewport = nested.contentSize
+            } else {
+                nodeToParent = ownTransform
+                nextViewport = outerViewport
+            }
+            let currentTransform = nodeToParent.concatenating(parentTransform)
+            let emitTarget = targetNode ?? node
+
+            switch node.tag {
+            case "svg", "g", "a", "switch":
+                for child in node.renderedSVGChildren {
+                    hitTest(
+                        child,
+                        style: fragment.style(of: child, inheriting: style),
+                        parentTransform: currentTransform,
+                        outerViewport: nextViewport,
+                        in: fragment,
+                        targetNode: targetNode,
+                        inheritedPointerEvents: pointerEvents
+                    )
+                }
+            case "symbol" where fragment.instance?.target === node:
+                let nested = fragment.viewport(of: node, style: style, in: outerViewport)
+                let symbolTransform = fragment.contentTransform(of: node, in: nested)
+                    .concatenating(ownTransform)
+                    .concatenating(parentTransform)
+                for child in node.renderedSVGChildren {
+                    hitTest(
+                        child,
+                        style: fragment.style(of: child, inheriting: style),
+                        parentTransform: symbolTransform,
+                        outerViewport: nested.contentSize,
+                        in: fragment,
+                        targetNode: targetNode,
+                        inheritedPointerEvents: pointerEvents
+                    )
+                }
+            case "use":
+                let lengths = fragment.lengths(style, in: nextViewport)
+                guard let shown = fragment.instance(of: node, style: style, lengths: lengths),
+                    let target = shown.instance?.target
+                else { return }
+                let useTransform = fragment.offset(style, lengths).concatenating(currentTransform)
+                hitTest(
+                    target,
+                    style: shown.style(of: target, inheriting: style),
+                    parentTransform: useTransform,
+                    outerViewport: nextViewport,
+                    in: shown,
+                    targetNode: emitTarget,
+                    inheritedPointerEvents: pointerEvents
+                )
+            case "path", "rect", "circle", "ellipse", "line", "polyline", "polygon":
+                guard pointerEvents != "none" else { return }
+                let visible = (style["visibility"] ?? "visible") == "visible"
+                if pointerEvents.hasPrefix("visible"), !visible { return }
+                guard
+                    abs(currentTransform.a * currentTransform.d - currentTransform.b * currentTransform.c)
+                        > 1e-12
+                else { return }
+                let localPoint = svgPoint.applying(currentTransform.inverted())
+                let lengths = fragment.lengths(style, in: nextViewport)
+                let isDashed = (style["stroke-dasharray"] ?? "none") != "none"
+                guard
+                    let path =
+                        isDashed
+                        ? SVGImage.measurablePath(for: node, style: style, lengths: lengths)
+                        : SVGImage.path(for: node, style: style, lengths: lengths),
+                    !path.isEmpty
+                else { return }
+                let hasFill = (style["fill"] ?? "black") != "none"
+                let hasStroke = (style["stroke"] ?? "none") != "none"
+                let testFill: Bool
+                let testStroke: Bool
+                switch pointerEvents {
+                case "all", "visible":
+                    testFill = true
+                    testStroke = true
+                case "fill", "visiblefill":
+                    testFill = true
+                    testStroke = false
+                case "stroke", "visiblestroke":
+                    testFill = false
+                    testStroke = true
+                case "bounding-box":
+                    if path.boundingBoxOfPath.contains(localPoint) { hits.append(emitTarget) }
+                    return
+                default:
+                    testFill = hasFill
+                    testStroke = hasStroke
+                }
+                let rule: CGPathFillRule = style["fill-rule"] == "evenodd" ? .evenOdd : .winding
+                let hitFill = testFill && path.contains(localPoint, using: rule)
+                let hitStroke =
+                    testStroke
+                    && (SVGStroke(style, lengths: lengths)?.outline(of: path, node: node).contains(localPoint)
+                        ?? false)
+                if hitFill || hitStroke { hits.append(emitTarget) }
+            case "image", "foreignobject", "foreignObject", "text":
+                guard pointerEvents != "none" else { return }
+                if pointerEvents.hasPrefix("visible"), (style["visibility"] ?? "visible") != "visible" {
+                    return
+                }
+                guard
+                    abs(currentTransform.a * currentTransform.d - currentTransform.b * currentTransform.c)
+                        > 1e-12,
+                    let localBox = fragment.box(of: node, style: style), !localBox.isNull
+                else { return }
+                if localBox.contains(svgPoint.applying(currentTransform.inverted())) {
+                    hits.append(emitTarget)
+                }
+            default:
+                break
+            }
+        }
+
+        hitTest(
+            fragment.root,
+            style: fragment.rootStyle,
+            parentTransform: .identity,
+            outerViewport: fragment.rootSize,
+            in: fragment,
+            targetNode: nil,
+            inheritedPointerEvents: "visiblePainted"
+        )
+        return hits.reversed()
+    }
 }

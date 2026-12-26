@@ -913,6 +913,58 @@ struct DeclarationTests {
         }
     }
 
+    @Test("Conic and repeating conic gradients validate syntax and preserve serialization")
+    func conicGradientSyntax() {
+        for valid in [
+            "conic-gradient(red, blue)",
+            "conic-gradient(from 45deg, red, blue)",
+            "conic-gradient(from -0.25turn, red, blue)",
+            "conic-gradient(from 100grad, red, blue)",
+            "conic-gradient(from 1.57rad, red, blue)",
+            "conic-gradient(at 20% 30%, red, blue)",
+            "conic-gradient(at left top, red, blue)",
+            "conic-gradient(at right 10px bottom 20px, red, blue)",
+            "conic-gradient(from 45deg at 50% 25%, red, blue)",
+            "conic-gradient(in oklch, red, blue)",
+            "conic-gradient(in hsl longer hue, red, blue)",
+            "conic-gradient(from 45deg at center in oklch, red, blue)",
+            "conic-gradient(in hsl shorter hue from 90deg at 10px 20px, red, blue)",
+            "conic-gradient(from 30deg in display-p3, red, blue)",
+            "conic-gradient(in srgb at center, red, blue)",
+            "conic-gradient(red 0deg 90deg, blue 90deg 360deg)",
+            "conic-gradient(red 0%, 25%, blue 100%)",
+            "conic-gradient(red -45deg, blue 45deg)",
+            "repeating-conic-gradient(red 0deg 45deg, blue 45deg 90deg)",
+            "repeating-conic-gradient(from 10deg at 25% 75% in srgb, red 0%, blue 25%)",
+            "CONIC-GRADIENT(FROM 90DEG AT CENTER, RED, BLUE)",
+        ] {
+            #expect(StyleSheet.propertyValue(valid, for: "background-image") == valid, "\(valid)")
+        }
+
+        for invalid in [
+            "conic-gradient()",
+            "conic-gradient(red)",
+            "conic-gradient(from 45deg, red)",
+            "conic-gradient(from 45deg, red, blue,)",
+            "conic-gradient(from 45, red, blue)",
+            "conic-gradient(from 45px, red, blue)",
+            "conic-gradient(from bogus, red, blue)",
+            "conic-gradient(at, red, blue)",
+            "conic-gradient(at bogus, red, blue)",
+            "conic-gradient(at center from 45deg, red, blue)",
+            "conic-gradient(from 45deg in srgb at center, red, blue)",
+            "conic-gradient(in bogus, red, blue)",
+            "conic-gradient(in srgb longer hue, red, blue)",
+            "conic-gradient(from 45deg extra, red, blue)",
+            "conic-gradient(red 0px, blue 100px)",
+            "conic-gradient(red, 50%)",
+            "conic-gradient(red, 25%, 50%, blue)",
+            "repeating-conic-gradient(red)",
+        ] {
+            #expect(StyleSheet.propertyValue(invalid, for: "background-image") == nil, "\(invalid)")
+        }
+    }
+
     @Test("container shorthand expands container-name and container-type and validates values")
     func containerShorthandExpansion() {
         let sheet = StyleSheet(
@@ -1549,6 +1601,53 @@ struct DeclarationTests {
         let reset = sheet.style(for: Node(tag: "p", attributes: ["class": "reset"]))
         #expect(reset["text-emphasis-style"] == "none")
         #expect(reset["text-emphasis-color"] == nil)
+    }
+
+    @Test func svgMarkerAndContextPaintValidation() {
+        #expect(StyleSheet.supports("marker: none"))
+        #expect(StyleSheet.supports("marker: url(#ArrowHead)"))
+        #expect(StyleSheet.supports("marker-start: url(#StartCap)"))
+        #expect(StyleSheet.supports("marker-mid: none"))
+        #expect(StyleSheet.supports("marker-end: url(#EndCap)"))
+        #expect(!StyleSheet.supports("marker: red"))
+        #expect(!StyleSheet.supports("marker-start: url(#a) red"))
+        #expect(!StyleSheet.supports("marker-end: url(#a) url(#b)"))
+
+        #expect(StyleSheet.supports("fill: context-fill"))
+        #expect(StyleSheet.supports("stroke: context-stroke"))
+        #expect(StyleSheet.supports("fill: url(#grad) context-stroke"))
+        #expect(!StyleSheet.supports("fill: url(#grad) url(#other)"))
+        #expect(CSSParser.normalizedValue("CONTEXT-FILL", for: "fill") == "context-fill")
+        #expect(CSSParser.normalizedValue("CONTEXT-STROKE", for: "stroke") == "context-stroke")
+
+        let sheet = StyleSheet(
+            """
+            g { marker: url(#ArrowHead); marker-end: none; }
+            path { fill: context-fill; stroke: context-stroke; }
+            """,
+            viewportWidth: 320
+        )
+        let group = Node(tag: "g", namespace: .svg)
+        let child = Node(tag: "path", namespace: .svg)
+        _ = group.append(child)
+        let groupStyle = sheet.style(for: group)
+        #expect(groupStyle["marker-start"] == ##"url("#ArrowHead")"##)
+        #expect(groupStyle["marker-mid"] == ##"url("#ArrowHead")"##)
+        #expect(groupStyle["marker-end"] == "none")
+
+        let childStyle = sheet.style(for: child, inheriting: groupStyle)
+        #expect(childStyle["marker-start"] == ##"url("#ArrowHead")"##)
+        #expect(childStyle["marker-mid"] == ##"url("#ArrowHead")"##)
+        #expect(childStyle["marker-end"] == "none")
+        #expect(childStyle["fill"] == "context-fill")
+        #expect(childStyle["stroke"] == "context-stroke")
+
+        let presented = Node(
+            tag: "path",
+            namespace: .svg,
+            attributes: ["marker-start": "url(#MixedCase)"]
+        )
+        #expect(sheet.style(for: presented)["marker-start"] == ##"url("#MixedCase")"##)
     }
 
     @Test("CSS Motion Path properties validate, normalize, and expand offset shorthand")

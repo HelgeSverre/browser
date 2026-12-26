@@ -142,7 +142,8 @@ struct MotionShorthand {
         case "animation-iteration-count":
             if token.asciiLowercased == "infinite" { return "infinite" }
             return cssNumber(token).map(CSSPropertyValue.serialize) ?? token
-        case "animation-direction", "animation-fill-mode", "animation-play-state", "transition-behavior":
+        case "animation-direction", "animation-fill-mode", "animation-play-state",
+            "animation-composition", "transition-behavior":
             return token.asciiLowercased
         case "animation-timing-function", "transition-timing-function":
             return token.contains("(") ? token : token.asciiLowercased
@@ -176,6 +177,8 @@ struct MotionShorthand {
             return AnimationFill(rawValue: token.lowercased()) != nil
         case "animation-play-state":
             return ["running", "paused"].contains(token.lowercased())
+        case "animation-composition":
+            return AnimationComposition(rawValue: token.lowercased()) != nil
         case "animation-name":
             return token.lowercased() == "none" || keyframesName(token) != nil
         case "transition-behavior":
