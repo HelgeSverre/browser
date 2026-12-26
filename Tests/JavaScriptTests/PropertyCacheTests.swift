@@ -259,17 +259,20 @@ struct PropertyCacheTests {
         )
     }
 
-    @Test("a deleted or shadowed global name is resolved again")
-    func deletedGlobal() throws {
+    @Test(
+        "a deleted or shadowed global name is resolved again",
+        arguments: ["value", "valueWithMoreThanSixteenCharacters"]
+    )
+    func deletedGlobal(name: String) throws {
         let context = JSContext()
         _ = try context.evaluate(
-            "globalThis.value = 1; function readValue() { return typeof value + value; }"
+            "globalThis.\(name) = 1; function readValue() { return typeof \(name) + \(name); }"
         )
         #expect(try context.evaluate("readValue(); readValue()").description == "number1")
-        let deleted = "delete globalThis.value; try { readValue(); } catch (error) { error.name; }"
+        let deleted = "delete globalThis.\(name); try { readValue(); } catch (error) { error.name; }"
         #expect(try context.evaluate(deleted).description == "ReferenceError")
-        #expect(try context.evaluate("globalThis.value = 'a'; readValue()").description == "stringa")
-        #expect(try context.evaluate("let value = true; readValue()").description == "booleantrue")
+        #expect(try context.evaluate("globalThis.\(name) = 'a'; readValue()").description == "stringa")
+        #expect(try context.evaluate("let \(name) = true; readValue()").description == "booleantrue")
     }
 
     @Test("replaced iteration and matching methods are used")

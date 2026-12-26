@@ -22,6 +22,11 @@ extension JSString {
     func trimmed(leading: Bool, trailing: Bool) -> JSString {
         let (start, end) = withView { view in
             var (start, end) = (0, view.count)
+            if let bytes = view.narrow {
+                if leading { while start < end, Self.isSpace(bytes[start]) { start += 1 } }
+                if trailing { while start < end, Self.isSpace(bytes[end - 1]) { end -= 1 } }
+                return (start, end)
+            }
             while leading, start < end, Self.isSpace(view[start]) { start += 1 }
             while trailing, start < end, Self.isSpace(view[end - 1]) { end -= 1 }
             return (start, end)
@@ -30,8 +35,11 @@ extension JSString {
     }
 
     @inline(__always)
+    private static func isSpace(_ byte: UInt8) -> Bool { byte == 0x20 || byte &- 9 < 5 }
+
+    @inline(never)
     private static func isSpace(_ unit: UInt32) -> Bool {
-        if unit < 0x80 { return unit == 0x20 || unit &- 9 < 5 }
+        if unit < 0x80 { return isSpace(UInt8(unit)) }
         return Unicode.Scalar(unit).map(JSNumber.isWhitespaceOrLineTerminator) ?? false
     }
 
@@ -62,6 +70,17 @@ extension JSString {
     func replacing(_ search: JSString, all: Bool, with template: JSString) -> JSString? {
         withViews(search) { view, search in
             guard var position = view.firstIndex(of: search, from: 0) else { return self }
+            if !all, template.withView({ $0.firstIndex(of: 0x24, from: 0) == $0.count }) {
+                let count = view.count - search.count + template.length
+                guard count * 2 <= JSInterpreter.maximumMaterializedBytes else { return nil }
+                return template.withView { inserted in
+                    JSString.make(count, isWide: view.wide != nil || inserted.wide != nil) { target in
+                        target.append(view, from: 0, to: position)
+                        target.append(inserted)
+                        target.append(view, from: position + search.count, to: view.count)
+                    }
+                }
+            }
             let replacement = JSReplacementTemplate(template)
             return JSTextBuffer.build { result in
                 result.reserve(view.count + template.length)

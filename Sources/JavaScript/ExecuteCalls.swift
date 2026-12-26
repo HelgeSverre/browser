@@ -697,6 +697,12 @@ extension JSInterpreter {
         }
         try charge(2)
         let arguments = window - JSBytecode.functionRegister
+        if !isSpread, let direct = object.asFunction?.native?.directConstruct {
+            var instance = JSValue.undefined
+            if direct(arguments, count, &instance, Unmanaged.passUnretained(self).toOpaque()) {
+                return complete(instance, window, frame, pc)
+            }
+        }
         guard !isSpread, let code = try enterableCode(of: object),
             code._withUnsafeGuaranteedRef({ $0.entry.isConstructor })
         else {

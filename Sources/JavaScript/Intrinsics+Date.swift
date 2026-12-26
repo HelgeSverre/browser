@@ -146,6 +146,34 @@ extension JSInterpreter {
             let instancePrototype = try interpreter.prototype(forNew: newTarget, default: prototype)
             return .object(interpreter.makeDate(time: time, prototype: instancePrototype))
         }
+        constructor.asFunction?.native?.directConstruct = { arguments, count, result, interpreter in
+            let time: Double
+            if count == 0 {
+                time = JSTime.now()
+            } else if count == 1, let text = JSDirect.string(arguments, 0, of: count) {
+                time = JSTime.parse(text)
+            } else if JSDirect.areNumbers(arguments, min(count, 7)) {
+                func number(_ index: Int) -> Double { JSDirect.number(arguments, index, of: count) ?? .nan }
+                time = JSTime.timeClip(
+                    count == 1 ? number(0) : JSTime.utc(fromLocal: JSTime.fields(min(count, 7), number))
+                )
+            } else {
+                return false
+            }
+            let function = arguments.assumingMemoryBound(to: JSValue.self) + JSBytecode.functionRegister
+            return Unmanaged<JSInterpreter>.fromOpaque(interpreter)._withUnsafeGuaranteedRef { interpreter in
+                // The property is read-only data, and the function is its own `new.target`.
+                guard case .object(let function) = function.pointee,
+                    case .object(let prototype)? = interpreter.data(
+                        of: function,
+                        .string("prototype"),
+                        &interpreter.executionState.pointee.constructorPrototype
+                    )
+                else { return false }
+                let date = interpreter.makeDate(time: time, prototype: prototype)
+                return JSDirect.store(.object(date), in: result)
+            }
+        }
         let now: JSDirectBody = { _, _, result, _ in JSDirect.store(.number(JSTime.now()), in: result) }
         method(constructor, "now", 0, direct: now) { _, _, _, _ in .number(JSTime.now()) }
         let parse: JSDirectBody = { arguments, count, result, _ in

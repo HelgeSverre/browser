@@ -41,6 +41,10 @@ extension JSInterpreter {
                 return try readNamed(object, name.pointee.text, name.pointee.packed, cache)
             }
         }
+        if case .string = base.pointee, stringPrototype.shapeID == cache.pointee.ownShape {
+            // A value needs no receiver, so the string is not retained.
+            return stringPrototype.cachedValue(at: cache.pointee.ownSlot, of: name.pointee.text)
+        }
         let base = base.pointee
         if let prototype = primitivePrototype(of: base) {
             return try readNamed(of: base, from: prototype, name.pointee.text, name.pointee.packed, cache)
