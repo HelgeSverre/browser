@@ -960,7 +960,8 @@ extension SVGFilterGraph {
                     for x in clip.x0..<clip.x1 {
                         var sum = SIMD4<Float>.zero
                         for ky in 0..<orderY {
-                            let kernelRow = ky * orderX
+                            // W3C Filter Effects 1 §15.13 rotates the convolution kernel by 180°.
+                            let kernelRow = (orderY - 1 - ky) * orderX
                             var sy = y + ky - ty
                             switch edgeMode {
                             case .duplicate:
@@ -972,7 +973,7 @@ extension SVGFilterGraph {
                             }
                             let srcRow = sy * width
                             for kx in 0..<orderX {
-                                let w = kernel[kernelRow + kx]
+                                let w = kernel[kernelRow + (orderX - 1 - kx)]
                                 guard w != 0 else { continue }
                                 var sx = x + kx - tx
                                 switch edgeMode {

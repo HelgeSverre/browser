@@ -881,7 +881,7 @@ struct ClipAndFilterRenderingTests {
                   <feConvolveMatrix order="3" kernelMatrix="1 1 1 1 1 1 1 1 1" edgeMode="duplicate"/>
                 </filter>
                 <filter id="EdgeWrap" x="0" y="0" width="100%" height="100%">
-                  <feConvolveMatrix order="3" kernelMatrix="0 0 0 1 0 0 0 0 0" targetX="1" targetY="1" edgeMode="wrap"/>
+                  <feConvolveMatrix order="3" kernelMatrix="0 0 0 0 0 1 0 0 0" targetX="1" targetY="1" edgeMode="wrap"/>
                 </filter>
                 <filter id="BadKernel" x="0" y="0" width="100%" height="100%">
                   <feConvolveMatrix order="3" kernelMatrix="1 2" divisor="0"/>
@@ -950,8 +950,10 @@ struct ClipAndFilterRenderingTests {
             #expect(edgeNone[0] == 255 && edgeNone[1] > 50 && edgeNone[1] < 220)
             #expect(pixel(img, x: 50, y: 40) == red)
 
-            // edgeMode="wrap" with left-shift kernel wraps rightmost red column onto leftmost column.
+            // W3C Filter Effects 1 §15.13 flips the kernel 180°: weight at (2, 1) samples offset -1 (shifts right).
+            // Leftmost column wraps from rightmost red; x=75 samples x=74 (blue).
             #expect(pixel(img, x: 70, y: 45) == red)
+            #expect(pixel(img, x: 75, y: 45) == blue)
 
             // Invalid kernelMatrix length / divisor=0 safely passes input through unchanged.
             #expect(pixel(img, x: 100, y: 45) == red)
