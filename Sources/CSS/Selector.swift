@@ -996,12 +996,14 @@ private let htmlCaseInsensitiveAttributes: Set<String> = [
 
 private enum Condition: Sendable {
     indirect case host(Compound?)
+    indirect case hostContext(Compound)
     case action(UserActionState)
     case attribute(String, String, String, caseMode: AttributeCase)
     case alternatives([Selector], negated: Bool)
     case has([Selector])
     case nth(AnB, reversed: Bool, sameType: Bool)
     case nthOf(AnB, reversed: Bool, SiblingFilter)
+    case heading([AnB])
     case dir(String)
     case lang([String])
     case pseudo(String)
@@ -1012,7 +1014,7 @@ private enum Condition: Sendable {
     // their argument list can. :has() alone does not grant that permission.
     var allowsHost: Bool {
         switch self {
-        case .host: true
+        case .host, .hostContext: true
         case .alternatives(let list, _): list.contains(where: \.canMatchHost)
         default: false
         }
@@ -1027,6 +1029,24 @@ private enum Condition: Sendable {
             context.shadowHost = nil
             defer { context.shadowHost = node }
             return argument.matches(node, context: &context)
+        case .hostContext(let argument):
+            guard node === context.shadowHost else { return false }
+            context.shadowHost = nil
+            defer { context.shadowHost = node }
+            var current: Node? = node
+            while let candidate = current {
+                if candidate.isElement, argument.matches(candidate, context: &context) {
+                    return true
+                }
+                if let flatParent = candidate.flatTreeParent {
+                    current = flatParent
+                } else if let parent = candidate.parent {
+                    current = parent.shadowOptions != nil ? parent.documentFragmentHost : parent
+                } else {
+                    current = nil
+                }
+            }
+            return false
         case .action(let state):
             return node.userActionState.contains(state)
         case .attribute(let name, let operation, let expected, let caseMode):
@@ -1068,6 +1088,9 @@ private enum Condition: Sendable {
         case .nthOf(let pattern, let reversed, let filter):
             return filter.position(of: node, reversed: reversed, context: &context).map(pattern.contains)
                 ?? false
+        case .heading(let patterns):
+            guard let level = htmlHeadingLevel(of: node) else { return false }
+            return patterns.contains { $0.contains(level) }
         case .dir(let expected):
             guard expected == "ltr" || expected == "rtl" else { return false }
             return htmlDirectionality(of: node) == expected
@@ -1112,6 +1135,15 @@ private enum Condition: Sendable {
             case "in-range", "out-of-range": return node.isInRange == (name == "in-range")
             case "open": return node.isOpen
             case "target": return node.nodeDocument?.targetElement === node
+            case "target-within":
+                guard let target = node.nodeDocument?.targetElement else { return false }
+                var current: Node? = target
+                while let ancestor = current {
+                    if ancestor === node { return true }
+                    current = ancestor.flatTreeParent ?? ancestor.parent
+                }
+                return false
+            case "heading": return htmlHeadingLevel(of: node) != nil
             case "playing", "paused", "seeking", "buffering", "stalled", "muted", "volume-locked":
                 guard node.namespace == .html, node.tag == "audio" || node.tag == "video" else {
                     return false
@@ -1351,6 +1383,12 @@ private struct SelectorParser {
                             attributeNames.formUnion(["lang", "xml:lang"])
                             part.conditions.append(.lang(ranges))
                             part.addSpecificity(100)
+                        } else if name == "heading" {
+                            guard let value = parseHeading(argument, into: &part) else { return [] }
+                            serialized?.append(contentsOf: input[verbatim..<colon])
+                            serialized?.append(":heading(\(value))")
+                            verbatim = index
+                            part.addSpecificity(100)
                         } else if name == "state" {
                             guard let state = parseIdentifierArgument(argument) else { return [] }
                             part.conditions.append(.state(state))
@@ -1390,6 +1428,11 @@ private struct SelectorParser {
                                 guard pseudoClasses.contains(name) else { return [] }
                                 part.conditions.append(.pseudo(name))
                                 includeState(of: name)
+                                if name == "heading" {
+                                    serialized?.append(contentsOf: input[verbatim..<colon])
+                                    serialized?.append(":heading")
+                                    verbatim = index
+                                }
                             }
                         }
                         part.addSpecificity(100)
@@ -1795,18 +1838,35 @@ private struct SelectorParser {
             depth: depth + 1,
             allowsHas: allowsHas,
             parents: parents,
+            namespaces: namespaces,
             strict: strict
         )
         let parts = nested.parse(relative: false)
-        guard parts.count == 1 else { return false }
+        guard parts.count == 1, nested.pseudoElement == nil,
+            nested.slottedCompound == nil, nested.partSelector == nil
+        else { return false }
         if name == "host" {
             part.conditions.append(.host(parts[0]))
-            includeDependencies(of: nested)
         } else {
-            part.conditions.append(.never)
+            part.conditions.append(.hostContext(parts[0]))
         }
+        includeDependencies(of: nested)
         part.addSpecificity(addingSpecificity(100, parts[0].specificity))
         return true
+    }
+
+    /// Selectors 5 §12.4: `:heading(<An+B>#)` matches HTML headings `h1`–`h6` whose level satisfies any An+B item.
+    private mutating func parseHeading(_ argument: String, into part: inout Compound) -> String? {
+        let items = CSSComponentScanner.splitTopLevel(argument, separator: ",", keepEmptyLast: true)
+        guard !items.isEmpty else { return nil }
+        var patterns: [AnB] = []
+        patterns.reserveCapacity(items.count)
+        for item in items {
+            guard let pattern = AnB(item) else { return nil }
+            patterns.append(pattern)
+        }
+        part.conditions.append(.heading(patterns))
+        return patterns.map(\.serialized).joined(separator: ", ")
     }
 
     /// Adds the condition and returns the serialized argument.
@@ -2072,12 +2132,26 @@ private let userActionClasses: [String: UserActionState] = [
     "focus-within": .focusWithin, "focus-visible": .focusVisible,
 ]
 
+/// Selectors 5 §12.4: HTML heading levels 1–6 (`h1` through `h6` in the HTML namespace).
+private func htmlHeadingLevel(of node: Node) -> Int64? {
+    guard node.namespace == .html else { return nil }
+    switch node.tag {
+    case "h1": return 1
+    case "h2": return 2
+    case "h3": return 3
+    case "h4": return 4
+    case "h5": return 5
+    case "h6": return 6
+    default: return nil
+    }
+}
+
 /// The states whose change can alter the match without a change to the tree.
 private let elementStates: [String: UserActionState] = [
     "buffering": .mediaState, "invalid": .controlValue, "muted": .mediaState,
     "open": .pickerOpen, "paused": .mediaState, "placeholder-shown": .controlValue,
     "playing": .mediaState, "seeking": .mediaState, "stalled": .mediaState,
-    "target": .target, "user-invalid": [.controlValue, .interacted],
+    "target": .target, "target-within": .target, "user-invalid": [.controlValue, .interacted],
     "user-valid": [.controlValue, .interacted], "valid": .controlValue,
     "volume-locked": .mediaState,
 ]
@@ -2085,7 +2159,7 @@ private let elementStates: [String: UserActionState] = [
 private let pseudoClasses: Set<String> = [
     "any-link", "autofill", "blank", "buffering", "checked", "default", "defined",
     "disabled", "empty", "enabled", "first-child", "first-of-type",
-    "fullscreen", "in-range", "indeterminate", "invalid", "last-child",
+    "fullscreen", "heading", "in-range", "indeterminate", "invalid", "last-child",
     "last-of-type", "link", "local-link", "modal", "muted", "only-child", "only-of-type", "open",
     "optional", "out-of-range", "paused", "picture-in-picture", "placeholder-shown", "playing",
     "popover-open", "read-only", "read-write", "required", "root", "scope", "seeking", "stalled",
