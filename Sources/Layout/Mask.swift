@@ -13,14 +13,15 @@ extension Box {
     /// The mask layers, topmost first. An image function that cannot be painted leaves the box unmasked.
     fileprivate var maskLayers: [String]? {
         guard hasImageMask else { return nil }
-        let layers = splitTopLevel(self["mask-image"], separator: ",").map { layer in
-            // URLs (including fragment IDs) are case-sensitive.
-            !cssImageResourceURLs(in: layer).isEmpty || maskFragmentReference(in: layer) != nil
-                ? layer : layer.lowercased()
+        let layers = splitTopLevel(self["mask-image"], separator: ",").map {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         let isPainted = layers.allSatisfy { layer in
-            layer == "none" || layer.contains("linear-gradient(") || layer.contains("radial-gradient(")
+            layer.caseInsensitiveCompare("none") == .orderedSame
+                || GradientFunctionKind(layer: layer) != nil
                 || CSSImageSet.isImageSetFunction(layer)
+                || CSSImageFunction.parse(layer) != nil
+                || CSSCrossFade.parse(layer) != nil
                 || !cssImageResourceURLs(in: layer).isEmpty
                 || maskFragmentReference(in: layer) != nil
         }
@@ -110,12 +111,27 @@ extension Engine {
                     fragments.append((.image(raster.bitmap, raster.rect), raster.rect, clip))
                     continue
                 }
-                let resolved = resolveImageLayer(layer, box: box, images: images, scale: scale)
+                let crossFade = CSSCrossFade.parse(layer)
+                let imageFunction = crossFade == nil ? CSSImageFunction.parse(layer) : nil
+                let imageFunctionResult: (image: DecodedImage?, color: Color?) =
+                    imageFunction.map { resolveCSSImageFunction($0, box: box, images: images) }
+                    ?? (image: nil, color: nil)
+                if imageFunction != nil && imageFunctionResult.image == nil
+                    && imageFunctionResult.color == nil
+                {
+                    continue
+                }
+                let resolved =
+                    crossFade == nil && imageFunction == nil
+                    ? resolveImageLayer(layer, box: box, images: images, scale: scale)
+                    : nil
                 if case .empty? = resolved { continue }
                 let source: DecodedImage? =
-                    if case .image(let image)? = resolved { image } else { nil }
+                    imageFunctionResult.image
+                    ?? (resolved.flatMap { if case .image(let image) = $0 { image } else { nil } })
+                let solidColor: Color? = imageFunctionResult.color
                 let gradientLayer: String =
-                    if case .gradient(let gradient)? = resolved { gradient } else { layer }
+                    if case .gradient(let gradient)? = resolved { gradient } else { layer.lowercased() }
                 // A layer without an image, such as one that failed to load, is transparent black.
                 guard
                     let geometry = BackgroundGeometry(
@@ -152,9 +168,29 @@ extension Engine {
                             pattern: geometry.pattern,
                             sampling: box.imageSampling
                         )
+                } else if let fillColor = solidColor {
+                    guard fillColor.w > 0 else { continue }
+                    command = .fill(geometry.bounds, fillColor, radii: .zero)
+                } else if let fade = crossFade {
+                    let built = crossFadeCommands(
+                        fade,
+                        box: box,
+                        geometry: geometry,
+                        repeatValue: repeats[index],
+                        images: images,
+                        scale: scale
+                    )
+                    guard !built.isEmpty else { continue }
+                    command = .group(
+                        bounds: geometry.bounds,
+                        effects: GroupEffects(opacity: 1),
+                        commands: built
+                    )
                 } else if let gradient = Gradient(gradientLayer, box: box, geometry: geometry) {
                     command = .gradient(gradient, geometry.bounds)
-                } else if layer == "none" || !cssImageResourceURLs(in: layer).isEmpty {
+                } else if layer.caseInsensitiveCompare("none") == .orderedSame
+                    || !cssImageResourceURLs(in: layer).isEmpty
+                {
                     continue
                 } else {
                     // A gradient with unsupported syntax must not hide the box.
