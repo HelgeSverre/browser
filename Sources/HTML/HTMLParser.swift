@@ -136,6 +136,16 @@ struct Tokenizer {
         }
     }
 
+    /// Incrementally tokenize a chunk without pausing at scripts (for speculative scanning).
+    mutating func scanChunk(_ source: String, final: Bool, _ emit: (Token) -> Void) {
+        append(source)
+        tokenize(final: final, pauseAtScript: false, emit)
+        if position > 0 {
+            bytes.removeFirst(position)
+            position = 0
+        }
+    }
+
     private var incomplete = false
 
     mutating func tokenize(final: Bool = true, pauseAtScript: Bool = false, _ emit: (Token) -> Void) {
