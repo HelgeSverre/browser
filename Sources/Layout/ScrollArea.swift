@@ -241,7 +241,7 @@ extension LayoutEngine {
         guard snapType.isActive else { return proposed }
         let writingMode = box["writing-mode"]
         let paddingOrigin = CGPoint(x: -box.border.left, y: -box.border.top)
-        let targets = ScrollSnap.collectTargets(
+        let collected = ScrollSnap.collectCandidates(
             in: box,
             paddingBoxOrigin: paddingOrigin,
             containerFrame: CGRect(origin: paddingOrigin, size: box.frame.size),
@@ -261,10 +261,20 @@ extension LayoutEngine {
             limit.y < 0
             ? (maxOffset.y < 0 ? Double(maxOffset.y) : Double(limit.y))
             : Double(maxOffset.y)
+        if snapType.axis == .both {
+            return ScrollSnap.snap2D(
+                candidates: collected.candidates,
+                from: from,
+                proposed: proposed,
+                maxOffset: CGPoint(x: xLimit, y: yLimit),
+                portSize: portSize,
+                strictness: snapType.strictness
+            )
+        }
         let x =
             snapType.snapsX(writingMode: writingMode)
             ? ScrollSnap.snapAxis(
-                targets: targets.x,
+                targets: collected.x,
                 from: Double(from.x),
                 proposed: Double(proposed.x),
                 maxOffset: xLimit,
@@ -275,7 +285,7 @@ extension LayoutEngine {
         let y =
             snapType.snapsY(writingMode: writingMode)
             ? ScrollSnap.snapAxis(
-                targets: targets.y,
+                targets: collected.y,
                 from: Double(from.y),
                 proposed: Double(proposed.y),
                 maxOffset: yLimit,
