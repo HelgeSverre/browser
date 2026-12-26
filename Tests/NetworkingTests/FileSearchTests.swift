@@ -221,7 +221,7 @@ struct FileSearchTests {
         let files: [String: Data] = [
             "docs/target.txt": Data("root".utf8),
             "docs/slow/target.txt": Data("slow".utf8),
-            "docs/after/target.txt": Data("after".utf8),
+            "docs/slow/after/target.txt": Data("after".utf8),
         ]
         let controller = FTPServerController(holdListingDirectories: ["docs/slow"])
         try await withFTPServer(files: files, isModern: true, controller: controller) { server in
