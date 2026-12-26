@@ -19,15 +19,180 @@ final class TextEditing {
         scrollOffsets?.caretToReveal = field
     }
 
+    private struct HostSnapshot: Equatable {
+        struct Item: Equatable {
+            enum Kind {
+                case text(String)
+                case comment(String)
+                case element(
+                    tag: String,
+                    namespace: NodeNamespace,
+                    attributes: AttributeList,
+                    children: [Item]
+                )
+            }
+            let kind: Kind
+
+            static func == (lhs: Item, rhs: Item) -> Bool {
+                switch (lhs.kind, rhs.kind) {
+                case (.text(let a), .text(let b)):
+                    return a == b
+                case (.comment(let a), .comment(let b)):
+                    return a == b
+                case (.element(let t1, let n1, let a1, let c1), .element(let t2, let n2, let a2, let c2)):
+                    return t1 == t2 && n1 == n2 && c1 == c2 && attributesEqual(a1, a2)
+                default:
+                    return false
+                }
+            }
+        }
+
+        let items: [Item]
+
+        static func capture(_ host: Node) -> HostSnapshot {
+            HostSnapshot(items: host.children.map(captureNode))
+        }
+
+        func restore(into host: Node) {
+            Self.reconcile(children: host.children, with: items, parent: host)
+        }
+
+        private static func captureNode(_ node: Node) -> Item {
+            if node.isText { return Item(kind: .text(node.data)) }
+            if node.tag == "#comment" { return Item(kind: .comment(node.data)) }
+            return Item(
+                kind: .element(
+                    tag: node.tag,
+                    namespace: node.namespace,
+                    attributes: node.attributeList,
+                    children: node.children.map(captureNode)
+                )
+            )
+        }
+
+        private static func buildNode(_ item: Item) -> Node {
+            switch item.kind {
+            case .text(let text):
+                return Node(tag: "#text", data: text)
+            case .comment(let data):
+                return Node(tag: "#comment", data: data)
+            case .element(let tag, let namespace, let attributes, let children):
+                let node = Node(tag: tag, namespace: namespace, attributes: attributes)
+                for child in children { _ = node.append(buildNode(child)) }
+                return node
+            }
+        }
+
+        private static func attributesEqual(_ lhs: AttributeList, _ rhs: AttributeList) -> Bool {
+            lhs.entries.count == rhs.entries.count
+                && zip(lhs.entries, rhs.entries).allSatisfy {
+                    $0.name == $1.name && $0.domValue == $1.domValue
+                }
+        }
+
+        private static func matches(_ node: Node, _ item: Item) -> Bool {
+            switch item.kind {
+            case .text: return node.isText
+            case .comment: return node.tag == "#comment"
+            case .element(let tag, let namespace, let attributes, _):
+                return node.tag == tag && node.namespace == namespace
+                    && attributesEqual(node.attributeList, attributes)
+            }
+        }
+
+        private static func reconcile(children: [Node], with target: [Item], parent: Node) {
+            if children.count == target.count,
+                zip(children, target).allSatisfy({ matches($0, $1) })
+            {
+                for (node, item) in zip(children, target) {
+                    switch item.kind {
+                    case .text(let text), .comment(let text):
+                        if node.data != text { node.data = text }
+                    case .element(_, _, _, let subitems):
+                        reconcile(children: node.children, with: subitems, parent: node)
+                    }
+                }
+                return
+            }
+            for child in children { _ = parent.remove(child) }
+            for item in target { _ = parent.append(buildNode(item)) }
+        }
+    }
+
+    private final class HostHistory {
+        weak var host: Node?
+        var undo: [HostSnapshot] = []
+        var redo: [HostSnapshot] = []
+        init(host: Node) { self.host = host }
+    }
+
+    private var hostHistories: [ObjectIdentifier: HostHistory] = [:]
+
+    private func history(for host: Node) -> HostHistory {
+        let id = ObjectIdentifier(host)
+        if let existing = hostHistories[id], existing.host === host {
+            return existing
+        }
+        // Reap detached hosts opportunistically without imposing a cap on live hosts.
+        if hostHistories.count > 16 {
+            hostHistories = hostHistories.filter { $0.value.host != nil }
+        }
+        let created = HostHistory(host: host)
+        hostHistories[id] = created
+        return created
+    }
+
+    private func recordHostMutation(for host: Node, before: HostSnapshot) {
+        let stack = history(for: host)
+        stack.undo.append(before)
+        stack.redo.removeAll()
+    }
+
     private struct Composition {
+        let isEditingHost: Bool
         let value: DOMString
+        let hostSnapshot: HostSnapshot?
+        let preCompositionSnapshot: HostSnapshot?
         let text: String
+        let markedRange: Range<Int>?
+
+        init(value: DOMString, text: String) {
+            self.isEditingHost = false
+            self.value = value
+            self.hostSnapshot = nil
+            self.preCompositionSnapshot = nil
+            self.text = text
+            self.markedRange = nil
+        }
+
+        init(
+            hostSnapshot: HostSnapshot,
+            preCompositionSnapshot: HostSnapshot,
+            text: String,
+            markedRange: Range<Int>?
+        ) {
+            self.isEditingHost = true
+            self.value = .unicode("")
+            self.hostSnapshot = hostSnapshot
+            self.preCompositionSnapshot = preCompositionSnapshot
+            self.text = text
+            self.markedRange = markedRange
+        }
     }
 
     private var composition: Composition?
 
     func reconcileComposition(in field: Node) {
         guard let composition else { return }
+        if composition.isEditingHost {
+            guard field.isEditable, field.markedTextRange != nil,
+                composition.hostSnapshot == HostSnapshot.capture(field)
+            else {
+                finishComposition(in: field)
+                return
+            }
+            return
+        }
         guard let selection = field.textSelection?.range, field["readonly"] == nil,
             let marked = field.markedTextRange, selection.clamped(to: marked) == selection,
             composition.value == field.domControlValue
@@ -41,6 +206,11 @@ final class TextEditing {
         guard let result = composition else { return }
         composition = nil
         field.markedTextRange = nil
+        if result.isEditingHost, let before = result.preCompositionSnapshot,
+            HostSnapshot.capture(field) != before
+        {
+            recordHostMutation(for: field, before: before)
+        }
         _ = try? field.dispatchComposition(.end, data: result.text)
     }
 
@@ -173,6 +343,91 @@ final class TextEditing {
         dragAnchor = nil
     }
 
+    private func composeInEditingHost(
+        _ string: String,
+        selected: Range<Int>?,
+        replacing replacement: Range<Int>?,
+        in host: Node,
+        focused: () -> Bool
+    ) throws {
+        guard host.isEditable else { return }
+        let text = string.replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        let preSnapshot: HostSnapshot
+        if let current = composition, current.isEditingHost, let initial = current.preCompositionSnapshot {
+            preSnapshot = initial
+        } else {
+            guard !text.isEmpty else { return }
+            let before = HostSnapshot.capture(host)
+            preSnapshot = before
+            composition = Composition(
+                hostSnapshot: before,
+                preCompositionSnapshot: before,
+                text: "",
+                markedRange: nil
+            )
+            guard try host.dispatchComposition(.start, data: "") else {
+                finishComposition(in: host)
+                return
+            }
+        }
+        func canContinue() -> Bool {
+            guard let current = composition, current.isEditingHost,
+                focused(), host.isEditable,
+                current.hostSnapshot == HostSnapshot.capture(host)
+            else {
+                finishComposition(in: host)
+                return false
+            }
+            return true
+        }
+        guard canContinue() else { return }
+        let details = InputEventDetails(data: text, inputType: "insertCompositionText", isComposing: true)
+        try host.dispatchComposition(.update, data: text)
+        guard canContinue(), try host.dispatchBeforeInput(details), canContinue() else { return }
+
+        let previousRange = replacement ?? composition?.markedRange ?? host.markedTextRange
+        let newMarked: Range<Int>?
+        if let last = host.children.last, last.isText {
+            let nsData = last.data as NSString
+            if let range = previousRange, range.lowerBound >= 0, range.upperBound <= nsData.length {
+                let updated = nsData.replacingCharacters(in: NSRange(range), with: text)
+                if updated != last.data { last.data = updated }
+                if updated.isEmpty {
+                    _ = host.remove(last)
+                    newMarked = nil
+                } else {
+                    newMarked = range.lowerBound..<(range.lowerBound + text.utf16.count)
+                }
+            } else if !text.isEmpty {
+                let start = nsData.length
+                last.data += text
+                newMarked = start..<(start + text.utf16.count)
+            } else {
+                newMarked = nil
+            }
+        } else if !text.isEmpty {
+            _ = host.append(Node(tag: "#text", data: text))
+            newMarked = 0..<text.utf16.count
+        } else {
+            newMarked = nil
+        }
+        host.markedTextRange = newMarked
+        composition = Composition(
+            hostSnapshot: HostSnapshot.capture(host),
+            preCompositionSnapshot: preSnapshot,
+            text: text,
+            markedRange: newMarked
+        )
+        onHostEdit?()
+        try host.dispatchInput(details)
+        if selected == nil || text.isEmpty || !focused() {
+            finishComposition(in: host)
+        } else {
+            reconcileComposition(in: host)
+        }
+    }
+
     /// Commands originate at the focused editor. Copy and cut return plain
     /// text to the native caller only for the lifetime of this one action.
     func perform(
@@ -180,7 +435,54 @@ final class TextEditing {
         in field: Node,
         focused: () -> Bool
     ) throws -> String? {
-        guard focused(), field.isTextEntryControl else { return nil }
+        guard focused() else { return nil }
+        if !field.isTextEntryControl {
+            guard field.isEditable else { return nil }
+            reconcileComposition(in: field)
+            switch command {
+            case .mark(let text, let selection, let replacement, let continuing):
+                guard continuing == (composition != nil) else { return nil }
+                try composeInEditingHost(
+                    text,
+                    selected: selection,
+                    replacing: replacement,
+                    in: field,
+                    focused: focused
+                )
+                return nil
+            case .insert(let text, let replacement, let composing):
+                guard composing == (composition != nil) else { return nil }
+                if composing {
+                    try composeInEditingHost(
+                        text,
+                        selected: nil,
+                        replacing: replacement,
+                        in: field,
+                        focused: focused
+                    )
+                } else if !text.isEmpty {
+                    let details = InputEventDetails(data: text, inputType: "insertText")
+                    guard try field.dispatchBeforeInput(details), focused(), field.isEditable else {
+                        return nil
+                    }
+                    let before = HostSnapshot.capture(field)
+                    if let last = field.children.last, last.isText {
+                        last.data += text
+                    } else {
+                        _ = field.append(Node(tag: "#text", data: text))
+                    }
+                    recordHostMutation(for: field, before: before)
+                    onHostEdit?()
+                    try field.dispatchInput(details)
+                }
+                return nil
+            case .unmark:
+                finishComposition(in: field)
+                return nil
+            case .selectAll, .clipboard:
+                return nil
+            }
+        }
         preferredX = nil
         reconcileComposition(in: field)
         switch command {
@@ -299,6 +601,37 @@ final class TextEditing {
         focused: () -> Bool
     ) throws -> Bool {
         let modifiers = key.modifiers
+        if (modifiers.metaKey || modifiers.ctrlKey) && !modifiers.altKey {
+            let lower = key.key.lowercased()
+            let isUndo = lower == "z" && !modifiers.shiftKey
+            let isRedo =
+                (lower == "z" && modifiers.shiftKey)
+                || (lower == "y" && modifiers.ctrlKey && !modifiers.metaKey && !modifiers.shiftKey)
+            if isUndo || isRedo {
+                finishComposition(in: host)
+                guard focused(), host.isEditable else { return true }
+                let details = InputEventDetails(
+                    data: nil,
+                    inputType: isUndo ? "historyUndo" : "historyRedo"
+                )
+                guard try host.dispatchBeforeInput(details), focused(), host.isEditable else { return true }
+                let stack = history(for: host)
+                let current = HostSnapshot.capture(host)
+                if isUndo {
+                    guard let previous = stack.undo.popLast() else { return true }
+                    stack.redo.append(current)
+                    previous.restore(into: host)
+                } else {
+                    guard let next = stack.redo.popLast() else { return true }
+                    stack.undo.append(current)
+                    next.restore(into: host)
+                }
+                onHostEdit?()
+                try host.dispatchInput(details)
+                return true
+            }
+            return false
+        }
         guard !modifiers.ctrlKey, !modifiers.metaKey else { return false }
         let edit: Edit
         switch key.key {
@@ -314,8 +647,11 @@ final class TextEditing {
             else { return false }
             edit = .insert(key.key)
         }
+        finishComposition(in: host)
+        guard focused(), host.isEditable else { return true }
         let details = edit.event
         guard try host.dispatchBeforeInput(details), focused(), host.isEditable else { return true }
+        let before = HostSnapshot.capture(host)
         var changed = false
         switch edit {
         case .insert(let text):
@@ -356,6 +692,7 @@ final class TextEditing {
             break
         }
         guard changed else { return true }
+        recordHostMutation(for: host, before: before)
         onHostEdit?()
         try host.dispatchInput(details)
         return true
