@@ -173,9 +173,9 @@ struct JavaScriptTests {
         let result = try context.evaluate(
             """
             function run(n) {
-                if (n > 0) { for (let i = 0; i < 1; i++) { try { return run(n - 1); } finally {} } }
+                for (let i = 0; i < 1; i++) { try { return run(n + 1); } finally {} }
             }
-            try { run(500); } catch (error) { error.name; }
+            try { run(0); } catch (error) { error.name; }
             """
         )
         #expect(result.description == "RangeError")

@@ -84,6 +84,12 @@ final class JSInterpreter {
         /// Where the prototypes of arrays and of array iterators have the methods that iterate arrays.
         var arrayIterator = JSRememberedSlot()
         var arrayIteratorNext = JSRememberedSlot()
+        /// Where the results of iterators have `done` and `value`.
+        var iteratorDone = JSRememberedSlot()
+        var iteratorValue = JSRememberedSlot()
+        /// The shapes of the object that the iterators of arrays inherit from and of its prototypes, as
+        /// long as none of them has a `return`.
+        var returnlessIterators: (receiver: UInt32, hops: JSShapeHops) = (.max, (0, 0, 0, 0, 0))
         var constructorPrototype = JSRememberedSlot()
         var frameStack = JSFrameStack()
         /// An operand that is not a number, between its evaluation and its use.
@@ -120,6 +126,9 @@ final class JSInterpreter {
         didSet { executionState.pointee.hasSourceStack = sourceStack != nil }
     }
     var captureException: ((JSValue?) -> Void)?
+    /// The errors that have entered `finally` blocks of bytecode that are still running, the outermost
+    /// first.
+    var pendingErrors: [PendingError] = []
     var activations = 0
     var callDepth: Int {
         @inline(__always) get { executionState.pointee.callDepth }
@@ -503,6 +512,11 @@ final class JSInterpreter {
 
     /// The JavaScript value a `catch` clause receives for a native failure, or nil if it is not catchable.
     func catchValue(for error: Error) -> JSValue? {
+        // Most errors are values that a script has thrown or errors of the engine, and a cast that
+        // fails is slow.
+        let kind = type(of: error)
+        if kind == JSThrow.self, let thrown = error as? JSThrow { return thrown.value }
+        if kind == JSError.self, let failure = error as? JSError { return errorValue(for: failure) }
         if let exception = error as? JSHostException, let makeHostException {
             return .object(makeHostException(self, exception))
         }
@@ -511,7 +525,11 @@ final class JSInterpreter {
         if let failure = error as? JSSyntaxFailure {
             return .object(makeError("SyntaxError", failure.message))
         }
-        switch error as? JSError {
+        return (error as? JSError).flatMap(errorValue)
+    }
+
+    private func errorValue(for error: JSError) -> JSValue? {
+        switch error {
         case .syntax(let message): return .object(makeError("SyntaxError", message))
         case .reference(let message): return .object(makeError("ReferenceError", message))
         case .type(let message): return .object(makeError("TypeError", message))
@@ -535,6 +553,7 @@ final class JSInterpreter {
     private func endActivation() {
         activations -= 1
         if activations == 0 {
+            if !pendingErrors.isEmpty { pendingErrors.removeAll() }
             executionState.pointee.frameStack.trim()
             realm.finishRegistration()
             if pendingJobCount == 0 { clearKeptObjects() }

@@ -472,14 +472,14 @@ Memory on a page with many host wrappers has not been measured.
 
 ### 3.0 Finished code
 
-Steps 1 to 7 are done. Where the code differs from the sections below, this table is right.
+Steps 1 to 8 are done. Where the code differs from the sections below, this table is right.
 
 | Topic | Finished code | Reason |
 |---|---|---|
 | Shared parts | `ValueStorage.swift`, `Arithmetic.swift`, `ElementAccess.swift`, `EnvironmentCache.swift`. They take registers, objects, scopes and cache pointers, never a node or a frame | Both engines use them until step 9. |
 | `JSEnvironmentCache` | Holds the packed name itself, so a hit and a slot check read the cache only. The general lookup needs the `JSIdentifier` of the site, which stands behind the cache in `JSEnvironmentSite` | The name index of the plan would need a second table on every check. |
 | Instruction table | `JSOpcode.format` in `Bytecode.swift`: the operand kinds of each opcode and whether the next instruction can run. `JSBytecodeAssembler.emit` checks its arguments against it, and `defect` and `disassembly` walk it | A new opcode is one enum case and one line. A new operand kind is one case that the disassembler and verifier must handle to compile. |
-| Opcodes so far | Those of steps 4 to 7 | Others come with the step that runs them. |
+| Opcodes so far | Those of steps 4 to 8 | Others come with the step that runs them. |
 | Fixed length | Every opcode has a fixed number of words. Anything of variable length is a register window (first register, count) or an index into a pool of the code | The loop and the code generator advance by a constant. |
 | Flags in word 0 | Unused, and the verifier requires zero. A negated branch is an opcode of its own | The loop reads no second field to decide a branch. |
 | Back edges | Only `loop` jumps back, and it charges at least one step. All other jumps go forward | No code can run for ever without charging. |
@@ -494,7 +494,7 @@ Step 4:
 | Topic | Finished code | Reason |
 |---|---|---|
 | Which engine runs a function | `node.compiled` is a `JSCode`. `compile` tries `JSBytecodeCompiler` first, and the tree compiler takes the function if that throws `unsupportedSyntax`. If the native stack is too short to compile, the call throws a RangeError and a later call tries again. `JS_BYTECODE=0` in the environment turns the bytecode compiler off | |
-| Supported so far | Functions with plain parameters, except async functions, generators, derived constructors and functions with a direct `eval`. Statements of step 4, and expressions of steps 4 to 7 | Step 8 and #1659 remove the rest. |
+| Supported so far | Every function except async functions, generators, derived constructors and functions with a direct `eval`, `with`, `using`, `for await` or a parameter list that needs records of its own (step 8). Expressions of steps 4 to 8 | #1659 removes the rest. |
 | Constant operands | A distance in bytes, as for registers | The loop adds it without a multiplication. |
 | `JSFrame.instruction` | The loop stores it only in the functions of `ExecuteSlowPaths.swift`, before anything that can throw, call or take a trace. `JSBytecode.sites` maps it to a source position | Number instructions store nothing in the frame. |
 | `JSValueWords` in `ValueStorage.swift` | The payload and tag of a `JSValue`, which the loop reads and writes directly. A tag that is not exactly the one of a number goes to the slow path, which looks at the value itself. A test checks the layout | Reading the enum costs one instruction more for each operand, and storing it became a call. |
@@ -552,7 +552,7 @@ Step 7:
 |---|---|---|
 | Where | `ExecuteCalls.swift` has how a function is entered and left, the call instructions and `run`, which is `runCode` of the plan | |
 | Window | `[function][this][arguments]`, and register 0 of the callee is the first argument. All registers below `frameStack.top` are initialized. A frame notes where its caller's registers ended (`callerTop`) | Arguments never move. A callee may overlap registers that its caller has used, which it sets to undefined. |
-| Outer catch | `run` pushes a frame marked `isEntry`, calls `execute` and catches around it. On an error it notes the trace, unwinds to the frame of its caller and throws again | There are no handlers inside of functions before step 8. That step adds the loop around the call of `execute`. |
+| Outer catch | `run` pushes a frame marked `isEntry`, calls `execute` and catches around it. On an error it notes the trace, unwinds to the frame of its caller and throws again | Step 8 finds the handlers of functions before the error gets here. |
 | `execute` | Takes a frame and returns nothing: the result is in the register that the frame names. After every call and return it reads the frame, the registers and the tables again | The native frame of the release build is still 128 bytes. |
 | Instructions | `call`, `callMethod`, `callWithSpread`, `applyElements`, `applyElementsTo` (for `Reflect.apply`), `construct`, `constructWithSpread`, `matchPattern`, `evaluateCallee`. Every instruction that can enter a function has four words (`JSBytecode.callLength`) | `leave` moves the caller to the next instruction without reading its opcode. |
 | Plain entry | A `JSBytecode` knows when a call has only to fill registers: no record, no `arguments`, and strict or without `this`. `pushFrame` does that, and `prepareFrame` does the rest out of line | The common call has one test for all of it. |
@@ -592,9 +592,74 @@ Step 7, the loop after a check of why calls were slower than in the tree. It rep
 | A register that changes kind | An instruction that computes a number or a Boolean into a register with a string or an object jumps to `runClearingTarget` and runs again. `getLength` into the register of its array has `runGetLengthOver` | The general path for these was up to 340 machine instructions for each such instruction. |
 | `ExecutionState` | New fields `interpreter`, `maximumCallDepth`, `handlers`, `failure`, `resume` | Handlers reach everything through the state. |
 
-Measured on an M2 Max, best of five runs, million cycles (million instructions), tree before #1658 / step 7 as it was / now / qjs:
+Step 8:
 
-| Kernel | Tree | Step 7 before | Now | qjs |
+| Topic | Finished code | Reason |
+|---|---|---|
+| Where | `ExecuteCompletion.swift` has how an error finds its handler and how a `finally` block ends. `ExecuteIteration.swift` has the instructions for iteration, `for…in` and patterns, and the search in the table of a `switch`. The compiler has them under "Jumps out of statements", "Iteration", "Try", "Switch" and "Patterns" | |
+| Instructions | `switchInteger`, `switchNumber`, `jumpIfNotUndefined`, `getIterator`, `iteratorNext`, `iteratorValue`, `iteratorRest`, `iteratorClose`, `forInStart`, `forInNext`, `requireObject`, `restObject`, `endFinally`. There is no `rethrow` and no `setCompletion`: a constant sets the completion, and comparisons with numbers read it behind `endFinally` | The loop has these instructions already. |
+| Operand kinds | `pair`, two registers that follow each other, and `table`, a word of `JSBytecode.jumpTables` | The verifier checks both registers, and every distance of a table. |
+| Handlers | `JSBytecode.handlers` is plain memory: the words of a range, a target, a register as an operand has it, the number of records at the target and a kind (`catch`, `finally`, `close`). It has no `strict`, which the code of the frame knows. The compiler adds a handler when its statement ends, so one inside of another one comes first, and the assembler leaves out a range without an instruction | |
+| Where an error is caught | Not in a function around `execute` that enters the loop again. The general functions of the loop (`runSlowly`, `runFrequentSlowly`, `runCallSlowly`) caught the error of their instruction before, to end the chain. Now they ask `recover` for the frame that has a handler and go on there with a jump, as they go on after a call. A `throw` asks `raise` and throws no Swift error. `execute` ends only for an error that none of its functions handles, and `run` passes that on | No instruction has a handler either way, and `agent/js-tail-calls` checks the jump. Leaving and entering `execute` cost: a value that is thrown and caught one call up took 680 cycles and takes 220, which is what qjs takes. |
+| Which frames | From the innermost one to the first one marked `isEntry`. A function that failed while a call entered it is marked `hasNotStarted`, and its handlers do not apply | The charge of a call belongs to no `try` block of the function that it enters. |
+| Where the error happened | `recover` stores the instruction in the frame | The search does not rely on `begin` in every helper. |
+| An error that no script observes | Runs no handler and closes no iterator, as before. If closing an iterator fails in that way, that error replaces the first one | |
+| `finally` | Compiled once, with the two registers of the plan. 0 is the end of the `try` block and 1 an error. Every `return` or jump that passes through gets a number of that block from 2 on (`Detour.exits`). Behind `endFinally`, one comparison for each sends it on, which can be into the next `finally` block further out | |
+| Errors in `finally` | `JSInterpreter.pendingErrors` has the error and its trace for each block that an error has entered, by frame and registers. `endFinally` throws it again with its type, so the host gets what it would get without the block. A value that a script threw is not kept there and comes from the register. An entry goes when it is thrown again, when a later error enters the same block or one of a frame below, and when the outermost call returns | A frame has no extras, and a block that a jump leaves says nothing. The change that suspends frames has to move the entries of a frame with it. |
+| Jumps out of statements | `enclosures` lists the targets, `finally` blocks and iterations around the code. `leave` walks outward. At the first `finally` block or iteration it jumps there, and the rest of the way is compiled behind that block or loop | Closing an iterator can throw. Behind the loop, no handler of the loop or of a statement in it covers the close, which is the rule of the plan for close handlers. |
+| Iteration | Two registers: the iterator and its `next`. The first one is `undefined` once the iteration has ended or failed, and then nothing closes it. For an array that `pristineArray` accepts they hold the array and the index of the next element, in the bits of a number, and no iterator exists. `iteratorNext` and `iteratorValue` read a dense element in the loop. A `next` that is a number is stored as `undefined`, which fails in the same way when it is called | A loop over an array of numbers took 36 times as long in the tree. |
+| Closing | A handler of the kind `close` covers the body of a `for…of` loop and the elements of an array pattern. The search for a handler closes the iteration and goes on. An iterator of an array has no `return` unless a script has added one to the three objects that it inherits from, whose shapes are remembered. Then a real iterator is made at the position and closed | |
+| Steps | Each value of an iteration charges one step, as `iteratorStep` does. An array pattern over an unchanged array charged none in the tree and charges one for each element now | One rule for all iterations. |
+| `return` of array iterators | A pattern over an unchanged array calls a `return` that a script has given the iterators of arrays. The tree and the evaluator skip it there | It is what the specification says, and one path. |
+| `for…in` | `forInStart` stores an object without a prototype that holds the `JSPropertyEnumeration` (`JSObject.enumeration`). No script sees it | A register holds a value, and a frame that is suspended keeps it. |
+| `JSPropertyEnumeration` | An object whose properties are all plain data lists its names from its shape, and needs no lookup for a name while it keeps that shape. A prototype without an enumerable name is not walked, and charges no steps. The set of names seen is only built if a later holder has enumerable names. The results are those of before, also where a loop deletes, adds or hides names | A loop over an object with four properties took 13,500 cycles and takes 2,500. Both engines and the evaluator share it. |
+| Patterns | The target of an element is found before its value is read (`PatternTarget`), and a member target of `null` or `undefined` fails there, as in the evaluator. A default follows `jumpIfNotUndefined`. A value goes straight into the register of a name if nothing can read the name in between. The object for `...rest` gets the keys to leave out in a window. A register with a name that the pattern itself assigns is copied first | |
+| `switch` | Tests that are all numbers make a table: `switchInteger` with an entry for each integer if the range is at most four times the tests plus 16, as in the tree, and else `switchNumber`, which searches sorted numbers. Other tests are compared in order with the branch instructions. The names of a `switch` live in a record, as in the tree | A jump can skip a declaration, so only the record knows whether it has run. |
+| `catch` | The value arrives in the register of the parameter if that is a name in a register, and else in a temporary that the pattern takes apart | |
+| Parameter lists | Not in the plan for this step: defaults, patterns and a rest parameter compile with the code for patterns. Each parameter has its argument in a register, a name has no value before its turn, and `JSBytecodeEntry.takesRest` makes the call collect the other arguments in an array. A list whose expressions could see that the body has names of its own (a closure, `arguments`, or a name that the body declares again) stays with the tree, which gives those functions records for everything | Functions with a default parameter that call small functions were slower than before, as those with `switch` and `try`. |
+| Results of iterators | `iteratorStepValue` remembers where the results of an iterator have `done` and `value` (`ExecutionState.iteratorDone`, `iteratorValue`) | Two lookups by name for each value otherwise. |
+| `catchValue` | Compares the type of the error with the two usual ones, a value that a script has thrown and an error of the engine, before it casts | A cast that fails is slow. An error of an instruction that is caught took 7% longer. |
+| Strict equality | The branches on `===` and `!==` have a function of their own for values that are not two numbers (`runEqualSlowly`) | Strings are compared in most code, and the general function took 12% longer for them. |
+| A copy of an object over itself | Goes on without the general copy | The function of a call in a loop is loaded again each time. |
+| Tree compiler | The register for the value of a `return` is given out before the body is compiled. It used to be the one behind the names of the function, which is also the first name of a block, so a `finally` block read the value of the `return` in place of that name | Tests of this step compare the two engines. |
+| Verifier | The range of a handler holds whole instructions, its target is one, its register or registers exist, and the records at the target agree with every other way there. A table is complete and jumps forward to instructions | |
+
+A function that the tree accepts and bytecode refuses is now one with a parameter list of the kind above. Step 9 needs 4.3 step 5 for those first.
+
+Kernels of this step, best of five runs, million cycles (million instructions):
+
+| Kernel | Now | Step 7 | Tree | qjs | node --jitless |
+|---|---:|---:|---:|---:|---:|
+| `for…of` over an array of numbers | 103 (529) | 3442 (17766) | 3738 (18609) | 457 (2186) | 511 (2744) |
+| `for…of` over an array of objects | 214 (1189) | 4715 (24299) | 5085 (25027) | 513 (2467) | 566 (2989) |
+| `for…of` over `entries()` with a pattern | 970 (4782) | 1080 (5372) | 1131 (5595) | 312 (1824) | 321 (1448) |
+| `for…of` over an iterator of a script | 538 (2555) | 605 (3040) | 581 (2949) | 328 (1782) | 220 (1110) |
+| `for…in` over an object with four properties | 735 (3746) | 4048 (19213) | 4044 (19081) | 313 (1544) | 159 (766) |
+| `switch` on integers | 249 (671) | 503 (2266) | 586 (2652) | 1400 (2768) | 620 (2877) |
+| `switch` on strings | 289 (1682) | 434 (2568) | 467 (2692) | 750 (2163) | 303 (1738) |
+| `===` on strings, `null` and `undefined` | 560 (2916) | 621 (3130) | 954 (4935) | 952 (2437) | 288 (1471) |
+| `try` in a loop that throws nothing | 442 (2531) | 695 (4231) | 719 (4042) | 794 (2261) | 533 (2549) |
+| A value thrown and caught one call up | 66 (323) | 203 (952) | 178 (837) | 67 (215) | 412 (1802) |
+| An `Error` thrown and caught | 137 (630) | 172 (765) | 165 (751) | 132 (604) | 228 (1022) |
+| A `TypeError` of an instruction, caught two calls up | 453 (2109) | 490 (2306) | 477 (2253) | 416 (2076) | 993 (5029) |
+| Object and array patterns | 675 (3648) | 1902 (8423) | 1882 (8505) | 1926 (8506) | 1188 (6046) |
+| `[a, b] = [b, a]` | 1775 (8784) | 4460 (21824) | 4625 (22370) | 1007 (5301) | 836 (4071) |
+| Default parameters | 1777 (8589) | 5372 (25285) | 5391 (25181) | 1273 (5532) | 696 (3181) |
+| A rest parameter and a call with spread | 2034 (9741) | 2275 (10798) | 8891 (39816) | 1144 (5342) | 414 (2112) |
+| `{a, ...rest}` and `{...rest}` | 1808 (8555) | 1865 (8822) | 1895 (8950) | 477 (2674) | 165 (760) |
+
+What limits the rest:
+
+- **Iterators of scripts and of built-ins.** Each value is a call of `next` from native code and an object for the result. The loop does not enter `next` as it enters the function of a call instruction. `entries()` makes an array for each value on top.
+- **`for…in`.** Each loop makes the object that enumerates and a list of the names.
+- **Object rest and spread.** The time is in the copy of the properties, which both engines share.
+- **An error of an instruction.** The time is in making the `Error` object with its message and trace, which both engines share.
+- **Calls as arguments of calls.** `set(1, get(1) ^ get(2))` takes 7% more cycles than in the tree. The function of a call stays in its window (step 7), and the window of the next call or the registers of the function that is entered next lie over it. Each such call then ends the function it finds there in `runClearingWindow` and counts a reference again. Functions that call small closures in this way gain little from this step.
+- **A parameter list that needs records of its own** still runs in the tree with its whole function.
+
+Step 7 was measured on an M2 Max, best of five runs, million cycles (million instructions), tree before #1658 / step 7 as it was / step 7 at its end / qjs:
+
+| Kernel | Tree | Step 7 before | Step 7 | qjs |
 |---|---:|---:|---:|---:|
 | Empty loop | 127 (808) | 89 (286) | 57 (246) | 293 (708) |
 | Call of a function that adds | 281 (1856) | 329 (1548) | 189 (1057) | 460 (1551) |
@@ -617,7 +682,7 @@ What limits the rest:
 
 Recursion of plain functions ends after 174,762 calls on any native stack, including one of 512 KB, because the region for frames is full. Recursion through `map`, getters, proxies and `toString` still uses the native stack and ends in a RangeError at about the depth of the tree (249, 330, 167 and 267 on 512 KB).
 
-Operand kinds that the remaining groups need, all one word each: entries of further tables (switches, jump tables), and a small immediate (completion kind, resume point). The verifier checks each index against the count of its array.
+An operand kind that the remaining groups need, one word: a small immediate for a resume point.
 
 ### 3.1 Data structures
 

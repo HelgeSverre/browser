@@ -99,6 +99,8 @@ struct BytecodeTests {
             expressions: [.newTarget],
             blocks: [JSBlockEnvironment(names: JSEnvironmentLayout(), layout: JSLayoutToken())],
             variables: [JSEnvironmentSite(cache: JSEnvironmentCache(nil), identifier: JSIdentifier("a"))],
+            // A table of each kind without entries, which sends every value to the next instruction.
+            jumpTables: [0, 0, 3, 0, 3],
             readCacheCount: 1,
             writeCacheCount: 1
         )
@@ -108,10 +110,11 @@ struct BytecodeTests {
         let length = Int32(opcode.format.length)
         let operands = opcode.format.operands.map { kind -> Int32 in
             switch kind {
-            case .source, .destination, .update, .window: JSBytecode.operand(ofValue: 0)
+            case .source, .destination, .update, .window, .pair: JSBytecode.operand(ofValue: 0)
             case .constant, .number, .name, .property, .plan, .function, .pattern, .readCache, .writeCache,
                 .variable, .block, .expression:
                 0
+            case .table: opcode == .switchInteger ? 0 : 3
             case .arguments: 1
             case .jump: length
             case .backJump: -2
@@ -134,6 +137,8 @@ struct BytecodeTests {
         let words: [Int32]
         var constants: [JSValue] = []
         var registers = 2
+        var tables: [Int32] = []
+        var handlers: [JSExceptionHandler] = []
         let message: String
 
         var testDescription: String { message }
@@ -237,10 +242,111 @@ struct BytecodeTests {
                 words: [word(.jump), 4, word(.return), 0],
                 message: "word 0: the target 4 is not an instruction"
             ),
+            Defect(
+                words: [word(.endFinally), register, word(.return), 0],
+                message: "word 0: operand 0 of endFinally is not two registers it can use"
+            ),
+            Defect(
+                words: [word(.switchInteger), 0, 0, word(.return), 0],
+                message: "word 0: the table of switchInteger is not complete"
+            ),
+            Defect(
+                words: [word(.switchInteger), 0, 0, word(.return), 0],
+                tables: [0, 1, 3],
+                message: "word 0: the table of switchInteger is not complete"
+            ),
+            Defect(
+                words: [word(.switchNumber), 0, 0, word(.return), 0],
+                tables: [1, 3, 0, 0, 4],
+                message: "word 0: the target 4 is not an instruction"
+            ),
+            Defect(
+                words: [word(.loadNull), 0, word(.switchNumber), 0, 0, word(.return), 0],
+                tables: [1, 3, 0, 0, -2],
+                message: "word 2: switchNumber does not jump forward"
+            ),
+            Defect(
+                words: [word(.loadNull), 0, word(.return), 0],
+                handlers: [
+                    JSExceptionHandler(start: 0, end: 3, target: 2, register: 0, scopeDepth: 0, kind: .catch)
+                ],
+                message: "handler 0: its range does not hold whole instructions"
+            ),
+            Defect(
+                words: [word(.loadNull), 0, word(.return), 0],
+                handlers: [
+                    JSExceptionHandler(start: 0, end: 2, target: 3, register: 0, scopeDepth: 0, kind: .catch)
+                ],
+                message: "handler 0: the target 3 is not an instruction"
+            ),
+            Defect(
+                words: [word(.loadNull), 0, word(.return), 0],
+                handlers: [
+                    JSExceptionHandler(
+                        start: 0,
+                        end: 2,
+                        target: 2,
+                        register: register,
+                        scopeDepth: 0,
+                        kind: .finally
+                    )
+                ],
+                message: "handler 0: its register is not two registers it can use"
+            ),
+            Defect(
+                words: [word(.loadNull), 0, word(.return), 0],
+                handlers: [
+                    JSExceptionHandler(start: 0, end: 2, target: 2, register: 0, scopeDepth: 1, kind: .catch)
+                ],
+                message: "word 2: runs in 1 or in 0 records"
+            ),
         ]
     )
     func defects(_ defect: Defect) {
-        let code = code(defect.words, defect.constants, registerCount: defect.registers)
+        var tables = JSCodeTables()
+        tables.jumpTables = defect.tables
+        tables.handlers = defect.handlers
+        let code = code(defect.words, defect.constants, tables, registerCount: defect.registers)
         #expect(code.defect == defect.message)
+    }
+
+    @Test("The tables of a switch and the handlers of a function are written with their labels")
+    func tablesAndHandlers() throws {
+        var assembler = JSBytecodeAssembler()
+        let labels = (0..<4).map { _ in assembler.makeLabel() }
+        assembler.bind(labels[0])
+        assembler.emit(
+            .switchInteger,
+            .register(0),
+            .integerTable(low: -1, [labels[2], nil, labels[1]], otherwise: labels[3])
+        )
+        assembler.bind(labels[1])
+        assembler.emit(
+            .switchNumber,
+            .register(0),
+            .numberTable([(2.5, labels[3]), (-0.0, labels[2])], otherwise: labels[2])
+        )
+        assembler.bind(labels[2])
+        assembler.emit(.loadNull, .register(0))
+        assembler.bind(labels[3])
+        assembler.emit(.return, .register(0))
+        assembler.addHandler(.close, from: labels[2], to: labels[2], register: 0, scopeDepth: 0)
+        assembler.addHandler(
+            .finally,
+            from: labels[0],
+            to: labels[2],
+            target: labels[3],
+            register: 0,
+            scopeDepth: 0
+        )
+        let code = finish(assembler, registerCount: 2)
+        #expect(code.defect == nil)
+        // The distances count from the instruction. The numbers of the second table are in ascending order.
+        #expect(Array(UnsafeBufferPointer(start: code.jumpTables.start, count: 6)) == [-1, 3, 8, 6, 8, 3])
+        #expect(code.jumpTables.start[6] == 2 && code.jumpTables.start[7] == 3)
+        #expect(code.jumpTables.start[10] == 3 && code.jumpTables.start[13] == 5)
+        #expect(code.targets(of: try #require(code.instruction(at: 3))) == [6, 6, 8])
+        // A handler without an instruction in its range is left out.
+        #expect(code.disassembly.hasSuffix("8: return r0\n0..<6: finally r0 -> 8"))
     }
 }

@@ -56,6 +56,8 @@ struct JSFrame {
         static let isEntry = Flags(rawValue: 1)
         /// `new` has started the function.
         static let constructs = Flags(rawValue: 2)
+        /// The call that entered the function has failed before its first instruction.
+        static let hasNotStarted = Flags(rawValue: 4)
 
         @inline(__always)
         func contains(_ flag: Flags) -> Bool { rawValue & flag.rawValue != 0 }

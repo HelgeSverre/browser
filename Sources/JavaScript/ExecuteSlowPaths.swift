@@ -105,12 +105,6 @@ extension JSInterpreter {
     }
 
     @inline(never)
-    func throwValue(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws -> Never {
-        _ = begin(frame, pc)
-        throw JSThrow(value: register(1, frame, pc).pointee)
-    }
-
-    @inline(never)
     func throwNameError(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws -> Never {
         let opcode = begin(frame, pc)
         let name = text(1, frame, pc)

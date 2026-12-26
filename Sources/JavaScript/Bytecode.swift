@@ -101,6 +101,14 @@ enum JSOpcode: UInt8, CaseIterable {
     case jumpIfNotGreaterOrEqualNumber
     case jumpIfStrictlyEqualNumber
     case jumpIfStrictlyNotEqualNumber
+    /// Jumps unless a value is `undefined`, which is when a pattern uses its default.
+    case jumpIfNotUndefined
+
+    /// Jumps to the clause of a `switch` whose tests are all numbers. The table has one entry for each
+    /// integer of a range.
+    case switchInteger
+    /// The same with a sorted table of the numbers, for tests that are far apart.
+    case switchNumber
 
     /// Jumps back and charges the steps of one iteration. Nothing else jumps back, so no code runs
     /// for ever without charging.
@@ -200,9 +208,37 @@ enum JSOpcode: UInt8, CaseIterable {
     /// Leaves a callee to the evaluator, which puts the function and the receiver in a window.
     case evaluateCallee
 
+    // MARK: Iteration
+    // An iteration lives in two registers: the iterator and its `next` method, or an array that nothing
+    // can see being iterated and the index of its next element. The first one is `undefined` once the
+    // iteration has ended or failed, and then nothing closes it.
+    case getIterator
+    /// Stores the next value, or jumps if there is none.
+    case iteratorNext
+    /// Stores the next value, or `undefined` if there is none, for an element of an array pattern.
+    case iteratorValue
+    /// Stores an array of all values that are left.
+    case iteratorRest
+    /// Calls `return` of an iterator that code leaves before its end.
+    case iteratorClose
+    /// Stores what enumerates the property names of a value for `for…in`.
+    case forInStart
+    /// Stores the next name, or jumps if there is none.
+    case forInNext
+
+    // MARK: Patterns
+    /// Throws if a value has no properties. The count says for which use: 0 to destructure it, 1 to
+    /// assign a property of it.
+    case requireObject
+    /// An object with the enumerable properties of a value, except those whose keys are in a window.
+    case restObject
+
     // MARK: Completion
     case `return`
     case `throw`
+    /// Ends a `finally` block. Its registers hold how the block was entered and a value. It throws the
+    /// error again that entered it, and otherwise goes on, where jumps compare the first register.
+    case endFinally
 }
 
 /// What the word of an operand means.
@@ -249,6 +285,10 @@ enum JSOperandKind {
     case block
     /// An index into `JSBytecode.expressions`.
     case expression
+    /// The first of two registers that follow each other, which the instruction reads and writes.
+    case pair
+    /// The first word of a table in `JSBytecode.jumpTables`.
+    case table
 }
 
 extension JSOpcode {
@@ -288,7 +328,17 @@ extension JSOpcode {
         case .increment, .decrement: Format(.update)
         case .postIncrement, .postDecrement: Format(.destination, .update)
         case .jump: Format(.jump, continues: false)
-        case .jumpIfTrue, .jumpIfFalse, .jumpIfNullish, .jumpIfNotNullish: Format(.source, .jump)
+        case .jumpIfTrue, .jumpIfFalse, .jumpIfNullish, .jumpIfNotNullish, .jumpIfNotUndefined:
+            Format(.source, .jump)
+        case .switchInteger, .switchNumber: Format(.source, .table, continues: false)
+        case .getIterator: Format(.pair, .source)
+        case .iteratorNext: Format(.destination, .pair, .jump)
+        case .iteratorValue, .iteratorRest: Format(.destination, .pair)
+        case .iteratorClose, .endFinally: Format(.pair)
+        case .forInStart: Format(.destination, .source)
+        case .forInNext: Format(.destination, .source, .jump)
+        case .requireObject: Format(.source, .count)
+        case .restObject: Format(.destination, .source, .window, .count)
         case .jumpIfLess, .jumpIfNotLess, .jumpIfGreater, .jumpIfNotGreater, .jumpIfLessOrEqual,
             .jumpIfNotLessOrEqual, .jumpIfGreaterOrEqual, .jumpIfNotGreaterOrEqual, .jumpIfStrictlyEqual,
             .jumpIfStrictlyNotEqual:
@@ -374,6 +424,8 @@ struct JSCodeTables {
     var blocks: [JSBlockEnvironment] = []
     var variables: [JSEnvironmentSite] = []
     var callees: [JSCallee] = []
+    var handlers: [JSExceptionHandler] = []
+    var jumpTables: [Int32] = []
     var readCacheCount = 0
     var writeCacheCount = 0
 }
@@ -382,6 +434,37 @@ struct JSCodeTables {
 struct JSCallee {
     let word: Int
     let syntax: JSExpression
+}
+
+/// A part of the code and what an error that leaves it runs.
+///
+/// The handlers of a function are in the order in which an error tries them: one inside of another one
+/// comes first.
+struct JSExceptionHandler {
+    enum Kind: UInt8 {
+        /// Stores the value of the error in the register and goes on at the target.
+        case `catch`
+        /// The same for a `finally` block, whose register is the first of two: the second one gets the
+        /// value, and the first one the number that stands for an error.
+        case finally
+        /// Closes the iteration in the two registers and passes the error on.
+        case close
+    }
+
+    /// The words of the first instruction and behind the last one.
+    var start: Int32
+    var end: Int32
+    /// The word where a `catch` or `finally` goes on.
+    var target: Int32
+    /// A register as an operand has it, a distance in bytes.
+    var register: Int32
+    /// The environment records of the frame that are entered at the target.
+    var scopeDepth: Int32
+    var kind: Kind
+
+    /// What the first register of a `finally` block holds when an error has entered the block. The
+    /// compiler numbers every other way into the block from 2 on, and 0 is the end of the `try` block.
+    static let thrownCompletion = 1.0
 }
 
 /// How a function can be entered and what that takes.
@@ -396,6 +479,11 @@ struct JSBytecodeEntry {
     var takesArguments = false
     /// The elements of that object stand for the parameters, which are in the record of the function.
     var mirrorsParameters = false
+    /// The register behind the parameters receives an array of the arguments without a parameter.
+    var takesRest = false
+
+    /// Whether a call has to pass the arguments that have no parameter.
+    var takesEveryArgument: Bool { takesArguments || takesRest }
 }
 
 /// The record that a call of a function enters before its first instruction.
@@ -470,6 +558,14 @@ final class JSBytecode: JSCode {
     let variables: JSCodeTable<JSEnvironmentSite>
     let readCaches: JSCodeTable<JSReadCache>
     let writeCaches: JSCodeTable<JSWriteCache>
+    let handlers: JSCodeTable<JSExceptionHandler>
+    /// The tables of the `switch` instructions, one behind the other. A distance in one counts words
+    /// from the start of its instruction.
+    ///
+    /// `switchInteger`: the lowest integer, the number of entries, the distance if no entry applies, and
+    /// the distance for each integer. `switchNumber`: the number of entries, the distance if none
+    /// applies, and for each entry the two halves of a number and its distance, in ascending order.
+    let jumpTables: JSCodeTable<Int32>
     /// Nil if no name or `this` value has to outlive the frame.
     let environment: UnsafeMutablePointer<JSFunctionEnvironment>?
     let entry: JSBytecodeEntry
@@ -518,13 +614,15 @@ final class JSBytecode: JSCode {
         expressions = JSCodeTable(tables.expressions)
         blocks = JSCodeTable(tables.blocks)
         variables = JSCodeTable(tables.variables)
+        handlers = JSCodeTable(tables.handlers)
+        jumpTables = JSCodeTable(tables.jumpTables)
         self.environment = environment.map {
             let pointer = UnsafeMutablePointer<JSFunctionEnvironment>.allocate(capacity: 1)
             pointer.initialize(to: $0)
             return pointer
         }
         self.entry = entry
-        let fillsRegistersOnly = !entry.takesArguments && environment == nil
+        let fillsRegistersOnly = !entry.takesEveryArgument && environment == nil
         isCalledPlainlyOnObjects = fillsRegistersOnly && entry.isCallable
         isCalledPlainly = isCalledPlainlyOnObjects && (strict || !needsReceiver)
         isConstructedPlainly = fillsRegistersOnly && entry.isConstructor
@@ -557,6 +655,8 @@ final class JSBytecode: JSCode {
         expressions.deallocate()
         blocks.deallocate()
         variables.deallocate()
+        handlers.deallocate()
+        jumpTables.deallocate()
         if let environment {
             environment.deinitialize(count: 1)
             environment.deallocate()

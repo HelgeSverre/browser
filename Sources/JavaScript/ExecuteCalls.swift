@@ -17,7 +17,8 @@ extension JSInterpreter {
         _ arguments: [JSValue],
         newTarget: JSObject?
     ) throws -> JSValue {
-        let count = code.entry.takesArguments ? arguments.count : min(arguments.count, code.parameterCount)
+        let count =
+            code.entry.takesEveryArgument ? arguments.count : min(arguments.count, code.parameterCount)
         return try run(code, function, count: count, newTarget: newTarget) { window in
             for index in 0..<count { (window + index).initialize(to: arguments[index]) }
             return this
@@ -35,7 +36,7 @@ extension JSInterpreter {
     ) throws -> JSValue {
         if case .object(let object) = function, let code = object.enteredCode {
             return try code._withUnsafeGuaranteedRef { code in
-                let count = code.entry.takesArguments ? count : min(count, code.parameterCount)
+                let count = code.entry.takesEveryArgument ? count : min(count, code.parameterCount)
                 return try run(code, object, count: count) { registers in
                     for index in 0..<count { (registers + index).initialize(to: argument(index)) }
                     return this
@@ -110,6 +111,8 @@ extension JSInterpreter {
             )
             try execute(frame)
         } catch {
+            // No handler of the functions that have run has taken the error. The one whose start
+            // failed has run no instruction.
             snapshotUnwinding()
             unwind(to: caller)
             throw error
@@ -222,6 +225,12 @@ extension JSInterpreter {
         }
         let registers = window - JSBytecode.functionRegister
         let arguments = entry.takesArguments ? makeArguments(of: window, count, entry) : nil
+        var rest: JSObject?
+        if entry.takesRest {
+            // The arguments without a parameter move to the array.
+            let named = code._withUnsafeGuaranteedRef { $0.parameterCount }
+            rest = makeArray(takeWindow(registers + named, max(count - named, 0)))
+        }
         let frame = try pushFrame(code, window, count, result: result, flags: flags, steps: steps)
         try code._withUnsafeGuaranteedRef { code in
             if code.needsReceiver, !code.strict {
@@ -229,6 +238,7 @@ extension JSInterpreter {
                 this.store(try receiver(this.pointee, strict: false))
             }
             if code.environment != nil { enterEnvironment(frame, newTarget: newTarget) }
+            if let rest { registers[code.parameterCount] = .object(rest) }
             guard let arguments else { return }
             if entry.mirrorsParameters, let node = window.pointee.scriptNode {
                 mirror(node.parameters, of: frame.pointee.environment, in: arguments, count: count)
@@ -255,7 +265,7 @@ extension JSInterpreter {
 
     /// Makes registers plain.
     @inline(never)
-    private func clear(_ registers: UnsafeMutablePointer<JSValue>, count: Int) {
+    func clear(_ registers: UnsafeMutablePointer<JSValue>, count: Int) {
         for index in 0..<count { (registers + index).store(.undefined) }
     }
 
@@ -329,7 +339,7 @@ extension JSInterpreter {
 
     /// Ends the functions that an error has left, down to `caller`.
     @inline(never)
-    private func unwind(to caller: JSFramePointer?) {
+    func unwind(to caller: JSFramePointer?) {
         while let frame = executionState.pointee.frame, frame != caller {
             leaveScopes(frame)
             // A call that failed can have left arguments above the registers of its caller.

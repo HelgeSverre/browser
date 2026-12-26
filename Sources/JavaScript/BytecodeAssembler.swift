@@ -36,6 +36,10 @@ struct JSBytecodeAssembler {
         case variable(Variable)
         /// A cache that belongs to this instruction.
         case cache
+        /// The clause for each integer from `low` on, or nil for the integers without one.
+        case integerTable(low: Int32, [Label?], otherwise: Label)
+        /// The clause for each of some numbers, none of which is NaN or there twice.
+        case numberTable([(number: Double, clause: Label)], otherwise: Label)
     }
 
     private var words: [Int32] = []
@@ -54,6 +58,9 @@ struct JSBytecodeAssembler {
     private var emittedPosition: Int?
     /// The operands that wait for the word of their label.
     private var jumps: [(operand: Int, instruction: Int, label: Int)] = []
+    /// The same for the words of `tables.jumpTables`.
+    private var tableJumps: [(word: Int, instruction: Int, label: Int)] = []
+    private var handlers: [(handler: JSExceptionHandler, start: Label, end: Label, target: Label?)] = []
 
     mutating func makeLabel() -> Label {
         labels.append(nil)
@@ -76,6 +83,27 @@ struct JSBytecodeAssembler {
         return Variable(index: tables.variables.count - 1)
     }
 
+    /// Makes an error that leaves the instructions from `start` up to `end` run a handler. One for code
+    /// inside of another one has to be added first.
+    mutating func addHandler(
+        _ kind: JSExceptionHandler.Kind,
+        from start: Label,
+        to end: Label,
+        target: Label? = nil,
+        register: Int,
+        scopeDepth: Int
+    ) {
+        let handler = JSExceptionHandler(
+            start: 0,
+            end: 0,
+            target: 0,
+            register: JSBytecode.operand(ofValue: register),
+            scopeDepth: Int32(scopeDepth),
+            kind: kind
+        )
+        handlers.append((handler, start, end, target))
+    }
+
     /// Names what the next instruction calls.
     mutating func describeCallee(_ syntax: JSExpression) {
         tables.callees.append(JSCallee(word: words.count, syntax: syntax))
@@ -93,7 +121,8 @@ struct JSBytecodeAssembler {
         for index in kinds.indices {
             switch (kinds[index], operands[index]) {
             case (.source, .register(let register)), (.destination, .register(let register)),
-                (.update, .register(let register)), (.window, .register(let register)):
+                (.update, .register(let register)), (.window, .register(let register)),
+                (.pair, .register(let register)):
                 words.append(JSBytecode.operand(ofValue: register))
             case (.constant, .constant(let value)), (.number, .constant(let value)):
                 words.append(JSBytecode.operand(ofValue: self.index(of: value)))
@@ -118,6 +147,26 @@ struct JSBytecodeAssembler {
             case (.block, .block(let block)): append(block, to: \.blocks)
             case (.variable, .variable(let variable)):
                 words.append(Int32(variable.index * MemoryLayout<JSEnvironmentSite>.stride))
+            case (.table, .integerTable(let low, let clauses, let otherwise)):
+                words.append(Int32(tables.jumpTables.count))
+                tables.jumpTables += [low, Int32(clauses.count)]
+                for clause in [otherwise] + clauses.map({ $0 ?? otherwise }) {
+                    tableJumps.append((tables.jumpTables.count, instruction, clause.index))
+                    tables.jumpTables.append(0)
+                }
+            case (.table, .numberTable(let entries, let otherwise)):
+                words.append(Int32(tables.jumpTables.count))
+                tables.jumpTables.append(Int32(entries.count))
+                tableJumps.append((tables.jumpTables.count, instruction, otherwise.index))
+                tables.jumpTables.append(0)
+                for entry in entries.sorted(by: { $0.number < $1.number }) {
+                    // The two zeros are one number.
+                    let bits = (entry.number == 0 ? 0 : entry.number).bitPattern
+                    tables.jumpTables.append(Int32(truncatingIfNeeded: bits))
+                    tables.jumpTables.append(Int32(truncatingIfNeeded: bits >> 32))
+                    tableJumps.append((tables.jumpTables.count, instruction, entry.clause.index))
+                    tables.jumpTables.append(0)
+                }
             case (.readCache, .cache):
                 words.append(Int32(tables.readCacheCount * MemoryLayout<JSReadCache>.stride))
                 tables.readCacheCount += 1
@@ -168,6 +217,24 @@ struct JSBytecodeAssembler {
         for jump in jumps {
             guard let target = labels[jump.label] else { preconditionFailure("a jump has no target") }
             words[jump.operand] = Int32(target - jump.instruction)
+        }
+        for jump in tableJumps {
+            guard let target = labels[jump.label] else { preconditionFailure("a jump has no target") }
+            tables.jumpTables[jump.word] = Int32(target - jump.instruction)
+        }
+        for entry in handlers {
+            guard let start = labels[entry.start.index], let end = labels[entry.end.index] else {
+                preconditionFailure("a handler has no range")
+            }
+            var handler = entry.handler
+            handler.start = Int32(start)
+            handler.end = Int32(end)
+            if let target = entry.target {
+                guard let word = labels[target.index] else { preconditionFailure("a handler has no target") }
+                handler.target = Int32(word)
+            }
+            // No error can leave a range without an instruction.
+            if start < end { tables.handlers.append(handler) }
         }
         let code = JSBytecode(
             name: name,

@@ -42,32 +42,123 @@ struct JSSwitchSearch {
 
 /// A for-in loop enumerates one prototype at a time. Snapshot each holder's keys
 /// when it is reached, then check existence and enumerability at each step.
+///
+/// Most loops run over an object whose properties are all plain data and whose prototypes have no
+/// enumerable name. Those take no lookup for a key while the object keeps its shape, and none for the
+/// names of a prototype.
 final class JSPropertyEnumeration: JSReferenceHolder {
     private var holder: JSObject?
     private var keys: ArraySlice<JSString> = []
-    private var visited: Set<JSString> = []
+    /// The shape that the first holder had when its keys were listed, if each of them is an enumerable
+    /// property for as long as the holder has that shape.
+    private var plainShape: JSShape?
+    /// All keys of the first holder, and how many of them the loop reached while it had that shape.
+    private var plainKeys: [JSString] = []
+    private var plainCount = 0
+    /// The other keys of earlier holders that were properties when the loop reached them. They hide the
+    /// same names of the holders that follow.
+    private var seen: [JSString] = []
+    /// The same as a set, once a search through many of them was needed.
+    private var seenIndex: Set<JSString>?
+    private var isFirst = true
 
     init(_ subject: JSValue, using interpreter: JSInterpreter) throws {
         guard !JSInterpreter.isNullish(subject) else { return }
-        holder = try interpreter.toObject(subject)
-        if let holder { keys = try interpreter.ownStringKeys(holder)[...] }
+        let object = try interpreter.toObject(subject)
+        holder = object
+        try list(object, using: interpreter)
     }
 
     func visitReferences(_ graph: inout JSReferenceGraph) { graph.visit(holder) }
+
+    /// Lists the keys of a holder that the loop has reached.
+    private func list(_ object: JSObject, using interpreter: JSInterpreter) throws {
+        let shape = object.shape
+        guard object.storesAllNames else {
+            keys = try interpreter.ownStringKeys(object)[...]
+            return
+        }
+        if isFirst {
+            let flags = shape.flags
+            guard flags.contains(.allPlain), !flags.contains(.dictionary), !flags.contains(.mayHoldIndexKeys)
+            else {
+                keys = object.ownStringKeys()[...]
+                return
+            }
+            var names: [JSString] = []
+            names.reserveCapacity(Int(shape.count))
+            shape.forEachProperty { key, _ in
+                if case .string(let name) = key { names.append(name) }
+            }
+            keys = names[...]
+            plainKeys = names
+            plainShape = shape
+            return
+        }
+        var hasEnumerable = false
+        shape.forEachProperty { key, property in
+            if case .string = key, property.attributes.contains(.enumerable) { hasEnumerable = true }
+        }
+        guard !hasEnumerable else {
+            keys = object.ownStringKeys()[...]
+            return
+        }
+        // None of the names is visited. They only matter if there is a holder behind this one.
+        keys = []
+        guard object.prototype != nil else { return }
+        shape.forEachProperty { key, _ in
+            if case .string(let name) = key { note(name) }
+        }
+    }
+
+    private func note(_ key: JSString) {
+        seen.append(key)
+        seenIndex?.insert(key)
+    }
+
+    private func hasSeen(_ key: JSString) -> Bool {
+        if plainKeys[..<plainCount].contains(key) { return true }
+        if seenIndex == nil, seen.count > 16 { seenIndex = Set(seen) }
+        return seenIndex?.contains(key) ?? seen.contains(key)
+    }
 
     func next(using interpreter: JSInterpreter) throws -> JSValue? {
         while let current = holder {
             while let key = keys.popFirst() {
                 try interpreter.step()
-                guard let property = try interpreter.getOwnProperty(current, .string(key)),
-                    visited.insert(key).inserted, property.enumerable
-                else { continue }
-                return .string(key)
+                if let plainShape {
+                    if current.shape === plainShape {
+                        plainCount += 1
+                        return .string(key)
+                    }
+                    self.plainShape = nil
+                }
+                guard let property = try interpreter.getOwnProperty(current, .string(key)) else { continue }
+                if isFirst {
+                    note(key)
+                    if property.enumerable { return .string(key) }
+                } else if !property.enumerable {
+                    note(key)
+                } else if !hasSeen(key) {
+                    note(key)
+                    return .string(key)
+                }
             }
             holder = try interpreter.getPrototypeOf(current)
-            if let holder { keys = try interpreter.ownStringKeys(holder)[...] }
+            isFirst = false
+            plainShape = nil
+            if let holder { try list(holder, using: interpreter) }
         }
         return nil
+    }
+}
+
+extension JSObject {
+    /// Whether the string keys of the object are the names in its shape: it has no elements and no
+    /// characters, and neither the host nor a proxy answers for it.
+    fileprivate var storesAllNames: Bool {
+        !isProxy && hostProperties == nil && elements.length == 0 && kind != .string && kind != .typedArray
+            && !shape.flags.contains(.hasLazy)
     }
 }
 

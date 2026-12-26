@@ -549,6 +549,7 @@ extension JSObject: JSReferenceHolder {
         case .dataView(let state): graph.visit(record: state)
         case .iteratorHelper(let state): graph.visit(record: state)
         case .wrappedIterator(let state): graph.visit(record: state)
+        case .enumeration(let state): graph.visit(record: state)
         case .typedArray(let state): graph.visit(record: state)
         case .proxy(let state): graph.visit(record: state)
         case .arrayBuffer, .dateTimeFormat, .weakRef, .regExp, nil: break

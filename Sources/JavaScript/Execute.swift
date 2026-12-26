@@ -11,8 +11,9 @@
 /// values. They call nothing but the next function, so they need no frame on the native stack and save
 /// no register. Everything else is in `JSInterpreter.perform`, which a function reaches through
 /// `runSlowly`, and in a few functions for a part of an instruction that needs a call. No function
-/// throws, because a function that can throw is never left with a jump: an error is stored in the
-/// state and ends the chain.
+/// throws, because a function that can throw is never left with a jump. The general functions catch
+/// the error of an instruction and go on at the handler that a function has for it. Without one, the
+/// error is stored in the state and ends the chain.
 ///
 /// A build without optimization turns no call into a jump. There each function stores where to go on
 /// and returns, and `execute` calls the next one in a loop.
@@ -49,8 +50,8 @@ struct JSResumePoint {
 
 extension JSInterpreter {
     /// Runs the `JSBytecode` of a frame, and of the frames that it calls, until the function returns.
-    /// The value is in the register that the frame names then. An error leaves the frames of all
-    /// functions that have not returned to `run`.
+    /// The value is in the register that the frame names then. An error that none of these functions
+    /// handles has ended all of them when it is thrown.
     @inline(never)
     func execute(_ entry: JSFramePointer) throws {
         let state = executionState
@@ -191,6 +192,13 @@ extension JSInterpreter {
                 rightOperand(2, isNumber: true, frame, pc).pointee
             )
             length = isEqual == (opcode == .jumpIfStrictlyEqualNumber) ? Int(pc[3]) : 4
+        case .jumpIfNotUndefined:
+            if case .undefined = register(1, frame, pc).pointee { length = 3 } else { length = Int(pc[2]) }
+        case .switchInteger, .switchNumber:
+            length = pc.switchDistance(
+                register(1, frame, pc),
+                UnsafePointer(bytecode(of: frame).jumpTables.start)
+            )
         case .loop:
             try chargeLoop(frame, pc)
             length = Int(pc[1])
@@ -314,11 +322,41 @@ extension JSInterpreter {
             try evaluateCallee(frame, pc)
             length = 4
 
+        // MARK: Iteration and patterns
+        case .getIterator:
+            try getIterator(frame, pc)
+            length = 3
+        case .iteratorNext: length = try iteratorNext(frame, pc) ? 4 : Int(pc[3])
+        case .iteratorValue:
+            try iteratorValue(frame, pc)
+            length = 3
+        case .iteratorRest:
+            try iteratorRest(frame, pc)
+            length = 3
+        case .iteratorClose:
+            try iteratorClose(frame, pc)
+            length = 2
+        case .forInStart:
+            try forInStart(frame, pc)
+            length = 3
+        case .forInNext: length = try forInNext(frame, pc) ? 4 : Int(pc[3])
+        case .requireObject:
+            try requireObject(frame, pc)
+            length = 3
+        case .restObject:
+            try restObject(frame, pc)
+            length = 5
+
         // MARK: Completion
         case .return:
             guard let caller = try leave(frame, pc) else { return (nil, pc) }
             return started(caller)
-        case .throw: try throwValue(frame, pc)
+        case .throw:
+            guard let handling = raise(frame, pc) else { return (nil, pc) }
+            return started(handling)
+        case .endFinally:
+            try endFinally(frame, pc)
+            length = 2
         }
         return (frame, pc + length)
     }
@@ -391,17 +429,16 @@ private func resume(_ s: S, _ pc: PC, _ frame: JSFramePointer) {
 /// Carries out the instruction at `pc` in the general way and goes on behind it.
 @inline(never)
 private func runSlowly(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
-    let target: JSFramePointer?
-    let next: PC
+    let interpreter = state(s).pointee.interpreter.unsafelyUnwrapped
+    var target: JSFramePointer?
+    var next = pc
     do {
-        (target, next) = try state(s).pointee.interpreter.unsafelyUnwrapped._withUnsafeGuaranteedRef {
-            try $0.perform(pc, frame(f))
-        }
+        (target, next) = try interpreter._withUnsafeGuaranteedRef { try $0.perform(pc, frame(f)) }
     } catch {
-        state(s).pointee.failure = error
-        return
+        target = interpreter._withUnsafeGuaranteedRef { $0.recover(from: error, frame(f), pc) }
+        if let target { next = target.pointee.instruction.unsafelyUnwrapped }
     }
-    // Without a frame, the function that `execute` started has returned.
+    // Without a frame, the function that `execute` started has returned or failed.
     guard let target else { return }
     resume(s, next, target)
 }
@@ -412,55 +449,63 @@ private func runSlowly(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V,
 /// one is no longer reached with a jump.
 @inline(never)
 private func runFrequentSlowly(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
-    let length: Int
+    let interpreter = state(s).pointee.interpreter.unsafelyUnwrapped
+    var target: JSFramePointer? = frame(f)
+    var next = pc
     do {
-        length = try state(s).pointee.interpreter.unsafelyUnwrapped._withUnsafeGuaranteedRef { interpreter in
-            switch unsafeBitCast(UInt8(truncatingIfNeeded: pc.pointee), to: JSOpcode.self) {
-            case .getNamed:
-                try interpreter.getNamed(frame(f), pc)
-                return 5
-            case .getLength:
-                try interpreter.getLength(frame(f), pc)
-                return 5
-            case .setNamed:
-                try interpreter.setNamed(frame(f), pc)
-                return 5
-            case .getElement:
-                try interpreter.getElement(frame(f), pc)
-                return 4
-            case .setElement:
-                try interpreter.setElement(frame(f), pc)
-                return 4
-            case .getVariable:
-                try interpreter.getVariable(frame(f), pc)
-                return 3
-            default:
-                try interpreter.applyBinary(frame(f), pc)
-                return 4
-            }
-        }
+        next =
+            pc
+            + (try interpreter._withUnsafeGuaranteedRef { interpreter in
+                switch unsafeBitCast(UInt8(truncatingIfNeeded: pc.pointee), to: JSOpcode.self) {
+                case .getNamed:
+                    try interpreter.getNamed(frame(f), pc)
+                    return 5
+                case .getLength:
+                    try interpreter.getLength(frame(f), pc)
+                    return 5
+                case .setNamed:
+                    try interpreter.setNamed(frame(f), pc)
+                    return 5
+                case .getElement:
+                    try interpreter.getElement(frame(f), pc)
+                    return 4
+                case .setElement:
+                    try interpreter.setElement(frame(f), pc)
+                    return 4
+                case .getVariable:
+                    try interpreter.getVariable(frame(f), pc)
+                    return 3
+                default:
+                    try interpreter.applyBinary(frame(f), pc)
+                    return 4
+                }
+            })
     } catch {
-        state(s).pointee.failure = error
-        return
+        target = interpreter._withUnsafeGuaranteedRef { $0.recover(from: error, frame(f), pc) }
+        if let target { next = target.pointee.instruction.unsafelyUnwrapped }
     }
-    resume(s, pc + length, frame(f))
+    guard let target else { return }
+    resume(s, next, target)
 }
 
 /// The general case of a call.
 @inline(never)
 private func runCallSlowly(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
-    let target: JSFramePointer
+    let interpreter = state(s).pointee.interpreter.unsafelyUnwrapped
+    var target: JSFramePointer?
     do {
-        target = try state(s).pointee.interpreter.unsafelyUnwrapped._withUnsafeGuaranteedRef { interpreter in
+        target = try interpreter._withUnsafeGuaranteedRef { interpreter in
             if UInt8(truncatingIfNeeded: pc.pointee) == JSOpcode.callMethod.rawValue {
                 return try interpreter.callMethod(frame(f), pc)
             }
             return try interpreter.call(frame(f), pc)
         }
     } catch {
-        state(s).pointee.failure = error
-        return
+        target = interpreter._withUnsafeGuaranteedRef { $0.recover(from: error, frame(f), pc) }
     }
+    // The frame says where it goes on: in the function that the call has entered, behind a call that
+    // is complete, or at a handler.
+    guard let target else { return }
     resume(s, target.pointee.instruction.unsafelyUnwrapped, target)
 }
 
@@ -517,6 +562,12 @@ private func copy(
 ) {
     if target.isPlain, source.isPlain {
         target.words.pointee = source.words.pointee
+        return next(s, pc, r, f, k, c, v, t)
+    }
+    // The function of a call in a loop is in place with its reference from the last time.
+    if target.isObject, source.isObject,
+        target.words.pointee.payload.bitPattern == source.words.pointee.payload.bitPattern
+    {
         return next(s, pc, r, f, k, c, v, t)
     }
     return runCopy(s, pc, f, target, source)
@@ -942,8 +993,20 @@ private func branchEqual(
     _ t: T
 ) {
     let left = pc.register(1, r)
-    guard left.isNumber, right.isNumber else { return runSlowly(s, pc, r, f, k, c, v, t) }
+    guard left.isNumber, right.isNumber else { return runEqualSlowly(s, pc, r, f, k, c, v, t) }
     let jumps = (left.number == right.number) != isNegated
+    next(s, pc + (jumps ? Int(pc[3]) : 4), r, f, k, c, v, t)
+}
+
+/// The branches on strict equality for values that are not two numbers, which are strings in most
+/// code. The comparison runs nothing of a script and cannot fail.
+@inline(never)
+private func runEqualSlowly(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let opcode = unsafeBitCast(UInt8(truncatingIfNeeded: pc.pointee), to: JSOpcode.self)
+    let hasConstant = opcode == .jumpIfStrictlyEqualNumber || opcode == .jumpIfStrictlyNotEqualNumber
+    let right = hasConstant ? pc.constant(2, k) : UnsafePointer(pc.register(2, r))
+    let isEqual = JSInterpreter.isStrictlyEqual(pc.register(1, r).pointee, right.pointee)
+    let jumps = isEqual == (opcode == .jumpIfStrictlyEqual || opcode == .jumpIfStrictlyEqualNumber)
     next(s, pc + (jumps ? Int(pc[3]) : 4), r, f, k, c, v, t)
 }
 
@@ -1093,6 +1156,19 @@ private func runJumpIfStrictlyEqualNumber(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k:
 @inline(__always)
 private func runJumpIfStrictlyNotEqualNumber(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T)
 { branchEqual(pc.constant(2, k), isNegated: true, s, pc, r, f, k, c, v, t) }
+
+@inline(__always)
+private func runJumpIfNotUndefined(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    next(s, pc + (pc.register(1, r).isUndefined ? 3 : Int(pc[2])), r, f, k, c, v, t)
+}
+
+// The conversion to an integer keeps this one out of the function that the table holds.
+private func runSwitch(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let tables = frame(f).pointee.code._withUnsafeGuaranteedRef {
+        UnsafePointer(unsafeDowncast($0, to: JSBytecode.self).jumpTables.start)
+    }
+    next(s, pc + pc.switchDistance(pc.register(1, r), tables), r, f, k, c, v, t)
+}
 
 @inline(__always)
 private func runLoop(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
@@ -1260,6 +1336,52 @@ private func runSetElement(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v
         object.storeArrayElement(at: key.number, UnsafePointer(pc.register(3, r)))
     else { return runFrequentSlowly(s, pc, r, f, k, c, v, t) }
     next(s, pc + 4, r, f, k, c, v, t)
+}
+
+// MARK: Iteration and patterns
+
+/// The next element of an array that is iterated without an iterator, if it has one in its dense part
+/// and the step it costs reaches no poll. Otherwise the general function decides.
+@inline(__always)
+private func arrayStep(_ registers: UnsafeMutablePointer<JSValue>, _ s: S) -> UnsafePointer<JSValue>? {
+    let position = registers + 1
+    let remaining = state(s).pointee.stepsRemaining
+    guard position.isNumber, registers.isObject, remaining & 63 >= 1 else { return nil }
+    let index = Int(truncatingIfNeeded: position.number.bitPattern)
+    let element = registers.knownObject._withUnsafeGuaranteedRef { array -> UnsafePointer<JSValue>? in
+        index < array.elements.count ? array.elements.storage(at: index) : nil
+    }
+    guard let element else { return nil }
+    state(s).pointee.stepsRemaining = remaining &- 1
+    position.words.pointee.payload = Double(bitPattern: UInt64(truncatingIfNeeded: index &+ 1))
+    return element
+}
+
+@inline(__always)
+private func runIteratorNext(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    guard let element = arrayStep(pc.register(2, r), s) else { return runSlowly(s, pc, r, f, k, c, v, t) }
+    copy(element, to: pc.register(1, r), s, pc + 4, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runIteratorValue(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    guard let element = arrayStep(pc.register(2, r), s) else { return runSlowly(s, pc, r, f, k, c, v, t) }
+    copy(element, to: pc.register(1, r), s, pc + 3, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runRequireObject(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    guard !pc.register(1, r).isNullish else { return runSlowly(s, pc, r, f, k, c, v, t) }
+    next(s, pc + 3, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runEndFinally(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let completion = pc.register(1, r)
+    guard completion.isNumber, completion.number != JSExceptionHandler.thrownCompletion else {
+        return runSlowly(s, pc, r, f, k, c, v, t)
+    }
+    next(s, pc + 2, r, f, k, c, v, t)
 }
 
 // MARK: Calls
@@ -1577,13 +1699,20 @@ private func handler(of opcode: JSOpcode) -> JSHandler {
     case .jumpIfStrictlyEqualNumber: runJumpIfStrictlyEqualNumber
     case .jumpIfStrictlyNotEqualNumber: runJumpIfStrictlyNotEqualNumber
     case .toNumber, .toNumeric: runToNumber
+    case .jumpIfNotUndefined: runJumpIfNotUndefined
+    case .switchInteger, .switchNumber: runSwitch
+    case .iteratorNext: runIteratorNext
+    case .iteratorValue: runIteratorValue
+    case .requireObject: runRequireObject
+    case .endFinally: runEndFinally
     case .throwUninitialized, .throwConstantAssignment, .power, .instanceOf, .isIn, .typeOf, .looselyEqual,
         .looselyNotEqual, .typeOfVariable, .decrementVariable, .postDecrementVariable, .hoistFunction,
         .getOuterThis, .pushScope, .popScope, .copyScope, .getPrivate, .setPrivate, .deleteMember,
         .toPropertyKey, .newArray, .appendElements, .appendSpread, .appendHoles, .newObject,
         .newObjectFromPlan, .defineProperty, .defineComputedProperty, .newFunction, .newRegExp,
         .appendSubstitution, .evaluate, .callWithSpread, .applyElements, .applyElementsTo, .construct,
-        .constructWithSpread, .matchPattern, .evaluateCallee, .throw:
+        .constructWithSpread, .matchPattern, .evaluateCallee, .throw, .getIterator, .iteratorRest,
+        .iteratorClose, .forInStart, .forInNext, .restObject:
         runSlowly
     }
 }
@@ -1707,6 +1836,13 @@ extension UnsafeMutablePointer<JSValue> {
 
     @_transparent
     var isNullish: Bool { isPlain && !isNumberOrBoolean }
+
+    /// `null` has the same tag and a payload of 1.
+    @_transparent
+    var isUndefined: Bool {
+        words.pointee.tag == JSValueWords.undefinedTag
+            && UnsafeMutableRawPointer(self).assumingMemoryBound(to: UInt8.self).pointee == 0
+    }
 
     /// Whether a plain value counts as true, or nil for a value that is not plain.
     @_transparent

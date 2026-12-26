@@ -253,6 +253,11 @@ extension JSInterpreter {
     func leaveScopes(_ frame: JSFramePointer) {
         while frame.pointee.scopeDepth > 0 { leaveScope(frame) }
     }
+
+    /// Leaves the records that a function has entered since it had `depth` of them.
+    func leaveScopes(_ frame: JSFramePointer, downTo depth: Int32) {
+        while frame.pointee.scopeDepth > depth { leaveScope(frame) }
+    }
 }
 
 extension UnsafeMutablePointer<JSEnvironmentSite> {

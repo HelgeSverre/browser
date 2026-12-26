@@ -4,18 +4,53 @@ extension JSBytecode {
         var lines: [String] = []
         var word = 0
         while let instruction = instruction(at: word) {
-            let operands = instruction.operands.map { text(of: $0.kind, $0.word, in: instruction) }
+            let operands = instruction.operands.map { text(of: $0.kind, $0.word, at: instruction.start) }
             let opcode = "\(word): \(instruction.opcode)"
             lines.append(operands.isEmpty ? opcode : opcode + " " + operands.joined(separator: ", "))
             word = instruction.end
         }
         if word < wordCount { lines.append("\(word): invalid \(words[word])") }
+        for index in 0..<handlers.count {
+            let handler = handlers.start[index]
+            let register = text(of: .destination, handler.register, at: 0)
+            let range = "\(handler.start)..<\(handler.end)"
+            switch handler.kind {
+            case .close: lines.append("\(range): close \(register)")
+            case .catch, .finally:
+                lines.append("\(range): \(handler.kind) \(register) -> \(handler.target)")
+            }
+        }
         return lines.joined(separator: "\n")
     }
 
-    private func text(of kind: JSOperandKind, _ word: Int32, in instruction: JSInstruction) -> String {
+    /// Where the instruction can go on besides the next instruction, or nil if a table of it is not
+    /// inside of `jumpTables`.
+    func targets(of instruction: JSInstruction) -> [Int]? {
+        var targets: [Int] = []
+        for operand in instruction.operands {
+            switch operand.kind {
+            case .jump, .backJump: targets.append(instruction.start + Int(operand.word))
+            case .table:
+                let first = Int(operand.word)
+                // The words in front of the distances, and those of one entry.
+                let (header, entry) = instruction.opcode == .switchInteger ? (2, 1) : (1, 3)
+                guard first >= 0, first + header < jumpTables.count else { return nil }
+                let count = Int(jumpTables.start[first + header - 1])
+                guard count >= 0, count <= (jumpTables.count - first - header - 1) / entry else { return nil }
+                targets.append(instruction.start + Int(jumpTables.start[first + header]))
+                for index in 0..<count {
+                    let distance = jumpTables.start[first + header + (index + 1) * entry]
+                    targets.append(instruction.start + Int(distance))
+                }
+            default: break
+            }
+        }
+        return targets
+    }
+
+    private func text(of kind: JSOperandKind, _ word: Int32, at start: Int) -> String {
         switch kind {
-        case .source, .destination, .update, .window:
+        case .source, .destination, .update, .window, .pair:
             switch Self.value(ofOperand: word) {
             case Self.thisRegister?: return "this"
             case Self.functionRegister?: return "function"
@@ -26,7 +61,8 @@ extension JSBytecode {
             guard let value = constant(ofOperand: word) else { return "invalid \(word)" }
             if case .string(let text) = value { return "\"\(text.text)\"" }
             return value.description
-        case .jump, .backJump: return "-> \(instruction.start + Int(word))"
+        case .jump, .backJump: return "-> \(start + Int(word))"
+        case .table: return "table \(word)"
         case .cost: return "\(word) steps"
         case .count: return "\(word)"
         case .arguments: return "\(word) arguments"
@@ -87,7 +123,8 @@ extension JSBytecode {
                     return "word \(word): operand \(index) of \(instruction.opcode) \(defect)"
                 }
                 switch operand.kind {
-                case .jump, .backJump: jumps.append((word, word + Int(operand.word)))
+                case .table where targets(of: instruction) == nil:
+                    return "word \(word): the table of \(instruction.opcode) is not complete"
                 case .window:
                     var count = Int(words[word + index + 2])
                     if instruction.opcode.format.operands[index + 1] == .arguments {
@@ -108,12 +145,35 @@ extension JSBytecode {
                 default: break
                 }
             }
+            for target in targets(of: instruction) ?? [] {
+                // A table has no order, so only the operands of the instruction have a direction.
+                if instruction.opcode.format.operands.contains(.table), target <= word {
+                    return "word \(word): \(instruction.opcode) does not jump forward"
+                }
+                jumps.append((word, target))
+            }
             continues = instruction.opcode.format.continues
             word = instruction.end
         }
         if continues { return "the code runs past its end" }
         for jump in jumps where !starts.indices.contains(jump.target) || !starts[jump.target] {
             return "word \(jump.start): the target \(jump.target) is not an instruction"
+        }
+        for index in 0..<handlers.count {
+            let handler = handlers.start[index]
+            let (start, end, target) = (Int(handler.start), Int(handler.end), Int(handler.target))
+            guard starts.indices.contains(start), starts[start], start < end,
+                end == wordCount || starts.indices.contains(end) && starts[end]
+            else { return "handler \(index): its range does not hold whole instructions" }
+            let registers = handler.kind == .catch ? JSOperandKind.destination : .pair
+            if let defect = defect(of: registers, handler.register) {
+                return "handler \(index): its register \(defect)"
+            }
+            guard handler.kind != .close else { continue }
+            guard starts.indices.contains(target), starts[target] else {
+                return "handler \(index): the target \(target) is not an instruction"
+            }
+            if start < target, target < end { return "handler \(index): the target is in its range" }
         }
         return scopeDefect
     }
@@ -122,6 +182,17 @@ extension JSBytecode {
     /// the code is known to be correct.
     private var scopeDefect: String? {
         var depths = [Int?](repeating: nil, count: wordCount)
+        // The record of the function is entered before the first instruction.
+        let outer = environment == nil ? 0 : 1
+        for index in 0..<handlers.count where handlers.start[index].kind != .close {
+            let handler = handlers.start[index]
+            let depth = Int(handler.scopeDepth) - outer
+            if depth < 0 { return "handler \(index): leaves the record of the function" }
+            if let known = depths[Int(handler.target)], known != depth {
+                return "word \(handler.target): runs in \(known) or in \(depth) records"
+            }
+            depths[Int(handler.target)] = depth
+        }
         // The records behind the last instruction, or nil if the next one cannot run after it.
         var current: Int? = 0
         var word = 0
@@ -134,8 +205,7 @@ extension JSBytecode {
                 continue
             }
             depths[word] = depth
-            for operand in instruction.operands where operand.kind == .jump || operand.kind == .backJump {
-                let target = word + Int(operand.word)
+            for target in targets(of: instruction) ?? [] {
                 if let known = depths[target], known != depth {
                     return "word \(target): runs in \(known) or in \(depth) records"
                 }
@@ -174,6 +244,12 @@ extension JSBytecode {
             guard let index = Self.value(ofOperand: word), index >= 0, index <= registerCount else {
                 return "is not a register it can use"
             }
+        case .pair:
+            guard let index = Self.value(ofOperand: word), index >= 0, index + 1 < registerCount else {
+                return "is not two registers it can use"
+            }
+        // The instruction says how to read its table.
+        case .table: break
         case .count, .arguments: if word < 0 { return "is negative" }
         case .name: if !names.holds(word) { return "is not a name" }
         case .property: if !properties.holds(word) { return "is not a property" }

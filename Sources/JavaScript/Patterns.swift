@@ -108,6 +108,17 @@ extension JSInterpreter {
         return JSIteratorRecord(iterator: iterator, next: try get(iterator, "next"))
     }
 
+    /// The iterator of a value and its `next` method, without a record for them.
+    func openIterator(_ value: JSValue) throws -> (iterator: JSObject, next: JSValue) {
+        if JSInterpreter.isNullish(value) { throw JSError.type("\(value.description) is not iterable") }
+        let method = try getValue(value, .symbol(symbols.iterator))
+        guard JSInterpreter.isCallable(method) else { throw JSError.type("value is not iterable") }
+        guard case .object(let iterator) = try call(method, this: value, []) else {
+            throw JSError.type("an iterator must be an object")
+        }
+        return (iterator, try get(iterator, "next"))
+    }
+
     /// The next method is cached. Abrupt resumptions look up their methods on each call.
     func invokeIterator(
         _ record: JSIteratorRecord,
@@ -212,8 +223,11 @@ extension JSInterpreter {
         guard case .object(let object) = result else {
             throw JSError.type("an iterator result must be an object")
         }
-        if JSInterpreter.toBoolean(try get(object, "done")) { return nil }
-        return try get(object, "value")
+        // The results of one iterator usually have one shape, with both properties as data of their own.
+        let state = executionState
+        let done = try data(of: object, .string("done"), &state.pointee.iteratorDone) ?? get(object, "done")
+        if JSInterpreter.toBoolean(done) { return nil }
+        return try data(of: object, .string("value"), &state.pointee.iteratorValue) ?? get(object, "value")
     }
 
     /// `IteratorStepValue`. Returns nil once the iterator is exhausted.

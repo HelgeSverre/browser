@@ -432,6 +432,7 @@ public class JSObject: CustomStringConvertible {
         case promise(JSPromise)
         case iteratorHelper(JSIteratorHelper)
         case wrappedIterator(JSIteratorRecord)
+        case enumeration(JSPropertyEnumeration)
         case regExp(JSRegExpState)
         case typedArray(JSTypedArray)
         case proxy(JSProxy)
@@ -716,6 +717,14 @@ public class JSObject: CustomStringConvertible {
         }
         hostProperties.lazy = nil
         if hostProperties.isEmpty { self.hostProperties = nil }
+    }
+    /// The property names that a `for…in` loop of bytecode still has to visit. No script sees the object.
+    final var enumeration: JSPropertyEnumeration? {
+        get {
+            if case .enumeration(let record) = builtinSlots { return record }
+            return nil
+        }
+        set { builtinSlots = newValue.map(BuiltinSlots.enumeration) }
     }
     /// The internal slots of an Array Iterator or String Iterator.
     final var iteration: JSIterationState? {
