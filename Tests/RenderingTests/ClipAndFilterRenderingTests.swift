@@ -843,6 +843,129 @@ struct ClipAndFilterRenderingTests {
         }
     }
 
+    @Test("SVG feMorphology, feTile, and feConvolveMatrix render accurately with Software and Metal parity")
+    func svgFilterMorphologyTileConvolve() throws {
+        let size = CGSize(width: 140, height: 80)
+        let html = """
+            <svg width="0" height="0" style="position:absolute">
+              <defs>
+                <filter id="Dilate" x="-50%" y="-50%" width="200%" height="200%">
+                  <feMorphology operator="dilate" radius="2"/>
+                </filter>
+                <filter id="Erode" x="-20%" y="-20%" width="140%" height="140%">
+                  <feMorphology operator="erode" radius="2"/>
+                </filter>
+                <filter id="NegRadius" x="0" y="0" width="100%" height="100%">
+                  <feMorphology operator="dilate" radius="-2"/>
+                </filter>
+                <filter id="Tile" x="0" y="0" width="100%" height="100%">
+                  <feFlood x="0" y="0" width="5" height="10" flood-color="red" result="r"/>
+                  <feFlood x="5" y="0" width="5" height="10" flood-color="blue" result="b"/>
+                  <feMerge x="0" y="0" width="10" height="10" result="pair">
+                    <feMergeNode in="r"/>
+                    <feMergeNode in="b"/>
+                  </feMerge>
+                  <feTile in="pair"/>
+                </filter>
+                <filter id="TileZero" x="0" y="0" width="100%" height="100%">
+                  <feFlood x="0" y="0" width="0" height="10" flood-color="red" result="empty"/>
+                  <feTile in="empty"/>
+                </filter>
+                <filter id="Invert" x="0" y="0" width="100%" height="100%">
+                  <feConvolveMatrix order="1 1" kernelMatrix="-1" divisor="1" bias="1" preserveAlpha="true"/>
+                </filter>
+                <filter id="EdgeNone" x="-20%" y="-20%" width="140%" height="140%">
+                  <feConvolveMatrix order="3" kernelMatrix="1 1 1 1 1 1 1 1 1" edgeMode="none"/>
+                </filter>
+                <filter id="EdgeDup" x="0" y="0" width="100%" height="100%">
+                  <feConvolveMatrix order="3" kernelMatrix="1 1 1 1 1 1 1 1 1" edgeMode="duplicate"/>
+                </filter>
+                <filter id="EdgeWrap" x="0" y="0" width="100%" height="100%">
+                  <feConvolveMatrix order="3" kernelMatrix="0 0 0 1 0 0 0 0 0" targetX="1" targetY="1" edgeMode="wrap"/>
+                </filter>
+                <filter id="BadKernel" x="0" y="0" width="100%" height="100%">
+                  <feConvolveMatrix order="3" kernelMatrix="1 2" divisor="0"/>
+                </filter>
+              </defs>
+            </svg>
+            <div id="dilate"></div>
+            <div id="erode"></div>
+            <div id="negradius"></div>
+            <div id="tile"></div>
+            <div id="tilezero"></div>
+            <div id="invert"></div>
+            <div id="edgenone"></div>
+            <div id="edgedup"></div>
+            <div id="edgewrap"></div>
+            <div id="badkernel"></div>
+            """
+        let css = """
+            body { margin: 0; background: white; }
+            div { position: absolute; width: 10px; height: 10px; background: red; }
+            #dilate { left: 10px; top: 10px; filter: url(#Dilate); }
+            #erode { left: 30px; top: 10px; filter: url(#Erode); }
+            #negradius { left: 50px; top: 10px; filter: url(#NegRadius); }
+            #tile { left: 70px; top: 10px; width: 20px; height: 10px; filter: url(#Tile); }
+            #tilezero { left: 100px; top: 10px; filter: url(#TileZero); }
+            #invert { left: 10px; top: 40px; filter: url(#Invert); }
+            #edgenone { left: 30px; top: 40px; filter: url(#EdgeNone); }
+            #edgedup { left: 50px; top: 40px; filter: url(#EdgeDup); }
+            #edgewrap { left: 70px; top: 40px; background: linear-gradient(to right, blue 50%, red 50%); filter: url(#EdgeWrap); }
+            #badkernel { left: 95px; top: 40px; filter: url(#BadKernel); }
+            """
+        let red: [UInt8] = [255, 0, 0, 255]
+        let blue: [UInt8] = [0, 0, 255, 255]
+        let cyan: [UInt8] = [0, 255, 255, 255]
+        let white: [UInt8] = [255, 255, 255, 255]
+
+        func verify(_ img: CGImage) {
+            // Dilate expands [10..20, 10..20] by 2px to [8..22, 8..22].
+            #expect(pixel(img, x: 9, y: 15) == red)
+            #expect(pixel(img, x: 21, y: 15) == red)
+            #expect(pixel(img, x: 7, y: 15) == white)
+
+            // Erode shrinks [30..40, 10..20] by 2px to [32..38, 12..18].
+            #expect(pixel(img, x: 35, y: 15) == red)
+            #expect(pixel(img, x: 30, y: 15) == white)
+            #expect(pixel(img, x: 39, y: 15) == white)
+
+            // Negative radius is a no-op.
+            #expect(pixel(img, x: 55, y: 15) == red)
+            #expect(pixel(img, x: 49, y: 15) == white)
+
+            // Tile repeats the 10px [red(5), blue(5)] strip across the 20px box.
+            #expect(pixel(img, x: 72, y: 15) == red)
+            #expect(pixel(img, x: 77, y: 15) == blue)
+            #expect(pixel(img, x: 82, y: 15) == red)
+            #expect(pixel(img, x: 87, y: 15) == blue)
+
+            // Zero-width tile source produces transparent output (shows white page).
+            #expect(pixel(img, x: 105, y: 15) == white)
+
+            // Invert kernel with bias=1 and preserveAlpha=true turns red into opaque cyan.
+            #expect(pixel(img, x: 15, y: 45) == cyan)
+
+            // edgeMode="none" dims/fades edge pixel against transparent out-of-bounds vs duplicate staying solid red.
+            let edgeNone = pixel(img, x: 30, y: 40)
+            #expect(edgeNone[0] == 255 && edgeNone[1] > 50 && edgeNone[1] < 220)
+            #expect(pixel(img, x: 50, y: 40) == red)
+
+            // edgeMode="wrap" with left-shift kernel wraps rightmost red column onto leftmost column.
+            #expect(pixel(img, x: 70, y: 45) == red)
+
+            // Invalid kernelMatrix length / divisor=0 safely passes input through unchanged.
+            #expect(pixel(img, x: 100, y: 45) == red)
+        }
+
+        let software = try render(html, css: css, size: size, metal: false)
+        verify(software)
+        if MTLCreateSystemDefaultDevice() != nil {
+            let metal = try render(html, css: css, size: size, metal: true)
+            verify(metal)
+            #expect(maxChannelDifference(software, metal) == 0)
+        }
+    }
+
     @Test(
         "root color-scheme resolves default canvas color and composites body backgrounds",
         arguments: [false, true]
