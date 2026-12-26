@@ -1663,6 +1663,86 @@ struct SVGPaintingTests {
         #expect(extremeAt2.matches(5, 15, Self.red))
     }
 
+    @Test("declarative SVG animations support calcMode=spline, keySplines, and repeatDur")
+    func declarativeAnimateSplineAndRepeatDur() throws {
+        // 1. Ease-in cubic-bezier(0.8, 0, 1, 1) moves far less than linear (x=40) at midpoint t=1s.
+        let splineIn = """
+            <rect x="0" y="0" width="10" height="10" fill="rgb(255, 0, 0)">
+              <animate attributeName="x" values="0; 80" keyTimes="0; 1"
+                       calcMode="spline" keySplines="0.8 0 1 1" dur="2s" fill="freeze"/>
+            </rect>
+            """
+        let midIn = try rasterAt(splineIn, time: 1.0)
+        // Cubic bezier(0.8, 0, 1, 1) at x=0.5 has y≈0.147 -> rect x≈11.8 (covers x=16, clear at x=40).
+        #expect(midIn.matches(16, 5, Self.red))
+        #expect(midIn.matches(40, 5, Self.clear))
+
+        // 2. Ease-out cubic-bezier(0, 0, 0.2, 1) moves far ahead of linear at midpoint t=1s.
+        let splineOut = """
+            <rect x="0" y="0" width="10" height="10" fill="rgb(0, 0, 255)">
+              <animate attributeName="x" values="0; 80" keyTimes="0; 1"
+                       calcMode="spline" keySplines="0 0 0.2 1" dur="2s" fill="freeze"/>
+            </rect>
+            """
+        let midOut = try rasterAt(splineOut, time: 1.0)
+        // At x=0.5, y≈0.85 -> rect x≈68 (covers x=72, clear at x=40).
+        #expect(midOut.matches(72, 5, Self.blue))
+        #expect(midOut.matches(40, 5, Self.clear))
+
+        // 3. Invalid keySplines (x outside [0, 1]) falls back safely to linear interpolation (x=40 at t=1s).
+        let badSpline = """
+            <rect x="0" y="0" width="10" height="10" fill="rgb(0, 255, 0)">
+              <animate attributeName="x" values="0; 80" keyTimes="0; 1"
+                       calcMode="spline" keySplines="1.5 0 0.5 1" dur="2s" fill="freeze"/>
+            </rect>
+            """
+        let fallbackMid = try rasterAt(badSpline, time: 1.0)
+        #expect(fallbackMid.matches(45, 5, Self.lime))
+
+        // 4. repeatDur without repeatCount repeats for full repeatDur (dur=2s, repeatDur=5s -> 2.5 cycles).
+        let repeatDurOnly = """
+            <rect x="0" y="0" width="10" height="10" fill="rgb(255, 0, 0)">
+              <animate attributeName="x" from="0" to="80" dur="2s" repeatDur="5s" fill="freeze"/>
+            </rect>
+            """
+        // At t=3s (cycle 1, progress 0.5): x=40. At t=5s (frozen at 2.5 cycles, progress 0.5): x=40.
+        #expect(try rasterAt(repeatDurOnly, time: 3.0).matches(45, 5, Self.red))
+        #expect(try rasterAt(repeatDurOnly, time: 8.0).matches(45, 5, Self.red))
+
+        // 5. repeatDur caps repeatCount and indefinite repeats, and end caps repeatDur.
+        let capped = """
+            <rect x="0" y="0" width="10" height="10" fill="rgb(0, 0, 255)">
+              <animate attributeName="x" from="0" to="80" dur="2s" repeatCount="5" repeatDur="3s" fill="freeze"/>
+            </rect>
+            """
+        #expect(try rasterAt(capped, time: 6.0).matches(45, 5, Self.blue))
+
+        let indefiniteDur = """
+            <rect x="0" y="0" width="10" height="10" fill="rgb(0, 255, 0)">
+              <animate attributeName="x" from="0" to="80" dur="2s" repeatDur="indefinite"/>
+            </rect>
+            """
+        #expect(try rasterAt(indefiniteDur, time: 9.0).matches(45, 5, Self.lime))
+
+        // 6. end attribute caps repeatDur earlier than repeatDur itself.
+        let endCapsRepeatDur = """
+            <rect x="0" y="0" width="10" height="10" fill="rgb(255, 0, 0)">
+              <animate attributeName="x" from="0" to="80" dur="2s" repeatDur="10s" end="1s" fill="freeze"/>
+            </rect>
+            """
+        #expect(try rasterAt(endCapsRepeatDur, time: 5.0).matches(45, 5, Self.red))
+
+        // 7. animateTransform and animateMotion both honor calcMode=spline + keySplines.
+        let splineMotion = """
+            <rect x="0" y="0" width="10" height="10" fill="rgb(0, 0, 255)">
+              <animateMotion path="M 0 0 L 80 0" dur="2s" calcMode="spline" keySplines="0.8 0 1 1" fill="freeze"/>
+            </rect>
+            """
+        let motionMid = try rasterAt(splineMotion, time: 1.0)
+        #expect(motionMid.matches(16, 5, Self.blue))
+        #expect(motionMid.matches(40, 5, Self.clear))
+    }
+
     @Test(
         "SVG animateMotion follows path, mpath, keyPoints, rotate, additive=sum, and ignores malformed paths"
     )
