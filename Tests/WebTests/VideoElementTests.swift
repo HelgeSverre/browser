@@ -524,4 +524,80 @@ private final class StubAudioOutput: AudioOutput, @unchecked Sendable {
         )
         #expect(page.title == "true")
     }
+
+    @Test func cueTextParsingBuildsTheWebVTTNodeTree() {
+        func tree(_ text: String) -> [WebVTTCueTextNode] { WebVTTCueText.parse(text) }
+        func element(
+            _ kind: WebVTTCueTextElement.Kind,
+            classes: [String] = [],
+            annotation: String = "",
+            _ children: [WebVTTCueTextNode]
+        ) -> WebVTTCueTextNode {
+            .element(
+                WebVTTCueTextElement(kind: kind, classes: classes, annotation: annotation, children: children)
+            )
+        }
+
+        #expect(
+            tree("a &amp; b &lt;&gt;&lrm;&rlm;&nbsp;&bogus; &amp") == [
+                .text("a & b <>\u{200E}\u{200F}\u{A0}&bogus; &amp")
+            ]
+        )
+        #expect(
+            tree("<c.x.y>1<b>2</b></c><v \n Ann   Lee >3</v><lang en-US>4</lang>")
+                == [
+                    element(.classSpan, classes: ["x", "y"], [.text("1"), element(.bold, [.text("2")])]),
+                    element(.voice, annotation: "Ann Lee", [.text("3")]),
+                    element(.language, annotation: "en-US", [.text("4")]),
+                ]
+        )
+        // An unterminated element closes at the end of the text, `rt` needs a `ruby` parent, and
+        // `</ruby>` also closes an open `rt`.
+        #expect(tree("<rt>x</rt><i>y") == [.text("x"), element(.italic, [.text("y")])])
+        #expect(
+            tree("<ruby>a<rt>b</ruby>c")
+                == [element(.ruby, [.text("a"), element(.rubyText, [.text("b")])]), .text("c")]
+        )
+        // Mismatched end tags, unknown tags and malformed timestamps are dropped.
+        #expect(
+            tree("<u>a</b></q>b<q>c<5:00.000>d") == [
+                element(.underline, [.text("a"), .text("b"), .text("c"), .text("d")])
+            ]
+        )
+        #expect(
+            tree("<00:01.500><1:02:03.004><001:02:03.004>")
+                == [.timestamp("00:00:01.500"), .timestamp("01:02:03.004"), .timestamp("01:02:03.004")]
+        )
+    }
+
+    @Test func getCueAsHTMLReturnsAFragmentOfTheCueTextTree() async throws {
+        let page = Page(
+            html: """
+                <script>
+                const cue = new VTTCue(0, 1,
+                  "<c.a.b>x</c><v Bob  Smith>hi &amp; &lt;<i>t</i></v><lang en>l</lang>" +
+                  "<ruby>r<rt>t</rt></ruby><00:01.500>z<unknown>u</unknown>");
+                const fragment = cue.getCueAsHTML();
+                const timestamp = fragment.childNodes[4];
+                const host = document.createElement("div");
+                host.appendChild(fragment);
+                document.title = [
+                  host.innerHTML,
+                  timestamp.nodeType === Node.PROCESSING_INSTRUCTION_NODE,
+                  timestamp.target, timestamp.data,
+                  host.firstChild.ownerDocument === document
+                ].join("|");
+                </script>
+                """,
+            url: URL(string: "https://media.example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(
+            page.title
+                == "<span class=\"a b\">x</span><span title=\"Bob Smith\">hi &amp; &lt;<i>t</i></span>"
+                + "<span lang=\"en\">l</span><ruby>r<rt>t</rt></ruby><?timestamp 00:00:01.500?>zu|true|timestamp|00:00:01.500|true"
+        )
+        #expect(page.diagnostics.isEmpty)
+    }
 }

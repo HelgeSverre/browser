@@ -617,9 +617,10 @@ final class ScriptTextTracks {
         vttCueInterface.method("getCueAsHTML", length: 0) { [weak bridge] receiver, _ in
             guard let bridge else { return .null }
             let cue = try Self.requireCue(receiver)
-            let fragment = Node.documentFragment()
-            fragment.ownerDocument = bridge.document
-            fragment.append(Node(tag: "#text", data: cue.text))
+            let fragment = WebVTTCueText.fragment(
+                for: WebVTTCueText.parse(cue.text),
+                document: bridge.document
+            )
             return bridge.wrapNewNode(fragment)
         }
         self.vttCuePrototype = vttCueInterface.prototype
