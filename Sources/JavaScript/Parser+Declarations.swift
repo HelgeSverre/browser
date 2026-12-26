@@ -4,9 +4,9 @@ extension JSParser {
     /// Parses the parameter list and body of a function. The `function` keyword and name are consumed.
     func function(
         start: Int? = nil,
-        name: String?,
+        name: JSName?,
         isMethod: Bool,
-        kind: JSFunctionNode.Kind = .normal,
+        kind functionKind: JSFunctionNode.Kind = .normal,
         isAsync: Bool = false,
         isGenerator: Bool = false,
         dynamicBody: String? = nil
@@ -15,87 +15,88 @@ extension JSParser {
     {
         try recursing {
             let outer = state
-            let inner = FunctionState(strict: outer.strict, isFunction: true)
+            let inner = FunctionState(strict: outer.strict, isFunction: true, depth: outer.depth + 1)
             inner.isAsync = isAsync
             inner.isGenerator = isGenerator
             inner.allowsSuperProperty = isMethod
-            inner.allowsSuperCall = kind == .derivedConstructor
+            inner.allowsSuperCall = functionKind == .derivedConstructor
             inner.allowsNewTarget = true
             state = inner
             defer { state = outer }
 
             let node = JSFunctionNode()
-            node.kind = kind
-            node.name = name
+            node.kind = functionKind
+            node.name = name.map { names[$0] }
             node.isMethod = isMethod
             node.isAsync = isAsync
             node.isGenerator = isGenerator
             node.dynamicImportReferrer = sourceReferrer
-            try expect("(")
+            try expect(.leftParenthesis)
             try formalParameters(of: node)
             if let dynamicBody {
                 // A parameter comment or literal must never consume part of the body.
-                guard current.kind == .eof else {
+                guard kind == .eof else {
                     throw JSSyntaxFailure("invalid dynamic function parameters")
                 }
-                try tokens.checkFailure(at: index)
+                try checkLexer()
                 try checkDeferredErrors()
-                tokens = JSLexer(source: dynamicBody, maximumTokens: tokens.maximumTokens - index)
-                index = 0
-                deferredErrors.removeAll()
-                nonArrowStarts.removeAll()
-                lastParenthesized = (-1, -1)
+                continueParsing(in: dynamicBody)
             }
-            inner.parameters = Set(node.parameters.lazy.map { JSString($0) })
             inner.allowsAwait = isAsync
             inner.allowsYield = isGenerator
-            guard consume("{") else { throw JSSyntaxFailure("expected function body") }
-            try finish(node, state: inner)
-            if let start { node.source = .script(tokens.source(in: start..<index)) }
+            guard consume(.leftBrace) else { throw JSSyntaxFailure("expected function body") }
+            try finish(node, name: name)
+            if let start { node.source = source(from: start) }
             return node
         }
     }
 
     /// Parses a parameter list after its opening parenthesis, up to and including the closing one.
     func formalParameters(of node: JSFunctionNode) throws {
+        func declare(_ name: JSName) {
+            state.parameters.append(name)
+            node.parameters.append(names[name])
+        }
+
         var formals: [JSParameter] = []
         var isSimple = true
         var countsTowardsLength = true
-        while !consume(")") {
-            if consume("...") {
-                let pattern = try bindingPattern { node.parameters.append($0) }
+        while !consume(.rightParenthesis) {
+            if consume(.ellipsis) {
+                let pattern = try bindingPattern(declare)
                 formals.append(
                     JSParameter(element: JSPatternElement(pattern: pattern, initializer: nil), isRest: true)
                 )
                 isSimple = false
-                guard consume(")") else { throw JSSyntaxFailure("a rest parameter must be last") }
+                guard consume(.rightParenthesis) else {
+                    throw JSSyntaxFailure("a rest parameter must be last")
+                }
                 break
             }
-            let element = try bindingElement { node.parameters.append($0) }
+            let element = try bindingElement(declare)
             if element.initializer != nil { countsTowardsLength = false }
             if countsTowardsLength { node.length += 1 }
             if !element.pattern.isIdentifier || element.initializer != nil { isSimple = false }
             formals.append(JSParameter(element: element, isRest: false))
-            if !isPunctuator(")") { try expect(",") }
+            if kind != .rightParenthesis { try expect(.comma) }
         }
         node.formals = isSimple ? nil : formals
     }
 
     /// Parses a function body up to its closing brace and applies the checks that depend on strictness.
-    func finish(_ node: JSFunctionNode, state inner: FunctionState) throws {
-        let top = BlockState(isFunctionTop: true)
-        inner.blocks = [top]
-        node.body = try statementList(directives: true) { $0 == .punctuator("}") }
+    func finish(_ node: JSFunctionNode, name: JSName? = nil) throws {
+        beginBody()
+        node.body = try statementList(directives: true, until: .brace)
         advance()
-        if node.formals != nil, inner.hasStrictDirective {
+        if node.formals != nil, state.hasStrictDirective {
             throw JSSyntaxFailure("a function with non-simple parameters cannot declare 'use strict'")
         }
-        try finishDeclarations(of: node, state: inner, top: top)
+        try finishDeclarations(of: node, name: name)
     }
 
-    func finishDeclarations(of node: JSFunctionNode, state inner: FunctionState, top: BlockState)
-        throws
-    {
+    /// Ends the body of the current function, whose tree is complete.
+    func finishDeclarations(of node: JSFunctionNode, name: JSName? = nil) throws {
+        let inner = state
         node.strict = inner.strict
         node.usesArguments = inner.usesArguments
         node.usesDirectEval = inner.usesDirectEval
@@ -105,75 +106,74 @@ extension JSParser {
             node.kind == .normal && node.formals == nil && !node.usesArguments
             && !node.isGenerator && !node.isAsync
         node.isReceiverIndependent = node.isDirectCallable && !node.usesThis && !node.usesFunctionObject
-        node.varNames = inner.varNames
-        node.parameterIdentifiers = node.parameters.map(makeIdentifier)
-        node.varIdentifiers = node.varNames.map(makeIdentifier)
-        node.declarations = top.declarations
-        if inner.parameters.count != node.parameters.count,
+        node.varNames = inner.varNames.map { names[$0] }
+        node.parameterIdentifiers = inner.parameters.map(makeIdentifier)
+        node.varIdentifiers = inner.varNames.map(makeIdentifier)
+        node.declarations = endBody()
+        if let repeated = inner.repeatedParameter,
             inner.strict || node.formals != nil || node.isArrow || node.isMethod
         {
-            var seen: Set<JSString> = []
-            for name in node.parameters where !seen.insert(JSString(name)).inserted {
-                throw JSSyntaxFailure("duplicate parameter name '\(name)'")
-            }
+            throw JSSyntaxFailure("duplicate parameter name '\(names[repeated])'")
         }
         guard inner.strict else { return }
-        for name in node.parameters + (node.name.map { [$0] } ?? []) {
-            if name == "eval" || name == "arguments" || JSParser.strictReservedWords.contains(name) {
-                throw JSSyntaxFailure("'\(name)' cannot be bound in strict mode code")
-            }
-        }
+        for name in inner.parameters { try checkStrictBinding(name) }
+        if let name { try checkStrictBinding(name) }
+    }
+
+    private func checkStrictBinding(_ name: JSName) throws {
+        guard name.isRestricted || name.isStrictReserved else { return }
+        throw JSSyntaxFailure("'\(names[name])' cannot be bound in strict mode code")
     }
 
     // MARK: Classes
 
     func classDeclaration() throws -> JSStatement {
-        let start = index
+        let start = current.range.lowerBound
         advance()
-        guard case .identifier(let name) = current.kind else {
-            throw JSSyntaxFailure("expected class name")
-        }
-        let node = try classDefinition(start: start, name: try classBindingName(name))
+        guard kind == .identifier else { throw JSSyntaxFailure("expected class name") }
+        let name = try classBindingName()
+        let node = try classDefinition(start: start, name: name)
         try declareLexical(name, isConstant: false)
         return .classDeclaration(node)
     }
 
-    func classBindingName(_ name: String) throws -> String {
+    func classBindingName() throws -> JSName {
         let wasStrict = state.strict
         state.strict = true
         defer { state.strict = wasStrict }
-        try checkIdentifier(name, token: current)
-        try checkBindingName(name)
+        let token = current
+        try checkIdentifier(token)
+        try checkBindingName(token.name)
         advance()
-        return name
+        return token.name
     }
 
     /// Parses a class after its optional name. All of a class definition is strict mode code.
-    func classDefinition(start: Int, name: String?) throws -> JSClassNode {
+    func classDefinition(start: Int, name: JSName?) throws -> JSClassNode {
         let wasStrict = state.strict
         state.strict = true
         defer { state.strict = wasStrict }
         return try recursing {
             var heritage: JSExpression?
-            if consumeKeyword("extends") { heritage = try leftHandSide() }
+            if consume(.extends) { heritage = try leftHandSide() }
             // The heritage is outside the scope of the private names the body declares.
             privateNames.frames.append(PrivateNames.Frame())
             var isOpen = true
             defer { if isOpen { privateNames.frames.removeLast() } }
-            try expect("{")
+            try expect(.leftBrace)
             var constructor: JSFunctionNode?
             var members: [JSClassMember] = []
-            while !consume("}") {
-                if consume(";") { continue }
+            while !consume(.rightBrace) {
+                if consume(.semicolon) { continue }
                 var isStatic = false
-                if case .identifier("static") = current.kind, !current.escaped {
-                    switch peek() {
-                    case .punctuator("("), .punctuator("="), .punctuator(";"), .punctuator("}"): break
-                    case .punctuator("{"):
+                if current.isWord(.static) {
+                    switch peek().kind {
+                    case .leftParenthesis, .assign, .semicolon, .rightBrace: break
+                    case .leftBrace:
                         advance()
                         advance()
                         let block = try classElementFunction(isStaticBlock: true) {
-                            let body = try statementList(directives: false) { $0 == .punctuator("}") }
+                            let body = try statementList(directives: false, until: .brace)
                             advance()
                             return body
                         }
@@ -192,41 +192,39 @@ extension JSParser {
                         advance()
                     }
                 }
-                let methodStart = index
+                let methodStart = current.range.lowerBound
                 let isAsync = consumeAsyncMethodPrefix()
-                let isGenerator = consume("*")
-                var kind = JSClassMember.Kind.method
+                let isGenerator = consume(.star)
+                var memberKind = JSClassMember.Kind.method
                 let keyToken = current
-                if !isAsync, !isGenerator, case .identifier(let word) = keyToken.kind, !keyToken.escaped,
-                    ["get", "set"].contains(word)
-                {
-                    switch peek() {
-                    case .punctuator("("), .punctuator("="), .punctuator(";"), .punctuator("}"),
-                        .punctuator("*"):
+                if !isAsync, !isGenerator, keyToken.isWord(.get) || keyToken.isWord(.set) {
+                    switch peek().kind {
+                    case .leftParenthesis, .assign, .semicolon, .rightBrace,
+                        .star:
                         break
                     default:
-                        kind = word == "get" ? .getter : .setter
+                        memberKind = keyToken.name == .get ? .getter : .setter
                         advance()
                     }
                 }
                 var key = JSPropertyNode.Key.fixed("")
                 var fixedName: String?
-                var privateName: String?
-                if case .privateName(let text) = current.kind {
-                    guard text != "constructor" else {
+                var privateName: JSName?
+                if kind == .privateName {
+                    guard current.name != .constructor else {
                         throw JSSyntaxFailure("a private name cannot be '#constructor'")
                     }
+                    privateName = current.name
                     advance()
-                    privateName = text
                 } else {
                     (key, fixedName) = try propertyKey()
                 }
 
-                guard isPunctuator("(") else {
+                guard kind == .leftParenthesis else {
                     guard !isAsync, !isGenerator else {
                         throw JSSyntaxFailure("expected '(' after a method name")
                     }
-                    guard kind == .method else {
+                    guard memberKind == .method else {
                         throw JSSyntaxFailure("expected '(' after an accessor name")
                     }
                     if privateName == nil,
@@ -236,8 +234,8 @@ extension JSParser {
                     }
                     if let privateName { try privateNames.declare(privateName, .field, isStatic: isStatic) }
                     var initializer: JSFunctionNode?
-                    if consume("=") {
-                        let inferredName = privateName.map { "#" + $0 } ?? fixedName
+                    if consume(.assign) {
+                        let inferredName = privateName.map { "#" + names[$0] } ?? fixedName
                         initializer = try classElementFunction(isStaticBlock: false) {
                             let value = try assignment()
                             value.inferName(inferredName)
@@ -248,7 +246,7 @@ extension JSParser {
                     members.append(
                         JSClassMember(
                             key: key,
-                            privateName: privateName,
+                            privateName: privateName.map { names[$0] },
                             kind: .field,
                             isStatic: isStatic,
                             function: initializer
@@ -258,7 +256,7 @@ extension JSParser {
                 }
 
                 if privateName == nil, !isStatic, fixedName == "constructor" {
-                    guard kind == .method else {
+                    guard memberKind == .method else {
                         throw JSSyntaxFailure("a class constructor cannot be an accessor")
                     }
                     guard !isAsync else {
@@ -286,16 +284,17 @@ extension JSParser {
                     isGenerator: isGenerator
                 )
                 let count = node.formals?.count ?? node.parameters.count
-                if kind != .method {
-                    guard count == (kind == .getter ? 0 : 1), node.formals?.contains(where: \.isRest) != true
+                if memberKind != .method {
+                    guard count == (memberKind == .getter ? 0 : 1),
+                        node.formals?.contains(where: \.isRest) != true
                     else { throw JSSyntaxFailure("wrong number of accessor parameters") }
                 }
-                if let privateName { try privateNames.declare(privateName, kind, isStatic: isStatic) }
+                if let privateName { try privateNames.declare(privateName, memberKind, isStatic: isStatic) }
                 members.append(
                     JSClassMember(
                         key: key,
-                        privateName: privateName,
-                        kind: kind,
+                        privateName: privateName.map { names[$0] },
+                        kind: memberKind,
                         isStatic: isStatic,
                         function: node
                     )
@@ -305,13 +304,14 @@ extension JSParser {
             isOpen = false
             for name in frame.used where frame.declared[name] == nil { try privateNames.use(name) }
             let node = JSClassNode(
-                constructor: constructor ?? defaultConstructor(name, derived: heritage != nil)
+                constructor: constructor
+                    ?? defaultConstructor(name.map { names[$0] }, derived: heritage != nil)
             )
-            node.constructor.source = .script(tokens.source(in: start..<index))
-            node.name = name
+            node.constructor.source = source(from: start)
+            node.name = name.map { names[$0] }
             node.heritage = heritage
             node.members = members
-            node.privateNames = frame.declared.keys.map(\.text).sorted()
+            node.privateNames = frame.declared.keys.map { names[$0] }.sorted()
             return node
         }
     }
@@ -322,21 +322,20 @@ extension JSParser {
     {
         try recursing {
             let outer = state
-            let inner = FunctionState(strict: true, isFunction: true)
+            let inner = FunctionState(strict: true, isFunction: true, depth: outer.depth + 1)
             inner.allowsSuperProperty = true
             inner.allowsNewTarget = true
             inner.forbidsArguments = true
             inner.isStaticBlock = isStaticBlock
             state = inner
             defer { state = outer }
-            let top = BlockState(isFunctionTop: true)
-            inner.blocks = [top]
+            beginBody()
             let node = JSFunctionNode()
             node.isMethod = true
             node.forbidsArguments = true
             node.dynamicImportReferrer = sourceReferrer
             node.body = try body()
-            try finishDeclarations(of: node, state: inner, top: top)
+            try finishDeclarations(of: node)
             return node
         }
     }
@@ -356,9 +355,9 @@ extension JSParser {
     /// Parse the binding grammar so a ')' inside a template or pattern is never
     /// mistaken for the end of the list. Commit only on the following arrow.
     private func arrowParameters(of node: JSFunctionNode) throws -> Bool {
-        let start = index
+        let start = place
         let candidate = ArrowCandidate(
-            offset: tokens.tokenRanges[start].lowerBound,
+            offset: current.range.lowerBound,
             awaitReserved: state.isAsync,
             yieldReserved: state.isGenerator,
             strict: state.strict
@@ -367,14 +366,16 @@ extension JSParser {
         let previousGroup = lastParenthesized
         let errors = deferredErrors.count
         let uses = privateNames.frames.last?.used.count
+        let scopes = openScopes
         advance()
         do {
             try formalParameters(of: node)
-            if isPunctuator("=>") { return true }
+            if kind == .arrow { return true }
         } catch is JSSyntaxFailure {
             // The same prefix may still form a grouping expression or call.
         }
-        index = start
+        goBack(to: start)
+        closeScopes(to: scopes)
         nonArrowStarts.insert(candidate)
         lastParenthesized = previousGroup
         deferredErrors.removeSubrange(errors...)
@@ -383,36 +384,34 @@ extension JSParser {
     }
 
     func arrowFunction(allowIn: Bool) throws -> JSExpression? {
-        let start = index
+        let start = place
         var isAsync = false
-        if case .identifier("async") = current.kind, !current.escaped, !tokens[index + 1].newlineBefore,
-            peek() != .punctuator("=>")
-        {
+        if current.isWord(.async), !peek().newlineBefore, peek().kind != .arrow {
             isAsync = true
             advance()
         }
-        let parameter: String?
-        switch current.kind {
-        case .identifier(let name) where peek() == .punctuator("=>"):
-            try checkIdentifier(name, token: current)
-            parameter = name
-        case .punctuator("("):
-            switch peek() {
-            case .identifier where peek(2) == .punctuator(")") && peek(3) == .punctuator("=>"),
-                .identifier where peek(2) == .punctuator("=") || peek(2) == .punctuator(","),
-                .punctuator("{"), .punctuator("["), .punctuator("..."), .punctuator(")"):
+        let parameter: JSName?
+        switch kind {
+        case .identifier where peek().kind == .arrow:
+            try checkIdentifier(current)
+            parameter = current.name
+        case .leftParenthesis:
+            switch peek().kind {
+            case .identifier where peek(2).kind == .rightParenthesis && peek(3).kind == .arrow,
+                .identifier where peek(2).kind == .assign || peek(2).kind == .comma,
+                .leftBrace, .leftBracket, .ellipsis, .rightParenthesis:
                 parameter = nil
             default:
-                index = start
+                goBack(to: start)
                 return nil
             }
         default:
-            index = start
+            goBack(to: start)
             return nil
         }
         return try recursing {
             let outer = state
-            let inner = FunctionState(strict: outer.strict, isFunction: true)
+            let inner = FunctionState(strict: outer.strict, isFunction: true, depth: outer.depth + 1)
             inner.allowsSuperProperty = outer.allowsSuperProperty
             inner.allowsSuperCall = outer.allowsSuperCall
             inner.allowsNewTarget = outer.allowsNewTarget
@@ -429,10 +428,11 @@ extension JSParser {
             node.isAsync = isAsync
             if let parameter {
                 advance()
-                node.parameters = [parameter]
+                inner.parameters = [parameter]
+                node.parameters = [names[parameter]]
                 node.length = 1
             } else if try !arrowParameters(of: node) {
-                index = start
+                goBack(to: start)
                 return nil
             }
             defer {
@@ -441,26 +441,24 @@ extension JSParser {
                 if inner.usesThis { outer.usesThis = true }
                 if inner.usesFunctionObject { outer.usesFunctionObject = true }
             }
-            guard isPunctuator("=>"), !current.newlineBefore else {
+            guard kind == .arrow, !current.newlineBefore else {
                 throw JSSyntaxFailure("expected '=>' after arrow parameters")
             }
             advance()
-            inner.parameters = Set(node.parameters.lazy.map { JSString($0) })
-            for name in node.parameters { try checkBindingName(name) }
+            for name in inner.parameters { try checkBindingName(name) }
             inner.isGenerator = false
             inner.isAsync = isAsync
             inner.allowsAwait = isAsync
-            if consume("{") {
-                try finish(node, state: inner)
+            if consume(.leftBrace) {
+                try finish(node)
             } else {
-                let top = BlockState(isFunctionTop: true)
-                inner.blocks = [top]
-                let position = sourcePositions?[index]
+                beginBody()
+                let position = sourcePositions?[current.range.lowerBound]
                 let result = JSStatement.return(try assignment(allowIn: allowIn))
                 node.body = [position.map { .located($0, result) } ?? result]
-                try finishDeclarations(of: node, state: inner, top: top)
+                try finishDeclarations(of: node)
             }
-            node.source = .script(tokens.source(in: start..<index))
+            node.source = source(from: start.offset)
             return .function(node)
         }
     }

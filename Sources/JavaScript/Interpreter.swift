@@ -438,13 +438,14 @@ final class JSInterpreter {
         guard source.utf8.count <= limits.maximumSourceLength else {
             throw JSError.budgetExceeded("source is larger than maximumSourceLength")
         }
-        let tokens = JSLexer(source: source, maximumTokens: limits.maximumTokens, isModule: goal == .module)
+        let text = JSSourceText(source)
         let locations = sourceName.map {
-            JSParseLocations(sourceStart ?? JSSourcePosition(address: $0), lexer: tokens)
+            JSParseLocations(sourceStart ?? JSSourcePosition(address: $0), source: text)
         }
         do {
             let parser = JSParser(
-                tokens: tokens,
+                lexer: JSLexer(text, isModule: goal == .module),
+                maximumTokens: limits.maximumTokens,
                 strict: strict,
                 goal: goal,
                 sourceName: sourceName,
