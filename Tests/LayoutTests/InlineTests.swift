@@ -2330,5 +2330,50 @@ struct InlineTests {
         let eNext = try #require(emptyRT.runs.first { $0.text == "Next" })
         #expect(eBase.origin.y == plainBase.origin.y)
         #expect(eNext.origin.y == plainNext.origin.y)
+
+        // 6. Shrink-to-fit containers measure each ruby pair as max(base, annotation), not their sum.
+        let fitDoc = HTMLParser.parse(
+            "<!doctype html><body><div id='fit' style='display:inline-block'><ruby>X<rt>longannotation</rt></ruby></div><div id='multi' style='width:min-content'><ruby>AB<rt>ab</rt>CD<rt>cd</rt></ruby></div></body>"
+        )
+        let fitLayout = LayoutEngine(
+            fitDoc,
+            css: "body { margin:0; \(baseCSS) }",
+            viewport: CGSize(width: 300, height: 240),
+            images: [:],
+            fonts: [:]
+        )
+        let fitFrames = fitLayout.paint(scroll: 0).frames
+        let fitNode = try #require(fitDoc.descendants.first { $0["id"] == "fit" })
+        let fitWidth = try #require(fitFrames[ObjectIdentifier(fitNode)]).width
+        #expect(abs(fitWidth - wNoteWidth) < 0.5)
+
+        let multiNode = try #require(fitDoc.descendants.first { $0["id"] == "multi" })
+        let multiWidth = try #require(fitFrames[ObjectIdentifier(multiNode)]).width
+        #expect(abs(multiWidth - runWidth(abBase)) < 0.5)
+
+        // 7. Opacity group state neither leaks from a preceding sibling nor drops from an ancestor.
+        func groupedTexts(_ html: String) -> [String] {
+            let doc = HTMLParser.parse("<!doctype html><body><p style='margin:0'>\(html)</p></body>")
+            let commands = LayoutEngine.render(
+                doc,
+                css: "body { margin:0; \(baseCSS) }",
+                viewport: CGSize(width: 300, height: 120)
+            ).displayList.commands
+            return commands.flatMap { command -> [String] in
+                guard case .group(_, _, let children) = command else { return [] }
+                return children.compactMap { child in
+                    if case .text(let text, _, _, _, _) = child { return text }
+                    return nil
+                }
+            }
+        }
+        let siblingGroup = groupedTexts(
+            "<span style='opacity:0.5'>A</span><ruby>B<rt>b</rt></ruby>"
+        )
+        #expect(siblingGroup == ["A"])
+        let ancestorGroup = groupedTexts(
+            "<span style='opacity:0.5'><ruby>B<rt>b</rt></ruby></span>"
+        )
+        #expect(ancestorGroup == ["B", "b"])
     }
 }

@@ -120,6 +120,12 @@ extension Engine {
                 finishLine(isForced: true)
             } else if item.isWordBreakOpportunity {
                 if constraint == .minContent { finishLine() }
+            } else if item.node.tag == "ruby", floatSide(of: item) == nil {
+                for pair in RubyLayout.buildPairs(for: item, width: width, engine: self) {
+                    if constraint == .minContent { finishLine() }
+                    append(pair.width)
+                    if constraint == .minContent { finishLine() }
+                }
             } else if item.isInlineContainer, floatSide(of: item) == nil {
                 prepare(item, width: width)
                 let start = InlineEdge.start.advance(in: item)
@@ -2950,6 +2956,9 @@ private struct InlineLineAccumulator {
                 }
                 box.frame.origin = CGPoint(x: x + box.margin.left, y: outerTop + box.margin.top)
                 if let rubyPair = rubyPairs[ObjectIdentifier(box)] {
+                    if !openGroups.isEmpty || context?.groups.isEmpty == false {
+                        transition(to: context?.groups ?? [])
+                    }
                     let owner = cachedInteractionOwner(for: rubyPair.ruby.node)
                     if let owner {
                         let frame = box.frame.offsetBy(dx: offset.x, dy: offset.y)
