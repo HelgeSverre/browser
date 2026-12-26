@@ -956,6 +956,17 @@ struct PositioningTests {
         )
         #expect(tied == ["first", "second", "third"])
 
+        // Near-equal widths stay strictly totally ordered without comparison cycles.
+        let nearTied = AnchorRegistry.sortCandidates(
+            [
+                (value: "small", rect: CGRect(x: 0, y: 0, width: 100.000, height: 50)),
+                (value: "mid", rect: CGRect(x: 0, y: 0, width: 100.008, height: 50)),
+                (value: "large", rect: CGRect(x: 0, y: 0, width: 100.016, height: 50)),
+            ],
+            order: .mostWidth
+        )
+        #expect(nearTied == ["large", "mid", "small"])
+
         // Visibility evaluation.
         let inside = CGRect(x: 10, y: 10, width: 50, height: 40)
         let overflowing = CGRect(x: 380, y: 10, width: 50, height: 40)

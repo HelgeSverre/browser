@@ -93,7 +93,7 @@ final class AnchorRegistry {
             let rSize = axis == .width ? rhs.element.rect.width : rhs.element.rect.height
             let lFinite = lSize.isFinite ? lSize : -.infinity
             let rFinite = rSize.isFinite ? rSize : -.infinity
-            if abs(lFinite - rFinite) > 0.01 { return lFinite > rFinite }
+            if lFinite != rFinite { return lFinite > rFinite }
             return lhs.offset < rhs.offset
         }.map(\.element.value)
     }
