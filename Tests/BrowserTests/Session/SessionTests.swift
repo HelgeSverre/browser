@@ -102,7 +102,7 @@ extension ViewportTests {
             NSApplication.shared,
             open: [
                 try #require(URL(string: "https://example.test/start")),
-                try #require(URL(string: "file:///etc/hosts")),
+                try #require(URL(string: "mailto:ignored@example.test")),
             ]
         )
         #expect(browser.windows.isEmpty)
