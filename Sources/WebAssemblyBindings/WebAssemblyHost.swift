@@ -20,7 +20,11 @@ package final class WebAssemblyHost {
 
     private final class Compiled {
         let module: WebAssemblyValidatedModule
-        init(_ module: WebAssemblyValidatedModule) { self.module = module }
+        let options: CompileOptions
+        init(_ module: WebAssemblyValidatedModule, options: CompileOptions) {
+            self.module = module
+            self.options = options
+        }
     }
 
     private final class Instance {
@@ -75,8 +79,12 @@ package final class WebAssemblyHost {
         installException()
         installFunction()
         installOperations()
-        installStreaming("compileStreaming", consume: consumeResponse) { _ in .compile }
-        installStreaming("instantiateStreaming", consume: consumeResponse) { .instantiate(try $0.imports) }
+        installStreaming("compileStreaming", consume: consumeResponse) { host, args in
+            .compile(try host.parseCompileOptions(args.count > 1 ? args[1] : nil))
+        }
+        installStreaming("instantiateStreaming", consume: consumeResponse) { host, args in
+            .instantiate(try args.imports, try host.parseCompileOptions(args.count > 2 ? args[2] : nil))
+        }
     }
 
     /// The host owns the intrinsics even if a script overwrites the namespace.
@@ -137,7 +145,9 @@ package final class WebAssemblyHost {
 
     private func installModule() {
         let type = interface("Module", length: 1) { host, object, args in
-            object.hostState = try host.compile(host.bytes(args.first ?? .undefined))
+            let bytes = try host.bytes(args.first ?? .undefined)
+            let options = try host.parseCompileOptions(args.count > 1 ? args[1] : nil)
+            object.hostState = try host.compile(bytes, options: options)
         }
         guard case .object(let constructor) = type.prototype["constructor"] else { return }
         method("exports", on: constructor, length: 1) { host, args in
@@ -154,13 +164,15 @@ package final class WebAssemblyHost {
         method("imports", on: constructor, length: 1) { host, args in
             let module: Compiled = try state(args.first)
             return try host.context.makeArray(
-                module.module.declarations.imports.map { item in
-                    let result = try host.context.makeObject()
-                    result["module"] = .string(item.module)
-                    result["name"] = .string(item.name)
-                    result["kind"] = .string(item.descriptor.name)
-                    return .object(result)
-                }
+                module.module.declarations.imports
+                    .filter { !module.options.handles($0) }
+                    .map { item in
+                        let result = try host.context.makeObject()
+                        result["module"] = .string(item.module)
+                        result["name"] = .string(item.name)
+                        result["kind"] = .string(item.descriptor.name)
+                        return .object(result)
+                    }
             )
         }
         method("customSections", on: constructor, length: 2) { host, args in
@@ -188,25 +200,34 @@ package final class WebAssemblyHost {
     private func installOperations() {
         method("validate", on: namespace, length: 1) { host, args in
             let bytes = try host.bytes(args.first ?? .undefined)
-            return .boolean((try? host.compile(bytes)) != nil)
+            let options = try host.parseCompileOptions(args.count > 1 ? args[1] : nil)
+            return .boolean((try? host.compile(bytes, options: options)) != nil)
         }
         method("compile", on: namespace, length: 1) { host, args in
             try host.promise { promise in
                 let bytes = try host.bytes(args.first ?? .undefined)
-                try host.enqueue(promise) { try $0.process($0.compile(bytes), for: .compile) }
+                let options = try host.parseCompileOptions(args.count > 1 ? args[1] : nil)
+                try host.enqueue(promise) {
+                    try $0.process($0.compile(bytes, options: options), for: .compile(options))
+                }
             }
         }
         method("instantiate", on: namespace, length: 1) { host, args in
             try host.promise { promise in
-                let imports = try args.imports
                 if case .object(let object) = args.first, let module = object.hostState as? Compiled {
+                    let imports = try args.imports
                     try host.enqueue(promise) { host in
                         .object(try host.wrap("Instance", host.instantiate(module, imports: imports)))
                     }
                 } else {
                     let bytes = try host.bytes(args.first ?? .undefined)
+                    let imports = try args.imports
+                    let options = try host.parseCompileOptions(args.count > 2 ? args[2] : nil)
                     try host.enqueue(promise) {
-                        try $0.process($0.compile(bytes), for: .instantiate(imports))
+                        try $0.process(
+                            $0.compile(bytes, options: options),
+                            for: .instantiate(imports, options)
+                        )
                     }
                 }
             }
@@ -214,14 +235,20 @@ package final class WebAssemblyHost {
     }
 
     private enum Operation {
-        case compile
-        case instantiate(JSValue)
+        case compile(CompileOptions)
+        case instantiate(JSValue, CompileOptions)
+
+        var options: CompileOptions {
+            switch self {
+            case .compile(let options), .instantiate(_, let options): options
+            }
+        }
     }
 
     private func installStreaming(
         _ name: String,
         consume: @escaping ConsumeResponse,
-        operation: @escaping ([JSValue]) throws -> Operation
+        operation: @escaping (WebAssemblyHost, [JSValue]) throws -> Operation
     ) {
         method(name, on: namespace, length: 1) { host, args in
             try host.promise { promise in
@@ -237,7 +264,7 @@ package final class WebAssemblyHost {
                             try host?.enqueue(promise) { host in
                                 let remaining = try body.get()
                                 if !remaining.isEmpty { compilation.append(remaining) }
-                                let module = try host.compile(compilation.finish)
+                                let module = try host.compile(compilation.finish, options: pending.options)
                                 return try host.process(module, for: pending)
                             }
                         }
@@ -245,14 +272,14 @@ package final class WebAssemblyHost {
                         try host.context.reject(promise, because: error)
                     }
                 }
-                pending = try operation(args)
+                pending = try operation(host, args)
             }
         }
     }
 
     private func process(_ module: Compiled, for operation: Operation) throws -> JSValue {
         let value = JSValue.object(try wrap("Module", module))
-        guard case .instantiate(let imports) = operation else { return value }
+        guard case .instantiate(let imports, _) = operation else { return value }
         let instance = try instantiate(module, imports: imports)
         let result = try context.makeObject()
         result["module"] = value
@@ -290,16 +317,22 @@ package final class WebAssemblyHost {
         try context.bufferSourceBytes(source, operation: "WebAssembly")
     }
 
-    private func compile(_ bytes: [UInt8]) throws -> Compiled {
-        try compile { try WebAssemblyModule(bytes: bytes).validate() }
+    private func compile(_ bytes: [UInt8], options: CompileOptions = CompileOptions()) throws -> Compiled {
+        try compile({ try WebAssemblyModule(bytes: bytes).validate() }, options: options)
     }
 
-    private func compile(_ validate: () throws -> WebAssemblyValidatedModule) throws -> Compiled {
+    private func compile(
+        _ validate: () throws -> WebAssemblyValidatedModule,
+        options: CompileOptions = CompileOptions()
+    ) throws -> Compiled {
+        let module: WebAssemblyValidatedModule
         do {
-            return Compiled(try validate())
+            module = try validate()
         } catch {
             throw context.hostError("CompileError", String(describing: error))
         }
+        try validateCompileOptions(module, options: options)
+        return Compiled(module, options: options)
     }
 
     private func instantiate(_ compiled: Compiled, imports: JSValue) throws -> Instance {
@@ -309,6 +342,9 @@ package final class WebAssemblyHost {
                 module: module,
                 execution: execution,
                 imports: { item in
+                    if let builtin = try resolveBuiltinImport(item, options: compiled.options, in: module) {
+                        return builtin
+                    }
                     let source = try context.property(item.module, of: imports)
                     guard case .object = source else {
                         throw JSError.type("Import namespace must be an object")

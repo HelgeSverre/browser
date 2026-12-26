@@ -296,4 +296,16 @@ extension WebAssemblyHost {
             )
         }
     }
+
+    func externalString(_ value: WebAssemblyValue) -> JSString? {
+        guard case .external(let reference?) = value,
+            let external = reference.payload as? ExternalValue,
+            case .string(let text) = external.value
+        else { return nil }
+        return text
+    }
+
+    func externalValue(for string: JSString) -> WebAssemblyValue {
+        .external(WebAssemblyExternalReference(payload: ExternalValue(.string(string))))
+    }
 }
