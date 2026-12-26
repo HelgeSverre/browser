@@ -217,10 +217,39 @@ extension Engine {
             default:
                 area = space.snapped(positioningBox)
             }
-            let resolved = resolveImageLayer(layer, box: box, images: images, scale: scale)
+            let trimmedLayer = layer.trimmingCharacters(in: .whitespacesAndNewlines)
+            let crossFade = CSSCrossFade.parse(trimmedLayer)
+            let imageFunction = crossFade == nil ? CSSImageFunction.parse(trimmedLayer) : nil
+            let imageFunctionResult: (image: DecodedImage?, color: Color?) = {
+                guard let imageFunction else { return (nil, nil) }
+                for source in imageFunction.sources {
+                    switch source {
+                    case .url(let url):
+                        if let raw = images[url]?.oriented(
+                            ignoringEXIF: box["image-orientation"] == "none"
+                        ) {
+                            return (raw, nil)
+                        }
+                    case .color(let token):
+                        if let color = parseColor(token, currentColor: box.color) {
+                            return (nil, color)
+                        }
+                    }
+                }
+                return (nil, nil)
+            }()
+            if imageFunction != nil && imageFunctionResult.image == nil && imageFunctionResult.color == nil {
+                continue
+            }
+            let resolved =
+                crossFade == nil && imageFunction == nil
+                ? resolveImageLayer(layer, box: box, images: images, scale: scale)
+                : nil
             if case .empty? = resolved { continue }
             let source: DecodedImage? =
-                if case .image(let image)? = resolved { image } else { nil }
+                imageFunctionResult.image
+                ?? (resolved.flatMap { if case .image(let image) = $0 { image } else { nil } })
+            let solidColor: Color? = imageFunctionResult.color
             let gradientLayer: String =
                 if case .gradient(let gradient)? = resolved { gradient } else { layer.lowercased() }
             if let recording, source?.rasterize != nil,
@@ -243,6 +272,7 @@ extension Engine {
             else { continue }
 
             let command: DrawCommand
+            var layerCommands: [DrawCommand]?
             if let source {
                 let bitmap = source.bitmap(for: geometry.pattern.size, scale: scale)
                 let sampling = box.imageSampling
@@ -250,6 +280,21 @@ extension Engine {
                     repeats[index] == "no-repeat"
                     ? .image(bitmap, geometry.bounds, sampling: sampling)
                     : .tile(bitmap, geometry.bounds, pattern: geometry.pattern, sampling: sampling)
+            } else if let fillColor = solidColor {
+                guard fillColor.w > 0 else { continue }
+                command = .fill(geometry.bounds, fillColor, radii: .zero)
+            } else if let fade = crossFade {
+                let built = crossFadeCommands(
+                    fade,
+                    box: box,
+                    geometry: geometry,
+                    repeatValue: repeats[index],
+                    images: images,
+                    scale: scale
+                )
+                guard !built.isEmpty else { continue }
+                command = .fill(.zero, Color(0, 0, 0, 0), radii: .zero)
+                layerCommands = built
             } else if let gradient = Gradient(gradientLayer, box: box, geometry: geometry) {
                 // Painting a hidden fill applies fractional edge coverage twice.
                 // An opaque gradient must cover the same clip without gaps, and
@@ -268,7 +313,18 @@ extension Engine {
             }
             begin(index, in: &commands)
             let layerStart = commands.count
-            commands.append(command, bounds: geometry.bounds, clippedTo: bounds, radii: corner)
+            if let layerCommands {
+                var group = layerCommands
+                group.isolate(GroupEffects(opacity: 1), from: 0)
+                if geometry.bounds != bounds || corner != .zero {
+                    var effects = GroupEffects(opacity: 1)
+                    effects.clipShape = ClipShape(path: corner.path(in: bounds), evenOdd: false)
+                    group.isolate(effects, from: 0)
+                }
+                commands.append(contentsOf: group)
+            } else {
+                commands.append(command, bounds: geometry.bounds, clippedTo: bounds, radii: corner)
+            }
             let mode = BlendMode(name: blendModes[index]) ?? .normal
             if mode != .normal {
                 hasBlendedLayer = true
@@ -277,6 +333,91 @@ extension Engine {
                 commands.isolate(effects, from: layerStart)
             }
         }
+    }
+
+    /// CSS Images 4 §2.4: composites weighted layers using premultiplied additive
+    /// blending (`plus-lighter`) inside an isolated transparent group.
+    private func crossFadeCommands(
+        _ fade: CSSCrossFade,
+        box: Box,
+        geometry: BackgroundGeometry,
+        repeatValue: String,
+        images: [String: DecodedImage],
+        scale: Double
+    ) -> [DrawCommand] {
+        let weights = fade.normalizedWeights()
+        var output: [DrawCommand] = []
+        for (item, weight) in zip(fade.items, weights) where weight > 0 {
+            var itemCommands: [DrawCommand] = []
+            if item.isColor {
+                guard let color = parseColor(item.value, currentColor: box.color), color.w > 0 else {
+                    continue
+                }
+                itemCommands.append(.fill(geometry.bounds, color, radii: .zero))
+            } else if let nested = CSSCrossFade.parse(item.value) {
+                itemCommands = crossFadeCommands(
+                    nested,
+                    box: box,
+                    geometry: geometry,
+                    repeatValue: repeatValue,
+                    images: images,
+                    scale: scale
+                )
+            } else if let imageFunction = CSSImageFunction.parse(item.value) {
+                for candidate in imageFunction.sources {
+                    switch candidate {
+                    case .url(let url):
+                        if let image = images[url]?.oriented(
+                            ignoringEXIF: box["image-orientation"] == "none"
+                        ) {
+                            let bitmap = image.bitmap(for: geometry.pattern.size, scale: scale)
+                            let sampling = box.imageSampling
+                            itemCommands.append(
+                                repeatValue == "no-repeat"
+                                    ? .image(bitmap, geometry.bounds, sampling: sampling)
+                                    : .tile(
+                                        bitmap,
+                                        geometry.bounds,
+                                        pattern: geometry.pattern,
+                                        sampling: sampling
+                                    )
+                            )
+                        }
+                    case .color(let token):
+                        if let color = parseColor(token, currentColor: box.color), color.w > 0 {
+                            itemCommands.append(.fill(geometry.bounds, color, radii: .zero))
+                        }
+                    }
+                    if !itemCommands.isEmpty { break }
+                }
+            } else {
+                let resolved = resolveImageLayer(item.value, box: box, images: images, scale: scale)
+                switch resolved {
+                case .image(let image)?:
+                    let bitmap = image.bitmap(for: geometry.pattern.size, scale: scale)
+                    let sampling = box.imageSampling
+                    itemCommands.append(
+                        repeatValue == "no-repeat"
+                            ? .image(bitmap, geometry.bounds, sampling: sampling)
+                            : .tile(bitmap, geometry.bounds, pattern: geometry.pattern, sampling: sampling)
+                    )
+                case .gradient(let gradientText)?:
+                    if let gradient = Gradient(gradientText, box: box, geometry: geometry) {
+                        itemCommands.append(.gradient(gradient, geometry.bounds))
+                    }
+                case .empty?, nil:
+                    if let gradient = Gradient(item.value.lowercased(), box: box, geometry: geometry) {
+                        itemCommands.append(.gradient(gradient, geometry.bounds))
+                    }
+                }
+            }
+            guard !itemCommands.isEmpty else { continue }
+            var effects = GroupEffects(opacity: min(1, weight))
+            effects.blendMode = .plusLighter
+            itemCommands.isolate(effects, from: 0)
+            output.append(contentsOf: itemCommands)
+        }
+        return output
     }
 }
 

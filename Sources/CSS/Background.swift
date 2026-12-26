@@ -178,7 +178,11 @@ func normalizedBackgroundImage(_ token: String) -> String? {
         guard token.last == ")" else { return nil }
         let body = String(token[token.index(after: start)..<token.index(before: token.endIndex)])
         return isValidConicGradient(body) ? token : nil
-    case "image", "cross-fade", "element", "paint",
+    case "image":
+        return CSSImageFunction.parse(token) != nil ? token : nil
+    case "cross-fade":
+        return CSSCrossFade.parse(token) != nil ? token : nil
+    case "element", "paint",
         "-webkit-linear-gradient", "-webkit-repeating-linear-gradient",
         "-webkit-radial-gradient", "-webkit-repeating-radial-gradient",
         "-webkit-gradient":
@@ -186,6 +190,200 @@ func normalizedBackgroundImage(_ token: String) -> String? {
     default:
         return nil
     }
+}
+
+/// CSS Images 4 §2.3 `image( <image-tags>? [ <image-src>? , ]* [ <image-src> | <color> ] )`.
+package struct CSSImageFunction: Equatable {
+    package enum Source: Equatable {
+        case url(String)
+        case color(String)
+    }
+
+    package let sources: [Source]
+
+    package static func parse(_ token: String) -> CSSImageFunction? {
+        guard let body = extractFunctionBody(token, name: "image") else { return nil }
+        var trimmed = body.trimmingASCIIWhitespace()
+        guard !trimmed.isEmpty, !trimmed.hasSuffix(",") else { return nil }
+
+        // Optional leading directionality tag (`ltr` or `rtl`).
+        let firstTokens = splitTopLevelWhitespace(trimmed)
+        if let first = firstTokens.first?.asciiLowercased, first == "ltr" || first == "rtl" {
+            guard firstTokens.count >= 2 else { return nil }
+            let afterTag = trimmed.dropFirst(firstTokens[0].count)
+            trimmed = afterTag.trimmingASCIIWhitespace()
+        }
+
+        let parts = splitTopLevel(trimmed, separator: ",")
+        guard !parts.isEmpty else { return nil }
+        var sources: [Source] = []
+        sources.reserveCapacity(parts.count)
+        for (index, rawPart) in parts.enumerated() {
+            let part = rawPart.trimmingASCIIWhitespace()
+            guard !part.isEmpty else { return nil }
+            let isLast = index == parts.count - 1
+            if part.asciiLowercased.hasPrefix("url(") {
+                guard let serialized = cssSerializedURL(part),
+                    let parsed = parseURLFunction(serialized, from: serialized.startIndex)
+                else { return nil }
+                sources.append(.url(parsed.value))
+            } else if part.first == "\"" || part.first == "'" {
+                guard let parsed = quotedString(in: part, from: part.startIndex),
+                    parsed.end == part.endIndex
+                else { return nil }
+                sources.append(.url(parsed.value))
+            } else if isLast, parseColor(part, currentColor: SIMD4<Float>(0, 0, 0, 1)) != nil {
+                sources.append(.color(part))
+            } else {
+                return nil
+            }
+        }
+        return sources.isEmpty ? nil : CSSImageFunction(sources: sources)
+    }
+}
+
+/// CSS Images 4 §2.4 `cross-fade( [ <percentage [0,100]>? && [ <image> | <color> ] ]# )`.
+package struct CSSCrossFade: Equatable {
+    package struct Item: Equatable {
+        package let weight: Double?
+        package let value: String
+        package let isColor: Bool
+    }
+
+    package let items: [Item]
+
+    package static func parse(_ token: String, depth: Int = 0) -> CSSCrossFade? {
+        guard depth < 16, let body = extractFunctionBody(token, name: "cross-fade") else { return nil }
+        let trimmed = body.trimmingASCIIWhitespace()
+        guard !trimmed.isEmpty, !trimmed.hasSuffix(",") else { return nil }
+        let parts = splitTopLevel(trimmed, separator: ",")
+        guard !parts.isEmpty else { return nil }
+
+        var items: [Item] = []
+        items.reserveCapacity(parts.count)
+        for rawPart in parts {
+            let part = rawPart.trimmingASCIIWhitespace()
+            guard !part.isEmpty else { return nil }
+            let tokens = splitTopLevelWhitespace(part)
+            guard !tokens.isEmpty, tokens.count <= 2 else { return nil }
+
+            var weight: Double?
+            var valueToken: String?
+            if tokens.count == 2 {
+                if let firstWeight = parseCrossFadePercentage(tokens[0]) {
+                    weight = firstWeight
+                    valueToken = tokens[1]
+                } else if let secondWeight = parseCrossFadePercentage(tokens[1]) {
+                    weight = secondWeight
+                    valueToken = tokens[0]
+                } else {
+                    return nil
+                }
+            } else {
+                valueToken = tokens[0]
+            }
+            guard let candidate = valueToken, !candidate.isEmpty, candidate.asciiLowercased != "none" else {
+                return nil
+            }
+            if candidate.asciiLowercased.hasPrefix("cross-fade(") {
+                guard parse(candidate, depth: depth + 1) != nil else { return nil }
+                items.append(Item(weight: weight, value: candidate, isColor: false))
+            } else if candidate.contains("("),
+                !candidate.asciiLowercased.hasPrefix("rgb("),
+                !candidate.asciiLowercased.hasPrefix("rgba("),
+                !candidate.asciiLowercased.hasPrefix("hsl("),
+                !candidate.asciiLowercased.hasPrefix("hsla("),
+                !candidate.asciiLowercased.hasPrefix("hwb("),
+                !candidate.asciiLowercased.hasPrefix("lab("),
+                !candidate.asciiLowercased.hasPrefix("lch("),
+                !candidate.asciiLowercased.hasPrefix("oklab("),
+                !candidate.asciiLowercased.hasPrefix("oklch("),
+                !candidate.asciiLowercased.hasPrefix("color("),
+                !candidate.asciiLowercased.hasPrefix("color-mix("),
+                !candidate.asciiLowercased.hasPrefix("light-dark(")
+            {
+                guard normalizedBackgroundImage(candidate) != nil else { return nil }
+                items.append(Item(weight: weight, value: candidate, isColor: false))
+            } else if parseColor(candidate, currentColor: SIMD4<Float>(0, 0, 0, 1)) != nil {
+                items.append(Item(weight: weight, value: candidate, isColor: true))
+            } else {
+                return nil
+            }
+        }
+        return items.isEmpty ? nil : CSSCrossFade(items: items)
+    }
+
+    /// Normalizes explicit and omitted percentage weights per CSS Images 4 §2.4.
+    package func normalizedWeights() -> [Double] {
+        var explicitSum = 0.0
+        var missingCount = 0
+        for item in items {
+            if let weight = item.weight {
+                explicitSum += weight
+            } else {
+                missingCount += 1
+            }
+        }
+        if explicitSum > 1.0 {
+            return items.map { ($0.weight ?? 0) / explicitSum }
+        }
+        let remainder = missingCount > 0 ? max(0, 1.0 - explicitSum) / Double(missingCount) : 0
+        return items.map { $0.weight ?? remainder }
+    }
+}
+
+private func parseCrossFadePercentage(_ token: String) -> Double? {
+    guard token.hasSuffix("%"), let value = cssNumber(String(token.dropLast())),
+        value.isFinite, value >= 0, value <= 100
+    else { return nil }
+    return value / 100.0
+}
+
+private func extractFunctionBody(_ token: String, name: String) -> String? {
+    let trimmed = String(token.trimmingASCIIWhitespace())
+    guard let open = trimmed.firstIndex(of: "("),
+        String(trimmed[..<open]).asciiLowercased == name,
+        let close = matchingParen(in: trimmed, from: open),
+        trimmed.index(after: close) == trimmed.endIndex
+    else { return nil }
+    return String(trimmed[trimmed.index(after: open)..<close])
+}
+
+private func splitTopLevelWhitespace(_ text: String) -> [String] {
+    var result: [String] = []
+    var start: String.Index?
+    var depth = 0
+    var quote: Character?
+    var index = text.startIndex
+    while index < text.endIndex {
+        let ch = text[index]
+        if let q = quote {
+            if ch == "\\" {
+                index = text.index(after: index)
+                if index < text.endIndex { index = text.index(after: index) }
+                continue
+            }
+            if ch == q { quote = nil }
+        } else if ch == "\"" || ch == "'" {
+            if start == nil { start = index }
+            quote = ch
+        } else if ch == "(" {
+            if start == nil { start = index }
+            depth += 1
+        } else if ch == ")" {
+            if depth > 0 { depth -= 1 }
+        } else if depth == 0 && (ch == " " || ch == "\t" || ch == "\n" || ch == "\r" || ch == "\u{000C}") {
+            if let s = start {
+                result.append(String(text[s..<index]))
+                start = nil
+            }
+        } else if start == nil {
+            start = index
+        }
+        index = text.index(after: index)
+    }
+    if let s = start { result.append(String(text[s...])) }
+    return result
 }
 
 /// Parsed prelude of a CSS `conic-gradient()` or `repeating-conic-gradient()`.
