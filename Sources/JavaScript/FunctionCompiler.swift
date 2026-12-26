@@ -81,13 +81,16 @@ struct JSFunctionCompiler {
 
         var result: JSCompiledExpression?
         var body: JSCompiledStatement = JSEmptyStatement()
+        var resultRegister = 0
         if node.body.count == 1, case .return(let expression?) = node.body[0] {
             steps += 1
             result = try self.expression(expression)
         } else {
+            // The names of blocks use the registers behind this one. A `finally` block still reads
+            // them after a `return` has stored its value.
+            resultRegister = register()
             body = try list(node.body)
         }
-        let resultRegister = result == nil ? register() : 0
         return JSCompiledFunction(
             name: node.name ?? node.inferredName,
             strict: node.strict,
