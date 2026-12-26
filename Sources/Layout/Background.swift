@@ -313,8 +313,28 @@ extension Gradient {
         let extent: Double
         var aspectRatio = 1.0
         var isDegenerateRadial = false
+        var conicStartAngle: Double?
         var explicitSpace: ColorMixSpace?
         switch name {
+        case "conic-gradient", "repeating-conic-gradient":
+            var startAngle = 0.0
+            if let first = parts.first {
+                let parsed = ConicGradientHeader.parse(first)
+                guard parsed.valid else { return nil }
+                if let header = parsed.header {
+                    startAngle = header.startAngle
+                    explicitSpace = header.colorSpace
+                    if let position = header.position {
+                        guard let point = position.resolve(in: size, lengths: box.lengths) else {
+                            return nil
+                        }
+                        origin = SIMD2(point.x, point.y)
+                    }
+                    parts.removeFirst()
+                }
+            }
+            conicStartAngle = startAngle
+            extent = 1.0
         case "radial-gradient", "repeating-radial-gradient",
             "-webkit-radial-gradient", "-webkit-repeating-radial-gradient":
             let isLegacy = name.hasPrefix("-webkit-")
@@ -481,6 +501,10 @@ extension Gradient {
         }
 
         typealias RawStop = (offset: Double?, color: SIMD4<Float>, missing: UInt8, isLegacy: Bool)
+        let isConic = conicStartAngle != nil
+        func resolveStopOffset(_ token: String) -> Double? {
+            isConic ? conicStopOffset(token) : box.lengths.resolve(token, basis: extent)
+        }
         var raw: [RawStop] = []
         var hints: [Int: Double] = [:]
         for part in parts {
@@ -488,7 +512,7 @@ extension Gradient {
             guard let name = tokens.first else { return nil }
             if let parsed = parseColorStop(name, currentColor: box.color) {
                 let isLegacy = usesLegacyColorSyntax(name)
-                let positions = tokens.dropFirst().compactMap { box.lengths.resolve($0, basis: extent) }
+                let positions = tokens.dropFirst().compactMap(resolveStopOffset)
                 if positions.isEmpty {
                     raw.append((nil, parsed.color, parsed.missing, isLegacy))
                 } else {
@@ -497,7 +521,7 @@ extension Gradient {
                     }
                 }
             } else if tokens.count == 1, !raw.isEmpty, hints[raw.count - 1] == nil,
-                let hint = box.lengths.resolve(name, basis: extent)
+                let hint = resolveStopOffset(name)
             {
                 hints[raw.count - 1] = hint
             } else {
@@ -527,7 +551,8 @@ extension Gradient {
                 repeating: false,
                 stops: [(0, solid), (max(1, extent), solid)],
                 aspectRatio: 1,
-                pattern: pattern
+                pattern: pattern,
+                conicStartAngle: conicStartAngle
             )
             return
         }
@@ -575,6 +600,35 @@ extension Gradient {
             return
         }
 
+        // CSS Images 4 §3.5.1: degenerate zero-period repeating conic gradient renders its average color.
+        if isConic, isRepeating, let first = resolved.first, let last = resolved.last,
+            last.offset <= first.offset
+        {
+            let solid =
+                interpolationSpace == .srgb
+                ? {
+                    let (a, b) = Self.carriedEndpoints(first, last)
+                    return (a + b) * 0.5
+                }()
+                : interpolationSpace.interpolateGradientStop(
+                    first.color,
+                    missingFirst: first.missing,
+                    last.color,
+                    missingSecond: last.missing,
+                    t: 0.5
+                )
+            self.init(
+                origin: origin,
+                direction: nil,
+                repeating: false,
+                stops: [(0, solid), (1, solid)],
+                aspectRatio: 1,
+                pattern: pattern,
+                conicStartAngle: conicStartAngle
+            )
+            return
+        }
+
         var stops: [(Double, Color)] = []
         for i in 0..<(resolved.count - 1) {
             Self.appendSegment(
@@ -592,7 +646,8 @@ extension Gradient {
             repeating: isRepeating,
             stops: stops,
             aspectRatio: aspectRatio,
-            pattern: pattern
+            pattern: pattern,
+            conicStartAngle: conicStartAngle
         )
     }
 
