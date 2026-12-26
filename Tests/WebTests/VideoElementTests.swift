@@ -524,4 +524,89 @@ private final class StubAudioOutput: AudioOutput, @unchecked Sendable {
         )
         #expect(page.title == "true")
     }
+
+    @Test func cueTextParsingFollowsTheWebVTTTokenizerAndTreeRules() async throws {
+        let cases: [(input: String, html: String)] = [
+            (
+                "a &amp; b &lt;&gt;&lrm;&rlm;&nbsp;&bogus; &amp",
+                "a &amp; b &lt;&gt;\u{200E}\u{200F}&nbsp;&amp;bogus; &amp;amp"
+            ),
+            (
+                "<c.x.y>1<b>2</b></c><v \n Ann   &amp; Lee >3</v><lang en-US>4</lang>",
+                "<span class=\"x y\">1<b>2</b></span><span title=\"Ann &amp; Lee\">3</span><span lang=\"en-US\">4</span>"
+            ),
+            // Unterminated elements close at the end, `rt` needs a `ruby` parent and `</ruby>`
+            // also closes an open `rt`.
+            ("<rt>x</rt><i>y", "x<i>y</i>"),
+            ("<ruby>a<rt>b</ruby>c", "<ruby>a<rt>b</rt></ruby>c"),
+            // Unknown tags and unmatched end tags are dropped; after the first character of a
+            // name, `/` and digits belong to the name.
+            ("<u>a</b></q>b<q>c<h1>d<b/>e", "<u>abcde</u>"),
+            ("<b>a<b/>c</b>d", "<b>ac</b>d"),
+            ("<5:00.000>d", "d"),
+            (
+                "<00:01.500><1:02:03.004><001:02:03.004>",
+                "<?timestamp 00:00:01.500?><?timestamp 01:02:03.004?><?timestamp 01:02:03.004?>"
+            ),
+        ]
+        let page = Page(
+            html: """
+                <script>
+                const cases = \(try String(decoding: JSONSerialization.data(withJSONObject: cases.map { [$0.input, $0.html] }), as: UTF8.self));
+                const host = document.createElement("div");
+                const failures = [];
+                for (const [input, expected] of cases) {
+                  host.replaceChildren(new VTTCue(0, 1, input).getCueAsHTML());
+                  if (host.innerHTML !== expected) failures.push(input + " => " + host.innerHTML);
+                }
+                // Nesting depth is not limited.
+                const depth = 10000;
+                let node = new VTTCue(0, 1, "<b>".repeat(depth) + "x").getCueAsHTML();
+                let levels = 0;
+                while (node.firstChild && node.firstChild.nodeType === Node.ELEMENT_NODE) {
+                  node = node.firstChild;
+                  levels++;
+                }
+                if (levels !== depth || node.textContent !== "x") failures.push("depth " + levels);
+                document.title = failures.join("\\n") || "ok";
+                </script>
+                """,
+            url: URL(string: "https://media.example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "ok")
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func getCueAsHTMLReturnsAFragmentOfTheCueTextTree() async throws {
+        let page = Page(
+            html: """
+                <script>
+                const cue = new VTTCue(0, 1,
+                  "<c.a.b>x</c><v Bob  Smith>hi &amp; &lt;<i>t</i></v><lang en>l</lang>" +
+                  "<ruby>r<rt>t</rt></ruby><00:01.500>z<unknown>u</unknown>");
+                const fragment = cue.getCueAsHTML();
+                const timestamp = fragment.childNodes[4];
+                const host = document.createElement("div");
+                host.appendChild(fragment);
+                document.title = [
+                  host.innerHTML,
+                  timestamp.nodeType === Node.PROCESSING_INSTRUCTION_NODE,
+                  timestamp.target, timestamp.data,
+                  host.firstChild.ownerDocument === document
+                ].join("|");
+                </script>
+                """,
+            url: URL(string: "https://media.example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(
+            page.title
+                == "<span class=\"a b\">x</span><span title=\"Bob Smith\">hi &amp; &lt;<i>t</i></span>"
+                + "<span lang=\"en\">l</span><ruby>r<rt>t</rt></ruby><?timestamp 00:00:01.500?>zu|true|timestamp|00:00:01.500|true"
+        )
+        #expect(page.diagnostics.isEmpty)
+    }
 }
