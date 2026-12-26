@@ -856,6 +856,7 @@ public final class Page {
             )
         }
         geometry.trace = forcedLayoutTrace
+        geometry.now = frameClock
         clientGeometry = geometry
         interaction.focus.textEditing.geometry = geometry
         interaction.rangeInteraction.geometry = geometry
@@ -1490,6 +1491,7 @@ public final class Page {
             installClientGeometry(viewport: viewport)
         }
         frameClock = now
+        clientGeometry?.now = now
         let resolvedOrigin = timeOrigin ?? now()
         self.timeOrigin = resolvedOrigin
         timeline = DocumentTimeline(now: now, origin: resolvedOrigin)
@@ -2334,6 +2336,9 @@ public final class Page {
             if let time = timeline.nextStyleTick {
                 earliest = min(earliest ?? time, time)
             }
+            if let time = clientGeometry?.nextSmoothScrollDeadline {
+                earliest = min(earliest ?? time, time)
+            }
         }
         if scripts?.observesAnimationLifecycleEvents == true,
             let time = timeline.nextLifecycleEventDeadline
@@ -2609,6 +2614,9 @@ public final class Page {
                     needsPaint = true
                     clientGeometry?.invalidate(reason: "animation")
                 }
+            }
+            if clientGeometry?.advanceSmoothScrolls(at: now) == true {
+                needsPaint = true
             }
         }
 
