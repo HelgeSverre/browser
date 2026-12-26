@@ -142,7 +142,16 @@ final class SVGPaintServer {
         var transform = transform("gradientTransform")
         if !userSpace { transform = transform.concatenating(CGAffineTransform(mapping: bounds)) }
         let spread = attribute("spreadMethod").flatMap(SVGGradient.Spread.init) ?? .pad
-        return .gradient(SVGGradient(shape: shape, stops: stops, spread: spread, transform: transform))
+        // SVG 2 §14.2.3. `auto` is as `sRGB`; only `linearRGB` changes how the stops blend.
+        return .gradient(
+            SVGGradient(
+                shape: shape,
+                stops: stops,
+                spread: spread,
+                transform: transform,
+                interpolatesInLinearRGB: style["color-interpolation"]?.lowercased() == "linearrgb"
+            )
+        )
     }
 
     private func pattern(for bounds: CGRect, viewport: CGSize, in fragment: SVGBounds) -> SVGBrush? {
@@ -208,6 +217,8 @@ struct SVGGradient {
     let stops: [Stop]
     let spread: Spread
     let transform: CGAffineTransform
+    /// Whether the stops blend in linear light rather than in the encoded sRGB values.
+    let interpolatesInLinearRGB: Bool
 
     /// Covers the clipped area.
     func draw(in context: CGContext, opacity: Float) {
@@ -245,7 +256,7 @@ struct SVGGradient {
         if let next = repeated.firstIndex(where: { $0.offset > start }), next > 0 {
             let before = repeated[next - 1]
             let part = (start - before.offset) / (repeated[next].offset - before.offset)
-            let color = before.color + (repeated[next].color - before.color) * Float(part)
+            let color = blend(before.color, repeated[next].color, Float(part))
             repeated.replaceSubrange(..<next, with: [Stop(offset: start, color: color)])
         }
         fill(repeated, from: start, to: last.offset, extending: false, in: context, opacity: opacity)
@@ -260,12 +271,30 @@ struct SVGGradient {
     }
 
     private var average: Color {
-        var sum = stops[0].color * Float(stops[0].offset)
-        for (from, to) in zip(stops, stops.dropFirst()) {
+        let linear = stops.map { Stop(offset: $0.offset, color: working($0.color)) }
+        var sum = linear[0].color * Float(linear[0].offset)
+        for (from, to) in zip(linear, linear.dropFirst()) {
             sum += (from.color + to.color) * Float((to.offset - from.offset) / 2)
         }
-        let last = stops[stops.count - 1]
-        return sum + last.color * Float(1 - last.offset)
+        let last = linear[linear.count - 1]
+        return encoded(sum + last.color * Float(1 - last.offset))
+    }
+
+    /// A color as the gradient blends it.
+    private func working(_ color: Color) -> Color {
+        guard interpolatesInLinearRGB else { return color }
+        return Color(linearized(color.x), linearized(color.y), linearized(color.z), color.w)
+    }
+
+    /// The inverse of `working`.
+    private func encoded(_ color: Color) -> Color {
+        guard interpolatesInLinearRGB else { return color }
+        return Color(delinearized(color.x), delinearized(color.y), delinearized(color.z), color.w)
+    }
+
+    private func blend(_ from: Color, _ to: Color, _ amount: Float) -> Color {
+        let (a, b) = (working(from), working(to))
+        return encoded(a + (b - a) * amount)
     }
 
     /// The distances that the gradient has over an area, where 0 and 1 are its ends. Nil for
@@ -307,9 +336,18 @@ struct SVGGradient {
         in context: CGContext,
         opacity: Float
     ) {
-        let colors = stops.map { $0.color.multiplied(by: opacity).cgColor } as CFArray
+        // Core Graphics blends in the color space of the colors and converts the result.
+        let space = CGColorSpace(name: interpolatesInLinearRGB ? CGColorSpace.linearSRGB : CGColorSpace.sRGB)
+        let colors =
+            stops.map { stop -> CGColor in
+                let color = working(stop.color.multiplied(by: opacity))
+                return CGColor(
+                    colorSpace: space ?? CGColorSpaceCreateDeviceRGB(),
+                    components: [color.x, color.y, color.z, color.w].map { CGFloat(min(1, max(0, $0))) }
+                ) ?? color.cgColor
+            } as CFArray
         let locations = stops.map { CGFloat(($0.offset - start) / (end - start)) }
-        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+        guard let space,
             let gradient = CGGradient(colorsSpace: space, colors: colors, locations: locations)
         else { return }
         let options: CGGradientDrawingOptions =
@@ -336,6 +374,18 @@ struct SVGGradient {
             )
         }
     }
+}
+
+/// The linear-light value of an sRGB-encoded component.
+private func linearized(_ value: Float) -> Float {
+    let value = min(1, max(0, value))
+    return value <= 0.04045 ? value / 12.92 : powf((value + 0.055) / 1.055, 2.4)
+}
+
+/// The sRGB-encoded value of a linear-light component.
+private func delinearized(_ value: Float) -> Float {
+    let value = min(1, max(0, value))
+    return value <= 0.0031308 ? value * 12.92 : 1.055 * powf(value, 1 / 2.4) - 0.055
 }
 
 extension CGAffineTransform {
