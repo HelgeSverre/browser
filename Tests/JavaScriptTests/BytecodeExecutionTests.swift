@@ -1089,8 +1089,9 @@ struct BytecodeExecutionTests {
             ("function (B) { class C extends B { [B.k]() { return C; } } return C; }", nil),
             ("function () { return async () => { await 1; }; }", nil),
             ("function () { return function* () { yield 1; }; }", nil),
-            ("class extends Object {}", .derivedConstructor),
-            ("class extends Object { constructor() { super(); } }", .derivedConstructor),
+            ("class extends Object {}", nil), ("class extends Object { constructor() { super(); } }", nil),
+            ("class extends Object { constructor() { const f = () => super(); f(); } }", nil),
+            ("class extends Object { constructor() { super(); eval('1'); } }", .directEval),
             ("async function () {}", .suspends), ("async () => 1", .suspends),
             ("function* () {}", .suspends), ("async function* () {}", .suspends),
             ("function () { return eval('1'); }", .directEval),
@@ -1313,6 +1314,36 @@ struct BytecodeExecutionTests {
             (
                 "const A = class { static m() {} get g() { return 1; } static #p() {} static p() { return this.#p.name; } ['c' + 1]() {} static s = class {}; }, d = (o, k) => Object.getOwnPropertyDescriptor(o, k); return [A.name, A.m.name, d(A.prototype, 'g').get.name, A.p(), A.prototype.c1.name, A.s.name, (class {}).name === '', (class { static name = 'own'; }).name, Object.getOwnPropertyNames(class B { static z() {} })].join();",
                 "A,m,get g,#p,c1,s,true,own,length,name,prototype,z"
+            ),
+            // `super()` gives the constructor of a derived class its `this`, with every kind of argument.
+            (
+                "class P { constructor(a, b) { this.a = a; this.b = b; this.t = new.target.name; } m() { return 'm' + this.a; } } const show = f => { try { const o = f(); return Object.entries(o).map(e => e.join('')).join('') || typeof o; } catch (e) { return e.name ?? e; } }; return [() => new class A extends P { constructor(x) { super(x, x + 1); this.c = this.a + this.b; } }(1), () => new class B extends P {}(1, 2, 3), () => new class C extends class D extends P {} { e = this.a; }(4), () => new class E extends P { constructor(...r) { super(0, ...r); } }(5, 6), () => new class F extends P { constructor() { const r = super(...arguments); r.same = r === this; } }(7), () => Reflect.construct(class extends P {}, [8], class G {}), () => new ((class H extends P { constructor(a) { super(a); } }).bind(null, 9))()].map(show).join();",
+                "a1b2tAc3,a1b2tB,a4btCe4,a0b5tE,a7btFsametrue,a8btG,a9btH"
+            ),
+            // Without `this`, and when it is bound again, a constructor fails. What it returns is checked by its caller.
+            (
+                "class P { constructor(a, b) { this.a = a; this.b = b; this.t = new.target.name; } m() { return 'm' + this.a; } } const show = f => { try { const o = f(); return Object.entries(o).map(e => e.join('')).join('') || typeof o; } catch (e) { return e.name ?? e; } }; const log = []; const all = [() => new class extends P { constructor() { this.x = 1; super(); } }, () => new class extends P { constructor() {} }, () => new class extends P { constructor() { super.m(); } }, () => new class extends P { constructor() { super(log.push('one')); super(log.push('two')); } }, () => new class extends P { constructor() { super(1); return 1; } }, () => new class extends P { constructor() { return 1; } }, () => new class extends P { constructor() { return {k: 1}; } }, () => new class extends P { constructor() { try { return 1; } catch { log.push('caught'); } finally { log.push('last'); } } }, () => new class extends P { constructor() { try { return; } catch { return {}; } } }, () => new class R extends P { constructor() { try { return 1; } finally { super(3); return; } } }]; return all.map(show).join() + log;",
+                "ReferenceError,ReferenceError,ReferenceError,ReferenceError,TypeError,TypeError,k1,TypeError,ReferenceError,a3btRone,two,last"
+            ),
+            // Arrow functions and `finally` blocks can call `super()` for their constructor.
+            (
+                "class P { constructor(a, b) { this.a = a; this.b = b; this.t = new.target.name; } m() { return 'm' + this.a; } } const show = f => { try { const o = f(); return Object.entries(o).map(e => e.join('')).join('') || typeof o; } catch (e) { return e.name ?? e; } }; let kept; const all = [() => new class A extends P { constructor() { const r = (() => () => super(1, new.target.name))()(); this.s = r === this; } }, () => new class B extends P { constructor() { let e; const f = () => this; try { f(); } catch (x) { e = x.name; } super(2); this.e = e; this.s = f() === this; } }, () => new class C extends P { constructor() { const f = () => super(3); f(); f(); } }, () => new class D extends P { constructor() { kept = () => super(4); return {q: 1}; } }, () => kept(), () => kept(), () => new class E extends P { f = 5; constructor(x = (() => super(6))()) { try { throw 1; } catch {} finally { this.g = this.f; } } }, () => new class F extends P { constructor() { try { throw 1; } catch {} finally { super(7); } } }]; return all.map(show).join();",
+                "a1bAtAstrue,a2btBeReferenceErrorstrue,ReferenceError,q1,a4btD,ReferenceError,a6btEf5g5,a7btF"
+            ),
+            // The superclass is read before the arguments and checked after them.
+            (
+                "const show = f => { try { const o = f(); return Object.entries(o).map(e => e.join('')).join('') || typeof o; } catch (e) { return e.name ?? e; } }; const log = []; class P { constructor(v) { this.p = v; } } class Q { constructor(v) { this.q = v; } } class A extends P { constructor(f) { super(f()); } } const change = to => () => (Object.setPrototypeOf(A, to), log.push('argument')); return [() => new A(change(Q)), () => new A(change(() => 1)), () => new A(change(null)), () => new A(change(P)), () => new class extends null { constructor() { super(log.push('null')); } }, () => new class extends null {}, () => new class extends null { constructor() { return Object.create(new.target.prototype); } }].map(show).join() + log;",
+                "p1,q2,TypeError,TypeError,TypeError,TypeError,objectargument,argument,argument,argument,null"
+            ),
+            // A failed `super()` leaves nothing behind, and fields run once it has worked.
+            (
+                "const show = f => { try { const o = f(); return Object.entries(o).map(e => e.join('')).join('') || typeof o; } catch (e) { return e.name ?? e; } }; const log = []; let n = 0; class P { constructor() { if (n++ % 2 === 0) throw 'p' + n; } } class A extends P { x = log.push('field'); constructor() { try { super(); } catch (e) { log.push(e); super(); } } } class B extends P { y = (() => { throw 'y'; })(); constructor() { n = 1; try { super(); } catch (e) { log.push(e, this instanceof B); } } } class C extends P { constructor() { n = 0; try { super(...[1, 2]); } finally { log.push('finally'); } } } return [() => new A(), () => new B(), () => new C()].map(show).join() + log;",
+                "x2,object,p1p1,field,y,true,finally"
+            ),
+            // Subclasses of built-ins and of functions that return an object.
+            (
+                "class L extends Array { constructor(n) { super(n); this.push(1); } } class M extends Map { constructor(e) { super(e); } get(k) { return super.get(k) ?? 'none'; } } class E extends TypeError {} function F() { return {f: 1}; } class G extends F { g = 2; constructor() { super(); this.h = 3; } } const l = new L(2), m = new M([[1, 2]]), e = new E('text', {cause: 4}), g = new G(); return [l.length, l instanceof L, l.map(x => x) instanceof L, m.get(1), m.get(2), e.message, e.cause, e instanceof E, g.f + g.g + g.h, g instanceof G].join();",
+                "3,true,true,2,none,text,4,true,6,false"
             ),
             // `call` and `apply` without arguments.
             (

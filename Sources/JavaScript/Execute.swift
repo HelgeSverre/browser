@@ -291,6 +291,15 @@ extension JSInterpreter {
         case .getSuperBase:
             try getSuperBase(frame, pc)
             length = 2
+        case .getSuperConstructor:
+            try getSuperConstructor(frame, pc)
+            length = 2
+        case .bindThis, .bindOuterThis:
+            try bindThis(frame, pc)
+            length = 2
+        case .checkThis:
+            try checkThis(frame, pc)
+            length = 1
         case .getSuperNamed:
             try getSuperNamed(frame, pc)
             length = 6
@@ -344,9 +353,6 @@ extension JSInterpreter {
         case .dynamicImport:
             try dynamicImport(frame, pc)
             length = 4
-        case .evaluate:
-            try evaluate(frame, pc)
-            length = 3
 
         // MARK: Calls
         // Each of these functions returns the frame to go on in, with its next instruction.
@@ -354,7 +360,8 @@ extension JSInterpreter {
         case .callMethod: return started(try callMethod(frame, pc))
         case .callWithSpread: return started(try callWithSpread(frame, pc))
         case .applyElements, .applyElementsTo: return started(try applyElements(frame, pc))
-        case .construct, .constructWithSpread: return started(try construct(frame, pc))
+        case .construct, .constructWithSpread, .superCall, .superCallWithSpread:
+            return started(try construct(frame, pc))
         case .matchPattern: length = try matchPattern(frame, pc) ? Int(pc[5]) : 6
 
         // MARK: Iteration and patterns
@@ -1609,6 +1616,30 @@ private func runEndFinally(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v
     next(s, pc + 2, r, f, k, c, v, t)
 }
 
+@inline(__always)
+private func runCheckThis(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    guard thisRegister(r).isObject else { return runSlowly(s, pc, r, f, k, c, v, t) }
+    next(s, pc + 1, r, f, k, c, v, t)
+}
+
+/// A constructor without a record and of a class without fields only has to move the object.
+@inline(__always)
+private func runBindThis(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let source = pc.register(1, r)
+    let this = thisRegister(r)
+    guard frame(f).pointee.scopeDepth == 0, this.isPlain, source.isObject,
+        (this - 1).knownObject._withUnsafeGuaranteedRef({ $0.hasNoClassElements })
+    else { return runSlowly(s, pc, r, f, k, c, v, t) }
+    this.words.pointee = source.words.pointee
+    source.setUndefined()
+    next(s, pc + 2, r, f, k, c, v, t)
+}
+
+@_transparent
+private func thisRegister(_ registers: UnsafeMutableRawPointer) -> UnsafeMutablePointer<JSValue> {
+    registers.assumingMemoryBound(to: JSValue.self) + JSBytecode.thisRegister
+}
+
 // MARK: Calls
 
 /// Enters the function in the window of a call, if that takes nothing but a frame and registers that
@@ -1931,6 +1962,8 @@ private func handler(of opcode: JSOpcode) -> JSHandler {
     case .iteratorValue: runIteratorValue
     case .requireObject: runRequireObject
     case .endFinally: runEndFinally
+    case .checkThis: runCheckThis
+    case .bindThis: runBindThis
     case .throwUninitialized, .throwConstantAssignment, .throwReferenceError, .power, .instanceOf, .isIn,
         .typeOf, .looselyEqual,
         .looselyNotEqual, .typeOfVariable, .decrementVariable, .postDecrementVariable, .hoistFunction,
@@ -1939,9 +1972,10 @@ private func handler(of opcode: JSOpcode) -> JSHandler {
         .getSuperNamed, .getSuper, .setSuper, .deleteMember,
         .toPropertyKey, .newArray, .appendElements, .appendSpread, .appendHoles, .newObject,
         .newObjectFromPlan, .defineProperty, .defineComputedProperty, .newFunction, .newRegExp,
-        .appendSubstitution, .templateObject, .dynamicImport, .evaluate, .callWithSpread, .applyElements,
+        .appendSubstitution, .templateObject, .dynamicImport, .callWithSpread, .applyElements,
         .applyElementsTo, .construct,
-        .constructWithSpread, .matchPattern, .throw, .getIterator, .iteratorRest,
+        .constructWithSpread, .superCall, .superCallWithSpread, .getSuperConstructor, .bindOuterThis,
+        .matchPattern, .throw, .getIterator, .iteratorRest,
         .iteratorClose, .forInStart, .forInNext, .restObject:
         runSlowly
     }

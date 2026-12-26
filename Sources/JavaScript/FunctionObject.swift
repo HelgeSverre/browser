@@ -232,6 +232,10 @@ extension JSObject {
         kind == .function ? unsafeDowncast(self, to: JSFunction.self).code : nil
     }
 
+    /// Whether an object that this function constructs gets no fields and no private methods.
+    @_transparent
+    var hasNoClassElements: Bool { builtinSlots == nil }
+
     /// The scope that a function with code was created in.
     @_transparent
     var closureToEnter: UnsafeMutableRawPointer {

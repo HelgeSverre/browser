@@ -43,7 +43,7 @@ extension JSInterpreter {
         } else if let entered = state.pointee.frame {
             // The instruction has entered a function, which has run none of its own. So none of its
             // handlers applies.
-            entered.pointee.flags = entered.pointee.flags.union(.hasNotStarted)
+            entered.pointee.flags = entered.pointee.flags.union(.ignoresHandlers)
         }
         snapshotUnwinding()
         var failure: (any Error)? = error
@@ -63,7 +63,7 @@ extension JSInterpreter {
             let code = bytecode(of: frame)
             // The code that started `execute` gets what its function does not handle.
             let isLast = frame.pointee.flags.contains(.isEntry)
-            if code.handlers.count > 0, !frame.pointee.flags.contains(.hasNotStarted),
+            if code.handlers.count > 0, !frame.pointee.flags.contains(.ignoresHandlers),
                 let instruction = frame.pointee.instruction
             {
                 let word = Int32(truncatingIfNeeded: instruction - UnsafePointer(code.words))

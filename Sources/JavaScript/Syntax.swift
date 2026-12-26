@@ -68,8 +68,6 @@ struct JSDeclarations {
 enum JSEvaluatorReason {
     /// An async function or a generator can stop in the middle of an expression.
     case suspends
-    /// `super()` gives a derived constructor its `this`.
-    case derivedConstructor
     /// Direct `eval` in the function or in one inside it can reach every name.
     case directEval
     case with

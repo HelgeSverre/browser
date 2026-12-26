@@ -150,6 +150,9 @@ struct JSBytecodeCompiler {
     private var links: [Link] = []
     /// The register that has `new.target`, unless the function is an arrow function or does not use it.
     private var newTargetRegister: Int?
+    /// Whether the code being compiled can run before the constructor of a class that extends another one
+    /// has its `this`.
+    private var canLackThis = false
     /// The registers up to here belong to names, and those above to temporaries.
     private var nameLimit = 0
     private var nextRegister = 0
@@ -162,7 +165,7 @@ struct JSBytecodeCompiler {
     static func compile(_ node: JSFunctionNode, stackLimit: NativeStackLimit) throws -> JSBytecode {
         if node.isAsync || node.isGenerator { throw Failure.unsupported(.suspends) }
         if node.usesDirectEval { throw Failure.unsupported(.directEval) }
-        if node.kind == .derivedConstructor { throw Failure.unsupported(.derivedConstructor) }
+        if node.kind == .derivedConstructor, node.isDefaultConstructor { return forwardingConstructor(node) }
         guard let names = JSFunctionNames.names(of: node, stackLimit: stackLimit) else {
             throw Failure.stackExhausted
         }
@@ -177,6 +180,30 @@ struct JSBytecodeCompiler {
         self.stackLimit = stackLimit
     }
 
+    /// The constructor of a class that extends another one and declares none. A call that enters it puts
+    /// the superclass, `new.target` and the arguments into the window of the first instruction.
+    private static func forwardingConstructor(_ node: JSFunctionNode) -> JSBytecode {
+        var assembler = JSBytecodeAssembler()
+        assembler.emit(.superCall, .register(0), .register(0), .arguments(0))
+        assembler.emit(.bindThis, .register(0))
+        assembler.emit(.loadUndefined, .register(0))
+        assembler.emit(.return, .register(0))
+        var entry = JSBytecodeEntry()
+        entry.isCallable = false
+        entry.isConstructor = true
+        entry.isDerived = true
+        entry.forwardsArguments = true
+        return assembler.finish(
+            name: node.name ?? node.inferredName,
+            strict: true,
+            referrer: node.dynamicImportReferrer,
+            registerCount: 2,
+            parameterCount: 2,
+            needsReceiver: true,
+            entry: entry
+        )
+    }
+
     private func checkStack() throws {
         guard stackLimit.hasSpace else { throw Failure.stackExhausted }
     }
@@ -187,7 +214,9 @@ struct JSBytecodeCompiler {
         var captured = names.captured[ObjectIdentifier(node)] ?? []
         var entry = JSBytecodeEntry()
         entry.isCallable = node.kind == .normal
-        entry.isConstructor = node.kind == .baseConstructor || node.isOrdinaryConstructor
+        entry.isConstructor = node.kind != .normal || node.isOrdinaryConstructor
+        entry.isDerived = node.kind == .derivedConstructor
+        canLackThis = entry.isDerived
         entry.returnsObject = node.returnsObjectWithoutReceiver
         // With parameter expressions the object exists even if the body declares the name again.
         entry.takesArguments =
@@ -243,7 +272,9 @@ struct JSBytecodeCompiler {
         newTargetRegister = entry.newTargetRegister
         nameLimit = nextRegister
         let needsReceiver = !node.isArrow && (node.usesThis || node.usesFunctionObject)
-        let holdsFunction = !node.isArrow && names.capturesFunction
+        // What an arrow function gives a constructor is found where the constructor itself is.
+        let holdsFunction =
+            !node.isArrow && (names.capturesFunction || entry.isDerived && names.capturesThis)
         let holdsReceiver = needsReceiver && (holdsFunction || names.capturesThis)
         var environment: JSFunctionEnvironment?
         if !captured.isEmpty || holdsReceiver {
@@ -276,7 +307,10 @@ struct JSBytecodeCompiler {
         }
         if names.separatesBody { enterBody() }
         try functions(node.declarations.functions)
-        for statement in node.body { try self.statement(statement) }
+        for statement in node.body {
+            try self.statement(statement)
+            if statement.isSuperCall { canLackThis = false }
+        }
         let result = register()
         assembler.position = nil
         assembler.emit(.loadUndefined, .register(result))
@@ -1380,8 +1414,8 @@ struct JSBytecodeCompiler {
         // An assignment goes on from here without passing `value`.
         try checkStack()
         switch expression {
-        case _ where expression.staysEvaluated: break
-        case .this: if !node.isArrow { return JSBytecode.thisRegister }
+        case .this: if let this = thisRegister() { return this }
+        case .superCall(let arguments): return try superCall(arguments)
         case .newTarget: if let newTargetRegister { return newTargetRegister }
         case .identifier(let identifier):
             if let name = resolve(identifier.name), name.isInitialized, let register = name.register {
@@ -1449,7 +1483,6 @@ struct JSBytecodeCompiler {
             switch expression {
             // No other code can reach a name in a register, neither closures nor evaluated syntax.
             case .spread(let operand): rest.append(operand)
-            case _ where expression.staysEvaluated: break
             case .literal, .identifier, .this, .function, .regExp, .newTarget, .importMeta: break
             case .unary(_, let operand), .optionalChain(let operand), .superMember(let operand),
                 .privateIn(_, let operand),
@@ -1486,6 +1519,7 @@ struct JSBytecodeCompiler {
             case .call(let callee, let arguments, _):
                 rest.append(callee)
                 rest += arguments.expressions
+            case .superCall(let arguments): rest += arguments
             case .optionalCall(let callee, let arguments, _), .new(let callee, let arguments):
                 rest.append(callee)
                 rest += arguments
@@ -1501,8 +1535,6 @@ struct JSBytecodeCompiler {
         let firstTemporary = nextRegister
         defer { nextRegister = firstTemporary }
         switch expression {
-        case _ where expression.staysEvaluated:
-            assembler.emit(.evaluate, .register(result.register), .expression(expression))
         case .literal(let value): load(value, into: result.register)
         case .identifier(let identifier):
             let name = resolve(identifier.name)
@@ -1513,11 +1545,11 @@ struct JSBytecodeCompiler {
             } else {
                 assembler.emit(.getVariable, .register(result.register), variable(identifier.name))
             }
-        case .this where node.isArrow: assembler.emit(.getOuterThis, .register(result.register))
+        case .this where readsThisFromRecord: assembler.emit(.getOuterThis, .register(result.register))
         case .newTarget where node.isArrow:
             assembler.emit(.getOuterNewTarget, .register(result.register))
         case .importMeta: assembler.emit(.importMeta, .register(result.register))
-        case .this, .newTarget, .assignment, .update(_, _, true):
+        case .this, .newTarget, .superCall, .assignment, .update(_, _, true):
             move(try operand(expression, scratch: result), into: result.register)
         case .update(.identifier(let identifier), let delta, _):
             postUpdate(identifier.name, by: delta, into: result.register)
@@ -1579,7 +1611,7 @@ struct JSBytecodeCompiler {
             move(value, into: result.register)
         case .await, .yield, .yieldStar: throw Failure.unsupported(.suspends)
         case .class(let node): try classDefinition(node, into: result)
-        case .superCall, .spread:
+        case .spread:
             preconditionFailure("the syntax around the expression handles it")
         }
     }
@@ -1591,7 +1623,6 @@ struct JSBytecodeCompiler {
         defer { nextRegister = firstTemporary }
         switch expression {
         case .literal: break
-        case _ where expression.staysEvaluated: _ = try operand(expression)
         case .update(.identifier(let identifier), let delta, _):
             _ = update(identifier.name, by: delta)
         case .update(let target, let delta, _): _ = try update(target, by: delta)
@@ -1854,13 +1885,13 @@ struct JSBytecodeCompiler {
         convertsKey: Bool = false,
         outlivesNames: Bool = false
     ) throws -> Reference {
-        var this = JSBytecode.thisRegister
-        if node.isArrow {
+        let this: Int
+        if let register = thisRegister() {
+            this = receiver ?? register
+            move(register, into: this)
+        } else {
             this = receiver ?? register()
             assembler.emit(.getOuterThis, .register(this))
-        } else if let receiver {
-            move(this, into: receiver)
-            this = receiver
         }
         let base = base ?? (scratch?.isScratch == true ? scratch?.register : nil) ?? register()
         if case .literal(.string(let name)) = key, !JSObject.isCanonicalNumber(name, name.packedASCII) {
@@ -1876,6 +1907,39 @@ struct JSBytecodeCompiler {
             name = converted
         }
         return .superElement(base: base, receiver: this, key: name)
+    }
+
+    /// Whether an arrow function around the code or inside of it decides what `this` is there.
+    private var readsThisFromRecord: Bool { node.isArrow || canLackThis && names.arrowCallsSuper }
+
+    /// The register that has `this`, or nil if it is only in a record.
+    private mutating func thisRegister() -> Int? {
+        if readsThisFromRecord { return nil }
+        if canLackThis { assembler.emit(.checkThis) }
+        return JSBytecode.thisRegister
+    }
+
+    /// Compiles `super()` and returns the register that has its value.
+    private mutating func superCall(_ arguments: [JSExpression]) throws -> Int {
+        let window = register()
+        let target = register()
+        assembler.emit(.getSuperConstructor, .register(window))
+        if let newTargetRegister {
+            move(newTargetRegister, into: target)
+        } else {
+            assembler.emit(.getOuterNewTarget, .register(target))
+        }
+        let isSpread = arguments.contains(where: \.isSpread)
+        if isSpread { try array(arguments, into: temporary()) } else { _ = try self.window(arguments) }
+        assembler.emit(
+            isSpread ? .superCallWithSpread : .superCall,
+            .register(window),
+            .register(window),
+            .arguments(isSpread ? 1 : arguments.count)
+        )
+        assembler.emit(node.isArrow ? .bindOuterThis : .bindThis, .register(window))
+        nextRegister = window + 1
+        return node.isArrow ? window : JSBytecode.thisRegister
     }
 
     private mutating func reference(
@@ -2828,6 +2892,16 @@ extension JSExpression {
 
     fileprivate var isLiteral: Bool {
         if case .literal = self { return true }
+        return false
+    }
+}
+
+extension JSStatement {
+    /// Whether the statement is a call of `super()`, after which a constructor has its `this`.
+    fileprivate var isSuperCall: Bool {
+        var statement = self
+        while case .located(_, let body) = statement { statement = body }
+        if case .expression(.superCall) = statement { return true }
         return false
     }
 }

@@ -208,11 +208,12 @@ extension JSInterpreter {
         register(1, frame, pc).store(value)
     }
 
+    /// Fails where a derived constructor uses `this` that it does not have yet.
     @inline(never)
-    func evaluate(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+    func checkThis(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
         _ = begin(frame, pc)
-        let expression = bytecode(of: frame).expressions[pc[2]].pointee
-        register(1, frame, pc).store(try evaluate(expression, in: frame.pointee.environment))
+        guard !(frame.pointee.registers + JSBytecode.thisRegister).isObject else { return }
+        throw JSInterpreter.missingThis
     }
 
     // MARK: Records
@@ -227,7 +228,9 @@ extension JSInterpreter {
         let scope = makeScope(environment.pointee.block, parent: frame.pointee.environment)
         scope.isVarScope = true
         scope.varScopeRaw = scope.reference
-        if environment.pointee.holdsReceiver {
+        if bytecode(of: frame).entry.isDerived {
+            scope.awaitsSuper = true
+        } else if environment.pointee.holdsReceiver {
             scope.thisValue = frame.pointee.registers[JSBytecode.thisRegister]
         }
         if environment.pointee.holdsFunction {

@@ -1883,6 +1883,17 @@ final class JSInterpreter {
                     if target === constructor { node.noteInstance(result) }
                     return result
                 }
+                if !closure.hasWith, let code = try compiledCode(for: node) {
+                    let flags = JSFrame.Flags.constructs.union(.isDerived)
+                    return try run(
+                        code,
+                        constructor,
+                        this: .undefined,
+                        arguments,
+                        newTarget: target,
+                        flags: target === constructor ? flags.union(.isNewTarget) : flags
+                    )
+                }
                 let (result, scope) = try runUserWithScope(
                     node,
                     closure: closure,
@@ -3137,12 +3148,14 @@ final class JSInterpreter {
         try writeBinding(JSIdentifier(name), value, in: holder)
     }
 
+    static var missingThis: JSError { .reference("'super' must be called before 'this' is used") }
+
     func thisValue(in scope: JSScope) throws -> JSValue {
         var current: JSScope? = scope
         while let candidate = current {
             if let value = candidate.thisValue { return value }
             if candidate.awaitsSuper {
-                throw JSError.reference("'super' must be called before 'this' is used")
+                throw JSInterpreter.missingThis
             }
             current = candidate.parent
         }

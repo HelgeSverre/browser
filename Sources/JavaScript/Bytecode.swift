@@ -181,6 +181,15 @@ enum JSOpcode: UInt8, CaseIterable {
     case getSuperNamed
     case getSuper
     case setSuper
+    /// The superclass of the derived constructor that runs, which `super()` calls, or null.
+    case getSuperConstructor
+    /// Moves the object that the superclass has made to `this`, and gives it the fields of the class.
+    /// Throws if there is a `this` already.
+    case bindThis
+    /// The same in an arrow function, for the constructor around it. The register keeps the object.
+    case bindOuterThis
+    /// Throws unless the derived constructor has got its `this`.
+    case checkThis
     /// `delete object[key]`.
     case deleteMember
     /// The property key for a value, if several instructions use it. Throws if the first operand has no
@@ -212,9 +221,6 @@ enum JSOpcode: UInt8, CaseIterable {
     /// The promise of `import()`. The window has the specifier, and the options if there are any.
     case dynamicImport
 
-    /// Leaves an expression to the evaluator of the syntax tree. All names in it are in records.
-    case evaluate
-
     // MARK: Calls
     // The window of a call has the function, the receiver and the arguments. The function that is called
     // gets it as the start of its own registers. All instructions that enter a function have the same
@@ -232,6 +238,10 @@ enum JSOpcode: UInt8, CaseIterable {
     /// The window has the constructor, a free register and the arguments.
     case construct
     case constructWithSpread
+    /// Constructs an object of the superclass for a derived constructor. The window has the superclass,
+    /// `new.target` and the arguments.
+    case superCall
+    case superCallWithSpread
     /// Calls `match` with a pattern of the source, without creating an object for the pattern, and jumps.
     /// Goes on if the window has another function or receiver.
     case matchPattern
@@ -389,7 +399,10 @@ extension JSOpcode {
         case .classKey: Format(.destination, .source, .count)
         case .finishClass: Format(.destination, .window, .count, .expression)
         case .setStrict: Format(.count)
-        case .getSuperBase: Format(.destination)
+        case .getSuperBase, .getSuperConstructor: Format(.destination)
+        case .bindThis: Format(.update)
+        case .bindOuterThis: Format(.source)
+        case .checkThis: Format()
         case .getSuperNamed: Format(.destination, .source, .name, .source, .readCache)
         case .getSuper: Format(.destination, .source, .source, .source)
         case .setSuper: Format(.source, .source, .source, .source)
@@ -417,9 +430,8 @@ extension JSOpcode {
         case .getOuterThis, .getOuterNewTarget, .importMeta: Format(.destination)
         case .pushScope: Format(.block)
         case .popScope, .copyScope: Format()
-        case .evaluate: Format(.destination, .expression)
         case .call, .callMethod, .callWithSpread, .applyElements, .applyElementsTo, .construct,
-            .constructWithSpread:
+            .constructWithSpread, .superCall, .superCallWithSpread:
             Format(.destination, .window, .arguments)
         case .matchPattern: Format(.destination, .window, .count, .pattern, .jump)
         case .return, .throw: Format(.source, continues: false)
@@ -513,8 +525,13 @@ struct JSExceptionHandler {
 struct JSBytecodeEntry {
     /// Whether a call can enter it. A class only takes `new`.
     var isCallable = true
-    /// Whether `new` can enter it, with a new object as the receiver.
+    /// Whether `new` can enter it.
     var isConstructor = false
+    /// Whether `new` leaves it to the superclass to make the object. The receiver is `undefined` until then.
+    var isDerived = false
+    /// The constructor of a class that extends another one and declares none. A call moves the arguments
+    /// into the window of the `superCall` that its code starts with.
+    var forwardsArguments = false
     /// Every call returns an object and uses no receiver.
     var returnsObject = false
     /// The register behind the parameters, and behind the array of `takesRest`, receives an object with all
@@ -534,7 +551,7 @@ struct JSBytecodeEntry {
 /// The record that a call of a function enters before its first instruction.
 struct JSFunctionEnvironment {
     let block: JSBlockEnvironment
-    /// Whether closures or evaluated syntax read `this` there.
+    /// Whether closures read `this` there.
     let holdsReceiver: Bool
     /// Whether they read the function object or `new.target` there.
     let holdsFunction: Bool
