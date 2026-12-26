@@ -213,6 +213,117 @@ struct DefaultStyleTests {
         #expect(i2["border-top-style"].isEmpty)
     }
 
+    @Test func tableFrameAndRulesPresentationalAttributes() throws {
+        let frames: [(String, [String])] = [
+            ("void", ["hidden", "hidden", "hidden", "hidden"]),
+            ("above", ["solid", "hidden", "hidden", "hidden"]),
+            ("below", ["hidden", "hidden", "solid", "hidden"]),
+            ("hsides", ["solid", "hidden", "solid", "hidden"]),
+            ("lhs", ["hidden", "hidden", "hidden", "solid"]),
+            ("rhs", ["hidden", "solid", "hidden", "hidden"]),
+            ("vsides", ["hidden", "solid", "hidden", "solid"]),
+            ("box", ["solid", "solid", "solid", "solid"]),
+            ("BORDER", ["solid", "solid", "solid", "solid"]),
+        ]
+        var html = "<!doctype html><body>"
+        for (index, (value, _)) in frames.enumerated() {
+            html += #"<table id="f\#(index)" frame="\#(value)"><tr><td>x</td></tr></table>"#
+        }
+        html += """
+            <table id="finvalid" frame="bogus" border="2"><tr><td>x</td></tr></table>
+            <table id="rnone" border="1" rules="NONE"><tr><td id="rnone-c">x</td></tr></table>
+            <table id="rgroups" rules="Groups">
+              <colgroup id="cg1"><col id="col-g"></colgroup>
+              <thead id="thg"><tr><td id="thg-c">h</td></tr></thead>
+              <tbody id="tbg"><tr><td id="tbg-c">b</td></tr></tbody>
+            </table>
+            <table id="rrows" border="1" frame="hsides" rules="rows">
+              <tr id="rr-tr"><td id="rr-c">r</td></tr>
+            </table>
+            <table id="rcols" border="1" rules="cols">
+              <colgroup><col id="rc-col"></colgroup>
+              <tr><td id="rc-c">c</td></tr>
+            </table>
+            <table id="rall" rules="all"><tr><td id="ra-c">a</td></tr></table>
+            <table id="rinvalid" border="1" rules="invalid"><tr><td id="ri-c">i</td></tr></table>
+            </body>
+            """
+        let layout = LayoutEngine(
+            HTMLParser.parse(html),
+            css: "",
+            viewport: CGSize(width: 400, height: 300),
+            images: [:],
+            fonts: [:]
+        )
+        var byID: [String: Box] = [:]
+        func visit(_ box: Box) {
+            if let id = box.node["id"] { byID[id] = box }
+            box.children.forEach(visit)
+        }
+        visit(layout.root)
+
+        let sides = ["top", "right", "bottom", "left"]
+        for (index, (value, expected)) in frames.enumerated() {
+            let table = try #require(byID["f\(index)"])
+            let actual = sides.map { table["border-\($0)-style"] }
+            #expect(actual == expected, "frame=\(value)")
+        }
+
+        // Invalid frame preserves border outset.
+        let finvalid = try #require(byID["finvalid"])
+        #expect(finvalid["border-top-style"] == "outset")
+        #expect(finvalid["border-top-width"] == "2px")
+
+        // rules="NONE" collapses table, hides outer edges, and removes cell inset borders.
+        let rnone = try #require(byID["rnone"])
+        #expect(rnone["border-collapse"] == "collapse")
+        #expect(rnone["border-top-style"] == "hidden")
+        #expect(try #require(byID["rnone-c"])["border-top-style"].isEmpty)
+
+        // rules="Groups" applies vertical borders on colgroup and horizontal borders on thead/tbody.
+        let rgroups = try #require(byID["rgroups"])
+        #expect(rgroups["border-collapse"] == "collapse")
+        #expect(rgroups["border-top-width"] == "1px")
+        #expect(rgroups["border-top-style"] == "hidden")
+        #expect(try #require(byID["cg1"])["border-left-style"] == "solid")
+        #expect(try #require(byID["cg1"])["border-right-style"] == "solid")
+        #expect(try #require(byID["thg"])["border-top-style"] == "solid")
+        #expect(try #require(byID["thg"])["border-bottom-style"] == "solid")
+        #expect(try #require(byID["tbg"])["border-top-style"] == "solid")
+        #expect(try #require(byID["tbg"])["border-bottom-style"] == "solid")
+        #expect(try #require(byID["thg-c"])["border-top-style"].isEmpty)
+
+        // rules="rows" + frame="hsides": outer top/bottom solid, left/right hidden, tr top/bottom solid.
+        let rrows = try #require(byID["rrows"])
+        #expect(sides.map { rrows["border-\($0)-style"] } == ["solid", "hidden", "solid", "hidden"])
+        #expect(try #require(byID["rr-tr"])["border-top-style"] == "solid")
+        #expect(try #require(byID["rr-tr"])["border-bottom-style"] == "solid")
+        #expect(try #require(byID["rr-c"])["border-left-style"].isEmpty)
+
+        // rules="cols" sets left/right solid on col and cells without top/bottom cell borders.
+        let rcCol = try #require(byID["rc-col"])
+        let rcCell = try #require(byID["rc-c"])
+        #expect(rcCol["border-left-style"] == "solid")
+        #expect(rcCol["border-right-style"] == "solid")
+        #expect(rcCell["border-left-style"] == "solid")
+        #expect(rcCell["border-right-style"] == "solid")
+        #expect(rcCell["border-top-style"].isEmpty)
+
+        // rules="all" sets all four cell sides to 1px solid.
+        let raCell = try #require(byID["ra-c"])
+        #expect(
+            sides.allSatisfy {
+                raCell["border-\($0)-width"] == "1px" && raCell["border-\($0)-style"] == "solid"
+            }
+        )
+
+        // Invalid rules falls back to border="1" defaults.
+        let rinvalid = try #require(byID["rinvalid"])
+        #expect(rinvalid["border-collapse"].isEmpty)
+        #expect(rinvalid["border-top-style"] == "outset")
+        #expect(try #require(byID["ri-c"])["border-top-style"] == "inset")
+    }
+
     @Test func tableInheritanceResetsInQuirksAndStandardsModes() throws {
         func styles(doctype: String, containerStyle: String, tableStyle: String = "") -> (
             table: Box, cell: Box
