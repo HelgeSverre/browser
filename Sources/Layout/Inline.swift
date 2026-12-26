@@ -120,6 +120,12 @@ extension Engine {
                 finishLine(isForced: true)
             } else if item.isWordBreakOpportunity {
                 if constraint == .minContent { finishLine() }
+            } else if item.node.tag == "ruby", floatSide(of: item) == nil {
+                for pair in RubyLayout.buildPairs(for: item, width: width, engine: self) {
+                    if constraint == .minContent { finishLine() }
+                    append(pair.width)
+                    if constraint == .minContent { finishLine() }
+                }
             } else if item.isInlineContainer, floatSide(of: item) == nil {
                 prepare(item, width: width)
                 let start = InlineEdge.start.advance(in: item)
@@ -788,6 +794,12 @@ extension Engine {
                 } else if item.node.tag == "br" {
                     output.forceBreak(in: context, clear: clearMode(of: item))
                     collapsingSpace = true
+                } else if item.node.tag == "ruby" {
+                    for pair in RubyLayout.buildPairs(for: item, width: width, engine: self) {
+                        let breakBefore = output.allowsBreak(before: nil, in: context)
+                        output.addRubyPair(pair, breakBefore: breakBefore, context: context)
+                        collapsingSpace = false
+                    }
                 } else {
                     let breakBefore = output.allowsBreak(before: nil, in: context)
                     output.add(.atomic(item, breakBefore: breakBefore, context: context))
@@ -1088,7 +1100,8 @@ extension Box {
 
     var isInlineContainer: Bool {
         display == "inline" && !outOfFlow && !isReplaced && !isTable && nativeControlSize == nil
-            && !hidesElementChildren && node.tag != "#text" && node.tag != "br" && !usesTextControl
+            && !hidesElementChildren && node.tag != "#text" && node.tag != "br" && node.tag != "ruby"
+            && !usesTextControl
     }
 
     var isWhitespaceOnlyText: Bool {
@@ -1678,6 +1691,13 @@ private struct InlineLineAccumulator {
     private var decorationSpans: [ObjectIdentifier: (start: Double, end: Double)] = [:]
     /// The relative offset of the last decorated text. Lines do not continue at another offset.
     private var decorationOffset = CGPoint.zero
+    /// Pre-measured atomic ruby pairs keyed by their placeholder `Box` identity.
+    private var rubyPairs: [ObjectIdentifier: RubyPairLayout] = [:]
+
+    mutating func addRubyPair(_ pair: RubyPairLayout, breakBefore: Bool, context: InlineContext?) {
+        rubyPairs[ObjectIdentifier(pair.box)] = pair
+        add(.atomic(pair.box, breakBefore: breakBefore, context: context))
+    }
     private var solidDecorations = SolidDecorations()
 
     init(
@@ -1949,7 +1969,9 @@ private struct InlineLineAccumulator {
             )
         }
         guard resume(at: item) else { return }
-        if case .atomic(let box, _, _) = item, box.frame.size == .zero || box.usesPercentageHeight {
+        if case .atomic(let box, _, _) = item, rubyPairs[ObjectIdentifier(box)] == nil,
+            box.frame.size == .zero || box.usesPercentageHeight
+        {
             // Atomic inline boxes establish their own formatting context. Text
             // nodes never reach this path, which prevents recursive text layout.
             engine.layout(box, width: width, height: engine.definiteHeight.value)
@@ -2933,17 +2955,42 @@ private struct InlineLineAccumulator {
                     outerTop += position.baseline - position.top - box.frame.height - box.margin.vertical
                 }
                 box.frame.origin = CGPoint(x: x + box.margin.left, y: outerTop + box.margin.top)
-                var ancestor = clipsBackgroundsToText ? item.contextBefore : nil
-                while let inline = ancestor {
-                    if let id = textFragments[ObjectIdentifier(inline.box)] {
-                        let local = box.positionedFrame(at: offset, parentSize: container.frame.size)
-                        fragmentText[id] += box.textSilhouettes(at: box.scrolledContent(in: local).origin)
+                if let rubyPair = rubyPairs[ObjectIdentifier(box)] {
+                    if !openGroups.isEmpty || context?.groups.isEmpty == false {
+                        transition(to: context?.groups ?? [])
                     }
-                    ancestor = inline.parent
-                }
-                if let owner = cachedInteractionOwner(for: box.node) {
-                    let frame = box.frame.offsetBy(dx: offset.x, dy: offset.y)
-                    container.interactionFragments.append((frame, owner))
+                    let owner = cachedInteractionOwner(for: rubyPair.ruby.node)
+                    if let owner {
+                        let frame = box.frame.offsetBy(dx: offset.x, dy: offset.y)
+                        container.interactionFragments.append((frame, owner))
+                    }
+                    paintRubyRuns(
+                        rubyPair.base,
+                        startX: x + (rubyPair.width - rubyPair.baseWidth) / 2 + offset.x,
+                        baseline: outerTop + rubyPair.baseline + offset.y,
+                        owner: owner
+                    )
+                    separator = .block
+                    paintRubyRuns(
+                        rubyPair.annotation,
+                        startX: x + (rubyPair.width - rubyPair.annotationWidth) / 2 + offset.x,
+                        baseline: outerTop + rubyPair.annotationBaseline + offset.y,
+                        owner: owner
+                    )
+                    separator = .block
+                } else {
+                    var ancestor = clipsBackgroundsToText ? item.contextBefore : nil
+                    while let inline = ancestor {
+                        if let id = textFragments[ObjectIdentifier(inline.box)] {
+                            let local = box.positionedFrame(at: offset, parentSize: container.frame.size)
+                            fragmentText[id] += box.textSilhouettes(at: box.scrolledContent(in: local).origin)
+                        }
+                        ancestor = inline.parent
+                    }
+                    if let owner = cachedInteractionOwner(for: box.node) {
+                        let frame = box.frame.offsetBy(dx: offset.x, dy: offset.y)
+                        container.interactionFragments.append((frame, owner))
+                    }
                 }
                 x += itemWidth
                 fragmentStart = x
@@ -3400,7 +3447,61 @@ private struct InlineLineAccumulator {
         Double(CTFontGetXHeight(box.font)).layoutUnit(.toNearestOrAwayFromZero, scale: engine.scale)
     }
 
+    private mutating func paintRubyRuns(
+        _ runs: [RubyRun],
+        startX: Double,
+        baseline: Double,
+        owner: DOM.Node?
+    ) {
+        var curX = startX
+        for run in runs where !run.text.isEmpty {
+            let box = run.box
+            let spacing = box.spacing
+            let visible = !box.isHidden
+            _ = engine.textWidth(run.text, box: box, spacing: spacing) { piece, font, offset, runWidth in
+                let origin = CGPoint(x: curX + offset, y: baseline)
+                let command: DrawCommand =
+                    if let stroke = box.textStroke {
+                        .strokedText(
+                            piece,
+                            font,
+                            box.textInk,
+                            origin: origin,
+                            spacing: spacing,
+                            stroke: stroke
+                        )
+                    } else {
+                        .text(piece, font, box.textInk, origin: origin, spacing: spacing)
+                    }
+                let (ascent, descent) = lineExtent(of: font)
+                container.textSources.append(
+                    TextSource(
+                        node: ObjectIdentifier(box.node),
+                        owner: owner,
+                        command: command,
+                        bounds: CGRect(
+                            x: origin.x,
+                            y: origin.y - ascent,
+                            width: runWidth,
+                            height: ascent + descent
+                        ),
+                        separator: separator,
+                        selectable: visible && box.usedUserSelect != .none,
+                        isVisible: visible,
+                        isHyphen: false,
+                        underlay: 0,
+                        styleSource: box
+                    )
+                )
+                if visible { separator = .none }
+                container.lines.append(command)
+            }
+            curX += run.width
+        }
+    }
+
     private func inlineBaseline(_ box: Box) -> Double {
+        if let ruby = rubyPairs[ObjectIdentifier(box)] { return ruby.baseline }
         let height = box.frame.height
         if let baseline = box.textControlBaseline { return box.margin.top + baseline }
         if box.display == "inline-flex" || box.display == "inline-grid", let first = box.firstBaseline {

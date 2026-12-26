@@ -112,3 +112,12 @@ q::before {
 q::after {
     content: close-quote;
 }
+
+rp {
+    display: none;
+}
+
+rt {
+    font-size: 50%;
+    line-height: 1;
+}
