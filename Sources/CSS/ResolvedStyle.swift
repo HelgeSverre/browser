@@ -767,8 +767,8 @@ extension CSSResolvedStyle {
             """
             align-content align-items animation-direction background-blend-mode column-gap content
             font-feature-settings font-style font-variation-settings font-variant-alternates
-            font-variant-caps font-variant-east-asian font-variant-ligatures font-variant-numeric
-            font-variant-position
+            font-variant-caps font-variant-east-asian font-variant-emoji font-variant-ligatures
+            font-variant-numeric font-variant-position
             justify-content letter-spacing line-height mix-blend-mode overflow-wrap row-gap
             scroll-snap-stop transition-behavior unicode-bidi word-break color-scheme container-type
             """
@@ -832,8 +832,8 @@ extension CSSResolvedStyle {
             ("display", "inline"), ("dominant-baseline", "auto"), ("empty-cells", "show"),
             ("flex-wrap", "nowrap"), ("field-sizing", "fixed"), ("font-family", "serif"),
             ("font-size", "16px"),
-            ("font-synthesis-small-caps", "auto"), ("font-synthesis-style", "auto"),
-            ("font-synthesis-weight", "auto"), ("font-weight", "400"),
+            ("font-synthesis-position", "auto"), ("font-synthesis-small-caps", "auto"),
+            ("font-synthesis-style", "auto"), ("font-synthesis-weight", "auto"), ("font-weight", "400"),
             ("font-width", "100%"), ("line-break", "auto"), ("hyphens", "manual"),
             ("justify-items", "legacy"), ("image-orientation", "from-image"),
             ("list-style-position", "outside"), ("list-style-type", "disc"),

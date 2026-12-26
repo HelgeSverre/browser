@@ -185,14 +185,19 @@ package final class FontCascade {
         primary = (first?.font ?? fallback).font
         primaryMetrics = first?.metrics ?? FontMetricOverrides()
         // Skip per-cluster lookups for the common case of one full ASCII face.
+        let overridesEmoji =
+            fallback.overridesEmojiPresentation
+            || faces.contains { $0.font?.overridesEmojiPresentation == true }
         if let first = faces.isEmpty ? fallback : faces[0].font, first.mixesFonts {
             ascii = nil
         } else if let first = faces.first, (32...126).allSatisfy({ first.covers(Unicode.Scalar($0)) }) {
             ascii = first.font?.font
+        } else if faces.isEmpty, overridesEmoji {
+            ascii = fallback.font
         } else {
             ascii = nil
         }
-        single = faces.isEmpty && !fallback.mixesFonts ? fallback.font : nil
+        single = faces.isEmpty && !fallback.mixesFonts && !overridesEmoji ? fallback.font : nil
     }
 
     func metrics(scale: Double) -> FontMetrics {
@@ -225,6 +230,23 @@ package final class FontCascade {
     /// A possible match suspends the search until its cmap is known. While
     /// waiting, use an already available face without starting other requests.
     private func font(for cluster: Character) -> StyledFont {
+        if StyledFont.isEmojiCapableCluster(cluster) {
+            let scalars = cluster.unicodeScalars
+            let variant = fallback.emojiVariant
+            let wantsEmoji =
+                scalars.contains("\u{FE0F}") || (!scalars.contains("\u{FE0E}") && variant == .emoji)
+            let wantsText =
+                scalars.contains("\u{FE0E}") || (!scalars.contains("\u{FE0F}") && variant == .text)
+            if wantsEmoji || wantsText {
+                if let preferred = faces.first(where: { face in
+                    guard let loaded = face.font, face.matches(cluster) else { return false }
+                    let isColor = CTFontGetSymbolicTraits(loaded.font).contains(.traitColorGlyphs)
+                    return wantsEmoji ? isColor : !isColor
+                })?.font {
+                    return preferred
+                }
+            }
+        }
         guard let match = faces.first(where: { $0.matches(cluster) }) else { return fallback }
         switch match.source {
         case .loaded(let font, _): return font

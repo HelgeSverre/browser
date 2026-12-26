@@ -88,10 +88,37 @@ package struct FontRequest: Hashable {
     }
 }
 
+/// CSS Fonts 4 §6.5 `font-variant-position`.
+package enum FontPositionVariant: String, Hashable, Sendable {
+    case normal
+    case sub
+    case `super`
+
+    init(_ raw: String) {
+        self = Self(rawValue: raw.asciiLowercased) ?? .normal
+    }
+}
+
+/// CSS Fonts 4 §6.11 `font-variant-emoji`.
+package enum FontEmojiVariant: String, Hashable, Sendable {
+    case normal
+    case text
+    case emoji
+    case unicode
+
+    init(_ raw: String) {
+        self = Self(rawValue: raw.asciiLowercased) ?? .normal
+    }
+}
+
 /// The properties that select glyphs or adjust a font once its face is known.
 package struct FontDetails: Hashable {
     /// The keyword of `font-variant-caps`.
     package var capitals = "normal"
+    /// Typed `font-variant-position` (`normal` | `sub` | `super`).
+    package var positionVariant: FontPositionVariant = .normal
+    /// Typed `font-variant-emoji` (`normal` | `text` | `emoji` | `unicode`).
+    package var emojiVariant: FontEmojiVariant = .normal
     /// Default OpenType features implied by `text-rendering`, applied before
     /// `variants` and `features` so explicit font properties override them.
     var renderingDefaults: [CSSFontSetting] = []
@@ -106,6 +133,7 @@ package struct FontDetails: Hashable {
     var synthesizesWeight = true
     var synthesizesStyle = true
     var synthesizesCapitals = true
+    package var synthesizesPosition = true
     var sizeAdjust: CSSFontSizeAdjust? = nil
 
     package init() {}
@@ -116,12 +144,15 @@ package struct FontDetails: Hashable {
             guard let value = style[name] else { continue }
             switch name {
             case "font-variant-caps": capitals = value
+            case "font-variant-position": positionVariant = FontPositionVariant(value)
+            case "font-variant-emoji": emojiVariant = FontEmojiVariant(value)
             case "font-feature-settings": features = CSSFontSetting.parse(value, as: .feature)
             case "font-variation-settings": variations = CSSFontSetting.parse(value, as: .variation)
             case "font-optical-sizing": hasOpticalSizing = value != "none"
             case "font-synthesis-weight": synthesizesWeight = value != "none"
             case "font-synthesis-style": synthesizesStyle = value != "none"
             case "font-synthesis-small-caps": synthesizesCapitals = value != "none"
+            case "font-synthesis-position": synthesizesPosition = value != "none"
             case "font-size-adjust": sizeAdjust = CSSFontSizeAdjust.parse(value)
             case "font-kerning":
                 if value != "auto" {
@@ -190,7 +221,6 @@ package struct FontDetails: Hashable {
         "tabular-nums": ["tnum"], "diagonal-fractions": ["frac"], "stacked-fractions": ["afrc"],
         "ordinal": ["ordn"], "slashed-zero": ["zero"], "jis78": ["jp78"], "jis83": ["jp83"],
         "jis90": ["jp90"], "jis04": ["jp04"], "simplified": ["smpl"], "traditional": ["trad"],
-        "full-width": ["fwid"], "proportional-width": ["pwid"], "ruby": ["ruby"], "sub": ["subs"],
-        "super": ["sups"],
+        "full-width": ["fwid"], "proportional-width": ["pwid"], "ruby": ["ruby"],
     ]
 }

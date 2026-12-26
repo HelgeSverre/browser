@@ -14,6 +14,11 @@ package struct FontSynthesis: Hashable, Sendable {
     /// The size of small capitals as a fraction of the requested size, for a font that is reduced by it and
     /// draws every letter as a capital.
     package var capitalScale: CGFloat?
+    /// The size of synthesized subscript/superscript glyphs as a fraction of the requested size,
+    /// preserving the surrounding line height (CSS Fonts 4 §6.5).
+    package var positionScale: CGFloat?
+    /// Baseline shift in points (positive raises superscript, negative lowers subscript) in Y-up coordinates.
+    package var baselineOffset: CGFloat = 0
     package var disablesKerning = false
 
     package init() {}
@@ -25,7 +30,9 @@ package struct FontSynthesis: Hashable, Sendable {
         return size * (1 / 24 + (1 / 32 - 1 / 24) * progress)
     }
 
-    fileprivate var changesGlyphs: Bool { boldness != 0 || slant != 0 || fallbackSlant != 0 }
+    fileprivate var changesGlyphs: Bool {
+        boldness != 0 || slant != 0 || fallbackSlant != 0 || baselineOffset != 0
+    }
 }
 
 /// Core Text drops unknown descriptor attributes, so the synthesis is attached to the font object. It is
@@ -61,9 +68,10 @@ package func attach(_ synthesis: FontSynthesis, to font: CTFont) -> CTFont {
     return font
 }
 
-/// The height of a line of text above and below its baseline. Small capitals share it with the text around.
+/// The height of a line of text above and below its baseline. Small capitals and synthesized sub/super share it with the text around.
 package func lineExtent(of font: CTFont) -> (ascent: CGFloat, descent: CGFloat) {
-    let scale = fontSynthesis(of: font)?.capitalScale ?? 1
+    let synthesis = fontSynthesis(of: font)
+    let scale = (synthesis?.capitalScale ?? 1) * (synthesis?.positionScale ?? 1)
     return (CTFontGetAscent(font) / scale, CTFontGetDescent(font) / scale)
 }
 
@@ -106,8 +114,9 @@ package struct GlyphStyle: Hashable, Sendable {
 
     package fileprivate(set) var boldness: CGFloat = 0
     package fileprivate(set) var slant: CGFloat = 0
+    package fileprivate(set) var baselineOffset: CGFloat = 0
 
-    package var isPlain: Bool { boldness == 0 && slant == 0 }
+    package var isPlain: Bool { boldness == 0 && slant == 0 && baselineOffset == 0 }
 
     fileprivate init() {}
 
@@ -134,6 +143,7 @@ package struct GlyphStyle: Hashable, Sendable {
 
     private mutating func apply(_ synthesis: FontSynthesis, to font: CTFont) {
         slant = synthesis.slant
+        baselineOffset = synthesis.baselineOffset
         // The colors of a glyph have no outline to thicken.
         if synthesis.boldness != 0, !Self.hasColor(font) { boldness = synthesis.boldness }
     }
@@ -141,17 +151,18 @@ package struct GlyphStyle: Hashable, Sendable {
     /// Conservative bounds, in the Y-up coordinates of the glyph, of what has the given bounds unstyled.
     package func bounds(_ rect: CGRect) -> CGRect {
         guard !isPlain, !rect.isNull, !rect.isEmpty else { return rect }
-        let shifts = [rect.minY * slant, rect.maxY * slant]
-        let left = rect.minX + min(shifts[0], shifts[1])
-        let right = rect.maxX + max(shifts[0], shifts[1])
+        let shifted = rect.offsetBy(dx: 0, dy: baselineOffset)
+        let shifts = [shifted.minY * slant, shifted.maxY * slant]
+        let left = shifted.minX + min(shifts[0], shifts[1])
+        let right = shifted.maxX + max(shifts[0], shifts[1])
         let reach = boldness / 2 * Self.miterLimit
-        return CGRect(x: left, y: rect.minY, width: right - left, height: rect.height)
+        return CGRect(x: left, y: shifted.minY, width: right - left, height: shifted.height)
             .insetBy(dx: -reach, dy: -reach)
     }
 
     /// The outline of a glyph at the origin, in Y-up coordinates.
     package func outline(of glyph: CGGlyph, in font: CTFont) -> CGPath? {
-        var skew = CGAffineTransform(a: 1, b: 0, c: slant, d: 1, tx: 0, ty: 0)
+        var skew = CGAffineTransform(a: 1, b: 0, c: slant, d: 1, tx: 0, ty: baselineOffset)
         guard let path = CTFontCreatePathForGlyph(font, glyph, &skew) else { return nil }
         guard boldness != 0 else { return path }
         let stroke = path.copy(
@@ -195,7 +206,10 @@ package struct GlyphStyle: Hashable, Sendable {
         }
         context.textMatrix = CGAffineTransform(a: 1, b: 0, c: slant, d: 1, tx: 0, ty: 0)
         // The text matrix also applies to the positions, which must not slant.
-        let upright = positions.map { CGPoint(x: $0.x - $0.y * slant, y: $0.y) }
+        let upright = positions.map {
+            let y = $0.y + baselineOffset
+            return CGPoint(x: $0.x - y * slant, y: y)
+        }
         CTFontDrawGlyphs(font, glyphs, upright, glyphs.count, context)
         context.restoreGState()
         context.textMatrix = matrix
@@ -217,6 +231,9 @@ extension GlyphStyle {
         forEachRun(in: line) { _, _, style in
             result.boldness = max(result.boldness, style.boldness)
             if abs(style.slant) > abs(result.slant) { result.slant = style.slant }
+            if abs(style.baselineOffset) > abs(result.baselineOffset) {
+                result.baselineOffset = style.baselineOffset
+            }
         }
         return result
     }
@@ -261,6 +278,7 @@ package func drawingFont(of run: CTRun) -> CTFont {
     var synthesis = FontSynthesis()
     synthesis.boldness = style.boldness
     synthesis.slant = style.slant
+    synthesis.baselineOffset = style.baselineOffset
     return attach(
         synthesis,
         to: CTFontCreateWithFontDescriptor(CTFontCopyFontDescriptor(font), CTFontGetSize(font), nil)

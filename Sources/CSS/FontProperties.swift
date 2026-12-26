@@ -264,6 +264,7 @@ package enum CSSFontVariant {
             ]
         ),
         ("font-variant-position", [["sub", "super"]]),
+        ("font-variant-emoji", [["text", "emoji", "unicode"]]),
     ]
     static let longhands = groups.map(\.name)
 
@@ -388,7 +389,10 @@ package struct CSSFontSizeAdjust: Hashable, Sendable {
 
 /// The properties that select glyphs or adjust a font after its family, size, weight, width and style.
 package enum CSSFontProperties {
-    static let synthesis = ["font-synthesis-weight", "font-synthesis-style", "font-synthesis-small-caps"]
+    static let synthesis = [
+        "font-synthesis-weight", "font-synthesis-style",
+        "font-synthesis-small-caps", "font-synthesis-position",
+    ]
     /// The properties besides the ones it sets that the `font` shorthand resets.
     static let resetByFont = [
         "font-kerning", "font-optical-sizing", "font-feature-settings", "font-variation-settings",
@@ -425,7 +429,7 @@ package enum CSSFontProperties {
             default: return nil
             }
         case "font-optical-sizing", "font-synthesis-weight", "font-synthesis-style",
-            "font-synthesis-small-caps":
+            "font-synthesis-small-caps", "font-synthesis-position":
             return keyword(["auto", "none"])
         case "font-feature-settings": return CSSFontSetting.normalized(text, as: .feature)
         case "font-variation-settings": return CSSFontSetting.normalized(text, as: .variation)
