@@ -172,4 +172,128 @@ struct SVGForeignObjectTests {
         // SVG url(#Swap) maps red -> blue.
         #expect(img.matches(120, 24, [0, 0, 255, 255]))
     }
+
+    @Test(
+        "CSS mask-image, SVG <mask>, mask-mode: luminance, mask-composite, and background-clip: text render inside <foreignObject>"
+    )
+    func cssMaskImageAndBackgroundClipTextInsideForeignObject() throws {
+        let img = try raster(
+            """
+            <defs>
+              <mask id="RightHalf" maskUnits="objectBoundingBox" maskContentUnits="objectBoundingBox">
+                <rect x="0.5" y="0" width="0.5" height="1" fill="white"/>
+              </mask>
+            </defs>
+            <rect width="160" height="60" fill="white"/>
+            <foreignObject x="0" y="0" width="160" height="60">
+              <div xmlns="http://www.w3.org/1999/xhtml" class="grad-mask"></div>
+              <div xmlns="http://www.w3.org/1999/xhtml" class="lum-mask"></div>
+              <div xmlns="http://www.w3.org/1999/xhtml" class="comp-mask"></div>
+              <div xmlns="http://www.w3.org/1999/xhtml" class="svg-mask"></div>
+              <div xmlns="http://www.w3.org/1999/xhtml" class="clip-text">██</div>
+            </foreignObject>
+            """,
+            css: """
+                div { position: absolute; width: 24px; height: 24px; top: 8px; }
+                .grad-mask {
+                  left: 4px; background: rgb(255, 0, 0);
+                  mask-image: linear-gradient(to right, black 50%, transparent 50%);
+                }
+                .lum-mask {
+                  left: 34px; background: rgb(0, 0, 255);
+                  mask-image: linear-gradient(to right, white 50%, black 50%);
+                  mask-mode: luminance;
+                }
+                .comp-mask {
+                  left: 64px; background: rgb(0, 128, 0);
+                  mask-image: linear-gradient(to right, black 75%, transparent 75%),
+                              linear-gradient(to right, transparent 25%, black 25%);
+                  mask-composite: intersect;
+                }
+                .svg-mask {
+                  left: 94px; background: rgb(255, 0, 0);
+                  mask-image: url(#RightHalf);
+                }
+                .clip-text {
+                  left: 124px; width: 32px; height: 32px;
+                  font-size: 24px; line-height: 24px;
+                  background: rgb(255, 0, 0);
+                  color: transparent;
+                  background-clip: text;
+                  -webkit-background-clip: text;
+                }
+                """,
+            size: CGSize(width: 160, height: 60)
+        )
+        // Alpha gradient mask: left half [4..16] is red, right half [16..28] is masked out (white bg).
+        #expect(img.matches(10, 20, [255, 0, 0, 255]))
+        #expect(img.matches(22, 20, [255, 255, 255, 255]))
+
+        // Luminance mask: white left half [34..46] shows blue, black right half [46..58] hides it.
+        #expect(img.matches(40, 20, [0, 0, 255, 255]))
+        #expect(img.matches(52, 20, [255, 255, 255, 255]))
+
+        // Intersect composite: [0..75%] ∩ [25..100%] = middle [25..75%] ([70..82]) shows green; edges hidden.
+        #expect(img.matches(66, 20, [255, 255, 255, 255]))
+        #expect(img.matches(76, 20, [0, 128, 0, 255]))
+        #expect(img.matches(86, 20, [255, 255, 255, 255]))
+
+        // SVG <mask id="RightHalf">: left half [94..106] hidden, right half [106..118] shows red.
+        #expect(img.matches(98, 20, [255, 255, 255, 255]))
+        #expect(img.matches(112, 20, [255, 0, 0, 255]))
+
+        // background-clip: text: red appears inside glyph area, white remains outside glyph bottom margin.
+        var redGlyphPixels = 0
+        for y in 8..<36 {
+            for x in 124..<156 {
+                let p = img[x, y]
+                if p[0] > 200 && p[1] < 80 && p[2] < 80 { redGlyphPixels += 1 }
+            }
+        }
+        #expect(redGlyphPixels > 20)
+        #expect(img.matches(140, 50, [255, 255, 255, 255]))
+    }
+
+    @Test("CSS backdrop-filter filters SVG and HTML content behind elements inside <foreignObject>")
+    func backdropFilterInsideForeignObject() throws {
+        let img = try raster(
+            """
+            <rect x="0" y="0" width="60" height="60" fill="rgb(255, 0, 0)"/>
+            <rect x="60" y="0" width="60" height="60" fill="white"/>
+            <foreignObject x="0" y="0" width="120" height="60">
+              <div xmlns="http://www.w3.org/1999/xhtml" class="invert-svg"></div>
+              <div xmlns="http://www.w3.org/1999/xhtml" class="html-bg-left"></div>
+              <div xmlns="http://www.w3.org/1999/xhtml" class="html-bg-right"></div>
+              <div xmlns="http://www.w3.org/1999/xhtml" class="blur-html"></div>
+            </foreignObject>
+            """,
+            css: """
+                div { position: absolute; }
+                .invert-svg {
+                  left: 10px; top: 10px; width: 40px; height: 40px;
+                  border-radius: 12px;
+                  backdrop-filter: invert(1);
+                }
+                .html-bg-left { left: 60px; top: 0; width: 30px; height: 60px; background: rgb(255, 0, 0); }
+                .html-bg-right { left: 90px; top: 0; width: 30px; height: 60px; background: rgb(0, 0, 255); }
+                .blur-html {
+                  left: 70px; top: 10px; width: 40px; height: 40px;
+                  backdrop-filter: blur(4px);
+                }
+                """,
+            size: CGSize(width: 120, height: 60)
+        )
+        // Center of .invert-svg inverts SVG red -> cyan.
+        #expect(img.matches(30, 30, [0, 255, 255, 255]))
+        // Outside .invert-svg and outside its rounded corner remains original SVG red.
+        #expect(img.matches(4, 30, [255, 0, 0, 255]))
+        #expect(img.matches(11, 11, [255, 0, 0, 255]))
+
+        // Inside .blur-html along the red/blue seam (x=90): red and blue blend into purple (~128, 0, 128).
+        let seam = img[90, 30]
+        #expect(seam[0] > 70 && seam[0] < 190 && seam[2] > 70 && seam[2] < 190 && seam[1] < 20)
+        // Above .blur-html (y=4): unblurred sharp red on left of seam, blue on right.
+        #expect(img.matches(88, 4, [255, 0, 0, 255]))
+        #expect(img.matches(92, 4, [0, 0, 255, 255]))
+    }
 }

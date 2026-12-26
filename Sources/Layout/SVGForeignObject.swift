@@ -234,13 +234,13 @@ private enum SVGDisplayListPlayer {
                     }
                     if !affine.isIdentity { context.concatenate(affine) }
                 }
-                if let clipShape = effects.clipShape {
-                    context.addPath(clipShape.path)
-                    context.clip(using: clipShape.evenOdd ? .evenOdd : .winding)
-                }
                 let blend = SVGRenderer.cgBlendMode(from: effects.blendMode.name)
-                if !effects.filters.isEmpty {
-                    drawFilteredGroup(
+                let needsLayer = effects.opacity < 1 || blend != .normal
+                let needsOffscreen =
+                    !effects.filters.isEmpty || effects.mask != nil || effects.backdrop != nil
+                    || (effects.readsBackdrop && needsLayer)
+                if needsOffscreen {
+                    drawEffectGroup(
                         children,
                         effects: effects,
                         blend: blend,
@@ -248,7 +248,10 @@ private enum SVGDisplayListPlayer {
                         hasImages: &hasImages
                     )
                 } else {
-                    let needsLayer = effects.opacity < 1 || blend != .normal
+                    if let clipShape = effects.clipShape {
+                        context.addPath(clipShape.path)
+                        context.clip(using: clipShape.evenOdd ? .evenOdd : .winding)
+                    }
                     if needsLayer {
                         context.setBlendMode(blend)
                         context.setAlpha(CGFloat(effects.opacity))
@@ -349,19 +352,31 @@ private enum SVGDisplayListPlayer {
 
     private static func drawGradient(_ gradient: Gradient, in rect: CGRect, in context: CGContext) {
         guard gradient.stops.count >= 2,
-            let first = gradient.stops.first?.offset,
-            let last = gradient.stops.last?.offset,
+            let firstStop = gradient.stops.first,
+            let lastStop = gradient.stops.last,
             let space = CGColorSpace(name: CGColorSpace.sRGB)
         else { return }
+        if gradient.conicStartAngle != nil {
+            drawConicGradient(gradient, in: rect, in: context)
+            return
+        }
+        let first = firstStop.offset
+        let last = lastStop.offset
         let span = last - first
-        let colors =
-            gradient.stops.map { stop -> CGColor in
-                let c = stop.color
-                // Gradient stops are stored premultiplied; CGGradient expects straight alpha.
-                let straight = c.w > 0 && c.w < 1 ? Color(c.x / c.w, c.y / c.w, c.z / c.w, c.w) : c
-                return straight.cgColor
-            } as CFArray
-        var locations = gradient.stops.map { span > 0 ? CGFloat(($0.offset - first) / span) : 0 }
+        func straightCGColor(_ c: Color) -> CGColor {
+            // Gradient stops are stored premultiplied; CGGradient expects straight alpha.
+            let straight = c.w > 0 && c.w < 1 ? Color(c.x / c.w, c.y / c.w, c.z / c.w, c.w) : c
+            return straight.cgColor
+        }
+        let colors: CFArray
+        var locations: [CGFloat]
+        if span > 0 {
+            colors = gradient.stops.map { straightCGColor($0.color) } as CFArray
+            locations = gradient.stops.map { CGFloat(($0.offset - first) / span) }
+        } else {
+            colors = [straightCGColor(firstStop.color), straightCGColor(lastStop.color)] as CFArray
+            locations = [0, 1]
+        }
         guard let cgGradient = CGGradient(colorsSpace: space, colors: colors, locations: &locations) else {
             return
         }
@@ -369,25 +384,18 @@ private enum SVGDisplayListPlayer {
         context.clip(to: rect)
         let origin = CGPoint(x: rect.minX + gradient.origin.x, y: rect.minY + gradient.origin.y)
         if let direction = gradient.direction {
-            let start =
-                span > 0
-                ? CGPoint(x: origin.x + direction.x * first, y: origin.y + direction.y * first)
-                : origin
-            let end =
-                span > 0
-                ? CGPoint(x: origin.x + direction.x * last, y: origin.y + direction.y * last)
-                : CGPoint(x: origin.x + direction.x, y: origin.y + direction.y)
+            let start = CGPoint(x: origin.x + direction.x * first, y: origin.y + direction.y * first)
+            let endOffset = span > 0 ? last : first + 1e-3
+            let end = CGPoint(x: origin.x + direction.x * endOffset, y: origin.y + direction.y * endOffset)
             context.drawLinearGradient(
                 cgGradient,
                 start: start,
                 end: end,
                 options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
             )
-        } else if gradient.conicStartAngle != nil {
-            drawConicGradient(gradient, in: rect, in: context)
         } else {
             let startRadius = max(0, first)
-            let endRadius = max(startRadius, last)
+            let endRadius = span > 0 ? max(startRadius, last) : startRadius + 1e-3
             if gradient.aspectRatio != 1 {
                 context.translateBy(x: origin.x, y: origin.y)
                 context.scaleBy(x: gradient.aspectRatio, y: 1)
@@ -703,7 +711,7 @@ private enum SVGDisplayListPlayer {
         drawImage(image, in: grid.cssBounds, sampling: .auto, tiled: false, in: context)
     }
 
-    private static func drawFilteredGroup(
+    private static func drawEffectGroup(
         _ children: [DrawCommand],
         effects: GroupEffects,
         blend: CGBlendMode,
@@ -711,10 +719,13 @@ private enum SVGDisplayListPlayer {
         hasImages: inout Bool
     ) {
         let clipRect = context.boundingBoxOfClipPath
-        let contentBounds = DrawCommand.paintBounds(of: children) ?? effects.localBounds
+        var combinedBounds = DrawCommand.paintBounds(of: children) ?? effects.localBounds
+        if let backdropArea = effects.backdrop?.area, isFiniteRect(backdropArea) {
+            combinedBounds = combinedBounds.map { $0.union(backdropArea) } ?? backdropArea
+        }
         let baseBounds: CGRect
-        if let contentBounds, isFiniteRect(contentBounds) {
-            baseBounds = contentBounds
+        if let combinedBounds, isFiniteRect(combinedBounds) {
+            baseBounds = combinedBounds
         } else if effects.generatesPixelsWithoutInput, isFiniteRect(clipRect) {
             baseBounds = clipRect
         } else {
@@ -755,6 +766,16 @@ private enum SVGDisplayListPlayer {
                 }
             }
         }
+        if !effects.hasSpatialFilters {
+            if let mask = effects.mask {
+                expanded = expanded.intersection(mask.bounds).intersection(mask.clip)
+                guard isFiniteRect(expanded) else { return }
+            }
+            if let clipShape = effects.clipShape {
+                expanded = expanded.intersection(clipShape.path.boundingBoxOfPath)
+                guard isFiniteRect(expanded) else { return }
+            }
+        }
         if isFiniteRect(clipRect) {
             let safeClip = clipRect.insetBy(dx: -min(expanded.width, 256), dy: -min(expanded.height, 256))
             if isFiniteRect(safeClip) {
@@ -763,13 +784,22 @@ private enum SVGDisplayListPlayer {
             }
         }
 
-        guard let grid = rasterGrid(for: expanded, preferredScale: effectivePixelScale(in: context)),
+        let preferredScale = effectivePixelScale(in: context)
+        guard let grid = rasterGrid(for: expanded, preferredScale: preferredScale),
             let space = CGColorSpace(name: CGColorSpace.sRGB)
         else { return }
         let s = grid.scale
         let width = grid.width
         let height = grid.height
         let count = width * height
+
+        // Filter Effects 2 §2: capture and filter the pixels behind `backdrop.area` before painting children.
+        let filteredBackdrop: (image: CGImage, cssBounds: CGRect, area: CGRect, radii: CornerRadii)?
+        if let backdrop = effects.backdrop, isFiniteRect(backdrop.area) {
+            filteredBackdrop = rasterizeBackdrop(backdrop, in: context, preferredScale: preferredScale)
+        } else {
+            filteredBackdrop = nil
+        }
 
         var bytes = [SIMD4<UInt8>](repeating: .zero, count: count)
         let drew = bytes.withUnsafeMutableBytes { raw -> Bool in
@@ -788,6 +818,19 @@ private enum SVGDisplayListPlayer {
             offscreen.scaleBy(x: 1, y: -1)
             offscreen.translateBy(x: -grid.pixelBounds.minX, y: -grid.pixelBounds.minY)
             offscreen.scaleBy(x: s, y: s)
+            if let backdrop = filteredBackdrop {
+                offscreen.saveGState()
+                offscreen.addPath(backdrop.radii.path(in: backdrop.area))
+                offscreen.clip()
+                drawImage(
+                    backdrop.image,
+                    in: backdrop.cssBounds,
+                    sampling: .auto,
+                    tiled: false,
+                    in: offscreen
+                )
+                offscreen.restoreGState()
+            }
             draw(children, in: offscreen, hasImages: &hasImages)
             offscreen.flush()
             return true
@@ -796,15 +839,76 @@ private enum SVGDisplayListPlayer {
 
         let inv255: Float = 1.0 / 255.0
         var buffer = bytes.map { SIMD4<Float>($0) * inv255 }
-        var scratch = [SIMD4<Float>](repeating: .zero, count: count)
         let referenceBox = CGRect(
             x: baseBounds.minX * s,
             y: baseBounds.minY * s,
             width: baseBounds.width * s,
             height: baseBounds.height * s
         )
+        if !effects.filters.isEmpty {
+            applyFilterOperations(
+                effects.filters,
+                to: &buffer,
+                width: width,
+                height: height,
+                pixelBounds: grid.pixelBounds,
+                referenceBox: referenceBox,
+                scale: s,
+                mirrorsEdges: false
+            )
+        }
 
-        for operation in effects.filters {
+        if let mask = effects.mask {
+            let maskAlpha = rasterizeGroupMask(
+                mask,
+                pixelBounds: grid.pixelBounds,
+                width: width,
+                height: height,
+                scale: s,
+                hasImages: &hasImages
+            )
+            if maskAlpha.count == count {
+                for i in 0..<count {
+                    buffer[i] *= Float(maskAlpha[i]) * inv255
+                }
+            }
+        }
+
+        var outBytes = Data(count: count * 4)
+        outBytes.withUnsafeMutableBytes { (raw: UnsafeMutableRawBufferPointer) in
+            let out = raw.bindMemory(to: SIMD4<UInt8>.self)
+            for i in 0..<count {
+                let scaled = simd_clamp(buffer[i] * 255, .zero, SIMD4(repeating: 255))
+                    .rounded(.toNearestOrAwayFromZero)
+                out[i] = SIMD4<UInt8>(scaled)
+            }
+        }
+        guard let image = makeImage(bytes: outBytes, width: width, height: height) else { return }
+        context.saveGState()
+        if let clipShape = effects.clipShape {
+            context.addPath(clipShape.path)
+            context.clip(using: clipShape.evenOdd ? .evenOdd : .winding)
+        }
+        context.setBlendMode(blend)
+        context.setAlpha(CGFloat(effects.opacity))
+        drawImage(image, in: grid.cssBounds, sampling: .auto, tiled: false, in: context)
+        context.restoreGState()
+    }
+
+    private static func applyFilterOperations(
+        _ filters: [FilterOperation],
+        to buffer: inout [SIMD4<Float>],
+        width: Int,
+        height: Int,
+        pixelBounds: CGRect,
+        referenceBox: CGRect,
+        scale: Double,
+        mirrorsEdges: Bool
+    ) {
+        let count = width * height
+        guard count > 0, buffer.count == count else { return }
+        var scratch = [SIMD4<Float>](repeating: .zero, count: count)
+        for operation in filters {
             switch operation {
             case .colorMatrix(let matrix):
                 for i in 0..<count where buffer[i].w > 0 {
@@ -814,9 +918,16 @@ private enum SVGDisplayListPlayer {
                 }
 
             case .blur(let radius) where radius > 0 && radius.isFinite:
-                let sigma = min(radius * s, Double(max(width, height)) * 2)
+                let sigma = min(radius * scale, Double(max(width, height)) * 2)
                 if sigma > 0 {
-                    blurRGBA(&buffer, scratch: &scratch, width: width, height: height, sigma: sigma)
+                    blurRGBA(
+                        &buffer,
+                        scratch: &scratch,
+                        width: width,
+                        height: height,
+                        sigma: sigma,
+                        mirrorsEdges: mirrorsEdges
+                    )
                 }
 
             case .blur:
@@ -835,7 +946,7 @@ private enum SVGDisplayListPlayer {
                         scratch: &scratch,
                         width: width,
                         height: height,
-                        scale: s
+                        scale: scale
                     )
                 }
 
@@ -844,13 +955,85 @@ private enum SVGDisplayListPlayer {
                     buffer: &buffer,
                     width: width,
                     height: height,
-                    surfaceBounds: grid.pixelBounds,
+                    surfaceBounds: pixelBounds,
                     referenceBox: referenceBox,
                     userOrigin: referenceBox.origin,
-                    scale: s
+                    scale: scale
                 )
             }
         }
+    }
+
+    private static func rasterizeBackdrop(
+        _ backdrop: BackdropFilter,
+        in context: CGContext,
+        preferredScale: Double
+    ) -> (image: CGImage, cssBounds: CGRect, area: CGRect, radii: CornerRadii)? {
+        let ctm = context.ctm
+        let det = ctm.a * ctm.d - ctm.b * ctm.c
+        guard abs(det) > 1e-12, det.isFinite,
+            context.width > 0, context.height > 0,
+            let grid = rasterGrid(for: backdrop.area, preferredScale: preferredScale),
+            let space = CGColorSpace(name: CGColorSpace.sRGB)
+        else { return nil }
+        let invCtm = ctm.inverted()
+        guard invCtm.a.isFinite, invCtm.b.isFinite, invCtm.c.isFinite,
+            invCtm.d.isFinite, invCtm.tx.isFinite, invCtm.ty.isFinite
+        else { return nil }
+
+        context.flush()
+        guard let snapshot = context.makeImage() else { return nil }
+
+        let s = grid.scale
+        let width = grid.width
+        let height = grid.height
+        let count = width * height
+        var bytes = [SIMD4<UInt8>](repeating: .zero, count: count)
+        let sampled = bytes.withUnsafeMutableBytes { raw -> Bool in
+            guard
+                let offscreen = CGContext(
+                    data: raw.baseAddress,
+                    width: width,
+                    height: height,
+                    bitsPerComponent: 8,
+                    bytesPerRow: width * 4,
+                    space: space,
+                    bitmapInfo: rgbaBitmapInfo.rawValue
+                )
+            else { return false }
+            offscreen.translateBy(x: 0, y: CGFloat(height))
+            offscreen.scaleBy(x: 1, y: -1)
+            offscreen.translateBy(x: -grid.pixelBounds.minX, y: -grid.pixelBounds.minY)
+            offscreen.scaleBy(x: s, y: s)
+            offscreen.concatenate(invCtm)
+            offscreen.interpolationQuality = .high
+            offscreen.draw(
+                snapshot,
+                in: CGRect(x: 0, y: 0, width: context.width, height: context.height)
+            )
+            offscreen.flush()
+            return true
+        }
+        guard sampled else { return nil }
+
+        let inv255: Float = 1.0 / 255.0
+        var buffer = bytes.map { SIMD4<Float>($0) * inv255 }
+        let referenceBox = CGRect(
+            x: backdrop.area.minX * s,
+            y: backdrop.area.minY * s,
+            width: backdrop.area.width * s,
+            height: backdrop.area.height * s
+        )
+        applyFilterOperations(
+            backdrop.filters,
+            to: &buffer,
+            width: width,
+            height: height,
+            pixelBounds: grid.pixelBounds,
+            referenceBox: referenceBox,
+            scale: s,
+            mirrorsEdges: true
+        )
 
         var outBytes = Data(count: count * 4)
         outBytes.withUnsafeMutableBytes { (raw: UnsafeMutableRawBufferPointer) in
@@ -861,12 +1044,125 @@ private enum SVGDisplayListPlayer {
                 out[i] = SIMD4<UInt8>(scaled)
             }
         }
-        guard let image = makeImage(bytes: outBytes, width: width, height: height) else { return }
-        context.saveGState()
-        context.setBlendMode(blend)
-        context.setAlpha(CGFloat(effects.opacity))
-        drawImage(image, in: grid.cssBounds, sampling: .auto, tiled: false, in: context)
-        context.restoreGState()
+        guard let image = makeImage(bytes: outBytes, width: width, height: height) else { return nil }
+        return (image: image, cssBounds: grid.cssBounds, area: backdrop.area, radii: backdrop.radii)
+    }
+
+    private static func rasterizeGroupMask(
+        _ mask: GroupMask,
+        pixelBounds: CGRect,
+        width: Int,
+        height: Int,
+        scale: Double,
+        hasImages: inout Bool
+    ) -> [UInt8] {
+        let count = width * height
+        guard count > 0 else { return [] }
+        guard let layers = mask.layers, !layers.isEmpty else {
+            guard !mask.clip.isNull, !mask.clip.isEmpty, !mask.commands.isEmpty else {
+                return [UInt8](repeating: 0, count: count)
+            }
+            return rasterizeMaskAlpha(
+                mask.clippedCommands,
+                isLuminance: false,
+                pixelBounds: pixelBounds,
+                width: width,
+                height: height,
+                scale: scale,
+                hasImages: &hasImages
+            )
+        }
+        var accumulated = rasterizeMaskAlpha(
+            layers[0].clippedCommands,
+            isLuminance: layers[0].isLuminance,
+            pixelBounds: pixelBounds,
+            width: width,
+            height: height,
+            scale: scale,
+            hasImages: &hasImages
+        )
+        for layer in layers.dropFirst() {
+            let source = rasterizeMaskAlpha(
+                layer.clippedCommands,
+                isLuminance: layer.isLuminance,
+                pixelBounds: pixelBounds,
+                width: width,
+                height: height,
+                scale: scale,
+                hasImages: &hasImages
+            )
+            // CSS Masking 1 §7.10 (`subtract` is Porter-Duff `source-out`).
+            for i in 0..<count {
+                let s = Float(source[i]) / 255
+                let d = Float(accumulated[i]) / 255
+                let out: Float
+                switch layer.composite {
+                case .add:
+                    out = s + d * (1 - s)
+                case .subtract:
+                    out = s * (1 - d)
+                case .intersect:
+                    out = s * d
+                case .exclude:
+                    out = s * (1 - d) + d * (1 - s)
+                }
+                accumulated[i] = UInt8(min(255, max(0, (out * 255).rounded(.toNearestOrAwayFromZero))))
+            }
+        }
+        return accumulated
+    }
+
+    private static func rasterizeMaskAlpha(
+        _ commands: [DrawCommand],
+        isLuminance: Bool,
+        pixelBounds: CGRect,
+        width: Int,
+        height: Int,
+        scale: Double,
+        hasImages: inout Bool
+    ) -> [UInt8] {
+        let count = width * height
+        guard !commands.isEmpty, let space = CGColorSpace(name: CGColorSpace.sRGB) else {
+            return [UInt8](repeating: 0, count: count)
+        }
+        var bytes = [SIMD4<UInt8>](repeating: .zero, count: count)
+        let drew = bytes.withUnsafeMutableBytes { raw -> Bool in
+            guard
+                let offscreen = CGContext(
+                    data: raw.baseAddress,
+                    width: width,
+                    height: height,
+                    bitsPerComponent: 8,
+                    bytesPerRow: width * 4,
+                    space: space,
+                    bitmapInfo: rgbaBitmapInfo.rawValue
+                )
+            else { return false }
+            offscreen.translateBy(x: 0, y: CGFloat(height))
+            offscreen.scaleBy(x: 1, y: -1)
+            offscreen.translateBy(x: -pixelBounds.minX, y: -pixelBounds.minY)
+            offscreen.scaleBy(x: scale, y: scale)
+            draw(commands, in: offscreen, hasImages: &hasImages)
+            offscreen.flush()
+            return true
+        }
+        guard drew else { return [UInt8](repeating: 0, count: count) }
+        if !isLuminance {
+            return bytes.map(\.w)
+        }
+        func linearize(_ channel: Double) -> Double {
+            channel <= 0.04045 ? channel / 12.92 : pow((channel + 0.055) / 1.055, 2.4)
+        }
+        return bytes.map { pixel in
+            let a = pixel.w
+            guard a > 0 else { return 0 }
+            let alpha = Double(a)
+            let r = linearize(Double(pixel.x) / alpha)
+            let g = linearize(Double(pixel.y) / alpha)
+            let b = linearize(Double(pixel.z) / alpha)
+            let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
+            return UInt8(min(255, max(0, (luminance * alpha).rounded(.toNearestOrAwayFromZero))))
+        }
     }
 
     private static func compositeCastShadow(
@@ -938,19 +1234,62 @@ private enum SVGDisplayListPlayer {
             : [(half, half - 1), (half - 1, half), (half, half)]
     }
 
+    private static func mirroredIndex(_ index: Int, count: Int) -> Int {
+        guard count > 1 else { return 0 }
+        let period = 2 * count
+        var wrapped = index % period
+        if wrapped < 0 { wrapped += period }
+        return wrapped < count ? wrapped : period - 1 - wrapped
+    }
+
     private static func blurRGBA(
         _ source: inout [SIMD4<Float>],
         scratch: inout [SIMD4<Float>],
         width: Int,
         height: Int,
-        sigma: Double
+        sigma: Double,
+        mirrorsEdges: Bool = false
     ) {
         if sigma <= directGaussianMaxSigma {
-            gaussianBlur(source: &source, scratch: &scratch, width: width, height: height, sigma: sigma)
+            if !mirrorsEdges {
+                gaussianBlur(source: &source, scratch: &scratch, width: width, height: height, sigma: sigma)
+                return
+            }
+            let weights = gaussianWeights(sigma: sigma)
+            guard weights.count > 1 else { return }
+            let radius = weights.count - 1
+            let w0 = weights[0]
+            for y in 0..<height {
+                let row = y * width
+                for x in 0..<width {
+                    var sum = source[row + x] * w0
+                    for k in 1...radius {
+                        let w = weights[k]
+                        sum += source[row + mirroredIndex(x - k, count: width)] * w
+                        sum += source[row + mirroredIndex(x + k, count: width)] * w
+                    }
+                    scratch[row + x] = sum
+                }
+            }
+            for y in 0..<height {
+                let row = y * width
+                for x in 0..<width {
+                    var sum = scratch[row + x] * w0
+                    for k in 1...radius {
+                        let w = weights[k]
+                        sum += scratch[mirroredIndex(y - k, count: height) * width + x] * w
+                        sum += scratch[mirroredIndex(y + k, count: height) * width + x] * w
+                    }
+                    source[row + x] = sum
+                }
+            }
             return
         }
         let passes = boxWindows(sigma: sigma)
-        let pad = min(passes[1].left + passes[2].left, max(width, height) * 2)
+        let pad =
+            mirrorsEdges
+            ? passes.reduce(0) { $0 + max($1.left, $1.right) }
+            : min(passes[1].left + passes[2].left, max(width, height) * 2)
         var line = [SIMD4<Float>](repeating: .zero, count: max(width, height) + 2 * pad)
         var out = line
         func runLine(count: Int, left: Int, right: Int) {
@@ -968,9 +1307,13 @@ private enum SVGDisplayListPlayer {
         let paddedW = width + 2 * pad
         for y in 0..<height {
             let row = y * width
-            for i in 0..<pad { line[i] = .zero }
+            for i in 0..<pad {
+                line[i] = mirrorsEdges ? source[row + mirroredIndex(i - pad, count: width)] : .zero
+            }
             for x in 0..<width { line[pad + x] = source[row + x] }
-            for i in (pad + width)..<paddedW { line[i] = .zero }
+            for i in (pad + width)..<paddedW {
+                line[i] = mirrorsEdges ? source[row + mirroredIndex(i - pad, count: width)] : .zero
+            }
             for (left, right) in passes {
                 runLine(count: paddedW, left: left, right: right)
                 swap(&line, &out)
@@ -979,9 +1322,13 @@ private enum SVGDisplayListPlayer {
         }
         let paddedH = height + 2 * pad
         for x in 0..<width {
-            for i in 0..<pad { line[i] = .zero }
+            for i in 0..<pad {
+                line[i] = mirrorsEdges ? scratch[mirroredIndex(i - pad, count: height) * width + x] : .zero
+            }
             for y in 0..<height { line[pad + y] = scratch[y * width + x] }
-            for i in (pad + height)..<paddedH { line[i] = .zero }
+            for i in (pad + height)..<paddedH {
+                line[i] = mirrorsEdges ? scratch[mirroredIndex(i - pad, count: height) * width + x] : .zero
+            }
             for (left, right) in passes {
                 runLine(count: paddedH, left: left, right: right)
                 swap(&line, &out)
