@@ -357,7 +357,7 @@ extension Engine {
             if context.bottom > placement.top, child.establishesFormattingContext {
                 origin = layoutBesideFloats(
                     child,
-                    in: context,
+                    in: context.rectangular,
                     height: height,
                     parent: placement,
                     isRTL: isRTL
@@ -436,6 +436,7 @@ extension Engine {
     struct FloatRecord {
         let side: FloatSide
         var marginBox: CGRect
+        var shapeExclusion: FloatShapeExclusion? = nil
     }
 
     enum FloatSide { case left, right }
@@ -512,6 +513,7 @@ extension Engine {
             CGPoint(x: offset.x, y: offset.y + (edge?.top ?? 0))
         }
         private let storage: Storage
+        private let usesShapeExclusion: Bool
         var count: Int { storage.records.count }
         var bottom: Double { storage.bottom - origin.y }
         /// CSS 2 §9.5.1 rule 5: no later float starts above this position.
@@ -519,24 +521,50 @@ extension Engine {
         /// The limit on the lines of the whole formatting context.
         var clamp: LineClamp? { storage.clamp }
 
+        /// A view over the same float context that ignores `shape-outside` contours,
+        /// for float-vs-float placement and BFC avoidance (CSS Shapes 1 §6.1).
+        var rectangular: Self {
+            Self(
+                width: width,
+                offset: offset,
+                edge: edge,
+                storage: storage,
+                usesShapeExclusion: false
+            )
+        }
+
         init(width: Double, clamp: LineClamp? = nil) {
             self.width = width
             offset = .zero
             edge = nil
             storage = Storage(clamp: clamp)
+            usesShapeExclusion = true
         }
 
-        private init(width: Double, offset: CGPoint, edge: BlockParent, storage: Storage) {
+        private init(
+            width: Double,
+            offset: CGPoint,
+            edge: BlockParent?,
+            storage: Storage,
+            usesShapeExclusion: Bool = true
+        ) {
             self.width = width
             self.offset = offset
             self.edge = edge
             self.storage = storage
+            self.usesShapeExclusion = usesShapeExclusion
         }
 
         func nested(at inset: CGPoint, width: Double, placement: BlockParent) -> Self {
             let base = placement.joined == nil ? origin : offset
             let point = CGPoint(x: base.x + inset.x, y: base.y + inset.y)
-            return Self(width: width, offset: point, edge: placement.joined ?? placement, storage: storage)
+            return Self(
+                width: width,
+                offset: point,
+                edge: placement.joined ?? placement,
+                storage: storage,
+                usesShapeExclusion: usesShapeExclusion
+            )
         }
 
         /// The space between the floats at a line, or only between those before the given index.
@@ -545,9 +573,23 @@ extension Engine {
             var left = 0.0
             var right = width
             for record in storage.records.prefix(end) where record.marginBox.intersects(probe) {
-                switch record.side {
-                case .left: left = max(left, record.marginBox.maxX - origin.x)
-                case .right: right = min(right, record.marginBox.minX - origin.x)
+                if usesShapeExclusion, let exclusion = record.shapeExclusion {
+                    guard
+                        let extent = exclusion.horizontalExtent(
+                            yMin: probe.minY,
+                            yMax: probe.maxY,
+                            in: record.marginBox
+                        )
+                    else { continue }
+                    switch record.side {
+                    case .left: left = max(left, extent.upperBound - origin.x)
+                    case .right: right = min(right, extent.lowerBound - origin.x)
+                    }
+                } else {
+                    switch record.side {
+                    case .left: left = max(left, record.marginBox.maxX - origin.x)
+                    case .right: right = min(right, record.marginBox.minX - origin.x)
+                    }
                 }
             }
             return FloatSpan(left: min(width, left), right: max(0, right))
@@ -566,12 +608,22 @@ extension Engine {
         }
 
         func nextBottom(after y: Double) -> Double? {
-            storage.records.lazy.map { $0.marginBox.maxY - origin.y }.filter { $0 > y }.min()
+            storage.records.lazy.map { record in
+                let maxY: Double
+                if usesShapeExclusion, let exclusion = record.shapeExclusion {
+                    maxY = record.marginBox.minY + exclusion.maxLocalY
+                } else {
+                    maxY = record.marginBox.maxY
+                }
+                return maxY - origin.y
+            }.filter { $0 > y }.min()
         }
 
         func add(_ record: FloatRecord) {
             let bounds = record.marginBox.offsetBy(dx: origin.x, dy: origin.y)
-            storage.records.append(FloatRecord(side: record.side, marginBox: bounds))
+            storage.records.append(
+                FloatRecord(side: record.side, marginBox: bounds, shapeExclusion: record.shapeExclusion)
+            )
             storage.bottom = max(storage.bottom, bounds.maxY)
             storage.latestTop = max(storage.latestTop, bounds.minY)
         }
@@ -596,15 +648,22 @@ extension Engine {
         let outerWidth = child.frame.width + margin.horizontal
         var y = context.cleared(max(initialY, context.latestTop), by: clearMode(of: child, isRTL: isRTL))
 
-        var span = context.span(at: y, lineHeight: child.lineHeight)
-        while outerWidth > span.width, span.width < context.width, let next = context.nextBottom(after: y) {
+        var span = context.rectangular.span(at: y, lineHeight: child.lineHeight)
+        while outerWidth > span.width, span.width < context.width,
+            let next = context.rectangular.nextBottom(after: y)
+        {
             y = next
-            span = context.span(at: y, lineHeight: child.lineHeight)
+            span = context.rectangular.span(at: y, lineHeight: child.lineHeight)
         }
         let x = side == .left ? span.left : span.right - outerWidth
         child.frame.origin = CGPoint(x: x + margin.left, y: y + margin.top)
         let marginBox = CGRect(x: x, y: y, width: outerWidth, height: child.frame.height + margin.vertical)
-        context.add(FloatRecord(side: side, marginBox: marginBox))
+        let shapeExclusion = FloatShapeExclusion(
+            box: child,
+            marginBox: marginBox,
+            containingWidth: context.width
+        )
+        context.add(FloatRecord(side: side, marginBox: marginBox, shapeExclusion: shapeExclusion))
     }
 
     func preparedMargin(of child: Box, available: Double) -> Edges {

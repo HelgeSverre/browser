@@ -539,6 +539,15 @@ enum CSSPropertyValue {
         case "clip-path":
             if input.asciiLowercased == "none" { return "none" }
             return CSSClipPath(input)?.text
+        case "shape-outside":
+            if input.asciiLowercased == "none" { return "none" }
+            return CSSShapeOutside(input)?.text
+        case "shape-margin":
+            if input.utf8.contains(0x28) { return mathFunction(input) }
+            guard let value = primitive(input), value.number >= 0 else { return nil }
+            if value.number == 0 && value.unit.isEmpty { return "0px" }
+            guard value.unit == "%" || lengthUnits.contains(value.unit) else { return nil }
+            return serialize(value.number) + value.unit
         case "offset-path", "offset-distance", "offset-rotate", "offset-anchor", "offset-position":
             return CSSMotionPath.normalized(input, for: name)
         case "position":
