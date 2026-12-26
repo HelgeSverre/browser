@@ -202,6 +202,8 @@ extension LayoutEngine {
             paddingBoxOrigin: paddingOrigin,
             containerFrame: CGRect(origin: paddingOrigin, size: box.frame.size),
             portSize: portSize,
+            scrollPadding: box.scrollPadding(in: portSize),
+            writingMode: writingMode,
             snapType: snapType,
             isViewport: false
         )
@@ -248,14 +250,16 @@ extension LayoutEngine {
         } else {
             return proposed
         }
-        guard let snapContainer, snapType.snapsY(writingMode: snapContainer["writing-mode"]) else {
-            return proposed
-        }
+        guard let snapContainer else { return proposed }
+        let writingMode = snapContainer["writing-mode"]
+        guard snapType.snapsY(writingMode: writingMode) else { return proposed }
         let targets = ScrollSnap.collectTargets(
             in: root,
             paddingBoxOrigin: .zero,
             containerFrame: root.frame,
             portSize: viewportSize,
+            scrollPadding: (rootElement ?? snapContainer).scrollPadding(in: viewportSize),
+            writingMode: writingMode,
             snapType: snapType,
             isViewport: true
         )

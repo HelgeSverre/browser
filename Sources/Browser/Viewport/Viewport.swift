@@ -810,7 +810,7 @@ final class Viewport: NSView, NSMenuItemValidation {
                 let previous = scroll
                 if !canceled {
                     scroll(by: outcome.remaining.dy)
-                    if gestureEnded, outcome.remaining.dy != 0 {
+                    if gestureEnded {
                         settleViewportSnap(for: documentID, from: previous)
                     }
                 }
@@ -832,7 +832,7 @@ final class Viewport: NSView, NSMenuItemValidation {
             if changed { revision &+= 1 }
             let previous = scroll
             scroll(by: remaining.dy)
-            if gestureEnded, remaining.dy != 0 {
+            if gestureEnded {
                 settleViewportSnap(for: documentID, from: previous)
             }
             if changed, scroll == previous { requestFrame() }

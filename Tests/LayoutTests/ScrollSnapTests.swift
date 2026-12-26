@@ -293,5 +293,22 @@ struct ScrollSnapTests {
         #expect(layout.snappedViewportScrollOffset(from: 0, proposed: 130, viewportSize: viewportSize) == 200)
         #expect(layout.snappedViewportScrollOffset(from: 0, proposed: 50, viewportSize: viewportSize) == 0)
         #expect(layout.snappedViewportScrollOffset(from: 0, proposed: 999, viewportSize: viewportSize) == 200)
+
+        let (_, paddedLayout) = makeLayout(
+            """
+            <div id="top"></div>
+            <div id="bottom"></div>
+            """,
+            css: """
+                html { scroll-snap-type: y mandatory; scroll-padding-top: 20px }
+                body { margin: 0 }
+                #top, #bottom { height: 200px; scroll-snap-align: start }
+                """
+        )
+        // #bottom starts at y=200; scroll-padding-top=20 -> target=180.
+        #expect(
+            paddedLayout.snappedViewportScrollOffset(from: 0, proposed: 150, viewportSize: viewportSize)
+                == 180
+        )
     }
 }

@@ -179,17 +179,17 @@ enum ScrollSnap {
         paddingBoxOrigin: CGPoint,
         containerFrame: CGRect,
         portSize: CGSize,
+        scrollPadding: Edges,
+        writingMode: String,
         snapType: ScrollSnapType,
         isViewport: Bool
     ) -> (x: [ScrollSnapTarget], y: [ScrollSnapTarget]) {
         guard snapType.isActive, portSize.width > 0 || portSize.height > 0 else { return ([], []) }
-        let writingMode = container["writing-mode"]
         let snapsX = snapType.snapsX(writingMode: writingMode)
         let snapsY = snapType.snapsY(writingMode: writingMode)
         guard snapsX || snapsY else { return ([], []) }
 
-        let padding = container.scrollPadding(in: portSize)
-        let portRect = CGRect(origin: .zero, size: portSize).inset(by: padding)
+        let portRect = CGRect(origin: .zero, size: portSize).inset(by: scrollPadding)
         var xTargets: [ScrollSnapTarget] = []
         var yTargets: [ScrollSnapTarget] = []
 
