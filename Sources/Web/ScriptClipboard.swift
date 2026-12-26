@@ -252,9 +252,9 @@ enum ScriptClipboard {
         }
     }
 
-    static func install(in bridge: ScriptBridge) -> JSObject {
+    static func install(in bridge: ScriptBridge, objectFreeze: Result<JSCallback, Error>? = nil) -> JSObject {
         let context = bridge.context
-        let freeze = context.objectFreeze()
+        let freeze = objectFreeze ?? context.objectFreeze()
 
         // MARK: - ClipboardItem
 
@@ -460,7 +460,7 @@ enum ScriptClipboard {
                     on: clipboardObject,
                     prototype: changeEventPrototype
                 ) { object in
-                    let freezeFunction = try bridge.context.objectFreeze().get()
+                    let freezeFunction = try freeze.get()
                     let typesArray = try bridge.context.makeArray(notice.types.map(JSValue.string))
                     changeTypesSlot[object] = try bridge.context.invoke(
                         freezeFunction,

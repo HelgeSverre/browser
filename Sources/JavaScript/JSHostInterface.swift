@@ -93,6 +93,24 @@ package final class JSHostInterface {
 }
 
 extension JSContext {
+    /// Registers a group of lazy own properties on the global object backed by a shared schema.
+    /// Accessing, checking, deleting, or redefining any key runs `install` once; sibling keys
+    /// installed via `defineOwn` claim their reserved slots, and the triggered key keeps its
+    /// reserved slot order as well.
+    package func defineLazyGlobals(
+        schema: JSLazyPropertySchema,
+        install: @escaping (Int) -> Void
+    ) {
+        globalObject.defineLazyProperties(schema: schema) { [weak self] index in
+            guard let self else { return nil }
+            install(index)
+            let key = schema.keys[index]
+            guard let property = globalObject.storedProperty(.string(key)) else { return nil }
+            globalObject.removeStored(.string(key))
+            return property
+        }
+    }
+
     /// A receiver-aware host method installed on an individual object rather
     /// than an interface prototype. Function.prototype.call and extracted
     /// methods still receive the object they were invoked with.

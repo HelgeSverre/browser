@@ -66,11 +66,52 @@ enum ScriptSubtleCrypto {
 
     // MARK: - Installation
 
+    @discardableResult
+    static func installLazy(
+        in context: JSContext,
+        on cryptoInterface: JSHostInterface,
+        crypto: JSObject
+    ) -> () -> JSObject {
+        let subtleSlot = JSHostSlot("subtle")
+        let ensureInstalled: () -> JSObject = { [weak context, weak crypto] in
+            guard let context, let crypto else {
+                preconditionFailure("Crypto context closed during SubtleCrypto installation")
+            }
+            if case .object(let existing)? = subtleSlot[crypto] { return existing }
+            let subtle = installInterfaces(in: context)
+            subtleSlot[crypto] = .object(subtle)
+            return subtle
+        }
+        cryptoInterface.getter("subtle") { [weak crypto] receiver in
+            guard case .object(let object) = receiver, object === crypto else {
+                throw JSError.type("subtle requires a Crypto receiver")
+            }
+            return .object(ensureInstalled())
+        }
+        return ensureInstalled
+    }
+
     static func install(
         in context: JSContext,
         on cryptoInterface: JSHostInterface,
         crypto: JSObject
     ) {
+        let subtle = installInterfaces(in: context)
+        let subtleSlot = JSHostSlot("subtle")
+        subtleSlot[crypto] = .object(subtle)
+
+        cryptoInterface.getter("subtle") { [weak crypto] receiver in
+            guard case .object(let object) = receiver, object === crypto else {
+                throw JSError.type("subtle requires a Crypto receiver")
+            }
+            guard let value = subtleSlot[object] else {
+                throw JSError.host("Context closed")
+            }
+            return value
+        }
+    }
+
+    private static func installInterfaces(in context: JSContext) -> JSObject {
         let keyPrototype = context.installHostInterface("CryptoKey") { interface in
             interface.getter("type") { receiver in
                 let state = try requireKey(receiver)
@@ -172,18 +213,7 @@ enum ScriptSubtleCrypto {
 
         let subtle = context.makeHostObject(prototype: subtlePrototype)
         subtle.hostState = SubtleCryptoBrand()
-        let subtleSlot = JSHostSlot("subtle")
-        subtleSlot[crypto] = .object(subtle)
-
-        cryptoInterface.getter("subtle") { [weak crypto] receiver in
-            guard case .object(let object) = receiver, object === crypto else {
-                throw JSError.type("subtle requires a Crypto receiver")
-            }
-            guard let value = subtleSlot[object] else {
-                throw JSError.host("Context closed")
-            }
-            return value
-        }
+        return subtle
     }
 
     private static func promiseMethod(

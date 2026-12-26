@@ -32,15 +32,18 @@ enum Navigator: String {
         allowsHighEntropyValues: Bool,
         overrides: NavigatorOverrides? = nil,
         policyAllows: @escaping (String) -> Bool = { _ in true },
+        permissionStateOverride: @escaping (String) -> String? = { _ in nil },
         permissions gate: ScriptPermissionGate? = nil,
+        objectFreeze: Result<JSCallback, Error>? = nil,
         identity: UserAgentIdentity = .current
     ) -> Installed {
         let languages = PreferredLanguages.current
+        let freeze = objectFreeze ?? context.objectFreeze()
         // Use the realm's intrinsic before any script can replace Object.freeze.
         let frozen = Result {
-            let freeze = try context.objectFreeze().get()
+            let freezeFunction = try freeze.get()
             let array = try context.makeArray(languages.map(JSValue.string))
-            return try context.invoke(freeze, arguments: [array])
+            return try context.invoke(freezeFunction, arguments: [array])
         }
 
         var installed: Installed!
@@ -81,9 +84,9 @@ enum Navigator: String {
             attribute("language") { .string(overrides?.languages?.first ?? languages[0]) }
             attribute("languages") { [weak context] in
                 if let custom = overrides?.languages, let context {
-                    let freeze = try context.objectFreeze().get()
+                    let freezeFunction = try freeze.get()
                     let array = try context.makeArray(custom.map(JSValue.string))
-                    return try context.invoke(freeze, arguments: [array])
+                    return try context.invoke(freezeFunction, arguments: [array])
                 }
                 return try frozen.get()
             }
@@ -93,34 +96,89 @@ enum Navigator: String {
                 .number(Double(max(1, ProcessInfo.processInfo.processorCount)))
             }
             if identity.hasClientHints {
-                let data = NavigatorUAData.install(
-                    identity,
-                    in: context,
-                    timers: timers,
-                    allowsHighEntropyValues: allowsHighEntropyValues
-                )
-                if isSecureContext { attribute("userAgentData") { try data.get() } }
+                var uaData: Result<JSValue, Error>?
+                let ensureUAData: () -> Result<JSValue, Error> = { [weak context, weak timers] in
+                    if let uaData { return uaData }
+                    guard let context, let timers else {
+                        return .failure(JSError.host("Context closed"))
+                    }
+                    let installed = NavigatorUAData.install(
+                        identity,
+                        in: context,
+                        timers: timers,
+                        allowsHighEntropyValues: allowsHighEntropyValues
+                    )
+                    uaData = installed
+                    return installed
+                }
+                context.defineLazyGlobals(schema: LazyWebAPIs.navigatorUAData) { _ in
+                    _ = ensureUAData()
+                }
+                if isSecureContext { attribute("userAgentData") { try ensureUAData().get() } }
             }
-            let permissions = ScriptPermissions.install(
-                in: context,
-                events: events,
-                policyAllows: policyAllows,
-                host: self == .window ? gate : nil
-            )
-            attribute("permissions") { .object(permissions) }
-            if isSecureContext {
-                attribute("deviceMemory") { .number(ClientHintPreferences.deviceMemory) }
-                let locks = ScriptLocks.install(in: context, events: events, timers: timers)
-                attribute("locks") { .object(locks) }
-                let storage = ScriptStorageManager.install(
+            var permissionsObject: JSObject?
+            let ensurePermissions: () -> JSObject = { [weak context, weak events] in
+                if let permissionsObject { return permissionsObject }
+                guard let context, let events else {
+                    preconditionFailure("Context closed during Permissions installation")
+                }
+                let installed = ScriptPermissions.install(
                     in: context,
                     events: events,
-                    isWindow: self == .window
+                    policyAllows: policyAllows,
+                    stateOverride: permissionStateOverride,
+                    host: self == .window ? gate : nil
                 )
-                attribute("storage") { .object(storage) }
+                permissionsObject = installed
+                return installed
             }
-            let mediaCapabilities = ScriptMediaCapabilities.install(in: context)
-            attribute("mediaCapabilities") { .object(mediaCapabilities) }
+            context.defineLazyGlobals(schema: LazyWebAPIs.permissions) { _ in _ = ensurePermissions() }
+            attribute("permissions") { .object(ensurePermissions()) }
+            if isSecureContext {
+                attribute("deviceMemory") { .number(ClientHintPreferences.deviceMemory) }
+                var locksObject: JSObject?
+                let ensureLocks: () -> JSObject = { [weak context, weak events, weak timers] in
+                    if let locksObject { return locksObject }
+                    guard let context, let events, let timers else {
+                        preconditionFailure("Context closed during LockManager installation")
+                    }
+                    let installed = ScriptLocks.install(in: context, events: events, timers: timers)
+                    locksObject = installed
+                    return installed
+                }
+                context.defineLazyGlobals(schema: LazyWebAPIs.locks) { _ in _ = ensureLocks() }
+                attribute("locks") { .object(ensureLocks()) }
+                var storageObject: JSObject?
+                let ensureStorage: () -> JSObject = { [weak context, weak events] in
+                    if let storageObject { return storageObject }
+                    guard let context, let events else {
+                        preconditionFailure("Context closed during StorageManager installation")
+                    }
+                    let installed = ScriptStorageManager.install(
+                        in: context,
+                        events: events,
+                        isWindow: self == .window
+                    )
+                    storageObject = installed
+                    return installed
+                }
+                context.defineLazyGlobals(schema: LazyWebAPIs.storageManager) { _ in _ = ensureStorage() }
+                attribute("storage") { .object(ensureStorage()) }
+            }
+            var mediaCapabilitiesObject: JSObject?
+            let ensureMediaCapabilities: () -> JSObject = { [weak context] in
+                if let mediaCapabilitiesObject { return mediaCapabilitiesObject }
+                guard let context else {
+                    preconditionFailure("Context closed during MediaCapabilities installation")
+                }
+                let installed = ScriptMediaCapabilities.install(in: context)
+                mediaCapabilitiesObject = installed
+                return installed
+            }
+            context.defineLazyGlobals(schema: LazyWebAPIs.mediaCapabilities) { _ in
+                _ = ensureMediaCapabilities()
+            }
+            attribute("mediaCapabilities") { .object(ensureMediaCapabilities()) }
             guard self == .window else { return }
             attribute("productSub") { .string(NavigatorMode(userAgent()).productSub) }
             attribute("vendor") { .string(NavigatorMode(userAgent()).vendor) }
@@ -134,16 +192,36 @@ enum Navigator: String {
             attribute("maxTouchPoints") { .number(0) }
             attribute("pdfViewerEnabled") { .boolean(false) }
             method("javaEnabled") { _ in .boolean(false) }
-            let (plugins, mimeTypes) = Self.installPluginInterfaces(in: context)
-            attribute("plugins") { .object(plugins) }
-            attribute("mimeTypes") { .object(mimeTypes) }
-            let geolocation = Self.installGeolocationInterfaces(
-                in: context,
-                timers: timers,
-                overrides: overrides,
-                permissions: gate
-            )
-            attribute("geolocation") { .object(geolocation) }
+            var pluginCollections: (JSObject, JSObject)?
+            let ensurePlugins: () -> (JSObject, JSObject) = { [weak context] in
+                if let pluginCollections { return pluginCollections }
+                guard let context else {
+                    preconditionFailure("Context closed during Plugin installation")
+                }
+                let installed = Self.installPluginInterfaces(in: context)
+                pluginCollections = installed
+                return installed
+            }
+            context.defineLazyGlobals(schema: LazyWebAPIs.plugins) { _ in _ = ensurePlugins() }
+            attribute("plugins") { .object(ensurePlugins().0) }
+            attribute("mimeTypes") { .object(ensurePlugins().1) }
+            var geolocationObject: JSObject?
+            let ensureGeolocation: () -> JSObject = { [weak context, weak timers] in
+                if let geolocationObject { return geolocationObject }
+                guard let context, let timers else {
+                    preconditionFailure("Context closed during Geolocation installation")
+                }
+                let installed = Self.installGeolocationInterfaces(
+                    in: context,
+                    timers: timers,
+                    overrides: overrides,
+                    permissions: gate
+                )
+                geolocationObject = installed
+                return installed
+            }
+            context.defineLazyGlobals(schema: LazyWebAPIs.geolocation) { _ in _ = ensureGeolocation() }
+            attribute("geolocation") { .object(ensureGeolocation()) }
             // [Replaceable] shadows only the global property; window.navigator keeps the interface object.
             context.globalObject.defineThrowingAccessor(
                 "clientInformation",
@@ -151,22 +229,36 @@ enum Navigator: String {
                 setter: { [weak context] value in context?.setGlobal("clientInformation", value: value) }
             )
             guard let activation else { return }
-            _ = context.installHostInterface("UserActivation") { interface in
-                let state = context.makeHostObject(prototype: interface.prototype)
-                attribute("userActivation") { .object(state) }
-                func flag(_ name: String, _ value: @escaping () -> Bool) {
-                    interface.getter(name) { [weak state] receiver in
-                        guard case .object(let target) = receiver, target === state else {
-                            throw JSError.type(
-                                "UserActivation.\(name) requires a UserActivation receiver"
-                            )
-                        }
-                        return .boolean(value())
-                    }
+            var userActivationObject: JSObject?
+            let ensureUserActivation: () -> JSObject = { [weak context, weak timers] in
+                if let userActivationObject { return userActivationObject }
+                guard let context, let timers else {
+                    preconditionFailure("Context closed during UserActivation installation")
                 }
-                flag("hasBeenActive") { activation.hasBeenActive }
-                flag("isActive") { [now = timers.now] in activation.isActive(at: now()) }
+                var created: JSObject!
+                _ = context.installHostInterface("UserActivation") { interface in
+                    let state = context.makeHostObject(prototype: interface.prototype)
+                    created = state
+                    func flag(_ name: String, _ value: @escaping () -> Bool) {
+                        interface.getter(name) { [weak state] receiver in
+                            guard case .object(let target) = receiver, target === state else {
+                                throw JSError.type(
+                                    "UserActivation.\(name) requires a UserActivation receiver"
+                                )
+                            }
+                            return .boolean(value())
+                        }
+                    }
+                    flag("hasBeenActive") { activation.hasBeenActive }
+                    flag("isActive") { [now = timers.now] in activation.isActive(at: now()) }
+                }
+                userActivationObject = created
+                return created
             }
+            context.defineLazyGlobals(schema: LazyWebAPIs.userActivation) { _ in
+                _ = ensureUserActivation()
+            }
+            attribute("userActivation") { .object(ensureUserActivation()) }
         }
         return installed
     }

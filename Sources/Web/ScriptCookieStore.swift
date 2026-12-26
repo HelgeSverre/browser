@@ -8,9 +8,9 @@ import Networking
 enum ScriptCookieStore {
     private static let allowedSameSite: Set<String> = ["strict", "lax", "none"]
 
-    static func install(in bridge: ScriptBridge) {
+    static func install(in bridge: ScriptBridge, objectFreeze: Result<JSCallback, Error>? = nil) {
         let context = bridge.context
-        let freeze = context.objectFreeze()
+        let freeze = objectFreeze ?? context.objectFreeze()
         let changedSlot = JSHostSlot("changed")
         let deletedSlot = JSHostSlot("deleted")
 
