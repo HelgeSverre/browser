@@ -529,4 +529,114 @@ struct DefaultStyleTests {
             }
         )
     }
+
+    @Test func formControlsAdaptToDarkColorSchemeAndKeepAuthorOverrides() throws {
+        func findBoxes(_ html: String, css: String = "") -> [String: Box] {
+            let document = HTMLParser.parse("<!doctype html>" + html)
+            let layout = LayoutEngine(
+                document,
+                css: css,
+                viewport: CGSize(width: 400, height: 300),
+                images: [:],
+                fonts: [:]
+            )
+            var found: [String: Box] = [:]
+            func visit(_ box: Box) {
+                if let id = box.node["id"] { found[id] = box }
+                box.children.forEach(visit)
+            }
+            visit(layout.root)
+            return found
+        }
+
+        let html = """
+            <div class="scheme">
+              <input id="text" type="text" value="hi">
+              <button id="btn">Go</button>
+              <select id="sel"><option>A</option></select>
+              <input id="chk" type="checkbox">
+              <input id="rng" type="range" value="50">
+              <progress id="prog" value="0.5"></progress>
+              <meter id="mtr" value="0.5"></meter>
+              <input id="ovr" type="text" style="background-color: rgb(10, 20, 30); color: rgb(200, 100, 50)">
+              <input id="chk-ovr" type="checkbox" checked style="accent-color: rgb(255, 0, 128)">
+            </div>
+            """
+        let light = findBoxes(html, css: ".scheme { color-scheme: light }")
+        let dark = findBoxes(html, css: ".scheme { color-scheme: dark }")
+
+        let lightText = try #require(light["text"])
+        let darkText = try #require(dark["text"])
+        #expect(lightText.backgroundColor == Color(1, 1, 1, 1))
+        #expect(lightText.color == Color(0, 0, 0, 1))
+        #expect(try #require(darkText.backgroundColor).relativeLuminance < 0.1)
+        #expect(darkText.color.relativeLuminance > 0.7)
+
+        let lightBtn = try #require(light["btn"])
+        let darkBtn = try #require(dark["btn"])
+        #expect(try #require(lightBtn.backgroundColor).relativeLuminance > 0.7)
+        #expect(try #require(darkBtn.backgroundColor).relativeLuminance < 0.1)
+        #expect(darkBtn.color.relativeLuminance > 0.7)
+
+        let darkSel = try #require(dark["sel"])
+        #expect(try #require(darkSel.backgroundColor).relativeLuminance < 0.1)
+        #expect(darkSel.color.relativeLuminance > 0.7)
+
+        // Author overrides win over dark UA defaults.
+        let darkOverride = try #require(dark["ovr"])
+        #expect(
+            darkOverride.backgroundColor
+                == Color(10.0 / 255, 20.0 / 255, 30.0 / 255, 1)
+        )
+        #expect(darkOverride.color == Color(200.0 / 255, 100.0 / 255, 50.0 / 255, 1))
+        let darkChkOverride = try #require(dark["chk-ovr"])
+        #expect(darkChkOverride.controlAccent == Color(1, 0, 128.0 / 255, 1))
+
+        // Native widget paint surfaces (checkbox, range, progress, meter) turn dark under color-scheme: dark.
+        let rect = CGRect(x: 0, y: 0, width: 100, height: 20)
+        var checkLight: [DrawCommand] = []
+        var checkDark: [DrawCommand] = []
+        try #require(light["chk"]).paintCheckable(
+            .checkbox,
+            in: CGRect(x: 0, y: 0, width: 14, height: 14),
+            commands: &checkLight
+        )
+        try #require(dark["chk"]).paintCheckable(
+            .checkbox,
+            in: CGRect(x: 0, y: 0, width: 14, height: 14),
+            commands: &checkDark
+        )
+        let lightPaper = checkLight.compactMap { if case .fill(_, let c, _) = $0 { c } else { nil } }.first
+        let darkPaper = checkDark.compactMap { if case .fill(_, let c, _) = $0 { c } else { nil } }.first
+        #expect(try #require(lightPaper) == Color(repeating: 1))
+        #expect(try #require(darkPaper).relativeLuminance < 0.1)
+
+        var rangeDark: [DrawCommand] = []
+        try #require(dark["rng"]).paintRange(in: rect, commands: &rangeDark)
+        let darkRangeTrack = rangeDark.compactMap { if case .fill(_, let c, _) = $0 { c } else { nil } }.first
+        #expect(try #require(darkRangeTrack).relativeLuminance < 0.15)
+
+        var progDark: [DrawCommand] = []
+        try #require(dark["prog"]).paintProgress(in: rect, commands: &progDark)
+        let darkProgTrack = progDark.compactMap { if case .fill(_, let c, _) = $0 { c } else { nil } }.first
+        #expect(try #require(darkProgTrack).relativeLuminance < 0.15)
+
+        var meterDark: [DrawCommand] = []
+        try #require(dark["mtr"]).paintMeter(in: rect, commands: &meterDark)
+        let darkMeterTrack = meterDark.compactMap { if case .fill(_, let c, _) = $0 { c } else { nil } }.first
+        #expect(try #require(darkMeterTrack).relativeLuminance < 0.15)
+
+        // Select indicator updates its cached image when color changes between light and dark.
+        let selectBox = try #require(dark["sel"])
+        let selectControl = try #require(selectBox.select)
+        let lightChevron = selectControl.indicatorCommand(in: rect, color: Color(0, 0, 0, 1), scale: 1)
+        let darkChevron = selectControl.indicatorCommand(in: rect, color: Color(1, 1, 1, 1), scale: 1)
+        if case .image(let lightImg, _, _) = lightChevron,
+            case .image(let darkImg, _, _) = darkChevron
+        {
+            #expect(lightImg !== darkImg)
+        } else {
+            Issue.record("Expected indicator images for select control")
+        }
+    }
 }

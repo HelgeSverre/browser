@@ -5,6 +5,15 @@ import Foundation
 import Graphics
 
 extension Box {
+    /// CSS Color Adjustment 1 §2.2: resolves whether native control chrome uses
+    /// dark-scheme defaults, matching `PaintPass.canvasBaseColor()`.
+    var usesDarkControlScheme: Bool {
+        let schemes = splitWhitespace(self["color-scheme"].lowercased())
+        guard schemes.contains("dark") else { return false }
+        if !schemes.contains("light") { return true }
+        return color.relativeLuminance > 0.35
+    }
+
     // Author sizing on one axis does not establish an aspect ratio for the other.
     var nativeCheckable: Node.CheckableType? {
         guard let type = node.checkableType, self["appearance"] != "none",
@@ -20,11 +29,17 @@ extension Box {
         let rect = CGRect(x: bounds.midX - radius, y: bounds.midY - radius, width: side, height: side)
         let mixed = type == .checkbox && node.inputIndeterminate
         let marked = node.inputChecked || mixed
+        let isDark = usesDarkControlScheme
         let ink =
             node.isDisabledFormControl
-            ? Color(0.75, 0.75, 0.75, 1)
-            : marked ? controlAccent : Color(0.46, 0.46, 0.46, 1)
-        let paper = Color(repeating: 1)
+            ? (isDark ? Color(0.45, 0.45, 0.45, 1) : Color(0.75, 0.75, 0.75, 1))
+            : marked
+                ? controlAccent
+                : (isDark ? Color(0.62, 0.62, 0.62, 1) : Color(0.46, 0.46, 0.46, 1))
+        let paper =
+            isDark
+            ? Color(Float(0x2B) / 255, Float(0x2B) / 255, Float(0x2B) / 255, 1)
+            : Color(repeating: 1)
         let corner = type == .radio ? radius : side / 5
         if type == .checkbox, marked {
             commands.append(.fill(rect, ink, radius: corner))
@@ -79,7 +94,7 @@ extension Box {
 
 extension Color {
     /// WCAG 2.1 relative luminance of an opaque sRGB color in `0...1`.
-    fileprivate var relativeLuminance: Float {
+    var relativeLuminance: Float {
         func linearize(_ channel: Float) -> Float {
             channel <= 0.04045 ? channel / 12.92 : pow((channel + 0.055) / 1.055, 2.4)
         }

@@ -261,6 +261,7 @@ struct RangeControl {
     let geometry: RangeGeometry
     let disabled: Bool
     let accent: Color
+    var isDark = false
 
     func paint(
         nativeAppearance: Bool = true,
@@ -288,8 +289,16 @@ struct RangeControl {
             height: trackHeight
         )
 
-        let defaultTrackColor = disabled ? Color(0.9, 0.9, 0.9, 1) : Color(0.83, 0.83, 0.83, 1)
-        let ink = disabled ? Color(0.62, 0.62, 0.62, 1) : accent
+        let defaultTrackColor =
+            if isDark {
+                disabled ? Color(0.24, 0.24, 0.24, 1) : Color(0.32, 0.32, 0.32, 1)
+            } else {
+                disabled ? Color(0.9, 0.9, 0.9, 1) : Color(0.83, 0.83, 0.83, 1)
+            }
+        let ink =
+            disabled
+            ? (isDark ? Color(0.48, 0.48, 0.48, 1) : Color(0.62, 0.62, 0.62, 1))
+            : accent
         let trackStart = commands.count
         if let trackStyle {
             if track.height > 0 {
@@ -415,8 +424,9 @@ extension Box {
         guard !specified.isEmpty, specified.lowercased() != "auto",
             let accent = parseColor(specified, currentColor: color)
         else { return nil }
-        // Accents on native widgets are opaque. Composite authored alpha over the canvas.
-        let opaque = accent * accent.w + Color(repeating: 1 - accent.w)
+        // Accents on native widgets are opaque. Composite authored alpha over the active canvas.
+        let canvas: Float = usesDarkControlScheme ? Float(0x12) / 255 : 1
+        let opaque = accent * accent.w + Color(repeating: canvas * (1 - accent.w))
         return Color(opaque.x, opaque.y, opaque.z, 1)
     }
 
@@ -442,7 +452,8 @@ extension Box {
             value: node.rangeValue,
             geometry: rangeGeometry(in: bounds),
             disabled: node.isDisabledFormControl,
-            accent: controlAccent
+            accent: controlAccent,
+            isDark: usesDarkControlScheme
         )
         .paint(
             nativeAppearance: native,
@@ -468,10 +479,11 @@ extension Box {
         let radius = track.height / 2
         let defaultTrackRadii = CornerRadii(radius).fitted(to: track.size)
         let barStart = commands.count
+        let trackColor = usesDarkControlScheme ? Color(0.28, 0.28, 0.28, 1) : Color(0.87, 0.87, 0.87, 1)
         if let barStyle {
             _ = barStyle.paintBox(
                 in: track,
-                defaultFill: native ? Color(0.87, 0.87, 0.87, 1) : nil,
+                defaultFill: native ? trackColor : nil,
                 defaultRadii: defaultTrackRadii,
                 viewport: viewport,
                 scale: scale,
@@ -481,7 +493,7 @@ extension Box {
                 commands.isolate(GroupEffects(opacity: barStyle.opacity), from: barStart)
             }
         } else if native {
-            commands.append(.fill(track, Color(0.87, 0.87, 0.87, 1), radius: radius))
+            commands.append(.fill(track, trackColor, radius: radius))
         }
 
         let accent = controlAccent
@@ -543,6 +555,7 @@ extension Box {
     ) {
         guard bounds.width > 0, bounds.height > 0 else { return }
         let disabled = node.isDisabledFormControl
+        let isDark = usesDarkControlScheme
         let native = usesNativeAppearance
         let rightToLeft = self["direction"].lowercased() == "rtl"
         let label = "Choose File"
@@ -554,7 +567,9 @@ extension Box {
         let defaultBorderSide = BorderSide(
             width: 1,
             style: "solid",
-            color: disabled ? Color(0.68, 0.68, 0.68, 1) : Color(0.46, 0.46, 0.46, 1)
+            color: isDark
+                ? (disabled ? Color(0.38, 0.38, 0.38, 1) : Color(0.52, 0.52, 0.52, 1))
+                : (disabled ? Color(0.68, 0.68, 0.68, 1) : Color(0.46, 0.46, 0.46, 1))
         )
         let resolvedBorders = buttonStyle?.borderSides(scale: scale)
         let borderEdges: Edges =
@@ -586,9 +601,14 @@ extension Box {
             height: buttonHeight
         )
         let defaultButtonFill =
-            disabled ? Color(0.96, 0.96, 0.96, 1) : Color(0.94, 0.94, 0.94, 1)
+            if isDark {
+                disabled ? Color(0.20, 0.20, 0.20, 1) : Color(0.23, 0.23, 0.23, 1)
+            } else {
+                disabled ? Color(0.96, 0.96, 0.96, 1) : Color(0.94, 0.94, 0.94, 1)
+            }
         let defaultButtonRadii = CornerRadii(3).fitted(to: buttonRect.size)
-        let defaultTextColor = disabled ? Color(0.55, 0.55, 0.55, 1) : color
+        let defaultTextColor =
+            disabled ? (isDark ? Color(0.56, 0.56, 0.56, 1) : Color(0.55, 0.55, 0.55, 1)) : color
         let buttonTextColor =
             buttonStyle?.style["color"] != nil ? (buttonStyle?.color ?? defaultTextColor) : defaultTextColor
 
@@ -679,7 +699,8 @@ extension Box {
     func paintMeter(in bounds: CGRect, commands: inout [DrawCommand]) {
         guard let track = barTrack(in: bounds) else { return }
         let radius = track.height / 2
-        commands.append(.fill(track, Color(0.87, 0.87, 0.87, 1), radius: radius))
+        let trackColor = usesDarkControlScheme ? Color(0.28, 0.28, 0.28, 1) : Color(0.87, 0.87, 0.87, 1)
+        commands.append(.fill(track, trackColor, radius: radius))
         let meter = MeterState(node: node)
         guard meter.fraction > 0 else { return }
         let ink =
