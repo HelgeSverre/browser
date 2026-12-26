@@ -183,13 +183,15 @@ package struct SVGTextLayout {
     private(set) var glyphs: [Glyph] = []
     /// Effective writing mode of the `<text>` element.
     let writingMode: SVGTextWritingMode
+    private var rootUnicodeBidi: UnicodeBidi = .normal
+    private var baseIsRightToLeft = false
 
     init(_ text: Node, style: ComputedStyle, in fragment: SVGBounds) {
         writingMode = SVGTextWritingMode(style["writing-mode"])
         content = SVGTextContent(text, style: style) { fragment.style(of: $0, inheriting: $1) }
         characters = Array(repeating: Character(), count: content.units.count)
         guard !characters.isEmpty else { return }
-        shape(direction: style["direction"], in: fragment)
+        shape(text: text, style: style, in: fragment)
         position(in: fragment)
         // The other code units of a cluster report the same cell.
         for index in characters.indices.dropFirst() where !characters[index].startsCluster {
@@ -210,11 +212,146 @@ package struct SVGTextLayout {
         }
     }
 
+    private static func effectiveUnicodeBidi(of element: Node, style: ComputedStyle) -> UnicodeBidi {
+        if let cssValue = style["unicode-bidi"], !cssValue.isEmpty {
+            return UnicodeBidi(cssValue)
+        }
+        if let attr = element["unicode-bidi"], !attr.isEmpty {
+            return UnicodeBidi(attr)
+        }
+        return .normal
+    }
+
+    /// UAX #9 directional controls wrapping an element span per CSS Writing Modes 3 §2.2 / SVG 2 §11.6.
+    private static func bidiControls(
+        for element: Node,
+        style: ComputedStyle,
+        isRoot: Bool
+    ) -> (open: [UInt16], close: [UInt16]) {
+        let mode = effectiveUnicodeBidi(of: element, style: style)
+        let rtl = style.directionKind.isRTL
+        if isRoot {
+            switch mode {
+            case .bidiOverride, .isolateOverride:
+                return ([rtl ? 0x202E : 0x202D], [0x202C])
+            case .normal, .embed, .isolate, .plaintext:
+                return ([], [])
+            }
+        }
+        switch mode {
+        case .normal:
+            return ([], [])
+        case .embed:
+            return ([rtl ? 0x202B : 0x202A], [0x202C])
+        case .bidiOverride:
+            return ([rtl ? 0x202E : 0x202D], [0x202C])
+        case .isolate:
+            return ([rtl ? 0x2067 : 0x2066], [0x2069])
+        case .isolateOverride:
+            return ([rtl ? 0x2067 : 0x2066, rtl ? 0x202E : 0x202D], [0x202C, 0x2069])
+        case .plaintext:
+            return ([0x2068], [0x2069])
+        }
+    }
+
+    /// UAX #9 P2–P3 first-strong base direction for `unicode-bidi: plaintext`,
+    /// skipping isolated descendant spans and explicit Unicode isolate sequences.
+    private func firstStrongIsRTL(in range: Range<Int>, excludingIsolatesOf container: Node? = nil) -> Bool {
+        var isolatedRanges: [Range<Int>] = []
+        for (element, elemStyle, elemRange) in content.elements
+        where !elemRange.isEmpty && element !== container && range.lowerBound <= elemRange.lowerBound
+            && elemRange.upperBound <= range.upperBound
+        {
+            switch Self.effectiveUnicodeBidi(of: element, style: elemStyle) {
+            case .isolate, .isolateOverride, .plaintext:
+                isolatedRanges.append(elemRange)
+            case .normal, .embed, .bidiOverride:
+                break
+            }
+        }
+        var isolateDepth = 0
+        var i = range.lowerBound
+        while i < range.upperBound {
+            if let skip = isolatedRanges.first(where: { $0.lowerBound == i }) {
+                i = skip.upperBound
+                continue
+            }
+            let unit = content.units[i]
+            let scalar: Unicode.Scalar?
+            if UTF16.isLeadSurrogate(unit), i + 1 < range.upperBound,
+                UTF16.isTrailSurrogate(content.units[i + 1])
+            {
+                scalar = UTF16.decode(UTF16.EncodedScalar([unit, content.units[i + 1]]))
+                i += 2
+            } else {
+                scalar = Unicode.Scalar(unit)
+                i += 1
+            }
+            guard let scalar else { continue }
+            switch scalar.value {
+            case 0x2066, 0x2067, 0x2068:
+                isolateDepth += 1
+            case 0x2069:
+                if isolateDepth > 0 { isolateDepth -= 1 }
+            default:
+                guard isolateDepth == 0 else { continue }
+                switch Bidi.bidiClass(of: scalar) {
+                case .l: return false
+                case .r, .al: return true
+                default: break
+                }
+            }
+        }
+        return false
+    }
+
     /// Lay out the whole text on one line, as CSS does, before SVG moves any character.
-    private mutating func shape(direction: String?, in fragment: SVGBounds) {
+    private mutating func shape(text root: Node, style rootStyle: ComputedStyle, in fragment: SVGBounds) {
+        rootUnicodeBidi = Self.effectiveUnicodeBidi(of: root, style: rootStyle)
+        if rootUnicodeBidi == .plaintext {
+            baseIsRightToLeft = firstStrongIsRTL(in: 0..<content.units.count, excludingIsolatesOf: root)
+        } else {
+            baseIsRightToLeft = rootStyle.directionKind.isRTL
+        }
+
+        // Collect element-boundary UAX #9 directional controls:
+        // reverse post-order = outer-to-inner for openings; forward post-order = inner-to-outer for closings.
+        var openings = [[UInt16]](repeating: [], count: content.units.count + 1)
+        var closings = [[UInt16]](repeating: [], count: content.units.count + 1)
+        for (element, elemStyle, range) in content.elements.reversed() where !range.isEmpty {
+            let controls = Self.bidiControls(for: element, style: elemStyle, isRoot: element === root)
+            if !controls.open.isEmpty {
+                openings[range.lowerBound].append(contentsOf: controls.open)
+            }
+        }
+        for (element, elemStyle, range) in content.elements where !range.isEmpty {
+            let controls = Self.bidiControls(for: element, style: elemStyle, isRoot: element === root)
+            if !controls.close.isEmpty {
+                closings[range.upperBound].append(contentsOf: controls.close)
+            }
+        }
+
         let attributed = NSMutableAttributedString()
+        var shapedToOriginal: [Int?] = []
+        shapedToOriginal.reserveCapacity(content.units.count)
         var runMetrics: [(letterSpacing: Double, wordSpacing: Double, fontSize: Double)] = []
         runMetrics.reserveCapacity(content.runs.count)
+        var lastFont: CTFont?
+
+        func appendControls(_ units: [UInt16], font: CTFont) {
+            guard !units.isEmpty else { return }
+            let controlString = String(decoding: units, as: UTF16.self)
+            attributed.append(
+                attributedText(
+                    controlString,
+                    font: font,
+                    spacing: TextSpacing(letter: 0, word: 0),
+                    keepsLength: true
+                )
+            )
+            shapedToOriginal.append(contentsOf: repeatElement(nil, count: units.count))
+        }
+
         for run in content.runs {
             let lengths = fragment.lengths(run.style)
             let size = fragment.fontSize(run.style)
@@ -225,9 +362,20 @@ package struct SVGTextLayout {
             let wordSpacing = spacing("word-spacing")
             runMetrics.append((letterSpacing, wordSpacing, size))
             let cascade = Box.cascade(style: run.style, size: size, fonts: fragment.fonts)
+            let controlFont = cascade.primary
+            appendControls(closings[run.range.lowerBound], font: lastFont ?? controlFont)
+            appendControls(openings[run.range.lowerBound], font: controlFont)
+            lastFont = controlFont
             let gaps = TextSpacing(letter: letterSpacing, word: wordSpacing)
+            var originalCursor = run.range.lowerBound
             cascade.forEachRun(in: text(of: run)) { text, font in
-                attributed.append(attributedText(text, font: font, spacing: gaps, keepsLength: true))
+                let segment = attributedText(text, font: font, spacing: gaps, keepsLength: true)
+                attributed.append(segment)
+                let segmentLength = segment.length
+                for offset in 0..<segmentLength {
+                    shapedToOriginal.append(originalCursor + offset)
+                }
+                originalCursor += segmentLength
             }
             let rawBaseline = run.style["dominant-baseline"]
             let effectiveBaseline =
@@ -242,8 +390,10 @@ package struct SVGTextLayout {
                 characters[index].baseline = baseline
             }
         }
-        var base: CTWritingDirection =
-            TextDirection(direction ?? "").isRTL ? .rightToLeft : .leftToRight
+        if let lastFont {
+            appendControls(closings[content.units.count], font: lastFont)
+        }
+        var base: CTWritingDirection = baseIsRightToLeft ? .rightToLeft : .leftToRight
         let paragraph = withUnsafeBytes(of: &base) { bytes in
             var setting = CTParagraphStyleSetting(
                 spec: .baseWritingDirection,
@@ -268,8 +418,11 @@ package struct SVGTextLayout {
             CTRunGetPositions(run, CFRange(), &positions)
             CTRunGetStringIndices(run, CFRange(), &indices)
             let isRightToLeft = CTRunGetStatus(run).contains(.rightToLeft)
-            for ((index, position), id) in zip(zip(indices, positions), ids)
-            where characters.indices.contains(index) {
+            for ((shapedIndex, position), id) in zip(zip(indices, positions), ids) {
+                guard shapedToOriginal.indices.contains(shapedIndex),
+                    let index = shapedToOriginal[shapedIndex],
+                    characters.indices.contains(index)
+                else { continue }
                 glyphs.append(Glyph(id: id, font: font, character: index, offset: position))
                 let isFirst = !characters[index].startsCluster
                 characters[index].startsCluster = true
@@ -599,8 +752,17 @@ package struct SVGTextLayout {
             let clusters = clusters(in: start..<end)
             let (startEdge, endEdge) = edges(of: clusters)
             let first = characters[start]
-            let style = content.runs[styles[start]].style
-            let isRightToLeft = style.directionKind.isRTL
+            let run = content.runs[styles[start]]
+            let style = run.style
+            let chunkBidi = Self.effectiveUnicodeBidi(of: run.element, style: style)
+            let isRightToLeft: Bool
+            if chunkBidi == .plaintext {
+                isRightToLeft = firstStrongIsRTL(in: start..<end, excludingIsolatesOf: run.element)
+            } else if rootUnicodeBidi == .plaintext {
+                isRightToLeft = baseIsRightToLeft
+            } else {
+                isRightToLeft = style.directionKind.isRTL
+            }
             let anchor = SVGTextAnchor(style["text-anchor"])
             let anchored: Double
             switch anchor {
