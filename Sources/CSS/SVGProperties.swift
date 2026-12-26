@@ -1,12 +1,13 @@
 import DOM
 import Foundation
 
-/// SVG 2 §13. Fill, stroke and paint order are inherited, as is the `color-interpolation` of gradients.
+/// SVG 2 §13 and Filter Effects 1 §12. Fill, stroke, paint order, `color-interpolation`,
+/// and `color-interpolation-filters` are inherited presentation properties.
 let svgPaintProperties: Set<String> = [
     "fill", "fill-opacity", "fill-rule", "stroke", "stroke-opacity", "stroke-width",
     "stroke-linecap", "stroke-linejoin", "stroke-miterlimit", "stroke-dasharray",
     "stroke-dashoffset", "paint-order", "marker-start", "marker-mid", "marker-end",
-    "shape-rendering", "color-interpolation",
+    "shape-rendering", "color-interpolation", "color-interpolation-filters",
 ]
 private let svgPresentationProperties = svgPaintProperties.union([
     "color", "display", "visibility", "opacity",
@@ -85,6 +86,7 @@ extension CSSPropertyValue {
             "text-anchor": .keywords(["start", "middle", "end"]),
             "shape-rendering": .keywords(["auto", "optimizespeed", "crispedges", "geometricprecision"]),
             "color-interpolation": .keywords(["auto", "srgb", "linearrgb"]),
+            "color-interpolation-filters": .keywords(["auto", "srgb", "linearrgb"]),
         ]
         for name in ["cx", "cy", "x", "y"] { result[name] = .length(negative: true, keywords: []) }
         let baselines: Set<String> = [

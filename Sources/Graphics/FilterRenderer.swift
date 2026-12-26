@@ -545,7 +545,7 @@ extension SVGFilterGraph {
     ) {
         let count = width * height
         guard count > 0, buffer.count == count else { return }
-        guard !primitives.isEmpty, scale.isFinite, scale > 0 else {
+        guard !steps.isEmpty, scale.isFinite, scale > 0 else {
             for i in 0..<count { buffer[i] = .zero }
             return
         }
@@ -604,30 +604,73 @@ extension SVGFilterGraph {
             return (x0, y0, x1, y1)
         }
 
-        let sourceGraphic = buffer
+        struct FilterBuffer {
+            var pixels: [SIMD4<Float>]
+            var colorSpace: ColorSpace
+        }
+
+        let sourceGraphic = FilterBuffer(pixels: buffer, colorSpace: .sRGB)
+        var cachedSourceGraphicLinear: [SIMD4<Float>]?
         var cachedSourceAlpha: [SIMD4<Float>]?
         func sourceAlpha() -> [SIMD4<Float>] {
             if let cachedSourceAlpha { return cachedSourceAlpha }
-            let alpha = sourceGraphic.map { SIMD4<Float>(0, 0, 0, $0.w) }
+            let alpha = sourceGraphic.pixels.map { SIMD4<Float>(0, 0, 0, $0.w) }
             cachedSourceAlpha = alpha
             return alpha
         }
+        func sourceGraphicPixels(in targetSpace: ColorSpace) -> [SIMD4<Float>] {
+            guard targetSpace == .linearRGB else { return sourceGraphic.pixels }
+            if let cachedSourceGraphicLinear { return cachedSourceGraphicLinear }
+            let converted = convertPremultipliedPixels(
+                sourceGraphic.pixels,
+                from: .sRGB,
+                to: .linearRGB
+            )
+            cachedSourceGraphicLinear = converted
+            return converted
+        }
 
-        var named: [String: [SIMD4<Float>]] = [:]
+        var named: [String: FilterBuffer] = [:]
         var namedBounds: [String: (x0: Int, y0: Int, x1: Int, y1: Int)] = [:]
-        var previous: [SIMD4<Float>]?
+        var previous: FilterBuffer?
         var previousBounds: (x0: Int, y0: Int, x1: Int, y1: Int)?
 
-        func resolve(_ input: Input) -> [SIMD4<Float>] {
+        func resolveRaw(_ input: Input) -> FilterBuffer {
             switch input {
             case .previous:
                 return previous ?? sourceGraphic
             case .sourceGraphic:
                 return sourceGraphic
             case .sourceAlpha:
-                return sourceAlpha()
+                return FilterBuffer(pixels: sourceAlpha(), colorSpace: .sRGB)
             case .named(let key):
                 return named[key] ?? previous ?? sourceGraphic
+            }
+        }
+
+        func resolve(_ input: Input, as targetSpace: ColorSpace) -> [SIMD4<Float>] {
+            switch input {
+            case .sourceAlpha:
+                // SourceAlpha has zero RGB channels, which is identical in sRGB and linearRGB.
+                return sourceAlpha()
+            case .sourceGraphic:
+                return sourceGraphicPixels(in: targetSpace)
+            case .previous:
+                guard let previous else { return sourceGraphicPixels(in: targetSpace) }
+                return convertPremultipliedPixels(
+                    previous.pixels,
+                    from: previous.colorSpace,
+                    to: targetSpace
+                )
+            case .named(let key):
+                guard let resolved = named[key] ?? previous else {
+                    return sourceGraphicPixels(in: targetSpace)
+                }
+                return convertPremultipliedPixels(
+                    resolved.pixels,
+                    from: resolved.colorSpace,
+                    to: targetSpace
+                )
             }
         }
 
@@ -642,18 +685,20 @@ extension SVGFilterGraph {
             }
         }
 
-        for primitive in primitives {
+        for step in steps {
+            let space = step.colorSpace
+            var outputSpace = space
             var output = [SIMD4<Float>](repeating: .zero, count: count)
             let resultName: String?
             var currentBounds = clipBounds(for: nil)
 
-            switch primitive {
+            switch step.primitive {
             case .gaussianBlur(let input, let sx, let sy, let subregion, let result):
                 resultName = result
                 let clip = clipBounds(for: subregion)
                 currentBounds = clip
                 guard clip.x0 < clip.x1 && clip.y0 < clip.y1 else { break }
-                var working = resolve(input)
+                var working = resolve(input, as: space)
                 let sigmaX = clampedSVGBlurSigma(sx * unitX, dimension: width)
                 let sigmaY = clampedSVGBlurSigma(sy * unitY, dimension: height)
                 if sigmaX > 0 || sigmaY > 0 {
@@ -672,7 +717,7 @@ extension SVGFilterGraph {
                 let clip = clipBounds(for: subregion)
                 currentBounds = clip
                 guard clip.x0 < clip.x1 && clip.y0 < clip.y1 else { break }
-                let src = resolve(input)
+                let src = resolve(input, as: space)
                 guard m.count == 20 else {
                     copyRegion(from: src, into: &output, width: width, clip: clip)
                     break
@@ -701,7 +746,7 @@ extension SVGFilterGraph {
                 let clip = clipBounds(for: subregion)
                 currentBounds = clip
                 guard clip.x0 < clip.x1 && clip.y0 < clip.y1 else { break }
-                let src = resolve(input)
+                let src = resolve(input, as: space)
                 let shiftX = dx * unitX
                 let shiftY = dy * unitY
                 guard shiftX.isFinite, shiftY.isFinite else { break }
@@ -730,8 +775,9 @@ extension SVGFilterGraph {
                 let clip = clipBounds(for: subregion)
                 currentBounds = clip
                 guard clip.x0 < clip.x1 && clip.y0 < clip.y1 else { break }
-                let src = resolve(input)
-                let c = simd_clamp(floodColor, .zero, SIMD4(repeating: 1))
+                let src = resolve(input, as: space)
+                let clampedFlood = simd_clamp(floodColor, .zero, SIMD4(repeating: 1))
+                let c = space == .linearRGB ? sRGBToLinearColor(clampedFlood) : clampedFlood
                 let premulFlood = SIMD4<Float>(c.x * c.w, c.y * c.w, c.z * c.w, c.w)
                 var alpha = src.map(\.w)
                 let sigmaX = clampedSVGBlurSigma(sx * unitX, dimension: width)
@@ -774,6 +820,8 @@ extension SVGFilterGraph {
 
             case .flood(let floodColor, let subregion, let result):
                 resultName = result
+                // Filter Effects 1 §9.15 & §12: `color-interpolation-filters` has no effect on `feFlood`.
+                outputSpace = .sRGB
                 let clip = clipBounds(for: subregion)
                 currentBounds = clip
                 guard clip.x0 < clip.x1 && clip.y0 < clip.y1 else { break }
@@ -791,8 +839,8 @@ extension SVGFilterGraph {
                 let clip = clipBounds(for: subregion)
                 currentBounds = clip
                 guard clip.x0 < clip.x1 && clip.y0 < clip.y1 else { break }
-                let in1 = resolve(input1)
-                let in2 = resolve(input2)
+                let in1 = resolve(input1, as: space)
+                let in2 = resolve(input2, as: space)
                 for y in clip.y0..<clip.y1 {
                     let row = y * width
                     for x in clip.x0..<clip.x1 {
@@ -806,8 +854,8 @@ extension SVGFilterGraph {
                 let clip = clipBounds(for: subregion)
                 currentBounds = clip
                 guard clip.x0 < clip.x1 && clip.y0 < clip.y1 else { break }
-                let in1 = resolve(input1)
-                let in2 = resolve(input2)
+                let in1 = resolve(input1, as: space)
+                let in2 = resolve(input2, as: space)
                 for y in clip.y0..<clip.y1 {
                     let row = y * width
                     for x in clip.x0..<clip.x1 {
@@ -822,7 +870,7 @@ extension SVGFilterGraph {
                 currentBounds = clip
                 guard clip.x0 < clip.x1 && clip.y0 < clip.y1 else { break }
                 for nodeInput in inputs {
-                    let layer = resolve(nodeInput)
+                    let layer = resolve(nodeInput, as: space)
                     for y in clip.y0..<clip.y1 {
                         let row = y * width
                         for x in clip.x0..<clip.x1 {
@@ -839,7 +887,7 @@ extension SVGFilterGraph {
                 let clip = clipBounds(for: subregion)
                 currentBounds = clip
                 guard clip.x0 < clip.x1 && clip.y0 < clip.y1 else { break }
-                let src = resolve(input)
+                let src = resolve(input, as: space)
                 let rawRx = radiusX * unitX
                 let rawRy = radiusY * unitY
                 guard rawRx.isFinite, rawRy.isFinite, rawRx > 0 || rawRy > 0 else {
@@ -904,7 +952,8 @@ extension SVGFilterGraph {
                 let clip = clipBounds(for: subregion)
                 currentBounds = clip
                 guard clip.x0 < clip.x1 && clip.y0 < clip.y1 else { break }
-                let src = resolve(input)
+                let src = resolveRaw(input)
+                outputSpace = src.colorSpace
                 let tileBounds = resolveBounds(input)
                 let tileW = tileBounds.x1 - tileBounds.x0
                 let tileH = tileBounds.y1 - tileBounds.y0
@@ -915,12 +964,13 @@ extension SVGFilterGraph {
                     let srcRow = ty * width
                     for x in clip.x0..<clip.x1 {
                         let tx = tileBounds.x0 + (((x - tileBounds.x0) % tileW) + tileW) % tileW
-                        output[row + x] = src[srcRow + tx]
+                        output[row + x] = src.pixels[srcRow + tx]
                     }
                 }
 
             case .image(let source, let preserveAspectRatio, let subregion, let result):
                 resultName = result
+                outputSpace = .sRGB
                 let clip = clipBounds(for: subregion)
                 currentBounds = clip
                 guard clip.x0 < clip.x1 && clip.y0 < clip.y1, let images else { break }
@@ -957,7 +1007,7 @@ extension SVGFilterGraph {
                 let clip = clipBounds(for: subregion)
                 currentBounds = clip
                 guard clip.x0 < clip.x1 && clip.y0 < clip.y1 else { break }
-                let src = resolve(input)
+                let src = resolve(input, as: space)
                 // Cap per-axis kernel order to prevent untrusted inputs from exhausting CPU/memory.
                 guard orderX >= 1, orderY >= 1, orderX <= 256, orderY <= 256,
                     kernel.count == orderX * orderY,
@@ -1054,7 +1104,7 @@ extension SVGFilterGraph {
                 let clip = clipBounds(for: subregion)
                 currentBounds = clip
                 guard clip.x0 < clip.x1 && clip.y0 < clip.y1 else { break }
-                let src = resolve(input)
+                let src = resolve(input, as: space)
                 for y in clip.y0..<clip.y1 {
                     let row = y * width
                     for x in clip.x0..<clip.x1 {
@@ -1237,12 +1287,15 @@ extension SVGFilterGraph {
                 let clip = clipBounds(for: subregion)
                 currentBounds = clip
                 guard clip.x0 < clip.x1 && clip.y0 < clip.y1 else { break }
-                let src1 = resolve(input1)
-                let src2 = resolve(input2)
+                // Filter Effects 1 §9.13: `color-interpolation-filters` applies only to `in2`;
+                // `in` remains in its current color space.
+                let src1 = resolveRaw(input1)
+                outputSpace = src1.colorSpace
+                let src2 = resolve(input2, as: space)
                 let sx = scaleFactor * unitX
                 let sy = scaleFactor * unitY
                 guard sx.isFinite, sy.isFinite, sx != 0 || sy != 0 else {
-                    copyRegion(from: src1, into: &output, width: width, clip: clip)
+                    copyRegion(from: src1.pixels, into: &output, width: width, clip: clip)
                     break
                 }
                 for y in clip.y0..<clip.y1 {
@@ -1258,7 +1311,7 @@ extension SVGFilterGraph {
                             sampleY >= -1, sampleY < Double(height)
                         else { continue }
                         output[row + x] = sampleBilinearRGBA(
-                            src1,
+                            src1.pixels,
                             width: width,
                             height: height,
                             x: sampleX,
@@ -1281,13 +1334,15 @@ extension SVGFilterGraph {
                 currentBounds = clip
                 guard clip.x0 < clip.x1 && clip.y0 < clip.y1 else { break }
                 guard let light else { break }
-                let src = resolve(input)
+                let src = resolveRaw(input).pixels
                 let originX = primitiveUnits == .objectBoundingBox ? referenceBox.minX : userOrigin.x
                 let originY = primitiveUnits == .objectBoundingBox ? referenceBox.minY : userOrigin.y
                 let unitZ =
                     primitiveUnits == .objectBoundingBox
                     ? sqrt((unitX * unitX + unitY * unitY) * 0.5)
                     : scale
+                let effectiveLighting =
+                    space == .linearRGB ? sRGBToLinearColor(lightingColor) : lightingColor
                 evaluateSVGLighting(
                     src: src,
                     output: &output,
@@ -1298,7 +1353,7 @@ extension SVGFilterGraph {
                     origin: CGPoint(x: originX, y: originY),
                     unit: SIMD3(unitX, unitY, unitZ),
                     heightScale: surfaceScale * scale,
-                    lightingColor: lightingColor,
+                    lightingColor: effectiveLighting,
                     light: light,
                     mode: .diffuse(constant: diffuseConstant)
                 )
@@ -1318,13 +1373,15 @@ extension SVGFilterGraph {
                 currentBounds = clip
                 guard clip.x0 < clip.x1 && clip.y0 < clip.y1 else { break }
                 guard let light else { break }
-                let src = resolve(input)
+                let src = resolveRaw(input).pixels
                 let originX = primitiveUnits == .objectBoundingBox ? referenceBox.minX : userOrigin.x
                 let originY = primitiveUnits == .objectBoundingBox ? referenceBox.minY : userOrigin.y
                 let unitZ =
                     primitiveUnits == .objectBoundingBox
                     ? sqrt((unitX * unitX + unitY * unitY) * 0.5)
                     : scale
+                let effectiveLighting =
+                    space == .linearRGB ? sRGBToLinearColor(lightingColor) : lightingColor
                 evaluateSVGLighting(
                     src: src,
                     output: &output,
@@ -1335,22 +1392,79 @@ extension SVGFilterGraph {
                     origin: CGPoint(x: originX, y: originY),
                     unit: SIMD3(unitX, unitY, unitZ),
                     heightScale: surfaceScale * scale,
-                    lightingColor: lightingColor,
+                    lightingColor: effectiveLighting,
                     light: light,
                     mode: .specular(constant: specularConstant, exponent: specularExponent)
                 )
             }
 
-            previous = output
+            let stepBuffer = FilterBuffer(pixels: output, colorSpace: outputSpace)
+            previous = stepBuffer
             previousBounds = currentBounds
             if let resultName, !resultName.isEmpty {
-                named[resultName] = output
+                named[resultName] = stepBuffer
                 namedBounds[resultName] = currentBounds
             }
         }
 
-        buffer = previous ?? [SIMD4<Float>](repeating: .zero, count: count)
+        if let final = previous {
+            buffer = convertPremultipliedPixels(final.pixels, from: final.colorSpace, to: .sRGB)
+        } else {
+            buffer = [SIMD4<Float>](repeating: .zero, count: count)
+        }
     }
+}
+
+/// Filter Effects 1 §12 sRGB EOTF (IEC 61966-2-1).
+@inline(__always)
+private func sRGBToLinearChannel(_ value: Float) -> Float {
+    guard value.isFinite, value > 0 else { return 0 }
+    if value >= 1 { return 1 }
+    return value <= 0.04045 ? value / 12.92 : powf((value + 0.055) / 1.055, 2.4)
+}
+
+/// Inverse sRGB EOTF (IEC 61966-2-1).
+@inline(__always)
+private func linearToSRGBChannel(_ value: Float) -> Float {
+    guard value.isFinite, value > 0 else { return 0 }
+    if value >= 1 { return 1 }
+    return value <= 0.0031308 ? value * 12.92 : 1.055 * powf(value, 1.0 / 2.4) - 0.055
+}
+
+/// Converts an unpremultiplied sRGB CSS color into unpremultiplied linearRGB, preserving alpha.
+@inline(__always)
+private func sRGBToLinearColor(_ color: Color) -> Color {
+    Color(
+        sRGBToLinearChannel(color.x),
+        sRGBToLinearChannel(color.y),
+        sRGBToLinearChannel(color.z),
+        color.w.isFinite ? min(Float(1), max(Float(0), color.w)) : 0
+    )
+}
+
+/// Converts a premultiplied RGBA pixel buffer between sRGB and linearRGB, preserving alpha.
+private func convertPremultipliedPixels(
+    _ pixels: [SIMD4<Float>],
+    from source: SVGFilterGraph.ColorSpace,
+    to destination: SVGFilterGraph.ColorSpace
+) -> [SIMD4<Float>] {
+    guard source != destination else { return pixels }
+    let toLinear = destination == .linearRGB
+    var result = [SIMD4<Float>](repeating: .zero, count: pixels.count)
+    for i in pixels.indices {
+        let p = pixels[i]
+        guard p.w.isFinite, p.w > 0 else { continue }
+        let a = min(Float(1), p.w)
+        let invA = 1 / a
+        let ur = p.x * invA
+        let ug = p.y * invA
+        let ub = p.z * invA
+        let cr = toLinear ? sRGBToLinearChannel(ur) : linearToSRGBChannel(ur)
+        let cg = toLinear ? sRGBToLinearChannel(ug) : linearToSRGBChannel(ug)
+        let cb = toLinear ? sRGBToLinearChannel(ub) : linearToSRGBChannel(ub)
+        result[i] = SIMD4(cr * a, cg * a, cb * a, a)
+    }
+    return result
 }
 
 private func copyRegion(

@@ -2200,4 +2200,125 @@ struct SVGPaintingTests {
         )
         #expect(image.ink == CGRect(x: 0, y: 0, width: 10, height: 10))
     }
+
+    @Test(
+        "SVG filter color-interpolation-filters defaults to linearRGB and switches per filter or primitive",
+        arguments: [
+            ("", "", 188),
+            ("color-interpolation-filters='auto'", "", 188),
+            ("color-interpolation-filters='linearRGB'", "", 188),
+            ("color-interpolation-filters='sRGB'", "", 128),
+            ("style='color-interpolation-filters: sRGB'", "", 128),
+            ("color-interpolation-filters='bogus'", "", 188),
+            ("color-interpolation-filters='sRGB'", "color-interpolation-filters='linearRGB'", 188),
+            ("color-interpolation-filters='sRGB'", "color-interpolation-filters='bogus'", 128),
+            ("color-interpolation-filters='linearRGB'", "color-interpolation-filters='sRGB'", 128),
+        ]
+    )
+    func svgFilterColorInterpolationFiltersModes(
+        filterAttr: String,
+        primitiveAttr: String,
+        expected: Int
+    ) throws {
+        // Averaging white (1) and black (0) via arithmetic composite yields 0.5 in the working space:
+        // ~188 in linearRGB vs ~128 in sRGB.
+        let image = try raster(
+            """
+            <defs>
+              <filter id='f' x='0' y='0' width='100%' height='100%' \(filterAttr)>
+                <feFlood flood-color='white' result='w'/>
+                <feFlood flood-color='black' result='k'/>
+                <feComposite in='w' in2='k' operator='arithmetic' k1='0' k2='0.5' k3='0.5' k4='0' \(primitiveAttr)/>
+              </filter>
+            </defs>
+            <rect width='20' height='20' fill='red' filter='url(#f)'/>
+            """,
+            size: CGSize(width: 20, height: 20)
+        )
+        #expect(abs(Int(image[10, 10][0]) - expected) <= 2)
+    }
+
+    @Test(
+        "SVG color-interpolation-filters inherits from filter ancestors, honors CSS rules, and ignores filtered shape"
+    )
+    func svgFilterColorInterpolationInheritanceAndProperty() throws {
+        // Property grammar and initial value in CSSOM.
+        #expect(StyleSheet.supports("color-interpolation-filters: linearRGB"))
+        #expect(StyleSheet.supports("color-interpolation-filters: sRGB"))
+        #expect(StyleSheet.supports("color-interpolation-filters: auto"))
+        #expect(!StyleSheet.supports("color-interpolation-filters: fast"))
+        let resolved = CSSResolvedStyle(
+            style: [:],
+            viewport: CGSize(width: 100, height: 100),
+            rootFontSize: { 16 },
+            box: nil
+        )
+        #expect(resolved.value(for: "color-interpolation-filters") == "linearrgb")
+
+        let compositeBody = """
+            <feFlood flood-color='white' result='w'/>
+            <feFlood flood-color='black' result='k'/>
+            <feComposite in='w' in2='k' operator='arithmetic' k1='0' k2='0.5' k3='0.5' k4='0'/>
+            """
+
+        // Inherited from <svg> ancestor into <defs><filter>.
+        let docInherited = HTMLParser.parse(
+            """
+            <svg color-interpolation-filters='sRGB'>
+              <defs><filter id='f' x='0' y='0' width='100%' height='100%'>\(compositeBody)</filter></defs>
+              <rect width='20' height='20' fill='red' filter='url(#f)'/>
+            </svg>
+            """
+        )
+        let svgInherited = try #require(docInherited.descendants.first { $0.tag == "svg" })
+        let inheritedImg = Raster(
+            try #require(
+                SVGImage.rasterize(
+                    svgInherited,
+                    size: CGSize(width: 20, height: 20),
+                    scale: 1,
+                    currentColor: Color(0, 0, 0, 1),
+                    sheet: StyleSheet("", viewportWidth: 20)
+                )
+            )
+        )
+        #expect(abs(Int(inheritedImg[10, 10][0]) - 128) <= 2)
+
+        // Filtered shape's own color-interpolation-filters does not alter the <filter>.
+        let shapeImg = try raster(
+            """
+            <defs><filter id='f' x='0' y='0' width='100%' height='100%'>\(compositeBody)</filter></defs>
+            <rect width='20' height='20' fill='red' color-interpolation-filters='sRGB' filter='url(#f)'/>
+            """,
+            size: CGSize(width: 20, height: 20)
+        )
+        #expect(abs(Int(shapeImg[10, 10][0]) - 188) <= 2)
+
+        // Author stylesheet rule targeting <filter> sets sRGB mode.
+        let cssImg = try raster(
+            """
+            <defs><filter id='f' x='0' y='0' width='100%' height='100%'>\(compositeBody)</filter></defs>
+            <rect width='20' height='20' fill='red' filter='url(#f)'/>
+            """,
+            size: CGSize(width: 20, height: 20),
+            css: "#f { color-interpolation-filters: sRGB; }"
+        )
+        #expect(abs(Int(cssImg[10, 10][0]) - 128) <= 2)
+
+        // feFlood and CSS filter shorthand functions stay in sRGB.
+        let floodAndCSS = try raster(
+            """
+            <defs>
+              <filter id='fl' x='0' y='0' width='100%' height='100%'>
+                <feFlood flood-color='rgb(128, 0, 0)'/>
+              </filter>
+            </defs>
+            <rect x='0' y='0' width='10' height='20' fill='white' filter='url(#fl)'/>
+            <rect x='10' y='0' width='10' height='20' fill='white' style='filter: brightness(0.5)'/>
+            """,
+            size: CGSize(width: 20, height: 20)
+        )
+        #expect(abs(Int(floodAndCSS[5, 10][0]) - 128) <= 2)
+        #expect(abs(Int(floodAndCSS[15, 10][0]) - 128) <= 2)
+    }
 }

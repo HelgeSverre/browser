@@ -856,13 +856,22 @@ struct SVGRenderer {
                 guard !resources.filters.contains(id) else { continue }
                 resources.filters.insert(id)
                 activeFilterIDs.append(id)
-                let filterStyle = fragment.styleOfReference(filterElement) ?? style
+                let filterStyle: ComputedStyle = {
+                    if let resolved = fragment.styleOfReference(filterElement) { return resolved }
+                    var cascaded: ComputedStyle = [:]
+                    for ancestor in filterElement.elementAncestors.reversed() {
+                        cascaded = fragment.style(of: ancestor, inheriting: cascaded)
+                    }
+                    return cascaded
+                }()
                 if let graph = svgFilterGraph(
                     from: filterElement,
                     viewport: viewport,
                     lengths: cssLengths,
                     currentColor: currentColor,
-                    styleOf: { fragment.style(of: $0, inheriting: filterStyle) }
+                    styleOf: {
+                        $0 === filterElement ? filterStyle : fragment.style(of: $0, inheriting: filterStyle)
+                    }
                 ) {
                     graphs.append(graph)
                 }
@@ -1182,11 +1191,12 @@ struct SVGRenderer {
             ]
             primitive = .colorMatrix(input: .sourceGraphic, matrix: matrix, subregion: nil, result: nil)
         }
+        // CSS filter shorthand functions always operate in sRGB (Filter Effects 1 §5).
         return SVGFilterGraph(
             regionUnits: .userSpaceOnUse,
             primitiveUnits: .userSpaceOnUse,
             region: region,
-            primitives: [primitive]
+            steps: [.init(primitive, colorSpace: .sRGB)]
         )
     }
 

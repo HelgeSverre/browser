@@ -976,7 +976,7 @@ struct ClipAndFilterRenderingTests {
         let html = """
             <svg width="0" height="0" style="position:absolute">
               <defs>
-                <filter id="CTLinear" x="0" y="0" width="100%" height="100%">
+                <filter id="CTLinear" color-interpolation-filters="sRGB" x="0" y="0" width="100%" height="100%">
                   <feComponentTransfer>
                     <feFuncR type="linear" slope="-1" intercept="1"/>
                     <feFuncG type="linear" slope="0" intercept="0.5"/>
@@ -984,21 +984,21 @@ struct ClipAndFilterRenderingTests {
                     <feFuncA type="linear" slope="0" intercept="1"/>
                   </feComponentTransfer>
                 </filter>
-                <filter id="CTTable" x="0" y="0" width="100%" height="100%">
+                <filter id="CTTable" color-interpolation-filters="sRGB" x="0" y="0" width="100%" height="100%">
                   <feComponentTransfer>
                     <feFuncR type="table" tableValues="0 1"/>
                     <feFuncG type="table" tableValues="0.5"/>
                     <feFuncB type="table" tableValues=""/>
                   </feComponentTransfer>
                 </filter>
-                <filter id="CTDiscrete" x="0" y="0" width="100%" height="100%">
+                <filter id="CTDiscrete" color-interpolation-filters="sRGB" x="0" y="0" width="100%" height="100%">
                   <feComponentTransfer>
                     <feFuncR type="discrete" tableValues="0 0.5 1"/>
                     <feFuncG type="discrete" tableValues="0 1"/>
                     <feFuncB type="discrete" tableValues=""/>
                   </feComponentTransfer>
                 </filter>
-                <filter id="CTGamma" x="0" y="0" width="100%" height="100%">
+                <filter id="CTGamma" color-interpolation-filters="sRGB" x="0" y="0" width="100%" height="100%">
                   <feComponentTransfer>
                     <feFuncR type="gamma" amplitude="1" exponent="2" offset="0"/>
                     <feFuncG type="gamma" amplitude="1" exponent="-1" offset="0"/>
@@ -1023,7 +1023,7 @@ struct ClipAndFilterRenderingTests {
                 <filter id="TurbExtreme" x="0" y="0" width="100%" height="100%">
                   <feTurbulence type="turbulence" baseFrequency="1e20" numOctaves="1e30" seed="1"/>
                 </filter>
-                <filter id="TurbZeroOct" x="0" y="0" width="100%" height="100%">
+                <filter id="TurbZeroOct" color-interpolation-filters="sRGB" x="0" y="0" width="100%" height="100%">
                   <feTurbulence type="fractalNoise" baseFrequency="0.1" numOctaves="0" seed="1"/>
                 </filter>
                 <filter id="DispPos" x="-50%" y="-50%" width="200%" height="200%">
@@ -1331,7 +1331,7 @@ struct ClipAndFilterRenderingTests {
                     <feDistantLight azimuth="0" elevation="90"/>
                   </feDiffuseLighting>
                 </filter>
-                <filter id="DiffAngle" x="0" y="0" width="100%" height="100%">
+                <filter id="DiffAngle" color-interpolation-filters="sRGB" x="0" y="0" width="100%" height="100%">
                   <feDiffuseLighting diffuseConstant="1" surfaceScale="1" lighting-color="white">
                     <feDistantLight azimuth="0" elevation="30"/>
                   </feDiffuseLighting>
@@ -1453,6 +1453,131 @@ struct ClipAndFilterRenderingTests {
 
             // Extreme finite inputs with degenerate spotlight axis do not trap and produce black.
             #expect(pixel(img, x: 140, y: 60) == [0, 0, 0, 255])
+        }
+
+        let software = try render(html, css: css, size: size, metal: false)
+        verify(software)
+        if MTLCreateSystemDefaultDevice() != nil {
+            let metal = try render(html, css: css, size: size, metal: true)
+            verify(metal)
+            #expect(maxChannelDifference(software, metal) == 0)
+        }
+    }
+
+    @Test(
+        "SVG color-interpolation-filters defaults to linearRGB, honors sRGB and per-primitive overrides with Software and Metal parity"
+    )
+    func svgFilterColorInterpolationFiltersParity() throws {
+        let size = CGSize(width: 180, height: 80)
+        let html = """
+            <svg width="0" height="0" style="position:absolute">
+              <defs>
+                <filter id="LinDefault" x="0" y="0" width="100%" height="100%">
+                  <feComponentTransfer>
+                    <feFuncR type="linear" slope="0" intercept="0.5"/>
+                    <feFuncG type="linear" slope="0" intercept="0.5"/>
+                    <feFuncB type="linear" slope="0" intercept="0.5"/>
+                  </feComponentTransfer>
+                </filter>
+                <filter id="LinAuto" color-interpolation-filters="auto" x="0" y="0" width="100%" height="100%">
+                  <feComponentTransfer>
+                    <feFuncR type="linear" slope="0" intercept="0.5"/>
+                    <feFuncG type="linear" slope="0" intercept="0.5"/>
+                    <feFuncB type="linear" slope="0" intercept="0.5"/>
+                  </feComponentTransfer>
+                </filter>
+                <filter id="SRGBFilter" color-interpolation-filters="sRGB" x="0" y="0" width="100%" height="100%">
+                  <feComponentTransfer>
+                    <feFuncR type="linear" slope="0" intercept="0.5"/>
+                    <feFuncG type="linear" slope="0" intercept="0.5"/>
+                    <feFuncB type="linear" slope="0" intercept="0.5"/>
+                  </feComponentTransfer>
+                </filter>
+                <filter id="OverrideToLin" color-interpolation-filters="sRGB" x="0" y="0" width="100%" height="100%">
+                  <feComponentTransfer color-interpolation-filters="linearRGB">
+                    <feFuncR type="linear" slope="0" intercept="0.5"/>
+                    <feFuncG type="linear" slope="0" intercept="0.5"/>
+                    <feFuncB type="linear" slope="0" intercept="0.5"/>
+                  </feComponentTransfer>
+                </filter>
+                <filter id="OverrideToSRGB" x="0" y="0" width="100%" height="100%">
+                  <feComponentTransfer style="color-interpolation-filters: sRGB">
+                    <feFuncR type="linear" slope="0" intercept="0.5"/>
+                    <feFuncG type="linear" slope="0" intercept="0.5"/>
+                    <feFuncB type="linear" slope="0" intercept="0.5"/>
+                  </feComponentTransfer>
+                </filter>
+                <filter id="MixedChain" x="0" y="0" width="100%" height="100%">
+                  <feComponentTransfer result="linHalf">
+                    <feFuncR type="linear" slope="0" intercept="0.5"/>
+                  </feComponentTransfer>
+                  <feComponentTransfer in="linHalf" color-interpolation-filters="sRGB">
+                    <feFuncR type="linear" slope="0.5" intercept="0"/>
+                  </feComponentTransfer>
+                </filter>
+                <filter id="DiffLin" x="0" y="0" width="100%" height="100%">
+                  <feDiffuseLighting diffuseConstant="1" surfaceScale="1" lighting-color="white">
+                    <feDistantLight azimuth="0" elevation="30"/>
+                  </feDiffuseLighting>
+                </filter>
+                <filter id="TurbLin" x="0" y="0" width="100%" height="100%">
+                  <feTurbulence type="fractalNoise" baseFrequency="0.1" numOctaves="0" seed="1"/>
+                </filter>
+                <filter id="DispLin" x="-50%" y="-50%" width="200%" height="200%">
+                  <feFlood flood-color="rgb(128,0,0)" result="map"/>
+                  <feDisplacementMap in="SourceGraphic" in2="map" scale="20" xChannelSelector="R" yChannelSelector="A"/>
+                </filter>
+                <filter id="DispSRGB" color-interpolation-filters="sRGB" x="-50%" y="-50%" width="200%" height="200%">
+                  <feFlood flood-color="rgb(128,0,0)" result="map"/>
+                  <feDisplacementMap in="SourceGraphic" in2="map" scale="20" xChannelSelector="R" yChannelSelector="A"/>
+                </filter>
+              </defs>
+            </svg>
+            <div id="lin-default"></div>
+            <div id="lin-auto"></div>
+            <div id="srgb-filter"></div>
+            <div id="override-lin"></div>
+            <div id="override-srgb"></div>
+            <div id="mixed"></div>
+            <div id="diff-lin"></div>
+            <div id="turb-lin"></div>
+            <div id="disp-lin"></div>
+            <div id="disp-srgb"></div>
+            """
+        let css = """
+            body { margin: 0; background: white; }
+            div { position: absolute; width: 16px; height: 16px; background: black; }
+            #lin-default { left: 4px; top: 4px; filter: url(#LinDefault); }
+            #lin-auto { left: 24px; top: 4px; filter: url(#LinAuto); }
+            #srgb-filter { left: 44px; top: 4px; filter: url(#SRGBFilter); }
+            #override-lin { left: 64px; top: 4px; filter: url(#OverrideToLin); }
+            #override-srgb { left: 84px; top: 4px; filter: url(#OverrideToSRGB); }
+            #mixed { left: 104px; top: 4px; filter: url(#MixedChain); }
+            #diff-lin { left: 124px; top: 4px; filter: url(#DiffLin); }
+            #turb-lin { left: 144px; top: 4px; filter: url(#TurbLin); }
+            #disp-lin { left: 20px; top: 40px; width: 10px; height: 10px; background: rgb(0, 0, 255); filter: url(#DispLin); }
+            #disp-srgb { left: 60px; top: 40px; width: 10px; height: 10px; background: rgb(0, 0, 255); filter: url(#DispSRGB); }
+            """
+
+        func verify(_ img: CGImage) {
+            // linearRGB 0.5 encodes to sRGB ≈ 188; sRGB 0.5 stays ≈ 128.
+            #expect(abs(Int(pixel(img, x: 10, y: 10)[0]) - 188) <= 2)
+            #expect(abs(Int(pixel(img, x: 30, y: 10)[0]) - 188) <= 2)
+            #expect(abs(Int(pixel(img, x: 50, y: 10)[0]) - 128) <= 2)
+            #expect(abs(Int(pixel(img, x: 70, y: 10)[0]) - 188) <= 2)
+            #expect(abs(Int(pixel(img, x: 90, y: 10)[0]) - 128) <= 2)
+            // Mixed chain: linear 0.5 -> sRGB 0.735 -> * 0.5 in sRGB = 0.368 -> ~94.
+            #expect(abs(Int(pixel(img, x: 110, y: 10)[0]) - 94) <= 2)
+            // Default linearRGB feDiffuseLighting at elevation 30°: sin(30°)=0.5 -> sRGB ~188.
+            #expect(abs(Int(pixel(img, x: 130, y: 10)[0]) - 188) <= 2)
+            // Default linearRGB feTurbulence fractalNoise (0 octaves): 0.5 linear (~188) at alpha 0.5 over white -> ~221.
+            #expect(abs(Int(pixel(img, x: 150, y: 10)[0]) - 221) <= 2)
+            // feDisplacementMap: A=1 shifts y=[40..50) up 10px to [30..40). For X, rgb(128,0,0) in linearRGB
+            // has R≈0.216 -> dx = 20*(0.216-0.5) ≈ -5.7px (shifts blue right to x≈25.7..35.7), whereas in sRGB
+            // R≈0.502 -> dx ≈ +0.04px (stays at x≈60..70).
+            #expect(pixel(img, x: 32, y: 35) == [0, 0, 255, 255])
+            #expect(pixel(img, x: 65, y: 35) == [0, 0, 255, 255])
+            #expect(pixel(img, x: 72, y: 35) == [255, 255, 255, 255])
         }
 
         let software = try render(html, css: css, size: size, metal: false)
