@@ -1662,4 +1662,107 @@ struct SVGPaintingTests {
         let extremeAt2 = try rasterAt(extreme, time: 2)
         #expect(extremeAt2.matches(5, 15, Self.red))
     }
+
+    @Test(
+        "SVG animateMotion follows path, mpath, keyPoints, rotate, additive=sum, and ignores malformed paths"
+    )
+    func declarativeAnimateMotion() throws {
+        let tall = CGSize(width: 100, height: 60)
+
+        // 1. Direct path attribute sampled at t=0, t=1, t=2 (with fill="freeze").
+        let linear = """
+            <rect x="0" y="0" width="10" height="10" fill="rgb(255, 0, 0)">
+              <animateMotion path="M 0 0 L 40 20" dur="2s" fill="freeze"/>
+            </rect>
+            """
+        let t0 = try rasterAt(linear, time: 0, size: tall)
+        #expect(t0.matches(5, 5, Self.red))
+        let t1 = try rasterAt(linear, time: 1, size: tall)
+        #expect(t1.matches(25, 15, Self.red))
+        #expect(t1.matches(5, 5, Self.clear))
+        let t2 = try rasterAt(linear, time: 2, size: tall)
+        #expect(t2.matches(45, 25, Self.red))
+        #expect(t2.matches(25, 15, Self.clear))
+
+        // 2. Child <mpath href="#motionPath"/> references <defs><path id="motionPath"/>.
+        let mpath = """
+            <defs>
+              <path id="motionPath" d="M 10 30 L 50 30"/>
+            </defs>
+            <rect x="0" y="0" width="10" height="10" fill="rgb(0, 255, 0)">
+              <animateMotion dur="2s" fill="freeze">
+                <mpath href="#motionPath"/>
+              </animateMotion>
+            </rect>
+            """
+        let mpMid = try rasterAt(mpath, time: 1, size: tall)
+        #expect(mpMid.matches(35, 35, Self.lime))
+        #expect(mpMid.matches(15, 35, Self.clear))
+
+        // 3. rotate="auto", rotate="auto-reverse", and fixed rotate="90" on vertical path M 30 10 L 30 50.
+        // At t=1 (midpoint: tx=30, ty=30), tangent angle = +90deg.
+        let autoRot = """
+            <rect x="0" y="0" width="20" height="6" fill="rgb(255, 0, 0)">
+              <animateMotion path="M 30 10 L 30 50" dur="2s" rotate="auto" fill="freeze"/>
+            </rect>
+            """
+        let autoSample = try rasterAt(autoRot, time: 1, size: tall)
+        // Rotated +90deg: (10, 3) -> (-3, 10) + (30, 30) = (27, 40).
+        #expect(autoSample.matches(27, 40, Self.red))
+        #expect(autoSample.matches(40, 33, Self.clear))
+
+        let autoRev = """
+            <rect x="0" y="0" width="20" height="6" fill="rgb(0, 0, 255)">
+              <animateMotion path="M 30 10 L 30 50" dur="2s" rotate="auto-reverse" fill="freeze"/>
+            </rect>
+            """
+        let revSample = try rasterAt(autoRev, time: 1, size: tall)
+        // Rotated +270deg (-90deg): (10, 3) -> (3, -10) + (30, 30) = (33, 20).
+        #expect(revSample.matches(33, 20, Self.blue))
+        #expect(revSample.matches(27, 40, Self.clear))
+
+        let fixedRot = """
+            <rect x="0" y="0" width="20" height="6" fill="rgb(255, 0, 0)">
+              <animateMotion path="M 30 30 L 70 30" dur="2s" rotate="90" fill="freeze"/>
+            </rect>
+            """
+        let fixedSample = try rasterAt(fixedRot, time: 0, size: tall)
+        // Rotated fixed 90deg at (30, 30): (10, 3) -> (-3, 10) + (30, 30) = (27, 40).
+        #expect(fixedSample.matches(27, 40, Self.red))
+        #expect(fixedSample.matches(40, 33, Self.clear))
+
+        // 4. keyPoints + keyTimes + calcMode="linear" and additive="sum" composing with base transform.
+        let keyPoints = """
+            <rect x="0" y="0" width="10" height="10" fill="rgb(255, 0, 0)">
+              <animateMotion path="M 0 0 L 80 0" dur="2s" calcMode="linear"
+                             keyPoints="0;0.25;1" keyTimes="0;0.5;1" fill="freeze"/>
+            </rect>
+            """
+        let kpMid = try rasterAt(keyPoints, time: 1, size: tall)
+        #expect(kpMid.matches(25, 5, Self.red))
+        #expect(kpMid.matches(45, 5, Self.clear))
+
+        let additive = """
+            <rect x="0" y="0" width="10" height="10" fill="rgb(0, 255, 0)" transform="translate(10 15)">
+              <animateMotion path="M 0 0 L 40 0" dur="2s" additive="sum" fill="freeze"/>
+            </rect>
+            """
+        let addEnd = try rasterAt(additive, time: 2, size: tall)
+        #expect(addEnd.matches(55, 20, Self.lime))
+        #expect(addEnd.matches(45, 5, Self.clear))
+
+        // 5. Missing <mpath>, malformed path="", and zero-length path are safe no-ops.
+        let safeNoOps = """
+            <rect x="0" y="0" width="15" height="15" fill="rgb(0, 0, 255)">
+              <animateMotion dur="1s" fill="freeze">
+                <mpath href="#doesNotExist"/>
+              </animateMotion>
+              <animateMotion path="" dur="1s" fill="freeze"/>
+              <animateMotion path="M 40 40 L 40 40" dur="1s" fill="freeze"/>
+            </rect>
+            """
+        let safeSample = try rasterAt(safeNoOps, time: 1, size: tall)
+        #expect(safeSample.matches(7, 7, Self.blue))
+        #expect(safeSample.matches(45, 45, Self.clear))
+    }
 }
