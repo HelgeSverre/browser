@@ -61,11 +61,16 @@ enum ScriptStreams {
         }
     }
 
-    private final class WritableRegistry {
+    private final class WritableRegistry: JSReferenceHolder {
         let writable: Writable
 
         init(_ writable: Writable) {
             self.writable = writable
+        }
+
+        func visitReferences(_ graph: inout JSReferenceGraph) {
+            graph.visit(.object(writable.prototype))
+            graph.visit(.object(writable.controllerPrototype))
         }
     }
 
