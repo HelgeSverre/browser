@@ -104,6 +104,18 @@ extension ScriptBridge {
                 try insertChildren([fragment], into: root, at: .replaceAll)
             }
         )
+        prototype.method("getHTML", length: 0) { [weak self] receiver, arguments in
+            guard let self else { return .undefined }
+            let root = try wrappedNode(from: receiver)
+            guard root.shadowOptions != nil else { throw JSError.type("Expected a ShadowRoot") }
+            let options = try getHTMLOptions(arguments.first)
+            return try serializeMarkup(
+                of: root,
+                includingElement: false,
+                serializableShadowRoots: options.serializableShadowRoots,
+                shadowRoots: options.shadowRoots
+            )
+        }
         prototype.method("setHTMLUnsafe", length: 1) { [weak self] receiver, arguments in
             guard let self else { return .undefined }
             let root = try wrappedNode(from: receiver)
