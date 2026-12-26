@@ -636,6 +636,8 @@ enum CSSPropertyValue {
             return normalizedScrollbarColor(input)
         case "scrollbar-gutter":
             return normalizedScrollbarGutter(input)
+        case "margin-trim":
+            return CSSMarginTrim.normalized(input)
         case let property where ScrollProperty.applies(to: property):
             return ScrollProperty.normalized(input, for: property)
         case "list-style-type", "list-style-position", "list-style-image":

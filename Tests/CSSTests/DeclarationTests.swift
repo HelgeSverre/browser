@@ -2442,6 +2442,32 @@ struct DeclarationTests {
         }
     }
 
+    @Test("margin-trim validates the axis form and the side form separately")
+    func marginTrimValidation() {
+        for (input, expected) in [
+            ("none", "none"),
+            ("NONE", "none"),
+            ("block", "block"),
+            ("inline", "inline"),
+            ("inline block", "block inline"),
+            ("block-start", "block-start"),
+            ("block-end block-start", "block"),
+            ("block-start block-end", "block"),
+            ("inline-end block-end inline-start", "inline-start block-end inline-end"),
+            ("inline-start block-start block-end inline-end", "block inline"),
+        ] {
+            #expect(StyleSheet.supports("margin-trim: \(input)"), "margin-trim: \(input)")
+            #expect(CSSParser.normalizedValue(input, for: "margin-trim") == expected, "\(input)")
+        }
+        for invalid in [
+            "", "auto", "start", "none block", "block block", "block-start block-start",
+            "block block-start", "inline-start inline", "block inline inline",
+            "block-start, inline-start", "block-start 1px",
+        ] {
+            #expect(!StyleSheet.supports("margin-trim: \(invalid)"), "margin-trim: \(invalid)")
+        }
+    }
+
     @Test("text-emphasis-skip validates keywords and combinations")
     func textEmphasisSkipValidation() {
         for valid in [

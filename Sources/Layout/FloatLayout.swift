@@ -378,6 +378,7 @@ extension Engine {
             adjoining.include(placement.end)
             adjoining.include(margin.bottom)
         }
+        trimChildMargins(of: box, excluding: renderedLegend)
         for child in box.children { visit(child) }
         flushInlineRun()
         if box.isListItem, let marker = box.markerBox, marker.isOutsideMarker {

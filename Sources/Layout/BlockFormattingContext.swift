@@ -23,7 +23,58 @@ extension ComputedStyle {
     }
 }
 
+extension Box {
+    /// Whether a block container lays this in-flow child out as a block, not as inline content.
+    fileprivate var isBlockLevelInFlow: Bool {
+        !(isInlineContainer || displayKind == .inline || displayKind.isInlinePrefixed
+            || node.tag == "#text" || isWordBreakOpportunity)
+    }
+
+    /// `margin` without the edges that the parent's `margin-trim` removes. An `auto` margin
+    /// keeps its used value.
+    func trimmingMargins(_ margin: Edges) -> Edges {
+        guard !trimmedMargins.isEmpty else { return margin }
+        var result = margin
+        if trimmedMargins.contains(.top), self["margin-top"] != "auto" { result.top = 0 }
+        if trimmedMargins.contains(.right), self["margin-right"] != "auto" { result.right = 0 }
+        if trimmedMargins.contains(.bottom), self["margin-bottom"] != "auto" { result.bottom = 0 }
+        if trimmedMargins.contains(.left), self["margin-left"] != "auto" { result.left = 0 }
+        return result
+    }
+}
+
 extension Engine {
+    /// CSS Box 4 §3.1 `margin-trim` on a block container: the first and last in-flow block-level
+    /// children lose their block-start and block-end margins, and every in-flow block-level child
+    /// loses its inline-start and inline-end margins. Inline content, floats and out-of-flow boxes
+    /// keep theirs. Horizontal writing modes only.
+    func trimChildMargins(of box: Box, excluding legend: Box?) {
+        var trim = box.style.marginTrimKind
+        if box.style.writingModeKind.isVertical { trim = [] }
+        guard !trim.isEmpty || box.trimsChildMargins else { return }
+        box.trimsChildMargins = !trim.isEmpty
+        let inFlow = box.children.filter {
+            $0 !== legend && !$0.isOutsideMarker && !$0.outOfFlow && floatSide(of: $0) == nil
+                && !$0.isCollapsibleWhitespace
+        }
+        let rtl = box.style.directionKind.isRTL
+        let inlineStart: TrimmedEdges = rtl ? .right : .left
+        let inlineEnd: TrimmedEdges = rtl ? .left : .right
+        for child in box.children {
+            var edges: TrimmedEdges = []
+            if let position = inFlow.firstIndex(where: { $0 === child }), child.isBlockLevelInFlow {
+                if trim.contains(.inlineStart) { edges.insert(inlineStart) }
+                if trim.contains(.inlineEnd) { edges.insert(inlineEnd) }
+                if trim.contains(.blockStart), position == 0 { edges.insert(.top) }
+                if trim.contains(.blockEnd), position == inFlow.count - 1 { edges.insert(.bottom) }
+            }
+            if child.trimmedMargins != edges {
+                child.trimmedMargins = edges
+                child.preparedState = nil
+            }
+        }
+    }
+
     /// The size of a formatting context depends only on these values during one layout.
     struct BesideFloatsKey: Hashable {
         let box: ObjectIdentifier

@@ -946,7 +946,17 @@ enum ContainerType: Sendable, Equatable {
     var isSizeContainer: Bool { self == .size }
 }
 
+/// The physical margin edges that a block container's `margin-trim` removes from a child.
+struct TrimmedEdges: OptionSet, Sendable, Equatable {
+    let rawValue: UInt8
+    static let top = TrimmedEdges(rawValue: 1 << 0)
+    static let right = TrimmedEdges(rawValue: 1 << 1)
+    static let bottom = TrimmedEdges(rawValue: 1 << 2)
+    static let left = TrimmedEdges(rawValue: 1 << 3)
+}
+
 extension ComputedStyle {
+    var marginTrimKind: CSSMarginTrim { CSSMarginTrim(cssValue: self["margin-trim"] ?? "") ?? [] }
     var displayKind: Display { Display(self["display"]) }
     var directionKind: TextDirection { TextDirection(self["direction"] ?? "") }
     var writingModeKind: WritingMode { WritingMode(self["writing-mode"] ?? "") }

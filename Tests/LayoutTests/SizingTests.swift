@@ -1199,4 +1199,74 @@ import Testing
         #expect(try frame("auto-child").height == 40)
         #expect(result.hitRegions.contains { $0.nodeID == autoChildID })
     }
+
+    @Test("margin-trim removes the margins of block children that touch the container edges")
+    func marginTrimBlockContainerChildren() throws {
+        func frames(
+            _ trim: String,
+            direction: String = "ltr",
+            before: String = ""
+        ) throws -> (container: CGRect, first: CGRect, last: CGRect) {
+            let document = HTMLParser.parse(
+                "<section>\(before)<div id=a></div><div></div><div id=z></div></section>"
+            )
+            let result = LayoutEngine.render(
+                document,
+                css: """
+                    body { margin:0 }
+                    section { width:100px; padding:5px; direction:\(direction); margin-trim:\(trim) }
+                    div { height:10px; margin:10px 6px 20px 8px }
+                    section > div[style] { float:left; width:4px; height:4px; margin:0 }
+                    """,
+                viewport: CGSize(width: 200, height: 300)
+            )
+            func frame(_ id: String?) throws -> CGRect {
+                let node = try #require(
+                    document.descendants.first { id == nil ? $0.tag == "section" : $0["id"] == id }
+                )
+                return try #require(result.frames[ObjectIdentifier(node)])
+            }
+            return try (frame(nil), frame("a"), frame("z"))
+        }
+
+        // Without trimming the first margin separates the child from the padding edge.
+        let none = try frames("none")
+        #expect(none.first.minY == none.container.minY + 5 + 10)
+        #expect(abs(none.first.minX - (5 + 8)) < 0.01)
+        #expect(abs(none.first.width - (100 - 6 - 8)) < 0.01)
+        #expect(none.last.maxY + 20 + 5 == none.container.maxY)
+
+        // `block` trims only the first block-start and last block-end margins.
+        let block = try frames("block")
+        #expect(block.first.minY == block.container.minY + 5)
+        #expect(block.last.maxY + 5 == block.container.maxY)
+        #expect(block.first.minX == none.first.minX)
+        #expect(block.container.height == none.container.height - 10 - 20)
+
+        // A single side leaves the other edge's margin alone.
+        let start = try frames("block-start")
+        #expect(start.first.minY == start.container.minY + 5)
+        #expect(start.last.maxY + 20 + 5 == start.container.maxY)
+        let end = try frames("block-end")
+        #expect(end.first.minY == end.container.minY + 5 + 10)
+        #expect(end.last.maxY + 5 == end.container.maxY)
+
+        // `inline` trims both side margins of every block child, which widens them.
+        let inline = try frames("inline")
+        #expect(inline.first.minX == 5)
+        #expect(inline.first.width == 100)
+        #expect(inline.container.height == none.container.height)
+        let inlineStart = try frames("inline-start")
+        #expect(inlineStart.first.minX == 5)
+        #expect(abs(inlineStart.first.width - (100 - 6)) < 0.01)
+
+        // Inline-start follows the container's direction.
+        let rtl = try frames("inline-start", direction: "rtl")
+        #expect(abs(rtl.first.width - (100 - 8)) < 0.01)
+        #expect(abs(rtl.first.maxX - 105) < 0.01)
+
+        // A float is not an in-flow child, so the next block still counts as the first.
+        let floated = try frames("block-start", before: "<div style=x></div>")
+        #expect(floated.first.minY == floated.container.minY + 5)
+    }
 }
