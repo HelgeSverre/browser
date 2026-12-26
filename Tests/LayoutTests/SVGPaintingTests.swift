@@ -1061,4 +1061,124 @@ struct SVGPaintingTests {
         #expect(standaloneImage.width == 20)
         #expect(standaloneImage.height == 20)
     }
+
+    @Test("SVG filter colorMatrix, offset, and gaussianBlur transform pixels in filter region")
+    func svgFilterColorMatrixOffsetAndBlur() throws {
+        let matrix = try raster(
+            """
+            <defs>
+              <filter id="Swap">
+                <feColorMatrix type="matrix" values="0 0 0 0 0  1 0 0 0 0  0 0 0 0 0  0 0 0 1 0"/>
+              </filter>
+              <filter id="Lum">
+                <feColorMatrix type="luminanceToAlpha"/>
+              </filter>
+              <filter id="Off" x="0" y="0" width="300%" height="200%">
+                <feOffset dx="20" dy="0"/>
+              </filter>
+              <filter id="Blur" x="-50%" y="-50%" width="200%" height="200%">
+                <feGaussianBlur stdDeviation="2"/>
+              </filter>
+            </defs>
+            <rect x="0" y="0" width="10" height="10" fill="red" filter="url(#Swap)"/>
+            <rect x="15" y="0" width="10" height="10" fill="rgb(255,255,255)" filter="url(#Lum)"/>
+            <rect x="30" y="0" width="10" height="10" fill="blue" filter="url(#Off)"/>
+            <rect x="75" y="5" width="10" height="10" fill="lime" filter="url(#Blur)"/>
+            """,
+            size: CGSize(width: 100, height: 20)
+        )
+        #expect(matrix.matches(5, 5, Self.lime))
+        #expect(matrix.matches(20, 5, [0, 0, 0, 255]))
+        // Offset shifts [30..40) to [50..60).
+        #expect(matrix.matches(35, 5, Self.clear))
+        #expect(matrix.matches(55, 5, Self.blue))
+        // Blur spreads alpha outside [75..85).
+        #expect(matrix[73, 10][3] > 0 && matrix[73, 10][3] < 255)
+        #expect(matrix[80, 10][1] > 100)
+    }
+
+    @Test("SVG filter flood, composite, blend, dropShadow, and merge chains")
+    func svgFilterFloodCompositeBlendDropShadowAndMerge() throws {
+        let img = try raster(
+            """
+            <defs>
+              <filter id="Comp" x="0" y="0" width="100%" height="100%">
+                <feFlood flood-color="blue" flood-opacity="1" result="bg"/>
+                <feComposite in="SourceGraphic" in2="bg" operator="in"/>
+              </filter>
+              <filter id="Arith" x="0" y="0" width="100%" height="100%">
+                <feFlood flood-color="rgb(0,255,0)" result="g"/>
+                <feComposite in="SourceGraphic" in2="g" operator="arithmetic" k1="0" k2="1" k3="1" k4="0"/>
+              </filter>
+              <filter id="Mul" x="0" y="0" width="100%" height="100%">
+                <feFlood flood-color="rgb(255,0,0)" result="r"/>
+                <feBlend in="SourceGraphic" in2="r" mode="multiply"/>
+              </filter>
+              <filter id="Shadow" x="-20%" y="-20%" width="220%" height="220%">
+                <feDropShadow dx="10" dy="0" stdDeviation="0" flood-color="blue" flood-opacity="1"/>
+              </filter>
+              <filter id="Chain" x="-20%" y="-20%" width="260%" height="200%">
+                <feOffset in="SourceAlpha" dx="10" dy="0" result="shifted"/>
+                <feFlood flood-color="red" result="tint"/>
+                <feComposite in="tint" in2="shifted" operator="in" result="shadow"/>
+                <feMerge>
+                  <feMergeNode in="shadow"/>
+                  <feMergeNode in="SourceGraphic"/>
+                </feMerge>
+              </filter>
+            </defs>
+            <rect x="0" y="0" width="10" height="10" fill="red" filter="url(#Comp)"/>
+            <rect x="15" y="0" width="10" height="10" fill="rgb(255,0,0)" filter="url(#Arith)"/>
+            <rect x="30" y="0" width="10" height="10" fill="rgb(255,255,0)" filter="url(#Mul)"/>
+            <rect x="45" y="0" width="10" height="10" fill="lime" filter="url(#Shadow)"/>
+            <rect x="70" y="0" width="10" height="10" fill="lime" filter="url(#Chain)"/>
+            """,
+            size: CGSize(width: 100, height: 20)
+        )
+        // `in` keeps SourceGraphic (red) inside opaque blue flood.
+        #expect(img.matches(5, 5, Self.red))
+        // `arithmetic` adds red + green = yellow.
+        #expect(img.matches(20, 5, [255, 255, 0, 255]))
+        // `multiply` yellow (1,1,0) * red (1,0,0) = red (1,0,0).
+        #expect(img.matches(35, 5, Self.red))
+        // `feDropShadow` keeps lime rect and places blue shadow at x + 10.
+        #expect(img.matches(50, 5, Self.lime))
+        #expect(img.matches(60, 5, Self.blue))
+        // `feMerge` places red shifted SourceAlpha shadow beneath lime SourceGraphic.
+        #expect(img.matches(75, 5, Self.lime))
+        #expect(img.matches(85, 5, Self.red))
+    }
+
+    @Test("SVG filter handles empty filter, missing or mismatched IDs, and cycles safely")
+    func svgFilterEdgeCasesAndCycles() throws {
+        let img = try raster(
+            """
+            <defs>
+              <filter id="Empty"></filter>
+              <filter id="Swap">
+                <feColorMatrix type="matrix" values="0 0 0 0 0  0 1 0 0 0  1 0 0 0 0  0 0 0 1 0"/>
+              </filter>
+              <rect id="NotAFilter" width="5" height="5"/>
+              <g id="CyclicGroup" filter="url(#Swap)">
+                <rect x="60" y="0" width="10" height="10" fill="red"/>
+                <use href="#CyclicGroup"/>
+              </g>
+            </defs>
+            <rect x="0" y="0" width="10" height="10" fill="red" filter="url(#Empty)"/>
+            <rect x="15" y="0" width="10" height="10" fill="red" filter="url(#Missing)"/>
+            <rect x="30" y="0" width="10" height="10" fill="red" filter="url(#swap)"/>
+            <rect x="45" y="0" width="10" height="10" fill="red" filter="url(#NotAFilter)"/>
+            <use href="#CyclicGroup"/>
+            """,
+            size: CGSize(width: 80, height: 20)
+        )
+        // Empty <filter> yields transparent output.
+        #expect(img.matches(5, 5, Self.clear))
+        // Missing ID, wrong case, and non-<filter> target are no-ops.
+        #expect(img.matches(20, 5, Self.red))
+        #expect(img.matches(35, 5, Self.red))
+        #expect(img.matches(50, 5, Self.red))
+        // Cyclic <use> terminates cleanly and still applies #Swap (red -> blue).
+        #expect(img.matches(65, 5, Self.blue))
+    }
 }

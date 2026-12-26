@@ -36,6 +36,8 @@ extension CSSColorFilter {
         case .dropShadow(let offsetX, let offsetY, let blur, let color):
             return color.map { parseColor($0) == nil } ?? true
                 || [offsetX, offsetY, blur ?? "0px"].contains { CSSLength.absoluteValue($0) == nil }
+        case .url:
+            return true
         }
     }
 }

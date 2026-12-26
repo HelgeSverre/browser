@@ -20,6 +20,8 @@ struct SVGRenderer {
         fileprivate var markers: [Node] = []
         /// The masks whose contents are being rasterized, preventing reference cycles.
         fileprivate var masks: Set<ObjectIdentifier> = []
+        /// The `<filter>` elements currently being evaluated, preventing reference cycles.
+        fileprivate var filters: Set<ObjectIdentifier> = []
         /// The resolved fill and stroke brushes of the element currently painting a marker.
         fileprivate var contextPaint: (fill: SVGBrush, stroke: SVGBrush)?
 
@@ -367,7 +369,296 @@ struct SVGRenderer {
         defer { context.restoreGState() }
         let transform = fragment.elementTransform(of: node, style: style, viewport: viewport)
         if !transform.isIdentity { context.concatenate(transform) }
-        composite(svgOpacity(style["opacity"])) { drawContents(of: node, style: style) }
+        let filterValue = style["filter"] ?? svgAttribute(node, "filter")
+        composite(svgOpacity(style["opacity"])) {
+            if let filterValue, !filterValue.isEmpty, filterValue.lowercased() != "none" {
+                drawFiltered(node, style: style, filterValue: filterValue)
+            } else {
+                drawContents(of: node, style: style)
+            }
+        }
+    }
+
+    private func drawFiltered(_ node: Node, style: ComputedStyle, filterValue: String) {
+        guard let parsed = CSSColorFilter.parse(filterValue), !parsed.isEmpty else {
+            drawContents(of: node, style: style)
+            return
+        }
+        let currentColor = style["color"].flatMap(parseColor) ?? resources.currentColor
+        let cssLengths = fragment.lengths(style)
+        var graphs: [SVGFilterGraph] = []
+        var activeFilterIDs: [ObjectIdentifier] = []
+        defer {
+            for id in activeFilterIDs { resources.filters.remove(id) }
+        }
+        for function in parsed {
+            switch function {
+            case .url(let reference):
+                guard let filterElement = fragment.element(reference),
+                    filterElement.tag.lowercased() == "filter"
+                else {
+                    continue
+                }
+                let id = ObjectIdentifier(filterElement)
+                guard !resources.filters.contains(id) else { continue }
+                resources.filters.insert(id)
+                activeFilterIDs.append(id)
+                let filterStyle = fragment.styleOfReference(filterElement) ?? style
+                if let graph = svgFilterGraph(
+                    from: filterElement,
+                    viewport: viewport,
+                    lengths: cssLengths,
+                    currentColor: currentColor,
+                    styleOf: { fragment.style(of: $0, inheriting: filterStyle) }
+                ) {
+                    graphs.append(graph)
+                }
+            default:
+                if let op = singleSVGFilterGraph(function, lengths: cssLengths, currentColor: currentColor) {
+                    graphs.append(op)
+                }
+            }
+        }
+        guard !graphs.isEmpty else {
+            drawContents(of: node, style: style)
+            return
+        }
+        let ctm = context.ctm
+        let determinant = ctm.a * ctm.d - ctm.b * ctm.c
+        let width = context.width
+        let height = context.height
+        guard determinant != 0, determinant.isFinite, width > 0, height > 0,
+            width <= Int.max / 4 / height,
+            let space = CGColorSpace(name: CGColorSpace.sRGB),
+            let offscreen = CGContext(
+                data: nil,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: width * 4,
+                space: space,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ),
+            let rawData = offscreen.data
+        else {
+            drawContents(of: node, style: style)
+            return
+        }
+        offscreen.concatenate(ctm)
+        let childRenderer = SVGRenderer(
+            context: offscreen,
+            resources: resources,
+            host: host,
+            fragment: fragment,
+            viewport: viewport
+        )
+        childRenderer.drawContents(of: node, style: style)
+        offscreen.flush()
+
+        func toBufferPixel(_ point: CGPoint) -> CGPoint {
+            let device = point.applying(ctm)
+            return CGPoint(x: device.x, y: Double(height) - device.y)
+        }
+
+        let bytes = rawData.assumingMemoryBound(to: UInt8.self)
+        let referenceBox: CGRect
+        if let userBBox = objectBoundingBox(of: node, style: style), !userBBox.isNull, !userBBox.isEmpty {
+            let corners = [
+                toBufferPixel(CGPoint(x: userBBox.minX, y: userBBox.minY)),
+                toBufferPixel(CGPoint(x: userBBox.maxX, y: userBBox.minY)),
+                toBufferPixel(CGPoint(x: userBBox.maxX, y: userBBox.maxY)),
+                toBufferPixel(CGPoint(x: userBBox.minX, y: userBBox.maxY)),
+            ]
+            let minX = corners.map(\.x).min() ?? 0
+            let minY = corners.map(\.y).min() ?? 0
+            let maxX = corners.map(\.x).max() ?? 0
+            let maxY = corners.map(\.y).max() ?? 0
+            referenceBox = CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+        } else {
+            referenceBox = nonTransparentPixelBounds(
+                bytes: bytes,
+                bytesPerRow: offscreen.bytesPerRow,
+                width: width,
+                height: height
+            )
+        }
+        let userOrigin = toBufferPixel(.zero)
+        let scale = max(hypot(ctm.a, ctm.b), hypot(ctm.c, ctm.d))
+        let surfaceBounds = CGRect(origin: .zero, size: CGSize(width: width, height: height))
+
+        for graph in graphs {
+            graph.evaluate(
+                rgbaBytes: bytes,
+                bytesPerRow: offscreen.bytesPerRow,
+                width: width,
+                height: height,
+                surfaceBounds: surfaceBounds,
+                referenceBox: referenceBox,
+                userOrigin: userOrigin,
+                scale: scale
+            )
+        }
+        guard let filteredImage = offscreen.makeImage() else { return }
+        context.saveGState()
+        context.concatenate(ctm.inverted())
+        context.draw(filteredImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+        context.restoreGState()
+    }
+
+    private func objectBoundingBox(of node: Node, style: ComputedStyle) -> CGRect? {
+        switch node.tag {
+        case "path", "rect", "circle", "ellipse", "line", "polyline", "polygon":
+            return SVGImage.path(for: node, style: style, lengths: lengths(style))?.boundingBoxOfPath
+        case "image":
+            return fragment.imageFrame(of: node, style: style, lengths: lengths(style))
+        case "g", "svg", "symbol", "a", "switch":
+            var union = CGRect.null
+            for child in node.renderedSVGChildren {
+                let childStyle = fragment.style(of: child, inheriting: style)
+                guard childStyle["display"] != "none",
+                    let childBox = objectBoundingBox(of: child, style: childStyle),
+                    !childBox.isNull, !childBox.isEmpty
+                else { continue }
+                let childTransform = fragment.elementTransform(
+                    of: child,
+                    style: childStyle,
+                    viewport: viewport
+                )
+                union = union.union(childBox.applying(childTransform))
+            }
+            return union.isNull ? nil : union
+        default:
+            return nil
+        }
+    }
+
+    private func nonTransparentPixelBounds(
+        bytes: UnsafePointer<UInt8>,
+        bytesPerRow: Int,
+        width: Int,
+        height: Int
+    ) -> CGRect {
+        var minX = width
+        var minY = height
+        var maxX = -1
+        var maxY = -1
+        for y in 0..<height {
+            let row = bytes.advanced(by: y * bytesPerRow)
+            for x in 0..<width where row[x * 4 + 3] > 0 {
+                if x < minX { minX = x }
+                if x > maxX { maxX = x }
+                if y < minY { minY = y }
+                if y > maxY { maxY = y }
+            }
+        }
+        guard maxX >= minX, maxY >= minY else { return .zero }
+        return CGRect(x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1)
+    }
+
+    private func singleSVGFilterGraph(
+        _ function: CSSColorFilter,
+        lengths: CSSLength,
+        currentColor: Color
+    ) -> SVGFilterGraph? {
+        let region = CGRect(x: 0, y: 0, width: 1, height: 1)
+        let primitive: SVGFilterGraph.Primitive
+        switch function {
+        case .url:
+            return nil
+        case .blur(let length):
+            guard let radius = lengths.resolve(length, basis: 0) else { return nil }
+            let sigma = max(0, radius)
+            primitive = .gaussianBlur(
+                input: .sourceGraphic,
+                stdDeviationX: sigma,
+                stdDeviationY: sigma,
+                subregion: nil,
+                result: nil
+            )
+            let pad = ceil(3 * sigma)
+            return SVGFilterGraph(
+                regionUnits: .userSpaceOnUse,
+                primitiveUnits: .userSpaceOnUse,
+                region: CGRect(
+                    x: -pad,
+                    y: -pad,
+                    width: Double(context.width) + 2 * pad,
+                    height: Double(context.height) + 2 * pad
+                ),
+                primitives: [primitive]
+            )
+        case .dropShadow(let offsetX, let offsetY, let blur, let colorToken):
+            guard let dx = lengths.resolve(offsetX, basis: 0),
+                let dy = lengths.resolve(offsetY, basis: 0)
+            else { return nil }
+            let sigma = blur.flatMap { lengths.resolve($0, basis: 0) }.map { max(0, $0) } ?? 0
+            let color = colorToken.flatMap { parseColor($0, currentColor: currentColor) } ?? currentColor
+            primitive = .dropShadow(
+                input: .sourceGraphic,
+                dx: dx,
+                dy: dy,
+                stdDeviationX: sigma,
+                stdDeviationY: sigma,
+                floodColor: color,
+                subregion: nil,
+                result: nil
+            )
+            let pad = ceil(3 * sigma) + ceil(max(abs(dx), abs(dy))) + 1
+            return SVGFilterGraph(
+                regionUnits: .userSpaceOnUse,
+                primitiveUnits: .userSpaceOnUse,
+                region: CGRect(
+                    x: -pad,
+                    y: -pad,
+                    width: Double(context.width) + 2 * pad,
+                    height: Double(context.height) + 2 * pad
+                ),
+                primitives: [primitive]
+            )
+        case .opacity(let amount):
+            let a = min(Float(1), max(Float(0), amount))
+            let matrix: [Float] = [
+                1, 0, 0, 0, 0,
+                0, 1, 0, 0, 0,
+                0, 0, 1, 0, 0,
+                0, 0, 0, a, 0,
+            ]
+            primitive = .colorMatrix(input: .sourceGraphic, matrix: matrix, subregion: nil, result: nil)
+            return SVGFilterGraph(
+                regionUnits: .objectBoundingBox,
+                primitiveUnits: .userSpaceOnUse,
+                region: region,
+                primitives: [primitive]
+            )
+        default:
+            let cssText: String
+            switch function {
+            case .brightness(let v): cssText = "brightness(\(v))"
+            case .contrast(let v): cssText = "contrast(\(v))"
+            case .grayscale(let v): cssText = "grayscale(\(v))"
+            case .hueRotate(let d): cssText = "hue-rotate(\(d)deg)"
+            case .invert(let v): cssText = "invert(\(v))"
+            case .saturate(let v): cssText = "saturate(\(v))"
+            case .sepia(let v): cssText = "sepia(\(v))"
+            default: return nil
+            }
+            guard let ops = filterOperations(cssText, lengths: lengths, currentColor: currentColor),
+                case .colorMatrix(let m)? = ops.first
+            else { return nil }
+            let matrix: [Float] = [
+                m[0][0], m[1][0], m[2][0], 0, m[3][0],
+                m[0][1], m[1][1], m[2][1], 0, m[3][1],
+                m[0][2], m[1][2], m[2][2], 0, m[3][2],
+                m[0][3], m[1][3], m[2][3], m[3][3], 0,
+            ]
+            primitive = .colorMatrix(input: .sourceGraphic, matrix: matrix, subregion: nil, result: nil)
+            return SVGFilterGraph(
+                regionUnits: .objectBoundingBox,
+                primitiveUnits: .userSpaceOnUse,
+                region: region,
+                primitives: [primitive]
+            )
+        }
     }
 
     /// The contents of an element with an opacity blend as one image.
@@ -424,7 +715,8 @@ struct SVGRenderer {
         let lengths = lengths(style)
         guard let shown = fragment.instance(of: node, style: style, lengths: lengths),
             let target = shown.instance?.target,
-            !resources.masks.contains(ObjectIdentifier(target))
+            !resources.masks.contains(ObjectIdentifier(target)),
+            !resources.filters.contains(ObjectIdentifier(target))
         else { return }
         context.concatenate(fragment.offset(style, lengths))
         var inner = self

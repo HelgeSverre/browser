@@ -1197,7 +1197,7 @@ final class GPUCompositor {
                     }
                     continue
                 }
-                if effects.needsRasterization {
+                if effects.needsRasterization || effects.hasSVGFilter {
                     // Rasterize just this isolated layer. Ancestor clips and
                     // blending remain on the destination pass.
                     var isolated = effects
@@ -2172,6 +2172,10 @@ final class GPUCompositor {
                 current = destination
 
             case .blur:
+                break
+
+            case .svgFilter:
+                // HTML groups with `.svgFilter` take the `SoftwarePass` path for exact parity.
                 break
 
             case .dropShadow, .shadows:

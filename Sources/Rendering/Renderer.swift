@@ -512,7 +512,12 @@ final class SoftwarePass {
                 input = target
             }
             var layer = try rasterize(commands, in: input)
-            layer.applyFilters(effects.filters, scale: scale)
+            layer.applyFilters(
+                effects.filters,
+                scale: scale,
+                surfaceBounds: input,
+                referenceBox: contentBounds ?? target
+            )
             return input == target ? layer : layer.cropped(from: input, to: target)
         }
         var layer = try rasterize(commands, in: target)

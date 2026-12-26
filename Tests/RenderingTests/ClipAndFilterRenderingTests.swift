@@ -777,4 +777,69 @@ struct ClipAndFilterRenderingTests {
             verify(try render(html, css: css, size: size, metal: true))
         }
     }
+
+    @Test("HTML filter: url(#id) resolves SVG filters with Software and Metal parity")
+    func htmlSVGFilterURLAndParity() throws {
+        let size = CGSize(width: 120, height: 60)
+        let html = """
+            <svg width="0" height="0" style="position:absolute">
+              <defs>
+                <filter id="Swap">
+                  <feColorMatrix type="matrix" values="0 0 0 0 0  0 0 0 0 0  1 0 0 0 0  0 0 0 1 0"/>
+                </filter>
+                <filter id="Off" x="0" y="0" width="250%" height="150%">
+                  <feOffset dx="20" dy="0"/>
+                </filter>
+                <filter id="Shadow" x="-20%" y="-20%" width="250%" height="250%">
+                  <feDropShadow dx="12" dy="0" stdDeviation="0" flood-color="blue" flood-opacity="1"/>
+                </filter>
+                <filter id="Empty"></filter>
+              </defs>
+            </svg>
+            <div id="swap"></div>
+            <div id="off"></div>
+            <div id="shadow"></div>
+            <div id="missing"></div>
+            <div id="wrongcase"></div>
+            <div id="empty"></div>
+            """
+        let css = """
+            body { margin: 0; background: white; }
+            div { position: absolute; width: 10px; height: 10px; background: red; }
+            #swap { left: 5px; top: 5px; filter: url(#Swap); }
+            #off { left: 5px; top: 20px; filter: url(#Off); }
+            #shadow { left: 5px; top: 40px; filter: url(#Shadow); }
+            #missing { left: 60px; top: 5px; filter: url(#DoesNotExist); }
+            #wrongcase { left: 80px; top: 5px; filter: url(#swap); }
+            #empty { left: 100px; top: 5px; filter: url(#Empty); }
+            """
+        let red: [UInt8] = [255, 0, 0, 255]
+        let blue: [UInt8] = [0, 0, 255, 255]
+        let white: [UInt8] = [255, 255, 255, 255]
+
+        func verify(_ img: CGImage) {
+            // #Swap maps red -> blue.
+            #expect(pixel(img, x: 10, y: 10) == blue)
+            // #Off (objectBoundingBox width="250%") shifts [5..15) to [25..35), clipped at x=30.
+            #expect(pixel(img, x: 10, y: 25) == white)
+            #expect(pixel(img, x: 27, y: 25) == red)
+            #expect(pixel(img, x: 32, y: 25) == white)
+            // #Shadow keeps red box and paints blue shadow at x + 12.
+            #expect(pixel(img, x: 10, y: 45) == red)
+            #expect(pixel(img, x: 22, y: 45) == blue)
+            // Missing ID and case mismatch are no-ops.
+            #expect(pixel(img, x: 65, y: 10) == red)
+            #expect(pixel(img, x: 85, y: 10) == red)
+            // Empty <filter> yields transparent output (shows white page background).
+            #expect(pixel(img, x: 105, y: 10) == white)
+        }
+
+        let software = try render(html, css: css, size: size, metal: false)
+        verify(software)
+        if MTLCreateSystemDefaultDevice() != nil {
+            let metal = try render(html, css: css, size: size, metal: true)
+            verify(metal)
+            #expect(maxChannelDifference(software, metal) == 0)
+        }
+    }
 }
