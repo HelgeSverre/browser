@@ -99,9 +99,8 @@ final class TextEditing {
             switch item.kind {
             case .text: return node.isText
             case .comment: return node.tag == "#comment"
-            case .element(let tag, let namespace, let attributes, _):
+            case .element(let tag, let namespace, _, _):
                 return node.tag == tag && node.namespace == namespace
-                    && attributesEqual(node.attributeList, attributes)
             }
         }
 
@@ -113,7 +112,10 @@ final class TextEditing {
                     switch item.kind {
                     case .text(let text), .comment(let text):
                         if node.data != text { node.data = text }
-                    case .element(_, _, _, let subitems):
+                    case .element(_, _, let attributes, let subitems):
+                        if !attributesEqual(node.attributeList, attributes) {
+                            node.attributeList = attributes
+                        }
                         reconcile(children: node.children, with: subitems, parent: node)
                     }
                 }
@@ -506,11 +508,72 @@ final class TextEditing {
         }
     }
 
+    enum TextAlignment: String {
+        case left
+        case center
+        case right
+        case justify
+
+        var inputType: String {
+            switch self {
+            case .left: "formatJustifyLeft"
+            case .center: "formatJustifyCenter"
+            case .right: "formatJustifyRight"
+            case .justify: "formatJustifyFull"
+            }
+        }
+    }
+
+    enum ListKind: String {
+        case ordered = "ol"
+        case unordered = "ul"
+
+        var inputType: String {
+            switch self {
+            case .ordered: "insertOrderedList"
+            case .unordered: "insertUnorderedList"
+            }
+        }
+    }
+
+    enum InlineStyleCommand {
+        case foreColor(String)
+        case backColor(String)
+        case fontName(String)
+        case fontSize(String)
+
+        var inputType: String {
+            switch self {
+            case .foreColor: "formatFontColor"
+            case .backColor: "formatBackColor"
+            case .fontName: "formatFontName"
+            case .fontSize: "formatFontSize"
+            }
+        }
+
+        var cssProperty: String {
+            switch self {
+            case .foreColor: "color"
+            case .backColor: "background-color"
+            case .fontName: "font-family"
+            case .fontSize: "font-size"
+            }
+        }
+
+        var value: String {
+            switch self {
+            case .foreColor(let v), .backColor(let v), .fontName(let v), .fontSize(let v):
+                v
+            }
+        }
+    }
+
     enum HostCommand {
         case insertText(String)
         case insertLineBreak
         case insertParagraph
         case insertHTML(String)
+        case insertHorizontalRule
         case delete(backward: Bool)
         case undo
         case redo
@@ -518,6 +581,12 @@ final class TextEditing {
         case removeFormat
         case createLink(String)
         case unlink
+        case formatBlock(String)
+        case list(ListKind)
+        case indent
+        case outdent
+        case justify(TextAlignment)
+        case inlineStyle(InlineStyleCommand)
     }
 
     private static let removableFormatTags: Set<String> = [
@@ -527,8 +596,18 @@ final class TextEditing {
     ]
 
     private static let blockContainerTags: Set<String> = [
-        "address", "blockquote", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "p", "pre",
+        "address", "article", "aside", "blockquote", "dd", "div", "dl", "dt", "footer",
+        "h1", "h2", "h3", "h4", "h5", "h6", "header", "hgroup", "li", "main", "nav", "p", "pre",
+        "section",
     ]
+
+    private static let formattableBlockTags: Set<String> = [
+        "address", "article", "aside", "blockquote", "dd", "div", "dl", "dt", "footer",
+        "h1", "h2", "h3", "h4", "h5", "h6", "header", "hgroup", "main", "nav", "p", "pre",
+        "section",
+    ]
+
+    private static let legacyFontSizes: Set<String> = ["1", "2", "3", "4", "5", "6", "7"]
 
     private static let headingTags: Set<String> = ["h1", "h2", "h3", "h4", "h5", "h6"]
 
@@ -536,6 +615,79 @@ final class TextEditing {
         let start = selection.flatMap { Self.isInside($0.startContainer, of: host) ? $0.startContainer : nil }
         guard let start else { return false }
         return Self.matchingFormatAncestor(format, from: start, within: host) != nil
+    }
+
+    func queryCommandState(_ command: String, in host: Node, selection: DOMRange?) -> Bool {
+        if let format = FormatCommand(rawValue: command) {
+            return queryFormatState(format, in: host, selection: selection)
+        }
+        guard
+            let start = selection.flatMap({
+                Self.isInside($0.startContainer, of: host) ? $0.startContainer : nil
+            })
+        else { return false }
+        switch command {
+        case "insertorderedlist":
+            return Self.nearestListAncestor(from: start, within: host)?.tag == "ol"
+        case "insertunorderedlist":
+            return Self.nearestListAncestor(from: start, within: host)?.tag == "ul"
+        case "justifyleft":
+            return Self.effectiveAlignment(from: start, within: host) == .left
+        case "justifycenter":
+            return Self.effectiveAlignment(from: start, within: host) == .center
+        case "justifyright":
+            return Self.effectiveAlignment(from: start, within: host) == .right
+        case "justifyfull":
+            return Self.effectiveAlignment(from: start, within: host) == .justify
+        default:
+            return false
+        }
+    }
+
+    func queryCommandValue(_ command: String, in host: Node, selection: DOMRange?) -> String {
+        guard
+            let start = selection.flatMap({
+                Self.isInside($0.startContainer, of: host) ? $0.startContainer : nil
+            })
+        else { return "" }
+        switch command {
+        case "formatblock":
+            return Self.nearestFormattableBlockAncestor(from: start, within: host)?.tag ?? ""
+        case "forecolor":
+            return Self.queryInlineStyleValue(
+                property: "color",
+                legacyFontAttr: "color",
+                from: start,
+                within: host
+            )
+        case "backcolor", "hilitecolor":
+            return Self.queryInlineStyleValue(
+                property: "background-color",
+                legacyFontAttr: nil,
+                from: start,
+                within: host
+            )
+        case "fontname":
+            return Self.queryInlineStyleValue(
+                property: "font-family",
+                legacyFontAttr: "face",
+                from: start,
+                within: host
+            )
+        case "fontsize":
+            return Self.queryInlineStyleValue(
+                property: "font-size",
+                legacyFontAttr: "size",
+                from: start,
+                within: host
+            )
+        case "bold", "italic", "underline", "strikethrough", "subscript", "superscript",
+            "insertorderedlist", "insertunorderedlist",
+            "justifyleft", "justifycenter", "justifyright", "justifyfull":
+            return queryCommandState(command, in: host, selection: selection) ? "true" : "false"
+        default:
+            return ""
+        }
     }
 
     /// Executes a `document.execCommand` command against a text control.
@@ -554,7 +706,8 @@ final class TextEditing {
         case .delete(let backward):
             return try apply(.delete(.character, backward: backward), to: field, focused: { true })
         case .undo, .redo, .format, .removeFormat, .createLink, .unlink,
-            .insertParagraph, .insertHTML:
+            .insertParagraph, .insertHTML, .insertHorizontalRule,
+            .formatBlock, .list, .indent, .outdent, .justify, .inlineStyle:
             return false
         }
     }
@@ -798,6 +951,135 @@ final class TextEditing {
             onHostEdit?()
             try host.dispatchInput(details)
             return true
+
+        case .formatBlock(let rawTag):
+            guard let tag = Self.normalizedFormatBlockTag(rawTag), let document = host.nodeDocument else {
+                return false
+            }
+            let details = InputEventDetails(data: tag, inputType: "formatBlock")
+            guard try host.dispatchBeforeInput(details), host.isEditable else { return false }
+            let before = HostSnapshot.capture(host)
+            let changed = Self.applyFormatBlock(
+                tag: tag,
+                in: host,
+                range: activeRange,
+                document: document,
+                updateSelection: updateSelection
+            )
+            guard changed, HostSnapshot.capture(host) != before else { return false }
+            recordHostMutation(for: host, before: before)
+            onHostEdit?()
+            try host.dispatchInput(details)
+            return true
+
+        case .list(let kind):
+            guard let document = host.nodeDocument else { return false }
+            let details = InputEventDetails(data: nil, inputType: kind.inputType)
+            guard try host.dispatchBeforeInput(details), host.isEditable else { return false }
+            let before = HostSnapshot.capture(host)
+            let changed = Self.applyList(
+                kind,
+                in: host,
+                range: activeRange,
+                document: document,
+                updateSelection: updateSelection
+            )
+            guard changed, HostSnapshot.capture(host) != before else { return false }
+            recordHostMutation(for: host, before: before)
+            onHostEdit?()
+            try host.dispatchInput(details)
+            return true
+
+        case .indent:
+            guard let document = host.nodeDocument else { return false }
+            let details = InputEventDetails(data: nil, inputType: "formatIndent")
+            guard try host.dispatchBeforeInput(details), host.isEditable else { return false }
+            let before = HostSnapshot.capture(host)
+            let changed = Self.applyIndent(
+                in: host,
+                range: activeRange,
+                document: document,
+                updateSelection: updateSelection
+            )
+            guard changed, HostSnapshot.capture(host) != before else { return false }
+            recordHostMutation(for: host, before: before)
+            onHostEdit?()
+            try host.dispatchInput(details)
+            return true
+
+        case .outdent:
+            guard let document = host.nodeDocument else { return false }
+            let details = InputEventDetails(data: nil, inputType: "formatOutdent")
+            guard try host.dispatchBeforeInput(details), host.isEditable else { return false }
+            let before = HostSnapshot.capture(host)
+            let changed = Self.applyOutdent(
+                in: host,
+                range: activeRange,
+                document: document,
+                updateSelection: updateSelection
+            )
+            guard changed, HostSnapshot.capture(host) != before else { return false }
+            recordHostMutation(for: host, before: before)
+            onHostEdit?()
+            try host.dispatchInput(details)
+            return true
+
+        case .justify(let alignment):
+            guard let document = host.nodeDocument else { return false }
+            let details = InputEventDetails(data: nil, inputType: alignment.inputType)
+            guard try host.dispatchBeforeInput(details), host.isEditable else { return false }
+            let before = HostSnapshot.capture(host)
+            let changed = Self.applyJustify(
+                alignment,
+                in: host,
+                range: activeRange,
+                document: document,
+                updateSelection: updateSelection
+            )
+            guard changed, HostSnapshot.capture(host) != before else { return false }
+            recordHostMutation(for: host, before: before)
+            onHostEdit?()
+            try host.dispatchInput(details)
+            return true
+
+        case .inlineStyle(let styleCommand):
+            let trimmed = styleCommand.value.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, let range = activeRange, let document = host.nodeDocument else {
+                return false
+            }
+            let details = InputEventDetails(data: trimmed, inputType: styleCommand.inputType)
+            guard try host.dispatchBeforeInput(details), host.isEditable else { return false }
+            let before = HostSnapshot.capture(host)
+            let changed = Self.applyInlineStyle(
+                styleCommand,
+                trimmedValue: trimmed,
+                in: host,
+                range: range,
+                document: document,
+                updateSelection: updateSelection
+            )
+            guard changed, HostSnapshot.capture(host) != before else { return false }
+            recordHostMutation(for: host, before: before)
+            onHostEdit?()
+            try host.dispatchInput(details)
+            return true
+
+        case .insertHorizontalRule:
+            guard let document = host.nodeDocument else { return false }
+            let details = InputEventDetails(data: nil, inputType: "insertHorizontalRule")
+            guard try host.dispatchBeforeInput(details), host.isEditable else { return false }
+            let before = HostSnapshot.capture(host)
+            let changed = Self.insertHorizontalRuleInHost(
+                in: host,
+                range: activeRange,
+                document: document,
+                updateSelection: updateSelection
+            )
+            guard changed, HostSnapshot.capture(host) != before else { return false }
+            recordHostMutation(for: host, before: before)
+            onHostEdit?()
+            try host.dispatchInput(details)
+            return true
         }
     }
 
@@ -846,6 +1128,829 @@ final class TextEditing {
             current = candidate.parent
         }
         return nil
+    }
+
+    private static func nearestFormattableBlockAncestor(from node: Node, within host: Node) -> Node? {
+        var current: Node? = node
+        while let candidate = current {
+            if candidate === host { break }
+            if candidate.isElement, candidate.namespace == .html,
+                formattableBlockTags.contains(candidate.tag)
+            {
+                return candidate
+            }
+            current = candidate.parent
+        }
+        return nil
+    }
+
+    private static func nearestListAncestor(from node: Node, within host: Node) -> Node? {
+        var current: Node? = node
+        while let candidate = current {
+            if candidate === host { break }
+            if candidate.isElement, candidate.namespace == .html,
+                candidate.tag == "ol" || candidate.tag == "ul"
+            {
+                return candidate
+            }
+            current = candidate.parent
+        }
+        return nil
+    }
+
+    private static func nearestListItemAncestor(from node: Node, within host: Node) -> Node? {
+        var current: Node? = node
+        while let candidate = current {
+            if candidate === host { break }
+            if candidate.isElement, candidate.namespace == .html, candidate.tag == "li" {
+                return candidate
+            }
+            current = candidate.parent
+        }
+        return nil
+    }
+
+    private static func effectiveAlignment(from node: Node, within host: Node) -> TextAlignment {
+        var current: Node? = node
+        while let candidate = current {
+            if candidate.isElement, candidate.namespace == .html, let raw = candidate["style"], !raw.isEmpty {
+                let align = StyleSheet.inlineStyle(raw).value(for: "text-align").lowercased()
+                switch align {
+                case "left", "start": return .left
+                case "center": return .center
+                case "right", "end": return .right
+                case "justify": return .justify
+                default: break
+                }
+            }
+            if candidate === host { break }
+            current = candidate.parent
+        }
+        return .left
+    }
+
+    private static func queryInlineStyleValue(
+        property: String,
+        legacyFontAttr: String?,
+        from node: Node,
+        within host: Node
+    ) -> String {
+        var current: Node? = node
+        while let candidate = current {
+            if candidate.isElement, candidate.namespace == .html {
+                if let raw = candidate["style"], !raw.isEmpty {
+                    let value = StyleSheet.inlineStyle(raw).value(for: property)
+                    if !value.isEmpty { return value }
+                }
+                if let attr = legacyFontAttr, candidate.tag == "font",
+                    let value = candidate[attr], !value.isEmpty
+                {
+                    return value
+                }
+            }
+            if candidate === host { break }
+            current = candidate.parent
+        }
+        return ""
+    }
+
+    private static func normalizedFormatBlockTag(_ raw: String) -> String? {
+        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("<"), trimmed.hasSuffix(">"), trimmed.count >= 2 {
+            trimmed = String(trimmed.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let lower = trimmed.lowercased()
+        return formattableBlockTags.contains(lower) ? lower : nil
+    }
+
+    private static func isBlockOrListElement(_ node: Node) -> Bool {
+        guard node.isElement, node.namespace == .html else { return false }
+        return blockContainerTags.contains(node.tag) || node.tag == "ol" || node.tag == "ul"
+            || node.tag == "hr"
+    }
+
+    private static func setInlineStyleProperty(_ property: String, value: String, on element: Node) {
+        let existing = StyleSheet.inlineStyle(element["style"] ?? "")
+        let updated = existing.setting(property: property, value: value, important: false).cssText
+        if updated.isEmpty {
+            _ = element.removeAttribute("style")
+        } else {
+            _ = element.setAttribute("style", value: updated)
+        }
+    }
+
+    private static func removeInlineStyleProperty(_ property: String, on element: Node) -> Bool {
+        guard let raw = element["style"], !raw.isEmpty else { return false }
+        let existing = StyleSheet.inlineStyle(raw)
+        guard !existing.value(for: property).isEmpty else { return false }
+        let updated = existing.removing(property: property).cssText
+        if updated.isEmpty {
+            _ = element.removeAttribute("style")
+        } else {
+            _ = element.setAttribute("style", value: updated)
+        }
+        return true
+    }
+
+    /// Collects leaf block elements inside `host` intersecting `range`. If none exist and
+    /// `wrapBareInlineTag` is provided, wraps the enclosing inline run in `host` with that tag.
+    private static func collectAffectedBlocks(
+        in host: Node,
+        range: DOMRange?,
+        wrapBareInlineTag: String?
+    ) -> [Node] {
+        guard let range else {
+            if let wrapTag = wrapBareInlineTag {
+                let block = Node(tag: wrapTag, namespace: .html)
+                for child in Array(host.children) { _ = block.append(child) }
+                _ = host.append(block)
+                return [block]
+            }
+            return []
+        }
+        if range.collapsed {
+            if let block = nearestBlockAncestor(from: range.startContainer, within: host) {
+                return [block]
+            }
+        } else {
+            // Iterative pre-order walk to collect innermost block containers intersecting `range`.
+            var leafBlocks: [Node] = []
+            var stack = Array(host.children.reversed())
+            while let node = stack.popLast() {
+                guard node.isElement, node.namespace == .html else { continue }
+                let intersects =
+                    isInside(range.startContainer, of: node)
+                    || isInside(range.endContainer, of: node)
+                    || range.intersectsNode(node)
+                guard intersects else { continue }
+                let hasChildBlock = node.children.contains { isBlockOrListElement($0) }
+                if blockContainerTags.contains(node.tag) && !hasChildBlock {
+                    leafBlocks.append(node)
+                } else {
+                    for child in node.children.reversed() { stack.append(child) }
+                }
+            }
+            if !leafBlocks.isEmpty { return leafBlocks }
+            if let block = nearestBlockAncestor(from: range.startContainer, within: host) {
+                return [block]
+            }
+        }
+        guard let wrapTag = wrapBareInlineTag else { return [] }
+        return [wrapInlineRun(in: host, at: range, tag: wrapTag)]
+    }
+
+    private static func wrapInlineRun(in host: Node, at range: DOMRange, tag: String) -> Node {
+        let startIndex: Int
+        if range.startContainer === host {
+            startIndex = max(0, min(range.startOffset, host.children.count))
+        } else {
+            var direct = range.startContainer
+            while let parent = direct.parent, parent !== host { direct = parent }
+            startIndex = host.children.firstIndex(where: { $0 === direct }) ?? host.children.count
+        }
+        var runStart = startIndex
+        while runStart > 0 && !isBlockOrListElement(host.children[runStart - 1]) { runStart -= 1 }
+        var runEnd = startIndex
+        while runEnd < host.children.count && !isBlockOrListElement(host.children[runEnd]) { runEnd += 1 }
+        let block = Node(tag: tag, namespace: .html)
+        if runStart == runEnd {
+            let ref = runEnd < host.children.count ? host.children[runEnd] : nil
+            try? host.insertChildren([block], at: .before(ref))
+            return block
+        }
+        let refAfter = runEnd < host.children.count ? host.children[runEnd] : nil
+        let runNodes = Array(host.children[runStart..<runEnd])
+        for node in runNodes { _ = block.append(node) }
+        try? host.insertChildren([block], at: .before(refAfter))
+        return block
+    }
+
+    private static func restoreSelection(
+        savedStart: (Node, Int)?,
+        savedEnd: (Node, Int)?,
+        fallbackBlocks: [Node],
+        in host: Node,
+        document: Node,
+        updateSelection: (DOMRange) -> Void
+    ) {
+        if let (startNode, startOffset) = savedStart, let (endNode, endOffset) = savedEnd,
+            isInside(startNode, of: host), isInside(endNode, of: host)
+        {
+            let restored = DOMRange(document: document)
+            let clampedStart =
+                startNode.isText
+                ? min(startOffset, startNode.data.utf16.count)
+                : min(startOffset, startNode.children.count)
+            let clampedEnd =
+                endNode.isText
+                ? min(endOffset, endNode.data.utf16.count)
+                : min(endOffset, endNode.children.count)
+            if (try? restored.setStart(startNode, clampedStart)) != nil,
+                (try? restored.setEnd(endNode, clampedEnd)) != nil
+            {
+                updateSelection(restored)
+                return
+            }
+        }
+        guard let first = fallbackBlocks.first, let last = fallbackBlocks.last else { return }
+        let fallback = DOMRange(document: document)
+        if first === last {
+            try? fallback.selectNodeContents(first)
+        } else {
+            try? fallback.setStart(first, 0)
+            try? fallback.setEnd(last, last.children.count)
+        }
+        updateSelection(fallback)
+    }
+
+    private static func applyFormatBlock(
+        tag: String,
+        in host: Node,
+        range: DOMRange?,
+        document: Node,
+        updateSelection: (DOMRange) -> Void
+    ) -> Bool {
+        let savedStart = range.map { ($0.startContainer, $0.startOffset) }
+        let savedEnd = range.map { ($0.endContainer, $0.endOffset) }
+        let blocks = collectAffectedBlocks(in: host, range: range, wrapBareInlineTag: tag)
+        guard !blocks.isEmpty else { return false }
+        var resulting: [Node] = []
+        for block in blocks {
+            if block.tag == tag {
+                resulting.append(block)
+                continue
+            }
+            if block.tag == "li" {
+                let inner = Node(tag: tag, namespace: .html)
+                for child in Array(block.children) { _ = inner.append(child) }
+                _ = block.append(inner)
+                resulting.append(inner)
+                continue
+            }
+            guard let parent = block.parent else { continue }
+            let replacement = Node(tag: tag, namespace: .html)
+            if let style = block["style"], !style.isEmpty {
+                _ = replacement.setAttribute("style", value: style)
+            }
+            for child in Array(block.children) { _ = replacement.append(child) }
+            try? parent.insertChildren([replacement], at: .before(block))
+            _ = parent.remove(block)
+            resulting.append(replacement)
+        }
+        restoreSelection(
+            savedStart: savedStart,
+            savedEnd: savedEnd,
+            fallbackBlocks: resulting,
+            in: host,
+            document: document,
+            updateSelection: updateSelection
+        )
+        return true
+    }
+
+    private static func listItemsIntersecting(
+        _ range: DOMRange?,
+        in list: Node,
+        fallback: Node
+    ) -> [Node] {
+        guard let range, !range.collapsed else { return [fallback] }
+        let items = list.children.filter { child in
+            child.isElement && child.namespace == .html && child.tag == "li"
+                && (isInside(range.startContainer, of: child)
+                    || isInside(range.endContainer, of: child)
+                    || range.intersectsNode(child))
+        }
+        return items.isEmpty ? [fallback] : items
+    }
+
+    private static func unwrapListItems(
+        _ selectedItems: [Node],
+        from list: Node
+    ) -> [Node] {
+        guard let parent = list.parent else { return [] }
+        let selectedSet = Set(selectedItems.map(ObjectIdentifier.init))
+        var beforeItems: [Node] = []
+        var middleItems: [Node] = []
+        var afterItems: [Node] = []
+        var seenSelected = false
+        for child in Array(list.children) {
+            if selectedSet.contains(ObjectIdentifier(child)) {
+                seenSelected = true
+                middleItems.append(child)
+            } else if !seenSelected {
+                beforeItems.append(child)
+            } else {
+                afterItems.append(child)
+            }
+        }
+        var inserted: [Node] = []
+        if !beforeItems.isEmpty {
+            let beforeList = Node(tag: list.tag, namespace: .html)
+            for item in beforeItems { _ = beforeList.append(item) }
+            inserted.append(beforeList)
+        }
+        var converted: [Node] = []
+        for item in middleItems {
+            let children = Array(item.children)
+            if children.count == 1, let only = children.first, isBlockOrListElement(only) {
+                inserted.append(only)
+                converted.append(only)
+            } else {
+                let p = Node(tag: "p", namespace: .html)
+                for child in children { _ = p.append(child) }
+                inserted.append(p)
+                converted.append(p)
+            }
+        }
+        if !afterItems.isEmpty {
+            let afterList = Node(tag: list.tag, namespace: .html)
+            for item in afterItems { _ = afterList.append(item) }
+            inserted.append(afterList)
+        }
+        try? parent.insertChildren(inserted, at: .before(list))
+        _ = parent.remove(list)
+        return converted
+    }
+
+    private static func convertListItems(
+        _ selectedItems: [Node],
+        in list: Node,
+        to targetTag: String
+    ) -> [Node] {
+        guard let parent = list.parent else { return [] }
+        let selectedSet = Set(selectedItems.map(ObjectIdentifier.init))
+        var beforeItems: [Node] = []
+        var middleItems: [Node] = []
+        var afterItems: [Node] = []
+        var seenSelected = false
+        for child in Array(list.children) {
+            if selectedSet.contains(ObjectIdentifier(child)) {
+                seenSelected = true
+                middleItems.append(child)
+            } else if !seenSelected {
+                beforeItems.append(child)
+            } else {
+                afterItems.append(child)
+            }
+        }
+        var inserted: [Node] = []
+        if !beforeItems.isEmpty {
+            let beforeList = Node(tag: list.tag, namespace: .html)
+            for item in beforeItems { _ = beforeList.append(item) }
+            inserted.append(beforeList)
+        }
+        let targetList = Node(tag: targetTag, namespace: .html)
+        for item in middleItems { _ = targetList.append(item) }
+        inserted.append(targetList)
+        if !afterItems.isEmpty {
+            let afterList = Node(tag: list.tag, namespace: .html)
+            for item in afterItems { _ = afterList.append(item) }
+            inserted.append(afterList)
+        }
+        try? parent.insertChildren(inserted, at: .before(list))
+        _ = parent.remove(list)
+        return middleItems
+    }
+
+    private static func applyList(
+        _ kind: ListKind,
+        in host: Node,
+        range: DOMRange?,
+        document: Node,
+        updateSelection: (DOMRange) -> Void
+    ) -> Bool {
+        let savedStart = range.map { ($0.startContainer, $0.startOffset) }
+        let savedEnd = range.map { ($0.endContainer, $0.endOffset) }
+
+        if let range,
+            let li = nearestListItemAncestor(from: range.startContainer, within: host),
+            let list = li.parent, list.isElement, list.namespace == .html,
+            list.tag == "ol" || list.tag == "ul"
+        {
+            let items = listItemsIntersecting(range, in: list, fallback: li)
+            let fallback: [Node]
+            if list.tag == kind.rawValue {
+                fallback = unwrapListItems(items, from: list)
+            } else {
+                fallback = convertListItems(items, in: list, to: kind.rawValue)
+            }
+            restoreSelection(
+                savedStart: savedStart,
+                savedEnd: savedEnd,
+                fallbackBlocks: fallback,
+                in: host,
+                document: document,
+                updateSelection: updateSelection
+            )
+            return true
+        }
+
+        let blocks = collectAffectedBlocks(in: host, range: range, wrapBareInlineTag: "p")
+        guard !blocks.isEmpty, let first = blocks.first, let parent = first.parent else { return false }
+        let list = Node(tag: kind.rawValue, namespace: .html)
+        var createdItems: [Node] = []
+        for block in blocks {
+            let li = Node(tag: "li", namespace: .html)
+            for child in Array(block.children) { _ = li.append(child) }
+            _ = list.append(li)
+            createdItems.append(li)
+        }
+        try? parent.insertChildren([list], at: .before(first))
+        for block in blocks { _ = block.parent?.remove(block) }
+        restoreSelection(
+            savedStart: savedStart,
+            savedEnd: savedEnd,
+            fallbackBlocks: createdItems,
+            in: host,
+            document: document,
+            updateSelection: updateSelection
+        )
+        return true
+    }
+
+    private static func applyIndent(
+        in host: Node,
+        range: DOMRange?,
+        document: Node,
+        updateSelection: (DOMRange) -> Void
+    ) -> Bool {
+        let savedStart = range.map { ($0.startContainer, $0.startOffset) }
+        let savedEnd = range.map { ($0.endContainer, $0.endOffset) }
+
+        if let range,
+            let li = nearestListItemAncestor(from: range.startContainer, within: host),
+            let list = li.parent, list.isElement, list.namespace == .html,
+            list.tag == "ol" || list.tag == "ul"
+        {
+            let items = listItemsIntersecting(range, in: list, fallback: li)
+            guard let firstItem = items.first,
+                let firstIdx = list.children.firstIndex(where: { $0 === firstItem })
+            else { return false }
+            if firstIdx > 0,
+                list.children[firstIdx - 1].isElement,
+                list.children[firstIdx - 1].tag == "li"
+            {
+                let prevLI = list.children[firstIdx - 1]
+                let subList: Node
+                if let lastChild = prevLI.children.last, lastChild.isElement, lastChild.tag == list.tag {
+                    subList = lastChild
+                } else {
+                    subList = Node(tag: list.tag, namespace: .html)
+                    _ = prevLI.append(subList)
+                }
+                for item in items { _ = subList.append(item) }
+            } else {
+                let subList = Node(tag: list.tag, namespace: .html)
+                try? list.insertChildren([subList], at: .before(firstItem))
+                for item in items { _ = subList.append(item) }
+            }
+            restoreSelection(
+                savedStart: savedStart,
+                savedEnd: savedEnd,
+                fallbackBlocks: items,
+                in: host,
+                document: document,
+                updateSelection: updateSelection
+            )
+            return true
+        }
+
+        let blocks = collectAffectedBlocks(in: host, range: range, wrapBareInlineTag: "div")
+        guard !blocks.isEmpty, let first = blocks.first, let parent = first.parent else { return false }
+        let quote = Node(tag: "blockquote", namespace: .html)
+        try? parent.insertChildren([quote], at: .before(first))
+        for block in blocks { _ = quote.append(block) }
+        restoreSelection(
+            savedStart: savedStart,
+            savedEnd: savedEnd,
+            fallbackBlocks: blocks,
+            in: host,
+            document: document,
+            updateSelection: updateSelection
+        )
+        return true
+    }
+
+    private static func applyOutdent(
+        in host: Node,
+        range: DOMRange?,
+        document: Node,
+        updateSelection: (DOMRange) -> Void
+    ) -> Bool {
+        guard let range else { return false }
+        let savedStart = (range.startContainer, range.startOffset)
+        let savedEnd = (range.endContainer, range.endOffset)
+
+        if let li = nearestListItemAncestor(from: range.startContainer, within: host),
+            let list = li.parent, list.isElement, list.namespace == .html,
+            list.tag == "ol" || list.tag == "ul"
+        {
+            let items = listItemsIntersecting(range, in: list, fallback: li)
+            if let listParent = list.parent, listParent !== host, listParent.isElement,
+                listParent.namespace == .html
+            {
+                if listParent.tag == "li", let outerList = listParent.parent,
+                    outerList.isElement, outerList.tag == "ol" || outerList.tag == "ul"
+                {
+                    let selectedSet = Set(items.map(ObjectIdentifier.init))
+                    var afterItems: [Node] = []
+                    var seenSelected = false
+                    for child in Array(list.children) {
+                        if selectedSet.contains(ObjectIdentifier(child)) {
+                            seenSelected = true
+                        } else if seenSelected {
+                            afterItems.append(child)
+                        }
+                    }
+                    let refAfter = listParent.nextSibling
+                    try? outerList.insertChildren(items, at: .before(refAfter))
+                    if !afterItems.isEmpty, let lastMoved = items.last {
+                        let trailing = Node(tag: list.tag, namespace: .html)
+                        for item in afterItems { _ = trailing.append(item) }
+                        _ = lastMoved.append(trailing)
+                    }
+                    if list.children.isEmpty { _ = listParent.remove(list) }
+                    restoreSelection(
+                        savedStart: savedStart,
+                        savedEnd: savedEnd,
+                        fallbackBlocks: items,
+                        in: host,
+                        document: document,
+                        updateSelection: updateSelection
+                    )
+                    return true
+                }
+                if listParent.tag == "ol" || listParent.tag == "ul" {
+                    let selectedSet = Set(items.map(ObjectIdentifier.init))
+                    var afterItems: [Node] = []
+                    var seenSelected = false
+                    for child in Array(list.children) {
+                        if selectedSet.contains(ObjectIdentifier(child)) {
+                            seenSelected = true
+                        } else if seenSelected {
+                            afterItems.append(child)
+                        }
+                    }
+                    let refAfter = list.nextSibling
+                    var moved: [Node] = items
+                    if !afterItems.isEmpty {
+                        let trailing = Node(tag: list.tag, namespace: .html)
+                        for item in afterItems { _ = trailing.append(item) }
+                        moved.append(trailing)
+                    }
+                    try? listParent.insertChildren(moved, at: .before(refAfter))
+                    if list.children.isEmpty { _ = listParent.remove(list) }
+                    restoreSelection(
+                        savedStart: savedStart,
+                        savedEnd: savedEnd,
+                        fallbackBlocks: items,
+                        in: host,
+                        document: document,
+                        updateSelection: updateSelection
+                    )
+                    return true
+                }
+            }
+            let converted = unwrapListItems(items, from: list)
+            restoreSelection(
+                savedStart: savedStart,
+                savedEnd: savedEnd,
+                fallbackBlocks: converted,
+                in: host,
+                document: document,
+                updateSelection: updateSelection
+            )
+            return !converted.isEmpty
+        }
+
+        // Outdent nearest blockquote ancestor inside host.
+        var candidate: Node? = range.startContainer
+        var quote: Node?
+        while let current = candidate {
+            if current === host { break }
+            if current.isElement, current.namespace == .html, current.tag == "blockquote" {
+                quote = current
+                break
+            }
+            candidate = current.parent
+        }
+        guard let blockquote = quote, let parent = blockquote.parent else { return false }
+        let directChildren = Array(blockquote.children)
+        let affected = directChildren.filter { child in
+            isInside(range.startContainer, of: child)
+                || isInside(range.endContainer, of: child)
+                || (!range.collapsed && range.intersectsNode(child))
+        }
+        let targetNodes = affected.isEmpty ? directChildren : affected
+        let targetSet = Set(targetNodes.map(ObjectIdentifier.init))
+        var beforeNodes: [Node] = []
+        var middleNodes: [Node] = []
+        var afterNodes: [Node] = []
+        var seenTarget = false
+        for child in directChildren {
+            if targetSet.contains(ObjectIdentifier(child)) {
+                seenTarget = true
+                middleNodes.append(child)
+            } else if !seenTarget {
+                beforeNodes.append(child)
+            } else {
+                afterNodes.append(child)
+            }
+        }
+        var inserted: [Node] = []
+        if !beforeNodes.isEmpty {
+            let bq = Node(tag: "blockquote", namespace: .html)
+            for node in beforeNodes { _ = bq.append(node) }
+            inserted.append(bq)
+        }
+        inserted.append(contentsOf: middleNodes)
+        if !afterNodes.isEmpty {
+            let bq = Node(tag: "blockquote", namespace: .html)
+            for node in afterNodes { _ = bq.append(node) }
+            inserted.append(bq)
+        }
+        try? parent.insertChildren(inserted, at: .before(blockquote))
+        _ = parent.remove(blockquote)
+        restoreSelection(
+            savedStart: savedStart,
+            savedEnd: savedEnd,
+            fallbackBlocks: middleNodes,
+            in: host,
+            document: document,
+            updateSelection: updateSelection
+        )
+        return true
+    }
+
+    private static func applyJustify(
+        _ alignment: TextAlignment,
+        in host: Node,
+        range: DOMRange?,
+        document: Node,
+        updateSelection: (DOMRange) -> Void
+    ) -> Bool {
+        let savedStart = range.map { ($0.startContainer, $0.startOffset) }
+        let savedEnd = range.map { ($0.endContainer, $0.endOffset) }
+        let blocks = collectAffectedBlocks(in: host, range: range, wrapBareInlineTag: "div")
+        guard !blocks.isEmpty else { return false }
+        for block in blocks {
+            setInlineStyleProperty("text-align", value: alignment.rawValue, on: block)
+        }
+        restoreSelection(
+            savedStart: savedStart,
+            savedEnd: savedEnd,
+            fallbackBlocks: blocks,
+            in: host,
+            document: document,
+            updateSelection: updateSelection
+        )
+        return true
+    }
+
+    private static func applyInlineStyle(
+        _ command: InlineStyleCommand,
+        trimmedValue: String,
+        in host: Node,
+        range: DOMRange,
+        document: Node,
+        updateSelection: (DOMRange) -> Void
+    ) -> Bool {
+        let cssProp = command.cssProperty
+        let legacyAttr: String? =
+            switch command {
+            case .foreColor: "color"
+            case .backColor: nil
+            case .fontName: "face"
+            case .fontSize: "size"
+            }
+
+        if range.collapsed {
+            var current: Node? = range.startContainer
+            while let candidate = current {
+                if candidate === host { break }
+                if candidate.isElement, candidate.namespace == .html {
+                    let hasCSS =
+                        candidate["style"].map { !StyleSheet.inlineStyle($0).value(for: cssProp).isEmpty }
+                        ?? false
+                    let hasLegacy =
+                        legacyAttr.flatMap { candidate.tag == "font" ? candidate[$0] : nil } != nil
+                    if hasCSS || hasLegacy {
+                        if case .fontSize = command, legacyFontSizes.contains(trimmedValue),
+                            candidate.tag == "font"
+                        {
+                            _ = removeInlineStyleProperty(cssProp, on: candidate)
+                            _ = candidate.setAttribute("size", value: trimmedValue)
+                        } else {
+                            if let attr = legacyAttr, candidate.tag == "font" {
+                                _ = candidate.removeAttribute(attr)
+                            }
+                            setInlineStyleProperty(cssProp, value: trimmedValue, on: candidate)
+                        }
+                        return true
+                    }
+                }
+                current = candidate.parent
+            }
+            return false
+        }
+
+        guard let fragment = try? range.extractContents() else { return false }
+        // Iteratively strip conflicting style/font attributes from descendants in the fragment.
+        var stack: [Node] = Array(fragment.children)
+        var order: [Node] = []
+        while let node = stack.popLast() {
+            order.append(node)
+            for child in node.children { stack.append(child) }
+        }
+        for node in order.reversed() {
+            guard node.isElement, node.namespace == .html else { continue }
+            _ = removeInlineStyleProperty(cssProp, on: node)
+            if let attr = legacyAttr, node.tag == "font" {
+                _ = node.removeAttribute(attr)
+            }
+            if node.tag == "span" || node.tag == "font", node.attributeList.entries.isEmpty,
+                let parent = node.parent
+            {
+                try? parent.insertChildren(Array(node.children), at: .before(node))
+                _ = parent.remove(node)
+            }
+        }
+
+        let wrapper: Node
+        if case .fontSize = command, legacyFontSizes.contains(trimmedValue) {
+            wrapper = Node(tag: "font", namespace: .html)
+            _ = wrapper.setAttribute("size", value: trimmedValue)
+        } else {
+            wrapper = Node(tag: "span", namespace: .html)
+            setInlineStyleProperty(cssProp, value: trimmedValue, on: wrapper)
+        }
+        for child in Array(fragment.children) { _ = wrapper.append(child) }
+        try? range.insertNode(wrapper)
+        let updated = DOMRange(document: document)
+        try? updated.selectNodeContents(wrapper)
+        updateSelection(updated)
+        return true
+    }
+
+    private static func insertHorizontalRuleInHost(
+        in host: Node,
+        range: DOMRange?,
+        document: Node,
+        updateSelection: (DOMRange) -> Void
+    ) -> Bool {
+        let hr = Node(tag: "hr", namespace: .html)
+        guard let range else {
+            _ = host.append(hr)
+            return true
+        }
+        if !range.collapsed {
+            range.deleteContents()
+            collapseCaret(
+                to: range.startContainer,
+                offset: range.startOffset,
+                in: document,
+                updateSelection: updateSelection
+            )
+        }
+        if let block = nearestBlockAncestor(from: range.startContainer, within: host),
+            let parent = block.parent,
+            let blockIdx = parent.children.firstIndex(where: { $0 === block })
+        {
+            let tailRange = DOMRange(document: document)
+            try? tailRange.setStart(range.startContainer, range.startOffset)
+            try? tailRange.setEnd(block, block.children.count)
+            let tailFrag = try? tailRange.extractContents()
+            let tailChildren = tailFrag.map { $0.children.filter(isNonEmptyFragmentChild) } ?? []
+            let blockHasContent = hasVisibleContent(block)
+            var toInsert: [Node] = [hr]
+            var tailBlock: Node?
+            if !tailChildren.isEmpty {
+                let next = Node(tag: block.tag, namespace: .html)
+                for child in tailChildren { _ = next.append(child) }
+                toInsert.append(next)
+                tailBlock = next
+            }
+            if blockHasContent {
+                let ref = blockIdx + 1 < parent.children.count ? parent.children[blockIdx + 1] : nil
+                try? parent.insertChildren(toInsert, at: .before(ref))
+            } else {
+                try? parent.insertChildren(toInsert, at: .before(block))
+                _ = parent.remove(block)
+            }
+            if let tailBlock {
+                collapseCaretToStart(of: tailBlock, in: document, updateSelection: updateSelection)
+            } else if let hrParent = hr.parent,
+                let hrIdx = hrParent.children.firstIndex(where: { $0 === hr })
+            {
+                collapseCaret(to: hrParent, offset: hrIdx + 1, in: document, updateSelection: updateSelection)
+            }
+            return true
+        }
+        try? range.insertNode(hr)
+        if let parent = hr.parent, let pos = parent.children.firstIndex(where: { $0 === hr }) {
+            collapseCaret(to: parent, offset: pos + 1, in: document, updateSelection: updateSelection)
+        }
+        return true
     }
 
     private static func isRemovableFormatElement(_ node: Node) -> Bool {
