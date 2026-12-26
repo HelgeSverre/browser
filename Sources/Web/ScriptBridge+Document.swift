@@ -209,7 +209,28 @@ extension ScriptBridge {
             let owner = try wrappedParent(receiver, as: .document)
             return .boolean(hasFocus(owner))
         }
+        ScriptSanitizer.install(in: self)
         if case .object(let constructor) = prototype.prototype["constructor"] {
+            constructor["parseHTML"] = .object(
+                context.makeHostFunction("parseHTML", length: 1) { [weak self] arguments in
+                    guard let self else { return .undefined }
+                    guard let first = arguments.first else {
+                        throw JSError.type("Document.parseHTML requires a markup string")
+                    }
+                    let source = try context.string(first)
+                    let config = try ScriptSanitizer.safeConfiguration(
+                        from: arguments.count > 1 ? arguments[1] : nil,
+                        in: context
+                    )
+                    let parsed = parseInertHTML(source, allowDeclarativeShadowRoots: false)
+                    ScriptSanitizer.sanitizeSubtree(of: parsed, using: config)
+                    return wrapNewDocument(
+                        parsed,
+                        origin: windowDocument.origin.httpOrigin,
+                        address: "about:blank"
+                    )
+                }
+            )
             constructor["parseHTMLUnsafe"] = .object(
                 context.makeHostFunction("parseHTMLUnsafe", length: 1) { [weak self] arguments in
                     guard let self else { return .undefined }
