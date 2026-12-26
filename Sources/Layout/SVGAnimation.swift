@@ -400,14 +400,19 @@ private struct SVGAnimation {
                     ? SVGAnimation.parseKeySplines(rawKeySplines, count: parsed.count)
                     : nil
                 let hasInvalidTimes = !(rawKeyTimes?.isEmpty ?? true) && parsedTimes == nil
-                if requestedMode == .spline, parsedSplines != nil, !hasInvalidTimes {
+                if requestedMode == .paced {
+                    calcMode = .paced
+                    keySplines = nil
+                    keyTimes = nil
+                } else if requestedMode == .spline, parsedSplines != nil, !hasInvalidTimes {
                     calcMode = .spline
                     keySplines = parsedSplines
+                    keyTimes = parsedTimes
                 } else {
                     calcMode = requestedMode == .discrete ? .discrete : .linear
                     keySplines = nil
+                    keyTimes = parsedTimes
                 }
-                keyTimes = parsedTimes
                 isByOnly = false
                 hasFrom = false
                 hasTo = false
@@ -444,7 +449,10 @@ private struct SVGAnimation {
                 return nil
             }
 
-            if requestedMode == .spline,
+            if requestedMode == .paced {
+                calcMode = .paced
+                keySplines = nil
+            } else if requestedMode == .spline,
                 let parsedSplines = SVGAnimation.parseKeySplines(rawKeySplines, count: values.count)
             {
                 calcMode = .spline
@@ -496,10 +504,23 @@ private struct SVGAnimation {
                 )
                 rawValue = resolvedValues[index]
             } else {
+                let effectiveKeyTimes: [Double]?
+                if calcMode == .paced {
+                    // SMIL ignores authored keyTimes for paced mode and spaces segments by distance.
+                    effectiveKeyTimes = SVGAnimation.pacedKeyTimes(count: resolvedValues.count) { i in
+                        SVGAnimation.valueDistance(
+                            from: resolvedValues[i],
+                            to: resolvedValues[i + 1],
+                            currentColor: currentColor
+                        )
+                    }
+                } else {
+                    effectiveKeyTimes = keyTimes
+                }
                 let (index, localT) = SVGAnimation.segment(
                     progress: sample.progress,
                     count: resolvedValues.count,
-                    keyTimes: keyTimes,
+                    keyTimes: effectiveKeyTimes,
                     keySplines: calcMode == .spline ? keySplines : nil
                 )
                 rawValue =
@@ -563,14 +584,19 @@ private struct SVGAnimation {
                     ? SVGAnimation.parseKeySplines(rawKeySplines, count: parsed.count)
                     : nil
                 let hasInvalidTimes = !(rawKeyTimes?.isEmpty ?? true) && parsedTimes == nil
-                if requestedMode == .spline, parsedSplines != nil, !hasInvalidTimes {
+                if requestedMode == .paced {
+                    calcMode = .paced
+                    keySplines = nil
+                    keyTimes = nil
+                } else if requestedMode == .spline, parsedSplines != nil, !hasInvalidTimes {
                     calcMode = .spline
                     keySplines = parsedSplines
+                    keyTimes = parsedTimes
                 } else {
                     calcMode = requestedMode == .discrete ? .discrete : .linear
                     keySplines = nil
+                    keyTimes = parsedTimes
                 }
-                keyTimes = parsedTimes
                 isByOnly = false
                 return
             }
@@ -599,7 +625,10 @@ private struct SVGAnimation {
                 return nil
             }
 
-            if requestedMode == .spline,
+            if requestedMode == .paced {
+                calcMode = .paced
+                keySplines = nil
+            } else if requestedMode == .spline,
                 let parsedSplines = SVGAnimation.parseKeySplines(rawKeySplines, count: frames.count)
             {
                 calcMode = .spline
@@ -664,10 +693,26 @@ private struct SVGAnimation {
                 )
                 params = frames[index]
             } else {
+                let effectiveKeyTimes: [Double]?
+                if calcMode == .paced {
+                    effectiveKeyTimes = SVGAnimation.pacedKeyTimes(count: frames.count) { i in
+                        let (a, b) = Self.normalizedPair(frames[i], frames[i + 1], type: type)
+                        let distance: Double
+                        switch type {
+                        case .translate, .scale:
+                            distance = hypot(b[0] - a[0], b[1] - a[1])
+                        case .rotate, .skewX, .skewY:
+                            distance = abs(b[0] - a[0])
+                        }
+                        return distance.isFinite ? distance : nil
+                    }
+                } else {
+                    effectiveKeyTimes = keyTimes
+                }
                 let (index, localT) = SVGAnimation.segment(
                     progress: sample.progress,
                     count: frames.count,
-                    keyTimes: keyTimes,
+                    keyTimes: effectiveKeyTimes,
                     keySplines: calcMode == .spline ? keySplines : nil
                 )
                 let (a, b) = Self.normalizedPair(frames[index], frames[index + 1], type: type)
@@ -1087,6 +1132,43 @@ private struct SVGAnimation {
             index = i
         }
         return index
+    }
+
+    /// Computes cumulative normalized keyTimes weighted by segment distance for SMIL `calcMode="paced"`.
+    /// Returns `nil` when distances cannot be measured or sum to zero so callers fall back to evenly spaced linear.
+    static func pacedKeyTimes(count: Int, segmentDistance: (Int) -> Double?) -> [Double]? {
+        guard count >= 2 else { return nil }
+        var cumulative: [Double] = [0]
+        cumulative.reserveCapacity(count)
+        var total: Double = 0
+        for i in 0..<(count - 1) {
+            guard let distance = segmentDistance(i), distance.isFinite, distance >= 0 else { return nil }
+            total += distance
+            guard total.isFinite else { return nil }
+            cumulative.append(total)
+        }
+        guard total > 0 else { return nil }
+        return cumulative.map { $0 / total }
+    }
+
+    static func valueDistance(from: String, to: String, currentColor: Color) -> Double? {
+        if let left = parseLength(from), let right = parseLength(to),
+            left.unit.isEmpty || right.unit.isEmpty || left.unit == right.unit
+        {
+            let distance = abs(right.number - left.number)
+            return distance.isFinite ? distance : nil
+        }
+        if let c0 = parseColor(from, currentColor: currentColor),
+            let c1 = parseColor(to, currentColor: currentColor)
+        {
+            let dr = Double(c1.x - c0.x)
+            let dg = Double(c1.y - c0.y)
+            let db = Double(c1.z - c0.z)
+            let da = Double(c1.w - c0.w)
+            let distance = (dr * dr + dg * dg + db * db + da * da).squareRoot()
+            return distance.isFinite ? distance : nil
+        }
+        return nil
     }
 
     static func segment(
