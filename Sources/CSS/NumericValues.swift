@@ -212,6 +212,10 @@ enum CSSPropertyValue {
         guard !input.utf8.contains(where: { $0 < 9 || $0 == 11 || (14...31).contains($0) || $0 == 127 })
         else { return nil }
         var input = input
+        let isInset = name == "top" || name == "right" || name == "bottom" || name == "left"
+        if isInset, input.utf8.contains(0x28), let anchor = CSSAnchorFunction.normalized(input) {
+            return anchor
+        }
         if !serializesOwnMath.contains(name), CSSMathReduction.containsMathFunction(input) {
             // The plain value has to match the grammar, but script reads the specified calculation.
             let lengths = CSSMathContext().lengths
@@ -283,6 +287,10 @@ enum CSSPropertyValue {
         case "float":
             let keyword = input.asciiLowercased
             return ["left", "right", "none", "inline-start", "inline-end"].contains(keyword) ? keyword : nil
+        case "anchor-name":
+            return CSSAnchorName.normalized(input)
+        case "position-anchor":
+            return CSSPositionAnchor.normalized(input)
         case "z-index":
             if input.asciiLowercased == "auto" { return "auto" }
             return normalizedInteger(input)

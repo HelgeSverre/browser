@@ -2180,4 +2180,69 @@ struct DeclarationTests {
             }
         }
     }
+
+    @Test("CSS Anchor Positioning properties and anchor() syntax validate accurately")
+    func anchorPositioningValidation() {
+        for (input, expected) in [
+            ("none", "none"),
+            ("NONE", "none"),
+            ("--tip", "--tip"),
+            ("--a, --b", "--a, --b"),
+            ("--First,  --second", "--First, --second"),
+        ] {
+            #expect(StyleSheet.supports("anchor-name: \(input)"), "anchor-name: \(input)")
+            #expect(CSSParser.normalizedValue(input, for: "anchor-name") == expected)
+        }
+        for invalid in ["", "tip", "-tip", "--a --b", "none, --a", "--a, none", "--a,"] {
+            #expect(!StyleSheet.supports("anchor-name: \(invalid)"), "anchor-name: \(invalid)")
+        }
+
+        for (input, expected) in [
+            ("auto", "auto"),
+            ("normal", "normal"),
+            ("AUTO", "auto"),
+            ("--tip", "--tip"),
+        ] {
+            #expect(StyleSheet.supports("position-anchor: \(input)"), "position-anchor: \(input)")
+            #expect(CSSParser.normalizedValue(input, for: "position-anchor") == expected)
+        }
+        for invalid in ["", "tip", "-tip", "--a, --b", "--a --b", "none"] {
+            #expect(!StyleSheet.supports("position-anchor: \(invalid)"), "position-anchor: \(invalid)")
+        }
+
+        for (input, expected) in [
+            ("anchor(bottom)", "anchor(bottom)"),
+            ("anchor(--tip top)", "anchor(--tip top)"),
+            ("anchor(right --tip)", "anchor(--tip right)"),
+            ("anchor(center)", "anchor(center)"),
+            ("anchor(50%)", "anchor(50%)"),
+            ("anchor(inside)", "anchor(inside)"),
+            ("anchor(outside)", "anchor(outside)"),
+            ("anchor(start)", "anchor(start)"),
+            ("anchor(end)", "anchor(end)"),
+            ("anchor(self-start)", "anchor(self-start)"),
+            ("anchor(self-end)", "anchor(self-end)"),
+            ("anchor(--missing bottom, 24px)", "anchor(--missing bottom, 24px)"),
+            ("anchor(bottom, calc(10px + 5px))", "anchor(bottom, calc(15px))"),
+            ("anchor(bottom, 0)", "anchor(bottom, 0px)"),
+        ] {
+            #expect(StyleSheet.supports("top: \(input)"), "top: \(input)")
+            #expect(CSSParser.normalizedValue(input, for: "top") == expected)
+        }
+        for invalid in [
+            "anchor()",
+            "anchor(--tip)",
+            "anchor(foo)",
+            "anchor(bottom top)",
+            "anchor(--a --b bottom)",
+            "anchor(bottom,)",
+            "anchor(bottom, auto)",
+            "anchor(bottom, inherit)",
+            "anchor(bottom, 10px, 20px)",
+            "anchor(bottom, anchor(top))",
+            "anchor(bottom, red)",
+        ] {
+            #expect(!StyleSheet.supports("top: \(invalid)"), "top: \(invalid)")
+        }
+    }
 }
