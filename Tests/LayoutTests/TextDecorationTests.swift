@@ -313,6 +313,52 @@ struct TextDecorationTests {
         #expect(emphTexts.count == emph.textSources.count)
         #expect(emph.emphasisMarks.count == 2)
     }
+
+    @Test("text-emphasis-skip controls which characters receive emphasis marks")
+    func textEmphasisSkipBehavior() {
+        func textCommands(_ content: String, css: String) -> [(
+            text: String, font: CTFont, color: Color, origin: CGPoint
+        )] {
+            commands(content, css: css).compactMap { command in
+                guard case .text(let text, let font, let color, let origin, _) = command else {
+                    return nil
+                }
+                return (text, font, color, origin)
+            }
+        }
+        // Default skips spaces and punctuation, keeps letters and symbols: "a,+ !" -> "a", "+" (2 marks).
+        let defaultMarks = textCommands("<p>a,+ !</p>", css: "p { text-emphasis: filled dot red }")
+            .filter { $0.text == "\u{2022}" }
+        #expect(defaultMarks.count == 2)
+
+        // none marks every character including internal space and punctuation: "a, !" -> 4 marks.
+        let noneMarks = textCommands(
+            "<p>a, !</p>",
+            css: "p { text-emphasis: filled dot red; text-emphasis-skip: none }"
+        ).filter { $0.text == "\u{2022}" }
+        #expect(noneMarks.count == 4)
+
+        // symbols skips "+" and "$", keeping "a" and "b": "a+$b" -> 2 marks.
+        let symbolMarks = textCommands(
+            "<p>a+$b</p>",
+            css: "p { text-emphasis: filled dot red; text-emphasis-skip: symbols }"
+        ).filter { $0.text == "\u{2022}" }
+        #expect(symbolMarks.count == 2)
+
+        // narrow skips ASCII/narrow letters while keeping wide CJK characters: "a漢bあ" -> 2 marks.
+        let narrowMarks = textCommands(
+            "<p>a漢bあ</p>",
+            css: "p { text-emphasis: filled dot red; text-emphasis-skip: narrow }"
+        ).filter { $0.text == "\u{2022}" }
+        #expect(narrowMarks.count == 2)
+
+        // Inherits into child spans.
+        let inheritedMarks = textCommands(
+            "<p><span>a,!</span></p>",
+            css: "p { text-emphasis-skip: none } span { text-emphasis: filled dot red }"
+        ).filter { $0.text == "\u{2022}" }
+        #expect(inheritedMarks.count == 3)
+    }
 }
 
 extension CTFont {
