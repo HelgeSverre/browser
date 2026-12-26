@@ -1,5 +1,6 @@
 import ConformanceSupport
 import Foundation
+import Synchronization
 import Testing
 
 @testable import Networking
@@ -247,6 +248,66 @@ struct FileServerSessionTests {
 
             let after = try await pool.list(address, login: login)
             #expect(after.listing.entries.map(\.name).contains(Data("docs".utf8)))
+        }
+    }
+
+    @Test func closeAllCancelsWaitersAndCanRetryPreventsDoubleDelivery() async throws {
+        let controller = FTPServerController()
+        try await withFTPServer(files: Self.files, controller: controller) { server in
+            let pool = FileServerPool()
+            let address = try #require(FileServerAddress(server))
+            let login = ServerLogin(user: "anonymous", password: "anonymous@")
+            _ = try await pool.list(address, login: login)
+
+            // When canRetry returns false after delivery started, a dropped read does not retry.
+            let attempts = Mutex(0)
+            controller.dropAfterReceiving("CWD")
+            await #expect(throws: URLError.self) {
+                try await pool.withRead(
+                    for: address,
+                    login: login,
+                    canRetry: { attempts.withLock { $0 == 0 } }
+                ) { client in
+                    attempts.withLock { $0 += 1 }
+                    _ = try await client.open(Data("docs/".utf8))
+                }
+            }
+            #expect(attempts.withLock { $0 } == 1)
+
+            // Queued waiters are resumed with CancellationError when closeAll() runs.
+            let notesAddress = try #require(FileServerAddress(url(server, "docs/notes.txt")))
+            controller.setHoldNextTransfer(true)
+            let holder = Task {
+                try await pool.withRead(for: notesAddress, login: login) { client in
+                    guard case .file = try await client.open(notesAddress.path) else { return Data() }
+                    var collected = Data()
+                    try await client.read { collected.append($0) }
+                    return collected
+                }
+            }
+            await controller.waitForHeldTransfer()
+            let waiter = Task {
+                try await pool.list(address, login: login)
+            }
+            // Wait until the waiter task has queued behind the held primary.
+            try await Task.sleep(for: .milliseconds(50))
+            await pool.closeAll()
+            controller.releaseHeldTransfer()
+            await #expect(throws: CancellationError.self) { _ = try await waiter.value }
+            _ = try? await holder.value
+            #expect(await pool.openConnectionCount() == 0)
+        }
+
+        // Concurrent initial browse + transfer on a 1-connection server both succeed.
+        let limited = FTPServerController(maxConnections: 1)
+        try await withFTPServer(files: Self.files, controller: limited) { server in
+            let session = BrowserSession()
+            async let folder = session.navigate(to: server)
+            async let file = session.navigate(to: url(server, "docs/notes.txt"))
+            let (folderResponse, fileResponse) = try await (folder, file)
+            #expect(folderResponse.mimeType == FileListing.mediaType)
+            #expect(fileResponse.data == Data("Hello".utf8))
+            #expect(limited.loginCount == 1)
         }
     }
 

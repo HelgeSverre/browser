@@ -56,13 +56,27 @@ final class FileServerProtocol: URLProtocol, @unchecked Sendable {
         let login = ServerLogin(user: user, password: address.password ?? "")
         if let pool = Self.attachedPool(to: request) {
             let isDirectoryHint = address.path.isEmpty || address.path.last == UInt8(ascii: "/")
+            let delivered = Mutex(false)
+            let canRetry: @Sendable () -> Bool = { !delivered.withLock { $0 } }
             let serve: @Sendable (any FileServerClient) async throws -> Void = { client in
-                try await self.serve(address: address, using: client)
+                try await self.serve(
+                    address: address,
+                    using: client,
+                    markDelivered: {
+                        delivered.withLock { $0 = true }
+                    }
+                )
             }
             if isDirectoryHint {
-                try await pool.withRead(for: address, login: login, serve)
+                try await pool.withRead(for: address, login: login, canRetry: canRetry, serve)
             } else {
-                try await pool.withTransfer(for: address, login: login, kind: .read, serve)
+                try await pool.withTransfer(
+                    for: address,
+                    login: login,
+                    kind: .read,
+                    canRetry: canRetry,
+                    serve
+                )
             }
             return
         }
@@ -72,14 +86,19 @@ final class FileServerProtocol: URLProtocol, @unchecked Sendable {
             ? try await SFTPClient.logIn(to: address, as: login, over: connect)
             : try await FTPClient.logIn(to: address, as: login, over: connect)
         defer { client.close() }
-        try await serve(address: address, using: client)
+        try await serve(address: address, using: client, markDelivered: {})
     }
 
-    private func serve(address: FileServerAddress, using client: any FileServerClient) async throws {
+    private func serve(
+        address: FileServerAddress,
+        using client: any FileServerClient,
+        markDelivered: () -> Void
+    ) async throws {
         switch try await client.open(address.path) {
         case .directory(let path, let listing):
             var fields = ["Content-Type": FileListing.mediaType]
             fields["Content-Location"] = address.url(of: path)?.absoluteString
+            markDelivered()
             respond(fields)
             send(listing.body)
         case .file(let size):
@@ -87,6 +106,7 @@ final class FileServerProtocol: URLProtocol, @unchecked Sendable {
             func describe(_ head: Data) {
                 var fields = FileType.fields(for: address.path, startingWith: head)
                 fields["Content-Length"] = size.map(String.init)
+                markDelivered()
                 respond(fields)
                 responded = true
             }

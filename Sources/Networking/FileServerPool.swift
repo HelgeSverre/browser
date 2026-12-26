@@ -62,11 +62,12 @@ package actor FileServerPool {
 
     /// Runs a read-only command on the primary connection for `(address, login)`.
     ///
-    /// If an already-open idle connection drops during the command, the pool opens a fresh connection
-    /// once and retries `operation`.
+    /// If an already-open idle connection drops during the command and `canRetry()` returns `true`,
+    /// the pool opens a fresh connection once and retries `operation`.
     package func withRead<T: Sendable>(
         for address: FileServerAddress,
         login: ServerLogin,
+        canRetry: @Sendable () -> Bool = { true },
         _ operation: @Sendable (any FileServerClient) async throws -> T
     ) async throws -> T {
         let key = AccountKey(address: address, login: login)
@@ -84,7 +85,9 @@ package actor FileServerPool {
             finishPrimary(key, client: active, keep: Self.canKeep(active))
             return value
         } catch {
-            if let active = client, reused, !Task.isCancelled, Self.isConnectionDropped(error) {
+            if let active = client, reused, !Task.isCancelled, canRetry(),
+                Self.isConnectionDropped(error)
+            {
                 discardPrimary(key, client: active)
                 do {
                     let (fresh, _) = try await ensurePrimary(for: key, address: address, login: login)
@@ -143,19 +146,22 @@ package actor FileServerPool {
         for address: FileServerAddress,
         login: ServerLogin,
         kind: OperationKind = .read,
+        canRetry: @Sendable () -> Bool = { true },
         _ operation: @Sendable (any FileServerClient) async throws -> T
     ) async throws -> T {
         let key = AccountKey(address: address, login: login)
-        let hasPrimary = slots[key]?.primary != nil
+        let hadPrimary = slots[key]?.primary != nil || slots[key]?.isBusy == true
         let dedicated: any FileServerClient
         do {
             dedicated = try await openClient(for: address, login: login)
         } catch {
-            guard hasPrimary, !Task.isCancelled, Self.isConnectionLimitError(error) else {
+            let hasPrimaryNow =
+                hadPrimary || slots[key]?.primary != nil || slots[key]?.isBusy == true
+            guard hasPrimaryNow, !Task.isCancelled, Self.isConnectionLimitError(error) else {
                 throw error
             }
             return switch kind {
-            case .read: try await withRead(for: address, login: login, operation)
+            case .read: try await withRead(for: address, login: login, canRetry: canRetry, operation)
             case .write: try await withWrite(for: address, login: login, operation)
             }
         }
@@ -243,16 +249,22 @@ package actor FileServerPool {
         }
     }
 
-    /// Closes all kept connections and cancels idle timers.
+    /// Closes all kept connections, cancels idle timers, and wakes queued waiters with cancellation.
     package func closeAll() {
-        for slot in slots.values {
+        let current = Array(slots.values)
+        slots.removeAll(keepingCapacity: false)
+        for slot in current {
             slot.idleTask?.cancel()
             slot.idleTask = nil
             slot.generation &+= 1
             slot.primary?.close()
             slot.primary = nil
+            let waiters = slot.waiters
+            slot.waiters.removeAll()
+            for waiter in waiters {
+                waiter.continuation.resume(throwing: CancellationError())
+            }
         }
-        slots.removeAll(keepingCapacity: false)
     }
 
     /// Whether an open primary connection is currently stored for `(address, login)`.
@@ -334,7 +346,10 @@ package actor FileServerPool {
     }
 
     private func finishPrimary(_ key: AccountKey, client: (any FileServerClient)?, keep: Bool) {
-        guard let slot = slots[key] else { return }
+        guard let slot = slots[key] else {
+            client?.close()
+            return
+        }
         if keep, let client {
             slot.primary = client
             slot.capabilities = client.capabilities
