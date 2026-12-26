@@ -2042,11 +2042,12 @@ struct WebAssemblyInterpreter {
                     frameCount -= 1
                     let caller = fastFrames[frameCount]
                     let callerInstance = caller.instance.takeUnretainedValue()
+                    let callerCompiled = caller.compiled.takeUnretainedValue()
                     unpinAbove(depth: frameCount)
                     return .hostCall(
                         Frame(
                             instance: callerInstance,
-                            compiled: caller.compiled.takeUnretainedValue(),
+                            compiled: callerCompiled,
                             base: caller.base,
                             labelBase: caller.labelBase,
                             callerStackLimit: caller.callerStackLimit,
@@ -2162,11 +2163,12 @@ struct WebAssemblyInterpreter {
                         frameCount -= 1
                         let caller = fastFrames[frameCount]
                         let callerInstance = caller.instance.takeUnretainedValue()
+                        let callerCompiled = caller.compiled.takeUnretainedValue()
                         unpinAbove(depth: frameCount)
                         return .hostCall(
                             Frame(
                                 instance: callerInstance,
-                                compiled: caller.compiled.takeUnretainedValue(),
+                                compiled: callerCompiled,
                                 base: caller.base,
                                 labelBase: caller.labelBase,
                                 callerStackLimit: caller.callerStackLimit,
@@ -2307,11 +2309,12 @@ struct WebAssemblyInterpreter {
                         frameCount -= 1
                         let caller = fastFrames[frameCount]
                         let callerInstance = caller.instance.takeUnretainedValue()
+                        let callerCompiled = caller.compiled.takeUnretainedValue()
                         unpinAbove(depth: frameCount)
                         return .hostCall(
                             Frame(
                                 instance: callerInstance,
-                                compiled: caller.compiled.takeUnretainedValue(),
+                                compiled: callerCompiled,
                                 base: caller.base,
                                 labelBase: caller.labelBase,
                                 callerStackLimit: caller.callerStackLimit,
@@ -3652,11 +3655,11 @@ struct WebAssemblyInterpreter {
                             guard target.height + pushed.count <= stackLimit else {
                                 throw WebAssemblyTrap.stackOverflow
                             }
+                            if let sideBuffer = side, target.height < oldSp {
+                                for i in target.height..<oldSp { sideBuffer[i] = nil }
+                            }
                             sp = target.height
                             for value in pushed { pushValue(value) }
-                            if let sideBuffer = side, sp < oldSp {
-                                for i in sp..<oldSp { sideBuffer[i] = nil }
-                            }
                             labelCount = target.repeats ? targetIndex + 1 : targetIndex
                             return Frame(
                                 instance: curInstance,
@@ -3674,11 +3677,11 @@ struct WebAssemblyInterpreter {
                         guard curBase + pushed.count <= stackLimit else {
                             throw WebAssemblyTrap.stackOverflow
                         }
+                        if let sideBuffer = side, curBase < oldSp {
+                            for i in curBase..<oldSp { sideBuffer[i] = nil }
+                        }
                         sp = curBase
                         for value in pushed { pushValue(value) }
-                        if let sideBuffer = side, sp < oldSp {
-                            for i in sp..<oldSp { sideBuffer[i] = nil }
-                        }
                         labelCount = curLabelBase
                         if k == 0 {
                             frameCount = 0

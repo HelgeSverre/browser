@@ -120,14 +120,79 @@ extension WebAssemblyHost {
             object.hostState = tag
             host.remember(object, as: .tag(ObjectIdentifier(tag)))
         }
+        if let jsTagObject = try? wrap("Tag", jsTag) {
+            remember(jsTagObject, as: .tag(ObjectIdentifier(jsTag)))
+            namespace.defineConstant("JSTag", value: .object(jsTagObject))
+        }
     }
+
+    func installException() {
+        let type = interface("Exception", length: 2) { host, object, args in
+            let tag: WebAssemblyTag = try state(args.first)
+            guard args.count >= 2 else { throw JSError.type("Expected an exception payload") }
+            let inputs = try host.context.iterate(args[1])
+            let traceStack: Bool
+            if args.count > 2 {
+                switch args[2] {
+                case .undefined, .null:
+                    traceStack = false
+                case .object:
+                    traceStack = try host.context.property("traceStack", of: args[2]).isTruthy
+                default:
+                    throw JSError.type("Exception options must be an object")
+                }
+            } else {
+                traceStack = false
+            }
+            guard !tag.parameters.contains(.v128) else {
+                throw JSError.type("A v128 value cannot cross the JavaScript boundary")
+            }
+            guard inputs.count == tag.parameters.count else {
+                throw JSError.type("Exception payload length does not match tag")
+            }
+            let values = try zip(inputs, tag.parameters).map { input, paramType in
+                if case .reference(let ref) = paramType, !ref.isNullable, case .null = input {
+                    throw JSError.type("Null value is not allowed for non-nullable reference")
+                }
+                return try host.guestValue(input, as: paramType)
+            }
+            let stack = traceStack ? host.captureStackTrace() : nil
+            let exception = WebAssemblyException(tag: tag, values: values)
+            object.hostState = ExceptionBox(exception, stack: stack)
+            host.remember(object, as: .exception(ObjectIdentifier(exception)))
+        }
+        type.method("getArg", length: 2) { [weak self] receiver, args in
+            guard let self else { throw JSError.host("Realm has been closed") }
+            let box: ExceptionBox = try state(receiver)
+            let tag: WebAssemblyTag = try state(args.first)
+            let offset = try index(args.count > 1 ? args[1] : .undefined)
+            guard box.exception.tag === tag else {
+                throw JSError.type("Exception tag does not match")
+            }
+            guard offset < box.exception.values.count else {
+                throw JSError.range("Exception argument index out of range")
+            }
+            return try scriptValue(box.exception.values[offset])
+        }
+        type.method("is", length: 1) { receiver, args in
+            let box: ExceptionBox = try state(receiver)
+            let tag: WebAssemblyTag = try state(args.first)
+            return .boolean(box.exception.tag === tag)
+        }
+        type.getter("stack") { receiver in
+            let box: ExceptionBox = try state(receiver)
+            return box.stack.map { .string($0) } ?? .undefined
+        }
+    }
+
     private func valueType(_ value: JSValue) throws -> WebAssemblyValueType {
         switch try context.string(value) {
         case "i32": return .i32
         case "i64": return .i64
         case "f32": return .f32
         case "f64": return .f64
-        case "anyfunc": return .nullable(.function)
+        case "v128": return .v128
+        case "anyfunc", "funcref": return .nullable(.function)
         case "externref": return .nullable(.external)
         default: throw JSError.type("Unsupported WebAssembly value type")
         }
