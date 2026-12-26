@@ -69,6 +69,198 @@ final class AnchorRegistry {
         return options
     }
 
+    static func parseTryOrder(_ raw: String) -> CSSPositionTryOrder {
+        CSSPositionTryOrder(cssValue: raw) ?? .normal
+    }
+
+    static func parseVisibility(_ raw: String) -> CSSPositionVisibility {
+        CSSPositionVisibility(cssValue: raw) ?? .initial
+    }
+
+    /// Stably sorts fallback candidates according to CSS Anchor Positioning 1 §4.2 `position-try-order`.
+    /// For `.normal`, preserves authored order. For size-based keywords, orders candidates
+    /// descending by the resolved physical axis size, preserving authored order on ties.
+    static func sortCandidates<T>(
+        _ candidates: [(value: T, rect: CGRect)],
+        order: CSSPositionTryOrder,
+        isVerticalWritingMode: Bool = false
+    ) -> [T] {
+        guard let axis = order.axis(isVerticalWritingMode: isVerticalWritingMode) else {
+            return candidates.map(\.value)
+        }
+        return candidates.enumerated().sorted { lhs, rhs in
+            let lSize = axis == .width ? lhs.element.rect.width : lhs.element.rect.height
+            let rSize = axis == .width ? rhs.element.rect.width : rhs.element.rect.height
+            let lFinite = lSize.isFinite ? lSize : -.infinity
+            let rFinite = rSize.isFinite ? rSize : -.infinity
+            if lFinite != rFinite { return lFinite > rFinite }
+            return lhs.offset < rhs.offset
+        }.map(\.element.value)
+    }
+
+    /// Returns `box`'s `position-try-fallbacks` ordered by `position-try-order`
+    /// using the candidate `position-area` rects in `containingBlock`.
+    func orderedTryFallbacks(
+        for box: Box,
+        in containingBlock: CGRect,
+        containerDirection: TextDirection
+    ) -> [[FlipTactic]] {
+        let fallbacks = Self.parseTryFallbacks(box["position-try-fallbacks"])
+        let order = Self.parseTryOrder(box["position-try-order"])
+        guard fallbacks.count > 1,
+            order != .normal,
+            let positionArea = CSSPositionArea(box["position-area"]),
+            let name = CSSPositionAnchor.name(from: box["position-anchor"]),
+            let anchor = acceptableAnchor(named: name, for: box)
+        else {
+            return fallbacks
+        }
+        let containerRTL = containerDirection.isRTL
+        let selfRTL = box.directionKind.isRTL
+        let baseRanges = Self.gridRanges(
+            for: positionArea,
+            containerRTL: containerRTL,
+            selfRTL: selfRTL
+        )
+        let isVertical = box.writingModeKind.isVertical
+        let scored = fallbacks.map { tactics in
+            let ranges = Self.applyFlipTactics(tactics, to: baseRanges, containerRTL: containerRTL)
+            let area = Self.areaRect(
+                rowRange: ranges.row,
+                colRange: ranges.column,
+                in: containingBlock,
+                anchor: anchor
+            )
+            return (value: tactics, rect: area)
+        }
+        return Self.sortCandidates(scored, order: order, isVerticalWritingMode: isVertical)
+    }
+
+    /// Evaluates CSS Anchor Positioning 1 §5 `position-visibility` for `box`.
+    /// `anchorClipRects` carries any enclosing scroll/clip rects in the same coordinate space
+    /// as `containingBlock` and `placed` (in addition to `containingBlock` itself).
+    func isVisible(
+        _ box: Box,
+        placed: CGRect,
+        containingBlock: CGRect,
+        anchorClipRects: [CGRect] = []
+    ) -> Bool {
+        let visibility = Self.parseVisibility(box["position-visibility"])
+        guard !visibility.isEmpty else { return true }
+        let referencedNames = Self.anchorReferenceNames(for: box)
+        if visibility.contains(.anchorsValid) {
+            for name in referencedNames {
+                guard acceptableAnchor(named: name, for: box) != nil else { return false }
+            }
+        }
+        if visibility.contains(.anchorsVisible),
+            let defaultName = CSSPositionAnchor.name(from: box["position-anchor"])
+        {
+            guard let anchor = acceptableAnchor(named: defaultName, for: box) else { return false }
+            let clips = anchorClipRects.isEmpty ? [containingBlock] : anchorClipRects
+            for clip in clips {
+                guard Self.rectVisible(anchor, in: clip) else { return false }
+            }
+        }
+        if visibility.contains(.noOverflow) {
+            guard Self.rectContained(placed, in: containingBlock) else { return false }
+        }
+        return true
+    }
+
+    private static func anchorReferenceNames(for box: Box) -> [String] {
+        var names: [String] = []
+        var seen = Set<String>()
+        func add(_ name: String?) {
+            guard let name, seen.insert(name).inserted else { return }
+            names.append(name)
+        }
+        let defaultName = CSSPositionAnchor.name(from: box["position-anchor"])
+        if let defaultName {
+            add(defaultName)
+        }
+        for property in insetProperties {
+            let raw = box[property]
+            if raw.asciiLowercased.hasPrefix("anchor("), let function = CSSAnchorFunction(raw) {
+                add(function.name ?? defaultName)
+            }
+        }
+        for property in sizeProperties {
+            let raw = box[property]
+            if raw.asciiLowercased.hasPrefix("anchor-size("), let function = CSSAnchorSizeFunction(raw) {
+                add(function.name ?? defaultName)
+            }
+        }
+        return names
+    }
+
+    private static func rectVisible(_ rect: CGRect, in clip: CGRect) -> Bool {
+        let epsilon = 0.01
+        guard rect.minX.isFinite, rect.minY.isFinite, rect.maxX.isFinite, rect.maxY.isFinite,
+            clip.minX.isFinite, clip.minY.isFinite, clip.maxX.isFinite, clip.maxY.isFinite
+        else { return false }
+        return rect.maxX >= clip.minX - epsilon
+            && rect.minX <= clip.maxX + epsilon
+            && rect.maxY >= clip.minY - epsilon
+            && rect.minY <= clip.maxY + epsilon
+    }
+
+    private static func rectContained(_ rect: CGRect, in bounds: CGRect) -> Bool {
+        let epsilon = 0.01
+        guard rect.minX.isFinite, rect.minY.isFinite, rect.maxX.isFinite, rect.maxY.isFinite,
+            bounds.minX.isFinite, bounds.minY.isFinite, bounds.maxX.isFinite, bounds.maxY.isFinite
+        else { return false }
+        return rect.minX >= bounds.minX - epsilon
+            && rect.minY >= bounds.minY - epsilon
+            && rect.maxX <= bounds.maxX + epsilon
+            && rect.maxY <= bounds.maxY + epsilon
+    }
+
+    private static func areaRect(
+        rowRange: ClosedRange<Int>,
+        colRange: ClosedRange<Int>,
+        in containingBlock: CGRect,
+        anchor: CGRect
+    ) -> CGRect {
+        let xs = [containingBlock.minX, anchor.minX, anchor.maxX, containingBlock.maxX]
+        let ys = [containingBlock.minY, anchor.minY, anchor.maxY, containingBlock.maxY]
+        let minX = xs[colRange.lowerBound]
+        let maxX = xs[colRange.upperBound]
+        let minY = ys[rowRange.lowerBound]
+        let maxY = ys[rowRange.upperBound]
+        return CGRect(
+            x: minX,
+            y: minY,
+            width: max(0, maxX - minX),
+            height: max(0, maxY - minY)
+        )
+    }
+
+    private static func applyFlipTactics(
+        _ tactics: [FlipTactic],
+        to ranges: (row: ClosedRange<Int>, column: ClosedRange<Int>),
+        containerRTL: Bool
+    ) -> (row: ClosedRange<Int>, column: ClosedRange<Int>) {
+        var (rowRange, colRange) = ranges
+        for tactic in tactics {
+            switch tactic {
+            case .flipBlock:
+                rowRange = flipRange(rowRange)
+            case .flipInline:
+                colRange = flipRange(colRange)
+            case .flipStart:
+                if containerRTL {
+                    let logicalCol = flipRange(colRange)
+                    colRange = flipRange(rowRange)
+                    rowRange = logicalCol
+                } else {
+                    swap(&rowRange, &colRange)
+                }
+            }
+        }
+        return (rowRange, colRange)
+    }
+
     private var entriesByName: [String: [Entry]] = [:]
     private var entriesByBox: [ObjectIdentifier: [Entry]] = [:]
     let hasAnchors: Bool
@@ -172,38 +364,21 @@ final class AnchorRegistry {
             let name = defaultAnchor,
             let anchor = acceptableAnchor(named: name, for: box)
         {
-            var (rowRange, colRange) = Self.gridRanges(
+            let baseRanges = Self.gridRanges(
                 for: positionArea,
                 containerRTL: containerRTL,
                 selfRTL: selfRTL
             )
-            for tactic in tactics {
-                switch tactic {
-                case .flipBlock:
-                    rowRange = Self.flipRange(rowRange)
-                case .flipInline:
-                    colRange = Self.flipRange(colRange)
-                case .flipStart:
-                    if containerRTL {
-                        let logicalCol = Self.flipRange(colRange)
-                        colRange = Self.flipRange(rowRange)
-                        rowRange = logicalCol
-                    } else {
-                        swap(&rowRange, &colRange)
-                    }
-                }
-            }
-            let xs = [containingBlock.minX, anchor.minX, anchor.maxX, containingBlock.maxX]
-            let ys = [containingBlock.minY, anchor.minY, anchor.maxY, containingBlock.maxY]
-            let minX = xs[colRange.lowerBound]
-            let maxX = xs[colRange.upperBound]
-            let minY = ys[rowRange.lowerBound]
-            let maxY = ys[rowRange.upperBound]
-            effectiveArea = CGRect(
-                x: minX,
-                y: minY,
-                width: max(0, maxX - minX),
-                height: max(0, maxY - minY)
+            let (rowRange, colRange) = Self.applyFlipTactics(
+                tactics,
+                to: baseRanges,
+                containerRTL: containerRTL
+            )
+            effectiveArea = Self.areaRect(
+                rowRange: rowRange,
+                colRange: colRange,
+                in: containingBlock,
+                anchor: anchor
             )
             let normalizedJustify = (justifySelf ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 .lowercased()
