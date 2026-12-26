@@ -566,23 +566,44 @@ struct IDBDatabaseSnapshot: Sendable {
     func getAll(
         storeName: String,
         range: IDBKeyRangeValue? = nil,
-        count: Int? = nil
+        count: Int? = nil,
+        direction: IDBCursorDirection = .next
     ) throws -> [IDBRecord] {
         let store = try requireStore(storeName)
         let bounds = store.sliceBounds(for: range)
-        guard let count, count > 0 else {
+        let limit = (count ?? 0) > 0 ? count : nil
+        if direction.isForward {
+            if let limit {
+                return Array(store.records[bounds].prefix(limit))
+            }
             return Array(store.records[bounds])
+        } else {
+            let reversed = store.records[bounds].reversed()
+            if let limit {
+                return Array(reversed.prefix(limit))
+            }
+            return Array(reversed)
         }
-        return Array(store.records[bounds].prefix(count))
     }
 
     /// Per W3C IndexedDB 3.0 §4.2, `count == nil` or `count == 0` returns all matching keys.
     func getAllKeys(
         storeName: String,
         range: IDBKeyRangeValue? = nil,
-        count: Int? = nil
+        count: Int? = nil,
+        direction: IDBCursorDirection = .next
     ) throws -> [IDBKey] {
-        try getAll(storeName: storeName, range: range, count: count).map(\.key)
+        try getAll(storeName: storeName, range: range, count: count, direction: direction).map(\.key)
+    }
+
+    /// Per W3C IndexedDB 3.0, returns full `(key, value)` store records with directional filtering.
+    func getAllRecords(
+        storeName: String,
+        range: IDBKeyRangeValue? = nil,
+        count: Int? = nil,
+        direction: IDBCursorDirection = .next
+    ) throws -> [IDBRecord] {
+        try getAll(storeName: storeName, range: range, count: count, direction: direction)
     }
 
     func count(storeName: String, range: IDBKeyRangeValue? = nil) throws -> Int {
@@ -633,21 +654,16 @@ struct IDBDatabaseSnapshot: Sendable {
         storeName: String,
         indexName: String,
         range: IDBKeyRangeValue? = nil,
-        count: Int? = nil
+        count: Int? = nil,
+        direction: IDBCursorDirection = .next
     ) throws -> [JSStructuredClone] {
-        let (store, index) = try requireIndex(storeName: storeName, indexName: indexName)
-        let bounds = index.sliceBounds(for: range)
-        let slice = index.entries[bounds]
-        let limited: ArraySlice<IndexEntry>
-        if let count, count > 0 {
-            limited = slice.prefix(count)
-        } else {
-            limited = slice
-        }
-        return limited.compactMap { entry in
-            guard let recordIdx = store.findRecordIndex(key: entry.primaryKey) else { return nil }
-            return store.records[recordIdx].value
-        }
+        try indexGetAllRecords(
+            storeName: storeName,
+            indexName: indexName,
+            range: range,
+            count: count,
+            direction: direction
+        ).map(\.value)
     }
 
     /// Per W3C IndexedDB 3.0 §4.4, `count == nil` or `count == 0` returns all matching primary keys.
@@ -655,15 +671,102 @@ struct IDBDatabaseSnapshot: Sendable {
         storeName: String,
         indexName: String,
         range: IDBKeyRangeValue? = nil,
-        count: Int? = nil
+        count: Int? = nil,
+        direction: IDBCursorDirection = .next
     ) throws -> [IDBKey] {
         let (_, index) = try requireIndex(storeName: storeName, indexName: indexName)
+        let entries = selectIndexEntries(
+            in: index,
+            range: range,
+            count: count,
+            direction: direction
+        )
+        return entries.map(\.primaryKey)
+    }
+
+    /// Per W3C IndexedDB 3.0, returns `(indexKey, primaryKey, value)` records matching `range` and `direction`.
+    func indexGetAllRecords(
+        storeName: String,
+        indexName: String,
+        range: IDBKeyRangeValue? = nil,
+        count: Int? = nil,
+        direction: IDBCursorDirection = .next
+    ) throws -> [IDBIndexRecord] {
+        let (store, index) = try requireIndex(storeName: storeName, indexName: indexName)
+        let entries = selectIndexEntries(
+            in: index,
+            range: range,
+            count: count,
+            direction: direction
+        )
+        return entries.compactMap { entry in
+            guard let recordIdx = store.findRecordIndex(key: entry.primaryKey) else { return nil }
+            return IDBIndexRecord(
+                indexKey: entry.indexKey,
+                primaryKey: entry.primaryKey,
+                value: store.records[recordIdx].value
+            )
+        }
+    }
+
+    private func selectIndexEntries(
+        in index: IndexState,
+        range: IDBKeyRangeValue?,
+        count: Int?,
+        direction: IDBCursorDirection
+    ) -> [IndexEntry] {
         let bounds = index.sliceBounds(for: range)
         let slice = index.entries[bounds]
-        if let count, count > 0 {
-            return slice.prefix(count).map(\.primaryKey)
+        guard !slice.isEmpty else { return [] }
+        let limit = (count ?? 0) > 0 ? count : nil
+
+        switch direction {
+        case .next:
+            if let limit {
+                return Array(slice.prefix(limit))
+            }
+            return Array(slice)
+
+        case .nextUnique:
+            var result: [IndexEntry] = []
+            var lastKey: IDBKey?
+            for entry in slice {
+                if let lastKey, IDBKey.compare(entry.indexKey, lastKey) == 0 {
+                    continue
+                }
+                result.append(entry)
+                lastKey = entry.indexKey
+                if let limit, result.count == limit { break }
+            }
+            return result
+
+        case .prev:
+            let reversed = slice.reversed()
+            if let limit {
+                return Array(reversed.prefix(limit))
+            }
+            return Array(reversed)
+
+        case .prevUnique:
+            // Per W3C IndexedDB 3.0, prevunique yields descending index keys with
+            // the lowest primary key for each duplicate index key.
+            var result: [IndexEntry] = []
+            var cursor = slice.endIndex - 1
+            while cursor >= slice.startIndex {
+                let matchedKey = slice[cursor].indexKey
+                var lowest = cursor
+                while lowest > slice.startIndex
+                    && IDBKey.compare(slice[lowest - 1].indexKey, matchedKey) == 0
+                {
+                    lowest -= 1
+                }
+                result.append(slice[lowest])
+                if let limit, result.count == limit { break }
+                if lowest == slice.startIndex { break }
+                cursor = lowest - 1
+            }
+            return result
         }
-        return slice.map(\.primaryKey)
     }
 
     func indexCount(
