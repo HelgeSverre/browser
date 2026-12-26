@@ -759,4 +759,97 @@ struct PositioningTests {
         #expect(topLayoutBox.style["justify-self"] == nil)
         #expect(topLayoutBox.style["align-self"] == nil)
     }
+
+    @Test("position-try-fallbacks applies flip-block, flip-inline, flip-start, and combinations on overflow")
+    func positionTryFallbackFlipTactics() throws {
+        let page = Page(
+            """
+            <section id="cb-block" style="position:relative;width:300px;height:200px">
+              <div id="a-block" style="anchor-name:--ab;position:absolute;left:40px;top:150px;width:60px;height:30px"></div>
+              <div id="flip-block-area" style="position:absolute;position-anchor:--ab;position-area:bottom;position-try-fallbacks:flip-block;width:60px;height:40px"></div>
+              <div id="flip-block-inset" style="position:absolute;position-anchor:--ab;top:anchor(bottom);left:anchor(left);position-try-fallbacks:flip-block;width:60px;height:40px"></div>
+            </section>
+            <section id="cb-inline" style="position:relative;width:300px;height:200px">
+              <div id="a-inline" style="anchor-name:--ai;position:absolute;left:240px;top:40px;width:40px;height:30px"></div>
+              <div id="flip-inline-area" style="position:absolute;position-anchor:--ai;position-area:right center;position-try-fallbacks:flip-inline;width:50px;height:30px"></div>
+              <div id="flip-inline-inset" style="position:absolute;position-anchor:--ai;left:anchor(right);top:anchor(top);position-try-fallbacks:flip-inline;width:50px;height:30px"></div>
+            </section>
+            <section id="cb-combo" style="position:relative;width:300px;height:200px">
+              <div id="a-corner" style="anchor-name:--ac;position:absolute;left:240px;top:150px;width:40px;height:30px"></div>
+              <div id="flip-both" style="position:absolute;position-anchor:--ac;position-area:bottom right;position-try-fallbacks:flip-block, flip-inline, flip-block flip-inline;width:50px;height:40px"></div>
+            </section>
+            <section id="cb-start" style="position:relative;width:300px;height:220px">
+              <div id="a-start" style="anchor-name:--as;position:absolute;left:180px;top:10px;width:40px;height:40px"></div>
+              <div id="flip-start-box" style="position:absolute;position-anchor:--as;top:anchor(bottom);left:anchor(left);width:180px;height:40px;position-try-fallbacks:flip-start"></div>
+            </section>
+            <section id="cb-none" style="position:relative;width:100px;height:100px">
+              <div id="a-tight" style="anchor-name:--at;position:absolute;left:35px;top:35px;width:30px;height:30px"></div>
+              <div id="revert-base" style="position:absolute;position-anchor:--at;position-area:bottom;position-try-fallbacks:flip-block, flip-inline;width:40px;height:80px"></div>
+            </section>
+            <section id="cb-fit" style="position:relative;width:300px;height:200px">
+              <div id="a-fit" style="anchor-name:--af;position:absolute;left:40px;top:40px;width:40px;height:30px"></div>
+              <div id="keeps-base" style="position:absolute;position-anchor:--af;position-area:bottom;position-try-fallbacks:flip-block;width:40px;height:30px"></div>
+            </section>
+            """
+        )
+        let boxes = page.engine.clientBoxes(scroll: 0)
+        func rect(_ id: String) throws -> CGRect {
+            let node = try #require(page.document.descendants.first { $0["id"] == id })
+            return try #require(boxes[ObjectIdentifier(node)]?.rects.first)
+        }
+
+        // flip-block moves overflowing bottom placement above the anchor.
+        let aBlock = try rect("a-block")
+        let fbArea = try rect("flip-block-area")
+        let fbInset = try rect("flip-block-inset")
+        #expect(fbArea.maxY == aBlock.minY)
+        #expect(fbInset.maxY == aBlock.minY)
+        #expect(fbInset.minX == aBlock.minX)
+
+        // flip-inline moves overflowing right placement to the left of the anchor.
+        let aInline = try rect("a-inline")
+        let fiArea = try rect("flip-inline-area")
+        let fiInset = try rect("flip-inline-inset")
+        #expect(fiArea.maxX == aInline.minX)
+        #expect(fiInset.maxX == aInline.minX)
+        #expect(fiInset.minY == aInline.minY)
+
+        // Skips single-axis flips that still overflow and picks combined `flip-block flip-inline`.
+        let aCorner = try rect("a-corner")
+        let both = try rect("flip-both")
+        #expect(both.maxY == aCorner.minY)
+        #expect(both.maxX == aCorner.minX)
+
+        // flip-start swaps axes and dimensions (180x40 -> 40x180) so the box fits beside the anchor.
+        let aStart = try rect("a-start")
+        let flippedStart = try rect("flip-start-box")
+        #expect(flippedStart.size == CGSize(width: 40, height: 180))
+        #expect(flippedStart.minX == aStart.maxX)
+        #expect(flippedStart.minY == aStart.minY)
+
+        // Reverts to base placement when no fallback fits within the containing block.
+        let aTight = try rect("a-tight")
+        let reverted = try rect("revert-base")
+        #expect(reverted.minY == aTight.maxY)
+
+        // Keeps base placement when it already fits.
+        let aFit = try rect("a-fit")
+        let keepsBase = try rect("keeps-base")
+        #expect(keepsBase.minY == aFit.maxY)
+
+        // Original specified style properties are restored after fallback evaluation.
+        func findBox(in box: Box, for node: Node) -> Box? {
+            if box.node === node { return box }
+            for child in box.children {
+                if let match = findBox(in: child, for: node) { return match }
+            }
+            return nil
+        }
+        let startNode = try #require(page.document.descendants.first { $0["id"] == "flip-start-box" })
+        let startBox = try #require(findBox(in: page.engine.root, for: startNode))
+        #expect(startBox.style["width"] == "180px")
+        #expect(startBox.style["height"] == "40px")
+        #expect(startBox.style["top"] == "anchor(bottom)")
+        #expect(startBox.style["left"] == "anchor(left)")
+    }
 }
