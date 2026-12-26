@@ -210,6 +210,11 @@ extension CSSParser {
         case "offset-path", "offset-distance", "offset-rotate", "offset-anchor", "offset-position":
             guard let normalized = CSSPropertyValue.normalized(value, for: name) else { return }
             output.append(declaration(name, normalized))
+        case "animation-range":
+            if expandPendingOrWide(longhands: ScrollTimeline.animationRangeLonghands) { return }
+            guard let expanded = ScrollTimeline.expandAnimationRange(value) else { return }
+            output.append(declaration("animation-range-start", expanded.starts))
+            output.append(declaration("animation-range-end", expanded.ends))
         case "margin":
             if expandPendingOrWide(longhands: marginLonghands) { return }
             output.append(contentsOf: quad(name, values: splitWhitespace(value)))

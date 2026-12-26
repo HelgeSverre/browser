@@ -1116,4 +1116,83 @@ struct DocumentTimelinePipelineTests {
         let reversedOpacity = try #require(reversedStyle["opacity"].flatMap(Double.init))
         #expect(reversedOpacity > 0.3 && reversedOpacity < 0.7)
     }
+
+    @Test("scroll-driven animations sample from scroll offsets without idle wall-clock timers")
+    func scrollDrivenAnimations() throws {
+        let start = ContinuousClock.now
+        let timeline = DocumentTimeline(now: { start })
+        let (document, _, layout) = makeLayout(
+            html: """
+                <div id="spacer">
+                  <div id="root-anim"></div>
+                  <div id="named-scroller">
+                    <div id="named-anim"></div>
+                  </div>
+                  <div id="none-anim"></div>
+                  <div id="missing-anim"></div>
+                </div>
+                """,
+            css: """
+                body { margin: 0 }
+                #spacer { height: 560px; }
+                @keyframes fade { from { opacity: 0 } to { opacity: 1 } }
+                #root-anim { width: 40px; height: 20px; opacity: 0; background: red;
+                             animation: fade linear; animation-timeline: scroll(root block); }
+                #named-scroller { height: 100px; overflow: auto; scroll-timeline: --panel y; }
+                #named-anim { width: 40px; height: 300px; opacity: 0; background: blue;
+                              animation: fade linear; animation-timeline: --panel;
+                              animation-range: 25% 75%; }
+                #none-anim { width: 40px; height: 20px; opacity: 0.2;
+                             animation: fade linear; animation-timeline: none; }
+                #missing-anim { width: 40px; height: 20px; opacity: 0.3;
+                                animation: fade linear; animation-timeline: --does-not-exist; }
+                """,
+            timeline: timeline
+        )
+
+        func opacity(of id: String) throws -> Double {
+            let node = try #require(document.descendants.first { $0["id"] == id })
+            let style = timeline.computedStyle(for: node, pseudo: nil, base: ["opacity": "0"])
+            return try #require(style["opacity"].flatMap(Double.init))
+        }
+
+        // Viewport height is 160, content height is 560 -> max root scroll = 400.
+        layout.refreshScrollTimelines(scroll: 0)
+        #expect(timeline.nextStyleTick == nil)
+        #expect(abs(try opacity(of: "root-anim") - 0.0) < 0.01)
+        let list0 = layout.paint(scroll: 0).displayList
+        #expect(!list0.sampled(at: start).needsFrame)
+
+        layout.refreshScrollTimelines(scroll: 200)
+        #expect(abs(try opacity(of: "root-anim") - 0.5) < 0.01)
+        #expect(!layout.paint(scroll: 200).displayList.sampled(at: start).needsFrame)
+
+        layout.refreshScrollTimelines(scroll: 400)
+        #expect(abs(try opacity(of: "root-anim") - 1.0) < 0.01)
+
+        // Named scroll-timeline on element with animation-range: 25% 75% (maxScroll = 200 -> [50, 150]).
+        func findBox(_ id: String, in box: Box) -> Box? {
+            if box.node["id"] == id { return box }
+            for child in box.children {
+                if let found = findBox(id, in: child) { return found }
+            }
+            return nil
+        }
+        let scrollerBox = try #require(findBox("named-scroller", in: layout.root))
+        scrollerBox.setScrollOffset(CGPoint(x: 0, y: 100))
+        layout.refreshScrollTimelines(scroll: 0)
+        #expect(abs(try opacity(of: "named-anim") - 0.5) < 0.01)
+
+        // animation-timeline: none and missing named timeline remain inactive.
+        let noneNode = try #require(document.descendants.first { $0["id"] == "none-anim" })
+        let missingNode = try #require(document.descendants.first { $0["id"] == "missing-anim" })
+        #expect(
+            timeline.computedStyle(for: noneNode, pseudo: nil, base: ["opacity": "0.2"])["opacity"] == "0.2"
+        )
+        #expect(
+            timeline.computedStyle(for: missingNode, pseudo: nil, base: ["opacity": "0.3"])["opacity"]
+                == "0.3"
+        )
+        #expect(timeline.nextStyleTick == nil)
+    }
 }

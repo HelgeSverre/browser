@@ -100,6 +100,8 @@ package struct CSSAnimationEffect: Equatable, Sendable {
     package var fill: AnimationFill
     package var paused: Bool
     package var composition: AnimationComposition
+    package var timeline: AnimationTimeline
+    package var range: AnimationRange
 
     package init(
         name: String,
@@ -111,7 +113,9 @@ package struct CSSAnimationEffect: Equatable, Sendable {
         direction: AnimationDirection = .normal,
         fill: AnimationFill = .none,
         paused: Bool = false,
-        composition: AnimationComposition = .replace
+        composition: AnimationComposition = .replace,
+        timeline: AnimationTimeline = .auto,
+        range: AnimationRange = .normal
     ) {
         self.name = name
         self.properties = properties
@@ -123,6 +127,27 @@ package struct CSSAnimationEffect: Equatable, Sendable {
         self.fill = fill
         self.paused = paused
         self.composition = composition
+        self.timeline = timeline
+        self.range = range
+    }
+
+    /// A normalized copy used when sampling a scroll-driven animation directly at progress `0...1`.
+    /// Preserves `timing`, `direction`, `composition`, and keyframes without relying on wall-clock duration.
+    package func normalizedForScrollSampling() -> CSSAnimationEffect {
+        CSSAnimationEffect(
+            name: name,
+            properties: properties,
+            duration: 1,
+            delay: 0,
+            timing: timing,
+            iterations: iterations.isFinite && iterations > 0 ? iterations : 1,
+            direction: direction,
+            fill: .both,
+            paused: false,
+            composition: composition,
+            timeline: timeline,
+            range: range
+        )
     }
 
     package var activeDuration: Double {
