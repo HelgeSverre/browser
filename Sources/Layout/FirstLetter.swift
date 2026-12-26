@@ -109,12 +109,13 @@ struct FirstLetterStyle {
     let declarations: [String: String]
 
     var floatSide: String? {
-        guard let value = declarations["float"]?.lowercased() else { return nil }
-        switch value {
-        case "left", "right", "inline-start", "inline-end":
-            return value
-        default:
-            return nil
+        guard let value = declarations["float"] else { return nil }
+        switch FloatSide(value) {
+        case .left: return "left"
+        case .right: return "right"
+        case .inlineStart: return "inline-start"
+        case .inlineEnd: return "inline-end"
+        case .none: return nil
         }
     }
 
@@ -148,8 +149,8 @@ struct FirstLetterStyle {
         var current = container.node
         let canPropagateFromContainer =
             !container.outOfFlow
-            && isPropagatableFloat(container["float"])
-            && isPropagatableBlockDisplay(container.display)
+            && !container.floatSideKind.isFloating
+            && (container.display.isEmpty || isPropagatableBlockDisplay(container.displayKind))
         if canPropagateFromContainer {
             while let parent = current.parent, parent.isElement {
                 guard
@@ -210,19 +211,15 @@ struct FirstLetterStyle {
     }
 
     private static func isEligibleContainer(_ box: Box) -> Bool {
-        box.node.isElement && !box.isGenerated
+        let display = box.displayKind
+        return box.node.isElement && !box.isGenerated
             && !box.isFlex && !box.isGrid && !box.isTable && !box.isReplaced
-            && box.display != "inline" && box.display != "none" && box.display != "contents"
+            && display != .inline && !display.isNone && !display.isContents
     }
 
-    private static func isPropagatableFloat(_ value: String) -> Bool {
-        let lower = value.lowercased()
-        return lower.isEmpty || lower == "none"
-    }
-
-    private static func isPropagatableBlockDisplay(_ display: String) -> Bool {
-        switch display.lowercased() {
-        case "", "block", "flow-root", "list-item":
+    private static func isPropagatableBlockDisplay(_ display: Display) -> Bool {
+        switch display {
+        case .block, .flowRoot, .listItem:
             return true
         default:
             return false
@@ -241,7 +238,7 @@ struct FirstLetterStyle {
             containers: containers,
             rootFontSize: rootFontSize
         )
-        let display = style["display"]?.lowercased() ?? "block"
+        let display = style["display"].map(Display.init) ?? .block
         return isPropagatableBlockDisplay(display)
     }
 
@@ -257,12 +254,11 @@ struct FirstLetterStyle {
             containers: containers,
             rootFontSize: rootFontSize
         )
-        let display = style["display"]?.lowercased() ?? "block"
+        let display = style["display"].map(Display.init) ?? .block
         let position = style["position"]?.lowercased() ?? ""
-        let float = style["float"]?.lowercased() ?? ""
         return isPropagatableBlockDisplay(display)
             && position != "absolute" && position != "fixed"
-            && isPropagatableFloat(float)
+            && !style.floatSideKind.isFloating
     }
 
     private static func hasPrecedingInFlowSibling(
@@ -288,11 +284,10 @@ struct FirstLetterStyle {
                 containers: containers,
                 rootFontSize: rootFontSize
             )
-            let display = style["display"]?.lowercased() ?? ""
+            let display = style.displayKind
             let position = style["position"]?.lowercased() ?? ""
-            let float = style["float"]?.lowercased() ?? ""
-            if display == "none" || position == "absolute" || position == "fixed"
-                || (float != "" && float != "none")
+            if display.isNone || position == "absolute" || position == "fixed"
+                || style.floatSideKind.isFloating
             {
                 continue
             }

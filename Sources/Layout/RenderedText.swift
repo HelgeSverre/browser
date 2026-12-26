@@ -30,6 +30,7 @@ struct TextSource {
     weak var styleSource: Box?
     var cursor: String { styleSource?["cursor"] ?? "" }
     var pointerEvents: String { styleSource?["pointer-events"] ?? "" }
+    var pointerEventsKind: PointerEvents { styleSource?.pointerEventsKind ?? .auto }
 
     mutating func offset(_ point: CGPoint) {
         command = command.offset(point)
@@ -269,7 +270,7 @@ final class RenderedText {
             if let shape = box.clipPath(in: frame) { paths.intersect(shape.bounds, fixed: fixed) }
             if let path = fixed ? paths.stationary : paths.scrolling { clip = clip.intersection(path) }
             let scrollingClip = fixed ? paths.scrolling : nil
-            if !blocked, !box.isHidden, box.node.tag != "#text", box["pointer-events"] != "none" {
+            if !blocked, !box.isHidden, box.node.tag != "#text", !box.pointerEventsKind.isNone {
                 let bounds = frame.intersection(clip)
                 if !bounds.isEmpty {
                     boxRegions.append(
@@ -659,7 +660,7 @@ final class RenderedText {
             }
         }
         var best: (index: Int, vertical: CGFloat, horizontal: CGFloat)?
-        for (index, rect) in visibleRuns where runs[index].run.source.pointerEvents != "none" {
+        for (index, rect) in visibleRuns where !runs[index].run.source.pointerEventsKind.isNone {
             let dy = max(rect.minY - point.y, point.y - rect.maxY, 0)
             let dx = max(rect.minX - point.x, point.x - rect.maxX, 0)
             if !nearest, dx > 0 || dy > 0 { continue }

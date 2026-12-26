@@ -76,10 +76,10 @@ extension Engine {
             previous = nil
         }
         func clearsActiveFloat(_ item: Box) -> Bool {
-            switch item["clear"].lowercased() {
-            case "left", "inline-start": return hasLeftFloat
-            case "right", "inline-end": return hasRightFloat
-            case "both": return hasLeftFloat || hasRightFloat
+            switch item.clearSideKind {
+            case .left, .inlineStart: return hasLeftFloat
+            case .right, .inlineEnd: return hasRightFloat
+            case .both: return hasLeftFloat || hasRightFloat
             default: return false
             }
         }
@@ -171,7 +171,7 @@ extension Engine {
                             hasRightFloat = true
                         }
                     }
-                } else if item.display.hasPrefix("inline") {
+                } else if item.displayKind == .inline || item.displayKind.isInlinePrefixed {
                     append(advance)
                     followsMarkerSpace = item.isMarkerPart
                 } else {
@@ -849,7 +849,7 @@ extension Engine {
                 height: targetCap + box.extras.height
             )
             let side: FloatSide =
-                floatSide(of: box) ?? (container["direction"].lowercased() == "rtl" ? .right : .left)
+                floatSide(of: box) ?? (container.directionKind.isRTL ? .right : .left)
             let outerWidth = box.frame.width + box.margin.horizontal
             let startY = floats.cleared(max(y, floats.latestTop), by: clearMode(of: box))
             let span = floats.span(at: startY, lineHeight: lineH)
@@ -989,8 +989,8 @@ extension Engine {
 
     fileprivate func whitespaceMode(of box: Box) -> InlineWhitespace {
         InlineWhitespace(
-            collapse: box["white-space-collapse"],
-            wrapMode: box["text-wrap-mode"]
+            collapse: box.whiteSpaceCollapseKind,
+            wrapMode: box.textWrapModeKind
         )
     }
 
@@ -1095,9 +1095,9 @@ extension Box {
     // CSS Text §5.5: break-word permits emergency wrapping during layout,
     // but those opportunities do not reduce the min-content size.
     fileprivate func canBreakLongWords(minContent: Bool = false) -> Bool {
-        let wrapping = self["overflow-wrap"]
-        return wrapping == "anywhere" || (!minContent && wrapping == "break-word")
-            || self["word-break"] == "break-word"
+        let wrapping = overflowWrapKind
+        return wrapping == .anywhere || (!minContent && wrapping == .breakWord)
+            || wordBreakKind == .breakWord
     }
 
     /// CSS 2.2 §10.8.1 leaves the shift of `sub` and `super` to the browser. Other engines use these
@@ -1106,17 +1106,16 @@ extension Box {
     fileprivate var superscriptRise: Double { (fontSize.layoutUnit() / 3).layoutUnit() + 1 }
 
     fileprivate var changesBaseline: Bool {
-        let alignment = self["vertical-align"].lowercased()
-        return !alignment.isEmpty && alignment != "baseline"
+        verticalAlignKind != .baseline
     }
 
     /// CSS Fragmentation §5.4: each fragment gets its own margin, border and padding.
     fileprivate var clonesDecoration: Bool {
-        self["box-decoration-break"].lowercased() == "clone"
+        boxDecorationBreakKind == .clone
     }
 
     var isInlineContainer: Bool {
-        display == "inline" && !outOfFlow && !isReplaced && !isTable && nativeControlSize == nil
+        displayKind == .inline && !outOfFlow && !isReplaced && !isTable && nativeControlSize == nil
             && !hidesElementChildren && node.tag != "#text" && node.tag != "br" && node.tag != "ruby"
             && !usesTextControl
     }
@@ -1127,12 +1126,12 @@ extension Box {
     }
 
     var preservesLineBreaks: Bool {
-        InlineWhitespace(collapse: self["white-space-collapse"], wrapMode: "").preservesNewlines
+        InlineWhitespace(collapse: whiteSpaceCollapseKind, wrapMode: .wrap).preservesNewlines
     }
 
     var isCollapsibleWhitespace: Bool {
         guard isWhitespaceOnlyText else { return false }
-        let mode = InlineWhitespace(collapse: self["white-space-collapse"], wrapMode: self["text-wrap-mode"])
+        let mode = InlineWhitespace(collapse: whiteSpaceCollapseKind, wrapMode: textWrapModeKind)
         return mode.collapses && (!mode.preservesNewlines || !node.data.contains("\n"))
     }
 }
@@ -1144,33 +1143,23 @@ private struct InlineWhitespace: Equatable {
     /// Preserved spaces take room and wrap like letters, instead of hanging.
     let breaksSpaces: Bool
 
-    init(collapse: String, wrapMode: String) {
-        let mode = collapse.isEmpty ? "collapse" : collapse
-        switch mode {
-        case "collapse":
+    init(collapse: WhiteSpaceCollapse, wrapMode: TextWrapMode) {
+        switch collapse {
+        case .collapse:
             collapses = true
             preservesNewlines = false
-        case "preserve-breaks":
+        case .preserveBreaks:
             collapses = true
             preservesNewlines = true
-        case "preserve", "break-spaces":
+        case .preserve, .breakSpaces:
             collapses = false
             preservesNewlines = true
-        default:
-            let lower = mode.lowercased()
-            collapses = lower == "collapse" || lower == "preserve-breaks"
-            preservesNewlines =
-                lower == "preserve" || lower == "preserve-breaks" || lower == "break-spaces"
+        case .preserveSpaces:
+            collapses = false
+            preservesNewlines = false
         }
-        switch wrapMode {
-        case "", "wrap":
-            wraps = true
-        case "nowrap":
-            wraps = false
-        default:
-            wraps = wrapMode.lowercased() != "nowrap"
-        }
-        breaksSpaces = wraps && mode.lowercased() == "break-spaces"
+        wraps = wrapMode != .nowrap
+        breaksSpaces = wraps && collapse == .breakSpaces
     }
 }
 
@@ -2663,7 +2652,7 @@ private struct InlineLineAccumulator {
         decorationOffset = .zero
         solidDecorations = SolidDecorations()
         let overflows =
-            used - hanging > limit && container.overflow.clipsX && container["text-overflow"] == "ellipsis"
+            used - hanging > limit && container.overflow.clipsX && container.textOverflowKind == .ellipsis
         let clamps = clamp?.isAtLastLine == true
         let elide = overflows || clamps
         if elide { transition(to: []) }
@@ -3077,7 +3066,8 @@ private struct InlineLineAccumulator {
         }
         // The text of this fragment follows its background.
         let textMask = fragmentText.count
-        if box["background-clip"].lowercased().contains("text") {
+        if box["background-clip"].split(separator: ",").contains(where: { BackgroundBox(String($0)) == .text }
+        ) {
             fragmentText.append([])
             textFragments[ObjectIdentifier(box)] = textMask
         }
@@ -3125,7 +3115,7 @@ private struct InlineLineAccumulator {
         let space = PaintSpace(scale: engine.scale)
         for indices in slicedGroups.values {
             let totalWidth = indices.reduce(0.0) { $0 + slicedBackgrounds[$1].painted.width }
-            let rtl = slicedBackgrounds[indices[0]].box["direction"].lowercased() == "rtl"
+            let rtl = slicedBackgrounds[indices[0]].box.directionKind.isRTL
             var before = 0.0
             for index in indices {
                 let entry = slicedBackgrounds[index]
@@ -3379,23 +3369,29 @@ private struct InlineLineAccumulator {
             let baseline = atomic ? inlineBaseline(box) : box.fontMetrics.baseline(lineHeight: height)
             var group = parentPosition.group
             let top: Double
-            let alignment = box["vertical-align"].lowercased()
-            switch alignment {
-            case "middle":
+            switch box.verticalAlignKind {
+            case .middle:
                 top = parentPosition.baseline - (xHeight(of: parent) + height) / 2
-            case "text-top":
+            case .textTop:
                 top = parentPosition.baseline - parent.fontMetrics.ascent
-            case "text-bottom":
+            case .textBottom:
                 top = parentPosition.baseline + parent.fontMetrics.descent - height
-            case "sub":
+            case .sub:
                 top = parentPosition.baseline - baseline + parent.subscriptDrop
-            case "super":
+            case .super:
                 top = parentPosition.baseline - baseline - parent.superscriptRise
-            case "top", "bottom":
-                group = AlignedSubtree(alignment == "top" ? .top : .bottom)
+            case .top:
+                group = AlignedSubtree(.top)
                 edges.append(group)
                 top = 0
-            default:
+            case .bottom:
+                group = AlignedSubtree(.bottom)
+                edges.append(group)
+                top = 0
+            case .baseline:
+                top = parentPosition.baseline - baseline
+            case .other:
+                let alignment = box["vertical-align"].lowercased()
                 let raise = alignment.isEmpty ? 0 : box.length(alignment, box.lineHeight) ?? 0
                 top = parentPosition.baseline - baseline - raise
             }
@@ -3521,10 +3517,11 @@ private struct InlineLineAccumulator {
         if let ruby = rubyPairs[ObjectIdentifier(box)] { return ruby.baseline }
         let height = box.frame.height
         if let baseline = box.textControlBaseline { return box.margin.top + baseline }
-        if box.display == "inline-flex" || box.display == "inline-grid", let first = box.firstBaseline {
+        let display = box.displayKind
+        if display == .inlineFlex || display == .inlineGrid, let first = box.firstBaseline {
             return box.margin.top + first
         }
-        if box.display == "inline-block", !box.overflow.clipsY {
+        if display == .inlineBlock, !box.overflow.clipsY {
             // Lines that a clamp hides do not align the box.
             let clamps = LegacyFlexbox(box.style)?.lineClamp != nil
             let content = height - box.extras.height

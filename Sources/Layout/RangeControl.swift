@@ -365,7 +365,7 @@ struct RangeControl {
 
 extension Box {
     private var usesNativeAppearance: Bool {
-        self["appearance"].lowercased() != "none" && self["-webkit-appearance"].lowercased() != "none"
+        appearanceKind != .none && webkitAppearanceKind != .none
     }
 
     var usesNativeRange: Bool {
@@ -435,7 +435,7 @@ extension Box {
     }
 
     func rangeGeometry(in bounds: CGRect) -> RangeGeometry {
-        RangeGeometry(bounds: bounds, rightToLeft: self["direction"].lowercased() == "rtl")
+        RangeGeometry(bounds: bounds, rightToLeft: directionKind.isRTL)
     }
 
     func paintRange(
@@ -506,7 +506,7 @@ extension Box {
             let fraction = value / maximum
             if fraction > 0 {
                 let width = track.width * fraction
-                let rightToLeft = self["direction"].lowercased() == "rtl"
+                let rightToLeft = directionKind.isRTL
                 bar = CGRect(
                     x: rightToLeft ? track.maxX - width : track.minX,
                     y: track.minY,
@@ -557,7 +557,7 @@ extension Box {
         let disabled = node.isDisabledFormControl
         let isDark = usesDarkControlScheme
         let native = usesNativeAppearance
-        let rightToLeft = self["direction"].lowercased() == "rtl"
+        let rightToLeft = directionKind.isRTL
         let label = "Choose File"
         let buttonFont = buttonStyle?.fontCascade.primary ?? fontCascade.primary
         let buttonMetrics = buttonStyle?.fontMetrics ?? fontMetrics
@@ -713,7 +713,7 @@ extension Box {
                 }
             }()
         let width = track.width * meter.fraction
-        let rightToLeft = self["direction"].lowercased() == "rtl"
+        let rightToLeft = directionKind.isRTL
         let bar = CGRect(
             x: rightToLeft ? track.maxX - width : track.minX,
             y: track.minY,

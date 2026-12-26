@@ -8,16 +8,16 @@ extension Box {
     /// CSS Color Adjustment 1 §2.2: resolves whether native control chrome uses
     /// dark-scheme defaults, matching `PaintPass.canvasBaseColor()`.
     var usesDarkControlScheme: Bool {
-        let schemes = splitWhitespace(self["color-scheme"].lowercased())
-        guard schemes.contains("dark") else { return false }
-        if !schemes.contains("light") { return true }
+        let schemes = splitWhitespace(self["color-scheme"]).map(ColorSchemeKeyword.init)
+        guard schemes.contains(.dark) else { return false }
+        if !schemes.contains(.light) { return true }
         return color.relativeLuminance > 0.35
     }
 
     // Author sizing on one axis does not establish an aspect ratio for the other.
     var nativeCheckable: Node.CheckableType? {
-        guard let type = node.checkableType, self["appearance"] != "none",
-            self["-webkit-appearance"] != "none"
+        guard let type = node.checkableType, appearanceKind != .none,
+            webkitAppearanceKind != .none
         else { return nil }
         return type
     }

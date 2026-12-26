@@ -38,7 +38,6 @@ struct HyphenateLimitChars: Equatable {
 /// The soft wrap opportunities inside a text (CSS Text §5). Unicode's line breaking
 /// rules supply them, and `word-break`, `line-break` and `hyphens` add or remove some.
 struct LineBreakRules: Equatable {
-    private enum WordBreak { case normal, breakAll, keepAll }
     private enum Strictness: String { case normal, loose, strict }
 
     private let wraps: Bool
@@ -68,11 +67,8 @@ struct LineBreakRules: Equatable {
             isChineseOrJapanese = false
             return
         }
-        switch box["word-break"] {
-        case "break-all": wordBreak = .breakAll
-        case "keep-all": wordBreak = .keepAll
-        default: wordBreak = .normal
-        }
+        let rawWordBreak = box.wordBreakKind
+        wordBreak = (rawWordBreak == .breakAll || rawWordBreak == .keepAll) ? rawWordBreak : .normal
         let lineBreak = box["line-break"]
         breaksAnywhere = lineBreak == "anywhere"
         let explicitHyphens = box["hyphens"]

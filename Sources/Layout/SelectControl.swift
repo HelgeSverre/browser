@@ -41,7 +41,7 @@ final class SelectControl {
         widestLabel = widest
         selectedLabelWidth = selectedWidth
         let native =
-            box["appearance"] != "none" && box["-webkit-appearance"] != "none"
+            box.appearanceKind != .none && box.webkitAppearanceKind != .none
             && box.node.isDropDownSelect
         indicatorWidth = native ? (engine.scrollbarStyle == .classic ? 16 : 12) : 0
     }

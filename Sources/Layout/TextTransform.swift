@@ -11,11 +11,15 @@ package struct TextTransform: Equatable {
     private let language: String?
 
     package init(_ style: String, of element: @autoclosure () -> Node?) {
+        self.init(TextTransformKind(style), of: element())
+    }
+
+    init(_ kind: TextTransformKind, of element: @autoclosure () -> Node?) {
         mapping =
-            switch style {
-            case "uppercase": .uppercase
-            case "lowercase": .lowercase
-            case "capitalize": .capitalize
+            switch kind {
+            case .uppercase: .uppercase
+            case .lowercase: .lowercase
+            case .capitalize: .capitalize
             default: .none
             }
         guard mapping != .none,
@@ -131,7 +135,7 @@ extension Character {
 
 extension Box {
     var textTransform: TextTransform {
-        TextTransform(self["text-transform"], of: node.elementAncestors.first)
+        TextTransform(textTransformKind, of: node.elementAncestors.first)
     }
 }
 
@@ -160,7 +164,10 @@ extension Engine {
             } else if !child.isWordBreakOpportunity {
                 insideWord = false
                 markWordStarts(in: child, insideWord: &insideWord)
-                if child.isReplaced || !child.display.hasPrefix("inline") { insideWord = false }
+                let childDisplay = child.displayKind
+                if child.isReplaced || !(childDisplay == .inline || childDisplay.isInlinePrefixed) {
+                    insideWord = false
+                }
             }
         }
     }
