@@ -597,6 +597,8 @@ enum CSSPropertyValue {
             return keyword(input, in: ["wrap", "nowrap"])
         case "text-wrap-style":
             return keyword(input, in: ["auto", "balance", "stable", "pretty", "avoid-short-last-line"])
+        case "text-rendering":
+            return CSSFontProperties.normalized(input, for: name)
         case "pointer-events":
             return keyword(
                 input,

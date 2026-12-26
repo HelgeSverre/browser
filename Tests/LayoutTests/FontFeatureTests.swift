@@ -1,5 +1,6 @@
 import CSS
 import CoreText
+import DOM
 import Foundation
 import Graphics
 import HTML
@@ -85,6 +86,89 @@ struct FontFeatureTests {
         let sum = kerned[1] + kerned[2]
         #expect(kerned[0] < sum - 1)
         #expect(abs(kerned[3] - sum) < 0.1 && abs(kerned[4] - sum) < 0.1)
+    }
+
+    @Test("text-rendering adjusts kerning and ligature defaults without overriding explicit font properties")
+    func textRenderingDefaultsAndOverrides() throws {
+        let result = try layout(
+            """
+            <span>A</span><span>V</span>
+            <span class="auto">AV</span>
+            <span class="geo">AV</span>
+            <span class="speed">AV</span>
+            <span class="legib">AV</span>
+            <span class="speed-kern">AV</span>
+            <span class="legib-nokern">AV</span>
+            <span class="speed-liga">AV</span>
+            <span class="legib-noliga">AV</span>
+            <span class="speed-feat">AV</span>
+            <span class="inherit-parent"><span class="inherit-child">AV</span></span>
+            """,
+            css: """
+                span { font: 40px Arial; display: inline-block }
+                .auto { text-rendering: auto }
+                .geo { text-rendering: geometricPrecision }
+                .speed { text-rendering: optimizeSpeed }
+                .legib { text-rendering: optimizeLegibility }
+                .speed-kern { text-rendering: optimizeSpeed; font-kerning: normal }
+                .legib-nokern { text-rendering: optimizeLegibility; font-kerning: none }
+                .speed-liga { text-rendering: optimizeSpeed; font-variant-ligatures: common-ligatures }
+                .legib-noliga { text-rendering: optimizeLegibility; font-variant-ligatures: no-common-ligatures }
+                .speed-feat { text-rendering: optimizeSpeed; font-feature-settings: 'kern' 1, 'liga' 1 }
+                .inherit-parent { text-rendering: optimizeSpeed }
+                """
+        )
+        let widths = result.widths
+        let unkerned = widths[0] + widths[1]
+        // Indices: 0=A, 1=V, 2=auto, 3=geo, 4=speed, 5=legib, 6=speed-kern, 7=legib-nokern,
+        //          8=speed-liga, 9=legib-noliga, 10=speed-feat, 11=inherit-parent, 12=inherit-child
+        #expect(widths[2] < unkerned - 1)
+        #expect(widths[3] < unkerned - 1)
+        #expect(abs(widths[4] - unkerned) < 0.1)
+        #expect(widths[5] < unkerned - 1)
+        #expect(widths[6] < unkerned - 1)
+        #expect(abs(widths[7] - unkerned) < 0.1)
+        #expect(abs(widths[8] - unkerned) < 0.1)
+        #expect(widths[9] < unkerned - 1)
+        #expect(widths[10] < unkerned - 1)
+        #expect(abs(widths[12] - unkerned) < 0.1)
+
+        // Verify OpenType feature precedence across text-rendering, font-kerning,
+        // font-variant-ligatures, and font-feature-settings.
+        func features(for css: String) -> [String: Int] {
+            let style = StyleSheet("p { \(css) }", viewportWidth: 800).style(for: Node(tag: "p"))
+            return StyledFont.resolvedFeatures(details: FontDetails(style: style))
+        }
+        #expect(features(for: "text-rendering: auto").isEmpty)
+        #expect(features(for: "text-rendering: geometricPrecision").isEmpty)
+        #expect(
+            features(for: "text-rendering: optimizeSpeed")
+                == ["kern": 0, "liga": 0, "clig": 0, "calt": 0]
+        )
+        #expect(
+            features(for: "text-rendering: optimizeLegibility")
+                == ["kern": 1, "liga": 1, "clig": 1, "calt": 1]
+        )
+        #expect(
+            features(for: "text-rendering: optimizeSpeed; font-kerning: normal")
+                == ["kern": 1, "liga": 0, "clig": 0, "calt": 0]
+        )
+        #expect(
+            features(for: "text-rendering: optimizeLegibility; font-kerning: none")
+                == ["kern": 0, "liga": 1, "clig": 1, "calt": 1]
+        )
+        #expect(
+            features(for: "text-rendering: optimizeSpeed; font-variant-ligatures: common-ligatures")
+                == ["kern": 0, "liga": 1, "clig": 1, "calt": 0]
+        )
+        #expect(
+            features(for: "text-rendering: optimizeLegibility; font-variant-ligatures: no-common-ligatures")
+                == ["kern": 1, "liga": 0, "clig": 0, "calt": 1]
+        )
+        #expect(
+            features(for: "text-rendering: optimizeSpeed; font-feature-settings: 'kern' 1, 'liga' 1")
+                == ["kern": 1, "liga": 1, "clig": 0, "calt": 0]
+        )
     }
 
     @Test("Small capitals come from the font, or from reduced capitals that keep the document text")

@@ -370,7 +370,7 @@ package enum CSSFontProperties {
     ]
     /// Every longhand. All of them inherit.
     package static let details =
-        CSSFontVariant.longhands + resetByFont + synthesis + ["font-size-adjust"]
+        CSSFontVariant.longhands + resetByFont + synthesis + ["font-size-adjust", "text-rendering"]
     private static let validated = Set(details).union(["font-style", "font-variant", "font-synthesis"])
 
     static func validates(_ name: String) -> Bool { validated.contains(name) }
@@ -378,7 +378,7 @@ package enum CSSFontProperties {
     static func initialValue(of longhand: String) -> String {
         if longhand == "font-size-adjust" { return "none" }
         return longhand.hasPrefix("font-synthesis-") || longhand == "font-kerning"
-            || longhand == "font-optical-sizing" ? "auto" : "normal"
+            || longhand == "font-optical-sizing" || longhand == "text-rendering" ? "auto" : "normal"
     }
 
     /// The canonical spelling of a valid value.
@@ -391,6 +391,14 @@ package enum CSSFontProperties {
         case "font-style": return CSSFontStyle.normalized(text)
         case "font-size-adjust": return CSSFontSizeAdjust.normalized(text)
         case "font-kerning": return keyword(["auto", "normal", "none"])
+        case "text-rendering":
+            switch text.asciiLowercased {
+            case "auto": return "auto"
+            case "optimizespeed": return "optimizeSpeed"
+            case "optimizelegibility": return "optimizeLegibility"
+            case "geometricprecision": return "geometricPrecision"
+            default: return nil
+            }
         case "font-optical-sizing", "font-synthesis-weight", "font-synthesis-style",
             "font-synthesis-small-caps":
             return keyword(["auto", "none"])

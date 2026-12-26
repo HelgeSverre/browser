@@ -70,6 +70,9 @@ package struct FontRequest: Hashable {
 package struct FontDetails: Hashable {
     /// The keyword of `font-variant-caps`.
     package var capitals = "normal"
+    /// Default OpenType features implied by `text-rendering`, applied before
+    /// `variants` and `features` so explicit font properties override them.
+    var renderingDefaults: [CSSFontSetting] = []
     /// The features of `font-kerning` and the other `font-variant` longhands.
     var variants: [CSSFontSetting] = []
     /// The entries of `font-feature-settings`, which override the other features.
@@ -99,6 +102,25 @@ package struct FontDetails: Hashable {
             case "font-kerning":
                 if value != "auto" {
                     variants.append(CSSFontSetting(tag: "kern", value: value == "none" ? 0 : 1))
+                }
+            case "text-rendering":
+                switch value.asciiLowercased {
+                case "optimizespeed":
+                    renderingDefaults = [
+                        CSSFontSetting(tag: "kern", value: 0),
+                        CSSFontSetting(tag: "liga", value: 0),
+                        CSSFontSetting(tag: "clig", value: 0),
+                        CSSFontSetting(tag: "calt", value: 0),
+                    ]
+                case "optimizelegibility":
+                    renderingDefaults = [
+                        CSSFontSetting(tag: "kern", value: 1),
+                        CSSFontSetting(tag: "liga", value: 1),
+                        CSSFontSetting(tag: "clig", value: 1),
+                        CSSFontSetting(tag: "calt", value: 1),
+                    ]
+                default:
+                    break
                 }
             case "font-variant-ligatures" where value == "none":
                 variants += Self.ligatures.map { CSSFontSetting(tag: $0, value: 0) }
