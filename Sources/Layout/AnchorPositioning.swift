@@ -138,24 +138,27 @@ final class AnchorRegistry {
     /// Resolves `position-area`, `anchor()` insets, and `anchor-size()` sizing
     /// values on `box` against `containingBlock` (in unscrolled page
     /// coordinates), optionally applying a `position-try-fallbacks` flip-tactic
-    /// sequence. Returns any modified containing block and a restore closure so
-    /// subsequent attempts and relayouts keep the original specified expressions.
-    func apply(
+    /// sequence. Returns an immutable `AnchorLayoutOverride` without mutating
+    /// `box.style`, so subsequent attempts and relayouts keep the original
+    /// specified expressions.
+    func resolve(
         to box: Box,
         in containingBlock: CGRect,
-        containerDirection: String,
+        containerDirection: TextDirection,
         tactics: [FlipTactic] = []
-    ) -> (area: CGRect?, restore: () -> Void) {
+    ) -> AnchorLayoutOverride? {
         let defaultAnchor = CSSPositionAnchor.name(from: box["position-anchor"])
-        let containerRTL = containerDirection == "rtl"
-        let selfRTL = box["direction"] == "rtl"
-        var originals: [(String, String?)] = []
-        var overridden: Set<String> = []
+        let containerRTL = containerDirection.isRTL
+        let selfRTL = box.directionKind.isRTL
+        var properties: [String: String?] = [:]
         func override(_ property: String, with value: String?) {
-            if overridden.insert(property).inserted {
-                originals.append((property, box.style[property]))
+            properties[property] = value
+        }
+        func current(_ property: String) -> String {
+            if let entry = properties[property] {
+                return entry ?? ""
             }
-            box.style[property] = value
+            return box[property]
         }
 
         // Capture base alignment, insets, margins, and sizes before applying any flip tactics.
@@ -330,22 +333,15 @@ final class AnchorRegistry {
 
         if effectiveArea != nil {
             for property in Self.insetProperties {
-                let current = box[property]
-                if current.isEmpty || current == "auto" {
+                let value = current(property)
+                if value.isEmpty || value == "auto" {
                     override(property, with: "0px")
                 }
             }
         }
 
-        guard !originals.isEmpty || effectiveArea != nil else { return (nil, {}) }
-        return (
-            area: effectiveArea,
-            restore: {
-                for (property, value) in originals {
-                    box.style[property] = value
-                }
-            }
-        )
+        guard !properties.isEmpty || effectiveArea != nil else { return nil }
+        return AnchorLayoutOverride(area: effectiveArea, properties: properties)
     }
 
     private static func gridRanges(
@@ -561,7 +557,7 @@ final class AnchorRegistry {
         of box: Box,
         defaultAnchor: String?,
         in area: CGRect,
-        containerDirection: String
+        containerDirection: TextDirection
     ) -> String {
         let fallback = rawFallback ?? "auto"
         guard let name = functionName ?? defaultAnchor,
@@ -570,8 +566,8 @@ final class AnchorRegistry {
             return fallback
         }
         let isHorizontal = property == "left" || property == "right"
-        let containerRTL = containerDirection == "rtl"
-        let selfRTL = box["direction"] == "rtl"
+        let containerRTL = containerDirection.isRTL
+        let selfRTL = box.directionKind.isRTL
 
         let coordinate: Double
         if isHorizontal {

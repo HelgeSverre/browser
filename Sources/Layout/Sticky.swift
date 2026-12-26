@@ -112,7 +112,7 @@ final class StickyLayout {
                 place: border,
                 limit: place.block.inset(by: box.margin),
                 insets: insets,
-                isRightToLeft: parent["direction"].lowercased() == "rtl",
+                isRightToLeft: parent.directionKind.isRTL,
                 carrier: level.carrier,
                 limitCarrier: place.blockCarrier
             )

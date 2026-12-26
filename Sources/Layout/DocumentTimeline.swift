@@ -204,7 +204,7 @@ package final class DocumentTimeline {
     private func isActiveDisplayExit(_ state: State, at time: Instant) -> Bool {
         guard let display = state.transitions["display"], !display.isCanceled else { return false }
         return display.rule.phase(elapsed: display.elapsed(at: time)) != .after
-            && display.rule.to.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "none"
+            && Display(display.rule.to) == .none
     }
 
     private func canTransitionToDisplayNone(
@@ -214,15 +214,15 @@ package final class DocumentTimeline {
         at time: Instant
     ) -> Bool {
         guard old.hasResolvedBaseStyle,
-            style["display"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "none",
+            style.displayKind == .none,
             Self.hasActiveTransitionDeclaration(style),
             let displayRule = sheet.cssTransitions(style: style, properties: ["display"])["display"],
             displayRule.allowDiscrete
         else { return false }
-        let previousDisplay =
-            (old.baseStyle["display"] ?? CSSInterpolation.initialValue(for: "display"))
-            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return previousDisplay != "none" || isActiveDisplayExit(old, at: time)
+        let previousDisplay = Display(
+            old.baseStyle["display"] ?? CSSInterpolation.initialValue(for: "display")
+        )
+        return previousDisplay != .none || isActiveDisplayExit(old, at: time)
     }
 
     // MARK: - Sendable Effect Snapshots (retained by DisplayList)
@@ -2049,7 +2049,7 @@ package final class DocumentTimeline {
         refresh: inout LayoutEngine.AttributeStyleUpdate
     ) -> (key: Target, state: State)? {
         let node = box.isGenerated ? box.node.parent : box.node
-        guard let node, node.isElement, box.display != "none" else { return nil }
+        guard let node, node.isElement, box.displayKind != .none else { return nil }
         let key = Target(node, pseudo: box.pseudoElement)
         let previous = states[key].flatMap { $0.node === node ? $0 : nil }
         let parentStyle = parent?.cascadedStyle ?? [:]
@@ -2257,7 +2257,7 @@ package final class DocumentTimeline {
     func updateReferenceBoxes(_ root: Box) {
         root.visitStyleTree { box in
             let node = box.isGenerated ? box.node.parent : box.node
-            guard let node, node.isElement, box.display != "none" else { return }
+            guard let node, node.isElement, box.displayKind != .none else { return }
             let key = Target(node, pseudo: box.pseudoElement)
             if let state = states[key], state.node === node {
                 state.context.referenceBox = box.frame.size
@@ -2370,7 +2370,7 @@ package final class DocumentTimeline {
         }
 
         let node = box.isGenerated ? box.node.parent : box.node
-        if let node, node.isElement, box.display != "none" {
+        if let node, node.isElement, box.displayKind != .none {
             let key = Target(node, pseudo: box.pseudoElement)
             if let state = states[key], state.node === node {
                 let hadOpacity = box.opacityEffect != nil
@@ -2488,7 +2488,7 @@ package final class DocumentTimeline {
     ) {
         let time = now()
         let key = Target(node, pseudo: pseudo)
-        if style["display"]?.lowercased() == "none"
+        if style.displayKind == .none
             || (pseudo != nil && ["none", "normal"].contains(style["content"] ?? "normal"))
         {
             if let old = states[key], old.node === node {
@@ -2700,12 +2700,12 @@ package final class DocumentTimeline {
                 // rendered. `StyleSheet.cssTransitions` suppresses non-`display` entries when
                 // `display: none` directly, so evaluate companion rules against the pre-exit display.
                 if let displayRule = rawRules["display"], displayRule.allowDiscrete,
-                    style["display"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "none"
+                    style.displayKind == .none
                 {
                     let prevDisplay =
                         (previous.baseStyle["display"] ?? CSSInterpolation.initialValue(for: "display"))
                         .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                    if prevDisplay != "none" {
+                    if Display(prevDisplay) != .none {
                         var companionStyle = style
                         companionStyle["display"] = prevDisplay
                         var merged = sheet.cssTransitions(style: companionStyle, properties: candidates)

@@ -3541,7 +3541,8 @@ final class Engine {
             child,
             in: area.size,
             insets: (left, right, top, bottom),
-            stretch: (stretchX, stretchY)
+            stretch: (stretchX, stretchY),
+            overrides: overrides
         )
         func childProp(_ key: String) -> String {
             overrides?.string(for: key, in: child.style) ?? child[key]

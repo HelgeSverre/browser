@@ -39,9 +39,9 @@ struct LegacyFlexbox {
     let lineClamp: Int?
 
     init?(_ style: ComputedStyle) {
-        switch style["display"] {
-        case "-webkit-box": isInline = false
-        case "-webkit-inline-box": isInline = true
+        switch style.displayKind {
+        case .webkitBox: isInline = false
+        case .webkitInlineBox: isInline = true
         default: return nil
         }
         let orient = style["-webkit-box-orient"]
@@ -97,7 +97,7 @@ extension Engine {
     /// Unlike in `display: flex`, adjoining inline children form one anonymous item.
     func wrapInlineChildren(of box: Box) {
         func isInline(_ child: Box) -> Bool {
-            child.node.tag == "#text" || child.display.hasPrefix("inline")
+            child.node.tag == "#text" || child.displayKind == .inline || child.displayKind.isInlinePrefixed
         }
         var result: [Box] = []
         var run: [Box] = []

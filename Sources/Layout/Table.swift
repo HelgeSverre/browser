@@ -39,17 +39,17 @@ final class TableState {
 }
 
 extension Box {
-    var isTable: Bool { display == "table" || display == "inline-table" }
+    var isTable: Bool { displayKind.isTable }
     /// CSS Display 3 §2.7 makes an absolutely positioned cell a block, which has no row.
-    var isTableCell: Bool { display == "table-cell" && !outOfFlow }
-    var isTableCaption: Bool { display == "table-caption" }
-    fileprivate var isAtTableBottom: Bool { self["caption-side"].lowercased() == "bottom" }
-    var hasCollapsedBorders: Bool { isTable && self["border-collapse"] == "collapse" }
+    var isTableCell: Bool { displayKind == .tableCell && !outOfFlow }
+    var isTableCaption: Bool { displayKind == .tableCaption }
+    fileprivate var isAtTableBottom: Bool { captionSideKind == .bottom }
+    var hasCollapsedBorders: Bool { isTable && borderCollapseKind == .collapse }
 
     var isTableTrack: Bool {
-        switch display {
-        case "table-row", "table-row-group", "table-header-group", "table-footer-group",
-            "table-column", "table-column-group":
+        switch displayKind {
+        case .tableRow, .tableRowGroup, .tableHeaderGroup, .tableFooterGroup,
+            .tableColumn, .tableColumnGroup:
             true
         default:
             false
@@ -68,27 +68,27 @@ extension Engine {
     /// CSS 2.2 §17.2.1. Only the formatting tree gets anonymous wrappers.
     func fixupTableChildren(of box: Box) {
         guard !box.children.isEmpty else { return }
-        switch box.display {
-        case "table-column":
+        switch box.displayKind {
+        case .tableColumn:
             box.children.removeAll()
             return
-        case "table-column-group":
-            box.children.removeAll { $0.display != "table-column" }
+        case .tableColumnGroup:
+            box.children.removeAll { $0.displayKind != .tableColumn }
             return
-        case "table", "inline-table":
+        case .table, .inlineTable:
             discardTableWhitespace(in: box, atEdges: true)
             wrapChildren(of: box, in: "table-row") { !$0.isTableChild }
-        case "table-row-group", "table-header-group", "table-footer-group":
+        case .tableRowGroup, .tableHeaderGroup, .tableFooterGroup:
             discardTableWhitespace(in: box, atEdges: true)
-            wrapChildren(of: box, in: "table-row") { $0.display != "table-row" }
-        case "table-row":
+            wrapChildren(of: box, in: "table-row") { $0.displayKind != .tableRow }
+        case .tableRow:
             discardTableWhitespace(in: box, atEdges: true)
             wrapChildren(of: box, in: "table-cell") { !$0.isTableCell }
         default:
             guard box.children.contains(where: \.needsTableParent) else { return }
             discardTableWhitespace(in: box, atEdges: false)
             wrapChildren(of: box, in: "table-row", where: \.isTableCell)
-            let display = box.display == "inline" ? "inline-table" : "table"
+            let display = box.displayKind == .inline ? "inline-table" : "table"
             wrapChildren(of: box, in: display, where: \.isTableChild)
         }
     }
@@ -144,8 +144,8 @@ extension Box {
 
     fileprivate var isPercentageHeightScroller: Bool {
         (overflow.allowsWheelX || overflow.allowsWheelY) && self["height"].contains("%")
-            && !display.hasPrefix("inline") && !isTable && !isReplaced && !usesTextControl && select == nil
-            && ["", "none"].contains(self["float"].lowercased())
+            && displayKind != .inline && !displayKind.isInlinePrefixed && !isTable && !isReplaced
+            && !usesTextControl && select == nil && floatSideKind == .none
     }
 
     /// The captions belong to the table's box, but its background, borders and
@@ -442,10 +442,10 @@ extension Engine {
                 slot.rows.first { $0 >= collapsedRows.count || !collapsedRows[$0] } ?? slot.row
             cell.frame.origin = CGPoint(x: columnOrigins[originColumn], y: 0)
             cell.frame.size = CGSize(width: cellWidth, height: height)
-            switch cell["vertical-align"].asciiLowercased {
-            case "top": cell.flowOffsetY = 0
-            case "middle": cell.flowOffsetY = free / 2
-            case "bottom": cell.flowOffsetY = free
+            switch cell.verticalAlignKind {
+            case .top: cell.flowOffsetY = 0
+            case .middle: cell.flowOffsetY = free / 2
+            case .bottom: cell.flowOffsetY = free
             default: cell.flowOffsetY = cellBaselines[index].map { rowBaselines[slot.row] - $0 } ?? 0
             }
             let origin = CGPoint(
@@ -492,7 +492,7 @@ extension Engine {
         guard height > trackTotal(sections.map(\.height), gap: gap) else { return }
         let bodies = sections.indices.filter {
             let group = grid.rows[ranges[$0].lowerBound].group
-            return group == nil || group?.display == "table-row-group"
+            return group == nil || group?.displayKind == .tableRowGroup
         }
         TableRow.grow(
             &sections,
@@ -632,20 +632,20 @@ struct TableGrid {
         var bodies: [Track] = []
         var footers: [Track] = []
         func appendRows(_ candidate: Box, into target: inout [Track]) {
-            if candidate.display == "table-row" {
+            if candidate.displayKind == .tableRow {
                 target.append(Track(box: candidate, group: nil))
                 return
             }
-            for row in candidate.children where row.display == "table-row" {
+            for row in candidate.children where row.displayKind == .tableRow {
                 target.append(Track(box: row, group: candidate))
             }
         }
         for child in box.children {
-            if child.display == "table-header-group" {
+            if child.displayKind == .tableHeaderGroup {
                 appendRows(child, into: &headers)
-            } else if child.display == "table-footer-group" {
+            } else if child.displayKind == .tableFooterGroup {
                 appendRows(child, into: &footers)
-            } else if ["table-column", "table-column-group", "table-caption"].contains(child.display) {
+            } else if [.tableColumn, .tableColumnGroup, .tableCaption].contains(child.displayKind) {
                 continue
             } else {
                 appendRows(child, into: &bodies)
@@ -662,9 +662,9 @@ struct TableGrid {
             result += repeatElement(Track(box: column, group: group), count: length)
         }
         for child in box.children {
-            if child.display == "table-column" { add(child) }
-            if child.display == "table-column-group" {
-                let columns = child.children.filter { $0.display == "table-column" }
+            if child.displayKind == .tableColumn { add(child) }
+            if child.displayKind == .tableColumnGroup {
+                let columns = child.children.filter { $0.displayKind == .tableColumn }
                 if columns.isEmpty { add(child) } else { columns.forEach { add($0, group: child) } }
             }
         }
@@ -768,7 +768,7 @@ extension Engine {
 extension Box {
     /// CSS 2.2 §17.5.4. A cell with any other value than these aligns its baseline with the row.
     fileprivate var alignsTableBaseline: Bool {
-        !["top", "middle", "bottom"].contains(self["vertical-align"].asciiLowercased)
+        ![.top, .middle, .bottom].contains(verticalAlignKind)
     }
 }
 

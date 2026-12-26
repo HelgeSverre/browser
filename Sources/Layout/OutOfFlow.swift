@@ -7,7 +7,7 @@ extension Engine {
     private struct ContainingBlock {
         let area: CGRect
         var isViewport = false
-        var direction = "ltr"
+        var direction: TextDirection = .ltr
         /// The scroll containers inside this block that enclose the current box.
         var scrollers: [ScrollerReference] = []
 
@@ -42,7 +42,7 @@ extension Engine {
             if box.positioning != .static || establishesFixed {
                 absolute = ContainingBlock(
                     area: box.containingPaddingBox(in: frame),
-                    direction: box["direction"]
+                    direction: box.directionKind
                 )
             }
             if establishesFixed { fixed = absolute }
@@ -53,19 +53,18 @@ extension Engine {
                     child.isCapturedFixed = child.positioning == .fixed && !block.isViewport
                     child.bypassedScrollers = block.scrollers
                     let pageArea = block.isViewport ? initial : block.area
-                    let containerDirection = block.isViewport ? root["direction"] : block.direction
+                    let containerDirection = block.isViewport ? root.directionKind : block.direction
                     let parentBox = topLayer ? root : box
                     let parentContent = topLayer ? initial : content
 
                     func place(tactics: [AnchorRegistry.FlipTactic]) -> CGRect {
-                        let anchorLayout = anchors?.apply(
+                        let anchorLayout = anchors?.resolve(
                             to: child,
                             in: pageArea,
                             containerDirection: containerDirection,
                             tactics: tactics
                         )
                         let effectivePageArea = anchorLayout?.area ?? pageArea
-                        defer { anchorLayout?.restore() }
                         // Painting and hit testing still walk the original parent chain,
                         // except top-layer elements which use the initial containing block.
                         position(
@@ -74,7 +73,8 @@ extension Engine {
                                 ? effectivePageArea
                                 : effectivePageArea.offsetBy(dx: -content.minX, dy: -content.minY),
                             parent: parentBox,
-                            content: parentContent
+                            content: parentContent,
+                            overrides: anchorLayout
                         )
                         return topLayer || child.isViewportFixed
                             ? child.frame
@@ -130,9 +130,16 @@ extension Engine {
         _ box: Box,
         in area: CGSize,
         insets: (left: Double?, right: Double?, top: Double?, bottom: Double?),
-        stretch: (x: Bool, y: Bool) = (true, true)
+        stretch: (x: Bool, y: Bool) = (true, true),
+        overrides: AnchorLayoutOverride? = nil
     ) {
-        func isAutomatic(_ property: String) -> Bool { box[property].isEmpty || box[property] == "auto" }
+        func prop(_ property: String) -> String {
+            overrides?.string(for: property, in: box.style) ?? box[property]
+        }
+        func isAutomatic(_ property: String) -> Bool {
+            let value = prop(property)
+            return value.isEmpty || value == "auto"
+        }
         let margin = box.margin
         let available = area.width - (insets.left ?? 0) - (insets.right ?? 0) - margin.horizontal
         // Insets position a replaced element without stretching it.
@@ -141,22 +148,33 @@ extension Engine {
                 box,
                 width: area.width,
                 height: area.height,
-                forcedWidth: replacedWidth(of: box, in: area, available: max(0, available))
+                forcedWidth: replacedWidth(
+                    of: box,
+                    in: area,
+                    available: max(0, available),
+                    overrides: overrides
+                ),
+                overrides: overrides
             )
             return
         }
         var height: Double?
         if let top = insets.top, let bottom = insets.bottom, isAutomatic("height"), !box.isTable, stretch.y {
-            let limits = box.heightLimits(in: area.height)
+            let limits = box.heightLimits(in: area.height, overrides: overrides)
             let stretched = area.height - top - bottom - margin.vertical
             height = max(limits.lowerBound, min(stretched, limits.upperBound))
         }
         let hasBothSides = insets.left != nil && insets.right != nil
         var width =
-            intrinsicKeywordWidth(of: box, width: area.width, available: max(0, available))
-            ?? box.dimension("width", area.width)
+            intrinsicKeywordWidth(
+                of: box,
+                width: area.width,
+                available: max(0, available),
+                overrides: overrides
+            )
+            ?? box.dimension("width", area.width, overrides: overrides)
         if let ratio = box.preferredRatio {
-            let specified = box.dimension("height", area.height)
+            let specified = box.dimension("height", area.height, overrides: overrides)
             if width == nil, let basis = specified ?? (hasBothSides ? nil : height) {
                 width = ratio.width(forHeight: basis)
                 // The automatic minimum keeps the content inside the box.
@@ -171,20 +189,26 @@ extension Engine {
             width
             ?? (hasBothSides && !box.isTable && stretch.x
                 ? available : shrinkToFit(box, width: area.width, available: available))
-        let keywordMax = IntrinsicSizeKeyword(box["max-width"]).flatMap {
+        let keywordMax = IntrinsicSizeKeyword(prop("max-width")).flatMap {
             resolveWidthKeyword($0, of: box, width: area.width, available: max(0, available), forLimit: true)
         }
-        let keywordMin = IntrinsicSizeKeyword(box["min-width"]).flatMap {
+        let keywordMin = IntrinsicSizeKeyword(prop("min-width")).flatMap {
             resolveWidthKeyword($0, of: box, width: area.width, available: max(0, available), forLimit: true)
         }
-        var clamped = box.clampWidth(used, in: area.width, defaultMax: keywordMax ?? used)
+        var clamped = box.clampWidth(
+            used,
+            in: area.width,
+            defaultMax: keywordMax ?? used,
+            overrides: overrides
+        )
         if let keywordMin { clamped = max(clamped, keywordMin) }
         layout(
             box,
             width: area.width,
             height: area.height,
             forcedWidth: clamped,
-            forcedHeight: height
+            forcedHeight: height,
+            overrides: overrides
         )
     }
 }
@@ -192,20 +216,27 @@ extension Engine {
 extension Engine {
     /// CSS 2 §10.3.8 and §10.4. An automatic width is the natural width, however little space there
     /// is, and the limits of the height apply through the ratio. Nil if a specified size sets it.
-    private func replacedWidth(of box: Box, in area: CGSize, available: Double) -> Double? {
-        guard intrinsicKeywordWidth(of: box, width: area.width, available: available) == nil,
-            box.dimension("width", area.width) == nil
+    private func replacedWidth(
+        of box: Box,
+        in area: CGSize,
+        available: Double,
+        overrides: AnchorLayoutOverride? = nil
+    ) -> Double? {
+        guard
+            intrinsicKeywordWidth(of: box, width: area.width, available: available, overrides: overrides)
+                == nil,
+            box.dimension("width", area.width, overrides: overrides) == nil
         else { return nil }
         let ratio = box.preferredRatio
-        let hasHeight = box.dimension("height", area.height) != nil
+        let hasHeight = box.dimension("height", area.height, overrides: overrides) != nil
         if ratio != nil, hasHeight { return nil }
         let natural = box.naturalDimensions?.size.width ?? box.embeddedViewportSize?.width ?? 0
         let width = box.fillsAvailableWidth ? available : natural + box.extras.width
-        let limits = box.widthLimits(in: area.width)
+        let limits = box.widthLimits(in: area.width, overrides: overrides)
         guard let ratio, !hasHeight else {
             return max(limits.lowerBound, min(width, limits.upperBound))
         }
-        let heights = box.heightLimits(in: area.height)
+        let heights = box.heightLimits(in: area.height, overrides: overrides)
         let minimum = max(
             limits.lowerBound,
             min(ratio.width(forHeight: heights.lowerBound), limits.upperBound)
@@ -279,7 +310,7 @@ extension Engine {
         floats: FloatContext?,
         earlierFloats: Int
     ) {
-        let rtl = container["direction"] == "rtl"
+        let rtl = container.directionKind.isRTL
         var text: [ObjectIdentifier: (start: Double, end: Double)] = [:]
         for source in sources {
             guard let box = source.styleSource else { continue }
@@ -330,10 +361,10 @@ extension Engine {
             let span = floats?.span(at: top, lineHeight: container.lineHeight, before: floatCount)
             let left = span?.left ?? 0
             let free = span?.width ?? width
-            switch container["text-align"].lowercased() {
-            case "center": return left + free / 2 + advance
-            case "right", "end": return left + free + advance
-            case "left": return left + advance
+            switch container.textAlignKind {
+            case .center: return left + free / 2 + advance
+            case .right, .end: return left + free + advance
+            case .left: return left + advance
             default: return (rtl ? left + free : left) + advance
             }
         }
@@ -345,7 +376,7 @@ extension Engine {
             case .wordBreak: break
             case .outOfFlow(let box, _):
                 let point: CGPoint
-                if box.display.hasPrefix("inline") {
+                if box.displayKind == .inline || box.displayKind.isInlinePrefixed {
                     point = CGPoint(x: startX(at: index), y: edges.top)
                 } else {
                     // A block-level box would end the line that it follows.
@@ -392,7 +423,7 @@ extension ComputedStyle {
     /// CSS Will Change 1 §2 with the properties that make a containing block for fixed boxes, and
     /// CSS Containment 2 §3. A transform or containment does not apply to an inline box.
     var fixedContainingBlockHint: (inline: Bool, block: Bool) {
-        var block = hasLayoutContainment || self["transform-style"]?.lowercased() == "preserve-3d"
+        var block = hasLayoutContainment || transformStyleKind == .preserve3D
         if let value = self["will-change"], value != "auto" {
             for name in splitTopLevel(value.lowercased(), separator: ",") {
                 switch name.trimmingCharacters(in: .whitespacesAndNewlines) {
@@ -439,7 +470,7 @@ extension Box {
     /// The place in a block container, or the start corner of any other container.
     func staticPosition(in parent: Box, content: CGRect) -> StaticPosition {
         if isTopLayer { return StaticPosition() }
-        guard parent.isGrid || parent.isTable, parent["direction"] == "rtl" else { return staticPosition }
+        guard parent.isGrid || parent.isTable, parent.directionKind.isRTL else { return staticPosition }
         return StaticPosition(point: CGPoint(x: content.width, y: 0), startsAtRight: true)
     }
 

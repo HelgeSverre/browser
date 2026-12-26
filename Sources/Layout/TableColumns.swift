@@ -99,7 +99,7 @@ extension Box {
 
     /// CSS 2.2 §17.5.2. Fixed layout needs a table width that does not come from its content.
     var usesFixedTableLayout: Bool {
-        guard self["table-layout"].lowercased() == "fixed" else { return false }
+        guard tableLayoutKind == .fixed else { return false }
         let width = self["width"].lowercased()
         return width.isEmpty
             ? tableSize("width", basis: 0) != nil
@@ -238,7 +238,7 @@ extension Engine {
                     for index in slot.columns where open[index] {
                         columns[index].percentage = percentage / count
                         // Other engines leave the insets out for a spanning cell.
-                        if slot.columnSpan == 1, slot.cell["box-sizing"] != "border-box" {
+                        if slot.columnSpan == 1, !slot.cell.boxSizingKind.isBorderBox {
                             columns[index].percentageInset = slot.cell.extras.width
                         }
                     }
