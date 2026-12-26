@@ -235,6 +235,10 @@ struct JSBytecodeCompiler {
             && (names.exposesArguments || changesParameters)
         if entry.mirrorsParameters { captured.formUnion(node.parameters.map { JSString($0) }) }
         var declared: [JSString: Name] = [:]
+        declared.reserveCapacity(
+            node.parameters.count + node.varNames.count + node.declarations.lexicals.count
+                + node.declarations.functions.count
+        )
         var parameterCount = node.parameters.count
         // The register behind those that a call fills.
         var arguments: Int?

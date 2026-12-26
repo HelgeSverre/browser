@@ -63,6 +63,15 @@ struct JSBytecodeAssembler {
     private var tableJumps: [(word: Int, instruction: Int, label: Int)] = []
     private var handlers: [(handler: JSExceptionHandler, start: Label, end: Label, target: Label?)] = []
 
+    /// Most functions fill the first buffers of these lists. Growing them from nothing would take longer
+    /// than writing the instructions.
+    init() {
+        words.reserveCapacity(120)
+        labels.reserveCapacity(12)
+        positions.reserveCapacity(12)
+        jumps.reserveCapacity(10)
+    }
+
     mutating func makeLabel() -> Label {
         labels.append(nil)
         return Label(index: labels.count - 1)
@@ -107,6 +116,7 @@ struct JSBytecodeAssembler {
 
     /// Names what the next instruction calls.
     mutating func describeCallee(_ syntax: JSExpression) {
+        if tables.callees.isEmpty { tables.callees.reserveCapacity(8) }
         tables.callees.append(JSCallee(word: words.count, syntax: syntax))
     }
 
@@ -136,6 +146,10 @@ struct JSBytecodeAssembler {
             case (.name, .name(let text, let packed)):
                 let index = names[text] ?? tables.names.count
                 if index == tables.names.count {
+                    if index == 0 {
+                        names.reserveCapacity(12)
+                        tables.names.reserveCapacity(12)
+                    }
                     names[text] = index
                     tables.names.append(JSPropertyName(text: text, packed: packed ?? text.packedASCII))
                 }
@@ -201,7 +215,10 @@ struct JSBytecodeAssembler {
             strings[text] = index
         default: index = next
         }
-        if index == next { constants.append(value) }
+        if index == next {
+            if index == 0 { constants.reserveCapacity(8) }
+            constants.append(value)
+        }
         return index
     }
 
