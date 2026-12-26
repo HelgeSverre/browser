@@ -277,6 +277,7 @@ extension Engine {
         let rowCount = rowAxis.visibleTrackCount
         let rowGutters = rowGap * Double(max(0, rowCount - 1))
 
+        let isRTL = box.directionKind.isRTL
         let columnSizes: [Double]
         let columnOrigin: (start: Double, gap: Double)
         if let colSubgrid = activeSubgrid?.columns {
@@ -298,7 +299,8 @@ extension Engine {
                 items: items,
                 placements: placements,
                 width: width,
-                justifyContent: box["justify-content"]
+                justifyContent: box["justify-content"],
+                isRTL: isRTL
             )
         }
 
@@ -342,11 +344,17 @@ extension Engine {
         }
 
         let contentHeight = rowSizes.reduce(rowGutters, +)
-        let columnStarts = gridStarts(columnSizes, tracks: columns, gap: columnOrigin.gap)
+        let columnStarts = gridStarts(
+            columnSizes,
+            tracks: columns,
+            gap: columnOrigin.gap,
+            isRTL: isRTL
+        )
         let rowStarts = gridStarts(rowSizes, tracks: rows, gap: rowOrigin.gap)
         for (index, item) in items.enumerated() {
             let placement = placements[index]
-            let x = columnOrigin.start + columnStarts[placement.columns.lowerBound]
+            let columnStartIndex = isRTL ? placement.columns.upperBound - 1 : placement.columns.lowerBound
+            let x = columnOrigin.start + columnStarts[columnStartIndex]
             let y = rowOrigin.start + rowStarts[placement.rows.lowerBound]
             let cellWidth = trackSpan(columnSizes, range: placement.columns, gap: columnOrigin.gap)
             let cellHeight = trackSpan(rowSizes, range: placement.rows, gap: rowOrigin.gap)
@@ -422,7 +430,9 @@ extension Engine {
                 : gridAlignOffset(
                     horizontal,
                     available: cellWidth - resolvedMargin.horizontal,
-                    used: Double(item.frame.width)
+                    used: Double(item.frame.width),
+                    isRTL: isRTL,
+                    selfRTL: item.directionKind.isRTL
                 )
             let verticalPosition = BoxAlignment(vertical).kind
             let isFirstBaseline =
@@ -483,7 +493,8 @@ extension Engine {
                 gap: columnOrigin.gap,
                 explicitOffset: columnAxis.offset,
                 lookup: columnAxis.lookup,
-                hasTracks: columnAxis.hasDeclaredOrGeneratedTracks && !columnSizes.isEmpty
+                hasTracks: columnAxis.hasDeclaredOrGeneratedTracks && !columnSizes.isEmpty,
+                isRTL: isRTL
             ),
             rows: GridAxisGeometry(
                 starts: rowStarts.map { rowOrigin.start + $0 },
@@ -491,7 +502,8 @@ extension Engine {
                 gap: rowOrigin.gap,
                 explicitOffset: rowAxis.offset,
                 lookup: rowAxis.lookup,
-                hasTracks: rowAxis.hasDeclaredOrGeneratedTracks && !rowSizes.isEmpty
+                hasTracks: rowAxis.hasDeclaredOrGeneratedTracks && !rowSizes.isEmpty,
+                isRTL: false
             )
         )
         return contentHeight
@@ -514,7 +526,8 @@ extension Engine {
         items: [Box],
         placements: [GridPlacement],
         width: Double,
-        justifyContent: String
+        justifyContent: String,
+        isRTL: Bool = false
     ) -> (sizes: [Double], origin: (start: Double, gap: Double)) {
         let columnCount = columnAxis.visibleTrackCount
         let columnGutters = columnGap * Double(max(0, columnCount - 1))
@@ -680,13 +693,42 @@ extension Engine {
             gridStretchAutomatic(&columnSizes, tracks: columns, available: width, gutters: columnGutters)
         }
         let contentWidth = columnSizes.reduce(columnGutters, +)
-        let origin = Self.distributeContent(
+        let origin = Self.distributeGridColumns(
             justifyContent,
             free: width - contentWidth,
             count: columnCount,
-            baseGap: columnGap
+            baseGap: columnGap,
+            isRTL: isRTL
         )
         return (columnSizes, origin)
+    }
+
+    /// Distributes column tracks along the inline axis, resolving `justify-content` against `isRTL`.
+    private static func distributeGridColumns(
+        _ rawAlignment: String,
+        free: Double,
+        count: Int,
+        baseGap: Double,
+        isRTL: Bool
+    ) -> (start: Double, gap: Double) {
+        let base = Self.distributeContent(rawAlignment, free: free, count: count, baseGap: baseGap)
+        guard isRTL else { return base }
+        let alignment = BoxAlignment(rawAlignment)
+        if free < 0,
+            alignment.isSafe || alignment.kind == .spaceAround || alignment.kind == .spaceEvenly
+        {
+            return (free, base.gap)
+        }
+        switch alignment.kind {
+        case .normal, .stretch, .start, .flexStart, .selfStart, .right:
+            return (free, base.gap)
+        case .end, .flexEnd, .selfEnd, .left:
+            return (0, base.gap)
+        case .spaceBetween where count <= 1 || free < 0:
+            return (free, base.gap)
+        default:
+            return alignment.position.isEmpty ? (free, base.gap) : base
+        }
     }
 
     private func resolveGridRows(
@@ -1144,7 +1186,8 @@ extension Engine {
             gap: 0,
             explicitOffset: 0,
             lookup: GridLineLookup(lineNames: [], areas: [:], explicitTrackCount: 0),
-            hasTracks: false
+            hasTracks: false,
+            isRTL: false
         )
 
         let starts: [Double]
@@ -1153,6 +1196,7 @@ extension Engine {
         let explicitOffset: Int
         let lookup: GridLineLookup
         let hasTracks: Bool
+        let isRTL: Bool
 
         func resolve(
             for item: Box,
@@ -1162,6 +1206,12 @@ extension Engine {
         ) -> (start: Double, end: Double) {
             let (rawStart, rawEnd) = lookup.placementSides(for: item, axis: axis)
             let range = resolveLines(start: rawStart, end: rawEnd, axis: axis)
+            if isRTL {
+                let right =
+                    range.start.map { $0 >= ends.count ? starts[starts.count - 1] : ends[$0] } ?? paddingEnd
+                let left = range.end.map { $0 <= 0 ? ends[0] : starts[$0 - 1] } ?? paddingStart
+                return (left, max(left, right))
+            }
             let start = range.start.map { startEdge(of: $0) } ?? paddingStart
             let end = range.end.map { endEdge(of: $0) } ?? paddingEnd
             return (start, max(start, end))
@@ -2932,16 +2982,23 @@ extension Engine {
         }
     }
 
-    private func gridStarts(_ sizes: [Double], tracks: [GridTrack], gap: Double) -> [Double] {
+    private func gridStarts(
+        _ sizes: [Double],
+        tracks: [GridTrack],
+        gap: Double,
+        isRTL: Bool = false
+    ) -> [Double] {
         var end = 0.0
         var gutter = 0.0
-        return zip(sizes, tracks).map { size, track in
+        let starts = zip(sizes, tracks).map { size, track in
             guard track != .collapsed else { return end }
             let start = end + gutter
             end = start + size
             gutter = gap
             return start
         }
+        guard isRTL else { return starts }
+        return zip(starts, sizes).map { end - $0 - $1 }
     }
 
     private func rawGridSelf(_ item: Box, axis: GridAxis, container: Box) -> String {
@@ -2996,14 +3053,33 @@ extension Engine {
         }
     }
 
-    fileprivate func gridAlignOffset(_ value: String, available: Double, used: Double) -> Double {
+    fileprivate func gridAlignOffset(
+        _ value: String,
+        available: Double,
+        used: Double,
+        isRTL: Bool = false,
+        selfRTL: Bool? = nil
+    ) -> Double {
         let alignment = BoxAlignment(value)
         let free = available - used
-        if alignment.isSafe, free < 0 { return 0 }
+        if alignment.isSafe, free < 0 { return isRTL ? free : 0 }
         switch alignment.kind {
-        case .center: return free / 2
-        case .end, .selfEnd, .flexEnd, .right, .bottom, .lastBaseline: return free
-        default: return 0
+        case .center:
+            return free / 2
+        case .right, .bottom:
+            return free
+        case .left, .top:
+            return 0
+        case .start, .flexStart, .baseline, .firstBaseline:
+            return isRTL ? free : 0
+        case .end, .flexEnd, .lastBaseline:
+            return isRTL ? 0 : free
+        case .selfStart:
+            return (selfRTL ?? isRTL) ? free : 0
+        case .selfEnd:
+            return (selfRTL ?? isRTL) ? 0 : free
+        default:
+            return isRTL ? free : 0
         }
     }
 
