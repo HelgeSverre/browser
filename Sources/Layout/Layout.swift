@@ -1900,6 +1900,7 @@ final class Engine {
     /// Whether a box that was built since the last full build shows a counter.
     var usesCounters = false
     weak var counterRoot: Box?
+    var propagatedFirstLine: FirstLineStyle?
     private(set) var topLayerBoxes: [ObjectIdentifier: Box] = [:]
 
     func discardOtherContainerContents() { cascadeGeneration &+= 1 }
