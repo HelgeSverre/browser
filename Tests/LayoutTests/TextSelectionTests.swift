@@ -613,4 +613,106 @@ struct TextSelectionTests {
             }
         )
     }
+
+    @Test("dir=\"auto\" resolves dynamically for input and textarea text controls")
+    func textControlDirAutoDirectionality() throws {
+        let html = """
+            <!doctype html>
+            <body>
+              <input id="dynamic" type="text" dir="auto" value="שלום">
+              <input id="empty-ph" type="text" dir="auto" placeholder="שלום">
+              <input id="neutral" type="text" dir="auto" value="123 !!">
+              <input id="tel" type="tel" dir="auto" value="שלום">
+              <input id="override" type="text" dir="auto" value="שלום" style="direction: ltr">
+              <input id="explicit-rtl" type="text" dir="rtl" value="hello">
+              <input id="explicit-ltr" type="text" dir="ltr" value="שלום">
+              <textarea id="ta" dir="auto">hello
+            שלום</textarea>
+            </body>
+            """
+        let css = """
+            body { margin: 0; font: 16px/20px Helvetica; }
+            input, textarea { width: 200px; padding: 0; border: 0; margin: 0; display: block; }
+            """
+        let document = HTMLParser.parse(html)
+        let viewport = CGSize(width: 300, height: 400)
+        let engine = LayoutEngine(document, css: css, viewport: viewport, images: [:], fonts: [:])
+
+        func node(_ id: String) throws -> Node {
+            try #require(document.descendants.first { $0["id"] == id })
+        }
+        func caretX(_ id: String, offset: Int = 0) throws -> Double {
+            let target = try node(id)
+            return try #require(
+                engine.textControlPosition(in: target, from: offset, movingByLines: 0, scroll: 0)
+            ).rect.minX
+        }
+
+        // 1. RTL value aligns caret to right edge (200px), flipping to left edge (0px) after live edit.
+        let dynamicNode = try node("dynamic")
+        #expect(try caretX("dynamic") > 180)
+        // Right-edge hit test resolves near start (offset 0) for RTL text.
+        let rtlCaret = try #require(
+            engine.textControlPosition(in: dynamicNode, from: 0, movingByLines: 0, scroll: 0)
+        )
+        #expect(
+            engine.textControlPosition(
+                in: dynamicNode,
+                at: CGPoint(x: 199, y: rtlCaret.rect.midY),
+                scroll: 0
+            ) == 0
+        )
+        #expect(dynamicNode.setControlValue("hello"))
+        engine.reflowTextControls([ObjectIdentifier(dynamicNode)])
+        #expect(try caretX("dynamic") < 5)
+
+        // 2. Empty control falls back to placeholder's strong RTL direction (both caret and painted text).
+        let emptyPhNode = try node("empty-ph")
+        let emptyPhCaret = try #require(
+            engine.textControlPosition(in: emptyPhNode, from: 0, movingByLines: 0, scroll: 0)
+        )
+        #expect(emptyPhCaret.rect.minX > 180)
+        let painted = engine.paint(scroll: 0).displayList.commands
+        func findText(_ needle: String, yRange: ClosedRange<Double>, in list: [DrawCommand]) -> CGPoint? {
+            for command in list {
+                switch command {
+                case .text(let text, _, _, let origin, _)
+                where text.contains(needle) && yRange.contains(origin.y):
+                    return origin
+                case .group(_, _, let children):
+                    if let hit = findText(needle, yRange: yRange, in: children) { return hit }
+                default:
+                    continue
+                }
+            }
+            return nil
+        }
+        let phOrigin = try #require(
+            findText("שלום", yRange: emptyPhCaret.rect.minY...emptyPhCaret.rect.maxY, in: painted)
+        )
+        #expect(phOrigin.x > 100)
+
+        // 3. Neutral-only value and input[type=tel] both stay LTR.
+        // In LTR base direction, logical offset 0 of RTL text sits at the right edge of the
+        // text run (matching explicit dir="ltr"), not the right edge of the 200px control.
+        let explicitLTRX = try caretX("explicit-ltr")
+        #expect(explicitLTRX < 100)
+        #expect(try caretX("neutral") < 5)
+        #expect(try caretX("tel") == explicitLTRX)
+
+        // 4. Explicit author style="direction: ltr" and explicit dir="ltr"/"rtl" are preserved.
+        #expect(try caretX("override") == explicitLTRX)
+        #expect(try caretX("explicit-rtl") > 100)
+
+        // 5. <textarea dir="auto"> uses per-paragraph direction: line 1 LTR (left), line 2 RTL (right).
+        let taNode = try node("ta")
+        #expect(try caretX("ta", offset: 0) < 5)
+        let secondLineStart = ("hello\n" as NSString).length
+        #expect(try caretX("ta", offset: secondLineStart) > 180)
+
+        // Live edit on textarea updates directionality.
+        #expect(taNode.setControlValue("שלום"))
+        engine.reflowTextControls([ObjectIdentifier(taNode)])
+        #expect(try caretX("ta", offset: 0) > 180)
+    }
 }
