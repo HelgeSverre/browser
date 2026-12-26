@@ -37,20 +37,38 @@ extension Box {
             }
             sample = measure.point(at: effectiveDistance)
         case .shape(let clip):
-            let containingSize = CGSize(
-                width: ancestorContainerWidth ?? viewport.width,
-                height: ancestorContainerHeight ?? viewport.height
-            )
-            let reference = CGRect(origin: .zero, size: containingSize)
-            guard let cgPath = Self.basicShapeMotionPath(clip, in: reference, lengths: lengths) else {
+            let (reference, boxRadii) = motionPathReferenceBox(for: clip.reference)
+            guard
+                let cgPath = Self.basicShapeMotionPath(
+                    clip,
+                    in: reference,
+                    boxRadii: boxRadii,
+                    lengths: lengths
+                )
+            else {
                 return nil
             }
             let measure = SVGPathMeasure(cgPath)
+            let isClosed: Bool
+            switch clip.shape {
+            case .commands(let commands, _, _):
+                isClosed = commands.last == .close
+            case .path(let segments, _):
+                isClosed = segments.segments.last.map { $0.command == "Z" || $0.command == "z" } ?? false
+            case .box, .inset, .ellipse, .polygon:
+                isClosed = true
+            case .url:
+                isClosed = false
+            }
             let distance = lengths.resolve(distanceText, basis: measure.length) ?? 0
             let effectiveDistance: Double
             if measure.length > 0, measure.length.isFinite {
-                let wrapped = distance.truncatingRemainder(dividingBy: measure.length)
-                effectiveDistance = wrapped < 0 ? wrapped + measure.length : wrapped
+                if isClosed {
+                    let wrapped = distance.truncatingRemainder(dividingBy: measure.length)
+                    effectiveDistance = wrapped < 0 ? wrapped + measure.length : wrapped
+                } else {
+                    effectiveDistance = min(max(distance, 0), measure.length)
+                }
             } else {
                 effectiveDistance = 0
             }
@@ -138,24 +156,192 @@ extension Box {
         return toPoint * turn * fromAnchor
     }
 
-    /// CSS Motion Path 1 §2.1.3: builds closed paths for basic shapes with exact
-    /// starting points and clockwise winding in CSS Y-down coordinates.
+    /// The containing-block box providing `<coord-box>` edges and corner radii,
+    /// when this box is inside a non-root layout container.
+    private var motionPathContainingBlock: Box? {
+        var current = decorationParent
+        while let box = current, box.displayKind.isContents {
+            current = box.decorationParent
+        }
+        guard let box = current else { return nil }
+        if box.node.tag == "html" { return nil }
+        if box.node.tag == "body" {
+            let hasExplicitHeight =
+                box.style["height"].flatMap { box.lengths.resolve($0, basis: viewport.height) } != nil
+            guard hasExplicitHeight else { return nil }
+        }
+        return box
+    }
+
+    /// Resolves the `<coord-box>` reference rectangle and corner radii in this
+    /// box's local border-box coordinate space.
+    private func motionPathReferenceBox(
+        for referenceBox: CSSClipPath.ReferenceBox
+    ) -> (rect: CGRect, radii: CornerRadii) {
+        if let container = motionPathContainingBlock {
+            let borderOrigin = CGPoint(
+                x: -(container.border.left + container.padding.left + frame.minX) + container.scrollOffset.x,
+                y: -(container.border.top + container.padding.top + frame.minY) + container.scrollOffset.y
+            )
+            let borderBox = CGRect(origin: borderOrigin, size: container.frame.size)
+            let borderRadii = container.cornerRadii(in: borderBox.size)
+            switch referenceBox {
+            case .border, .halfBorder:
+                return (borderBox, borderRadii.fitted(to: borderBox.size))
+            case .padding:
+                let rect = borderBox.inset(by: container.border)
+                return (rect, borderRadii.inset(from: borderBox, to: rect).fitted(to: rect.size))
+            case .content:
+                let rect = container.contentBox(in: borderBox)
+                return (rect, borderRadii.inset(from: borderBox, to: rect).fitted(to: rect.size))
+            case .margin:
+                let rect = borderBox.inset(
+                    by: Edges(
+                        top: -container.margin.top,
+                        right: -container.margin.right,
+                        bottom: -container.margin.bottom,
+                        left: -container.margin.left
+                    )
+                )
+                return (
+                    rect,
+                    Self.expandBorderRadiiToMarginBox(borderRadii, margin: container.margin)
+                        .fitted(to: rect.size)
+                )
+            }
+        }
+        let containingSize = CGSize(
+            width: ancestorContainerWidth ?? viewport.width,
+            height: ancestorContainerHeight ?? viewport.height
+        )
+        return (CGRect(origin: .zero, size: containingSize), .zero)
+    }
+
+    /// CSS Shapes 1 §4.1 / CSS Motion Path 1: margin-box corner radius expansion from border-box radii.
+    private static func expandBorderRadiiToMarginBox(_ radii: CornerRadii, margin: Edges) -> CornerRadii {
+        func axis(_ r: Double, _ m: Double) -> Double {
+            guard r > 0 else { return 0 }
+            if m < 0 { return max(0, r + m) }
+            if r >= m { return r + m }
+            let ratio = r / m - 1
+            return r + m * (1 + ratio * ratio * ratio)
+        }
+        return CornerRadii(
+            topLeft: CGSize(
+                width: axis(Double(radii.x[0]), margin.left),
+                height: axis(Double(radii.y[0]), margin.top)
+            ),
+            topRight: CGSize(
+                width: axis(Double(radii.x[1]), margin.right),
+                height: axis(Double(radii.y[1]), margin.top)
+            ),
+            bottomRight: CGSize(
+                width: axis(Double(radii.x[2]), margin.right),
+                height: axis(Double(radii.y[2]), margin.bottom)
+            ),
+            bottomLeft: CGSize(
+                width: axis(Double(radii.x[3]), margin.left),
+                height: axis(Double(radii.y[3]), margin.bottom)
+            )
+        )
+    }
+
+    /// CSS Motion Path 1 §2.1.3: builds closed clockwise rounded-rectangle perimeter
+    /// starting immediately after the top-left corner curve.
+    private static func roundedRectMotionPath(in bounds: CGRect, radii: CornerRadii) -> CGPath? {
+        guard bounds.minX.isFinite, bounds.minY.isFinite,
+            bounds.width.isFinite, bounds.height.isFinite
+        else { return nil }
+        if bounds.width <= 0 && bounds.height <= 0 {
+            let point = CGMutablePath()
+            point.move(to: bounds.origin)
+            return point
+        }
+        let path = CGMutablePath()
+        let fitted = radii.fitted(to: bounds.size)
+        if fitted == .zero {
+            path.move(to: CGPoint(x: bounds.minX, y: bounds.minY))
+            path.addLine(to: CGPoint(x: bounds.maxX, y: bounds.minY))
+            path.addLine(to: CGPoint(x: bounds.maxX, y: bounds.maxY))
+            path.addLine(to: CGPoint(x: bounds.minX, y: bounds.maxY))
+            path.closeSubpath()
+            return path
+        }
+        let tl = CGSize(width: Double(fitted.x[0]), height: Double(fitted.y[0]))
+        let tr = CGSize(width: Double(fitted.x[1]), height: Double(fitted.y[1]))
+        let br = CGSize(width: Double(fitted.x[2]), height: Double(fitted.y[2]))
+        let bl = CGSize(width: Double(fitted.x[3]), height: Double(fitted.y[3]))
+        func addCorner(center: CGPoint, size: CGSize, start: Double, end: Double) {
+            guard size.width > 0 && size.height > 0 else { return }
+            let arc = CGMutablePath()
+            arc.addArc(center: .zero, radius: 1, startAngle: start, endAngle: end, clockwise: false)
+            let t = CGAffineTransform(translationX: center.x, y: center.y).scaledBy(
+                x: size.width,
+                y: size.height
+            )
+            path.addPath(arc, transform: t)
+        }
+        // Start on the top edge immediately after the top-left corner curve, proceeding clockwise.
+        path.move(to: CGPoint(x: bounds.minX + tl.width, y: bounds.minY))
+        path.addLine(to: CGPoint(x: bounds.maxX - tr.width, y: bounds.minY))
+        addCorner(
+            center: CGPoint(x: bounds.maxX - tr.width, y: bounds.minY + tr.height),
+            size: tr,
+            start: -.pi / 2,
+            end: 0
+        )
+        path.addLine(to: CGPoint(x: bounds.maxX, y: bounds.maxY - br.height))
+        addCorner(
+            center: CGPoint(x: bounds.maxX - br.width, y: bounds.maxY - br.height),
+            size: br,
+            start: 0,
+            end: .pi / 2
+        )
+        path.addLine(to: CGPoint(x: bounds.minX + bl.width, y: bounds.maxY))
+        addCorner(
+            center: CGPoint(x: bounds.minX + bl.width, y: bounds.maxY - bl.height),
+            size: bl,
+            start: .pi / 2,
+            end: .pi
+        )
+        path.addLine(to: CGPoint(x: bounds.minX, y: bounds.minY + tl.height))
+        addCorner(
+            center: CGPoint(x: bounds.minX + tl.width, y: bounds.minY + tl.height),
+            size: tl,
+            start: .pi,
+            end: 3 * .pi / 2
+        )
+        // The four edges and four corner arcs already close at (minX + tl.width, minY);
+        // omitting closeSubpath() avoids a phantom chord back to the last addPath moveToPoint.
+        return path
+    }
+
+    /// CSS Motion Path 1 §2.1.3: builds paths for basic shapes, `shape()`, and
+    /// standalone `<coord-box>` perimeters in CSS Y-down coordinates.
     private static func basicShapeMotionPath(
         _ clip: CSSClipPath,
         in reference: CGRect,
+        boxRadii: CornerRadii,
         lengths: CSSLength
     ) -> CGPath? {
         let diagonal = hypot(reference.width, reference.height) / 2.0.squareRoot()
 
-        func resolvePoint(_ point: CSSClipPath.Point) -> CGPoint? {
+        func resolveOffset(_ point: CSSClipPath.Point) -> CGPoint? {
             guard let x = lengths.resolve(point.x, basis: reference.width),
                 let y = lengths.resolve(point.y, basis: reference.height),
                 x.isFinite, y.isFinite
             else { return nil }
-            return CGPoint(x: reference.minX + x, y: reference.minY + y)
+            return CGPoint(x: x, y: y)
+        }
+
+        func resolvePoint(_ point: CSSClipPath.Point) -> CGPoint? {
+            resolveOffset(point).map { CGPoint(x: reference.minX + $0.x, y: reference.minY + $0.y) }
         }
 
         switch clip.shape {
+        case .box:
+            return roundedRectMotionPath(in: reference, radii: boxRadii)
+
         case .ellipse(let ellipse):
             guard let center = resolvePoint(ellipse.center) else { return nil }
             let horizontal: [Double] = [
@@ -220,81 +406,21 @@ extension Box {
                 width: ax.size,
                 height: ay.size
             )
-            guard bounds.minX.isFinite, bounds.minY.isFinite,
-                bounds.width.isFinite, bounds.height.isFinite
-            else { return nil }
-            if bounds.width <= 0 && bounds.height <= 0 {
-                let point = CGMutablePath()
-                point.move(to: bounds.origin)
-                return point
-            }
-            let path = CGMutablePath()
             guard let radii = inset.radii else {
-                path.move(to: CGPoint(x: bounds.minX, y: bounds.minY))
-                path.addLine(to: CGPoint(x: bounds.maxX, y: bounds.minY))
-                path.addLine(to: CGPoint(x: bounds.maxX, y: bounds.maxY))
-                path.addLine(to: CGPoint(x: bounds.minX, y: bounds.maxY))
-                path.closeSubpath()
-                return path
+                return roundedRectMotionPath(in: bounds, radii: .zero)
             }
             let horizontal = radii.x.compactMap {
                 lengths.resolve($0, basis: bounds.width).map { max(0, $0) }
             }
             let vertical = radii.y.compactMap { lengths.resolve($0, basis: bounds.height).map { max(0, $0) } }
             guard horizontal.count == 4, vertical.count == 4 else { return nil }
-            let fitted = CornerRadii(
+            let cornerRadii = CornerRadii(
                 topLeft: CGSize(width: horizontal[0], height: vertical[0]),
                 topRight: CGSize(width: horizontal[1], height: vertical[1]),
                 bottomRight: CGSize(width: horizontal[2], height: vertical[2]),
                 bottomLeft: CGSize(width: horizontal[3], height: vertical[3])
-            ).fitted(to: bounds.size)
-            let tl = CGSize(width: Double(fitted.x[0]), height: Double(fitted.y[0]))
-            let tr = CGSize(width: Double(fitted.x[1]), height: Double(fitted.y[1]))
-            let br = CGSize(width: Double(fitted.x[2]), height: Double(fitted.y[2]))
-            let bl = CGSize(width: Double(fitted.x[3]), height: Double(fitted.y[3]))
-            func addCorner(center: CGPoint, size: CGSize, start: Double, end: Double) {
-                guard size.width > 0 && size.height > 0 else { return }
-                let arc = CGMutablePath()
-                arc.addArc(center: .zero, radius: 1, startAngle: start, endAngle: end, clockwise: false)
-                let t = CGAffineTransform(translationX: center.x, y: center.y).scaledBy(
-                    x: size.width,
-                    y: size.height
-                )
-                path.addPath(arc, transform: t)
-            }
-            // Start on the top edge immediately after the top-left corner curve, proceeding clockwise.
-            path.move(to: CGPoint(x: bounds.minX + tl.width, y: bounds.minY))
-            path.addLine(to: CGPoint(x: bounds.maxX - tr.width, y: bounds.minY))
-            addCorner(
-                center: CGPoint(x: bounds.maxX - tr.width, y: bounds.minY + tr.height),
-                size: tr,
-                start: -.pi / 2,
-                end: 0
             )
-            path.addLine(to: CGPoint(x: bounds.maxX, y: bounds.maxY - br.height))
-            addCorner(
-                center: CGPoint(x: bounds.maxX - br.width, y: bounds.maxY - br.height),
-                size: br,
-                start: 0,
-                end: .pi / 2
-            )
-            path.addLine(to: CGPoint(x: bounds.minX + bl.width, y: bounds.maxY))
-            addCorner(
-                center: CGPoint(x: bounds.minX + bl.width, y: bounds.maxY - bl.height),
-                size: bl,
-                start: .pi / 2,
-                end: .pi
-            )
-            path.addLine(to: CGPoint(x: bounds.minX, y: bounds.minY + tl.height))
-            addCorner(
-                center: CGPoint(x: bounds.minX + tl.width, y: bounds.minY + tl.height),
-                size: tl,
-                start: .pi,
-                end: 3 * .pi / 2
-            )
-            // The four edges and four corner arcs already close at (minX + tl.width, minY);
-            // omitting closeSubpath() avoids a phantom chord back to the last addPath moveToPoint.
-            return path
+            return roundedRectMotionPath(in: bounds, radii: cornerRadii)
 
         case .polygon(let points, _):
             let vertices = points.compactMap(resolvePoint)
@@ -307,7 +433,114 @@ extension Box {
             path.closeSubpath()
             return path
 
-        case .box, .path, .commands, .url:
+        case .path(let segments, _):
+            guard let rawPath = svgPathData(segments.text) else { return nil }
+            var origin = CGAffineTransform(translationX: reference.minX, y: reference.minY)
+            return rawPath.copy(using: &origin) ?? rawPath
+
+        case .commands(let commands, let from, _):
+            guard var current = resolvePoint(from) else { return nil }
+            let path = CGMutablePath()
+            path.move(to: current)
+            var subpath = current
+            var quadratic: CGPoint?
+            var cubic: CGPoint?
+
+            func end(_ target: CSSClipPath.Command.Target) -> CGPoint? {
+                if target.isAbsolute { return resolvePoint(target.point) }
+                return resolveOffset(target.point).map { CGPoint(x: current.x + $0.x, y: current.y + $0.y) }
+            }
+            func control(_ control: CSSClipPath.Command.Control, end: CGPoint) -> CGPoint? {
+                let origin =
+                    switch control.from {
+                    case .origin: reference.origin
+                    case .start: current
+                    case .end: end
+                    }
+                return resolveOffset(control.point).map { CGPoint(x: origin.x + $0.x, y: origin.y + $0.y) }
+            }
+            func reflected(_ point: CGPoint?) -> CGPoint {
+                point.map { CGPoint(x: 2 * current.x - $0.x, y: 2 * current.y - $0.y) } ?? current
+            }
+
+            for command in commands {
+                var next = current
+                var nextQuadratic: CGPoint?
+                var nextCubic: CGPoint?
+                switch command {
+                case .move(let target):
+                    guard let point = end(target) else { return nil }
+                    next = point
+                    subpath = point
+                    path.move(to: point)
+                case .line(let target):
+                    guard let point = end(target) else { return nil }
+                    next = point
+                    path.addLine(to: point)
+                case .horizontal(let value, let isAbsolute, _):
+                    guard let x = lengths.resolve(value, basis: reference.width), x.isFinite else {
+                        return nil
+                    }
+                    next.x = (isAbsolute ? reference.minX : current.x) + x
+                    path.addLine(to: next)
+                case .vertical(let value, let isAbsolute, _):
+                    guard let y = lengths.resolve(value, basis: reference.height), y.isFinite else {
+                        return nil
+                    }
+                    next.y = (isAbsolute ? reference.minY : current.y) + y
+                    path.addLine(to: next)
+                case .curve(let target, let first, let second):
+                    guard let point = end(target), let start = control(first, end: point) else { return nil }
+                    next = point
+                    if let second {
+                        guard let last = control(second, end: point) else { return nil }
+                        path.addCurve(to: point, control1: start, control2: last)
+                        nextCubic = last
+                    } else {
+                        path.addQuadCurve(to: point, control: start)
+                        nextQuadratic = start
+                    }
+                case .smooth(let target, let last):
+                    guard let point = end(target) else { return nil }
+                    next = point
+                    if let last {
+                        guard let last = control(last, end: point) else { return nil }
+                        path.addCurve(to: point, control1: reflected(cubic), control2: last)
+                        nextCubic = last
+                    } else {
+                        let middle = reflected(quadratic)
+                        path.addQuadCurve(to: point, control: middle)
+                        nextQuadratic = middle
+                    }
+                case .arc(let target, let arc):
+                    let isUniform = arc.radii.count == 1
+                    guard let point = end(target),
+                        let rx = lengths.resolve(arc.radii[0], basis: isUniform ? diagonal : reference.width),
+                        let ry = isUniform ? rx : lengths.resolve(arc.radii[1], basis: reference.height),
+                        rx.isFinite, ry.isFinite
+                    else { return nil }
+                    next = point
+                    addSVGArc(
+                        from: current,
+                        to: point,
+                        rx: rx,
+                        ry: ry,
+                        rotation: arc.rotation,
+                        large: arc.isLarge,
+                        sweep: arc.isClockwise,
+                        path: path
+                    )
+                case .close:
+                    path.closeSubpath()
+                    next = subpath
+                }
+                current = next
+                quadratic = nextQuadratic
+                cubic = nextCubic
+            }
+            return path
+
+        case .url:
             return nil
         }
     }
