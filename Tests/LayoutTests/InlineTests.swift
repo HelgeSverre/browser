@@ -2301,28 +2301,33 @@ struct InlineTests {
         #expect(abs((ideographic.cap.y + ideoCapDescent) - (ideographic.line3.y + ideoLineDescent)) < 0.5)
         #expect(ideographic.cap.y < alphabetic.cap.y)
 
-        // Sunken cap (size=3, sink=2): hanging stays anchored to line 1's hanging baseline,
-        // while ideographic and alphabetic move to line 2.
+        // Sunken cap (size=3, sink=2): hanging shifts upward by (3 - 2) * lineHeight (16px) so
+        // it stays within the 2 excluded sink lines, matching the drop cap's vertical position.
         let sunkAlpha = try capAndLines(initialLetter: "3 2", align: "alphabetic")
         let sunkHang = try capAndLines(initialLetter: "3 2", align: "hanging")
         let sunkIdeo = try capAndLines(initialLetter: "3 2", align: "ideographic")
         #expect(abs(sunkAlpha.cap.y - sunkAlpha.line2.y) < 0.5)
         let sunkHangCapOffset = Double(CTFontGetAscent(sunkHang.cap.font)).rounded() * 0.8
         let sunkHangLineOffset = Double(CTFontGetAscent(sunkHang.line1.font)).rounded() * 0.8
-        #expect(abs((sunkHang.cap.y - sunkHangCapOffset) - (sunkHang.line1.y - sunkHangLineOffset)) < 0.5)
-        #expect(sunkHang.cap.y > sunkAlpha.cap.y + 10)
+        #expect(
+            abs((sunkHang.cap.y - sunkHangCapOffset) - (sunkHang.line1.y - sunkHangLineOffset - 16)) < 0.5
+        )
+        #expect(abs(sunkHang.cap.y - hanging.cap.y) < 0.5)
         let sunkIdeoCapDescent = Double(CTFontGetDescent(sunkIdeo.cap.font)).rounded()
         let sunkIdeoLineDescent = Double(CTFontGetDescent(sunkIdeo.line2.font)).rounded()
         #expect(abs((sunkIdeo.cap.y + sunkIdeoCapDescent) - (sunkIdeo.line2.y + sunkIdeoLineDescent)) < 0.5)
 
-        // Raised cap (size=3, sink=1): ideographic aligns with line 1; hanging still anchors to line 1.
+        // Raised cap (size=3, sink=1): hanging shifts upward by (3 - 1) * lineHeight (32px);
+        // ideographic aligns with line 1.
         let raisedHang = try capAndLines(initialLetter: "3 raise", align: "leading hanging")
         let raisedIdeo = try capAndLines(initialLetter: "3 raise", align: "leading ideographic")
         let raisedHangCapOffset = Double(CTFontGetAscent(raisedHang.cap.font)).rounded() * 0.8
         let raisedHangLineOffset = Double(CTFontGetAscent(raisedHang.line1.font)).rounded() * 0.8
         #expect(
-            abs((raisedHang.cap.y - raisedHangCapOffset) - (raisedHang.line1.y - raisedHangLineOffset)) < 0.5
+            abs((raisedHang.cap.y - raisedHangCapOffset) - (raisedHang.line1.y - raisedHangLineOffset - 32))
+                < 0.5
         )
+        #expect(abs(raisedHang.cap.y - hanging.cap.y) < 0.5)
         let raisedIdeoCapDescent = Double(CTFontGetDescent(raisedIdeo.cap.font)).rounded()
         let raisedIdeoLineDescent = Double(CTFontGetDescent(raisedIdeo.line1.font)).rounded()
         #expect(

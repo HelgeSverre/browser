@@ -865,10 +865,12 @@ extension Engine {
                 switch align {
                 case .hanging:
                     // Match SVGBaseline's fallback hanging offset (ascent * 0.8) since font BASE
-                    // tables are rarely present. Align the initial letter's hanging baseline with
-                    // the first line's hanging baseline.
+                    // tables are rarely present. Anchor the hanging baseline to line 1 for drop
+                    // caps (size <= sink) and shift it upward for raised/sunken caps (size > sink)
+                    // so the cap does not extend below the excluded sink lines.
                     let line1Hanging = line1Baseline - container.fontMetrics.ascent * 0.8
-                    baseline = line1Hanging + box.fontMetrics.ascent * 0.8
+                    let raise = max(0, initialLetter.size - Double(initialLetter.sink)) * lineH
+                    baseline = (line1Hanging - raise) + box.fontMetrics.ascent * 0.8
                 case .ideographic:
                     // Match SVGBaseline's ideographic-under offset (-descent in Y-up coordinates,
                     // i.e. +descent below the alphabetic baseline in Y-down coordinates). Align
