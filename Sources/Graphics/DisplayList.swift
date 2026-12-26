@@ -467,6 +467,7 @@ package struct SVGFilterGraph: Equatable, Sendable {
             input: Input,
             stdDeviationX: Double,
             stdDeviationY: Double,
+            edgeMode: EdgeMode = .none,
             subregion: Subregion?,
             result: String?
         )
@@ -514,6 +515,8 @@ package struct SVGFilterGraph: Equatable, Sendable {
             targetX: Int?,
             targetY: Int?,
             edgeMode: EdgeMode,
+            kernelUnitLengthX: Double? = nil,
+            kernelUnitLengthY: Double? = nil,
             preserveAlpha: Bool,
             subregion: Subregion?,
             result: String?
@@ -552,6 +555,8 @@ package struct SVGFilterGraph: Equatable, Sendable {
             diffuseConstant: Double,
             lightingColor: Color,
             light: LightSource?,
+            kernelUnitLengthX: Double? = nil,
+            kernelUnitLengthY: Double? = nil,
             subregion: Subregion?,
             result: String?
         )
@@ -562,6 +567,8 @@ package struct SVGFilterGraph: Equatable, Sendable {
             specularExponent: Double,
             lightingColor: Color,
             light: LightSource?,
+            kernelUnitLengthX: Double? = nil,
+            kernelUnitLengthY: Double? = nil,
             subregion: Subregion?,
             result: String?
         )
@@ -655,9 +662,9 @@ package struct SVGFilterGraph: Equatable, Sendable {
                 }
             case .image:
                 return true
-            case .diffuseLighting(_, _, _, _, let light, _, _):
+            case .diffuseLighting(_, _, _, _, let light, _, _, _, _):
                 return light != nil
-            case .specularLighting(_, _, let k, _, _, let light, _, _):
+            case .specularLighting(_, _, let k, _, _, let light, _, _, _, _):
                 return light != nil && k > 0
             default:
                 return false
@@ -675,7 +682,7 @@ package struct SVGFilterGraph: Equatable, Sendable {
         var padY = 0.0
         for step in steps {
             switch step.primitive {
-            case .gaussianBlur(_, let sx, let sy, _, _):
+            case .gaussianBlur(_, let sx, let sy, _, _, _):
                 padX += ceil(3 * min(max(0, sx), limit) * min(unitX, limit))
                 padY += ceil(3 * min(max(0, sy), limit) * min(unitY, limit))
             case .offset(_, let dx, let dy, _, _):
@@ -695,18 +702,23 @@ package struct SVGFilterGraph: Equatable, Sendable {
             case .morphology(_, _, let rx, let ry, _, _):
                 padX += ceil(min(max(0, rx), limit) * min(unitX, limit))
                 padY += ceil(min(max(0, ry), limit) * min(unitY, limit))
-            case .convolveMatrix(_, let orderX, let orderY, _, _, _, _, _, _, _, _, _):
-                padX += Double(min(max(0, orderX), 256))
-                padY += Double(min(max(0, orderY), 256))
+            case .convolveMatrix(_, let orderX, let orderY, _, _, _, _, _, _, let kulX, let kulY, _, _, _):
+                let stepX = kulX.map { min(max(0, $0), limit) * min(unitX, limit) } ?? 1
+                let stepY = kulY.map { min(max(0, $0), limit) * min(unitY, limit) } ?? 1
+                padX += ceil(Double(min(max(0, orderX), 256)) * stepX) + 1
+                padY += ceil(Double(min(max(0, orderY), 256)) * stepY) + 1
             case .displacementMap(_, _, let scaleFactor, _, _, _, _):
                 if scaleFactor.isFinite {
                     let half = 0.5 * min(abs(scaleFactor), limit)
                     padX += ceil(half * min(unitX, limit)) + 1
                     padY += ceil(half * min(unitY, limit)) + 1
                 }
-            case .diffuseLighting, .specularLighting:
-                padX += 1
-                padY += 1
+            case .diffuseLighting(_, _, _, _, _, let kulX, let kulY, _, _),
+                .specularLighting(_, _, _, _, _, _, let kulX, let kulY, _, _):
+                let stepX = kulX.map { min(max(0, $0), limit) * min(unitX, limit) } ?? 1
+                let stepY = kulY.map { min(max(0, $0), limit) * min(unitY, limit) } ?? 1
+                padX += ceil(stepX) + 1
+                padY += ceil(stepY) + 1
             case .colorMatrix, .flood, .blend, .composite, .merge, .tile, .image, .componentTransfer,
                 .turbulence:
                 break

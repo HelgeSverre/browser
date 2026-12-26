@@ -1005,22 +1005,32 @@ struct SVGRenderer {
                 guard !resources.filters.contains(id) else { continue }
                 resources.filters.insert(id)
                 activeFilterIDs.append(id)
-                let filterStyle: ComputedStyle = {
-                    if let resolved = fragment.styleOfReference(filterElement) { return resolved }
+                let resolveFilterStyle: (Node) -> ComputedStyle = { node in
+                    if let resolved = fragment.styleOfReference(node) { return resolved }
                     var cascaded: ComputedStyle = [:]
-                    for ancestor in filterElement.elementAncestors.reversed() {
+                    for ancestor in node.elementAncestors.reversed() {
                         cascaded = fragment.style(of: ancestor, inheriting: cascaded)
                     }
                     return cascaded
-                }()
+                }
+                let filterStyle = resolveFilterStyle(filterElement)
+                var cachedOwner: (node: Node, style: ComputedStyle) = (filterElement, filterStyle)
                 if let graph = svgFilterGraph(
                     from: filterElement,
                     viewport: viewport,
                     lengths: cssLengths,
                     currentColor: currentColor,
-                    styleOf: {
-                        $0 === filterElement ? filterStyle : fragment.style(of: $0, inheriting: filterStyle)
-                    }
+                    styleOf: { target in
+                        if target === filterElement { return filterStyle }
+                        if let parent = target.parent, parent.tag.lowercased() == "filter" {
+                            if parent !== cachedOwner.node {
+                                cachedOwner = (parent, resolveFilterStyle(parent))
+                            }
+                            return fragment.style(of: target, inheriting: cachedOwner.style)
+                        }
+                        return fragment.style(of: target, inheriting: filterStyle)
+                    },
+                    resolveReference: { fragment.element($0) }
                 ) {
                     graphs.append(graph)
                 }
@@ -1378,6 +1388,7 @@ struct SVGRenderer {
                 input: .sourceGraphic,
                 stdDeviationX: sigma,
                 stdDeviationY: sigma,
+                edgeMode: .none,
                 subregion: nil,
                 result: nil
             )

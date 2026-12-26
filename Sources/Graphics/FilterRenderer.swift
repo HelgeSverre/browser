@@ -738,7 +738,7 @@ extension SVGFilterGraph {
             var currentBounds = clipBounds(for: nil)
 
             switch step.primitive {
-            case .gaussianBlur(let input, let sx, let sy, let subregion, let result):
+            case .gaussianBlur(let input, let sx, let sy, let edgeMode, let subregion, let result):
                 resultName = result
                 let clip = clipBounds(for: subregion)
                 currentBounds = clip
@@ -747,15 +747,34 @@ extension SVGFilterGraph {
                 let sigmaX = clampedSVGBlurSigma(sx * unitX, dimension: width)
                 let sigmaY = clampedSVGBlurSigma(sy * unitY, dimension: height)
                 if sigmaX > 0 || sigmaY > 0 {
-                    svgSeparableBlurRGBA(
-                        &working,
-                        width: width,
-                        height: height,
-                        sigmaX: sigmaX,
-                        sigmaY: sigmaY
-                    )
+                    if edgeMode == .none {
+                        svgSeparableBlurRGBA(
+                            &working,
+                            width: width,
+                            height: height,
+                            sigmaX: sigmaX,
+                            sigmaY: sigmaY
+                        )
+                        copyRegion(from: working, into: &output, width: width, clip: clip)
+                    } else {
+                        let inputBounds = resolveBounds(input)
+                        if inputBounds.x0 < inputBounds.x1 && inputBounds.y0 < inputBounds.y1 {
+                            svgSeparableBlurRGBAWithEdgeMode(
+                                source: working,
+                                output: &output,
+                                width: width,
+                                height: height,
+                                clip: clip,
+                                inputBounds: inputBounds,
+                                sigmaX: sigmaX,
+                                sigmaY: sigmaY,
+                                edgeMode: edgeMode
+                            )
+                        }
+                    }
+                } else {
+                    copyRegion(from: working, into: &output, width: width, clip: clip)
                 }
-                copyRegion(from: working, into: &output, width: width, clip: clip)
 
             case .colorMatrix(let input, let m, let subregion, let result):
                 resultName = result
@@ -1044,6 +1063,8 @@ extension SVGFilterGraph {
                 let rawTargetX,
                 let rawTargetY,
                 let edgeMode,
+                let kernelUnitLengthX,
+                let kernelUnitLengthY,
                 let preserveAlpha,
                 let subregion,
                 let result
@@ -1079,44 +1100,87 @@ extension SVGFilterGraph {
                     let sum = kernel.reduce(Float(0), +)
                     divisor = (sum == 0 || !sum.isFinite) ? 1 : sum
                 }
+                let inputBounds = resolveBounds(input)
+                if edgeMode != .none, inputBounds.x0 >= inputBounds.x1 || inputBounds.y0 >= inputBounds.y1 {
+                    break
+                }
+                let stepX = resolvedKernelStep(kernelUnitLengthX, unit: unitX)
+                let stepY = resolvedKernelStep(kernelUnitLengthY, unit: unitY)
+                let useUnitStep = stepX == 1.0 && stepY == 1.0
+                let bx0 = inputBounds.x0
+                let by0 = inputBounds.y0
+                let bx1 = inputBounds.x1
+                let by1 = inputBounds.y1
+                let bw = bx1 - bx0
+                let bh = by1 - by0
                 for y in clip.y0..<clip.y1 {
                     let row = y * width
                     for x in clip.x0..<clip.x1 {
                         var sum = SIMD4<Float>.zero
-                        for ky in 0..<orderY {
-                            // W3C Filter Effects 1 §15.13 rotates the convolution kernel by 180°.
-                            let kernelRow = (orderY - 1 - ky) * orderX
-                            var sy = y + ky - ty
-                            switch edgeMode {
-                            case .duplicate:
-                                sy = max(0, min(height - 1, sy))
-                            case .wrap:
-                                sy = ((sy % height) + height) % height
-                            case .none:
-                                if sy < 0 || sy >= height { continue }
-                            }
-                            let srcRow = sy * width
-                            for kx in 0..<orderX {
-                                let w = kernel[kernelRow + (orderX - 1 - kx)]
-                                guard w != 0 else { continue }
-                                var sx = x + kx - tx
+                        if useUnitStep {
+                            for ky in 0..<orderY {
+                                // W3C Filter Effects 1 §15.13 rotates the convolution kernel by 180°.
+                                let kernelRow = (orderY - 1 - ky) * orderX
+                                var sy = y + ky - ty
                                 switch edgeMode {
                                 case .duplicate:
-                                    sx = max(0, min(width - 1, sx))
+                                    sy = max(by0, min(by1 - 1, sy))
                                 case .wrap:
-                                    sx = ((sx % width) + width) % width
+                                    sy = by0 + (((sy - by0) % bh) + bh) % bh
                                 case .none:
-                                    if sx < 0 || sx >= width { continue }
+                                    if sy < 0 || sy >= height { continue }
                                 }
-                                let p = src[srcRow + sx]
-                                if preserveAlpha {
-                                    if p.w > 0 {
-                                        sum.x += (p.x / p.w) * w
-                                        sum.y += (p.y / p.w) * w
-                                        sum.z += (p.z / p.w) * w
+                                let srcRow = sy * width
+                                for kx in 0..<orderX {
+                                    let w = kernel[kernelRow + (orderX - 1 - kx)]
+                                    guard w != 0 else { continue }
+                                    var sx = x + kx - tx
+                                    switch edgeMode {
+                                    case .duplicate:
+                                        sx = max(bx0, min(bx1 - 1, sx))
+                                    case .wrap:
+                                        sx = bx0 + (((sx - bx0) % bw) + bw) % bw
+                                    case .none:
+                                        if sx < 0 || sx >= width { continue }
                                     }
-                                } else {
-                                    sum += p * w
+                                    let p = src[srcRow + sx]
+                                    if preserveAlpha {
+                                        if p.w > 0 {
+                                            sum.x += (p.x / p.w) * w
+                                            sum.y += (p.y / p.w) * w
+                                            sum.z += (p.z / p.w) * w
+                                        }
+                                    } else {
+                                        sum += p * w
+                                    }
+                                }
+                            }
+                        } else {
+                            for ky in 0..<orderY {
+                                let kernelRow = (orderY - 1 - ky) * orderX
+                                let sy = Double(y) + Double(ky - ty) * stepY
+                                for kx in 0..<orderX {
+                                    let w = kernel[kernelRow + (orderX - 1 - kx)]
+                                    guard w != 0 else { continue }
+                                    let sx = Double(x) + Double(kx - tx) * stepX
+                                    let p = sampleBilinearRGBAWithEdgeMode(
+                                        src,
+                                        width: width,
+                                        height: height,
+                                        bounds: inputBounds,
+                                        x: sx,
+                                        y: sy,
+                                        edgeMode: edgeMode
+                                    )
+                                    if preserveAlpha {
+                                        if p.w > 0 {
+                                            sum.x += (p.x / p.w) * w
+                                            sum.y += (p.y / p.w) * w
+                                            sum.z += (p.z / p.w) * w
+                                        }
+                                    } else {
+                                        sum += p * w
+                                    }
                                 }
                             }
                         }
@@ -1371,6 +1435,8 @@ extension SVGFilterGraph {
                 let diffuseConstant,
                 let lightingColor,
                 let light,
+                let kernelUnitLengthX,
+                let kernelUnitLengthY,
                 let subregion,
                 let result
             ):
@@ -1388,6 +1454,10 @@ extension SVGFilterGraph {
                     : scale
                 let effectiveLighting =
                     space == .linearRGB ? sRGBToLinearColor(lightingColor) : lightingColor
+                let kernelStep = SIMD2(
+                    resolvedKernelStep(kernelUnitLengthX, unit: unitX),
+                    resolvedKernelStep(kernelUnitLengthY, unit: unitY)
+                )
                 evaluateSVGLighting(
                     src: src,
                     output: &output,
@@ -1398,6 +1468,7 @@ extension SVGFilterGraph {
                     origin: CGPoint(x: originX, y: originY),
                     unit: SIMD3(unitX, unitY, unitZ),
                     heightScale: surfaceScale * scale,
+                    kernelStep: kernelStep,
                     lightingColor: effectiveLighting,
                     light: light,
                     mode: .diffuse(constant: diffuseConstant)
@@ -1410,6 +1481,8 @@ extension SVGFilterGraph {
                 let specularExponent,
                 let lightingColor,
                 let light,
+                let kernelUnitLengthX,
+                let kernelUnitLengthY,
                 let subregion,
                 let result
             ):
@@ -1427,6 +1500,10 @@ extension SVGFilterGraph {
                     : scale
                 let effectiveLighting =
                     space == .linearRGB ? sRGBToLinearColor(lightingColor) : lightingColor
+                let kernelStep = SIMD2(
+                    resolvedKernelStep(kernelUnitLengthX, unit: unitX),
+                    resolvedKernelStep(kernelUnitLengthY, unit: unitY)
+                )
                 evaluateSVGLighting(
                     src: src,
                     output: &output,
@@ -1437,6 +1514,7 @@ extension SVGFilterGraph {
                     origin: CGPoint(x: originX, y: originY),
                     unit: SIMD3(unitX, unitY, unitZ),
                     heightScale: surfaceScale * scale,
+                    kernelStep: kernelStep,
                     lightingColor: effectiveLighting,
                     light: light,
                     mode: .specular(constant: specularConstant, exponent: specularExponent)
@@ -1536,6 +1614,218 @@ private func svgBoxWindows(sigma: Double) -> [(left: Int, right: Int)] {
     let half = d / 2
     return d % 2 == 1
         ? [(half, half), (half, half), (half, half)] : [(half, half - 1), (half - 1, half), (half, half)]
+}
+
+/// Converts an optional `kernelUnitLength` component in `primitiveUnits` to surface pixels.
+@inline(__always)
+private func resolvedKernelStep(_ raw: Double?, unit: Double) -> Double {
+    guard let raw, raw.isFinite, raw > 0, unit.isFinite, unit > 0 else { return 1.0 }
+    let step = raw * unit
+    guard step.isFinite, step > 0 else { return 1.0 }
+    return max(1e-6, min(step, 1e9))
+}
+
+@inline(__always)
+private func mapEdgeIndex(
+    _ coord: Int,
+    min lower: Int,
+    max upper: Int,
+    mode: SVGFilterGraph.EdgeMode
+) -> Int {
+    switch mode {
+    case .duplicate:
+        return Swift.max(lower, Swift.min(upper - 1, coord))
+    case .wrap:
+        let span = upper - lower
+        return lower + (((coord - lower) % span) + span) % span
+    case .none:
+        return coord
+    }
+}
+
+/// Evaluates `<feGaussianBlur>` for `edgeMode="duplicate"` and `edgeMode="wrap"` over `inputBounds`.
+private func svgSeparableBlurRGBAWithEdgeMode(
+    source: [SIMD4<Float>],
+    output: inout [SIMD4<Float>],
+    width: Int,
+    height: Int,
+    clip: (x0: Int, y0: Int, x1: Int, y1: Int),
+    inputBounds: (x0: Int, y0: Int, x1: Int, y1: Int),
+    sigmaX: Double,
+    sigmaY: Double,
+    edgeMode: SVGFilterGraph.EdgeMode
+) {
+    var scratch = sigmaX > 0 && sigmaY > 0 ? [SIMD4<Float>](repeating: .zero, count: width * height) : []
+
+    if sigmaX > 0 {
+        let yStart = sigmaY > 0 ? inputBounds.y0 : clip.y0
+        let yEnd = sigmaY > 0 ? inputBounds.y1 : clip.y1
+        if sigmaX <= directGaussianMaxSigma {
+            let weights = gaussianWeights(sigma: sigmaX)
+            let radius = weights.count - 1
+            let w0 = weights[0]
+            for y in yStart..<yEnd {
+                let row = y * width
+                for x in clip.x0..<clip.x1 {
+                    let cx = mapEdgeIndex(x, min: inputBounds.x0, max: inputBounds.x1, mode: edgeMode)
+                    var sum = source[row + cx] * w0
+                    for k in 1...radius {
+                        let w = weights[k]
+                        let lx = mapEdgeIndex(x - k, min: inputBounds.x0, max: inputBounds.x1, mode: edgeMode)
+                        let rx = mapEdgeIndex(x + k, min: inputBounds.x0, max: inputBounds.x1, mode: edgeMode)
+                        sum += (source[row + lx] + source[row + rx]) * w
+                    }
+                    if sigmaY > 0 {
+                        scratch[row + x] = sum
+                    } else {
+                        output[row + x] = sum
+                    }
+                }
+            }
+        } else {
+            let passes = svgBoxWindows(sigma: sigmaX)
+            let pad = max(passes.reduce(0) { $0 + $1.left }, passes.reduce(0) { $0 + $1.right })
+            let clipW = clip.x1 - clip.x0
+            let lineLen = clipW + 2 * pad
+            var line = [SIMD4<Float>](repeating: .zero, count: lineLen)
+            var out = line
+            for y in yStart..<yEnd {
+                let row = y * width
+                for i in 0..<lineLen {
+                    let cx = mapEdgeIndex(
+                        clip.x0 - pad + i,
+                        min: inputBounds.x0,
+                        max: inputBounds.x1,
+                        mode: edgeMode
+                    )
+                    line[i] = source[row + cx]
+                }
+                for (left, right) in passes {
+                    svgBoxLineRGBA(
+                        input: line,
+                        output: &out,
+                        count: lineLen,
+                        left: left,
+                        right: right
+                    )
+                    swap(&line, &out)
+                }
+                if sigmaY > 0 {
+                    for dx in 0..<clipW { scratch[row + clip.x0 + dx] = line[pad + dx] }
+                } else {
+                    for dx in 0..<clipW { output[row + clip.x0 + dx] = line[pad + dx] }
+                }
+            }
+        }
+    }
+
+    if sigmaY > 0 {
+        let vSrc = sigmaX > 0 ? scratch : source
+        if sigmaY <= directGaussianMaxSigma {
+            let weights = gaussianWeights(sigma: sigmaY)
+            let radius = weights.count - 1
+            let w0 = weights[0]
+            for y in clip.y0..<clip.y1 {
+                let row = y * width
+                let cy = mapEdgeIndex(y, min: inputBounds.y0, max: inputBounds.y1, mode: edgeMode) * width
+                for x in clip.x0..<clip.x1 {
+                    var sum = vSrc[cy + x] * w0
+                    for k in 1...radius {
+                        let w = weights[k]
+                        let ty = mapEdgeIndex(y - k, min: inputBounds.y0, max: inputBounds.y1, mode: edgeMode)
+                        let by = mapEdgeIndex(y + k, min: inputBounds.y0, max: inputBounds.y1, mode: edgeMode)
+                        sum += (vSrc[ty * width + x] + vSrc[by * width + x]) * w
+                    }
+                    output[row + x] = sum
+                }
+            }
+        } else {
+            let passes = svgBoxWindows(sigma: sigmaY)
+            let pad = max(passes.reduce(0) { $0 + $1.left }, passes.reduce(0) { $0 + $1.right })
+            let clipH = clip.y1 - clip.y0
+            let lineLen = clipH + 2 * pad
+            var line = [SIMD4<Float>](repeating: .zero, count: lineLen)
+            var out = line
+            for x in clip.x0..<clip.x1 {
+                for i in 0..<lineLen {
+                    let cy = mapEdgeIndex(
+                        clip.y0 - pad + i,
+                        min: inputBounds.y0,
+                        max: inputBounds.y1,
+                        mode: edgeMode
+                    )
+                    line[i] = vSrc[cy * width + x]
+                }
+                for (left, right) in passes {
+                    svgBoxLineRGBA(
+                        input: line,
+                        output: &out,
+                        count: lineLen,
+                        left: left,
+                        right: right
+                    )
+                    swap(&line, &out)
+                }
+                for dy in 0..<clipH { output[(clip.y0 + dy) * width + x] = line[pad + dy] }
+            }
+        }
+    }
+}
+
+private func sampleBilinearRGBAWithEdgeMode(
+    _ buffer: [SIMD4<Float>],
+    width: Int,
+    height: Int,
+    bounds: (x0: Int, y0: Int, x1: Int, y1: Int),
+    x: Double,
+    y: Double,
+    edgeMode: SVGFilterGraph.EdgeMode
+) -> SIMD4<Float> {
+    guard x.isFinite, y.isFinite else { return .zero }
+
+    func axisTaps(
+        _ coord: Double,
+        lower: Int,
+        upper: Int,
+        limit: Int
+    ) -> (i0: Int, i1: Int, frac: Float)? {
+        switch edgeMode {
+        case .duplicate:
+            let clamped = min(Double(upper - 1), max(Double(lower), coord))
+            let i0 = Int(floor(clamped))
+            let i1 = min(upper - 1, i0 + 1)
+            return (i0, i1, Float(clamped - Double(i0)))
+        case .wrap:
+            let span = upper - lower
+            var rel = (coord - Double(lower)).truncatingRemainder(dividingBy: Double(span))
+            if rel < 0 { rel += Double(span) }
+            let i0Rel = min(span - 1, max(0, Int(floor(rel))))
+            let i1Rel = (i0Rel + 1) % span
+            return (lower + i0Rel, lower + i1Rel, Float(rel - Double(i0Rel)))
+        case .none:
+            guard coord > -1, coord < Double(limit) else { return nil }
+            let i0 = Int(floor(coord))
+            return (i0, i0 + 1, Float(coord - Double(i0)))
+        }
+    }
+
+    guard let tx = axisTaps(x, lower: bounds.x0, upper: bounds.x1, limit: width),
+        let ty = axisTaps(y, lower: bounds.y0, upper: bounds.y1, limit: height)
+    else { return .zero }
+
+    @inline(__always)
+    func fetch(_ ix: Int, _ iy: Int) -> SIMD4<Float> {
+        guard ix >= 0, ix < width, iy >= 0, iy < height else { return .zero }
+        return buffer[iy * width + ix]
+    }
+
+    let wx0 = 1 - tx.frac
+    let wy0 = 1 - ty.frac
+    var result = fetch(tx.i0, ty.i0) * (wx0 * wy0)
+    if tx.frac > 0 { result += fetch(tx.i1, ty.i0) * (tx.frac * wy0) }
+    if ty.frac > 0 { result += fetch(tx.i0, ty.i1) * (wx0 * ty.frac) }
+    if tx.frac > 0 && ty.frac > 0 { result += fetch(tx.i1, ty.i1) * (tx.frac * ty.frac) }
+    return result
 }
 
 private func svgSeparableBlurRGBA(
@@ -2180,6 +2470,7 @@ private func evaluateSVGLighting(
     origin: CGPoint,
     unit: SIMD3<Double>,
     heightScale: Double,
+    kernelStep: SIMD2<Double> = SIMD2(1, 1),
     lightingColor: Color,
     light: SVGFilterGraph.LightSource,
     mode: SVGLightingMode
@@ -2190,6 +2481,11 @@ private func evaluateSVGLighting(
         clampLightingUnit(Double(lightingColor.z))
     )
     let safeHeightScale = heightScale.isFinite ? heightScale : 0
+    let stepX = (kernelStep.x.isFinite && kernelStep.x > 0) ? kernelStep.x : 1.0
+    let stepY = (kernelStep.y.isFinite && kernelStep.y > 0) ? kernelStep.y : 1.0
+    let useUnitStep = stepX == 1.0 && stepY == 1.0
+    let scaleX = safeHeightScale / stepX
+    let scaleY = safeHeightScale / stepY
 
     let distantLightVec: SIMD3<Double>?
     let pointPos: SIMD3<Double>?
@@ -2244,33 +2540,77 @@ private func evaluateSVGLighting(
         return Double(min(Float(1), max(Float(0), a)))
     }
 
+    @inline(__always)
+    func alphaAtContinuous(_ x: Double, _ y: Double) -> Double {
+        let cx = min(Double(width - 1), max(0, x))
+        let cy = min(Double(height - 1), max(0, y))
+        let x0 = Int(floor(cx))
+        let y0 = Int(floor(cy))
+        let x1 = min(width - 1, x0 + 1)
+        let y1 = min(height - 1, y0 + 1)
+        let fx = cx - Double(x0)
+        let fy = cy - Double(y0)
+        let a00 = alphaAt(x0, y0)
+        let a10 = fx > 0 ? alphaAt(x1, y0) : a00
+        let a01 = fy > 0 ? alphaAt(x0, y1) : a00
+        let a11 = (fx > 0 && fy > 0) ? alphaAt(x1, y1) : (fx > 0 ? a10 : a01)
+        let top = a00 + (a10 - a00) * fx
+        let bot = a01 + (a11 - a01) * fx
+        return top + (bot - top) * fy
+    }
+
     for y in clip.y0..<clip.y1 {
         let row = y * width
-        let hasTop = y > 0
-        let hasBottom = y < height - 1
-        let ym = hasTop ? y - 1 : y
-        let yp = hasBottom ? y + 1 : y
+        let yc = Double(y)
+        let hasTop = useUnitStep ? (y > 0) : (yc - stepY >= 0)
+        let hasBottom = useUnitStep ? (y < height - 1) : (yc + stepY <= Double(height - 1))
+        let ymInt = hasTop ? y - 1 : y
+        let ypInt = hasBottom ? y + 1 : y
+        let ymCont = hasTop ? yc - stepY : yc
+        let ypCont = hasBottom ? yc + stepY : yc
         let wTop: Double = hasTop ? 1 : 0
         let wBot: Double = hasBottom ? 1 : 0
         let py = surfaceBounds.minY + Double(y) - origin.y
 
         for x in clip.x0..<clip.x1 {
-            let hasLeft = x > 0
-            let hasRight = x < width - 1
-            let xm = hasLeft ? x - 1 : x
-            let xp = hasRight ? x + 1 : x
+            let xc = Double(x)
+            let hasLeft = useUnitStep ? (x > 0) : (xc - stepX >= 0)
+            let hasRight = useUnitStep ? (x < width - 1) : (xc + stepX <= Double(width - 1))
             let wLeft: Double = hasLeft ? 1 : 0
             let wRight: Double = hasRight ? 1 : 0
 
-            let aMM = alphaAt(xm, ym)
-            let aCM = alphaAt(x, ym)
-            let aPM = alphaAt(xp, ym)
-            let aMC = alphaAt(xm, y)
+            let aMM: Double
+            let aCM: Double
+            let aPM: Double
+            let aMC: Double
             let aCC = alphaAt(x, y)
-            let aPC = alphaAt(xp, y)
-            let aMP = alphaAt(xm, yp)
-            let aCP = alphaAt(x, yp)
-            let aPP = alphaAt(xp, yp)
+            let aPC: Double
+            let aMP: Double
+            let aCP: Double
+            let aPP: Double
+            if useUnitStep {
+                let xm = hasLeft ? x - 1 : x
+                let xp = hasRight ? x + 1 : x
+                aMM = alphaAt(xm, ymInt)
+                aCM = alphaAt(x, ymInt)
+                aPM = alphaAt(xp, ymInt)
+                aMC = alphaAt(xm, y)
+                aPC = alphaAt(xp, y)
+                aMP = alphaAt(xm, ypInt)
+                aCP = alphaAt(x, ypInt)
+                aPP = alphaAt(xp, ypInt)
+            } else {
+                let xm = hasLeft ? xc - stepX : xc
+                let xp = hasRight ? xc + stepX : xc
+                aMM = alphaAtContinuous(xm, ymCont)
+                aCM = alphaAtContinuous(xc, ymCont)
+                aPM = alphaAtContinuous(xp, ymCont)
+                aMC = alphaAtContinuous(xm, yc)
+                aPC = alphaAtContinuous(xp, yc)
+                aMP = alphaAtContinuous(xm, ypCont)
+                aCP = alphaAtContinuous(xc, ypCont)
+                aPP = alphaAtContinuous(xp, ypCont)
+            }
 
             let factorX =
                 (hasLeft || hasRight)
@@ -2284,7 +2624,7 @@ private func evaluateSVGLighting(
             let dx = (wTop * aPM + 2 * aPC + wBot * aPP) - (wTop * aMM + 2 * aMC + wBot * aMP)
             let dy = (wLeft * aMP + 2 * aCP + wRight * aPP) - (wLeft * aMM + 2 * aCM + wRight * aPM)
             let normal =
-                normalizeSafe(SIMD3(-safeHeightScale * factorX * dx, -safeHeightScale * factorY * dy, 1.0))
+                normalizeSafe(SIMD3(-scaleX * factorX * dx, -scaleY * factorY * dy, 1.0))
                 ?? SIMD3(0, 0, 1)
 
             let lightVec: SIMD3<Double>
