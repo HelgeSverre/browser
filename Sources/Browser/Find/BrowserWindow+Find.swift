@@ -16,7 +16,9 @@ extension BrowserWindow {
             title: "Find Next",
             action: #selector(findNextMatch(_:)),
             key: "g",
-            isEnabled: { $0.chrome?.findBar?.next.isEnabled == true }
+            isEnabled: {
+                $0.selectedTerminalPage?.canFindNext == true || $0.chrome?.findBar?.next.isEnabled == true
+            }
         ),
         MenuCommand(
             menu: .edit,
@@ -24,17 +26,24 @@ extension BrowserWindow {
             action: #selector(findPreviousMatch(_:)),
             key: "g",
             modifiers: [.command, .shift],
-            isEnabled: { $0.chrome?.findBar?.previous.isEnabled == true }
+            isEnabled: {
+                $0.selectedTerminalPage?.canFindPrevious == true
+                    || $0.chrome?.findBar?.previous.isEnabled == true
+            }
         ),
     ]
 
     private var canFindInPage: Bool {
         guard let tab = selectedTab else { return false }
-        if tab.folder != nil { return true }
+        if tab.folder != nil || selectedTerminalPage != nil { return true }
         return tab.page == nil && tab.current != nil && tab.load != .loading
     }
 
     @objc func findInPage(_ sender: Any?) {
+        if let terminal = selectedTerminalPage {
+            terminal.openFind()
+            return
+        }
         guard canFindInPage, let tab = selectedTab, let chrome else { return }
         if tab.folder != nil {
             focusFolderSearch(for: tab)
@@ -49,10 +58,24 @@ extension BrowserWindow {
         chrome.findBar?.field.editor.selectText(nil)
     }
 
-    @objc func findNextMatch(_ sender: Any?) { chrome?.findBar?.move(by: 1) }
-    @objc func findPreviousMatch(_ sender: Any?) { chrome?.findBar?.move(by: -1) }
+    @objc func findNextMatch(_ sender: Any?) {
+        if let terminal = selectedTerminalPage {
+            terminal.findNext()
+            return
+        }
+        chrome?.findBar?.move(by: 1)
+    }
+
+    @objc func findPreviousMatch(_ sender: Any?) {
+        if let terminal = selectedTerminalPage {
+            terminal.findPrevious()
+            return
+        }
+        chrome?.findBar?.move(by: -1)
+    }
 
     func dismissFindBar() {
+        shownTerminalPage?.dismissFind()
         guard let bar = chrome?.findBar else { return }
         bar.dismiss()
         chrome?.findBar = nil

@@ -1,0 +1,14 @@
+{
+  "originHash" : "7e4b676471fdb3b2d8e7073958a77b5c3a5c1f06ada59a34fd5e41f18c91b52b",
+  "pins" : [
+    {
+      "identity" : "terminal",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/HelgeSverre/terminal",
+      "state" : {
+        "revision" : "21ea8c9f5be5132bcfbaece2218ebf0c0bd2861c"
+      }
+    }
+  ],
+  "version" : 3
+}

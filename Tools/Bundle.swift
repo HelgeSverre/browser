@@ -105,6 +105,12 @@ func build(_ configuration: String) throws {
         at: root.appending(path: ".build/webrtc-openssl/openssl-4.1.1/LICENSE.txt"),
         to: staged.appending(path: "Contents/Resources/OpenSSL-LICENSE.txt")
     )
+    for bundleName in ["Terminal_TerminalUI.bundle", "Terminal_TerminalHost.bundle"] {
+        try files.copyItem(
+            at: root.appending(path: ".build/\(configuration)/\(bundleName)"),
+            to: staged.appending(path: "Contents/Resources/\(bundleName)")
+        )
+    }
     let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
     try data.write(to: staged.appending(path: "Contents/Info.plist"))
     let sign = Process()

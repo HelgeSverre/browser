@@ -6,6 +6,7 @@ import Testing
 struct InternalPageTests {
     @Test(arguments: [
         (InternalPage.start, "about:start"),
+        (.terminal, "about:terminal"),
         (.settings(.appearance), "about:settings/appearance"),
         (.settings(.tabs), "about:settings/tabs"),
         (.settings(.bookmarks), "about:settings/bookmarks"),
@@ -22,13 +23,14 @@ struct InternalPageTests {
     }
 
     @Test func everyPageIsListedOnce() {
-        #expect(InternalPage.allCases.count == 1 + InternalPage.SettingsSection.allCases.count)
+        #expect(InternalPage.allCases.count == 2 + InternalPage.SettingsSection.allCases.count)
         #expect(Set(InternalPage.allCases.map(\.url)).count == InternalPage.allCases.count)
     }
 
     @Test(arguments: [
         ("about:settings", InternalPage.settings(.appearance)),
         ("ABOUT:Start", .start),
+        ("ABOUT:Terminal", .terminal),
         ("About:Settings/Tabs", .settings(.tabs)),
     ])
     func readsTheBareSettingsAddressAndIgnoresCase(address: String, page: InternalPage) throws {
@@ -51,6 +53,7 @@ struct InternalPageTests {
 
     @Test func titlesNameThePageAndEachSettingsSection() {
         #expect(InternalPage.start.title == "New Tab")
+        #expect(InternalPage.terminal.title == "Terminal")
         for section in InternalPage.SettingsSection.allCases {
             #expect(InternalPage.settings(section).title == "Settings")
         }

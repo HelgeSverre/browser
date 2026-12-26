@@ -20,6 +20,7 @@ final class Browser: NSObject, NSApplicationDelegate {
     let profile: UserProfile
     let downloads = DownloadList()
     let adBlocker: AdBlocker
+    let terminalRuntime = TerminalRuntime()
     /// The permission answers an automation client set. Every tab consults them before its own.
     let automationPermissions = AutomationPermissions()
     private(set) var windows: [BrowserWindow] = [] {
@@ -474,6 +475,7 @@ final class Browser: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     func applicationWillTerminate(_ notification: Notification) {
+        for window in windows { window.closeTerminalSessions() }
         automationStartupTask?.cancel()
         automationStartupTask = nil
         if let server = automationServer {
