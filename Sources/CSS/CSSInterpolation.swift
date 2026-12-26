@@ -68,6 +68,8 @@ package enum CSSInterpolation {
         case length(nonNegative: Bool, allowsPercent: Bool)
         case borderWidth  // length >= 0 + thin/medium/thick
         case borderRadius  // 1 or 2 non-negative length-percentages
+        case dashOffset  // <length-percentage> or unitless <number>
+        case offsetRotate  // matching auto/reverse + angle or bare angle
         case color
         case transform
         case translate
@@ -125,8 +127,13 @@ package enum CSSInterpolation {
             "background-position-x", "background-position-y",
             "-webkit-mask-position-x", "-webkit-mask-position-y",
             "scroll-margin-top", "scroll-margin-right",
-            "scroll-margin-bottom", "scroll-margin-left":
+            "scroll-margin-bottom", "scroll-margin-left",
+            "offset-distance":
             return .length(nonNegative: false, allowsPercent: true)
+        case "stroke-dashoffset":
+            return .dashOffset
+        case "offset-rotate":
+            return .offsetRotate
         case "border-top-width", "border-right-width", "border-bottom-width", "border-left-width",
             "outline-width", "column-rule-width", "text-decoration-thickness":
             return .borderWidth
@@ -159,7 +166,7 @@ package enum CSSInterpolation {
             return .position(multiLayer: true, allowsZ: false)
         case "transform-origin":
             return .position(multiLayer: false, allowsZ: true)
-        case "perspective-origin", "object-position":
+        case "perspective-origin", "object-position", "offset-anchor", "offset-position":
             return .position(multiLayer: false, allowsZ: false)
         case "background-size", "mask-size":
             return .backgroundSize
@@ -226,6 +233,12 @@ package enum CSSInterpolation {
             return "0px"
         case "stroke-width":
             return "1px"
+        case "offset-distance", "stroke-dashoffset":
+            return "0px"
+        case "offset-rotate":
+            return "auto"
+        case "offset-position":
+            return "normal"
         case "background-position-x", "background-position-y",
             "-webkit-mask-position-x", "-webkit-mask-position-y":
             return "0%"
@@ -235,7 +248,8 @@ package enum CSSInterpolation {
             return "50% 50%"
         case "width", "height", "min-width", "min-height", "top", "right", "bottom", "left",
             "z-index", "flex-basis", "column-count", "column-width", "background-size", "mask-size",
-            "caret-color", "accent-color", "text-decoration-thickness", "text-underline-offset":
+            "caret-color", "accent-color", "text-decoration-thickness", "text-underline-offset",
+            "offset-anchor":
             return "auto"
         case "transform", "translate", "rotate", "scale", "filter", "backdrop-filter",
             "box-shadow", "text-shadow", "clip-path", "max-width", "max-height", "perspective",
@@ -325,6 +339,20 @@ package enum CSSInterpolation {
                 return abs(la.px - lb.px) < 1e-9 && abs(la.percent - lb.percent) < 1e-9
             }
             return a.lowercased() == b.lowercased()
+        case .dashOffset:
+            if let la = parseDashOffset(a, context: context),
+                let lb = parseDashOffset(b, context: context)
+            {
+                return abs(la.px - lb.px) < 1e-9 && abs(la.percent - lb.percent) < 1e-9
+            }
+            return a.lowercased() == b.lowercased()
+        case .offsetRotate:
+            switch (CSSMotionPath.Rotate.parse(a), CSSMotionPath.Rotate.parse(b)) {
+            case (.auto(let da)?, .auto(let db)?), (.fixed(let da)?, .fixed(let db)?):
+                return abs(da - db) < 1e-9
+            default:
+                return a.lowercased() == b.lowercased()
+            }
         case .borderWidth:
             guard let la = resolveBorderWidth(a, context: context),
                 let lb = resolveBorderWidth(b, context: context)
@@ -441,6 +469,10 @@ package enum CSSInterpolation {
                 allowsPercent: allowsPercent,
                 context: context
             ) ?? effect
+        case .dashOffset:
+            return addDashOffset(base, value, context: context) ?? effect
+        case .offsetRotate:
+            return compositeOffsetRotate(base, value) ?? effect
         case .borderWidth:
             guard let a = resolveBorderWidth(base, context: context),
                 let b = resolveBorderWidth(value, context: context)
@@ -636,6 +668,12 @@ package enum CSSInterpolation {
                 context: context
             )
 
+        case .dashOffset:
+            return interpolateDashOffset(from: from, to: to, progress: p, context: context)
+
+        case .offsetRotate:
+            return interpolateOffsetRotate(from: from, to: to, progress: p)
+
         case .borderWidth:
             guard let a = resolveBorderWidth(from, context: context),
                 let b = resolveBorderWidth(to, context: context)
@@ -809,6 +847,82 @@ package enum CSSInterpolation {
         if abs(px) < 1e-9 { px = 0 }
         if abs(pct) < 1e-9 { pct = 0 }
         return formatLengthPercent(px: px, percent: pct, nonNegative: nonNegative)
+    }
+
+    private static func parseDashOffset(
+        _ raw: String,
+        context: CSSInterpolationContext
+    ) -> LinearLengthPercent? {
+        let text = raw.trimmingCharacters(in: .cssWhitespace)
+        if let number = cssNumber(text), number.isFinite {
+            return LinearLengthPercent(px: number, percent: 0)
+        }
+        return parseLinearLengthPercent(text, context: context, allowsPercent: true)
+    }
+
+    private static func addDashOffset(
+        _ lhs: String,
+        _ rhs: String,
+        context: CSSInterpolationContext
+    ) -> String? {
+        guard let a = parseDashOffset(lhs, context: context),
+            let b = parseDashOffset(rhs, context: context)
+        else { return nil }
+        var px = a.px + b.px
+        var pct = a.percent + b.percent
+        if abs(px) < 1e-9 { px = 0 }
+        if abs(pct) < 1e-9 { pct = 0 }
+        return formatLengthPercent(px: px, percent: pct, nonNegative: false)
+    }
+
+    private static func interpolateDashOffset(
+        from: String,
+        to: String,
+        progress p: Double,
+        context: CSSInterpolationContext
+    ) -> String? {
+        guard let a = parseDashOffset(from, context: context),
+            let b = parseDashOffset(to, context: context)
+        else { return nil }
+        var px = a.px + (b.px - a.px) * p
+        var pct = a.percent + (b.percent - a.percent) * p
+        if abs(px) < 1e-9 { px = 0 }
+        if abs(pct) < 1e-9 { pct = 0 }
+        return formatLengthPercent(px: px, percent: pct, nonNegative: false)
+    }
+
+    private static func compositeOffsetRotate(_ base: String, _ value: String) -> String? {
+        switch (CSSMotionPath.Rotate.parse(base), CSSMotionPath.Rotate.parse(value)) {
+        case (.auto(let a)?, .auto(let b)?):
+            let sum = a + b
+            guard sum.isFinite else { return nil }
+            return CSSMotionPath.Rotate.auto(offsetDegrees: sum).serialized
+        case (.fixed(let a)?, .fixed(let b)?):
+            let sum = a + b
+            guard sum.isFinite else { return nil }
+            return CSSMotionPath.Rotate.fixed(degrees: sum).serialized
+        default:
+            return nil
+        }
+    }
+
+    private static func interpolateOffsetRotate(
+        from: String,
+        to: String,
+        progress p: Double
+    ) -> String? {
+        switch (CSSMotionPath.Rotate.parse(from), CSSMotionPath.Rotate.parse(to)) {
+        case (.auto(let a)?, .auto(let b)?):
+            let angle = a + (b - a) * p
+            guard angle.isFinite else { return nil }
+            return CSSMotionPath.Rotate.auto(offsetDegrees: abs(angle) < 1e-9 ? 0 : angle).serialized
+        case (.fixed(let a)?, .fixed(let b)?):
+            let angle = a + (b - a) * p
+            guard angle.isFinite else { return nil }
+            return CSSMotionPath.Rotate.fixed(degrees: abs(angle) < 1e-9 ? 0 : angle).serialized
+        default:
+            return nil
+        }
     }
 
     static func interpolateLengthPercent(
