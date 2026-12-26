@@ -1362,4 +1362,145 @@ struct SVGPaintingTests {
         // Over transparent backdrop, multiply preserves source color.
         #expect(img.matches(50, 10, [255, 255, 0, 255]))
     }
+
+    private func rasterInline(
+        _ contents: String,
+        size: CGSize = CGSize(width: 100, height: 60),
+        scale: Double = 1,
+        css: String = "",
+        images: [String: DecodedImage] = [:]
+    ) throws -> Raster {
+        let document = HTMLParser.parse(
+            "<svg width=\"\(Int(size.width))\" height=\"\(Int(size.height))\">\(contents)</svg>"
+        )
+        let svg = try #require(document.descendants.first { $0.tag == "svg" })
+        let engine = Engine(
+            viewport: size,
+            sheet: StyleSheet(author: css, userAgent: userAgentCSS, viewport: size),
+            images: images,
+            fonts: FontBook(fonts: [:]),
+            scale: scale
+        )
+        let box = engine.build(svg)
+        engine.rasterizeSVG(box, size: size, scale: scale)
+        return Raster(try #require(box.image?.bitmap))
+    }
+
+    @Test("foreignObject renders HTML background, border, and right-side-up text")
+    func foreignObjectHTMLBlockAndText() throws {
+        let img = try rasterInline(
+            """
+            <foreignObject x="10" y="10" width="80" height="40">
+              <div style="width:80px;height:40px;box-sizing:border-box;background:blue;border:4px solid red;color:white;font-size:28px;line-height:32px;font-family:sans-serif;text-align:center">T</div>
+            </foreignObject>
+            """,
+            size: CGSize(width: 100, height: 60)
+        )
+        // Outside foreignObject remains transparent.
+        #expect(img.matches(5, 5, Self.clear))
+        #expect(img.matches(95, 55, Self.clear))
+        // Red border sits along the inner edge of [10..90, 10..50].
+        #expect(img.matches(12, 30, Self.red))
+        #expect(img.matches(87, 30, Self.red))
+        // Blue background fills interior corners away from the glyph.
+        #expect(img.matches(20, 20, Self.blue))
+
+        // Verify right-side-up orientation: capital "T" has far more white ink
+        // in the upper half of its content box than in the lower half.
+        var topInk = 0
+        var bottomInk = 0
+        for y in 14..<30 {
+            for x in 14..<86 {
+                let p = img[x, y]
+                if p[0] > 180 && p[1] > 180 && p[2] > 180 { topInk += 1 }
+            }
+        }
+        for y in 30..<46 {
+            for x in 14..<86 {
+                let p = img[x, y]
+                if p[0] > 180 && p[1] > 180 && p[2] > 180 { bottomInk += 1 }
+            }
+        }
+        #expect(topInk > 0)
+        #expect(bottomInk > 0)
+        #expect(topInk > bottomInk)
+    }
+
+    @Test("foreignObject clips overflow by default and honors overflow: visible")
+    func foreignObjectOverflowClipping() throws {
+        let clipped = try rasterInline(
+            """
+            <foreignObject x="10" y="10" width="30" height="20">
+              <div style="width:60px;height:50px;background:lime"></div>
+            </foreignObject>
+            """,
+            size: CGSize(width: 100, height: 80)
+        )
+        #expect(clipped.matches(25, 20, Self.lime))
+        #expect(clipped.matches(50, 20, Self.clear))
+        #expect(clipped.matches(25, 45, Self.clear))
+
+        let visible = try rasterInline(
+            """
+            <foreignObject x="10" y="10" width="30" height="20" style="overflow: visible">
+              <div style="width:60px;height:50px;background:lime"></div>
+            </foreignObject>
+            """,
+            size: CGSize(width: 100, height: 80)
+        )
+        #expect(visible.matches(25, 20, Self.lime))
+        #expect(visible.matches(55, 20, Self.lime))
+        #expect(visible.matches(25, 45, Self.lime))
+        #expect(visible.matches(80, 70, Self.clear))
+    }
+
+    @Test("foreignObject composes with SVG transform and opacity and skips zero sizes")
+    func foreignObjectTransformOpacityAndZeroSize() throws {
+        let img = try rasterInline(
+            """
+            <foreignObject x="0" y="0" width="20" height="20" transform="translate(20, 10)" opacity="0.5">
+              <div style="width:20px;height:20px;background:red"></div>
+            </foreignObject>
+            <foreignObject x="0" y="0" width="0" height="20">
+              <div style="width:20px;height:20px;background:lime"></div>
+            </foreignObject>
+            <foreignObject x="0" y="0" width="20" height="0">
+              <div style="width:20px;height:20px;background:blue"></div>
+            </foreignObject>
+            """,
+            size: CGSize(width: 60, height: 40)
+        )
+        // Original origin stays clear (both translated and zero-sized skipped).
+        #expect(img.matches(10, 10, Self.clear))
+        // Translated rect at [20..40, 10..30] with 0.5 opacity (premultiplied red ~128, 0, 0, 128).
+        let p = img[30, 20]
+        #expect(p[0] > 100 && p[0] < 160)
+        #expect(p[1] == 0)
+        #expect(p[2] == 0)
+        #expect(p[3] > 100 && p[3] < 160)
+    }
+
+    @Test("foreignObject guards re-entrant SVG cycles while rendering nested non-cyclic SVG")
+    func foreignObjectCycleSafetyAndNestedSVG() throws {
+        let img = try rasterInline(
+            """
+            <defs>
+              <foreignObject id="CycleFO" x="0" y="0" width="20" height="20">
+                <div style="width:20px;height:20px;background:red">
+                  <svg width="20" height="20"><use href="#CycleFO"/></svg>
+                </div>
+              </foreignObject>
+            </defs>
+            <use href="#CycleFO"/>
+            <foreignObject x="20" y="0" width="20" height="20">
+              <svg width="20" height="20"><rect x="0" y="0" width="20" height="20" fill="lime"/></svg>
+            </foreignObject>
+            """,
+            size: CGSize(width: 40, height: 20)
+        )
+        // Cyclic foreignObject terminates cleanly and still paints non-cyclic background.
+        #expect(img.matches(10, 10, Self.red))
+        // Nested non-cyclic SVG inside foreignObject renders properly.
+        #expect(img.matches(30, 10, Self.lime))
+    }
 }

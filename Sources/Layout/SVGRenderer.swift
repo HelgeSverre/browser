@@ -24,10 +24,21 @@ struct SVGRenderer {
         fileprivate var clips: Set<ObjectIdentifier> = []
         /// The `<filter>` elements currently being evaluated, preventing reference cycles.
         fileprivate var filters: Set<ObjectIdentifier> = []
+        /// The `<foreignObject>` elements currently being rendered, preventing reference cycles.
+        fileprivate var foreignObjects: Set<ObjectIdentifier> = []
+        /// Paints a `<foreignObject>` HTML subtree into the SVG bitmap context.
+        fileprivate let foreignObjectPainter:
+            ((Node, ComputedStyle, CGRect, Bool, CGContext, Resources) -> Void)?
         /// The resolved fill and stroke brushes of the element currently painting a marker.
         fileprivate var contextPaint: (fill: SVGBrush, stroke: SVGBrush)?
 
-        init(currentColor: Color) { self.currentColor = currentColor }
+        init(
+            currentColor: Color,
+            foreignObjectPainter: ((Node, ComputedStyle, CGRect, Bool, CGContext, Resources) -> Void)? = nil
+        ) {
+            self.currentColor = currentColor
+            self.foreignObjectPainter = foreignObjectPainter
+        }
     }
 
     let context: CGContext
@@ -123,7 +134,8 @@ struct SVGRenderer {
         contentSize: CGSize? = nil,
         stretches: Bool = false,
         appliesRootOpacity: Bool = false,
-        allowsOverflow: Bool = false
+        allowsOverflow: Bool = false,
+        foreignObjectPainter: ((Node, ComputedStyle, CGRect, Bool, CGContext, Resources) -> Void)? = nil
     ) -> (bitmap: CGImage, hasImages: Bool, originOffset: CGPoint)? {
         let node = fragment.root
         let size = fragment.rootSize
@@ -208,7 +220,7 @@ struct SVGRenderer {
         if originOffset != .zero {
             context.translateBy(x: -originOffset.x, y: -originOffset.y)
         }
-        let resources = Resources(currentColor: currentColor)
+        let resources = Resources(currentColor: currentColor, foreignObjectPainter: foreignObjectPainter)
         let host = context.ctm
         context.concatenate(viewportTransform)
         let renderer = SVGRenderer(
@@ -396,7 +408,7 @@ struct SVGRenderer {
         }
     }
 
-    private static func cgBlendMode(from raw: String?) -> CGBlendMode {
+    static func cgBlendMode(from raw: String?) -> CGBlendMode {
         guard let raw, !raw.isEmpty else { return .normal }
         switch raw.lowercased() {
         case "normal": return .normal
@@ -1089,6 +1101,7 @@ struct SVGRenderer {
         case "use": drawUse(node, style: style)
         case "image": drawImage(node, style: style)
         case "text": drawText(node, style: style)
+        case "foreignObject", "foreignobject": drawForeignObject(node, style: style)
         case "path", "rect", "circle", "ellipse", "line", "polyline", "polygon":
             drawShape(node, style: style)
         default: break
@@ -1130,6 +1143,24 @@ struct SVGRenderer {
         var inner = self
         inner.fragment = shown
         inner.render(target, style: shown.style(of: target, inheriting: style))
+    }
+
+    private func drawForeignObject(_ node: Node, style: ComputedStyle) {
+        guard isVisible(style),
+            let frame = fragment.box(of: node, style: style),
+            frame.width > 0, frame.height > 0,
+            let painter = resources.foreignObjectPainter
+        else { return }
+        let id = ObjectIdentifier(node)
+        guard resources.foreignObjects.insert(id).inserted else { return }
+        defer { resources.foreignObjects.remove(id) }
+        // SVG 2 §11.2: clip to the foreignObject viewport unless overflow is visible.
+        let fallback = (node["overflow"] ?? "hidden").lowercased()
+        let overflowX = (style["overflow-x"] ?? fallback).lowercased()
+        let overflowY = (style["overflow-y"] ?? fallback).lowercased()
+        let clips = overflowX != "visible" || overflowY != "visible"
+        if clips { context.clip(to: frame) }
+        painter(node, style, frame, clips, context, resources)
     }
 
     private func drawImage(_ node: Node, style: ComputedStyle) {
@@ -1501,7 +1532,19 @@ extension Engine {
             fragment,
             scale: scale,
             currentColor: box.color,
-            allowsOverflow: true
+            allowsOverflow: true,
+            foreignObjectPainter: { [weak self] node, style, frame, clips, context, resources in
+                self?.paintForeignObject(
+                    node,
+                    style: style,
+                    frame: frame,
+                    clipsOverflow: clips,
+                    in: context,
+                    resources: resources,
+                    rootFontSize: box.rootFontSize,
+                    scale: scale
+                )
+            }
         )
         SVGRenderer.recordOverflowOrigin(result?.originOffset ?? .zero, for: box)
         box.image = result.map { DecodedImage(bitmap: $0.bitmap, naturalSize: size) }
