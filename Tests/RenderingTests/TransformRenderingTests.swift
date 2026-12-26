@@ -166,4 +166,108 @@ struct TransformRenderingTests {
         )
         #expect(pixel(flattened, x: 40, y: 40) == [0, 0, 255, 255])
     }
+
+    @Test(
+        "Scaled borders and text rasterize at destination resolution with sharp edges",
+        arguments: [false, true]
+    )
+    func scaledBordersStayCrisp(metal: Bool) throws {
+        if metal && MTLCreateSystemDefaultDevice() == nil { return }
+        // A 20x20 white box with a 2px black border scaled 4x about (0, 0) yields
+        // an 80x80 box whose border occupies x in [0, 8) and [72, 80) with white inside [8, 72).
+        let image = try render(
+            "<div class='box'>H</div>",
+            css: """
+                body { margin: 0; background: white; }
+                .box {
+                  box-sizing: border-box;
+                  width: 20px;
+                  height: 20px;
+                  border: 2px solid rgb(0, 0, 0);
+                  background: rgb(255, 255, 255);
+                  color: rgb(0, 0, 0);
+                  font: 10px/12px Menlo;
+                  transform-origin: 0 0;
+                  transform: scale(4);
+                }
+                """,
+            size: CGSize(width: 100, height: 100),
+            metal: metal
+        )
+        // Sharp step right at the 8px inner border edge (no bilinear smear across x=7/8).
+        #expect(pixel(image, x: 7, y: 40) == [0, 0, 0, 255])
+        #expect(pixel(image, x: 8, y: 40) == [255, 255, 255, 255])
+        #expect(pixel(image, x: 72, y: 40) == [0, 0, 0, 255])
+        #expect(pixel(image, x: 80, y: 40) == [255, 255, 255, 255])
+        // Bottom edge also sharp at y=72.
+        #expect(pixel(image, x: 40, y: 71) == [255, 255, 255, 255])
+        #expect(pixel(image, x: 40, y: 72) == [0, 0, 0, 255])
+        #expect(pixel(image, x: 40, y: 80) == [255, 255, 255, 255])
+    }
+
+    @Test(
+        "Projective 3D transform with magnification samples higher-resolution raster cleanly",
+        arguments: [false, true]
+    )
+    func projectivePerspectiveUsesPeakJacobianScale(metal: Bool) throws {
+        if metal && MTLCreateSystemDefaultDevice() == nil { return }
+        // perspective: 200px, translateZ(80px) gives w = 1 - 80/200 = 0.6 (~1.67x magnification),
+        // and rotateX(20deg) makes the homography genuinely projective.
+        let image = try render(
+            "<div class='stage'><div class='card'></div></div>",
+            css: """
+                body { margin: 0; background: white; }
+                .stage {
+                  width: 120px;
+                  height: 120px;
+                  perspective: 200px;
+                  perspective-origin: 50% 50%;
+                  position: relative;
+                }
+                .card {
+                  box-sizing: border-box;
+                  position: absolute;
+                  left: 35px;
+                  top: 35px;
+                  width: 50px;
+                  height: 50px;
+                  border: 3px solid rgb(0, 0, 0);
+                  background: rgb(255, 0, 0);
+                  transform: translateZ(80px) rotateX(20deg);
+                }
+                """,
+            size: CGSize(width: 120, height: 120),
+            metal: metal
+        )
+        // Center stays solid red; magnified top border stays solid black; outside stays white.
+        #expect(pixel(image, x: 60, y: 60) == [255, 0, 0, 255])
+        #expect(pixel(image, x: 60, y: 5) == [255, 255, 255, 255])
+        let topColumn = (0..<60).map { pixel(image, x: 60, y: $0) }
+        #expect(topColumn.contains([0, 0, 0, 255]))
+    }
+
+    @Test(
+        "Extreme scale clamps cleanly to RenderLimits.maximumDimension without dropping the layer",
+        arguments: [false, true]
+    )
+    func extremeScaleClampsWithoutDroppingLayer(metal: Bool) throws {
+        if metal && MTLCreateSystemDefaultDevice() == nil { return }
+        let image = try render(
+            "<div class='huge'></div>",
+            css: """
+                body { margin: 0; background: white; }
+                .huge {
+                  width: 40px;
+                  height: 40px;
+                  background: rgb(255, 0, 0);
+                  transform-origin: 0 0;
+                  transform: scale(500);
+                }
+                """,
+            size: CGSize(width: 60, height: 60),
+            metal: metal
+        )
+        #expect(pixel(image, x: 10, y: 10) == [255, 0, 0, 255])
+        #expect(pixel(image, x: 50, y: 50) == [255, 0, 0, 255])
+    }
 }

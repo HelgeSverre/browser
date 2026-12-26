@@ -1,3 +1,4 @@
+import DOM
 import Foundation
 import JavaScript
 import Synchronization
@@ -107,6 +108,7 @@ final class ScriptWebAudioContext: ScriptAudioGraph, @unchecked Sendable {
     private let automaticallyRenders: Bool
     private var observer: (@Sendable (Change) -> Void)?
     private var destinations: [WeakDestination] = []
+    private var mediaElements = NSHashTable<Node>.weakObjects()
     private var timer: DispatchSourceTimer?
     private var timestamp: UInt32 = 0
     private var isClosed = false
@@ -161,6 +163,18 @@ final class ScriptWebAudioContext: ScriptAudioGraph, @unchecked Sendable {
             destinations.append(WeakDestination(source: destination))
         }
         return destination
+    }
+
+    func hasMediaElement(_ node: Node) -> Bool {
+        lock.withLock { mediaElements.contains(node) }
+    }
+
+    func claimMediaElement(_ node: Node) -> Bool {
+        lock.withLock {
+            guard !mediaElements.contains(node) else { return false }
+            mediaElements.add(node)
+            return true
+        }
     }
 
     /// The caller has checked that the context is allowed to start.
@@ -379,6 +393,133 @@ final class ScriptWebAudioDestinationSource: ScriptAudioNode, ScriptMediaRawFram
             return true
         }
         if didStop { context.updateRendering() }
+    }
+}
+
+/// Lock-protected planar float queue bridging raw PCM callbacks into the audio render thread.
+final class AudioPCMQueue: @unchecked Sendable {
+    private let lock = NSLock()
+    private var sampleRate = ScriptWebAudioContext.sampleRate
+    private var channels: [[Float]] = []
+    private var position = 0.0
+
+    var hasSamples: Bool { lock.withLock { (channels.first?.count ?? 0) > 0 } }
+
+    func enqueue(_ frame: RTCTrackRawFrame) {
+        guard case .audio(let pcm, _) = frame, pcm.frameCount > 0 else { return }
+        let frameCount = pcm.frameCount
+        let channelCount = pcm.channelCount
+        let rate = pcm.sampleRate
+        lock.withLock {
+            if channels.count != channelCount || sampleRate != rate {
+                sampleRate = rate
+                channels = Array(repeating: [], count: channelCount)
+                position = 0
+            }
+            for ch in 0..<channelCount { channels[ch].reserveCapacity(channels[ch].count + frameCount) }
+            for i in 0..<frameCount {
+                let base = i * channelCount
+                for ch in 0..<channelCount {
+                    channels[ch].append(Float(pcm.samples[base + ch]) / 32768.0)
+                }
+            }
+            // Cap buffered audio at one second so an undrained queue cannot grow without bound.
+            let maxFrames = max(rate, AudioGraph.quantum * 8)
+            let available = channels[0].count
+            if available > maxFrames {
+                let drop = available - maxFrames
+                for ch in 0..<channelCount { channels[ch].removeFirst(drop) }
+                position = max(0, position - Double(drop))
+            }
+        }
+    }
+
+    func pull(targetSampleRate: Double) -> AudioBus {
+        lock.withLock {
+            guard let available = channels.first?.count, available > 0, targetSampleRate > 0 else {
+                return .silence
+            }
+            let channelCount = channels.count
+            var bus = AudioBus(channelCount: channelCount)
+            if Double(sampleRate) == targetSampleRate && position == 0 {
+                let count = min(AudioGraph.quantum, available)
+                for ch in 0..<channelCount {
+                    let start = ch * AudioGraph.quantum
+                    bus.samples.replaceSubrange(start..<start + count, with: channels[ch][0..<count])
+                    channels[ch].removeFirst(count)
+                }
+                return bus
+            }
+            let step = Double(sampleRate) / targetSampleRate
+            for i in 0..<AudioGraph.quantum {
+                let index = Int(position)
+                guard index < available else { break }
+                let fraction = Float(position - Double(index))
+                for ch in 0..<channelCount {
+                    let first = channels[ch][index]
+                    let second = index + 1 < available ? channels[ch][index + 1] : first
+                    bus[ch, i] = first + (second - first) * fraction
+                }
+                position += step
+            }
+            let consumed = min(available, Int(position))
+            if consumed > 0 {
+                for ch in 0..<channelCount { channels[ch].removeFirst(consumed) }
+                position -= Double(consumed)
+            }
+            if channels[0].isEmpty { position = 0 }
+            return bus
+        }
+    }
+
+    func clear() {
+        lock.withLock {
+            channels.removeAll()
+            position = 0
+        }
+    }
+}
+
+private struct MediaStreamPCMProcessor: AudioEffect {
+    let queue: AudioPCMQueue
+
+    var isRinging: Bool { queue.hasSamples }
+
+    mutating func process(_ input: AudioBus, in block: AudioBlock) -> AudioBus {
+        queue.pull(targetSampleRate: block.sampleRate)
+    }
+}
+
+/// Pulls PCM frames from a MediaStreamTrack into a live AudioContext graph node.
+final class ScriptWebAudioMediaSource: ScriptAudioNode, @unchecked Sendable {
+    private let lock = NSLock()
+    private var track: ScriptMediaTrack?
+    private let queue: AudioPCMQueue
+
+    init(track: ScriptMediaTrack, in context: ScriptWebAudioContext) {
+        let queue = AudioPCMQueue()
+        self.track = track
+        self.queue = queue
+        super.init(
+            .effect(MediaStreamPCMProcessor(queue: queue)),
+            in: context,
+            inputs: 0,
+            channels: .init(count: 2, mode: .max)
+        )
+        track.addPresentationFrameHandler(for: queue) { [weak queue] frame in
+            queue?.enqueue(frame)
+        }
+    }
+
+    deinit { detach() }
+
+    func detach() {
+        let removed = lock.withLock { () -> ScriptMediaTrack? in
+            defer { track = nil }
+            return track
+        }
+        removed?.removePresentationFrameHandler(for: queue)
+        queue.clear()
     }
 }
 

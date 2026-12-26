@@ -21,6 +21,8 @@ extension Box {
         if !rotate.isEmpty, rotate != "none" { return true }
         let scale = self["scale"]
         if !scale.isEmpty, scale != "none" { return true }
+        let offsetPath = self["offset-path"]
+        if !offsetPath.isEmpty, offsetPath != "none" { return true }
         let transform = self["transform"]
         if !transform.isEmpty, transform != "none",
             lengths.translation(for: transform, size: frame.size) == nil
@@ -31,7 +33,7 @@ extension Box {
     }
 
     var preserves3D: Bool {
-        guard self["transform-style"].lowercased() == "preserve-3d", !isInlineContainer else { return false }
+        guard transformStyleKind == .preserve3D, !isInlineContainer else { return false }
         // CSS Transforms 2 §5: grouping properties force the used value to flat.
         if clipsContents || hasClipPath || hasImageMask || blendMode != .normal || hasBackdropFilter {
             return false
@@ -40,12 +42,12 @@ extension Box {
         if !opacity.isEmpty, opacity != "1", (normalizedComponent(opacity) ?? 1) < 1 { return false }
         let filter = self["filter"]
         if !filter.isEmpty, filter != "none", !(CSSColorFilter.parse(filter) ?? []).isEmpty { return false }
-        if self["isolation"].lowercased() == "isolate" { return false }
+        if isolationKind == .isolate { return false }
         return true
     }
 
     var hidesBackface: Bool {
-        self["backface-visibility"].lowercased() == "hidden" && !isInlineContainer
+        backfaceVisibilityKind == .hidden && !isInlineContainer
     }
 
     /// CSS Transforms 2 §4.1: perspective applies to direct children about
@@ -88,6 +90,10 @@ extension Box {
             let factors = TransformInterpolation.parseScaleProperty(scaleValue)
         {
             matrix = matrix * AbsoluteTransformList.Operation.scale(factors).matrix
+        }
+
+        if let motion = motionPathMatrix(in: bounds) {
+            matrix = matrix * motion
         }
 
         let transformValue = self["transform"]

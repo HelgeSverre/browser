@@ -696,7 +696,7 @@ struct ViewportTests {
         try await withSelectionPage(
             """
             <style>body { margin:0; min-height:240px; font:20px monospace }</style>
-            <a href="/more">amber violet</a>
+            <a href="/more" draggable="false">amber violet</a>
             """
         ) { viewport, window, file in
             let link = try #require(viewport.frameData?.links.first?.rect)
@@ -940,10 +940,12 @@ struct ViewportTests {
 
     @Test(arguments: ["mousedown", "selectstart"], [1, 2])
     func canceledMouseSelectionStillAllowsAnOrdinaryLinkClick(event: String, count: Int) async throws {
+        // Default links are draggable, so single-click dragging starts a drag instead of selectstart.
+        let draggable = event == "selectstart" && count == 1 ? " draggable=\"false\"" : ""
         try await withSelectionPage(
             """
             <style>body { margin:0; font:20px monospace }</style>
-            <a href="/more">paper lantern</a>
+            <a href="/more"\(draggable)>paper lantern</a>
             <script>
             document.querySelector('a').addEventListener('\(event)', event => {
                 document.title = event.type;
@@ -977,6 +979,75 @@ struct ViewportTests {
             try click(viewport, at: link)
             await viewport.pageTasks?.value
             #expect(followed == ["/more"])
+        }
+    }
+
+    @Test func draggingALinkStartsADragUntilDragstartIsCanceled() async throws {
+        try await withSelectionPage(
+            """
+            <style>body { margin:0; font:20px monospace }</style>
+            <a href="/next">cedar harbor</a>
+            <script>
+            const link = document.querySelector('a');
+            const log = [];
+            let cancelDrag = false;
+            link.addEventListener('dragstart', event => {
+                log.push('dragstart:' + event.dataTransfer.getData('text/uri-list'));
+                if (cancelDrag) event.preventDefault();
+                document.title = log.join('|');
+            });
+            link.addEventListener('dragend', () => {
+                log.push('dragend');
+                document.title = log.join('|');
+            });
+            link.addEventListener('selectstart', () => {
+                log.push('selectstart');
+                document.title = log.join('|');
+            });
+            window.allowSelectionOnDrag = () => {
+                cancelDrag = true;
+                log.length = 0;
+            };
+            </script>
+            """
+        ) { viewport, _, _ in
+            let link = try #require(viewport.frameData?.links.first?.rect)
+            let start = CGRect(x: link.minX + 0.5, y: link.midY, width: 0, height: 0)
+            let end = CGRect(x: link.maxX - 0.5, y: link.midY, width: 0, height: 0)
+            var titles: [String] = []
+            var followed: [String] = []
+            var copied: [String] = []
+            viewport.onDocumentUpdate = { if let title = $0.title { titles.append(title) } }
+            viewport.onLink = { url, _, _ in followed.append(url.path) }
+            viewport.writeSelectionToPasteboard = { copied.append($0) }
+
+            @MainActor func dragAndCopy() async throws {
+                viewport.mouseDown(with: try mouseEvent(.leftMouseDown, in: viewport, at: start))
+                viewport.mouseDragged(with: try mouseEvent(.leftMouseDragged, in: viewport, at: end))
+                viewport.mouseUp(with: try mouseEvent(.leftMouseUp, in: viewport, at: end))
+                viewport.copy(nil)
+                await viewport.pageTasks?.value
+                await viewport.drawing?.value
+            }
+
+            try await dragAndCopy()
+            #expect(titles.last == "dragstart:/next|dragend")
+            #expect(viewport.frameData?.hasTextSelection == false)
+            #expect(copied.isEmpty)
+            #expect(followed.isEmpty)
+
+            let console = try #require(await viewport.content.console)
+            await viewport.evaluate("allowSelectionOnDrag()", in: console)
+            titles.removeAll()
+            try await dragAndCopy()
+            #expect(titles.last == "dragstart:/next|selectstart")
+            #expect(viewport.frameData?.hasTextSelection == true)
+            #expect(copied == ["cedar harbor"])
+            #expect(followed.isEmpty)
+
+            try click(viewport, at: link)
+            await viewport.pageTasks?.value
+            #expect(followed == ["/next"])
         }
     }
 
@@ -2071,6 +2142,138 @@ struct ViewportTests {
             await viewport.drawing?.value
             #expect(viewport.focusedTargetID != nil)
             #expect(viewport.frameData?.request.scroll == 500)
+        }
+    }
+
+    @Test func draggingResizeHandleUpdatesOnlyEnabledAxesAndClampsBounds() async throws {
+        try await withSelectionPage(
+            """
+            <style>
+              body { margin: 0 }
+              #both { position: absolute; left: 0; top: 0; width: 60px; height: 30px;
+                      box-sizing: border-box; overflow: auto; resize: both;
+                      min-width: 40px; max-width: 90px; min-height: 20px; max-height: 60px }
+              #horiz { position: absolute; left: 100px; top: 0; width: 50px; height: 30px;
+                       padding: 5px; border: 2px solid black; box-sizing: content-box;
+                       overflow: hidden; resize: horizontal }
+              #vert { position: absolute; left: 200px; top: 0; width: 60px; height: 30px;
+                      box-sizing: border-box; overflow: scroll; resize: vertical }
+              #visible { position: absolute; left: 0; top: 70px; width: 60px; height: 25px;
+                         overflow: visible; resize: both }
+              #rtl { position: absolute; left: 140px; top: 55px; width: 60px; height: 30px;
+                     box-sizing: border-box; overflow: auto; direction: rtl; resize: both }
+            </style>
+            <div id="both"></div>
+            <div id="horiz"></div>
+            <div id="vert"></div>
+            <div id="visible"></div>
+            <div id="rtl"></div>
+            <script>
+              window.clicked = false;
+              document.getElementById('both').addEventListener('click', () => { window.clicked = true; });
+              function report(id) {
+                const el = document.getElementById(id);
+                document.title = (el.getAttribute('style') || '') + '|' + window.clicked;
+              }
+            </script>
+            """
+        ) { viewport, window, _ in
+            let console = try #require(await viewport.content.console)
+            var latestTitle = ""
+            viewport.onDocumentUpdate = { if let title = $0.title { latestTitle = title } }
+            @MainActor func settle() async {
+                await viewport.pageTasks?.value
+                await viewport.drawing?.value
+            }
+            @MainActor func mouse(_ type: NSEvent.EventType, at point: CGPoint) throws -> NSEvent {
+                try #require(
+                    NSEvent.mouseEvent(
+                        with: type,
+                        location: viewport.convert(point, to: nil),
+                        modifierFlags: [],
+                        timestamp: 0,
+                        windowNumber: window.windowNumber,
+                        context: nil,
+                        eventNumber: 0,
+                        clickCount: 1,
+                        pressure: type == .leftMouseUp ? 0 : 1
+                    )
+                )
+            }
+            @MainActor func drag(from start: CGPoint, to end: CGPoint) async throws {
+                viewport.mouseDown(with: try mouse(.leftMouseDown, at: start))
+                viewport.mouseDragged(with: try mouse(.leftMouseDragged, at: end))
+                viewport.mouseUp(with: try mouse(.leftMouseUp, at: end))
+                await settle()
+            }
+            @MainActor func report(_ id: String) async -> String {
+                await viewport.evaluate("report('\(id)')", in: console)
+                return latestTitle
+            }
+
+            let handles = try #require(viewport.frameData?.resizeHandles)
+            #expect(handles.count == 4)
+
+            // Drag #both past max bounds: updates both axes, clamps, and intercepts click/selection.
+            let bothStart = CGPoint(x: handles[0].rect.midX, y: handles[0].rect.midY)
+            try await drag(from: bothStart, to: CGPoint(x: bothStart.x + 80, y: bothStart.y + 80))
+            #expect(await report("both") == "width: 90px; height: 60px|false")
+            #expect(viewport.frameData?.hasTextSelection == false)
+            #expect(viewport.frameData?.resizeHandles[0].borderSize == CGSize(width: 90, height: 60))
+
+            let grownBoth = try #require(viewport.frameData?.resizeHandles[0])
+            try await drag(
+                from: CGPoint(x: grownBoth.rect.midX, y: grownBoth.rect.midY),
+                to: CGPoint(x: grownBoth.rect.midX - 150, y: grownBoth.rect.midY - 150)
+            )
+            #expect(await report("both") == "width: 40px; height: 20px|false")
+
+            // Drag #horiz diagonally: updates only width (accounting for content-box padding+border).
+            let horizHandle = try #require(viewport.frameData?.resizeHandles[1])
+            let horizStart = CGPoint(x: horizHandle.rect.midX, y: horizHandle.rect.midY)
+            try await drag(from: horizStart, to: CGPoint(x: horizStart.x + 25, y: horizStart.y + 30))
+            #expect(await report("horiz") == "width: 75px|false")
+            #expect(viewport.frameData?.resizeHandles[1].borderSize == CGSize(width: 89, height: 44))
+
+            // Drag #vert diagonally: updates only height.
+            let vertHandle = try #require(viewport.frameData?.resizeHandles[2])
+            let vertStart = CGPoint(x: vertHandle.rect.midX, y: vertHandle.rect.midY)
+            try await drag(from: vertStart, to: CGPoint(x: vertStart.x + 20, y: vertStart.y + 15))
+            #expect(await report("vert") == "height: 45px|false")
+            #expect(viewport.frameData?.resizeHandles[2].borderSize == CGSize(width: 60, height: 45))
+
+            // Drag #rtl bottom-left grip leftward: widens box.
+            let rtlHandle = try #require(viewport.frameData?.resizeHandles[3])
+            #expect(rtlHandle.isRTL)
+            let rtlStart = CGPoint(x: rtlHandle.rect.midX, y: rtlHandle.rect.midY)
+            try await drag(from: rtlStart, to: CGPoint(x: rtlStart.x - 20, y: rtlStart.y + 10))
+            #expect(await report("rtl") == "width: 80px; height: 40px|false")
+            #expect(viewport.frameData?.resizeHandles[3].borderSize == CGSize(width: 80, height: 40))
+
+            // Resigning key window mid-drag cancels resizeDrag cleanly so subsequent moves/drags work.
+            let cancelHandle = try #require(viewport.frameData?.resizeHandles[0])
+            let cancelStart = CGPoint(x: cancelHandle.rect.midX, y: cancelHandle.rect.midY)
+            viewport.mouseDown(with: try mouse(.leftMouseDown, at: cancelStart))
+            viewport.windowDidResignKey()
+            let afterResign = viewport.frameData?.resizeHandles[0].borderSize
+            viewport.mouseDragged(
+                with: try mouse(.leftMouseDragged, at: CGPoint(x: cancelStart.x + 30, y: cancelStart.y + 20))
+            )
+            await settle()
+            #expect(viewport.frameData?.resizeHandles[0].borderSize == afterResign)
+
+            // A mouseMoved event mid-drag (left button already released) also clears resizeDrag.
+            let movedHandle = try #require(viewport.frameData?.resizeHandles[0])
+            let movedStart = CGPoint(x: movedHandle.rect.midX, y: movedHandle.rect.midY)
+            viewport.mouseDown(with: try mouse(.leftMouseDown, at: movedStart))
+            viewport.mouseMoved(
+                with: try mouse(.mouseMoved, at: CGPoint(x: movedStart.x + 25, y: movedStart.y + 15))
+            )
+            viewport.mouseDragged(
+                with: try mouse(.leftMouseDragged, at: CGPoint(x: movedStart.x + 40, y: movedStart.y + 40))
+            )
+            await settle()
+            #expect(viewport.frameData?.resizeHandles[0].borderSize == afterResign)
         }
     }
 }

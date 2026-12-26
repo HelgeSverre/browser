@@ -105,9 +105,7 @@ enum Suggestions {
 
         init(_ typed: String) {
             var text = typed.lowercased()
-            for scheme in [
-                "https://", "http://", "gopher://", "gemini://", "ftp://", "ftpes://", "ftps://", "sftp://",
-            ] where text.hasPrefix(scheme) {
+            for scheme in URL.navigableSchemes.map({ $0 + "://" }) where text.hasPrefix(scheme) {
                 text.removeFirst(scheme.count)
             }
             self.text = text
@@ -129,7 +127,7 @@ enum Suggestions {
     /// The address as shown in a row: no scheme, and no slash for a bare root path.
     private static func address(_ url: URL) -> String {
         var text = url.absoluteString
-        if let scheme = url.scheme, url.host() != nil,
+        if !url.isFileURL, let scheme = url.scheme, url.host() != nil,
             text.lowercased().hasPrefix(scheme.lowercased() + "://")
         {
             text.removeFirst(scheme.count + 3)
@@ -142,7 +140,8 @@ enum Suggestions {
 
     /// Identifies a page for de-duplication: scheme and host ignore case, and an empty path is the root.
     private static func key(_ url: URL) -> String {
-        guard let scheme = url.scheme?.lowercased(), let host = url.host(percentEncoded: true)?.lowercased()
+        guard !url.isFileURL, let scheme = url.scheme?.lowercased(),
+            let host = url.host(percentEncoded: true)?.lowercased()
         else {
             return url.absoluteString.lowercased()
         }

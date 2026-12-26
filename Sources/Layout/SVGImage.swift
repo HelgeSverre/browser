@@ -51,6 +51,7 @@ package enum SVGImage {
         contentSize: CGSize? = nil,
         stretches: Bool = false,
         fonts: FontBook = FontBook(fonts: [:]),
+        animationTime: Double = 0,
         image: @escaping (String) -> DecodedImage? = { _ in nil }
     ) -> CGImage? {
         var style = rootStyle ?? sheet.style(for: node)
@@ -73,7 +74,8 @@ package enum SVGImage {
             contentSize: contentSize,
             stretches: stretches,
             // The enclosing layout box already composites its computed opacity.
-            appliesRootOpacity: rootStyle == nil
+            appliesRootOpacity: rootStyle == nil,
+            animationTime: animationTime
         )?.bitmap
     }
 

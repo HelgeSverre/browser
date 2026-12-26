@@ -834,4 +834,452 @@ struct DocumentTimelinePipelineTests {
         #expect(layout.refreshAnimatedStyles() == .rebuild)
         #expect(hostBox?.establishesFixedContainingBlock == false)
     }
+
+    @Test func stackedAnimationsApplyCompositionAcrossCompositedAndMainThreadProperties() throws {
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        let timeline = DocumentTimeline(now: { clock.withLock { $0 } })
+        let (document, _, layout) = makeLayout(
+            html: "<div id='op'></div><div id='trAdd'></div><div id='trAcc'></div><div id='ml'></div>",
+            css: """
+                body { margin: 0 }
+                @keyframes opBase { from { opacity: 0.2 } to { opacity: 0.2 } }
+                @keyframes opAdd { from { opacity: 0.3 } to { opacity: 0.3 } }
+                @keyframes opAcc { from { opacity: 0.2 } to { opacity: 0.2 } }
+                @keyframes scBase { from { transform: scale(2) } to { transform: scale(2) } }
+                @keyframes scMore { from { transform: scale(3) } to { transform: scale(3) } }
+                @keyframes mlBase { from { margin-left: 10px } to { margin-left: 10px } }
+                @keyframes mlAdd { from { margin-left: 20px } to { margin-left: 20px } }
+                @keyframes mlAcc { from { margin-left: 5px } to { margin-left: 5px } }
+                #op {
+                  animation: opBase 1s linear forwards, opAdd 1s linear forwards, opAcc 1s linear forwards;
+                  animation-composition: replace, add, accumulate;
+                }
+                #trAdd {
+                  width: 10px; height: 10px;
+                  animation: scBase 1s linear forwards, scMore 1s linear forwards;
+                  animation-composition: replace, add;
+                }
+                #trAcc {
+                  width: 10px; height: 10px;
+                  animation: scBase 1s linear forwards, scMore 1s linear forwards;
+                  animation-composition: replace, accumulate;
+                }
+                #ml {
+                  width: 10px; height: 10px;
+                  animation: mlBase 1s linear forwards, mlAdd 1s linear forwards, mlAcc 1s linear forwards;
+                  animation-composition: replace, add, accumulate;
+                }
+                """,
+            timeline: timeline
+        )
+
+        clock.withLock { $0 = start + .milliseconds(500) }
+        _ = layout.refreshAnimatedStyles()
+
+        let opNode = try #require(document.descendants.first { $0["id"] == "op" })
+        let trAddNode = try #require(document.descendants.first { $0["id"] == "trAdd" })
+        let trAccNode = try #require(document.descendants.first { $0["id"] == "trAcc" })
+        let mlNode = try #require(document.descendants.first { $0["id"] == "ml" })
+
+        let opStyle = timeline.computedStyle(for: opNode, pseudo: nil, base: [:])
+        let opValue = try #require(opStyle["opacity"].flatMap(Double.init))
+        #expect(abs(opValue - 0.7) < 1e-6)
+
+        let trAddStyle = timeline.computedStyle(for: trAddNode, pseudo: nil, base: [:])
+        #expect(trAddStyle["transform"] == "matrix(6, 0, 0, 6, 0, 0)")
+
+        let trAccStyle = timeline.computedStyle(for: trAccNode, pseudo: nil, base: [:])
+        #expect(trAccStyle["transform"] == "matrix(4, 0, 0, 4, 0, 0)")
+
+        let mlStyle = timeline.computedStyle(for: mlNode, pseudo: nil, base: [:])
+        #expect(mlStyle["margin-left"] == "35px")
+    }
+
+    @Test func startingStyleSeedsEntryTransitionsAndSkipsMatchingValues() throws {
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        let timeline = DocumentTimeline(now: { clock.withLock { $0 } })
+        let (document, _, layout) = makeLayout(
+            html: "<div id='enter'></div><div id='same'></div><div id='toggle' class='hidden'></div>",
+            css: """
+                body { margin: 0 }
+                #enter {
+                  width: 10px; height: 10px;
+                  opacity: 1;
+                  transition: opacity 1s linear;
+                  @starting-style { opacity: 0; }
+                }
+                #same {
+                  width: 10px; height: 10px;
+                  opacity: 0.5;
+                  transition: opacity 1s linear;
+                  @starting-style { opacity: 0.5; }
+                }
+                #toggle {
+                  width: 10px; height: 10px;
+                  opacity: 1;
+                  transition: opacity 1s linear;
+                }
+                #toggle.hidden { display: none; }
+                @starting-style {
+                  #toggle { opacity: 0; }
+                }
+                """,
+            timeline: timeline
+        )
+
+        let enterNode = try #require(document.descendants.first { $0["id"] == "enter" })
+        let sameNode = try #require(document.descendants.first { $0["id"] == "same" })
+        let toggleNode = try #require(document.descendants.first { $0["id"] == "toggle" })
+
+        // At t = 500ms, #enter is halfway from starting opacity 0 -> 1.
+        clock.withLock { $0 = start + .milliseconds(500) }
+        _ = layout.refreshAnimatedStyles()
+        let enterOp = try #require(
+            timeline.computedStyle(for: enterNode, pseudo: nil, base: ["opacity": "1"])["opacity"]
+                .flatMap(Double.init)
+        )
+        #expect(abs(enterOp - 0.5) < 0.05)
+
+        // Matching starting-style and after-change style starts no transition.
+        #expect(timeline.activeAnimations(for: sameNode).isEmpty)
+
+        // Toggling display: none -> block starts a fresh @starting-style entry transition.
+        toggleNode.attributes["class"] = nil
+        let toggleStart = start + .milliseconds(600)
+        clock.withLock { $0 = toggleStart }
+        let sheet = StyleSheet(
+            """
+            body { margin: 0 }
+            #enter {
+              width: 10px; height: 10px;
+              opacity: 1;
+              transition: opacity 1s linear;
+              @starting-style { opacity: 0; }
+            }
+            #same {
+              width: 10px; height: 10px;
+              opacity: 0.5;
+              transition: opacity 1s linear;
+              @starting-style { opacity: 0.5; }
+            }
+            #toggle {
+              width: 10px; height: 10px;
+              opacity: 1;
+              transition: opacity 1s linear;
+            }
+            #toggle.hidden { display: none; }
+            @starting-style {
+              #toggle { opacity: 0; }
+            }
+            """,
+            viewportWidth: 200
+        )
+        let rebuilt = makeEngine(document, sheet: sheet, timeline: timeline)
+        #expect(timeline.activeAnimations(for: toggleNode).count == 1)
+        clock.withLock { $0 = toggleStart + .milliseconds(500) }
+        _ = rebuilt.refreshAnimatedStyles()
+        let toggleOp = try #require(
+            timeline.computedStyle(for: toggleNode, pseudo: nil, base: ["opacity": "1"])["opacity"]
+                .flatMap(Double.init)
+        )
+        #expect(abs(toggleOp - 0.5) < 0.05)
+    }
+
+    @Test("transition-behavior: allow-discrete animates discrete properties and skips under normal")
+    func allowDiscretePropertyTransition() throws {
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        let timeline = DocumentTimeline(now: { clock.withLock { $0 } })
+        let css = """
+            body { margin: 0 }
+            #disc { text-align: left; transition: text-align 1s linear allow-discrete; }
+            #disc.alt { text-align: right; }
+            #norm { text-align: left; transition: text-align 1s linear normal; }
+            #norm.alt { text-align: right; }
+            """
+        let (document, sheet, layout) = makeLayout(
+            html: "<div id='disc'>a</div><div id='norm'>b</div>",
+            css: css,
+            timeline: timeline
+        )
+        let disc = try #require(document.descendants.first { $0["id"] == "disc" })
+        let norm = try #require(document.descendants.first { $0["id"] == "norm" })
+
+        disc.attributes["class"] = "alt"
+        norm.attributes["class"] = "alt"
+        _ = makeEngine(document, sheet: sheet, timeline: timeline)
+
+        // Default `normal` skips discrete transition; `allow-discrete` runs.
+        #expect(timeline.activeAnimations(for: norm).isEmpty)
+        #expect(timeline.activeAnimations(for: disc).count == 1)
+
+        // Before 50% progress, computed style holds initial value `left`.
+        clock.withLock { $0 = start + .milliseconds(400) }
+        #expect(
+            timeline.computedStyle(for: disc, pseudo: nil, base: ["text-align": "right"])["text-align"]
+                == "left"
+        )
+        // At/after 50% progress, computed style flips to `right`.
+        clock.withLock { $0 = start + .milliseconds(550) }
+        #expect(
+            timeline.computedStyle(for: disc, pseudo: nil, base: ["text-align": "right"])["text-align"]
+                == "right"
+        )
+        _ = layout
+    }
+
+    @Test("display: block -> none exit transition holds block until completion and supports reversal")
+    func allowDiscreteDisplayExitAndReversal() throws {
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        let timeline = DocumentTimeline(now: { clock.withLock { $0 } })
+        let css = """
+            body { margin: 0 }
+            #exit {
+              display: block;
+              opacity: 1;
+              transition: display 1s linear allow-discrete, opacity 1s linear;
+            }
+            #exit.hidden { display: none; opacity: 0; }
+            #skip {
+              display: block;
+              opacity: 1;
+              transition: display 1s linear normal, opacity 1s linear;
+            }
+            #skip.hidden { display: none; opacity: 0; }
+            """
+        let (document, sheet, _) = makeLayout(
+            html: "<div id='exit'>x</div><div id='skip'>y</div>",
+            css: css,
+            timeline: timeline
+        )
+        let exitNode = try #require(document.descendants.first { $0["id"] == "exit" })
+        let skipNode = try #require(document.descendants.first { $0["id"] == "skip" })
+
+        // Trigger display: block -> none on both elements and rebuild layout tree.
+        exitNode.attributes["class"] = "hidden"
+        skipNode.attributes["class"] = "hidden"
+        _ = makeEngine(document, sheet: sheet, timeline: timeline)
+
+        // Default `normal` cancels/skips exit transition; `allow-discrete` keeps display: block alive.
+        #expect(timeline.activeAnimations(for: skipNode).isEmpty)
+        #expect(timeline.activeAnimations(for: exitNode).count == 2)
+
+        clock.withLock { $0 = start + .milliseconds(500) }
+        let midStyle = timeline.computedStyle(
+            for: exitNode,
+            pseudo: nil,
+            base: ["display": "none", "opacity": "0"]
+        )
+        #expect(midStyle["display"] == "block")
+        let midOpacity = try #require(midStyle["opacity"].flatMap(Double.init))
+        #expect(abs(midOpacity - 0.5) < 0.05)
+
+        // After completion (1.0s), display becomes none and exit state cleans up on next update.
+        clock.withLock { $0 = start + .milliseconds(1000) }
+        let endStyle = timeline.computedStyle(
+            for: exitNode,
+            pseudo: nil,
+            base: ["display": "none", "opacity": "0"]
+        )
+        #expect(endStyle["display"] == "none")
+        _ = makeEngine(document, sheet: sheet, timeline: timeline)
+        #expect(timeline.activeAnimations(for: exitNode).isEmpty)
+
+        // Start a second exit transition and reverse back to block mid-flight.
+        let reverseStart = start + .milliseconds(1200)
+        clock.withLock { $0 = reverseStart }
+        exitNode.attributes["class"] = nil
+        _ = makeEngine(document, sheet: sheet, timeline: timeline)
+        exitNode.attributes["class"] = "hidden"
+        let exitStart = reverseStart + .milliseconds(100)
+        clock.withLock { $0 = exitStart }
+        _ = makeEngine(document, sheet: sheet, timeline: timeline)
+        #expect(timeline.activeAnimations(for: exitNode).count == 2)
+
+        clock.withLock { $0 = exitStart + .milliseconds(500) }
+        exitNode.attributes["class"] = nil
+        timeline.updateStyle(
+            for: exitNode,
+            pseudo: nil,
+            style: sheet.style(for: exitNode, inheriting: [:], containers: [], rootFontSize: 16),
+            sheet: sheet
+        )
+        let reversedStyle = timeline.computedStyle(
+            for: exitNode,
+            pseudo: nil,
+            base: ["display": "block", "opacity": "1"]
+        )
+        #expect(reversedStyle["display"] == "block")
+        let reversedOpacity = try #require(reversedStyle["opacity"].flatMap(Double.init))
+        #expect(reversedOpacity > 0.3 && reversedOpacity < 0.7)
+    }
+
+    @Test("scroll-driven animations sample from scroll offsets without idle wall-clock timers")
+    func scrollDrivenAnimations() throws {
+        let start = ContinuousClock.now
+        let timeline = DocumentTimeline(now: { start })
+        let (document, _, layout) = makeLayout(
+            html: """
+                <div id="spacer">
+                  <div id="root-anim"></div>
+                  <div id="named-scroller">
+                    <div id="named-anim"></div>
+                  </div>
+                  <div id="none-anim"></div>
+                  <div id="missing-anim"></div>
+                </div>
+                """,
+            css: """
+                body { margin: 0 }
+                #spacer { height: 560px; }
+                @keyframes fade { from { opacity: 0 } to { opacity: 1 } }
+                #root-anim { width: 40px; height: 20px; opacity: 0; background: red;
+                             animation: fade linear; animation-timeline: scroll(root block); }
+                #named-scroller { height: 100px; overflow: auto; scroll-timeline: --panel y; }
+                #named-anim { width: 40px; height: 300px; opacity: 0; background: blue;
+                              animation: fade linear; animation-timeline: --panel;
+                              animation-range: 25% 75%; }
+                #none-anim { width: 40px; height: 20px; opacity: 0.2;
+                             animation: fade linear; animation-timeline: none; }
+                #missing-anim { width: 40px; height: 20px; opacity: 0.3;
+                                animation: fade linear; animation-timeline: --does-not-exist; }
+                """,
+            timeline: timeline
+        )
+
+        func opacity(of id: String) throws -> Double {
+            let node = try #require(document.descendants.first { $0["id"] == id })
+            let style = timeline.computedStyle(for: node, pseudo: nil, base: ["opacity": "0"])
+            return try #require(style["opacity"].flatMap(Double.init))
+        }
+
+        // Viewport height is 160, content height is 560 -> max root scroll = 400.
+        layout.refreshScrollTimelines(scroll: 0)
+        #expect(timeline.nextStyleTick == nil)
+        #expect(abs(try opacity(of: "root-anim") - 0.0) < 0.01)
+        let list0 = layout.paint(scroll: 0).displayList
+        #expect(!list0.sampled(at: start).needsFrame)
+
+        layout.refreshScrollTimelines(scroll: 200)
+        #expect(abs(try opacity(of: "root-anim") - 0.5) < 0.01)
+        #expect(!layout.paint(scroll: 200).displayList.sampled(at: start).needsFrame)
+
+        layout.refreshScrollTimelines(scroll: 400)
+        #expect(abs(try opacity(of: "root-anim") - 1.0) < 0.01)
+
+        // Named scroll-timeline on element with animation-range: 25% 75% (maxScroll = 200 -> [50, 150]).
+        func findBox(_ id: String, in box: Box) -> Box? {
+            if box.node["id"] == id { return box }
+            for child in box.children {
+                if let found = findBox(id, in: child) { return found }
+            }
+            return nil
+        }
+        let scrollerBox = try #require(findBox("named-scroller", in: layout.root))
+        scrollerBox.setScrollOffset(CGPoint(x: 0, y: 100))
+        layout.refreshScrollTimelines(scroll: 0)
+        #expect(abs(try opacity(of: "named-anim") - 0.5) < 0.01)
+
+        // animation-timeline: none and missing named timeline remain inactive.
+        let noneNode = try #require(document.descendants.first { $0["id"] == "none-anim" })
+        let missingNode = try #require(document.descendants.first { $0["id"] == "missing-anim" })
+        #expect(
+            timeline.computedStyle(for: noneNode, pseudo: nil, base: ["opacity": "0.2"])["opacity"] == "0.2"
+        )
+        #expect(
+            timeline.computedStyle(for: missingNode, pseudo: nil, base: ["opacity": "0.3"])["opacity"]
+                == "0.3"
+        )
+        #expect(timeline.nextStyleTick == nil)
+    }
+
+    @Test(
+        "view() and named view-timeline sample subject visibility across cover/entry/contain/exit and insets"
+    )
+    func viewTimelinePipelineSampling() throws {
+        let start = ContinuousClock.now
+        let timeline = DocumentTimeline(now: { start })
+        let (document, _, layout) = makeLayout(
+            html: """
+                <div id="top"></div>
+                <div id="cover-box"></div>
+                <div id="entry-box"></div>
+                <div id="contain-box"></div>
+                <div id="exit-box"></div>
+                <div id="inset-subject"><div id="inset-child"></div></div>
+                <div id="asym-subject"><div id="asym-child"></div></div>
+                <div id="bottom"></div>
+                """,
+            css: """
+                body { margin: 0 }
+                @keyframes fade { from { opacity: 0 } to { opacity: 1 } }
+                #top { height: 240px; }
+                #cover-box, #entry-box, #contain-box, #exit-box, #inset-subject, #asym-subject {
+                    position: absolute; left: 0; top: 240px; width: 40px; height: 80px; opacity: 0;
+                    animation: fade linear;
+                }
+                #cover-box { animation-timeline: view(); animation-range: cover; }
+                #entry-box { animation-timeline: view(); animation-range: entry; }
+                #contain-box { animation-timeline: view(); animation-range: contain; }
+                #exit-box { animation-timeline: view(); animation-range: exit; }
+                #inset-subject { view-timeline: --inset-subj y 20px 20px; animation: none; opacity: 1; }
+                #inset-child { width: 20px; height: 20px; opacity: 0;
+                               animation: fade linear; animation-timeline: --inset-subj; animation-range: cover; }
+                #asym-subject { view-timeline: --asym-subj y 40px 10px; animation: none; opacity: 1; }
+                #asym-child { width: 20px; height: 20px; opacity: 0;
+                              animation: fade linear; animation-timeline: --asym-subj; animation-range: cover; }
+                #bottom { height: 600px; }
+                """,
+            timeline: timeline
+        )
+
+        func opacity(of id: String) throws -> Double {
+            let node = try #require(document.descendants.first { $0["id"] == id })
+            let style = timeline.computedStyle(for: node, pseudo: nil, base: ["opacity": "0"])
+            return try #require(style["opacity"].flatMap(Double.init))
+        }
+
+        // Viewport height = 160, subject = [240, 320] (size 80):
+        // cover = [80, 320], entry = [80, 160], contain = [160, 240], exit = [240, 320].
+        // With inset 20px 20px: cover = [100, 300] (midpoint = 200).
+        layout.refreshScrollTimelines(scroll: 80)
+        #expect(timeline.nextStyleTick == nil)
+        #expect(abs(try opacity(of: "cover-box") - 0.0) < 0.01)
+        #expect(abs(try opacity(of: "entry-box") - 0.0) < 0.01)
+        #expect(abs(try opacity(of: "contain-box") - 0.0) < 0.01)
+        #expect(abs(try opacity(of: "inset-child") - 0.0) < 0.01)
+
+        layout.refreshScrollTimelines(scroll: 120)
+        #expect(abs(try opacity(of: "entry-box") - 0.5) < 0.01)
+        #expect(abs(try opacity(of: "inset-child") - 0.1) < 0.01)
+
+        layout.refreshScrollTimelines(scroll: 200)
+        #expect(abs(try opacity(of: "cover-box") - 0.5) < 0.01)
+        #expect(abs(try opacity(of: "entry-box") - 1.0) < 0.01)
+        #expect(abs(try opacity(of: "contain-box") - 0.5) < 0.01)
+        #expect(abs(try opacity(of: "exit-box") - 0.0) < 0.01)
+        #expect(abs(try opacity(of: "inset-child") - 0.5) < 0.01)
+
+        layout.refreshScrollTimelines(scroll: 280)
+        #expect(abs(try opacity(of: "contain-box") - 1.0) < 0.01)
+        #expect(abs(try opacity(of: "exit-box") - 0.5) < 0.01)
+        #expect(abs(try opacity(of: "inset-child") - 0.9) < 0.01)
+
+        layout.refreshScrollTimelines(scroll: 320)
+        #expect(abs(try opacity(of: "cover-box") - 1.0) < 0.01)
+        #expect(abs(try opacity(of: "exit-box") - 1.0) < 0.01)
+        #expect(abs(try opacity(of: "inset-child") - 1.0) < 0.01)
+
+        // Asymmetric inset 40px 10px: cover = [240 - 160 + 40, 240 + 80 - 10] = [120, 310] (midpoint = 215).
+        layout.refreshScrollTimelines(scroll: 120)
+        #expect(abs(try opacity(of: "asym-child") - 0.0) < 0.01)
+        layout.refreshScrollTimelines(scroll: 215)
+        #expect(abs(try opacity(of: "asym-child") - 0.5) < 0.01)
+        layout.refreshScrollTimelines(scroll: 310)
+        #expect(abs(try opacity(of: "asym-child") - 1.0) < 0.01)
+        #expect(timeline.nextStyleTick == nil)
+    }
 }

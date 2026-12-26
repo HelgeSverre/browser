@@ -2,6 +2,7 @@ import DOM
 import Foundation
 import JavaScript
 import Networking
+public import Platform
 
 package enum DocumentNavigation: Sendable, Equatable {
     case navigate(URL, replace: Bool = false)
@@ -173,7 +174,7 @@ final class DocumentLocation {
             return
         }
         let fragmentChange = destination.fragment != nil && destination.hasSameDocumentURL(as: url)
-        guard fragmentChange || (!url.isFileURL && destination.isNavigable) else {
+        guard fragmentChange || (!url.isFileURL && destination.isNetworkNavigable) else {
             rejected = true
             return
         }
@@ -187,15 +188,6 @@ final class DocumentLocation {
 }
 
 extension URL {
-    public var isWebAddress: Bool {
-        ["http", "https"].contains(scheme?.lowercased() ?? "") && host?.isEmpty == false
-    }
-
-    /// Whether a tab can open the address. Frames and subresources need a web address.
-    public var isNavigable: Bool {
-        isWebAddress || isGopherAddress || isGeminiAddress || isFileServerAddress
-    }
-
     public func hasSameDocumentURL(as other: URL) -> Bool {
         absoluteString.prefix { $0 != "#" } == other.absoluteString.prefix { $0 != "#" }
     }

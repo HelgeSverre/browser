@@ -67,6 +67,31 @@ struct ClipAndFilterRenderingTests {
         #expect(try hint("") != expected)
     }
 
+    @Test("placeholder background stays inside borders and opacity applies to decoration")
+    func placeholderVisualStyling() throws {
+        let size = CGSize(width: 140, height: 50)
+        let border = try render(
+            "<input placeholder=hi>",
+            css: """
+                body { margin: 0; background: white }
+                input { border: 4px solid #0000ff; padding: 4px; background: #ffffff;
+                    font: 16px Arial; width: 100px; height: 24px }
+                ::placeholder { background-color: #ffff00; color: #000000;
+                    text-transform: uppercase; text-decoration: underline solid #ff0000;
+                    opacity: 0.5 }
+                """,
+            size: size
+        )
+        // Border pixel stays pure blue; content area shows blended yellow (not raw yellow or white).
+        #expect(pixel(border, x: 1, y: 1) == [0, 0, 255, 255])
+        // Padding pixel (between border 4 and content edge 8) stays white.
+        #expect(pixel(border, x: 5, y: 5) == [255, 255, 255, 255])
+        let contentPixel = pixel(border, x: 100, y: 10)
+        #expect(
+            contentPixel[0] == 255 && contentPixel[1] == 255 && contentPixel[2] > 100 && contentPixel[2] < 160
+        )
+    }
+
     /// CSS Values 4 §10.12. Each calculation is negative where only positive lengths are allowed.
     @Test("negative calculations take the nearest allowed length")
     func clampedLengths() throws {
@@ -657,5 +682,554 @@ struct ClipAndFilterRenderingTests {
             .map { 255 - Int(underlined[$0]) }
             .max() ?? 0
         #expect(maxBlueShadowAlpha > 110 && maxBlueShadowAlpha < 140)
+    }
+
+    @Test("clip-path: url(#id) and mask: url(#id) apply inline SVG clipPath and mask definitions")
+    func svgClipPathAndMaskReferences() throws {
+        let html = """
+            <svg width="0" height="0" style="position:absolute">
+              <defs>
+                <clipPath id="ClipUser">
+                  <rect x="0" y="0" width="10" height="20"/>
+                  <rect x="10" y="10" width="10" height="10"/>
+                </clipPath>
+                <clipPath id="ClipBBox" clipPathUnits="objectBoundingBox">
+                  <rect x="0.5" y="0" width="0.5" height="0.5"/>
+                </clipPath>
+                <clipPath id="ClipCycle">
+                  <use href="#ClipCycle"/>
+                  <rect x="0" y="0" width="10" height="20"/>
+                </clipPath>
+                <mask id="MaskLum" maskUnits="userSpaceOnUse" x="0" y="0" width="20" height="20">
+                  <rect x="0" y="0" width="10" height="20" fill="white"/>
+                  <rect x="10" y="0" width="10" height="10" fill="#808080"/>
+                  <rect x="10" y="10" width="10" height="10" fill="black"/>
+                </mask>
+                <mask id="MaskBBox" maskContentUnits="objectBoundingBox">
+                  <rect x="0" y="0.5" width="0.5" height="0.5" fill="white"/>
+                </mask>
+                <mask id="MaskAlpha" mask-type="alpha" maskUnits="userSpaceOnUse" x="0" y="0" width="20" height="20">
+                  <rect x="0" y="0" width="10" height="20" fill="black"/>
+                </mask>
+                <mask id="MaskCycle" maskUnits="userSpaceOnUse" x="0" y="0" width="20" height="20">
+                  <use href="#MaskCycle"/>
+                  <rect x="0" y="0" width="10" height="20" fill="white"/>
+                </mask>
+              </defs>
+            </svg>
+            <div class="box" style="left:0; clip-path:url(#ClipUser)"></div>
+            <div class="box" style="left:20px; clip-path:url(#ClipBBox)"></div>
+            <div class="box" style="left:40px; clip-path:url(#clipuser)"></div>
+            <div class="box" style="left:60px; clip-path:url(#ClipCycle)"></div>
+            <div class="box" style="left:0; top:20px; mask:url(#MaskLum)"></div>
+            <div class="box" style="left:20px; top:20px; mask-image:url(#MaskBBox)"></div>
+            <div class="box" style="left:40px; top:20px; mask:url(#MaskAlpha)"></div>
+            <div class="box" style="left:60px; top:20px; mask:url(#MaskCycle)"></div>
+            """
+        let css = """
+            body { margin: 0; background: white }
+            .box { position: absolute; top: 0; width: 20px; height: 20px; background: rgb(255, 0, 0) }
+            """
+        let size = CGSize(width: 80, height: 40)
+        let red: [UInt8] = [255, 0, 0, 255]
+        let white: [UInt8] = [255, 255, 255, 255]
+
+        func verify(_ img: CGImage) {
+            // clip-path: url(#ClipUser) (userSpaceOnUse, two rects)
+            #expect(pixel(img, x: 5, y: 5) == red)
+            #expect(pixel(img, x: 15, y: 5) == white)
+            #expect(pixel(img, x: 15, y: 15) == red)
+
+            // clip-path: url(#ClipBBox) (objectBoundingBox, top-right quadrant)
+            #expect(pixel(img, x: 25, y: 5) == white)
+            #expect(pixel(img, x: 35, y: 5) == red)
+            #expect(pixel(img, x: 35, y: 15) == white)
+
+            // Case-sensitive ID mismatch (#clipuser != #ClipUser) leaves element unclipped
+            #expect(pixel(img, x: 55, y: 5) == red)
+
+            // Recursive <use href="#ClipCycle"> terminates cleanly and still clips
+            #expect(pixel(img, x: 65, y: 5) == red)
+            #expect(pixel(img, x: 75, y: 5) == white)
+
+            // mask: url(#MaskLum) (luminance: white=opaque, gray=partial, black=transparent)
+            #expect(pixel(img, x: 5, y: 25) == red)
+            let grayMasked = pixel(img, x: 15, y: 25)
+            #expect(grayMasked[0] == 255 && grayMasked[1] > 150 && grayMasked[1] < 240)
+            #expect(pixel(img, x: 15, y: 35) == white)
+
+            // mask-image: url(#MaskBBox) (maskContentUnits="objectBoundingBox", bottom-left quadrant)
+            #expect(pixel(img, x: 25, y: 25) == white)
+            #expect(pixel(img, x: 25, y: 35) == red)
+            #expect(pixel(img, x: 35, y: 35) == white)
+
+            // mask: url(#MaskAlpha) (mask-type="alpha": opaque black masks in!)
+            #expect(pixel(img, x: 45, y: 25) == red)
+            #expect(pixel(img, x: 55, y: 25) == white)
+
+            // Recursive <use href="#MaskCycle"> terminates cleanly and still masks
+            #expect(pixel(img, x: 65, y: 25) == red)
+            #expect(pixel(img, x: 75, y: 25) == white)
+        }
+
+        verify(try render(html, css: css, size: size, metal: false))
+        if MTLCreateSystemDefaultDevice() != nil {
+            verify(try render(html, css: css, size: size, metal: true))
+        }
+    }
+
+    @Test("HTML filter: url(#id) resolves SVG filters with Software and Metal parity")
+    func htmlSVGFilterURLAndParity() throws {
+        let size = CGSize(width: 120, height: 60)
+        let html = """
+            <svg width="0" height="0" style="position:absolute">
+              <defs>
+                <filter id="Swap">
+                  <feColorMatrix type="matrix" values="0 0 0 0 0  0 0 0 0 0  1 0 0 0 0  0 0 0 1 0"/>
+                </filter>
+                <filter id="Off" x="0" y="0" width="250%" height="150%">
+                  <feOffset dx="20" dy="0"/>
+                </filter>
+                <filter id="Shadow" x="-20%" y="-20%" width="250%" height="250%">
+                  <feDropShadow dx="12" dy="0" stdDeviation="0" flood-color="blue" flood-opacity="1"/>
+                </filter>
+                <filter id="Empty"></filter>
+              </defs>
+            </svg>
+            <div id="swap"></div>
+            <div id="off"></div>
+            <div id="shadow"></div>
+            <div id="missing"></div>
+            <div id="wrongcase"></div>
+            <div id="empty"></div>
+            """
+        let css = """
+            body { margin: 0; background: white; }
+            div { position: absolute; width: 10px; height: 10px; background: red; }
+            #swap { left: 5px; top: 5px; filter: url(#Swap); }
+            #off { left: 5px; top: 20px; filter: url(#Off); }
+            #shadow { left: 5px; top: 40px; filter: url(#Shadow); }
+            #missing { left: 60px; top: 5px; filter: url(#DoesNotExist); }
+            #wrongcase { left: 80px; top: 5px; filter: url(#swap); }
+            #empty { left: 100px; top: 5px; filter: url(#Empty); }
+            """
+        let red: [UInt8] = [255, 0, 0, 255]
+        let blue: [UInt8] = [0, 0, 255, 255]
+        let white: [UInt8] = [255, 255, 255, 255]
+
+        func verify(_ img: CGImage) {
+            // #Swap maps red -> blue.
+            #expect(pixel(img, x: 10, y: 10) == blue)
+            // #Off (objectBoundingBox width="250%") shifts [5..15) to [25..35), clipped at x=30.
+            #expect(pixel(img, x: 10, y: 25) == white)
+            #expect(pixel(img, x: 27, y: 25) == red)
+            #expect(pixel(img, x: 32, y: 25) == white)
+            // #Shadow keeps red box and paints blue shadow at x + 12.
+            #expect(pixel(img, x: 10, y: 45) == red)
+            #expect(pixel(img, x: 22, y: 45) == blue)
+            // Missing ID and case mismatch are no-ops.
+            #expect(pixel(img, x: 65, y: 10) == red)
+            #expect(pixel(img, x: 85, y: 10) == red)
+            // Empty <filter> yields transparent output (shows white page background).
+            #expect(pixel(img, x: 105, y: 10) == white)
+        }
+
+        let software = try render(html, css: css, size: size, metal: false)
+        verify(software)
+        if MTLCreateSystemDefaultDevice() != nil {
+            let metal = try render(html, css: css, size: size, metal: true)
+            verify(metal)
+            #expect(maxChannelDifference(software, metal) == 0)
+        }
+    }
+
+    @Test("SVG feMorphology, feTile, and feConvolveMatrix render accurately with Software and Metal parity")
+    func svgFilterMorphologyTileConvolve() throws {
+        let size = CGSize(width: 140, height: 80)
+        let html = """
+            <svg width="0" height="0" style="position:absolute">
+              <defs>
+                <filter id="Dilate" x="-50%" y="-50%" width="200%" height="200%">
+                  <feMorphology operator="dilate" radius="2"/>
+                </filter>
+                <filter id="Erode" x="-20%" y="-20%" width="140%" height="140%">
+                  <feMorphology operator="erode" radius="2"/>
+                </filter>
+                <filter id="NegRadius" x="0" y="0" width="100%" height="100%">
+                  <feMorphology operator="dilate" radius="-2"/>
+                </filter>
+                <filter id="Tile" x="0" y="0" width="100%" height="100%">
+                  <feFlood x="0" y="0" width="5" height="10" flood-color="red" result="r"/>
+                  <feFlood x="5" y="0" width="5" height="10" flood-color="blue" result="b"/>
+                  <feMerge x="0" y="0" width="10" height="10" result="pair">
+                    <feMergeNode in="r"/>
+                    <feMergeNode in="b"/>
+                  </feMerge>
+                  <feTile in="pair"/>
+                </filter>
+                <filter id="TileZero" x="0" y="0" width="100%" height="100%">
+                  <feFlood x="0" y="0" width="0" height="10" flood-color="red" result="empty"/>
+                  <feTile in="empty"/>
+                </filter>
+                <filter id="Invert" x="0" y="0" width="100%" height="100%">
+                  <feConvolveMatrix order="1 1" kernelMatrix="-1" divisor="1" bias="1" preserveAlpha="true"/>
+                </filter>
+                <filter id="EdgeNone" x="-20%" y="-20%" width="140%" height="140%">
+                  <feConvolveMatrix order="3" kernelMatrix="1 1 1 1 1 1 1 1 1" edgeMode="none"/>
+                </filter>
+                <filter id="EdgeDup" x="0" y="0" width="100%" height="100%">
+                  <feConvolveMatrix order="3" kernelMatrix="1 1 1 1 1 1 1 1 1" edgeMode="duplicate"/>
+                </filter>
+                <filter id="EdgeWrap" x="0" y="0" width="100%" height="100%">
+                  <feConvolveMatrix order="3" kernelMatrix="0 0 0 0 0 1 0 0 0" targetX="1" targetY="1" edgeMode="wrap"/>
+                </filter>
+                <filter id="BadKernel" x="0" y="0" width="100%" height="100%">
+                  <feConvolveMatrix order="3" kernelMatrix="1 2" divisor="0"/>
+                </filter>
+              </defs>
+            </svg>
+            <div id="dilate"></div>
+            <div id="erode"></div>
+            <div id="negradius"></div>
+            <div id="tile"></div>
+            <div id="tilezero"></div>
+            <div id="invert"></div>
+            <div id="edgenone"></div>
+            <div id="edgedup"></div>
+            <div id="edgewrap"></div>
+            <div id="badkernel"></div>
+            """
+        let css = """
+            body { margin: 0; background: white; }
+            div { position: absolute; width: 10px; height: 10px; background: red; }
+            #dilate { left: 10px; top: 10px; filter: url(#Dilate); }
+            #erode { left: 30px; top: 10px; filter: url(#Erode); }
+            #negradius { left: 50px; top: 10px; filter: url(#NegRadius); }
+            #tile { left: 70px; top: 10px; width: 20px; height: 10px; filter: url(#Tile); }
+            #tilezero { left: 100px; top: 10px; filter: url(#TileZero); }
+            #invert { left: 10px; top: 40px; filter: url(#Invert); }
+            #edgenone { left: 30px; top: 40px; filter: url(#EdgeNone); }
+            #edgedup { left: 50px; top: 40px; filter: url(#EdgeDup); }
+            #edgewrap { left: 70px; top: 40px; background: linear-gradient(to right, blue 50%, red 50%); filter: url(#EdgeWrap); }
+            #badkernel { left: 95px; top: 40px; filter: url(#BadKernel); }
+            """
+        let red: [UInt8] = [255, 0, 0, 255]
+        let blue: [UInt8] = [0, 0, 255, 255]
+        let cyan: [UInt8] = [0, 255, 255, 255]
+        let white: [UInt8] = [255, 255, 255, 255]
+
+        func verify(_ img: CGImage) {
+            // Dilate expands [10..20, 10..20] by 2px to [8..22, 8..22].
+            #expect(pixel(img, x: 9, y: 15) == red)
+            #expect(pixel(img, x: 21, y: 15) == red)
+            #expect(pixel(img, x: 7, y: 15) == white)
+
+            // Erode shrinks [30..40, 10..20] by 2px to [32..38, 12..18].
+            #expect(pixel(img, x: 35, y: 15) == red)
+            #expect(pixel(img, x: 30, y: 15) == white)
+            #expect(pixel(img, x: 39, y: 15) == white)
+
+            // Negative radius is a no-op.
+            #expect(pixel(img, x: 55, y: 15) == red)
+            #expect(pixel(img, x: 49, y: 15) == white)
+
+            // Tile repeats the 10px [red(5), blue(5)] strip across the 20px box.
+            #expect(pixel(img, x: 72, y: 15) == red)
+            #expect(pixel(img, x: 77, y: 15) == blue)
+            #expect(pixel(img, x: 82, y: 15) == red)
+            #expect(pixel(img, x: 87, y: 15) == blue)
+
+            // Zero-width tile source produces transparent output (shows white page).
+            #expect(pixel(img, x: 105, y: 15) == white)
+
+            // Invert kernel with bias=1 and preserveAlpha=true turns red into opaque cyan.
+            #expect(pixel(img, x: 15, y: 45) == cyan)
+
+            // edgeMode="none" dims/fades edge pixel against transparent out-of-bounds vs duplicate staying solid red.
+            let edgeNone = pixel(img, x: 30, y: 40)
+            #expect(edgeNone[0] == 255 && edgeNone[1] > 50 && edgeNone[1] < 220)
+            #expect(pixel(img, x: 50, y: 40) == red)
+
+            // W3C Filter Effects 1 §15.13 flips the kernel 180°: weight at (2, 1) samples offset -1 (shifts right).
+            // Leftmost column wraps from rightmost red; x=75 samples x=74 (blue).
+            #expect(pixel(img, x: 70, y: 45) == red)
+            #expect(pixel(img, x: 75, y: 45) == blue)
+
+            // Invalid kernelMatrix length / divisor=0 safely passes input through unchanged.
+            #expect(pixel(img, x: 100, y: 45) == red)
+        }
+
+        let software = try render(html, css: css, size: size, metal: false)
+        verify(software)
+        if MTLCreateSystemDefaultDevice() != nil {
+            let metal = try render(html, css: css, size: size, metal: true)
+            verify(metal)
+            #expect(maxChannelDifference(software, metal) == 0)
+        }
+    }
+
+    @Test(
+        "SVG feComponentTransfer, feTurbulence, and feDisplacementMap render accurately with Software and Metal parity"
+    )
+    func svgFilterComponentTransferTurbulenceDisplacement() throws {
+        let size = CGSize(width: 160, height: 100)
+        let html = """
+            <svg width="0" height="0" style="position:absolute">
+              <defs>
+                <filter id="CTLinear" x="0" y="0" width="100%" height="100%">
+                  <feComponentTransfer>
+                    <feFuncR type="linear" slope="-1" intercept="1"/>
+                    <feFuncG type="linear" slope="0" intercept="0.5"/>
+                    <feFuncB type="identity"/>
+                    <feFuncA type="linear" slope="0" intercept="1"/>
+                  </feComponentTransfer>
+                </filter>
+                <filter id="CTTable" x="0" y="0" width="100%" height="100%">
+                  <feComponentTransfer>
+                    <feFuncR type="table" tableValues="0 1"/>
+                    <feFuncG type="table" tableValues="0.5"/>
+                    <feFuncB type="table" tableValues=""/>
+                  </feComponentTransfer>
+                </filter>
+                <filter id="CTDiscrete" x="0" y="0" width="100%" height="100%">
+                  <feComponentTransfer>
+                    <feFuncR type="discrete" tableValues="0 0.5 1"/>
+                    <feFuncG type="discrete" tableValues="0 1"/>
+                    <feFuncB type="discrete" tableValues=""/>
+                  </feComponentTransfer>
+                </filter>
+                <filter id="CTGamma" x="0" y="0" width="100%" height="100%">
+                  <feComponentTransfer>
+                    <feFuncR type="gamma" amplitude="1" exponent="2" offset="0"/>
+                    <feFuncG type="gamma" amplitude="1" exponent="-1" offset="0"/>
+                    <feFuncB type="gamma" amplitude="0" exponent="-1" offset="0.5"/>
+                  </feComponentTransfer>
+                </filter>
+                <filter id="TurbA" x="0" y="0" width="100%" height="100%">
+                  <feTurbulence type="turbulence" baseFrequency="0.1" numOctaves="2" seed="3"/>
+                </filter>
+                <filter id="TurbB" x="0" y="0" width="100%" height="100%">
+                  <feTurbulence type="turbulence" baseFrequency="0.1" numOctaves="2" seed="7"/>
+                </filter>
+                <filter id="Fractal" x="0" y="0" width="100%" height="100%">
+                  <feTurbulence type="fractalNoise" baseFrequency="0.08" numOctaves="2" seed="3" stitchTiles="stitch"/>
+                </filter>
+                <filter id="TurbNeg" x="0" y="0" width="100%" height="100%">
+                  <feTurbulence type="turbulence" baseFrequency="-0.1" numOctaves="2" seed="1"/>
+                </filter>
+                <filter id="TurbFractalNeg" x="0" y="0" width="100%" height="100%">
+                  <feTurbulence type="fractalNoise" baseFrequency="-0.1" numOctaves="2" seed="1"/>
+                </filter>
+                <filter id="TurbExtreme" x="0" y="0" width="100%" height="100%">
+                  <feTurbulence type="turbulence" baseFrequency="1e20" numOctaves="1e30" seed="1"/>
+                </filter>
+                <filter id="TurbZeroOct" x="0" y="0" width="100%" height="100%">
+                  <feTurbulence type="fractalNoise" baseFrequency="0.1" numOctaves="0" seed="1"/>
+                </filter>
+                <filter id="DispPos" x="-50%" y="-50%" width="200%" height="200%">
+                  <feFlood flood-color="rgb(255,0,0)" result="map"/>
+                  <feDisplacementMap in="SourceGraphic" in2="map" scale="12" xChannelSelector="R" yChannelSelector="A"/>
+                </filter>
+                <filter id="DispNeg" x="-50%" y="-50%" width="200%" height="200%">
+                  <feFlood flood-color="rgb(255,0,0)" result="map"/>
+                  <feDisplacementMap in="SourceGraphic" in2="map" scale="-12" xChannelSelector="R" yChannelSelector="A"/>
+                </filter>
+                <filter id="DispZero" x="0" y="0" width="100%" height="100%">
+                  <feFlood flood-color="rgb(255,0,0)" result="map"/>
+                  <feDisplacementMap in="SourceGraphic" in2="map" scale="0" xChannelSelector="R" yChannelSelector="B"/>
+                </filter>
+                <filter id="DispBlack" x="-50%" y="-50%" width="200%" height="200%">
+                  <feFlood flood-color="rgb(0,0,0)" result="map"/>
+                  <feDisplacementMap in="SourceGraphic" in2="map" scale="12" xChannelSelector="R" yChannelSelector="A"/>
+                </filter>
+              </defs>
+            </svg>
+            <div id="ctlinear"></div>
+            <div id="cttable"></div>
+            <div id="ctdiscrete"></div>
+            <div id="ctgamma"></div>
+            <div id="turba"></div>
+            <div id="turbb"></div>
+            <div id="fractal"></div>
+            <div id="turbneg"></div>
+            <div id="turbfractalneg"></div>
+            <div id="turbextreme"></div>
+            <div id="turbzero"></div>
+            <div id="disppos"></div>
+            <div id="dispneg"></div>
+            <div id="dispzero"></div>
+            <div id="dispblack"></div>
+            """
+        let css = """
+            body { margin: 0; background: white; }
+            div { position: absolute; width: 16px; height: 16px; }
+            #ctlinear { left: 4px; top: 4px; background: rgba(255, 0, 0, 0); filter: url(#CTLinear); }
+            #cttable { left: 24px; top: 4px; background: rgb(128, 0, 64); filter: url(#CTTable); }
+            #ctdiscrete { left: 44px; top: 4px; background: rgb(128, 200, 64); filter: url(#CTDiscrete); }
+            #ctgamma { left: 64px; top: 4px; background: rgb(128, 0, 0); filter: url(#CTGamma); }
+            #turba { left: 4px; top: 28px; width: 20px; height: 20px; filter: url(#TurbA); }
+            #turbb { left: 28px; top: 28px; width: 20px; height: 20px; filter: url(#TurbB); }
+            #fractal { left: 52px; top: 28px; width: 20px; height: 20px; filter: url(#Fractal); }
+            #turbneg { left: 76px; top: 28px; width: 20px; height: 20px; filter: url(#TurbNeg); }
+            #turbfractalneg { left: 124px; top: 28px; width: 16px; height: 16px; filter: url(#TurbFractalNeg); }
+            #turbextreme { left: 142px; top: 28px; width: 14px; height: 14px; filter: url(#TurbExtreme); }
+            #turbzero { left: 100px; top: 28px; width: 20px; height: 20px; filter: url(#TurbZeroOct); }
+            #disppos { left: 16px; top: 60px; width: 10px; height: 10px; background: blue; filter: url(#DispPos); }
+            #dispneg { left: 46px; top: 60px; width: 10px; height: 10px; background: blue; filter: url(#DispNeg); }
+            #dispzero { left: 76px; top: 60px; width: 10px; height: 10px; background: blue; filter: url(#DispZero); }
+            #dispblack { left: 106px; top: 60px; width: 10px; height: 10px; background: blue; filter: url(#DispBlack); }
+            """
+        let blue: [UInt8] = [0, 0, 255, 255]
+        let white: [UInt8] = [255, 255, 255, 255]
+
+        func verify(_ img: CGImage) {
+            // Linear turns transparent pixel into opaque rgb(255, 128, 0).
+            let ctLin = pixel(img, x: 10, y: 10)
+            #expect(ctLin[0] == 255 && ctLin[1] >= 127 && ctLin[1] <= 128 && ctLin[2] == 0 && ctLin[3] == 255)
+
+            // Table keeps R≈128, sets constant G≈128 (single value), leaves B=64 (empty = identity).
+            let ctTab = pixel(img, x: 30, y: 10)
+            #expect(
+                abs(Int(ctTab[0]) - 128) <= 2 && abs(Int(ctTab[1]) - 128) <= 2 && ctTab[2] == 64
+                    && ctTab[3] == 255
+            )
+
+            // Discrete maps R=0.502 -> bin 1 (0.5 -> 128), G=0.784 -> bin 1 (1.0 -> 255), B=64 (empty = identity).
+            let ctDisc = pixel(img, x: 50, y: 10)
+            #expect(abs(Int(ctDisc[0]) - 128) <= 2 && ctDisc[1] == 255 && ctDisc[2] == 64 && ctDisc[3] == 255)
+
+            // Gamma: R=(128/255)^2≈64, G=(0^-1)*1+0 -> clamped 255, B=amplitude 0 -> offset 128.
+            let ctGam = pixel(img, x: 70, y: 10)
+            #expect(
+                abs(Int(ctGam[0]) - 64) <= 2 && ctGam[1] == 255 && abs(Int(ctGam[2]) - 128) <= 2
+                    && ctGam[3] == 255
+            )
+
+            // Turbulence produces non-uniform noise and varies by seed.
+            var turbASamples: Set<[UInt8]> = []
+            var turbDiffCount = 0
+            for dy in [4, 10, 16] {
+                for dx in [4, 10, 16] {
+                    let a = pixel(img, x: 4 + dx, y: 28 + dy)
+                    let b = pixel(img, x: 28 + dx, y: 28 + dy)
+                    turbASamples.insert(a)
+                    if a != b { turbDiffCount += 1 }
+                }
+            }
+            #expect(turbASamples.count > 1)
+            #expect(turbDiffCount > 0)
+
+            // FractalNoise with stitchTiles produces non-uniform output.
+            var fractalSamples: Set<[UInt8]> = []
+            for dy in [4, 10, 16] {
+                for dx in [4, 10, 16] {
+                    fractalSamples.insert(pixel(img, x: 52 + dx, y: 28 + dy))
+                }
+            }
+            #expect(fractalSamples.count > 1)
+
+            // Negative baseFrequency renders safely as transparent (shows white background) for both types.
+            #expect(pixel(img, x: 86, y: 38) == white)
+            #expect(pixel(img, x: 132, y: 36) == white)
+            // Extreme baseFrequency and numOctaves do not trap.
+            #expect(pixel(img, x: 149, y: 35) == white)
+
+            // fractalNoise with numOctaves=0 produces neutral 0.5 gray composited over white (~191).
+            let zeroOct = pixel(img, x: 110, y: 38)
+            #expect(
+                abs(Int(zeroOct[0]) - 191) <= 2 && abs(Int(zeroOct[1]) - 191) <= 2
+                    && abs(Int(zeroOct[2]) - 191) <= 2
+            )
+
+            // DisplacementMap with R=1, A=1, scale=+12 shifts x=[16..26) left by 6px to [10..20), y up by 6px to [54..64).
+            #expect(pixel(img, x: 12, y: 56) == blue)
+            #expect(pixel(img, x: 24, y: 68) == white)
+
+            // Negative scale=-12 shifts x=[46..56) right by 6px to [52..62), y down by 6px to [66..76).
+            #expect(pixel(img, x: 58, y: 72) == blue)
+            #expect(pixel(img, x: 48, y: 62) == white)
+
+            // Zero scale leaves source box in place.
+            #expect(pixel(img, x: 80, y: 65) == blue)
+
+            // Black map (R=0, A=1, scale=+12) shifts x=[106..116) right by 6px to [112..122), y up by 6px to [54..64).
+            #expect(pixel(img, x: 118, y: 56) == blue)
+            #expect(pixel(img, x: 108, y: 68) == white)
+        }
+
+        let software = try render(html, css: css, size: size, metal: false)
+        verify(software)
+        if MTLCreateSystemDefaultDevice() != nil {
+            let metal = try render(html, css: css, size: size, metal: true)
+            verify(metal)
+            #expect(maxChannelDifference(software, metal) == 0)
+        }
+    }
+
+    @Test(
+        "root color-scheme resolves default canvas color and composites body backgrounds",
+        arguments: [false, true]
+    )
+    func rootColorSchemeDefaultCanvas(metal: Bool) throws {
+        if metal && MTLCreateSystemDefaultDevice() == nil { return }
+        let size = CGSize(width: 20, height: 20)
+        let darkCanvas: [UInt8] = [18, 18, 18, 255]
+        let whiteCanvas: [UInt8] = [255, 255, 255, 255]
+
+        // 1. :root { color-scheme: dark } paints dark Canvas (#121212) matching system `Canvas`.
+        let dark = try render(
+            "<div class='swatch'></div>",
+            css: """
+                :root { color-scheme: dark; }
+                body { margin: 0; }
+                .swatch { width: 10px; height: 10px; background: Canvas; }
+                """,
+            size: size,
+            metal: metal
+        )
+        #expect(pixel(dark, x: 15, y: 15) == darkCanvas)
+        #expect(pixel(dark, x: 5, y: 5) == pixel(dark, x: 15, y: 15))
+
+        // 2. :root { color-scheme: light } and `light dark` (under light preference) stay white.
+        for scheme in ["light", "light dark", "normal"] {
+            let light = try render(
+                "",
+                css: ":root { color-scheme: \(scheme); } body { margin: 0; }",
+                size: size,
+                metal: metal
+            )
+            #expect(pixel(light, x: 10, y: 10) == whiteCanvas)
+        }
+
+        // 3. Explicit opaque body background overrides dark canvas.
+        let explicit = try render(
+            "",
+            css: ":root { color-scheme: dark; } body { margin: 0; background: rgb(10, 20, 30); }",
+            size: size,
+            metal: metal
+        )
+        #expect(pixel(explicit, x: 10, y: 10) == [10, 20, 30, 255])
+
+        // 4. Semi-transparent body background composites over dark canvas base.
+        let translucent = try render(
+            "",
+            css: ":root { color-scheme: dark; } body { margin: 0; background: rgba(255, 0, 0, 0.5); }",
+            size: size,
+            metal: metal
+        )
+        let blended = pixel(translucent, x: 10, y: 10)
+        #expect(blended[0] >= 134 && blended[0] <= 139)
+        #expect(blended[1] >= 7 && blended[1] <= 11)
+        #expect(blended[2] >= 7 && blended[2] <= 11)
+        #expect(blended[3] == 255)
+
+        // 5. color-scheme on <body> alone does not alter the root canvas color.
+        let bodyOnly = try render(
+            "",
+            css: "body { margin: 0; color-scheme: dark; }",
+            size: size,
+            metal: metal
+        )
+        #expect(pixel(bodyOnly, x: 10, y: 10) == whiteCanvas)
     }
 }

@@ -129,26 +129,68 @@ extension SVGRenderer {
             guard let declared = style["text-decoration-line"] ?? style["text-decoration"], isVisible(style)
             else { continue }
             let lines = splitWhitespace(declared.lowercased())
+            let decorationStyle = decorationPaintStyle(style)
             for kind in kinds where lines.contains(kind.rawValue) {
                 let path = layout.line(range, frame(of: kind, style: style))
-                paint(style) {
-                    fill(path, style: style, bounds: bounds)
+                paint(decorationStyle) {
+                    fill(path, style: decorationStyle, bounds: bounds)
                 } stroke: {
-                    stroke(path, of: nil, style: style, bounds: bounds)
+                    stroke(path, of: nil, style: decorationStyle, bounds: bounds)
                 }
             }
         }
+    }
+
+    /// Applies `text-decoration-color` when set to a valid explicit color; otherwise
+    /// falls back to the element's own `fill`/`stroke` (including `currentcolor`).
+    private func decorationPaintStyle(_ style: ComputedStyle) -> ComputedStyle {
+        guard let raw = style["text-decoration-color"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !raw.isEmpty, raw.lowercased() != "currentcolor"
+        else { return style }
+        let ink = style["color"].flatMap(parseColor) ?? resources.currentColor
+        guard parseColor(raw, currentColor: ink) != nil else { return style }
+        var resolved = style
+        resolved["fill"] = raw
+        if let stroke = resolved["stroke"], stroke != "none" {
+            resolved["stroke"] = raw
+        }
+        return resolved
     }
 
     /// The top of a line relative to the baseline, and its thickness, as whole bitmap pixels.
     private func frame(of kind: Decoration, style: ComputedStyle) -> (top: Double, thickness: Double) {
         let size = fragment.fontSize(style)
         let cascade = Box.cascade(style: style, size: size, fonts: fragment.fonts)
+        let lengths = fragment.lengths(style)
         let scale = max(hypot(context.ctm.c, context.ctm.d), .leastNormalMagnitude)
         let pixels = size * scale / 10
-        let thickness = max(1, pixels.rounded(.down)) / scale
+        let thickness: Double
+        let requested =
+            style["text-decoration-thickness"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased() ?? ""
+        if requested == "from-font", CTFontGetUnderlineThickness(cascade.primary) > 0 {
+            thickness = max(1, (CTFontGetUnderlineThickness(cascade.primary) * scale).rounded()) / scale
+        } else if !requested.isEmpty, requested != "auto",
+            let resolved = lengths.resolve(requested, basis: size)?.layoutUnit(), resolved >= 0
+        {
+            thickness = max(1, (resolved * scale).rounded()) / scale
+        } else {
+            thickness = max(1, pixels.rounded(.down)) / scale
+        }
         switch kind {
-        case .underline: return (max(1, (pixels / 2).rounded(.up)) / scale, thickness)
+        case .underline:
+            let rawOffset =
+                style["text-underline-offset"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased() ?? ""
+            let top: Double
+            if !rawOffset.isEmpty, rawOffset != "auto",
+                let offset = lengths.resolve(rawOffset, basis: size)?.layoutUnit()
+            {
+                top = (offset * scale).rounded() / scale
+            } else {
+                top = max(1, (pixels / 2).rounded(.up)) / scale
+            }
+            return (top, thickness)
         case .overline: return (-cascade.metrics(scale: 1).ascent, thickness)
         case .strike: return (-CTFontGetXHeight(cascade.primary) * 0.35, thickness)
         }

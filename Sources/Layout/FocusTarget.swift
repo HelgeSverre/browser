@@ -528,7 +528,7 @@ struct InteractionGeometry {
             let style = hit.selectableText == nil && hit.pseudoElement == nil ? styles[id] : nil
             // Paint already skipped a hidden pseudo-element. A visible one takes hits for a hidden element.
             guard hit.pseudoElement != nil || !isHidden(hit.node),
-                (style?.pointerEvents ?? hit.pointerEvents).lowercased() != "none"
+                !PointerEvents(style?.pointerEvents ?? hit.pointerEvents).isNone
             else { return nil }
             guard let action = action(for: hit.node) else { return nil }
             let value = style?.cursor ?? hit.cursor
@@ -573,7 +573,9 @@ struct InteractionGeometry {
     }
 
     func outlineRects(for box: Box, bounds: CGRect) -> [CGRect] {
-        if box.display == "inline", let runs = fragments[ObjectIdentifier(box.node)] { return shifted(runs) }
+        if box.displayKind == .inline, let runs = fragments[ObjectIdentifier(box.node)] {
+            return shifted(runs)
+        }
         return [bounds]
     }
 
@@ -596,7 +598,7 @@ struct InteractionGeometry {
     }
 
     private func isHidden(_ node: Node) -> Bool {
-        Box.isVisibilityHidden(styles[ObjectIdentifier(node)]?.visibility)
+        Visibility(styles[ObjectIdentifier(node)]?.visibility ?? "").isHidden
     }
 }
 

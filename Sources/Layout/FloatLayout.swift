@@ -63,17 +63,18 @@ extension Box {
 
     private var flexDependsOnDefiniteHeight: Bool {
         if usesPercentageRowGap { return true }
-        let direction = self["flex-direction"].lowercased()
-        let isColumn = direction == "column" || direction == "column-reverse"
-        guard isColumn else { return false }
-        let wrap = self["flex-wrap"].lowercased()
-        if wrap == "wrap" || wrap == "wrap-reverse" { return true }
+        guard flexDirectionKind.isColumn else { return false }
+        if flexWrapKind.wraps { return true }
         guard hasDefaultMinHeight, overflowExtent.height == 0 else { return true }
         // Making a column flex container's height definite activates flexible sizing
         // and passes a definite height basis to each in-flow item.
         for child in children where !child.outOfFlow {
             let basis = child["flex-basis"]
-            if !basis.isEmpty, basis != "auto", basis != "content" { return true }
+            if !basis.isEmpty, basis != "auto", basis != "content",
+                basis != "min-content", basis != "max-content", basis != "fit-content"
+            {
+                return true
+            }
             let grow = child["flex-grow"]
             if !grow.isEmpty, grow != "0" { return true }
             let shorthand = child["flex"]
@@ -85,22 +86,33 @@ extension Box {
         return false
     }
 
+    private var hasNonStartAlignContent: Bool {
+        let raw = self["align-content"].trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return false }
+        let alignment = BoxAlignment(raw)
+        if alignment.isSafe || alignment.isUnsafe { return true }
+        switch alignment.kind {
+        case .normal, .stretch, .start, .flexStart, .baseline, .firstBaseline: return false
+        default: return true
+        }
+    }
+
     private var canReuseAtCurrentHeight: Bool {
         guard !isReplaced, preferredRatio == nil, containment != .both,
             select == nil, !usesTextControl, nativeControlSize == nil
         else { return false }
-        if display == "block" {
-            return !isFlowButton && hasNoPercentageHeightInFlowDescendants()
+        if displayKind == .block {
+            return !isFlowButton && !hasNonStartAlignContent && hasNoPercentageHeightInFlowDescendants()
         }
         if isGrid {
             guard hasDefaultMinHeight, overflowExtent.height == 0, !gridRowsDependOnDefiniteHeight else {
                 return false
             }
-            let alignContent = self["align-content"]
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .lowercased()
-            if !alignContent.isEmpty, alignContent != "normal", alignContent != "stretch",
-                alignContent != "start", alignContent != "flex-start"
+            let alignContent = BoxAlignment(self["align-content"])
+            if !alignContent.position.isEmpty,
+                alignContent.isSafe || alignContent.isUnsafe
+                    || (alignContent.kind != .normal && alignContent.kind != .stretch
+                        && alignContent.kind != .start && alignContent.kind != .flexStart)
             {
                 return false
             }
@@ -122,7 +134,9 @@ extension Box {
         else { return false }
 
         if display == "block" {
-            guard !isFlowButton, hasNoPercentageHeightInFlowDescendants() else { return false }
+            guard !isFlowButton, !hasNonStartAlignContent, hasNoPercentageHeightInFlowDescendants() else {
+                return false
+            }
             if frame.height == targetHeight { return true }
             guard targetHeight > frame.height, overflowExtent.height == 0,
                 hasAutoHeight, hasNoMaxHeight
@@ -140,6 +154,11 @@ extension Box {
 extension Engine {
     func blockWithFloats(_ box: Box, width: Double, height: Double?, parent: BlockParent?) -> Double {
         let inherited = parent?.context(for: box, width: width)
+        let activeFirstLine = FirstLineStyle.resolve(
+            for: box,
+            sheet: sheet,
+            inherited: propagatedFirstLine
+        )
         let ownClamp = inherited == nil ? LegacyFlexbox(box.style)?.lineClamp.map(LineClamp.init) : nil
         let context = inherited ?? FloatContext(width: width, clamp: ownClamp)
         let outerFloats = context.count
@@ -161,6 +180,39 @@ extension Engine {
             && height == nil
         var endsWithClearance = false
 
+        // HTML §15.5.8: the first in-flow <legend> child of a <fieldset> straddles its top border.
+        let renderedLegend =
+            box.node.namespace == .html && box.node.tag == "fieldset"
+            ? box.children.first {
+                $0.node.namespace == .html && $0.node.tag == "legend"
+                    && !$0.outOfFlow && floatSide(of: $0) == nil && $0.displayKind != .none
+            }
+            : nil
+        if let legend = renderedLegend {
+            layout(legend, width: width, height: nil, fitContentWidth: true)
+            let legendMargin = preparedMargin(of: legend, available: width)
+            let legendX = Self.blockHorizontalOffset(for: legend, textAlign: .start, availableWidth: width)
+            let legendOuterHeight = legend.frame.height + legendMargin.vertical
+            let borderTopInset = max(0, (legendOuterHeight - box.border.top) / 2)
+            let legendBorderY =
+                legendOuterHeight >= box.border.top
+                ? legendMargin.top
+                : (box.border.top - legendOuterHeight) / 2 + legendMargin.top
+            legend.frame.origin = CGPoint(
+                x: legendX,
+                y: legendBorderY - (box.border.top + box.padding.top)
+            )
+            let notchMinX = box.border.left + box.padding.left + legendX
+            box.legendLayout = FieldsetLegendLayout(
+                borderTopInset: borderTopInset,
+                notchMinX: notchMinX,
+                notchMaxX: notchMinX + legend.frame.width,
+                borderTopWidth: box.border.top
+            )
+            y = max(0, legendOuterHeight - box.border.top)
+            hasInFlowBox = true
+        }
+
         func flushInlineRun() {
             guard !inlineRun.isEmpty else { return }
             let top = y + adjoining.value
@@ -179,6 +231,7 @@ extension Engine {
                     floats: floats,
                     startsBlock: isFirstLine,
                     clamp: clamp,
+                    firstLine: isFirstLine ? activeFirstLine : nil,
                     lines: &lines
                 ) : 0
             if let lines {
@@ -213,6 +266,7 @@ extension Engine {
         }
 
         func visit(_ child: Box, inlineContext: InlineContext? = nil) {
+            if child === renderedLegend { return }
             if child.isOutsideMarker { return }
             if child.outOfFlow {
                 inlineRun.append(.outOfFlow(child, inlineContext))
@@ -223,6 +277,9 @@ extension Engine {
                 blockifyFloat(child)
                 // CSS 2 §10.3.5 sizes a float against the containing block.
                 // Its position depends on the line at its source location.
+                let previousFirstLine = propagatedFirstLine
+                propagatedFirstLine = nil
+                defer { propagatedFirstLine = previousFirstLine }
                 layout(child, width: width, height: height, fitContentWidth: true)
                 inlineRun.append(.float(child))
                 hasInlineFloat = true
@@ -261,7 +318,8 @@ extension Engine {
                 }
                 return
             }
-            if child.display.hasPrefix("inline") || child.node.tag == "#text" {
+            if child.displayKind == .inline || child.displayKind.isInlinePrefixed || child.node.tag == "#text"
+            {
                 inlineRun.append(.box(child, inlineContext))
                 hasInlineContent = true
                 return
@@ -283,17 +341,28 @@ extension Engine {
                 joining: joinsStart ? parent : nil
             )
             let origin: CGPoint
+            let descendsFirstLine =
+                isFirstLine && !hasInFlowBox && !child.isFlex && !child.isGrid
+                && !child.isTable && !child.isReplaced && !child.isMultiColumn
+            let previousFirstLine = propagatedFirstLine
+            propagatedFirstLine = descendsFirstLine ? activeFirstLine : nil
+            defer { propagatedFirstLine = previousFirstLine }
             if context.bottom > placement.top, child.establishesFormattingContext {
                 origin = layoutBesideFloats(child, in: context, height: height, parent: placement)
             } else {
                 layout(child, width: width, height: height, parent: placement)
-                origin = CGPoint(x: child.margin.left, y: placement.top)
+                let x = Self.blockHorizontalOffset(
+                    for: child,
+                    textAlign: box.textAlignKind,
+                    availableWidth: width
+                )
+                origin = CGPoint(x: x, y: placement.top)
             }
             let top = origin.y
             adjoining = joinsStart ? AdjoiningMargins() : placement.start
             let hasClearance = top > y + adjoining.value
             child.frame.origin = origin
-            if !hasClearance, child.frame.height == 0, child.display == "block",
+            if !hasClearance, child.frame.height == 0, child.displayKind == .block,
                 child.lines.isEmpty, !child.establishesFormattingContext
             {
                 // No border, padding, line or clearance separates the margins.
@@ -330,7 +399,7 @@ extension Engine {
             box.overflowExtent.height = max(contentBottom, y)
             return clamped
         }
-        if !hasInFlowBox, inherited != nil, box.extras.height == 0, box.display == "block",
+        if !hasInFlowBox, inherited != nil, box.extras.height == 0, box.displayKind == .block,
             height == nil || height == 0
         {
             parent?.through = adjoining
@@ -520,35 +589,46 @@ extension Engine {
         context.add(FloatRecord(side: side, marginBox: marginBox))
     }
 
-    fileprivate func preparedMargin(of child: Box, available: Double) -> Edges {
+    func preparedMargin(of child: Box, available: Double) -> Edges {
         prepare(child, width: available)
         return child.margin
     }
 
     func floatSide(of box: Box) -> FloatSide? {
-        switch box["float"].lowercased() {
-        case "left", "inline-start": return .left
-        case "right", "inline-end": return .right
+        switch box.floatSideKind {
+        case .left, .inlineStart: return .left
+        case .right, .inlineEnd: return .right
         default: return nil
         }
     }
 
     fileprivate func blockifyFloat(_ box: Box) {
-        switch box.display {
-        case "inline": box.display = "block"
-        case "inline-table": box.display = "table"
-        case "inline-flex": box.display = "flex"
-        case "inline-grid": box.display = "grid"
-        default: break
+        box.blockifyDisplay()
+    }
+
+    func clearMode(of box: Box) -> ClearMode {
+        switch box.clearSideKind {
+        case .left, .inlineStart: return .left
+        case .right, .inlineEnd: return .right
+        case .both: return .both
+        default: return .none
         }
     }
 
-    fileprivate func clearMode(of box: Box) -> ClearMode {
-        switch box["clear"].lowercased() {
-        case "left", "inline-start": return .left
-        case "right", "inline-end": return .right
-        case "both": return .both
-        default: return .none
+    /// HTML §15.3.4: `-webkit-center` and `-webkit-right` align non-auto-margin block children.
+    fileprivate static func blockHorizontalOffset(
+        for child: Box,
+        textAlign: TextAlign,
+        availableWidth: Double
+    ) -> Double {
+        let leftAuto = child["margin-left"] == "auto"
+        let rightAuto = child["margin-right"] == "auto"
+        guard !leftAuto, !rightAuto else { return child.margin.left }
+        let free = max(0, availableWidth - child.frame.width - child.margin.horizontal)
+        switch textAlign {
+        case .webkitCenter: return child.margin.left + (free / 2).layoutUnit()
+        case .webkitRight: return child.margin.left + free
+        default: return child.margin.left
         }
     }
 }

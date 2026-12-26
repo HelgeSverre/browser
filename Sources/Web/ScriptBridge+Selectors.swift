@@ -276,7 +276,9 @@ extension ScriptBridge {
                 guard let matches = documentNames[name], let first = matches.first else {
                     return nil
                 }
-                if let child = matches.first(where: { $0.tag == "iframe" && $0["name"] == name }),
+                if let child = matches.first(where: {
+                    ($0.tag == "iframe" || $0.tag == "frame") && $0["name"] == name
+                }),
                     let identity = frames?.window(of: child)
                 {
                     return try? proxy(for: identity)
@@ -289,7 +291,8 @@ extension ScriptBridge {
 
     private var frameElements: [Node] {
         document.descendants.filter {
-            $0.namespace == .html && ($0.tag == "iframe" || $0.objectRepresentation == .document)
+            $0.namespace == .html
+                && ($0.tag == "iframe" || $0.tag == "frame" || $0.objectRepresentation == .document)
         }
     }
 
@@ -299,7 +302,7 @@ extension ScriptBridge {
         for node in document.descendants where node.namespace == .html {
             let id = node["id"]
             if let id, !id.isEmpty { names[id, default: []].append(node) }
-            if ["embed", "form", "iframe", "img", "object"].contains(node.tag),
+            if ["embed", "form", "frame", "iframe", "img", "object"].contains(node.tag),
                 let name = node["name"], !name.isEmpty, name != id
             {
                 names[name, default: []].append(node)

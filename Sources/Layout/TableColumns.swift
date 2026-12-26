@@ -99,9 +99,11 @@ extension Box {
 
     /// CSS 2.2 §17.5.2. Fixed layout needs a table width that does not come from its content.
     var usesFixedTableLayout: Bool {
-        guard self["table-layout"].lowercased() == "fixed" else { return false }
+        guard tableLayoutKind == .fixed else { return false }
         let width = self["width"].lowercased()
-        return width.isEmpty ? tableSize("width", basis: 0) != nil : width != "auto" && width != "max-content"
+        return width.isEmpty
+            ? tableSize("width", basis: 0) != nil
+            : width != "auto" && IntrinsicSizeKeyword(width) != .maxContent
     }
 
     /// The length or percentage that sizes a part of a table. Without a declaration, the HTML
@@ -236,7 +238,7 @@ extension Engine {
                     for index in slot.columns where open[index] {
                         columns[index].percentage = percentage / count
                         // Other engines leave the insets out for a spanning cell.
-                        if slot.columnSpan == 1, slot.cell["box-sizing"] != "border-box" {
+                        if slot.columnSpan == 1, !slot.cell.boxSizingKind.isBorderBox {
                             columns[index].percentageInset = slot.cell.extras.width
                         }
                     }
@@ -268,7 +270,7 @@ extension Engine {
 
         // CSS Tables 3 §3.8.3. Spread what a spanning cell needs beyond its columns.
         let spanning = grid.slots.filter { $0.columnSpan > 1 }
-        for slot in spanning.sorted(by: { $0.columnSpan < $1.columnSpan }) {
+        for slot in spanning.sorted(by: { ($0.columnSpan, $0.column) < ($1.columnSpan, $1.column) }) {
             let cell = measureCell(slot.cell, basis: basis)
             let range = slot.columns
             if let percentage = cell.percentage {

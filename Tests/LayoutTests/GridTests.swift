@@ -2,6 +2,7 @@ import CSS
 import CoreGraphics
 import DOM
 import Foundation
+import Graphics
 import HTML
 import Testing
 
@@ -1510,6 +1511,844 @@ struct GridTests {
         #expect(measure("minmax(0, max-content)", constraint: .maxContent) == 80)
         #expect(measure("minmax(max-content, min-content)", constraint: .minContent) == 80)
         #expect(measure("minmax(max-content, min-content)", constraint: .maxContent) == 80)
+    }
+
+    @Test(
+        "Named grid lines handle multi-name brackets, repeat(), occurrences, spans, and implicit area edges"
+    )
+    func namedGridLinesAndSpans() {
+        let engine = makeEngine()
+        let grid = box(
+            "div",
+            style: [
+                "display": "grid",
+                "grid-template-columns": "[outer main-start] 20px repeat(2, [mid nav] 30px [end]) [main-end]",
+                "grid-template-rows": "[top] 15px [bottom]",
+            ],
+            engine: engine
+        )
+        let a = box(
+            "div",
+            style: ["grid-column": "main-start / main-end", "grid-row": "top / bottom"],
+            engine: engine,
+            parent: grid
+        )
+        let b = box(
+            "div",
+            style: ["grid-column": "nav 2 / end 2", "grid-row": "1"],
+            engine: engine,
+            parent: grid
+        )
+        let c = box(
+            "div",
+            style: ["grid-column": "1 / span 2 nav", "grid-row": "1"],
+            engine: engine,
+            parent: grid
+        )
+        let d = box("div", style: ["grid-column": "main", "grid-row": "1"], engine: engine, parent: grid)
+        let e = box(
+            "div",
+            style: ["grid-column": "-1 mid / main-end", "grid-row": "1"],
+            engine: engine,
+            parent: grid
+        )
+        let f = box(
+            "div",
+            style: ["grid-column": "span nav / -1", "grid-row": "1"],
+            engine: engine,
+            parent: grid
+        )
+        grid.children = [a, b, c, d, e, f]
+        _ = engine.grid(grid, width: 200, height: nil)
+
+        // Tracks: col 0 = 20px [outer main-start], col 1 = 30px [mid nav], col 2 = 30px [end mid nav], end line = [end main-end]
+        #expect(a.frame.minX == 0 && a.frame.width == 80 && a.frame.height == 15)
+        #expect(b.frame.minX == 50 && b.frame.width == 30)
+        #expect(c.frame.minX == 0 && c.frame.width == 50)
+        #expect(d.frame.minX == 0 && d.frame.width == 80)
+        #expect(e.frame.minX == 50 && e.frame.width == 30)
+        #expect(f.frame.minX == 50 && f.frame.width == 30)
+    }
+
+    @Test("Multi-track grid-auto-columns and grid-auto-rows cycle in both positive and negative indices")
+    func multiTrackImplicitGrids() {
+        let engine = makeEngine()
+        let grid = box(
+            "div",
+            style: [
+                "display": "grid",
+                "grid-template-columns": "50px",
+                "grid-auto-columns": "10px 20px 30px",
+                "grid-auto-rows": "12px 24px",
+            ],
+            engine: engine
+        )
+        // Explicit col 0 (line 1..2) = 50px; negative implicit cols cycle backward from 30px:
+        // line -1 = 1, -2 = 0 (50px), -3 = -1 (30px), -4 = -2 (20px), -5 = -3 (10px).
+        let neg1 = box(
+            "div",
+            style: ["grid-column": "-2 / -1", "grid-row": "1"],
+            engine: engine,
+            parent: grid
+        )
+        let neg2 = box(
+            "div",
+            style: ["grid-column": "-3 / -2", "grid-row": "1"],
+            engine: engine,
+            parent: grid
+        )
+        let neg3 = box(
+            "div",
+            style: ["grid-column": "-4 / -3", "grid-row": "1"],
+            engine: engine,
+            parent: grid
+        )
+        let neg4 = box(
+            "div",
+            style: ["grid-column": "-5 / -4", "grid-row": "1"],
+            engine: engine,
+            parent: grid
+        )
+        let exp = box("div", style: ["grid-column": "1 / 2", "grid-row": "1"], engine: engine, parent: grid)
+        let pos1 = box("div", style: ["grid-column": "2 / 3", "grid-row": "2"], engine: engine, parent: grid)
+        let pos2 = box("div", style: ["grid-column": "3 / 4", "grid-row": "3"], engine: engine, parent: grid)
+        let pos3 = box("div", style: ["grid-column": "4 / 5", "grid-row": "4"], engine: engine, parent: grid)
+        grid.children = [neg1, neg2, neg3, neg4, exp, pos1, pos2, pos3]
+        _ = engine.grid(grid, width: 400, height: nil)
+
+        #expect(neg1.frame.width == 50)
+        #expect(neg2.frame.width == 30)
+        #expect(neg3.frame.width == 20)
+        #expect(neg4.frame.width == 10)
+        #expect(exp.frame.width == 50)
+        #expect(pos1.frame.width == 10 && pos1.frame.height == 24)
+        #expect(pos2.frame.width == 20 && pos2.frame.height == 12)
+        #expect(pos3.frame.width == 30 && pos3.frame.height == 24)
+    }
+
+    @Test func gridAutoMarginsAbsorbFreeSpaceAndSuppressStretch() throws {
+        let document = HTMLParser.parse(
+            """
+            <!DOCTYPE html>
+            <html><body>
+              <div id="grid">
+                <div id="center"></div>
+                <div id="end-x"></div>
+                <div id="end-y"></div>
+                <div id="auto-size">hi</div>
+                <div id="overflow"></div>
+              </div>
+            </body></html>
+            """
+        )
+        let css = """
+            body { margin: 0; }
+            #grid { display: grid; grid-template-columns: repeat(5, 100px); grid-auto-rows: 80px; }
+            #center { width: 40px; height: 20px; margin: auto; justify-self: start; align-self: start; }
+            #end-x { width: 40px; height: 20px; margin-left: auto; margin-right: 10px; justify-self: start; }
+            #end-y { width: 40px; height: 20px; margin-top: auto; margin-bottom: 5px; align-self: start; }
+            #auto-size { margin: auto; }
+            #overflow { width: 130px; height: 90px; margin: auto; }
+            """
+        let result = LayoutEngine.render(document, css: css, viewport: CGSize(width: 600, height: 200))
+        func frame(_ id: String) throws -> CGRect {
+            let node = try #require(document.descendants.first { $0["id"] == id })
+            return try #require(result.frames[ObjectIdentifier(node)])
+        }
+
+        // Dual-axis auto margins center inside (0, 0, 100, 80), beating justify-self/align-self: start.
+        #expect(try frame("center") == CGRect(x: 30, y: 30, width: 40, height: 20))
+        // Single-side margin-left: auto pushes against margin-right: 10px in cell (100, 0, 100, 80).
+        #expect(try frame("end-x") == CGRect(x: 150, y: 0, width: 40, height: 20))
+        // Single-side margin-top: auto pushes against margin-bottom: 5px in cell (200, 0, 100, 80).
+        #expect(try frame("end-y") == CGRect(x: 200, y: 55, width: 40, height: 20))
+        // Auto margins suppress stretch on both axes when width/height are auto.
+        let autoSized = try frame("auto-size")
+        #expect(autoSized.width < 100 && autoSized.height < 80)
+        #expect(abs((autoSized.minX - 300) - (400 - autoSized.maxX)) <= 1)
+        #expect(abs(autoSized.minY - (80 - autoSized.maxY)) <= 1)
+        // Negative free space collapses auto margins to 0 without shifting negative.
+        #expect(try frame("overflow") == CGRect(x: 400, y: 0, width: 130, height: 90))
+    }
+
+    @Test("baseline and last baseline align grid items, grow auto rows, and fall back on inline axis")
+    func gridBaselineAndLastBaselineAlignment() throws {
+        func textY(_ text: String, in commands: [DrawCommand]) -> Double? {
+            for command in commands {
+                if case .text(let value, _, _, let origin, _) = command, value == text {
+                    return Double(origin.y)
+                }
+            }
+            return nil
+        }
+
+        let document = HTMLParser.parse(
+            """
+            <!DOCTYPE html><body>
+              <div id="first">
+                <div id="a">Small</div>
+                <div id="b">Tall</div>
+              </div>
+              <div id="last">
+                <div id="c">One<br>Two</div>
+                <div id="d">End</div>
+              </div>
+              <div id="inline"><div id="e">Right</div></div>
+            </body>
+            """
+        )
+        let css = """
+            body { margin: 0; font: 16px/20px Times; }
+            #first { display: grid; grid-template-columns: 100px 100px; align-items: first baseline; }
+            #a { font-size: 14px; padding-top: 24px; }
+            #b { font-size: 30px; line-height: 40px; }
+            #last { display: grid; grid-template-columns: 100px 100px; grid-template-rows: 90px; align-items: last baseline; }
+            #c { line-height: 20px; }
+            #d { line-height: 20px; padding-bottom: 16px; }
+            #inline { display: grid; grid-template-columns: 200px; justify-items: last baseline; }
+            #e { width: 50px; height: 20px; }
+            """
+        let result = LayoutEngine.render(document, css: css, viewport: CGSize(width: 400, height: 300))
+        func frame(_ id: String) throws -> CGRect {
+            let node = try #require(document.descendants.first { $0["id"] == id })
+            return try #require(result.frames[ObjectIdentifier(node)])
+        }
+
+        // First-baseline items share one text baseline, and the auto row grows to contain both boxes.
+        let smallY = try #require(textY("Small", in: result.displayList.commands))
+        let tallY = try #require(textY("Tall", in: result.displayList.commands))
+        #expect(abs(smallY - tallY) < 0.5)
+        let firstFrame = try frame("first")
+        let bFrame = try frame("b")
+        #expect(firstFrame.height >= bFrame.maxY - firstFrame.minY - 0.5)
+
+        // Last-baseline items align the bottom text baseline ("Two") with "End" inside the 90px row.
+        let twoY = try #require(textY("Two", in: result.displayList.commands))
+        let endY = try #require(textY("End", in: result.displayList.commands))
+        #expect(abs(twoY - endY) < 0.5)
+        let dFrame = try frame("d")
+        let lastFrame = try frame("last")
+        #expect(abs(dFrame.maxY - lastFrame.maxY) < 0.5)
+
+        // In horizontal-tb, inline-axis `justify-items: last baseline` falls back to `end`.
+        #expect(try frame("e").maxX == 200)
+    }
+
+    @Test("Absolutely positioned grid children use their grid area as containing block")
+    func gridAbsoluteContainingBlock() throws {
+        let document = HTMLParser.parse(
+            """
+            <!DOCTYPE html><body>
+              <div id="grid">
+                <div id="col2"></div>
+                <div id="pct"></div>
+                <div id="span"></div>
+                <div id="named"></div>
+                <div id="auto-start"></div>
+                <div id="auto-end"></div>
+                <div id="auto-both"></div>
+                <div id="missing-line"></div>
+                <div id="oob-line"></div>
+                <div id="unanchored-span"></div>
+                <div id="reversed"></div>
+                <div id="equal"></div>
+                <div id="static-align"></div>
+                <div id="auto-margin"></div>
+                <div id="fixed"></div>
+              </div>
+              <div id="transformed">
+                <div id="fixed-in-cb"></div>
+              </div>
+              <div id="rtl">
+                <div id="rtl-static"></div>
+              </div>
+            </body>
+            """
+        )
+        let css = """
+            body { margin: 0; }
+            #grid {
+              position: relative;
+              display: grid;
+              grid-template-columns: [a] 50px [b] 100px [c] 80px [d];
+              grid-template-rows: 40px 60px;
+              column-gap: 10px;
+              row-gap: 20px;
+              padding: 15px 25px;
+              width: 250px;
+              height: 120px;
+            }
+            #grid > div { position: absolute; }
+            #col2 { grid-column: 2 / 3; grid-row: 1 / 2; inset: 0; }
+            #pct { grid-column: 2 / 3; grid-row: 2 / 3; left: 10px; top: 5px; width: 50%; height: 50%; }
+            #span { grid-column: 1 / span 2; grid-row: 1 / 3; inset: 0; }
+            #named { grid-column: b / d; grid-row: 2 / 3; inset: 0; }
+            #auto-start { grid-column: auto / 2; grid-row: 1 / 2; inset: 0; }
+            #auto-end { grid-column: 3 / auto; grid-row: 2 / auto; inset: 0; }
+            #auto-both { grid-column: auto / auto; grid-row: auto / auto; inset: 0; }
+            #missing-line { grid-column: nope / 3; grid-row: 1 / 2; inset: 0; }
+            #oob-line { grid-column: 2 / 9; grid-row: 1 / 2; inset: 0; }
+            #unanchored-span { grid-column: span 2 / auto; grid-row: 1 / 2; inset: 0; }
+            #reversed { grid-column: 3 / 1; grid-row: 1 / 2; inset: 0; }
+            #equal { grid-column: 2 / 2; grid-row: 1 / 2; inset: 0; }
+            #static-align {
+              grid-column: 2 / 3;
+              grid-row: 2 / 3;
+              width: 30px;
+              height: 20px;
+              justify-self: end;
+              align-self: center;
+            }
+            #auto-margin {
+              grid-column: 2 / 3;
+              grid-row: 1 / 2;
+              inset: 0;
+              width: 40px;
+              height: 20px;
+              margin: auto;
+            }
+            #grid > #fixed { position: fixed; grid-column: 2 / 3; grid-row: 2 / 3; left: 4px; top: 6px; width: 10px; height: 10px; }
+            #transformed {
+              display: grid;
+              transform: translate(0);
+              grid-template-columns: 100px 100px;
+              grid-template-rows: 50px 50px;
+              width: 200px;
+              height: 100px;
+            }
+            #fixed-in-cb {
+              position: fixed;
+              grid-column: 2 / 3;
+              grid-row: 2 / 3;
+              left: 5px;
+              top: 7px;
+              width: 10px;
+              height: 10px;
+            }
+            #rtl {
+              position: relative;
+              direction: rtl;
+              display: grid;
+              grid-template-columns: 100px 120px;
+              grid-template-rows: 40px;
+              width: 220px;
+              height: 40px;
+            }
+            #rtl-static {
+              position: absolute;
+              grid-column: 2 / 3;
+              grid-row: 1 / 2;
+              width: 20px;
+              height: 10px;
+              justify-self: end;
+            }
+            """
+        let result = LayoutEngine.render(document, css: css, viewport: CGSize(width: 400, height: 300))
+        func frame(_ id: String) throws -> CGRect {
+            let node = try #require(document.descendants.first { $0["id"] == id })
+            return try #require(result.frames[ObjectIdentifier(node)])
+        }
+
+        // Content origin is (25, 15). Columns: [25..75], [85..185], [195..275]. Rows: [15..55], [75..135].
+        // Padding box is (0, 0, 300, 150).
+        #expect(try frame("col2") == CGRect(x: 85, y: 15, width: 100, height: 40))
+        #expect(try frame("pct") == CGRect(x: 95, y: 80, width: 50, height: 30))
+        #expect(try frame("span") == CGRect(x: 25, y: 15, width: 160, height: 120))
+        #expect(try frame("named") == CGRect(x: 85, y: 75, width: 190, height: 60))
+        #expect(try frame("auto-start") == CGRect(x: 0, y: 15, width: 75, height: 40))
+        #expect(try frame("auto-end") == CGRect(x: 195, y: 75, width: 105, height: 75))
+        #expect(try frame("auto-both") == CGRect(x: 0, y: 0, width: 300, height: 150))
+        #expect(try frame("missing-line") == CGRect(x: 0, y: 15, width: 185, height: 40))
+        #expect(try frame("oob-line") == CGRect(x: 85, y: 15, width: 215, height: 40))
+        #expect(try frame("unanchored-span") == CGRect(x: 0, y: 15, width: 300, height: 40))
+        #expect(try frame("reversed") == CGRect(x: 25, y: 15, width: 160, height: 40))
+        #expect(try frame("equal") == CGRect(x: 85, y: 15, width: 215, height: 40))
+        #expect(try frame("static-align") == CGRect(x: 155, y: 95, width: 30, height: 20))
+        #expect(try frame("auto-margin") == CGRect(x: 115, y: 25, width: 40, height: 20))
+        #expect(try frame("fixed") == CGRect(x: 4, y: 6, width: 10, height: 10))
+        let transformed = try frame("transformed")
+        #expect(
+            try frame("fixed-in-cb")
+                == CGRect(x: transformed.minX + 5, y: transformed.minY + 7, width: 10, height: 10)
+        )
+        let rtl = try frame("rtl")
+        #expect(try frame("rtl-static") == CGRect(x: rtl.minX + 100, y: rtl.minY, width: 20, height: 10))
+    }
+
+    @Test("column and row subgrids inherit parent track sizes and gaps")
+    func subgridColumnsRowsAndBothAxes() throws {
+        let document = HTMLParser.parse(
+            """
+            <main id="parent">
+              <section id="col-sub">
+                <div id="c1"></div><div id="c2"></div><div id="c3"></div>
+              </section>
+              <section id="row-sub">
+                <div id="r1"></div><div id="r2"></div>
+              </section>
+              <section id="both-sub">
+                <div id="b1"></div><div id="b2"></div><div id="b3"></div><div id="b4"></div><div id="b5"></div>
+              </section>
+            </main>
+            """
+        )
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body { margin: 0 }
+                #parent {
+                  display: grid;
+                  grid-template-columns: 60px 100px 80px;
+                  grid-template-rows: 30px 50px 40px;
+                  column-gap: 10px;
+                  row-gap: 8px;
+                }
+                #col-sub {
+                  display: grid;
+                  grid-column: 1 / 4;
+                  grid-row: 1;
+                  grid-template-columns: subgrid;
+                }
+                #row-sub {
+                  display: grid;
+                  grid-column: 2;
+                  grid-row: 2 / 4;
+                  grid-template-rows: subgrid;
+                  grid-template-columns: 100px;
+                }
+                #both-sub {
+                  display: grid;
+                  grid-column: 1 / 3;
+                  grid-row: 2 / 4;
+                  grid-template-columns: subgrid;
+                  grid-template-rows: subgrid;
+                }
+                #b5 { grid-column: 5; grid-row: 5 }
+                """,
+            viewport: CGSize(width: 400, height: 300)
+        )
+        func frame(_ id: String) throws -> CGRect {
+            let node = try #require(document.descendants.first { $0["id"] == id })
+            return try #require(result.frames[ObjectIdentifier(node)])
+        }
+
+        // Column subgrid inherits [60, 100, 80] and column-gap 10.
+        #expect(try frame("c1") == CGRect(x: 0, y: 0, width: 60, height: 30))
+        #expect(try frame("c2") == CGRect(x: 70, y: 0, width: 100, height: 30))
+        #expect(try frame("c3") == CGRect(x: 180, y: 0, width: 80, height: 30))
+
+        // Row subgrid inherits [50, 40] and row-gap 8 (starting at y = 30 + 8 = 38).
+        #expect(try frame("r1") == CGRect(x: 70, y: 38, width: 100, height: 50))
+        #expect(try frame("r2") == CGRect(x: 70, y: 96, width: 100, height: 40))
+
+        // Both-axis subgrid inherits [60, 100] x [50, 40]. Explicit b5 clamps to the last track
+        // (1, 1) during definite placement before auto-placed b4 clamps into the last row (0, 1).
+        #expect(try frame("b1") == CGRect(x: 0, y: 38, width: 60, height: 50))
+        #expect(try frame("b2") == CGRect(x: 70, y: 38, width: 100, height: 50))
+        #expect(try frame("b3") == CGRect(x: 0, y: 96, width: 60, height: 40))
+        #expect(try frame("b4") == CGRect(x: 0, y: 96, width: 60, height: 40))
+        #expect(try frame("b5") == CGRect(x: 70, y: 96, width: 100, height: 40))
+    }
+
+    @Test("subgrid children contribute intrinsic sizes to parent auto tracks")
+    func subgridIntrinsicParentTrackSizing() throws {
+        let document = HTMLParser.parse(
+            """
+            <main id="parent">
+              <div id="direct-a"></div>
+              <div id="direct-b"></div>
+              <section id="sub">
+                <div id="s1"></div>
+                <div id="s2"></div>
+              </section>
+            </main>
+            """
+        )
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body { margin: 0 }
+                #parent {
+                  display: grid;
+                  grid-template-columns: auto auto;
+                  grid-template-rows: auto auto;
+                  column-gap: 10px;
+                  row-gap: 6px;
+                  justify-content: start;
+                }
+                #direct-a { width: 40px; height: 20px }
+                #direct-b { width: 30px; height: 20px }
+                #sub {
+                  display: grid;
+                  grid-column: 1 / 3;
+                  grid-row: 1 / 3;
+                  grid-template-columns: subgrid;
+                  grid-template-rows: subgrid;
+                  padding-left: 12px;
+                  padding-top: 8px;
+                }
+                #s1 { width: 80px; height: 25px }
+                #s2 { width: 110px; height: 45px; grid-column: 2; grid-row: 2 }
+                """,
+            viewport: CGSize(width: 400, height: 300)
+        )
+        func frame(_ id: String) throws -> CGRect {
+            let node = try #require(document.descendants.first { $0["id"] == id })
+            return try #require(result.frames[ObjectIdentifier(node)])
+        }
+
+        // Column 1 = max(40, 80 + 12) = 92; column 2 = max(30, 110) = 110.
+        // Row 1 = max(20, 25 + 8) = 33; row 2 = max(0, 45) = 45.
+        #expect(try frame("direct-a").width == 40)
+        #expect(try frame("direct-b").minX == 102)
+        #expect(try frame("s1") == CGRect(x: 12, y: 8, width: 80, height: 25))
+        #expect(try frame("s2") == CGRect(x: 102, y: 39, width: 110, height: 45))
+    }
+
+    @Test("subgrid gap overrides and outer border/padding align inner tracks with parent")
+    func subgridGapOverrideAndOuterEdges() throws {
+        let document = HTMLParser.parse(
+            """
+            <main id="parent">
+              <section id="wider-gap">
+                <div id="w1"></div><div id="w2"></div><div id="w3"></div>
+              </section>
+              <section id="zero-gap">
+                <div id="z1"></div><div id="z2"></div>
+              </section>
+              <section id="padded">
+                <div id="p1"></div><div id="p2"></div>
+              </section>
+            </main>
+            """
+        )
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body { margin: 0 }
+                #parent {
+                  display: grid;
+                  grid-template-columns: 100px 100px 100px;
+                  grid-template-rows: 20px 20px 20px;
+                  column-gap: 10px;
+                }
+                #wider-gap {
+                  display: grid;
+                  grid-column: 1 / 4;
+                  grid-row: 1;
+                  grid-template-columns: subgrid;
+                  column-gap: 20px;
+                }
+                #zero-gap {
+                  display: grid;
+                  grid-column: 1 / 3;
+                  grid-row: 2;
+                  grid-template-columns: subgrid;
+                  column-gap: 0px;
+                }
+                #padded {
+                  display: grid;
+                  grid-column: 1 / 3;
+                  grid-row: 3;
+                  grid-template-columns: subgrid;
+                  margin-left: 5px;
+                  border-left: 3px solid black;
+                  padding-left: 12px;
+                  padding-right: 15px;
+                  border-right: 5px solid black;
+                }
+                """,
+            viewport: CGSize(width: 400, height: 200)
+        )
+        func frame(_ id: String) throws -> CGRect {
+            let node = try #require(document.descendants.first { $0["id"] == id })
+            return try #require(result.frames[ObjectIdentifier(node)])
+        }
+
+        // deltaGap = +10 -> half = 5 -> tracks [95, 90, 95] with gap 20 (centers at 105 and 215).
+        #expect(try frame("w1") == CGRect(x: 0, y: 0, width: 95, height: 20))
+        #expect(try frame("w2") == CGRect(x: 115, y: 0, width: 90, height: 20))
+        #expect(try frame("w3") == CGRect(x: 225, y: 0, width: 95, height: 20))
+
+        // deltaGap = -10 -> half = -5 -> tracks [105, 105] with gap 0.
+        #expect(try frame("z1") == CGRect(x: 0, y: 20, width: 105, height: 20))
+        #expect(try frame("z2") == CGRect(x: 105, y: 20, width: 105, height: 20))
+
+        // startMBP = 5 + 3 + 12 = 20, endMBP = 15 + 5 = 20 -> tracks [80, 80] with inherited gap 10.
+        #expect(try frame("p1") == CGRect(x: 20, y: 40, width: 80, height: 20))
+        #expect(try frame("p2") == CGRect(x: 110, y: 40, width: 80, height: 20))
+    }
+
+    @Test("subgrid merges parent line names, local line names, fixed repeat, and serializes resolved tracks")
+    func subgridMergedLineNamesAndSerialization() {
+        let engine = makeEngine()
+        let parent = box(
+            "div",
+            style: [
+                "display": "grid",
+                "grid-template-columns": "[outer-start] 80px [mid] 100px [col-end] 60px [outer-end]",
+                "grid-template-rows": "[r-top] 30px [r-mid] 50px [r-end]",
+                "column-gap": "10px",
+                "row-gap": "4px",
+            ],
+            engine: engine
+        )
+        let sub = box(
+            "div",
+            style: [
+                "display": "grid",
+                "grid-column": "1 / 4",
+                "grid-row": "1 / 3",
+                "grid-template-columns": "subgrid [sub-a] repeat(2, [rep]) [sub-end]",
+                "grid-template-rows": "subgrid [sr-start] [] [sr-end]",
+                "padding-left": "10px",
+            ],
+            engine: engine,
+            parent: parent
+        )
+        let byParentName = box(
+            "div",
+            style: ["grid-column": "mid / col-end", "grid-row": "sr-start / r-mid"],
+            engine: engine,
+            parent: sub
+        )
+        let byRepeatedName = box(
+            "div",
+            style: ["grid-column": "rep 2 / sub-end", "grid-row": "r-mid / sr-end"],
+            engine: engine,
+            parent: sub
+        )
+        sub.children = [byParentName, byRepeatedName]
+        parent.children = [sub]
+
+        _ = engine.grid(parent, width: 260, height: nil)
+
+        #expect(byParentName.frame.minX == 80)
+        #expect(byParentName.frame.width == 100)
+        #expect(byParentName.frame.minY == 0)
+        #expect(byParentName.frame.height == 30)
+
+        #expect(byRepeatedName.frame.minX == 190)
+        #expect(byRepeatedName.frame.width == 60)
+        #expect(byRepeatedName.frame.minY == 34)
+        #expect(byRepeatedName.frame.height == 50)
+
+        #expect(
+            sub.resolvedGridColumns
+                == "[outer-start sub-a] 70px [mid rep] 100px [col-end rep] 60px [outer-end sub-end]"
+        )
+        #expect(sub.resolvedGridRows == "[r-top sr-start] 30px [r-mid] 50px [r-end sr-end]")
+    }
+
+    @Test("nested subgrids inherit and adjust tracks across multiple levels")
+    func nestedSubgrids() throws {
+        let document = HTMLParser.parse(
+            """
+            <main id="parent">
+              <section id="child">
+                <div id="grand">
+                  <b id="leaf1"></b>
+                  <b id="leaf2"></b>
+                </div>
+              </section>
+            </main>
+            """
+        )
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body { margin: 0 }
+                #parent {
+                  display: grid;
+                  grid-template-columns: 100px 120px;
+                  column-gap: 10px;
+                }
+                #child {
+                  display: grid;
+                  grid-column: 1 / 3;
+                  grid-template-columns: subgrid;
+                  padding-left: 15px;
+                }
+                #grand {
+                  display: grid;
+                  grid-column: 1 / 3;
+                  grid-template-columns: subgrid;
+                  padding-left: 5px;
+                  column-gap: 20px;
+                }
+                #leaf1, #leaf2 { height: 12px }
+                """,
+            viewport: CGSize(width: 300, height: 100)
+        )
+        func frame(_ id: String) throws -> CGRect {
+            let node = try #require(document.descendants.first { $0["id"] == id })
+            return try #require(result.frames[ObjectIdentifier(node)])
+        }
+
+        // child tracks: [85, 120], gap 10.
+        // grand adds padding-left 5 and overrides gap 20 (halfDelta = +5):
+        // tracks: [85 - 5 - 5 = 75, 120 - 5 = 115], gap 20.
+        // Parent coordinates: leaf1 starts at 15 + 5 = 20, width 75 (ends at 95).
+        // leaf2 starts at 95 + 20 = 115, width 115 (ends at 230).
+        #expect(try frame("leaf1") == CGRect(x: 20, y: 0, width: 75, height: 12))
+        #expect(try frame("leaf2") == CGRect(x: 115, y: 0, width: 115, height: 12))
+    }
+
+    @Test("nested subgrid intrinsic sizing accounts for gap overrides and padding at every level")
+    func nestedSubgridIntrinsicSizingWithGapOverride() throws {
+        let document = HTMLParser.parse(
+            """
+            <main id="parent">
+              <section id="child">
+                <div id="grand">
+                  <b id="g1"></b>
+                  <b id="g2"></b>
+                </div>
+              </section>
+            </main>
+            """
+        )
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body { margin: 0 }
+                #parent {
+                  display: grid;
+                  grid-template-columns: auto auto auto;
+                  column-gap: 10px;
+                  justify-content: start;
+                }
+                #child {
+                  display: grid;
+                  grid-column: 1 / 4;
+                  grid-template-columns: subgrid;
+                  column-gap: 20px;
+                  padding-left: 10px;
+                }
+                #grand {
+                  display: grid;
+                  grid-column: 2 / 4;
+                  grid-template-columns: subgrid;
+                  padding-left: 4px;
+                }
+                #g1 { width: 50px; height: 12px }
+                #g2 { width: 60px; height: 12px }
+                """,
+            viewport: CGSize(width: 400, height: 100)
+        )
+        func frame(_ id: String) throws -> CGRect {
+            let node = try #require(document.descendants.first { $0["id"] == id })
+            return try #require(result.frames[ObjectIdentifier(node)])
+        }
+
+        // child halfDelta = (20 - 10) / 2 = +5; grand adds padding-left 4 inside child col 2.
+        // Parent col 1 floor = 10 + 5 = 15.
+        // Parent col 2 = 50 + (5 + 4) + 5 = 64; grand col 1 = 64 - 5 - 4 - 5 = 50.
+        // Parent col 3 = 60 + 5 + 0 = 65; grand col 2 = 65 - 5 = 60.
+        // child col 1 ends at 10, gap 20 shifts child col 2 start to 30, plus grand padding-left 4 = 34.
+        #expect(try frame("g1").width == 50)
+        #expect(try frame("g2").width == 60)
+        #expect(try frame("g2").minX - frame("g1").maxX == 20)
+        #expect(try frame("g1").minX == 34)
+    }
+
+    @Test("subgrid inherits parent named areas and supports auto-fill name repeats")
+    func subgridInheritedAreasAndAutoFillNames() {
+        let engine = makeEngine()
+        let parent = box(
+            "div",
+            style: [
+                "display": "grid",
+                "grid-template-columns": "50px 70px 60px",
+                "grid-template-areas": "\"a b c\"",
+            ],
+            engine: engine
+        )
+        let sub = box(
+            "div",
+            style: [
+                "display": "grid",
+                "grid-column": "1 / 4",
+                "grid-template-columns": "subgrid repeat(auto-fill, [x])",
+            ],
+            engine: engine,
+            parent: parent
+        )
+        let inB = box("div", style: ["grid-column": "b", "height": "10px"], engine: engine, parent: sub)
+        let byAutoFill = box(
+            "div",
+            style: ["grid-column": "x 3 / x 4", "height": "10px"],
+            engine: engine,
+            parent: sub
+        )
+        sub.children = [inB, byAutoFill]
+        parent.children = [sub]
+
+        _ = engine.grid(parent, width: 180, height: nil)
+
+        #expect(inB.frame.minX == 50)
+        #expect(inB.frame.width == 70)
+        #expect(byAutoFill.frame.minX == 120)
+        #expect(byAutoFill.frame.width == 60)
+        #expect(sub.resolvedGridColumns == "[x] 50px [x] 70px [x] 60px [x]")
+    }
+
+    @Test("subgrid falls back to standalone grid under non-grid parent or out-of-flow positioning")
+    func subgridFallbackWithoutParentGridOrOutOfFlow() throws {
+        let engine = makeEngine()
+
+        // Non-grid parent.
+        let standalone = box(
+            "div",
+            style: ["display": "grid", "grid-template-columns": "subgrid"],
+            engine: engine
+        )
+        let s1 = box("div", style: ["height": "10px"], engine: engine, parent: standalone)
+        let s2 = box("div", style: ["height": "15px"], engine: engine, parent: standalone)
+        standalone.children = [s1, s2]
+        _ = engine.grid(standalone, width: 200, height: nil)
+        #expect(s1.frame == CGRect(x: 0, y: 0, width: 200, height: 10))
+        #expect(s2.frame == CGRect(x: 0, y: 10, width: 200, height: 15))
+        #expect(standalone.resolvedGridColumns == "200px")
+
+        // Out-of-flow grid child inside a positioned grid parent.
+        let document = HTMLParser.parse(
+            """
+            <main id="parent">
+              <section id="abs">
+                <div id="a1"></div>
+                <div id="a2"></div>
+              </section>
+            </main>
+            """
+        )
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body { margin: 0 }
+                #parent {
+                  display: grid;
+                  position: relative;
+                  grid-template-columns: 50px 50px;
+                }
+                #abs {
+                  display: grid;
+                  position: absolute;
+                  top: 0;
+                  left: 0;
+                  width: 120px;
+                  grid-template-columns: subgrid;
+                }
+                #a1, #a2 { height: 10px }
+                """,
+            viewport: CGSize(width: 200, height: 100)
+        )
+        func frame(_ id: String) throws -> CGRect {
+            let node = try #require(document.descendants.first { $0["id"] == id })
+            return try #require(result.frames[ObjectIdentifier(node)])
+        }
+        #expect(try frame("a1") == CGRect(x: 0, y: 0, width: 120, height: 10))
+        #expect(try frame("a2") == CGRect(x: 0, y: 10, width: 120, height: 10))
     }
 
     private func makeEngine() -> Engine {

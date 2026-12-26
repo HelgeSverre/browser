@@ -99,17 +99,17 @@ extension Engine {
     }
 }
 
-private final class PaintPass {
-    private let engine: Engine
+final class PaintPass {
+    let engine: Engine
     private let root: Box
-    private let scroll: Double
+    let scroll: Double
     private let candidates: [Node]
-    private let canvas: CGRect
-    private let scale: Double
-    private let embeddedContentProvider: LayoutEngine.EmbeddedContentProvider?
-    private let selection: SelectionPaint?
-    private let controlSelectionPalette: SelectionPalette
-    private let observesGeometry: Bool
+    let canvas: CGRect
+    let scale: Double
+    let embeddedContentProvider: LayoutEngine.EmbeddedContentProvider?
+    let selection: SelectionPaint?
+    let controlSelectionPalette: SelectionPalette
+    let observesGeometry: Bool
     private let html: Box?
     private let canvasSource: Box?
     private let viewportSpace: PaintSpace
@@ -117,28 +117,28 @@ private final class PaintPass {
     private let hasStackSpaceOverride: (() -> Bool)?
     private let reportLowStack: ((String) -> Void)?
     private var reportedLowStack = false
-    private let order: PositionedOrder?
-    private let recording: ScrollSnapshot.Recording?
+    let order: PositionedOrder?
+    let recording: ScrollSnapshot.Recording?
     private let retained: ScrollGeometry?
     private let collecting: Bool
     private let delta: Double
-    private let visible: CGRect
+    let visible: CGRect
     private var bands: [ObjectIdentifier: ScrollGeometry.Band] = [:]
     private var parents: [Box] = []
     private var orderedChildren: [ObjectIdentifier: [Box]] = [:]
 
-    private var result: LayoutResult
-    private var interactions: InteractionGeometry
-    private var observedInline = Set<ObjectIdentifier>()
+    var result: LayoutResult
+    var interactions: InteractionGeometry
+    var observedInline = Set<ObjectIdentifier>()
     private var elidedAtomics = Set<ObjectIdentifier>()
     private var inlineBounds: [ObjectIdentifier: CGRect] = [:]
     private var deferred: [ObjectIdentifier: () -> Void] = [:]
     /// The cells whose backgrounds are below the collapsed borders of their table.
     private var cellsBelowBorders = Set<ObjectIdentifier>()
     /// Parts of the painted lines that wait for the box of their inline stacking context.
-    private var inlineLayers: [ObjectIdentifier: InlineLayer] = [:]
+    var inlineLayers: [ObjectIdentifier: InlineLayer] = [:]
     /// Whether an element filters its backdrop.
-    private var readsBackdrop = false
+    var readsBackdrop = false
     /// The root element, if its effects also apply to the canvas background.
     private let canvasGroup: Box?
 
@@ -223,7 +223,7 @@ private final class PaintPass {
     }
 
     func run(transparent: Bool) -> LayoutResult {
-        if !transparent { result.displayList.commands.append(.fill(canvas, Color(repeating: 1), radius: 0)) }
+        if !transparent { result.displayList.commands.append(.fill(canvas, canvasBaseColor(), radius: 0)) }
         if canvasGroup == nil { paintCanvasBackground() }
         visit(root, at: CGPoint(x: 0, y: -scroll), in: viewportSpace, context: .root(canvas: canvas))
         // CSS Position 4 §Top Layer: paint top-layer boxes and their ::backdrop
@@ -270,6 +270,16 @@ private final class PaintPass {
         return result
     }
 
+    /// CSS Color Adjustment 1 §2.2: the root element's used `color-scheme`
+    /// selects the light or dark system `Canvas` background color.
+    private func canvasBaseColor() -> Color {
+        let schemes = splitWhitespace(html?["color-scheme"] ?? "").map(ColorSchemeKeyword.init)
+        let isDark = schemes.contains(.dark) && (engine.sheet.prefersDark || !schemes.contains(.light))
+        return isDark
+            ? Color(Float(0x12) / 255, Float(0x12) / 255, Float(0x12) / 255, 1)
+            : Color(repeating: 1)
+    }
+
     private func paintCanvasBackground() {
         guard let source = canvasSource, let html else { return }
         // The propagated body background uses the root's positioning box.
@@ -285,241 +295,25 @@ private final class PaintPass {
         )
     }
 
-    private struct ClipState {
-        let hit: HitClip
-        let fixed: HitClip
-        let absolute: HitClip
-        let overflowCommands: [DrawCommand]
-        let absoluteCommands: [DrawCommand]
-        let fixedCommands: [DrawCommand]
-
-        static func root(canvas: CGRect) -> Self {
-            let clip = HitClip(bounds: canvas)
-            return Self(
-                hit: clip,
-                fixed: clip,
-                absolute: clip,
-                overflowCommands: [],
-                absoluteCommands: [],
-                fixedCommands: []
-            )
-        }
-
-        /// The clips of the in-flow children of a box. CSS 2.1 §11.1.1: overflow clips a positioned
-        /// descendant only when its containing block is at or inside the clipping box.
-        func inside(
-            _ box: Box,
-            containsFixed: Bool,
-            content: HitClip,
-            commands: [DrawCommand],
-            path: BoxClip?,
-            restartsOrder: Bool
-        ) -> Self {
-            let containsAbsolute = containsFixed || box.positioning != .static
-            return Self(
-                hit: content,
-                fixed: containsFixed
-                    ? content : fixed.intersecting(path),
-                absolute: containsAbsolute ? content : absolute,
-                overflowCommands: commands,
-                absoluteCommands: containsAbsolute ? commands : restartsOrder ? [] : absoluteCommands,
-                fixedCommands: containsFixed ? commands : restartsOrder ? [] : fixedCommands
-            )
-        }
-
-        /// The clips of a child, which belong to its containing block.
-        func applying(to child: Box) -> Self {
-            guard child.outOfFlow else { return self }
-            let isFixed = child.positioning == .fixed
-            let clip = isFixed ? fixed : absolute
-            let commands = isFixed ? fixedCommands : absoluteCommands
-            return Self(
-                hit: clip,
-                fixed: fixed,
-                absolute: clip,
-                overflowCommands: commands,
-                absoluteCommands: commands,
-                fixedCommands: fixedCommands
-            )
-        }
-    }
-
-    private struct Transform3DState {
-        struct Step {
-            let ownPlaneHidden: Bool
-            let ownHitBase: HitClip
-            let planeTransform: Transform3D
-            let planeClipDepth: Int
-            let opens3DContext: Bool
-            let clears3DPlaneOnExit: Bool
-            let childState: Transform3DState
-        }
-
-        let parentPerspective: Transform3D?
-        let inTransform: Bool
-        let in3DContext: Bool
-        let accumulated: Transform3D
-        let outerClip: HitClip?
-        let planeHidesBackface: Bool
-        let skipHits: Bool
-
-        static let root = Self(
-            parentPerspective: nil,
-            inTransform: false,
-            in3DContext: false,
-            accumulated: .identity,
-            outerClip: nil,
-            planeHidesBackface: false,
-            skipHits: false
-        )
-
-        func entering(
-            effects: GroupEffects?,
-            boxTransform: Transform3D,
-            inheritedClip: HitClip,
-            childPerspective: Transform3D?
-        ) -> Step {
-            let childInTransform =
-                inTransform || effects?.transform.isIdentity == false || effects?.transformEffect != nil
-                || effects?.preserves3D == true || effects?.hasSpatialFilters == true
-            let childIn3DContext = effects.map(\.preserves3D) ?? in3DContext
-
-            func isHidden(_ hidesBackface: Bool, _ transform: Transform3D) -> Bool {
-                skipHits || (hidesBackface && transform.facesBackward)
-                    || (!transform.isIdentity && transform.isSingular)
-            }
-
-            if !in3DContext && effects?.preserves3D != true {
-                let ownPlaneHidden = isHidden(effects?.hidesBackface == true, boxTransform)
-                let ownHitBase =
-                    boxTransform.isIdentity ? inheritedClip : inheritedClip.transformed(by: boxTransform)
-                return Step(
-                    ownPlaneHidden: ownPlaneHidden,
-                    ownHitBase: ownHitBase,
-                    planeTransform: boxTransform,
-                    planeClipDepth: ownHitBase.transformDepth,
-                    opens3DContext: false,
-                    clears3DPlaneOnExit: false,
-                    childState: Transform3DState(
-                        parentPerspective: childPerspective,
-                        inTransform: childInTransform,
-                        in3DContext: childIn3DContext,
-                        accumulated: .identity,
-                        outerClip: nil,
-                        planeHidesBackface: false,
-                        skipHits: ownPlaneHidden
-                    )
-                )
-            }
-            if !in3DContext && effects?.preserves3D == true {
-                let nextAccumulated = boxTransform
-                let nextOuterClip = inheritedClip
-                let ownPlaneHidden = isHidden(effects?.hidesBackface == true, nextAccumulated)
-                let ownHitBase =
-                    nextAccumulated.isIdentity
-                    ? nextOuterClip : nextOuterClip.transformed(by: nextAccumulated)
-                return Step(
-                    ownPlaneHidden: ownPlaneHidden,
-                    ownHitBase: ownHitBase,
-                    planeTransform: nextAccumulated,
-                    planeClipDepth: ownHitBase.transformDepth,
-                    opens3DContext: !skipHits,
-                    clears3DPlaneOnExit: false,
-                    childState: Transform3DState(
-                        parentPerspective: childPerspective,
-                        inTransform: childInTransform,
-                        in3DContext: childIn3DContext,
-                        accumulated: nextAccumulated,
-                        outerClip: nextOuterClip,
-                        planeHidesBackface: effects?.hidesBackface == true,
-                        skipHits: skipHits
-                    )
-                )
-            }
-            if effects == nil {
-                let nextAccumulated = accumulated
-                let nextOuterClip = outerClip ?? inheritedClip
-                let ownPlaneHidden = isHidden(planeHidesBackface, nextAccumulated)
-                return Step(
-                    ownPlaneHidden: ownPlaneHidden,
-                    ownHitBase: inheritedClip,
-                    planeTransform: nextAccumulated,
-                    planeClipDepth: nextOuterClip.transformDepth + (nextAccumulated.isIdentity ? 0 : 1),
-                    opens3DContext: false,
-                    clears3DPlaneOnExit: false,
-                    childState: Transform3DState(
-                        parentPerspective: childPerspective,
-                        inTransform: childInTransform,
-                        in3DContext: childIn3DContext,
-                        accumulated: nextAccumulated,
-                        outerClip: nextOuterClip,
-                        planeHidesBackface: planeHidesBackface,
-                        skipHits: skipHits
-                    )
-                )
-            }
-            let nextAccumulated = accumulated.concatenating(boxTransform)
-            let nextOuterClip = outerClip ?? inheritedClip
-            let ownPlaneHidden = isHidden(effects?.hidesBackface == true, nextAccumulated)
-            let ownHitBase =
-                nextAccumulated.isIdentity
-                ? nextOuterClip : nextOuterClip.transformed(by: nextAccumulated)
-            if effects?.preserves3D == true {
-                return Step(
-                    ownPlaneHidden: ownPlaneHidden,
-                    ownHitBase: ownHitBase,
-                    planeTransform: nextAccumulated,
-                    planeClipDepth: ownHitBase.transformDepth,
-                    opens3DContext: false,
-                    clears3DPlaneOnExit: !skipHits,
-                    childState: Transform3DState(
-                        parentPerspective: childPerspective,
-                        inTransform: childInTransform,
-                        in3DContext: childIn3DContext,
-                        accumulated: nextAccumulated,
-                        outerClip: nextOuterClip,
-                        planeHidesBackface: effects?.hidesBackface == true,
-                        skipHits: skipHits
-                    )
-                )
-            }
-            return Step(
-                ownPlaneHidden: ownPlaneHidden,
-                ownHitBase: ownHitBase,
-                planeTransform: nextAccumulated,
-                planeClipDepth: ownHitBase.transformDepth,
-                opens3DContext: false,
-                clears3DPlaneOnExit: !skipHits,
-                childState: Transform3DState(
-                    parentPerspective: childPerspective,
-                    inTransform: childInTransform,
-                    in3DContext: childIn3DContext,
-                    accumulated: .identity,
-                    outerClip: nil,
-                    planeHidesBackface: false,
-                    skipHits: ownPlaneHidden
-                )
-            )
-        }
-    }
-
     private final class VisitContext {
         let clips: ClipState
         let transform3D: Transform3DState
         let observationParent: ObjectIdentifier?
         let enclosingPort: ScrollPort?
-        let inheritedVisibility: String
+        let inheritedVisibility: Visibility
         let ancestorTextVisible: Bool
         let flow: FlowPaint?
+        let fixedBackgroundArea: CGRect?
 
         init(
             clips: ClipState,
             transform3D: Transform3DState,
             observationParent: ObjectIdentifier?,
             enclosingPort: ScrollPort?,
-            inheritedVisibility: String,
+            inheritedVisibility: Visibility,
             ancestorTextVisible: Bool,
-            flow: FlowPaint?
+            flow: FlowPaint?,
+            fixedBackgroundArea: CGRect? = nil
         ) {
             self.clips = clips
             self.transform3D = transform3D
@@ -528,6 +322,7 @@ private final class PaintPass {
             self.inheritedVisibility = inheritedVisibility
             self.ancestorTextVisible = ancestorTextVisible
             self.flow = flow
+            self.fixedBackgroundArea = fixedBackgroundArea
         }
 
         static func root(canvas: CGRect) -> VisitContext {
@@ -536,7 +331,7 @@ private final class PaintPass {
                 transform3D: .root,
                 observationParent: nil,
                 enclosingPort: nil,
-                inheritedVisibility: "",
+                inheritedVisibility: .visible,
                 ancestorTextVisible: true,
                 flow: nil
             )
@@ -553,7 +348,7 @@ private final class PaintPass {
         let space: PaintSpace
         let paintViewport: CGRect
         let port: ScrollPort?
-        let visibility: String
+        let visibility: Visibility
         let textVisible: Bool
         let isHidden: Bool
         let enteredFixed: Bool
@@ -583,6 +378,7 @@ private final class PaintPass {
         let scrollLayer: CGRect?
         let target: BoxPaintTarget
         let ellipsized: EllipsizedContent?
+        let fixedBackgroundArea: CGRect?
 
         init(
             box: Box,
@@ -594,7 +390,7 @@ private final class PaintPass {
             space: PaintSpace,
             paintViewport: CGRect,
             port: ScrollPort?,
-            visibility: String,
+            visibility: Visibility,
             textVisible: Bool,
             isHidden: Bool,
             enteredFixed: Bool,
@@ -623,7 +419,8 @@ private final class PaintPass {
             imageStart: Int,
             scrollLayer: CGRect?,
             target: BoxPaintTarget,
-            ellipsized: EllipsizedContent?
+            ellipsized: EllipsizedContent?,
+            fixedBackgroundArea: CGRect?
         ) {
             self.box = box
             self.context = context
@@ -664,6 +461,7 @@ private final class PaintPass {
             self.scrollLayer = scrollLayer
             self.target = target
             self.ellipsized = ellipsized
+            self.fixedBackgroundArea = fixedBackgroundArea
         }
     }
 
@@ -674,7 +472,7 @@ private final class PaintPass {
         let context: VisitContext
     }
 
-    private struct BoxPaintTarget {
+    struct BoxPaintTarget {
         let box: Box
         let rect: CGRect
         let bounds: CGRect
@@ -720,7 +518,8 @@ private final class PaintPass {
             }
             result.displayList.commands.append(clipCommand)
         }
-        if !frame.isHidden {
+        let skipsContents = frame.box.skipsContents
+        if !skipsContents && !frame.isHidden {
             paintTableBorders(
                 of: frame.box,
                 at: frame.scrolledOrigin,
@@ -734,37 +533,65 @@ private final class PaintPass {
 
         // Flex and grid items ignore float. In normal flow, let ordinary
         // blocks share the queues, keeping clips and effects self-contained.
-        let layers = frame.flow ?? flowPaint(of: frame.box)
-        if let layers {
-            if hasInlineContent(frame.box) {
-                layers.inline.append { self.paintContents(of: frame) }
-            }
-            visitChildren(of: frame, outsideClip: false) { child, bandChecked in
-                if order?.deferred.contains(ObjectIdentifier(child)) == true {
-                    paintChild(child, in: frame, bandChecked: bandChecked)
-                } else if engine.floatSide(of: child) != nil {
-                    layers.floats.append { self.paintChild(child, in: frame, bandChecked: bandChecked) }
-                } else if child.display.hasPrefix("inline") {
-                    layers.inline.append { self.paintChild(child, in: frame, bandChecked: bandChecked) }
-                } else if child.display != "block" || child.clipsContents || child.hasTransformEffect
-                    || child.isReplaced && child.hasBorderRadius
-                {
-                    paintChild(child, in: frame, bandChecked: bandChecked)
-                } else {
-                    paintChild(child, in: frame, flow: layers, bandChecked: bandChecked)
+        let layers = skipsContents ? nil : (frame.flow ?? flowPaint(of: frame.box))
+        if !skipsContents {
+            if let layers {
+                if hasInlineContent(frame.box) {
+                    layers.inline.append { self.paintContents(of: frame) }
                 }
-            }
-            if frame.flow == nil { layers.finish() }
-        } else {
-            paintContents(of: frame)
-            visitChildren(of: frame, outsideClip: false) { child, bandChecked in
-                paintChild(child, in: frame, bandChecked: bandChecked)
+                visitChildren(of: frame, outsideClip: false) { child, bandChecked in
+                    if order?.deferred.contains(ObjectIdentifier(child)) == true {
+                        paintChild(child, in: frame, bandChecked: bandChecked)
+                    } else if engine.floatSide(of: child) != nil {
+                        layers.floats.append { self.paintChild(child, in: frame, bandChecked: bandChecked) }
+                    } else if child.displayKind == .inline || child.displayKind.isInlinePrefixed {
+                        layers.inline.append { self.paintChild(child, in: frame, bandChecked: bandChecked) }
+                    } else if child.displayKind != .block || child.clipsContents || child.hasTransformEffect
+                        || child.isReplaced && child.hasBorderRadius
+                    {
+                        paintChild(child, in: frame, bandChecked: bandChecked)
+                    } else {
+                        paintChild(child, in: frame, flow: layers, bandChecked: bandChecked)
+                    }
+                }
+                if frame.flow == nil { layers.finish() }
+            } else {
+                paintContents(of: frame)
+                visitChildren(of: frame, outsideClip: false) { child, bandChecked in
+                    paintChild(child, in: frame, bandChecked: bandChecked)
+                }
             }
         }
         if let scrollLayer = frame.scrollLayer, !scrollLayer.isEmpty {
             result.displayList.commands.isolateScrollingText(from: contentStart, in: scrollLayer)
         }
         if frame.clip { result.displayList.commands.append(.restore) }
+        if !frame.isHidden, frame.box.isScrollContainer,
+            frame.bounds.intersects(frame.paintViewport)
+        {
+            let paddingBox = frame.bounds.inset(by: frame.box.border)
+            let scrollbarCommands = Scrollbar.drawCommands(
+                for: frame.box,
+                in: paddingBox,
+                style: engine.scrollbarStyle,
+                scale: scale
+            )
+            if !scrollbarCommands.isEmpty {
+                result.displayList.commands.append(contentsOf: scrollbarCommands)
+            }
+        }
+        if !frame.isHidden, frame.box.allowsResize,
+            let grip = frame.box.resizeHandleRect(in: frame.bounds),
+            frame.bounds.intersects(frame.paintViewport)
+        {
+            result.displayList.commands.append(
+                contentsOf: ResizeHandle.drawCommands(
+                    in: grip.snapped(to: scale),
+                    corner: frame.box.resizeCorner,
+                    isDark: frame.box.usesDarkControlScheme
+                )
+            )
+        }
         if collecting, frame.port == nil, layers == nil, frame.effects == nil {
             recordBand(frame.box, rect: frame.rect, origin: frame.origin)
         }
@@ -825,24 +652,25 @@ private final class PaintPass {
         }
         let cursor = box["cursor"]
         let pointerEvents = box["pointer-events"]
-        let visibility = box["visibility"].isEmpty ? inheritedVisibility : box["visibility"]
+        let visibilityRaw = box["visibility"]
+        let visibility = visibilityRaw.isEmpty ? inheritedVisibility : Visibility(visibilityRaw)
         if retained == nil, !box.isGenerated {
             interactions.record(
                 box.node,
                 bounds: rect,
-                usesOwnBounds: box.display != "inline",
+                usesOwnBounds: box.displayKind != .inline,
                 cursor: cursor,
                 pointerEvents: pointerEvents,
-                visibility: visibility
+                visibility: visibilityRaw.isEmpty ? context.inheritedVisibility.rawKeyword : visibilityRaw
             )
         }
         let clipPath = box.clipPath(in: local)
         let pageClip = clipPath.map { $0.offset(by: space.map(.zero).origin) }
         let observe = observesGeometry && retained == nil && !box.isGenerated
         if observe { result.ancestorClips.record(box, parent: observationParent, path: pageClip?.bounds) }
-        let isHidden = Box.isVisibilityHidden(visibility)
-        if isHidden, box.isCollapsedTrack { return nil }
-        if isHidden, !Box.isVisibilityHidden(inheritedVisibility), !engine.hasVisibleDescendant(box) {
+        let isHidden = visibility.isHidden
+        if isHidden && box.isCollapsedTrack || box.isInCollapsedTrack { return nil }
+        if isHidden, !inheritedVisibility.isHidden, !engine.hasVisibleDescendant(box) {
             return nil
         }
         // Enter every parent before its ordinary and deferred descendants.
@@ -914,6 +742,10 @@ private final class PaintPass {
         }
         if let ellipsized { elidedAtomics.formUnion(ellipsized.hidden) }
         if box === canvasGroup { paintCanvasBackground() }
+        let ownFixedBackgroundArea =
+            box.establishesFixedContainingBlock
+            ? space.snapped(local.inset(by: box.border))
+            : context.fixedBackgroundArea
         if !isHidden {
             paintBoxDecorations(
                 box,
@@ -921,7 +753,8 @@ private final class PaintPass {
                 bounds: bounds,
                 radii: radii,
                 in: space,
-                viewport: paintViewport
+                viewport: paintViewport,
+                fixedArea: ownFixedBackgroundArea
             )
         }
         let content = box.contentBox(in: local)
@@ -929,7 +762,8 @@ private final class PaintPass {
         let scrolled = box.scrolledContent(in: local)
         let origin = space.map(scrolled).origin
         let clip =
-            (box.clipsContents && !box.propagatesOverflowToViewport) || box.isReplaced && radii != .zero
+            (box.clipsContents && !box.propagatesOverflowToViewport) || box.clipsCollapsedSpan
+            || box.isReplaced && radii != .zero
         let positioned = order?.contexts[ObjectIdentifier(box)]
         let background = positioned?.behind.isEmpty == false ? paintMark : nil
         let flow = positioned == nil ? inheritedFlow : nil
@@ -1013,7 +847,8 @@ private final class PaintPass {
             imageStart: imageStart,
             scrollLayer: scrollLayer,
             target: target,
-            ellipsized: ellipsized
+            ellipsized: ellipsized,
+            fixedBackgroundArea: ownFixedBackgroundArea
         )
     }
 
@@ -1061,7 +896,8 @@ private final class PaintPass {
             port: frame.port,
             visibility: frame.visibility,
             textVisible: frame.textVisible,
-            flow: delayed ? nil : flow
+            flow: delayed ? nil : flow,
+            fixedBackgroundArea: frame.fixedBackgroundArea
         )
         let point = fixed ? .zero : child.attachmentOrigin(frame.scrolledOrigin)
         let space = fixed ? viewportSpace : frame.space
@@ -1184,7 +1020,8 @@ private final class PaintPass {
                         from: filterStart,
                         clippedTo: innerClip,
                         in3DContext: false,
-                        recording: recording
+                        recording: recording,
+                        referenceBounds: frame.bounds
                     )
                     result.displayList.commands.append(.restore)
                     var outerEffects = effects
@@ -1216,7 +1053,8 @@ private final class PaintPass {
                     from: start,
                     clippedTo: inTransform ? .infinite : canvas,
                     in3DContext: in3DContext,
-                    recording: recording
+                    recording: recording,
+                    referenceBounds: frame.bounds
                 )
             }
         } else if clipsDirectly {
@@ -1263,7 +1101,8 @@ private final class PaintPass {
 
     private func hasInlineContent(_ box: Box) -> Bool {
         !box.lines.isEmpty || !box.interactionFragments.isEmpty || box.isReplaced || box.select != nil
-            || box.usesNativeRange || inlineLayers[ObjectIdentifier(box.node)] != nil
+            || box.usesNativeRange || box.isFileInput || box.usesNativeColor
+            || inlineLayers[ObjectIdentifier(box.node)] != nil
     }
 
     private func childContext(
@@ -1272,9 +1111,10 @@ private final class PaintPass {
         transform3D: Transform3DState,
         observationParent: ObjectIdentifier?,
         port: ScrollPort?,
-        visibility: String,
+        visibility: Visibility,
         textVisible: Bool,
-        flow: FlowPaint?
+        flow: FlowPaint?,
+        fixedBackgroundArea: CGRect?
     ) -> VisitContext {
         let fixed = child.isViewportFixed
         var port = fixed ? nil : port
@@ -1286,7 +1126,8 @@ private final class PaintPass {
             enclosingPort: port,
             inheritedVisibility: visibility,
             ancestorTextVisible: textVisible,
-            flow: flow
+            flow: flow,
+            fixedBackgroundArea: fixed ? nil : fixedBackgroundArea
         )
     }
 
@@ -1297,9 +1138,11 @@ private final class PaintPass {
         bounds: CGRect,
         radii: CornerRadii,
         in space: PaintSpace,
-        viewport: CGRect
+        viewport: CGRect,
+        fixedArea: CGRect? = nil
     ) {
         guard !space.map(local).isEmpty,
+            !box.hidesEmptyTableCell,
             box.collapsedBorder == nil || !cellsBelowBorders.contains(ObjectIdentifier(box))
         else { return }
         let grid = box.tableGridFrame(in: local)
@@ -1311,7 +1154,8 @@ private final class PaintPass {
             in: space,
             viewport: viewport,
             // The borders of the table are below this cell and must stay visible around it.
-            insideBorders: box.isTableCell && box.collapsedBorder != nil
+            insideBorders: box.isTableCell && box.collapsedBorder != nil,
+            fixedArea: fixedArea
         )
     }
 
@@ -1328,7 +1172,7 @@ private final class PaintPass {
         at point: CGPoint,
         in space: PaintSpace,
         viewport: CGRect,
-        visibility: String,
+        visibility: Visibility,
         inTransform: Bool
     ) {
         guard let borders = box.tableState?.borders else { return }
@@ -1380,9 +1224,16 @@ private final class PaintPass {
         let tableGrid = box.tableGridFrame(in: local)
         let grid = tableGrid ?? local
         let radii = tableGrid.map { box.cornerRadii(in: $0.size) } ?? radii
-        let area = box.isReplaced ? content : box.overflowClip(in: local)
+        let area =
+            if box.isReplaced {
+                content
+            } else if box.clipsCollapsedSpan {
+                box.overflowClip(in: local).intersection(local.inset(by: box.border))
+            } else {
+                box.overflowClip(in: local)
+            }
         let innerRadii =
-            box.overflow.clipsX == box.overflow.clipsY
+            box.clipsCollapsedSpan || box.overflow.clipsX == box.overflow.clipsY
             ? radii.inset(from: grid, to: area) : .zero
         let snapped = space.snapped(area)
         let command = DrawCommand.clip(snapped, radii: innerRadii)
@@ -1407,11 +1258,16 @@ private final class PaintPass {
         result.displayList.commands.append(.clip(edges, radii: radii.fitted(to: edges.size)))
     }
 
+    private static let supportedOutlineStyles: Set<String> = [
+        "none", "solid", "dotted", "dashed", "double", "groove", "ridge", "inset", "outset", "auto",
+    ]
+
     private func paintOutline(of box: Box, bounds: CGRect, viewport: CGRect) {
-        guard let style = box.style["outline-style"]?.lowercased(), style == "solid" || style == "none"
+        guard let style = box.style["outline-style"]?.lowercased(),
+            Self.supportedOutlineStyles.contains(style)
         else { return }
         result.overridesNativeFocus.insert(ObjectIdentifier(box.node))
-        guard style == "solid" else { return }
+        guard style != "none" else { return }
         box.paintOutline(
             in: interactions.outlineRects(for: box, bounds: bounds),
             scale: scale,
@@ -1467,16 +1323,20 @@ private final class PaintPass {
         at point: CGPoint,
         in space: PaintSpace,
         viewport: CGRect,
-        visibility inherited: String,
+        visibility inherited: Visibility,
         inTransform: Bool
     ) {
         visitChildren(of: box, inTransform: inTransform) { child, bandChecked in
             guard child.isTableCell || child.isTableTrack, !child.leavesTableLayer else { return }
             let id = ObjectIdentifier(child)
             if !inTransform, !bandChecked, retained?.bands[id]?.misses(visible) == true { return }
-            let visibility = child["visibility"].isEmpty ? inherited : child["visibility"]
-            // A hidden row can have visible cells.
-            if Box.isVisibilityHidden(visibility), child.isTableCell || child.isCollapsedTrack { return }
+            let visibility = child["visibility"].isEmpty ? inherited : child.visibilityKind
+            // A hidden row can have visible cells; collapsed tracks always hide their cells.
+            if child.isInCollapsedTrack
+                || visibility.isHidden && (child.isTableCell || child.isCollapsedTrack)
+            {
+                return
+            }
             let local = child.frame.offsetBy(dx: point.x, dy: point.y)
             guard child.isTableCell else {
                 paintCellBackgrounds(
@@ -1509,8 +1369,23 @@ private final class PaintPass {
         radii: CornerRadii,
         in space: PaintSpace,
         viewport: CGRect,
-        insideBorders: Bool = false
+        insideBorders: Bool = false,
+        fixedArea: CGRect? = nil
     ) {
+        let legendLayout = box.legendLayout
+        let topInset = legendLayout?.borderTopInset ?? 0
+        let local =
+            topInset > 0
+            ? CGRect(
+                x: local.minX,
+                y: local.minY + topInset,
+                width: local.width,
+                height: max(0, local.height - topInset)
+            )
+            : local
+        let bounds = topInset > 0 ? space.snapped(local) : bounds
+        let radii = topInset > 0 ? box.cornerRadii(in: local.size) : radii
+
         let shadows = box.shadows(in: bounds, radii: radii)
         for var shadow in shadows where !shadow.inset {
             let margin = shadow.blur * 1.5
@@ -1518,7 +1393,9 @@ private final class PaintPass {
                 shadow.coveredByOpaqueBackground =
                     shadow.blur == 0 && shadow.spread > 0 && box !== canvasSource
                     && box.border.horizontal == 0 && box.border.vertical == 0
-                    && ["", "border-box"].contains(box["background-clip"].lowercased())
+                    && (box["background-clip"].isEmpty
+                        || (!box["background-clip"].contains(",")
+                            && BackgroundBox(box["background-clip"], default: .paddingBox) == .borderBox))
                     && box.backgroundColor?.w == 1
                 result.displayList.commands.append(.shadow(shadow))
             }
@@ -1537,6 +1414,7 @@ private final class PaintPass {
                 tableCell: insideBorders ? local.inset(by: box.border) : local,
                 recording: recording,
                 unclipped: unclipped,
+                fixedArea: fixedArea,
                 commands: &result.displayList.commands
             )
         }
@@ -1549,6 +1427,7 @@ private final class PaintPass {
                 insideBorders: insideBorders,
                 recording: recording,
                 unclipped: unclipped,
+                fixedArea: fixedArea,
                 textMask: { bounds in
                     let origin = space.map(box.scrolledContent(in: local)).origin
                     return GroupMask(
@@ -1564,11 +1443,48 @@ private final class PaintPass {
             result.displayList.commands.append(.shadow(shadow))
         }
         if box.collapsedBorder == nil {
-            box.paintBorder(
-                in: bounds,
-                radii: radii,
+            if let legendLayout, legendLayout.borderTopWidth > 0,
+                legendLayout.notchMaxX > legendLayout.notchMinX
+            {
+                let notch = CGRect(
+                    x: bounds.minX + legendLayout.notchMinX,
+                    y: bounds.minY - 1,
+                    width: legendLayout.notchMaxX - legendLayout.notchMinX,
+                    height: legendLayout.borderTopWidth + 1
+                )
+                result.displayList.commands.append(.clipOut(notch, radii: .zero))
+                box.paintBorder(
+                    in: bounds,
+                    radii: radii,
+                    viewport: viewport,
+                    scale: scale,
+                    images: engine.images,
+                    commands: &result.displayList.commands
+                )
+                result.displayList.commands.append(.restore)
+            } else {
+                box.paintBorder(
+                    in: bounds,
+                    radii: radii,
+                    viewport: viewport,
+                    scale: scale,
+                    images: engine.images,
+                    commands: &result.displayList.commands
+                )
+            }
+        }
+        if !box.columnRules.isEmpty {
+            box.paintColumnRules(
+                in: box.contentBox(in: bounds),
                 viewport: viewport,
                 scale: scale,
+                commands: &result.displayList.commands
+            )
+        }
+        if !box.framesetRules.isEmpty {
+            box.paintFramesetRules(
+                in: box.contentBox(in: bounds),
+                viewport: viewport,
                 commands: &result.displayList.commands
             )
         }
@@ -1588,8 +1504,83 @@ private final class PaintPass {
     ) {
         let box = target.box
         let origin = target.origin
-        if box.usesNativeRange, !target.isHidden, target.bounds.intersects(target.viewport) {
-            box.paintRange(in: target.space.snapped(target.content), commands: &result.displayList.commands)
+        if box.node.isRangeInput, !target.isHidden, target.bounds.intersects(target.viewport) {
+            let trackStyle = FormPartStyle(
+                box: box,
+                pseudoElement: "-webkit-slider-runnable-track",
+                sheet: engine.sheet,
+                viewport: engine.viewport,
+                fonts: engine.fonts,
+                scale: scale
+            )
+            let thumbStyle = FormPartStyle(
+                box: box,
+                pseudoElement: "-webkit-slider-thumb",
+                sheet: engine.sheet,
+                viewport: engine.viewport,
+                fonts: engine.fonts,
+                scale: scale
+            )
+            box.paintRange(
+                in: target.space.snapped(target.content),
+                trackStyle: trackStyle,
+                thumbStyle: thumbStyle,
+                viewport: target.viewport,
+                scale: scale,
+                commands: &result.displayList.commands
+            )
+        }
+        if box.isProgressElement, !target.isHidden, target.bounds.intersects(target.viewport) {
+            let barStyle = FormPartStyle(
+                box: box,
+                pseudoElement: "-webkit-progress-bar",
+                sheet: engine.sheet,
+                viewport: engine.viewport,
+                fonts: engine.fonts,
+                scale: scale
+            )
+            let valueStyle = FormPartStyle(
+                box: box,
+                pseudoElement: "-webkit-progress-value",
+                sheet: engine.sheet,
+                viewport: engine.viewport,
+                fonts: engine.fonts,
+                scale: scale
+            )
+            box.paintProgress(
+                in: target.space.snapped(target.content),
+                barStyle: barStyle,
+                valueStyle: valueStyle,
+                viewport: target.viewport,
+                scale: scale,
+                commands: &result.displayList.commands
+            )
+        }
+        if box.isFileInput, !target.isHidden, target.bounds.intersects(target.viewport) {
+            let buttonStyle = FormPartStyle(
+                box: box,
+                pseudoElement: "file-selector-button",
+                sheet: engine.sheet,
+                viewport: engine.viewport,
+                fonts: engine.fonts,
+                scale: scale
+            )
+            box.paintFileInput(
+                in: target.space.snapped(target.content),
+                buttonStyle: buttonStyle,
+                viewport: target.viewport,
+                scale: scale,
+                commands: &result.displayList.commands
+            )
+        }
+        if box.usesNativeMeter, !target.isHidden, target.bounds.intersects(target.viewport) {
+            box.paintMeter(in: target.space.snapped(target.content), commands: &result.displayList.commands)
+        }
+        if box.usesNativeColor, !target.isHidden, target.bounds.intersects(target.viewport) {
+            box.paintColorInput(
+                in: target.space.snapped(target.content),
+                commands: &result.displayList.commands
+            )
         }
         if let field = box.textGeometry, !target.isHidden {
             paintTextControl(field, in: target)
@@ -1629,552 +1620,8 @@ private final class PaintPass {
     }
 
     /// The inline stacking context that paints an element in the lines of a block, if it has a level.
-    private func inlineLayer(of node: Node, in box: Box) -> ObjectIdentifier? {
+    func inlineLayer(of node: Node, in box: Box) -> ObjectIdentifier? {
         box.inlineLayer(of: node).flatMap { order?.inlineContexts.contains($0) == true ? $0 : nil }
     }
 
-    private func paint(_ layer: InlineLayer, in target: BoxPaintTarget, textVisible: Bool) {
-        if !target.skipHits {
-            for (rect, node) in layer.fragments { recordHit(of: node, fragment: rect, in: target) }
-            if textVisible {
-                for source in layer.text { recordHit(of: source, in: target) }
-            }
-        }
-        for command in layer.commands where !layer.canCull || isNear(command, viewport: target.viewport) {
-            appendLine(command, in: target.viewport)
-        }
-    }
-
-    /// Appends a command of a line in page coordinates. An inline stacking context gets its part.
-    private func appendLine(_ command: DrawCommand, in viewport: CGRect) {
-        guard case .group(_, var effects, let children) = command, let layer = effects.inlineLayer else {
-            if !command.isClearText { result.displayList.commands.append(command) }
-            return
-        }
-        effects.inlineLayer = nil
-        if order?.inlineContexts.contains(layer) == true {
-            let shift = engine.sticky?.inlineOffsets[layer]?.own ?? .zero
-            inlineLayers[layer, default: InlineLayer()].commands +=
-                shift == .zero ? children : children.map { $0.offset(shift) }
-            // A filter can move text into the viewport.
-            inlineLayers[layer]?.canCull = effects.isTrivial
-            return
-        }
-        let start = result.displayList.commands.count
-        for child in children { appendLine(child, in: viewport) }
-        if !effects.isTrivial { result.displayList.commands.isolate(effects, from: start) }
-    }
-
-    /// Whether a command of a line can show in the viewport.
-    private func isNear(_ command: DrawCommand, at origin: CGPoint = .zero, viewport: CGRect) -> Bool {
-        guard case .text(let text, let font, _, let point, _) = command else { return true }
-        if text == " " { return false }
-        if viewport.isInfinite { return true }
-        let outset = CTFontGetSize(font) * 2
-        let y = point.y + origin.y
-        return y >= -outset && y <= viewport.height + outset
-            && point.x + origin.x <= viewport.width + outset
-    }
-
-    private func recordHit(of node: Node, fragment: CGRect, in target: BoxPaintTarget) {
-        interactions.recordHit(
-            node,
-            bounds: fragment,
-            clippingTo: target.contentClip,
-            cursor: target.cursor,
-            pointerEvents: target.pointerEvents
-        )
-    }
-
-    private func recordHit(of text: TextSource, at origin: CGPoint = .zero, in target: BoxPaintTarget) {
-        guard let owner = text.owner else { return }
-        interactions.recordHit(
-            owner,
-            bounds: text.bounds.offsetBy(dx: origin.x, dy: origin.y),
-            clippingTo: target.contentClip,
-            cursor: text.cursor,
-            pointerEvents: text.pointerEvents,
-            selectableText: text.selectable
-        )
-    }
-
-    private func recordVisibleShapes(_ target: BoxPaintTarget) {
-        guard target.rect.intersects(target.contentClip.bounds) else { return }
-        for shape in engine.visibleShapes(in: target.box) {
-            var place = CGAffineTransform(translationX: target.origin.x, y: target.origin.y)
-            guard let path = shape.path.copy(using: &place) else { continue }
-            interactions.recordHit(
-                shape.node,
-                bounds: path.boundingBoxOfPath,
-                clippingTo: target.contentClip.intersecting(path),
-                cursor: target.cursor,
-                pointerEvents: target.pointerEvents
-            )
-        }
-    }
-
-    private func paintTextControl(_ field: TextControlGeometry, in target: BoxPaintTarget) {
-        let box = target.box
-        let origin = target.origin
-        if box.node.userActionState.contains(.focus) {
-            interactions.textLines = field.inputLines
-            interactions.textOrigin = origin
-        }
-        guard target.bounds.intersects(target.viewport) else { return }
-        var hint = box.color
-        if field.showsPlaceholder {
-            let rules = engine.sheet.match(box.node, pseudoElement: "placeholder")
-            let style = engine.sheet.style(
-                for: rules,
-                inheriting: box.style,
-                containers: box.childContainers,
-                rootFontSize: box.rootFontSize
-            )
-            hint = style["color"].flatMap(parseColor) ?? Color(0, 0, 0, 1)
-            if let opacity = normalizedComponent(style["opacity"] ?? "") { hint.w *= Float(opacity) }
-        }
-        let highlight = engine.sheet.selectionStyle(for: box.node, originatingStyle: box.style)
-            .colors(currentColor: box.color)
-        let palette =
-            highlight.map {
-                SelectionPalette(foreground: $0.foreground ?? box.color, background: $0.background)
-            } ?? controlSelectionPalette
-        field.paint(
-            box: box,
-            bounds: target.space.map(target.content),
-            origin: origin,
-            placeholderColor: hint,
-            palette: palette,
-            scale: scale,
-            commands: &result.displayList.commands
-        )
-    }
-
-    private func paintReplacedContent(_ target: BoxPaintTarget) {
-        let box = target.box
-        let content = target.content
-        let space = target.space
-        let contentClip = target.contentClip
-        paintImage(target)
-        if box.node.tag == "video", let state = engine.videoControlsProvider?(box.node) {
-            result.displayList.commands.append(
-                contentsOf: videoControlsCommands(content: space.snapped(content), state: state)
-            )
-        }
-        if let control = box.select, target.rect.intersects(target.viewport),
-            let indicator = control.indicatorCommand(
-                in: target.bounds.inset(by: box.border),
-                color: box.color,
-                scale: scale
-            )
-        {
-            result.displayList.commands.append(indicator)
-        }
-        if box.embedsDocument, !box.isGenerated,
-            space.map(content).intersects(contentClip.bounds),
-            let child = embeddedContentProvider?(
-                ObjectIdentifier(box.node),
-                content.size,
-                scale,
-                engine.scrollbarStyle
-            )
-        {
-            result.displayList.append(child, at: target.origin, clippedTo: contentClip.bounds)
-            readsBackdrop = readsBackdrop || child.commands.contains(where: \.readsBackdrop)
-            result.embeddedDisplayLists.append(child)
-            if !target.skipHits {
-                interactions.recordHit(
-                    box.node,
-                    bounds: space.map(content),
-                    clippingTo: contentClip,
-                    cursor: target.cursor,
-                    pointerEvents: target.pointerEvents,
-                    containsEmbeddedContent: true
-                )
-            }
-        }
-    }
-
-    private func paintImage(_ target: BoxPaintTarget) {
-        let box = target.box
-        let rect = target.rect
-        let content = target.content
-        let space = target.space
-        guard box.image != nil || box.node.tag == "svg", rect.intersects(target.viewport) else { return }
-        if let recording,
-            box.image?.rasterize != nil
-                || (box.node.tag == "svg" && box.image?.naturalSize != content.size),
-            recording.shouldDeferImage(in: rect)
-        {
-            return
-        }
-        if box.node.tag == "svg" {
-            // A scale change rebuilds the box. During reflow distinct
-            // CSS viewport sizes can share the same bitmap dimensions.
-            if box.image?.naturalSize != content.size {
-                engine.rasterizeSVG(box, size: content.size, scale: scale)
-            }
-            if let bitmap = box.image?.bitmap {
-                // Draw one bitmap pixel per backing pixel. Clip excess
-                // allocation instead of resampling to the snapped edges.
-                let clip = space.snapped(content)
-                let size = CGSize(
-                    width: Double(bitmap.width) / scale,
-                    height: Double(bitmap.height) / scale
-                )
-                let destination = CGRect(origin: clip.origin, size: size)
-                result.displayList.commands.append(
-                    .image(bitmap, destination),
-                    bounds: destination,
-                    clippedTo: clip
-                )
-            }
-        } else if let image = box.image {
-            let fitted = box.objectRect(image.naturalSize, in: content)
-            let destination = space.snapped(fitted)
-            let clip = space.snapped(content)
-            let sampling: BitmapSampling
-            if let videoFrame = image.videoFrame {
-                sampling = .video(videoFrame)
-            } else {
-                sampling =
-                    switch box["image-rendering"] {
-                    case "pixelated": .pixelated
-                    case "crisp-edges", "optimizespeed": .crispEdges
-                    default: .auto
-                    }
-            }
-            // Resolve the crop from the fitted image's CSS pixel edges.
-            // Keep the visible area on the same backing grid as its box.
-            if image.rasterize == nil, image.videoFrame == nil, case .auto = sampling,
-                !clip.contains(destination),
-                let command = image.cropped(
-                    in: space.map(fitted.snapped(to: 1)),
-                    visible: destination.intersection(clip),
-                    scale: scale
-                )
-            {
-                result.displayList.commands.append(command)
-            } else {
-                result.displayList.commands.append(
-                    .image(
-                        image.bitmap(for: destination.size, scale: scale),
-                        destination,
-                        sampling: sampling
-                    ),
-                    bounds: destination,
-                    clippedTo: clip
-                )
-            }
-        }
-    }
-
-    private func paintLines(
-        _ target: BoxPaintTarget,
-        port: ScrollPort?,
-        textVisible: Bool,
-        ellipsized: EllipsizedContent?
-    ) {
-        let box = target.box
-        let origin = target.origin
-        let viewport = target.viewport
-        let clipLabel = (box.select != nil || box.node.isButtonInput) && !box.lines.isEmpty
-        if clipLabel {
-            result.displayList.commands.append(.clip(target.space.snapped(target.content), radius: 0))
-        }
-        if textVisible, !clipLabel, !target.skipHits {
-            for source in box.textSources where source.isVisible {
-                guard let owner = source.owner else { continue }
-                if let port { result.scrollPorts[ObjectIdentifier(owner)] = port }
-                if let node = source.styleSource?.node, let layer = inlineLayer(of: node, in: box) {
-                    var source = source
-                    let shift = engine.sticky?.lineOffset(of: source.owner) ?? .zero
-                    source.offset(CGPoint(x: origin.x + shift.x, y: origin.y + shift.y))
-                    inlineLayers[layer, default: InlineLayer()].text.append(source)
-                } else {
-                    recordHit(of: source, at: origin, in: target)
-                }
-            }
-        }
-        if let commands = selection?.lines(
-            in: box,
-            origin: origin,
-            scale: scale,
-            shouldPaint: { isNear($0, at: origin, viewport: viewport) }
-        ) {
-            for command in commands { appendLine(command, in: viewport) }
-        } else {
-            for command in ellipsized?.lines ?? box.lines
-            where isNear(command, at: origin, viewport: viewport) && !command.isClearText {
-                // Align decoration fills with the final glyph baseline, retaining fractional advances.
-                appendLine(command.offset(origin, snappingFillYTo: scale), in: viewport)
-            }
-        }
-        if clipLabel { result.displayList.commands.append(.restore) }
-    }
-}
-
-extension DecodedImage {
-    /// Map only the object's content clip to source pixels. Ancestor and viewport
-    /// clips must not change which source samples contribute to the visible pixels.
-    fileprivate func cropped(in destination: CGRect, visible: CGRect, scale: Double) -> DrawCommand? {
-        guard !visible.isEmpty, destination.intersects(visible),
-            destination.width * scale * 2 <= CGFloat(bitmap.width),
-            destination.height * scale * 2 <= CGFloat(bitmap.height)
-        else { return nil }
-        func region(in image: CGImage) -> CGRect {
-            CGRect(
-                x: (visible.minX - destination.minX) * CGFloat(image.width) / destination.width,
-                y: (visible.minY - destination.minY) * CGFloat(image.height) / destination.height,
-                width: visible.width * CGFloat(image.width) / destination.width,
-                height: visible.height * CGFloat(image.height) / destination.height
-            )
-        }
-        let source = region(in: bitmap)
-        // An aligned crop already contains complete mip blocks. Otherwise
-        // start the filter at the finer level's own enclosing pixel edges.
-        if let cropSource {
-            let detail = region(in: cropSource)
-            let blocks = source.integral.applying(CGAffineTransform(scaleX: 2, y: 2))
-            if detail.integral != blocks {
-                return .image(cropSource, visible, sampling: .cropped(detail))
-            }
-        }
-        return .image(bitmap, visible, sampling: .cropped(source))
-    }
-}
-
-extension Box {
-    /// CSS Images §4. Position the concrete object in the content box before
-    /// snapping either edge. A cover crop can leave negative space on one axis.
-    fileprivate func objectRect(_ natural: CGSize, in content: CGRect) -> CGRect {
-        let size = natural.fittedImageSize(in: content.size, fit: self["object-fit"])
-        let value = self["object-position"]
-        if value.isEmpty, size == content.size { return content }
-        let remaining = CGSize(width: content.width - size.width, height: content.height - size.height)
-        let offset = position(splitWhitespace(value), in: remaining)
-        return CGRect(origin: content.origin, size: size).offsetBy(dx: offset.x, dy: offset.y)
-    }
-
-    func contentBox(in rect: CGRect) -> CGRect {
-        rect.inset(by: border).inset(by: padding)
-    }
-}
-
-extension Box {
-    fileprivate func shadows(in rect: CGRect, radii: CornerRadii) -> [BoxShadow] {
-        let value = self["box-shadow"]
-        guard !value.isEmpty, value != "none" else { return [] }
-        return splitTopLevel(value, separator: ",").reversed().compactMap { entry in
-            let tokens = splitWhitespace(entry)
-            let inset = tokens.contains("inset")
-            var sizes: [Double] = []
-            for token in tokens {
-                guard let size = length(token, rect.width) else { continue }
-                sizes.append(sizes.count == 2 ? nonNegative(size, from: token) : size)
-            }
-            guard (2...4).contains(sizes.count), sizes.count == 2 || sizes[2] >= 0 else { return nil }
-            let ink = tokens.compactMap { parseColor($0, currentColor: color) }.first ?? color
-            let box = inset ? rect.inset(by: border) : rect
-            return BoxShadow(
-                box,
-                color: ink,
-                radii: radii.inset(from: rect, to: box),
-                blur: sizes.count > 2 ? sizes[2] : 0,
-                offset: CGSize(width: sizes[0], height: sizes[1]),
-                spread: sizes.count > 3 ? sizes[3] : 0,
-                inset: inset
-            )
-        }
-    }
-}
-
-extension Engine {
-    fileprivate func groupEffects(
-        for box: Box,
-        rect: CGRect,
-        space: PaintSpace,
-        parentPerspective: Transform3D?,
-        clipPath: BoxClip?,
-        isolates: Bool,
-        backdrop: BackdropFilter?,
-        recording: ScrollSnapshot.Recording?
-    ) -> GroupEffects? {
-        let base = box.groupEffects
-        let preserves3D = box.preserves3D
-        let hidesBackface = box.hidesBackface
-        let pageBounds = space.map(rect)
-        let liveTransform = box.resolvedTransformEffect(
-            in: pageBounds,
-            parentPerspective: parentPerspective
-        )
-        let transform =
-            liveTransform == nil
-            ? box.resolvedTransform(in: pageBounds, parentPerspective: parentPerspective) : .identity
-        guard
-            base != nil || box.hasImageMask || !transform.isIdentity || liveTransform != nil || preserves3D
-                || hidesBackface || isolates || clipPath?.path != nil || backdrop != nil
-        else {
-            return nil
-        }
-        var effects = base ?? GroupEffects(opacity: 1)
-        effects.backdrop = backdrop
-        // The shape also clips the backdrop.
-        if backdrop != nil || clipPath?.path != nil { effects.clipShape = clipPath?.shape }
-        effects.transform = transform
-        effects.transformEffect = liveTransform?.sample
-        effects.transformRelease = liveTransform?.release
-        effects.preserves3D = preserves3D
-        effects.hidesBackface = hidesBackface
-        // A transparent mask hides the group.
-        return masked(effects, for: box, rect: rect, space: space, recording: recording)
-            ?? GroupEffects(opacity: 0)
-    }
-}
-
-extension Box {
-    var groupEffects: GroupEffects? {
-        let value = self["opacity"]
-        let opacity = value.isEmpty || value == "1" ? 1 : normalizedComponent(value) ?? 1
-        let operations = operations(ofFilter: "filter") ?? []
-        let blendMode = blendMode
-        guard opacity < 1 || !operations.isEmpty || opacityEffect != nil || blendMode != .normal else {
-            return nil
-        }
-        var effects = GroupEffects(
-            opacity: opacity,
-            filters: operations,
-            opacityEffect: opacityEffect?.sample
-        )
-        effects.opacityRelease = opacityEffect?.release
-        effects.blendMode = blendMode
-        return effects
-    }
-}
-
-extension Box {
-    /// CSS Masking 1 and Filter Effects 1 §5. The canvas background belongs to the root element, whose
-    /// effects apply to it too. A transform leaves it in place.
-    fileprivate var isCanvasGroup: Bool {
-        !hasTransformEffect && !isHidden && (groupEffects != nil || hasImageMask || hasClipPath)
-    }
-}
-
-extension GroupEffects {
-    var isAlwaysTransparent: Bool { opacity == 0 && opacityEffect == nil }
-}
-
-extension Array where Element == DrawCommand {
-    /// Text on a transparent scrolling layer blends with its siblings before
-    /// the page. Keep the clip outside the layer and bound it to the port,
-    /// regardless of the size of its contents.
-    fileprivate mutating func isolateScrollingText(from start: Int, in bounds: CGRect) {
-        guard
-            self[start...].contains(where: {
-                if case .text = $0 { return true }
-                return false
-            }),
-            // An overflow clip does not limit the backdrop of a blended element.
-            !self[start...].contains(where: \.isBlended)
-        else { return }
-        let contents = Array(self[start...])
-        removeSubrange(start...)
-        var effects = GroupEffects(opacity: 1)
-        effects.hasDescendantTransformEffect = DrawCommand.hasTransformEffect(in: contents)
-        append(.group(bounds: bounds, effects: effects, commands: contents))
-    }
-
-    mutating func isolate(
-        _ effects: GroupEffects,
-        from start: Int,
-        clippedTo clip: CGRect = .infinite,
-        in3DContext: Bool = false,
-        recording: ScrollSnapshot.Recording? = nil
-    ) {
-        guard start < count || effects.backdrop != nil else { return }
-        guard !effects.isAlwaysTransparent else {
-            removeSubrange(start...)
-            return
-        }
-        let contents = Array(self[start...])
-        removeSubrange(start...)
-        var effects = effects
-        let hasDescendantTransform = DrawCommand.hasTransformEffect(in: contents)
-        effects.hasDescendantTransformEffect = hasDescendantTransform
-        effects.readsBackdrop = effects.readsBackdrop(under: contents)
-        let hasLiveTransform = effects.transformEffect != nil || hasDescendantTransform
-        guard var bounds = effects.paintBounds(of: contents) else {
-            if hasLiveTransform {
-                append(.group(bounds: .null, effects: effects, commands: contents))
-            }
-            return
-        }
-        bounds = effects.filterOutputBounds(for: bounds)
-        bounds = effects.covered(bounds)
-        guard !bounds.isNull, !bounds.isEmpty else {
-            if hasDescendantTransform, effects.mask != nil || effects.clipShape != nil,
-                !effects.covered(.infinite).isEmpty
-            {
-                append(.group(bounds: .null, effects: effects, commands: contents))
-            }
-            return
-        }
-        if effects.transformEffect != nil {
-            effects.localBounds = bounds
-        }
-        if !in3DContext {
-            let transformed: CGRect
-            if effects.preserves3D {
-                let planes = Plane3D.collect(from: contents, effects: effects)
-                transformed = Plane3D.projectedBounds(of: planes) ?? clip
-            } else {
-                transformed = effects.transform.projectedBounds(of: bounds) ?? clip
-            }
-            if !effects.transform.isIdentity { recording?.recordRotation(from: bounds, to: transformed) }
-            bounds = transformed.intersection(clip)
-            if bounds.isNull || bounds.isEmpty {
-                guard hasLiveTransform else { return }
-                bounds = .null
-            }
-        }
-        append(.group(bounds: bounds, effects: effects, commands: contents))
-    }
-
-    /// A second clip along the same fractional boundary would square its coverage.
-    mutating func append(
-        _ command: DrawCommand,
-        bounds: CGRect,
-        clippedTo clip: CGRect,
-        radii: CornerRadii = .zero
-    ) {
-        guard clip.intersects(bounds) else { return }
-        if radii == .zero, clip.contains(bounds) {
-            append(command)
-        } else {
-            append(.clip(clip, radii: radii))
-            append(command)
-            append(.restore)
-        }
-    }
-}
-
-extension CGRect {
-    func inset(by edges: Edges) -> CGRect {
-        CGRect(
-            x: minX + edges.left,
-            y: minY + edges.top,
-            width: max(0, width - edges.horizontal),
-            height: max(0, height - edges.vertical)
-        )
-    }
-
-    func snapped(to scale: Double) -> CGRect {
-        let x = minX.snapped(to: scale)
-        let y = minY.snapped(to: scale)
-        return CGRect(x: x, y: y, width: maxX.snapped(to: scale) - x, height: maxY.snapped(to: scale) - y)
-    }
-}
-
-extension GroupEffects {
-    fileprivate var currentTransform: Transform3D { transformEffect?(.now).transform ?? transform }
 }

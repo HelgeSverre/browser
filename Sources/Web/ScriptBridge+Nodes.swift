@@ -508,6 +508,7 @@ extension ScriptBridge {
         prototype.method("scrollIntoView", length: 0) { [weak self] receiver, arguments in
             guard let self else { return .undefined }
             let element = try wrappedElement(from: receiver)
+            var behavior: ClientGeometry.ScrollBehavior = .auto
             var block: ClientGeometry.ScrollLogicalPosition = .start
             var inline: ClientGeometry.ScrollLogicalPosition = .nearest
             if let arg = arguments.first {
@@ -519,10 +520,14 @@ extension ScriptBridge {
                     let behaviorValue = try context.property("behavior", of: arg)
                     if case .undefined = behaviorValue {
                     } else {
-                        switch try context.string(behaviorValue) {
-                        case "auto", "instant", "smooth": break
-                        default: throw JSError.type("Invalid scroll behavior")
+                        guard
+                            let parsed = ClientGeometry.ScrollBehavior(
+                                rawValue: try context.string(behaviorValue)
+                            )
+                        else {
+                            throw JSError.type("Invalid scroll behavior")
                         }
+                        behavior = parsed
                     }
                     let blockValue = try context.property("block", of: arg)
                     if case .undefined = blockValue {
@@ -556,7 +561,8 @@ extension ScriptBridge {
             if clientGeometry?.scrollIntoView(
                 element,
                 block: block,
-                inline: inline
+                inline: inline,
+                behavior: behavior
             ) == true {
                 scrollChanged = true
             }

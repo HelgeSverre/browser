@@ -14,6 +14,7 @@ package enum CSSColorFilter: Equatable, Sendable {
     case sepia(Float)
     case blur(String)
     case dropShadow(offsetX: String, offsetY: String, blur: String?, color: String?)
+    case url(String)
 
     package static func parse(_ source: String) -> [Self]? {
         let input = CSSMathReduction.reducingArguments(source).trimmingCharacters(in: .cssWhitespace)
@@ -31,10 +32,17 @@ package enum CSSColorFilter: Equatable, Sendable {
             {
                 index = input.index(after: index)
             }
-            guard index > nameStart, index < input.endIndex, input[index] == "(",
-                let close = matchingParen(in: input, from: index)
-            else { return nil }
+            guard index > nameStart, index < input.endIndex, input[index] == "(" else { return nil }
             let name = input[nameStart..<index].lowercased()
+            if name == "url" {
+                guard let parsed = parseURLFunction(input, from: nameStart), !parsed.value.isEmpty else {
+                    return nil
+                }
+                result.append(.url(parsed.value))
+                index = parsed.end
+                continue
+            }
+            guard let close = matchingParen(in: input, from: index) else { return nil }
             let argument = input[input.index(after: index)..<close].trimmingCharacters(in: .cssWhitespace)
             guard let filter = Self(name: name, argument: argument) else { return nil }
             result.append(filter)

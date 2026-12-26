@@ -28,6 +28,7 @@ final class BrowserTab: Hashable {
     let id: TabID
     let viewport: Viewport
     weak var host: (any TabHost)?
+    private let session: BrowserSession
     private let profile: UserProfile
     /// Answers every permission question a page in this tab asks.
     let permissions: TabPermissions
@@ -62,7 +63,7 @@ final class BrowserTab: Hashable {
 
     /// The origin of the web page the tab shows, which names the site in permission prompts.
     var site: String? {
-        guard page == nil, let current else { return nil }
+        guard page == nil, folder == nil, let current else { return nil }
         return HTTPOrigin(current)?.serialized
     }
 
@@ -146,9 +147,13 @@ final class BrowserTab: Hashable {
     /// The tab's requests go through `request(_:)`.
     var focus = Focus.address
     private var addressInteraction: UInt64 = 0
-    /// The page the shell draws in place of a document. Nil while the tab shows the web.
+    /// The page the shell draws in place of a document. Nil while the tab shows the web or a folder.
     private(set) var page: InternalPage? {
         didSet { if page != oldValue { host?.tab(self, changed: .page) } }
+    }
+    /// The native folder view state shown in place of a document. Nil while the tab shows the web or an internal page.
+    private(set) var folder: FileFolderState? {
+        didSet { if folder != oldValue { host?.tab(self, changed: .page) } }
     }
 
     /// The console of the document shown. Nil for a page the shell draws and until a console exists.
@@ -172,7 +177,7 @@ final class BrowserTab: Hashable {
     }
 
     /// The requests the developer panel shows for the tab. Nil while the shell draws the page.
-    var network: NetworkFeed? { page == nil ? networkFeed : nil }
+    var network: NetworkFeed? { page == nil && folder == nil ? networkFeed : nil }
 
     init(
         id: TabID = TabID(),
@@ -181,6 +186,7 @@ final class BrowserTab: Hashable {
         downloads: DownloadList,
         automationPermissions: AutomationPermissions = AutomationPermissions()
     ) {
+        self.session = session
         self.downloads = downloads
         self.id = id
         self.profile = profile
@@ -189,7 +195,7 @@ final class BrowserTab: Hashable {
         networkFeed = NetworkFeed(viewport.networkLog)
         // A document that was unloaded for an internal page may still report; it no longer owns the tab.
         viewport.onError = { [weak self] error in
-            if let self, page == nil { fail(error) }
+            if let self, page == nil, folder == nil { fail(error) }
         }
         viewport.onLink = { [weak self] url, disposition, source in
             self?.follow(url, disposition: disposition, from: source)
@@ -203,10 +209,10 @@ final class BrowserTab: Hashable {
             host?.tab(self, changed: .permissions)
         }
         viewport.onDocumentUpdate = { [weak self] update in
-            if let self, page == nil { apply(update) }
+            if let self, page == nil, folder == nil { apply(update) }
         }
         viewport.onFullscreenChange = { [weak self] fullscreen in
-            guard let self, self.page == nil else { return }
+            guard let self, self.page == nil, self.folder == nil else { return }
             self.isFullscreen = fullscreen
         }
         viewport.onBack = { [weak self] in self?.previous() }
@@ -332,7 +338,7 @@ final class BrowserTab: Hashable {
         }
         guard let current else { return }
         if let title = update.title {
-            committedTitle = title.isEmpty ? current.host ?? current.absoluteString : title
+            committedTitle = title.isEmpty ? fallbackTitle(for: current) : title
         }
         switch update.navigation {
         case .none: break
@@ -442,6 +448,7 @@ final class BrowserTab: Hashable {
         let target = entry ?? (context?.isInitialBlank == true ? history.current : nil)
         stopDocument()
         awaitsRestoredLoad = false
+        self.folder = nil
         self.page = page
         history.commit(page.url, replacing: target)
         committedTitle = page.title
@@ -508,10 +515,11 @@ final class BrowserTab: Hashable {
         }
         observeDocument(document)
         showConsole(of: document.console)
+        folder = nil
         page = nil
         if focusPage { request(.page) }
         committedTitle =
-            document.title.isEmpty ? document.url.host ?? document.url.absoluteString : document.title
+            document.title.isEmpty ? fallbackTitle(for: document.url) : document.title
         host?.tab(self, changed: .history)
         load = .idle
         if document.url.isNavigable {
@@ -563,7 +571,7 @@ final class BrowserTab: Hashable {
     /// page is shown. A canceled navigation is no failure. The user may have chosen to stay.
     private func keepPage(after error: Error? = nil) {
         dismissPreview()
-        if page == nil { viewport.resumePageTasks() }
+        if page == nil && folder == nil { viewport.resumePageTasks() }
         if let error, !(error is CancellationError) { fail(error) } else { load = .idle }
     }
 
@@ -576,7 +584,7 @@ final class BrowserTab: Hashable {
         // An automation navigation has no task here and restores the page itself.
         if pending != nil {
             dismissPreview()
-            if page == nil { viewport.resumePageTasks() }
+            if page == nil && folder == nil { viewport.resumePageTasks() }
             revertAddress()
         }
         load = .idle
@@ -584,10 +592,16 @@ final class BrowserTab: Hashable {
 
     func syncAutomationTitle(_ title: String) {
         if let current {
-            committedTitle = title.isEmpty ? current.host ?? current.absoluteString : title
+            committedTitle = title.isEmpty ? fallbackTitle(for: current) : title
         } else if !title.isEmpty {
             committedTitle = title
         }
+    }
+
+    private func fallbackTitle(for url: URL) -> String {
+        if let host = url.host, !host.isEmpty { return host }
+        if url.isFileURL, !url.lastPathComponent.isEmpty { return url.lastPathComponent }
+        return url.absoluteString
     }
 
     private func navigate(
@@ -615,9 +629,9 @@ final class BrowserTab: Hashable {
         dismissPreview()
         awaitsRestoredLoad = false
         viewport.pausePageTasks()
-        // Transfer focus from an internal page only after a successful load.
-        let startedOnInternalPage = page != nil
-        if !startedOnInternalPage, pendingAddress != nil { request(.page) }
+        // Transfer focus from an internal page or folder view only after a successful load.
+        let startedOnNativePage = page != nil || folder != nil
+        if !startedOnNativePage, pendingAddress != nil { request(.page) }
         permissions.navigationBegan()
         progress = .requesting
         load = .loading
@@ -631,6 +645,10 @@ final class BrowserTab: Hashable {
         let preview = loadingPreview(for: url)
         let captureProvider = self.captureProvider
         let permissions = self.permissions
+        let historyTarget: NavigationHistory.Entry? =
+            entry
+            ?? ((action == .userReload || action == .scriptReload || context?.isInitialBlank == true)
+                ? history.current : nil)
         loading = Task { [weak self, content = viewport.content, history, context] in
             do {
                 let page = try await content.navigate(
@@ -655,7 +673,7 @@ final class BrowserTab: Hashable {
                 guard let self, !Task.isCancelled else { return }
                 previewDraw?.cancel()
                 previewDraw = nil
-                let focusPage = startedOnInternalPage && addressInteraction == startingAddressInteraction
+                let focusPage = startedOnNativePage && addressInteraction == startingAddressInteraction
                 commit(page, requested: pendingAddress, focusPage: focusPage)
             } catch let transfer as Page.DownloadStarted {
                 guard let self, !Task.isCancelled else {
@@ -664,11 +682,30 @@ final class BrowserTab: Hashable {
                 }
                 finishNavigation(as: transfer.download)
                 if addressText == pendingAddress { revertAddress() }
+            } catch let loadedFolder as Page.FolderLoaded {
+                guard let self, !Task.isCancelled else { return }
+                previewDraw?.cancel()
+                previewDraw = nil
+                let focusPage = !startedOnNativePage || addressInteraction == startingAddressInteraction
+                commitFolder(
+                    .loaded(url: loadedFolder.url, listing: loadedFolder.listing),
+                    replacing: historyTarget,
+                    requested: pendingAddress,
+                    focusPage: focusPage
+                )
             } catch {
                 guard let self, !Task.isCancelled else { return }
                 if let blocked = error as? ContentBlocked, blocked.closesWindow {
                     dismissPreview()
                     host?.close(self)
+                    return
+                }
+                if await handleFolderError(
+                    error,
+                    for: url,
+                    replacing: historyTarget,
+                    requested: pendingAddress
+                ) {
                     return
                 }
                 keepPage(after: error)
@@ -684,5 +721,204 @@ final class BrowserTab: Hashable {
                 }
             }
         }
+    }
+
+    // MARK: - Native Folder View
+
+    /// Commits a native folder state (loaded listing or folder error state) into history and tab chrome.
+    func commitFolder(
+        _ state: FileFolderState,
+        replacing entry: NavigationHistory.Entry? = nil,
+        requested: String? = nil,
+        focusPage: Bool = true
+    ) {
+        isFullscreen = false
+        loading = nil
+        dismissPreview()
+        context?.close()
+        context = nil
+        mediaCapture.revokeAll()
+        permissions.reset()
+        #if DEBUG
+            testMediaCapture?.revokeAll()
+        #endif
+        observeDocument(nil)
+        viewport.stop()
+        documentConsole = nil
+        console = nil
+        awaitsRestoredLoad = false
+        page = nil
+        folder = state
+        history.commit(state.url, replacing: entry)
+        committedTitle = state.folderName
+        host?.tab(self, changed: .history)
+        load = .idle
+        if case .loaded = state, state.url.isNavigable {
+            profile.history.record(url: withoutAnswer(state.url), title: committedTitle)
+        }
+        if requested == nil || addressText == requested {
+            addressText = shownAddress(for: state.url)
+        }
+        if focusPage { request(.page) }
+    }
+
+    private func handleFolderError(
+        _ error: Error,
+        for url: URL,
+        replacing entry: NavigationHistory.Entry?,
+        requested: String?
+    ) async -> Bool {
+        if case LocalFileError.macOSProtected = error {
+            let canonical = LocalFileListing.canonicalDirectoryURL(for: url)
+            let name = FileFolderState.folderName(for: canonical, place: nil)
+            commitFolder(
+                .macOSPrivate(url: canonical, folderName: name),
+                replacing: entry,
+                requested: requested
+            )
+            return true
+        }
+        if case LocalFileError.permissionDenied = error {
+            let canonical = LocalFileListing.canonicalDirectoryURL(for: url)
+            let place = FilePlace.local(volume: "Mac", isReadOnly: false, hasTrash: true)
+            let parent = place.parentURL(of: canonical)
+            let parentName = parent.map { FileFolderState.folderName(for: $0, place: place) }
+            commitFolder(
+                .refused(
+                    url: canonical,
+                    place: place,
+                    folderName: FileFolderState.folderName(for: canonical, place: place),
+                    parentURL: parent,
+                    parentName: parentName,
+                    message: nil
+                ),
+                replacing: entry,
+                requested: requested
+            )
+            return true
+        }
+        if let urlError = error as? URLError, url.isFileServerAddress {
+            if urlError.code == .noPermissionsToReadFile {
+                let place = await session.fileServerPlace(for: url)
+                let parent = place?.parentURL(of: url)
+                let parentName = parent.map { FileFolderState.folderName(for: $0, place: place) }
+                let quote = urlError.localizedDescription.isEmpty ? nil : urlError.localizedDescription
+                commitFolder(
+                    .refused(
+                        url: url,
+                        place: place,
+                        folderName: FileFolderState.folderName(for: url, place: place),
+                        parentURL: parent,
+                        parentName: parentName,
+                        message: quote
+                    ),
+                    replacing: entry,
+                    requested: requested
+                )
+                return true
+            }
+            let isConnectionLost: Bool =
+                switch urlError.code {
+                case .networkConnectionLost, .timedOut, .cannotConnectToHost, .notConnectedToInternet:
+                    true
+                default:
+                    false
+                }
+            if isConnectionLost {
+                let host = url.host(percentEncoded: false) ?? url.absoluteString
+                if let existing = folder, existing.url == url, let previous = existing.listing {
+                    commitFolder(
+                        .connectionLost(
+                            url: url,
+                            previous: previous,
+                            host: host,
+                            message: urlError.localizedDescription
+                        ),
+                        replacing: history.current,
+                        requested: requested,
+                        focusPage: false
+                    )
+                    return true
+                }
+                if url.path.isEmpty || url.absoluteString.hasSuffix("/") {
+                    commitFolder(
+                        .connectionLost(
+                            url: url,
+                            previous: nil,
+                            host: host,
+                            message: urlError.localizedDescription
+                        ),
+                        replacing: entry,
+                        requested: requested
+                    )
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    func openFolderEntry(_ url: URL, inNewTab: Bool) {
+        if inNewTab {
+            host?.tab(
+                self,
+                opensTabFor: url,
+                from: current ?? url,
+                selected: true,
+                withOpener: false
+            )
+        } else {
+            open(url)
+        }
+    }
+
+    func downloadFolderEntries(_ urls: [URL]) {
+        let targetFolder = downloadFolder
+        for url in urls {
+            Task { [weak self, session, downloads, id] in
+                do {
+                    if let download = try await session.downloadFileServerFile(at: url, to: targetFolder) {
+                        downloads.add(download, from: id)
+                    }
+                } catch let request as LoginRequired {
+                    self?.ask(.login(request))
+                } catch {
+                    self?.fail(error)
+                }
+            }
+        }
+    }
+
+    func switchFileServerAccount(for url: URL) {
+        Task { [weak self, session] in
+            if let request = await session.forgetFileServerLogin(for: url) {
+                self?.ask(.login(request))
+            }
+        }
+    }
+
+    func disconnectFileServer(for url: URL) {
+        Task { [weak self, session] in
+            await session.disconnectFileServer(for: url)
+            guard let self, let currentFolder = self.folder, currentFolder.url == url else { return }
+            let host =
+                currentFolder.place?.serverHost ?? url.host(percentEncoded: false) ?? url.absoluteString
+            self.commitFolder(
+                .connectionLost(url: url, previous: currentFolder.listing, host: host, message: nil),
+                replacing: self.history.current,
+                requested: nil,
+                focusPage: false
+            )
+        }
+    }
+
+    func readLinkTarget(for url: URL) async -> Data? {
+        try? await session.fileServerReadLink(for: url)
+    }
+
+    func refreshLocalFolderInPlace(_ url: URL) async -> FileListing? {
+        await Task.detached(priority: .utility) {
+            try? LocalFileListing.readDirectory(at: url)
+        }.value
     }
 }

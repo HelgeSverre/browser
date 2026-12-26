@@ -775,6 +775,27 @@ struct FontLoadingAndHitTestTests {
                         document.caretPositionFromPoint(-5, 10) === null &&
                           document.caretPositionFromPoint(NaN, 10) === null &&
                           document.caretPositionFromPoint(500, 10) === null,
+                        (() => {
+                          const startRange = document.caretRangeFromPoint(box.left + 2, box.top + box.height / 2);
+                          const laterRange = document.caretRangeFromPoint(box.left + 40, box.top + box.height / 2);
+                          const inert = document.implementation.createHTMLDocument();
+                          return startRange instanceof Range &&
+                            startRange.collapsed &&
+                            startRange.startContainer === startCaret.offsetNode &&
+                            startRange.startOffset === startCaret.offset &&
+                            startRange.endContainer === startCaret.offsetNode &&
+                            startRange.endOffset === startCaret.offset &&
+                            laterRange instanceof Range &&
+                            laterRange.collapsed &&
+                            laterRange.startContainer === laterCaret.offsetNode &&
+                            laterRange.startOffset === laterCaret.offset &&
+                            document.caretRangeFromPoint(-5, 10) === null &&
+                            document.caretRangeFromPoint(NaN, 10) === null &&
+                            document.caretRangeFromPoint(500, 10) === null &&
+                            inert.caretRangeFromPoint(box.left + 2, box.top + box.height / 2) === null &&
+                            !("caretRangeFromPoint" in ShadowRoot.prototype) &&
+                            errorName(() => document.caretRangeFromPoint(0)) === "TypeError";
+                        })(),
                       ].join("|");
                     </script>
                   </body>
@@ -788,6 +809,6 @@ struct FontLoadingAndHitTestTests {
             viewport: .init(size: CGSize(width: 240, height: 200))
         )
         #expect(page.diagnostics.isEmpty)
-        #expect(page.title == "true|true|true|true|true|true|true|true|true|true|true|true")
+        #expect(page.title == "true|true|true|true|true|true|true|true|true|true|true|true|true")
     }
 }

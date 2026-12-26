@@ -26,6 +26,50 @@ extension Box {
         return (contains(self["overscroll-behavior-x"]), contains(self["overscroll-behavior-y"]))
     }
 
+    /// CSSOM View §4. Whether scrolling transitions smoothly when `behavior` is `auto`.
+    package var isSmoothScroll: Bool { scrollBehaviorKind == .smooth }
+
+    /// CSS Scroll Anchoring 1 §2.1. Whether this box and its descendants may be selected as
+    /// scroll anchors (`overflow-anchor: auto`).
+    var allowsScrollAnchoring: Bool {
+        self["overflow-anchor"].trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != "none"
+    }
+
+    var scrollSnapType: ScrollSnapType { ScrollSnapType(self["scroll-snap-type"]) }
+    var scrollSnapAlign: ScrollSnapAlign { ScrollSnapAlign(self["scroll-snap-align"]) }
+    var scrollSnapStop: ScrollSnapStop { ScrollSnapStop(self["scroll-snap-stop"]) }
+
+    /// CSS UI 4 §3.1. Resolved physical resize axes for eligible boxes.
+    /// `<textarea>` defaults to `both` when `resize` is unset and remains eligible
+    /// even with `overflow: visible`; other elements require non-visible overflow.
+    var resizeAxes: ResizeAxes {
+        guard !isGenerated else { return .none }
+        let isTextarea = node.tag.lowercased() == "textarea"
+        if !isTextarea {
+            guard !node.isTextEntryControl else { return .none }
+            guard overflowXMode.clips || overflowYMode.clips else { return .none }
+        }
+        let raw = self["resize"]
+        let effective = raw.isEmpty && isTextarea ? "both" : raw
+        return ResizeAxes.parse(effective, writingMode: self["writing-mode"])
+    }
+
+    var allowsResize: Bool { !resizeAxes.isEmpty }
+
+    func allowsResize(horizontal: Bool, vertical: Bool) -> Bool {
+        let axes = resizeAxes
+        return (!horizontal || axes.horizontal) && (!vertical || axes.vertical)
+    }
+
+    var resizeCorner: ResizeCorner {
+        directionKind.isRTL ? .bottomLeft : .bottomRight
+    }
+
+    func resizeHandleRect(in borderRect: CGRect) -> CGRect? {
+        guard allowsResize else { return nil }
+        return ResizeHandle.gripRect(in: borderRect, border: border, corner: resizeCorner)
+    }
+
     /// The box of an element, and whether scrolling the viewport leaves it in place.
     fileprivate func descendant(for id: ObjectIdentifier) -> (box: Box, isFixed: Bool)? {
         var pending = [(box: self, isFixed: false)]
@@ -50,6 +94,19 @@ extension ClientBox {
         guard let scrollContainer, let border = layoutRects.first else { return nil }
         let origin = CGPoint(x: border.minX + borderOffset.x, y: border.minY + borderOffset.y)
         return CGRect(origin: origin, size: size).inset(by: scrollContainer.scrollPadding(in: size))
+    }
+
+    package var allowsResize: Bool {
+        (scrollContainer ?? control)?.allowsResize ?? false
+    }
+
+    package func allowsResize(horizontal: Bool, vertical: Bool) -> Bool {
+        (scrollContainer ?? control)?.allowsResize(horizontal: horizontal, vertical: vertical) ?? false
+    }
+
+    package var resizeHandleRect: CGRect? {
+        guard let box = scrollContainer ?? control, let border = layoutRects.first else { return nil }
+        return box.resizeHandleRect(in: border)
     }
 }
 
@@ -132,8 +189,266 @@ extension LayoutEngine {
         rootElement?.containsOverscroll ?? (x: false, y: false)
     }
 
+    /// CSSOM View §4. The viewport's `scroll-behavior` propagates from the root element.
+    package var isSmoothScroll: Bool {
+        rootElement?.isSmoothScroll ?? false
+    }
+
+    /// Whether scrolling the box associated with `node` defaults to smooth behavior.
+    package func isSmoothScroll(for node: Node) -> Bool {
+        root.descendant(for: ObjectIdentifier(node))?.box.isSmoothScroll ?? false
+    }
+
+    /// CSS Scroll Anchoring 1 §2.1. Viewport scroll anchoring is suppressed when `overflow-anchor`
+    /// is `none` on the root element or `<body>`.
+    package var allowsScrollAnchoring: Bool {
+        guard let rootElement else { return true }
+        if !rootElement.allowsScrollAnchoring { return false }
+        if let body = rootElement.children.first(where: {
+            $0.node.tag.lowercased() == "body" && !$0.isGenerated
+        }),
+            !body.allowsScrollAnchoring
+        {
+            return false
+        }
+        return true
+    }
+
+    /// CSS Scroll Snap 1 §5.1. The viewport's `scroll-snap-type`, propagated from the
+    /// root element (or `<body>` when the root element is `none`).
+    package var viewportScrollSnapType: ScrollSnapType {
+        if let rootElement, rootElement.scrollSnapType.isActive {
+            return rootElement.scrollSnapType
+        }
+        if let bodyElement, bodyElement.scrollSnapType.isActive {
+            return bodyElement.scrollSnapType
+        }
+        return .none
+    }
+
+    /// Snaps a proposed scroll offset for an element scroll container according to its
+    /// `scroll-snap-type`, descendants' `scroll-snap-align`/`scroll-snap-stop`,
+    /// `scroll-padding`, and `scroll-margin`.
+    package func snappedScrollOffset(
+        for node: Node,
+        from: CGPoint,
+        proposed: CGPoint,
+        maxOffset: CGPoint,
+        portSize: CGSize
+    ) -> CGPoint {
+        guard let box = root.descendant(for: ObjectIdentifier(node))?.box else { return proposed }
+        let snapType = box.scrollSnapType
+        guard snapType.isActive else { return proposed }
+        let writingMode = box["writing-mode"]
+        let paddingOrigin = CGPoint(x: -box.border.left, y: -box.border.top)
+        let targets = ScrollSnap.collectTargets(
+            in: box,
+            paddingBoxOrigin: paddingOrigin,
+            containerFrame: CGRect(origin: paddingOrigin, size: box.frame.size),
+            portSize: portSize,
+            scrollPadding: box.scrollPadding(in: portSize),
+            writingMode: writingMode,
+            snapType: snapType,
+            isViewport: false
+        )
+        let x =
+            snapType.snapsX(writingMode: writingMode)
+            ? ScrollSnap.snapAxis(
+                targets: targets.x,
+                from: Double(from.x),
+                proposed: Double(proposed.x),
+                maxOffset: Double(maxOffset.x),
+                portSize: Double(portSize.width),
+                strictness: snapType.strictness
+            )
+            : Double(proposed.x)
+        let y =
+            snapType.snapsY(writingMode: writingMode)
+            ? ScrollSnap.snapAxis(
+                targets: targets.y,
+                from: Double(from.y),
+                proposed: Double(proposed.y),
+                maxOffset: Double(maxOffset.y),
+                portSize: Double(portSize.height),
+                strictness: snapType.strictness
+            )
+            : Double(proposed.y)
+        return CGPoint(x: x, y: y)
+    }
+
+    /// Snaps a proposed vertical viewport scroll offset when the root element or `<body>`
+    /// establishes an active `scroll-snap-type`.
+    package func snappedViewportScrollOffset(
+        from: Double,
+        proposed: Double,
+        viewportSize: CGSize
+    ) -> Double {
+        let snapContainer: Box?
+        let snapType: ScrollSnapType
+        if let rootElement, rootElement.scrollSnapType.isActive {
+            snapContainer = rootElement
+            snapType = rootElement.scrollSnapType
+        } else if let bodyElement, bodyElement.scrollSnapType.isActive {
+            snapContainer = bodyElement
+            snapType = bodyElement.scrollSnapType
+        } else {
+            return proposed
+        }
+        guard let snapContainer else { return proposed }
+        let writingMode = snapContainer["writing-mode"]
+        guard snapType.snapsY(writingMode: writingMode) else { return proposed }
+        let targets = ScrollSnap.collectTargets(
+            in: root,
+            paddingBoxOrigin: .zero,
+            containerFrame: root.frame,
+            portSize: viewportSize,
+            scrollPadding: (rootElement ?? snapContainer).scrollPadding(in: viewportSize),
+            writingMode: writingMode,
+            snapType: snapType,
+            isViewport: true
+        )
+        let maxOffset = max(0, contentHeight - viewportSize.height)
+        return ScrollSnap.snapAxis(
+            targets: targets.y,
+            from: from,
+            proposed: proposed,
+            maxOffset: maxOffset,
+            portSize: viewportSize.height,
+            strictness: snapType.strictness
+        )
+    }
+
+    package func node(for id: ObjectIdentifier) -> Node? {
+        root.descendant(for: id)?.box.node
+    }
+
+    /// Collect all visible, interactive CSS `resize` handles in viewport CSS coordinates,
+    /// in paint order (last entry is topmost).
+    package func resizeHandles(
+        in viewportSize: CGSize? = nil,
+        scroll: Double = 0
+    ) -> [ResizeHandleTarget] {
+        var handles: [ResizeHandleTarget] = []
+        let activeViewport = viewportSize ?? engine.viewport
+        let viewportBounds = CGRect(origin: .zero, size: activeViewport)
+        func visit(
+            _ box: Box,
+            origin: CGPoint,
+            parentSize: CGSize,
+            parentHasDefiniteHeight: Bool,
+            clip: CGRect,
+            absoluteClip: CGRect,
+            fixedClip: CGRect,
+            isFixed: Bool,
+            visibility: Visibility,
+            pointerEvents: PointerEvents
+        ) {
+            let ownVisibility = box["visibility"].isEmpty ? visibility : box.visibilityKind
+            let ownPointerEvents =
+                box["pointer-events"].isEmpty ? pointerEvents : box.pointerEventsKind
+            if ownVisibility.isHidden && box.isCollapsedTrack || box.isInCollapsedTrack {
+                return
+            }
+            let effectiveFixed = isFixed || box.isViewportFixed || box.isTopLayer
+            let frameOrigin = box.isViewportFixed || box.isTopLayer ? CGPoint.zero : origin
+            let frame = box.positionedFrame(at: frameOrigin, parentSize: parentSize)
+            if !box.isGenerated, !ownVisibility.isHidden, !ownPointerEvents.isNone,
+                box.allowsResize,
+                let rawGrip = box.resizeHandleRect(in: frame)
+            {
+                let clippedGrip = rawGrip.intersection(clip)
+                if !clippedGrip.isNull && !clippedGrip.isEmpty {
+                    let axes = box.resizeAxes
+                    let corner = box.resizeCorner
+                    let wLimits = box.widthLimits(in: parentSize.width)
+                    let hLimits = box.heightLimits(in: parentHasDefiniteHeight ? parentSize.height : nil)
+                    handles.append(
+                        ResizeHandleTarget(
+                            nodeID: ObjectIdentifier(box.node),
+                            rect: clippedGrip,
+                            borderSize: frame.size,
+                            horizontal: axes.horizontal,
+                            vertical: axes.vertical,
+                            isRTL: corner == .bottomLeft,
+                            cursor: axes.cursor(for: corner),
+                            minSize: CGSize(width: wLimits.lowerBound, height: hLimits.lowerBound),
+                            maxSize: CGSize(width: wLimits.upperBound, height: hLimits.upperBound),
+                            borderBoxSizing: box.boxSizingKind.isBorderBox,
+                            extras: CGSize(width: box.extras.width, height: box.extras.height),
+                            isFixed: effectiveFixed
+                        )
+                    )
+                }
+            }
+            let childClip =
+                box.clipsContents && !box.propagatesOverflowToViewport
+                ? clip.intersection(box.overflowClip(in: frame))
+                : clip
+            let containsFixed = box.establishesFixedContainingBlock
+            let nextAbsoluteClip = containsFixed || box.positioning != .static ? childClip : absoluteClip
+            let nextFixedClip = containsFixed ? childClip : fixedClip
+            let skipsNormalChildren = childClip.isNull || childClip.isEmpty
+            let childOrigin =
+                box.isScrollContainer
+                ? box.scrolledContent(in: frame).origin
+                : box.formattingContent(in: frame).origin
+            let ownHeightDefinite =
+                box.isViewportFixed
+                || box.value("height", parentHasDefiniteHeight ? parentSize.height : 0) != nil
+            let contentSize = box.contentBox(in: frame).size
+            for child in box.children {
+                let childIsFixed = child.isViewportFixed || child.isTopLayer
+                let childEffectiveClip =
+                    childIsFixed
+                    ? viewportBounds
+                    : child.positioning == .fixed
+                        ? nextFixedClip
+                        : child.positioning == .absolute ? nextAbsoluteClip : childClip
+                if skipsNormalChildren && childEffectiveClip.isEmpty && child.children.isEmpty { continue }
+                visit(
+                    child,
+                    origin: childIsFixed ? .zero : child.attachmentOrigin(childOrigin),
+                    parentSize: childIsFixed ? activeViewport : contentSize,
+                    parentHasDefiniteHeight: childIsFixed ? true : ownHeightDefinite,
+                    clip: childEffectiveClip,
+                    absoluteClip: nextAbsoluteClip,
+                    fixedClip: nextFixedClip,
+                    isFixed: effectiveFixed || childIsFixed,
+                    visibility: ownVisibility,
+                    pointerEvents: ownPointerEvents
+                )
+            }
+        }
+        visit(
+            root,
+            origin: CGPoint(x: 0, y: -scroll),
+            parentSize: activeViewport,
+            parentHasDefiniteHeight: true,
+            clip: viewportBounds,
+            absoluteClip: viewportBounds,
+            fixedClip: viewportBounds,
+            isFixed: false,
+            visibility: .visible,
+            pointerEvents: .auto
+        )
+        return handles
+    }
+
+    /// Hit-test a viewport CSS point against active CSS `resize` handles, returning the topmost match.
+    package func resizeHandleTarget(
+        at point: CGPoint,
+        in viewport: CGSize,
+        scroll: Double = 0
+    ) -> ResizeHandleTarget? {
+        resizeHandles(in: viewport, scroll: scroll).last { $0.rect.contains(point) }
+    }
+
     private var rootElement: Box? {
         let element = root.node.firstElementChild
         return element.flatMap { element in root.children.first { $0.node === element } }
+    }
+
+    private var bodyElement: Box? {
+        rootElement?.children.first { $0.node.tag.lowercased() == "body" && !$0.isGenerated }
     }
 }

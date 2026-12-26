@@ -166,8 +166,11 @@ enum CSSMathReduction {
                 padding-block-end padding-inline padding-inline-start padding-inline-end flex-basis gap
                 row-gap column-gap grid-gap grid-row-gap grid-column-gap border-radius
                 border-top-left-radius border-top-right-radius border-bottom-right-radius
-                border-bottom-left-radius background-position background-size object-position mask-position
-                mask-size -webkit-mask-position -webkit-mask-size transform-origin perspective-origin
+                border-bottom-left-radius border-start-start-radius border-start-end-radius
+                border-end-start-radius border-end-end-radius background-position background-position-x
+                background-position-y background-size object-position mask-position mask-size
+                -webkit-mask-position -webkit-mask-position-x -webkit-mask-position-y -webkit-mask-size
+                transform-origin perspective-origin
                 translate text-indent vertical-align letter-spacing word-spacing font-size
                 text-decoration-thickness text-underline-offset scroll-padding scroll-padding-top
                 scroll-padding-right scroll-padding-bottom scroll-padding-left clip-path
@@ -181,7 +184,7 @@ enum CSSMathReduction {
                 border-block-start border-block-end border-inline-start border-inline-end border-width
                 border-top-width border-right-width border-bottom-width border-left-width
                 border-block-start-width border-block-end-width border-inline-start-width
-                border-inline-end-width border-spacing outline outline-width outline-offset column-width
+                border-inline-end-width border-inline-width border-block-width border-spacing outline outline-width outline-offset column-width
                 column-rule column-rule-width box-shadow text-shadow scroll-margin scroll-margin-top
                 scroll-margin-right scroll-margin-bottom scroll-margin-left perspective
                 """
@@ -228,7 +231,8 @@ enum CSSMathReduction {
         case "repeat": return index == 0 ? .integer(from: 1) : .lengthPercentage
         case "translate", "translatex", "translatey", "minmax", "fit-content",
             "inset", "circle", "ellipse", "polygon", "xywh", "rect",
-            "radial-gradient", "repeating-radial-gradient":
+            "radial-gradient", "repeating-radial-gradient",
+            "-webkit-radial-gradient", "-webkit-repeating-radial-gradient":
             return .lengthPercentage
         case "translate3d": return index == 2 ? .length : .lengthPercentage
         case "translatez", "perspective", "blur", "drop-shadow": return .length
@@ -242,7 +246,8 @@ enum CSSMathReduction {
             return .amount
         case "steps": return .integer(from: 1)
         case "linear": return Slot(types: [.number, .percentage])
-        case "linear-gradient", "repeating-linear-gradient":
+        case "linear-gradient", "repeating-linear-gradient",
+            "-webkit-linear-gradient", "-webkit-repeating-linear-gradient":
             return index == 0 ? Slot(types: [.angle, .lengthPercentage]) : .lengthPercentage
         case "conic-gradient", "repeating-conic-gradient":
             return Slot(types: index == 0 ? [.angle, .lengthPercentage] : [.angle, .percentage])

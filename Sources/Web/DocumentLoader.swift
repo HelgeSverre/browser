@@ -12,9 +12,19 @@ final class DocumentLoader {
         case cssImage(URL)
     }
 
+    enum LoadedStyleSheet: Sendable {
+        case link(StyleSheetLoader.Loaded)
+        case style(source: String, loaded: StyleSheetLoader.Loaded)
+    }
+
+    private enum PendingFetch: Sendable {
+        case response(@Sendable (Resources) async throws -> Response)
+        case styleSheet(@Sendable (Resources) async throws -> LoadedStyleSheet)
+    }
+
     private struct Pending {
         let key: RequestKey
-        let fetch: @Sendable (Resources) async throws -> Response
+        let fetch: PendingFetch
     }
 
     private struct Reply: Sendable {
@@ -23,6 +33,7 @@ final class DocumentLoader {
             case module(ModuleMap.Reply)
             /// The graph of an inserted module script is complete or failed.
             case moduleScript(Result<String, Error>)
+            case styleSheet(Result<LoadedStyleSheet, Error>)
         }
 
         let id: ObjectIdentifier
@@ -97,17 +108,20 @@ final class DocumentLoader {
         elements[id] = element
         insertedScripts[id] = InsertedScript(script: script, policy: policy, url: url)
         let blob: BlobURLStore.Blob? =
-            if let url, url.scheme?.lowercased() == "blob" {
+            if let url, url.hasScheme(.blob) {
                 policy.blobURLs.resolve(url.absoluteString)
             } else {
                 nil
             }
         highPriority.append(
-            Pending(key: .node(id)) { resources in
-                var client = resources
-                client.base = base
-                return try await client.script(address, script: script, policy: policy, blob: blob)
-            }
+            Pending(
+                key: .node(id),
+                fetch: .response { resources in
+                    var client = resources
+                    client.base = base
+                    return try await client.script(address, script: script, policy: policy, blob: blob)
+                }
+            )
         )
         if !element.forceAsync && element["async"] == nil { ordered.append(id) }
     }
@@ -156,12 +170,21 @@ final class DocumentLoader {
     ) {
         let id = ObjectIdentifier(node)
         elements[id] = node
-        let item = Pending(key: .node(id), fetch: fetch)
+        let item = Pending(key: .node(id), fetch: .response(fetch))
         if priority {
             highPriority.append(item)
         } else {
             pending.append(item)
         }
+    }
+
+    func enqueueStyleSheet(
+        _ node: Node,
+        fetch: @escaping @Sendable (Resources) async throws -> LoadedStyleSheet
+    ) {
+        let id = ObjectIdentifier(node)
+        elements[id] = node
+        highPriority.append(Pending(key: .node(id), fetch: .styleSheet(fetch)))
     }
 
     func enqueueCSSImage(
@@ -177,7 +200,7 @@ final class DocumentLoader {
             return
         }
         cssImageTargets[url] = [source]
-        pending.append(Pending(key: .cssImage(url), fetch: fetch))
+        pending.append(Pending(key: .cssImage(url), fetch: .response(fetch)))
     }
 
     func cancelResource(_ id: ObjectIdentifier) {
@@ -259,11 +282,15 @@ final class DocumentLoader {
             } else {
                 break
             }
-            switch request.key {
-            case .node(let id):
-                start(id, now: now) { try await request.fetch(resources) }
-            case .cssImage(let url):
-                startCSSImage(url, now: now) { try await request.fetch(resources) }
+            switch (request.key, request.fetch) {
+            case (.node(let id), .response(let fetch)):
+                start(id, now: now) { try await fetch(resources) }
+            case (.node(let id), .styleSheet(let fetch)):
+                startStyleSheet(id, now: now) { try await fetch(resources) }
+            case (.cssImage(let url), .response(let fetch)):
+                startCSSImage(url, now: now) { try await fetch(resources) }
+            case (.cssImage, .styleSheet):
+                preconditionFailure("Style sheets must be keyed by node")
             }
         }
     }
@@ -287,6 +314,23 @@ final class DocumentLoader {
                     .resource(result)
                 }
             inbox.post(Reply(id: id, content: content), at: now())
+        }
+    }
+
+    private func startStyleSheet(
+        _ id: ObjectIdentifier,
+        now: @escaping @Sendable () -> ContinuousClock.Instant,
+        fetch: @escaping @Sendable () async throws -> LoadedStyleSheet
+    ) {
+        active[.node(id)] = Task { [inbox] in
+            let result: Result<LoadedStyleSheet, Error>
+            do {
+                try Task.checkCancellation()
+                result = .success(try await fetch())
+            } catch {
+                result = .failure(error)
+            }
+            inbox.post(Reply(id: id, content: .styleSheet(result)), at: now())
         }
     }
 
@@ -317,7 +361,8 @@ final class DocumentLoader {
     func deliver(
         before timer: ContinuousClock.Instant?,
         now: ContinuousClock.Instant,
-        execute: (Node, Delivery) throws -> Void
+        execute: (Node, Delivery) throws -> Void,
+        styleSheet: ((Node, Result<LoadedStyleSheet, Error>) throws -> Void)? = nil
     ) throws -> Bool {
         guard let ready = nextDeadline(now: now), timer.map({ ready <= $0 }) ?? true else { return false }
         if let index = graphs.firstIndex(where: { $0.ready == ready }) {
@@ -337,6 +382,11 @@ final class DocumentLoader {
             fetchingModules.remove(module.request.url)
             if let job = graphs.first(where: { ObjectIdentifier($0.graph) == reply.id }) {
                 try advance(job, with: module, now: now)
+            }
+            return true
+        case .styleSheet(let loaded):
+            if let node = elements.removeValue(forKey: reply.id) {
+                try styleSheet?(node, loaded)
             }
             return true
         case .resource(let response): delivery = .resource(response)

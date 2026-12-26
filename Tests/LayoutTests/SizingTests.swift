@@ -726,6 +726,86 @@ import Testing
         let flexChildFrame = try #require(result.frames[ObjectIdentifier(flexChild)])
         #expect(flexChildFrame.width == 150)
         #expect(flexChildFrame.height == 48)
+
+        // Name-only @container matches a container-type: normal ancestor without hijacking cqw units.
+        let namedDoc = HTMLParser.parse(
+            """
+            <!DOCTYPE html>
+            <html><body>
+              <div id="region"><div id="item"></div></div>
+            </body></html>
+            """
+        )
+        let item = try #require(namedDoc.descendants.first { $0["id"] == "item" })
+        let namedCSS = """
+            body { margin: 0; }
+            #region { container-name: region; width: 300px; }
+            #item { width: 50cqw; height: 10px; }
+            @container region { #item { height: 24px; } }
+            @container region (min-width: 100px) { #item { margin-top: 9px; } }
+            """
+        let namedResult = LayoutEngine.render(
+            namedDoc,
+            css: namedCSS,
+            viewport: CGSize(width: 800, height: 600)
+        )
+        let itemFrame = try #require(namedResult.frames[ObjectIdentifier(item)])
+        #expect(itemFrame.width == 400)
+        #expect(itemFrame.height == 24)
+        #expect(itemFrame.minY == 0)
+    }
+
+    @Test func containerStyleQueriesResolveNearestAndNamedAncestorsInLayout() throws {
+        let doc = HTMLParser.parse(
+            """
+            <!DOCTYPE html>
+            <html><body>
+              <div id="outer">
+                <div id="inner">
+                  <div id="probe"></div>
+                </div>
+                <div id="reset"><div id="cleared"></div></div>
+                <div id="mixed"><div id="sized"></div></div>
+              </div>
+            </body></html>
+            """
+        )
+        let probe = try #require(doc.descendants.first { $0["id"] == "probe" })
+        let cleared = try #require(doc.descendants.first { $0["id"] == "cleared" })
+        let sized = try #require(doc.descendants.first { $0["id"] == "sized" })
+        let css = """
+            body { margin: 0; }
+            #outer { container-name: outer; container-type: inline-size; width: 600px; --mode: light; --flag: 1; }
+            #inner { --mode: dark; }
+            #reset { --flag: initial; }
+            #mixed { --tone: warm; }
+            #probe, #cleared, #sized { width: 10px; height: 10px; }
+            @container style(--mode: dark) { #probe { height: 22px; } }
+            @container outer style(--mode: light) { #probe { width: 33px; } }
+            @container (min-width: 500px) { #probe { margin-top: 11px; } }
+            @container style(--flag) { #cleared { width: 44px; } }
+            @container not style(--flag) { #cleared { height: 55px; } }
+            @container style(--tone: warm) and (min-width: 500px) { #sized { width: 66px; } }
+            @container outer style(--tone: warm) { #sized { height: 77px; } }
+            """
+        let result = LayoutEngine.render(doc, css: css, viewport: CGSize(width: 800, height: 600))
+        let probeFrame = try #require(result.frames[ObjectIdentifier(probe)])
+        let clearedFrame = try #require(result.frames[ObjectIdentifier(cleared)])
+        let sizedFrame = try #require(result.frames[ObjectIdentifier(sized)])
+
+        // Nearest unnamed parent satisfies style(--mode: dark); named outer satisfies outer style(--mode: light);
+        // unnamed #inner does not block size query (min-width: 500px) from finding #outer.
+        #expect(probeFrame.height == 22)
+        #expect(probeFrame.width == 33)
+        #expect(probeFrame.minY == 11)
+
+        // Resetting --flag to initial removes it from #reset's snapshot so #cleared does not inherit outer's flag.
+        #expect(clearedFrame.width == 10)
+        #expect(clearedFrame.height == 55)
+
+        // Mixed style + size skips unnamed #mixed; named outer lacks --tone: warm on #outer.
+        #expect(sizedFrame.width == 10)
+        #expect(sizedFrame.height == 10)
     }
 
     @Test func slottedAndPartRulesAffectShadowDOMLayoutGeometry() throws {
@@ -820,5 +900,303 @@ import Testing
         #expect(blockMin.width < blockMax.width / 2)
         // fit-content inside the 40px anchor clamps to max(min-content, 40) < max-content.
         #expect(blockFit.width >= 40 && blockFit.width < blockMax.width)
+    }
+
+    @Test func intrinsicSizeKeywordsInMinMaxWidthHeightAndPrefixedAliases() throws {
+        let document = HTMLParser.parse(
+            """
+            <div class="cb">
+              <div id="w-fit-mid" class="sample">Alpha beta gamma delta</div>
+              <div id="w-fit-low" class="sample">Alpha beta gamma delta</div>
+              <div id="w-fit-high" class="sample">Alpha beta gamma delta</div>
+              <div id="w-fit-bb" class="sample">Alpha beta gamma delta</div>
+              <div id="w-min-kw" class="sample">Alpha beta gamma delta</div>
+              <div id="w-max-kw" class="sample">Alpha beta gamma delta</div>
+              <div id="w-max-fit" class="sample">Alpha beta gamma delta</div>
+              <div id="w-min-wins" class="sample">Alpha beta gamma delta</div>
+              <div id="w-webkit-fill"></div>
+              <div id="w-moz-fit" class="sample">Alpha beta gamma delta</div>
+              <div id="w-webkit-min" class="sample">Alpha beta gamma delta</div>
+              <div id="w-moz-max" class="sample">Alpha beta gamma delta</div>
+              <div id="w-abs-max">Alpha beta gamma delta</div>
+              <div id="h-min"><span class="tall"></span></div>
+              <div id="h-max"><span class="tall"></span></div>
+              <div id="h-fit"><span class="tall"></span><span class="pct"></span></div>
+              <div id="h-webkit-fill"></div>
+              <div id="h-moz-min"><span class="tall"></span></div>
+              <div id="h-webkit-max"><span class="tall"></span></div>
+            </div>
+            """
+        )
+        let css = """
+            body { margin: 0; font: 12px Menlo, monospace; }
+            .cb { position: relative; width: 240px; height: 200px; }
+            .tall { display: block; height: 60px; }
+            .pct { display: block; height: 50%; }
+            #w-fit-mid { width: fit-content(120px); }
+            #w-fit-low { width: fit-content(10px); }
+            #w-fit-high { width: fit-content(400px); }
+            #w-fit-bb { box-sizing: border-box; padding: 10px; width: fit-content(120px); }
+            #w-min-kw { width: 10px; min-width: min-content; }
+            #w-max-kw { width: 400px; max-width: max-content; }
+            #w-max-fit { width: 400px; max-width: fit-content(120px); }
+            #w-min-wins { width: 10px; min-width: max-content; max-width: 80px; }
+            #w-webkit-fill { margin: 0 20px; width: -webkit-fill-available; }
+            #w-moz-fit { width: -moz-fit-content; }
+            #w-webkit-min { width: -webkit-min-content; }
+            #w-moz-max { width: -moz-max-content; }
+            #w-abs-max { position: absolute; width: 400px; max-width: max-content; }
+            #h-min { height: 20px; min-height: min-content; }
+            #h-max { height: 150px; max-height: max-content; }
+            #h-fit { height: fit-content; }
+            #h-webkit-fill { margin: 10px 0; height: -webkit-fill-available; }
+            #h-moz-min { height: 20px; min-height: -moz-min-content; }
+            #h-webkit-max { height: 150px; max-height: -webkit-max-content; }
+            """
+        let result = LayoutEngine.render(document, css: css, viewport: CGSize(width: 480, height: 300))
+        func size(_ id: String) throws -> CGSize {
+            let node = try #require(document.descendants.first { $0["id"] == id })
+            return try #require(result.frames[ObjectIdentifier(node)]?.size)
+        }
+
+        let minW = try size("w-webkit-min").width
+        let maxW = try size("w-moz-max").width
+        #expect(minW > 0 && maxW > minW * 2)
+        #expect(try size("w-fit-mid").width == 120)
+        #expect(try size("w-fit-low").width == minW)
+        #expect(try size("w-fit-high").width == maxW)
+        #expect(try size("w-fit-bb").width == 120)
+        #expect(try size("w-min-kw").width == minW)
+        #expect(try size("w-max-kw").width == maxW)
+        #expect(try size("w-max-fit").width == 120)
+        #expect(try size("w-min-wins").width == maxW)
+        #expect(try size("w-webkit-fill").width == 200)
+        #expect(try size("w-moz-fit").width == min(maxW, max(minW, 240)))
+        #expect(try size("w-abs-max").width == maxW)
+
+        #expect(try size("h-min").height == 60)
+        #expect(try size("h-max").height == 60)
+        // height: fit-content is indefinite, so its 50% child resolves to auto (0).
+        #expect(try size("h-fit").height == 60)
+        #expect(try size("h-webkit-fill").height == 180)
+        #expect(try size("h-moz-min").height == 60)
+        #expect(try size("h-webkit-max").height == 60)
+    }
+
+    @Test(
+        "align-content aligns block container flow vertically and respects safe overflow",
+        arguments: [
+            ("start", 100, 20, 0),
+            ("flex-start", 100, 20, 0),
+            ("normal", 100, 20, 0),
+            ("baseline", 100, 20, 0),
+            ("first baseline", 100, 20, 0),
+            ("center", 100, 20, 40),
+            ("end", 100, 20, 80),
+            ("flex-end", 100, 20, 80),
+            ("last baseline", 100, 20, 80),
+            ("center", 40, 100, 0),
+            ("safe center", 40, 100, 0),
+            ("unsafe center", 40, 100, -30),
+            ("unsafe end", 40, 100, -60),
+        ]
+    )
+    func blockAlignContent(
+        align: String,
+        containerHeight: Int,
+        childHeight: Int,
+        expectedTop: CGFloat
+    ) throws {
+        let document = HTMLParser.parse("<main><p></p></main>")
+        let child = try #require(document.descendants.first { $0.tag == "p" })
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body, p { margin:0 }
+                main { width:120px; height:\(containerHeight)px; align-content:\(align) }
+                p { height:\(childHeight)px }
+                """,
+            viewport: CGSize(width: 240, height: 240)
+        )
+        #expect(result.frames[ObjectIdentifier(child)]?.minY == expectedTop)
+    }
+
+    @Test("Block align-content respects padding/border, skips auto height, and leaves abspos anchored")
+    func blockAlignContentBoundaries() throws {
+        let document = HTMLParser.parse(
+            """
+            <main><p></p><b id="top"></b><b id="bottom"></b></main>
+            <section><span id="auto"></span></section>
+            <div id="flex"><div id="item"><span id="stretched"></span></div></div>
+            """
+        )
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body, p, span { margin:0; display:block }
+                main { position:relative; width:100px; height:100px; padding:10px; border:5px solid; align-content:center }
+                p { height:20px }
+                #top, #bottom { position:absolute; left:0; width:10px; height:10px }
+                #top { top:0 }
+                #bottom { bottom:0 }
+                section { width:100px; align-content:center }
+                #auto { height:20px }
+                #flex { display:flex; width:100px; height:100px }
+                #item { width:100px; align-content:center }
+                #stretched { height:20px }
+                """,
+            viewport: CGSize(width: 240, height: 320)
+        )
+        func frame(_ id: String) throws -> CGRect {
+            let node = try #require(document.descendants.first { $0.tag == id || $0["id"] == id })
+            return try #require(result.frames[ObjectIdentifier(node)])
+        }
+
+        // Content box spans y=15..115; centered 20px child sits at y=55..75.
+        #expect(try frame("p").minY == 55)
+        // Abspos children remain anchored to the padding box (y=5..125).
+        #expect(try frame("top").minY == 5)
+        #expect(try frame("bottom").maxY == 125)
+        // Auto-height container has zero free space.
+        #expect(try frame("auto").minY == frame("section").minY)
+        // Stretched block flex item recomputes flowOffsetY instead of reusing unaligned layout.
+        #expect(try frame("stretched").minY - frame("item").minY == 40)
+    }
+
+    @Test func fieldSizingContentAdaptsInputTextareaAndSelectControls() throws {
+        let document = HTMLParser.parse(
+            """
+            <!doctype html>
+            <body>
+              <input id="in-fixed" type="text" value="hi">
+              <input id="in-short" type="text" value="hi">
+              <input id="in-long" type="text" value="a much longer sample value">
+              <input id="in-ph" type="text" placeholder="hint text">
+              <input id="in-empty" type="text">
+              <textarea id="ta-fixed">one</textarea>
+              <textarea id="ta-single">one</textarea>
+              <textarea id="ta-multi">one\ntwo\nthree</textarea>
+              <textarea id="ta-wrap">alpha beta gamma delta epsilon</textarea>
+              <select id="sel-fixed"><option selected>hi</option><option>a much wider option label</option></select>
+              <select id="sel-short"><option selected>hi</option><option>a much wider option label</option></select>
+              <select id="sel-long"><option>hi</option><option selected>a much wider option label</option></select>
+            </body>
+            """
+        )
+        let css = """
+            body { margin: 0; font: 12px Menlo, monospace; }
+            input, textarea, select { display: block; border: 0; padding: 0; font: 12px/16px Menlo, monospace; }
+            #in-fixed, #ta-fixed, #sel-fixed { field-sizing: fixed; }
+            #in-short, #in-long, #in-ph, #in-empty, #ta-single, #ta-multi, #ta-wrap, #sel-short, #sel-long {
+              field-sizing: content;
+            }
+            #ta-wrap { max-width: 80px; }
+            """
+        let result = LayoutEngine.render(document, css: css, viewport: CGSize(width: 400, height: 400))
+        func size(_ id: String) throws -> CGSize {
+            let node = try #require(document.descendants.first { $0["id"] == id })
+            return try #require(result.frames[ObjectIdentifier(node)]?.size)
+        }
+
+        // Input width tracks value/placeholder; empty shrinks below fixed default.
+        #expect(try size("in-short").width < size("in-fixed").width)
+        #expect(try size("in-long").width > size("in-short").width)
+        #expect(try size("in-ph").width > size("in-empty").width)
+        #expect(try size("in-empty").width == 0)
+
+        // Textarea tracks explicit newlines and wrapped lines under max-width.
+        #expect(try size("ta-single").height < size("ta-fixed").height)
+        #expect(try size("ta-multi").height == size("ta-single").height * 3)
+        #expect(try size("ta-wrap").width == 80)
+        #expect(try size("ta-wrap").height > size("ta-single").height)
+
+        // Select dropdown tracks the selected option instead of the widest option.
+        #expect(try size("sel-short").width < size("sel-fixed").width)
+        #expect(try size("sel-long").width > size("sel-short").width)
+    }
+
+    @Test func contentVisibilityHiddenSkipsSubtreeAndAppliesSizeContainment() throws {
+        let document = HTMLParser.parse(
+            """
+            <!doctype html>
+            <body>
+              <div id="hidden-zero">
+                <div id="hidden-child">Hidden text</div>
+              </div>
+              <div id="hidden-sized">
+                <div id="sized-child">Skipped child</div>
+              </div>
+              <div id="auto-box">
+                <div id="auto-child">Visible text</div>
+              </div>
+            </body>
+            """
+        )
+        let css = """
+            body { margin: 0; }
+            #hidden-zero {
+              content-visibility: hidden;
+              width: 200px;
+              padding: 4px;
+              border: 2px solid rgb(0, 0, 255);
+              background-color: rgb(255, 0, 0);
+            }
+            #hidden-child { height: 50px; background-color: rgb(0, 255, 0); }
+            #hidden-sized {
+              content-visibility: hidden;
+              width: 150px;
+              contain-intrinsic-size: 100px 30px;
+            }
+            #sized-child { height: 80px; }
+            #auto-box { content-visibility: auto; width: 200px; }
+            #auto-child { height: 40px; background-color: rgb(0, 128, 255); }
+            """
+        let result = LayoutEngine.render(document, css: css, viewport: CGSize(width: 400, height: 300))
+
+        func node(_ id: String) throws -> Node {
+            try #require(document.descendants.first { $0["id"] == id })
+        }
+        func frame(_ id: String) throws -> CGRect {
+            try #require(result.frames[ObjectIdentifier(node(id))])
+        }
+
+        // Hidden box collapses content height to 0 while keeping its own padding and border (4+2)*2 = 12.
+        #expect(try frame("hidden-zero").size == CGSize(width: 212, height: 12))
+        // Hidden box with contain-intrinsic-size uses the intrinsic height (30px).
+        #expect(try frame("hidden-sized").size == CGSize(width: 150, height: 30))
+
+        // Descendants inside content-visibility: hidden are skipped from layout/paint/hits.
+        let hiddenZeroID = ObjectIdentifier(try node("hidden-zero"))
+        let hiddenChildID = ObjectIdentifier(try node("hidden-child"))
+        let sizedChildID = ObjectIdentifier(try node("sized-child"))
+        let autoChildID = ObjectIdentifier(try node("auto-child"))
+        #expect(result.frames[hiddenChildID] == nil)
+        #expect(result.frames[sizedChildID] == nil)
+        #expect(result.hitRegions.contains { $0.nodeID == hiddenZeroID })
+        #expect(!result.hitRegions.contains { $0.nodeID == hiddenChildID })
+        #expect(!result.hitRegions.contains { $0.nodeID == sizedChildID })
+
+        // The hidden element's own background and border still paint; skipped child text does not.
+        let paintedText = result.displayList.commands.compactMap { command -> String? in
+            if case .text(let text, _, _, _, _) = command { return text }
+            return nil
+        }
+        #expect(!paintedText.contains { $0.contains("Hidden") })
+        #expect(!paintedText.contains { $0.contains("Skipped") })
+        #expect(paintedText.contains { $0.contains("Visible") })
+
+        // Own background (red) of #hidden-zero is painted.
+        let hasHiddenBackground = result.displayList.commands.contains { command in
+            if case .fill(let rect, let color, _) = command {
+                return rect.width == 212 && rect.height == 12 && color.x > 0.9 && color.y < 0.1
+            }
+            return false
+        }
+        #expect(hasHiddenBackground)
+
+        // Onscreen content-visibility: auto lays out and renders its children normally.
+        #expect(try frame("auto-box").height == 40)
+        #expect(try frame("auto-child").height == 40)
+        #expect(result.hitRegions.contains { $0.nodeID == autoChildID })
     }
 }

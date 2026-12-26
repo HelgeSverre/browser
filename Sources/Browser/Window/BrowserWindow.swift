@@ -40,6 +40,8 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
     private(set) var chrome: ChromeView?
     /// The view of each tab that shows an internal page.
     private var internalViews: [TabID: NSView] = [:]
+    /// The native folder view of each tab that shows a directory.
+    private var fileViews: [TabID: FileBrowserView] = [:]
     private(set) var strip = TabStrip()
     private(set) var tabs: [TabID: BrowserTab] = [:] {
         didSet { browser?.tabsChanged() }
@@ -263,6 +265,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
         tab.host = nil
         tab.viewport.removeFromSuperview()
         internalViews.removeValue(forKey: tab.id)?.removeFromSuperview()
+        fileViews.removeValue(forKey: tab.id)?.removeFromSuperview()
         update { _ = $0.remove(tab.id) }
         if tabs.isEmpty { close() }
         return tab
@@ -320,11 +323,21 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
         showContent(of: tab)
     }
 
-    /// Give the tab the view of its internal page, or take it away for a document. A shown tab
-    /// swaps what is visible; the viewport stays in the container so the next load has a real width.
+    /// Give the tab the view of its internal page or folder, or take it away for a document. A shown
+    /// tab swaps what is visible; the viewport stays in the container so the next load has a real width.
     private func showContent(of tab: BrowserTab) {
-        internalViews.removeValue(forKey: tab.id)?.removeFromSuperview()
-        if let page = tab.page {
+        if let folder = tab.folder {
+            internalViews.removeValue(forKey: tab.id)?.removeFromSuperview()
+            if let existing = fileViews[tab.id] {
+                existing.update(state: folder)
+            } else {
+                let view = makeFileBrowserView(for: tab, state: folder)
+                fileViews[tab.id] = view
+                pages.add(view)
+            }
+        } else if let page = tab.page {
+            fileViews.removeValue(forKey: tab.id)?.removeFromSuperview()
+            internalViews.removeValue(forKey: tab.id)?.removeFromSuperview()
             let view = InternalPageView.make(
                 page,
                 settings: profile.settings,
@@ -337,16 +350,57 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
             }
             internalViews[tab.id] = view
             pages.add(view)
+        } else {
+            internalViews.removeValue(forKey: tab.id)?.removeFromSuperview()
+            fileViews.removeValue(forKey: tab.id)?.removeFromSuperview()
         }
         guard tab === shown else { return }
-        if tab.page == nil {
+        if tab.page == nil && tab.folder == nil {
             tab.viewport.isHidden = false
             tab.viewport.resumeFocus()
         } else {
             tab.viewport.suspendFocus()
             tab.viewport.isHidden = true
             internalViews[tab.id]?.isHidden = false
+            fileViews[tab.id]?.isHidden = false
         }
+    }
+
+    private func makeFileBrowserView(for tab: BrowserTab, state: FileFolderState) -> FileBrowserView {
+        let view = FileBrowserView(state: state)
+        view.hooks.onOpen = { [weak tab] url, inNewTab in
+            tab?.openFolderEntry(url, inNewTab: inNewTab)
+        }
+        view.hooks.onDownload = { [weak tab] urls in
+            tab?.downloadFolderEntries(urls)
+        }
+        view.hooks.onNavigate = { [weak tab] url in
+            tab?.open(url)
+        }
+        view.hooks.onReload = { [weak tab] in
+            tab?.reload()
+        }
+        view.hooks.onDisconnect = { [weak tab] url in
+            tab?.disconnectFileServer(for: url)
+        }
+        view.hooks.onSwitchAccount = { [weak tab] url in
+            tab?.switchFileServerAccount(for: url)
+        }
+        view.hooks.onReadLink = { [weak tab] url in
+            await tab?.readLinkTarget(for: url)
+        }
+        view.hooks.onLiveRefresh = { [weak tab] url in
+            await tab?.refreshLocalFolderInPlace(url)
+        }
+        return view
+    }
+
+    func focusFolderSearch(for tab: BrowserTab) {
+        fileViews[tab.id]?.focusSearch()
+    }
+
+    func fileView(for tab: BrowserTab) -> FileBrowserView? {
+        fileViews[tab.id]
     }
 
     /// Every change to the strip goes through here, so the screen always follows the model.
@@ -368,6 +422,8 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
         developer.follow(next)
         guard let next else { return }
         if let view = internalViews[next.id] {
+            view.isHidden = false
+        } else if let view = fileViews[next.id] {
             view.isHidden = false
         } else {
             next.viewport.isHidden = false
@@ -400,6 +456,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
         tab.viewport.windowDidResignKey()
         tab.viewport.isHidden = true
         internalViews[tab.id]?.isHidden = true
+        fileViews[tab.id]?.isHidden = true
     }
 
     private func applyFocus(of tab: BrowserTab) {
@@ -419,9 +476,9 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
         }
     }
 
-    /// The view that shows the tab's page: its internal page view, or its viewport for a document.
+    /// The view that shows the tab's page: its internal page view, folder view, or viewport.
     func content(of tab: BrowserTab) -> NSView {
-        internalViews[tab.id] ?? tab.viewport
+        internalViews[tab.id] ?? fileViews[tab.id] ?? tab.viewport
     }
 
     private func refreshStrip() {
@@ -433,6 +490,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
                     isLoading: tab.load == .loading,
                     progress: tab.load == .loading ? tab.progress.fraction : nil,
                     icon: tab.icon,
+                    leadingIcon: tab.folder?.chromeIcon,
                     audio: tab.audio,
                     indicator: PermissionCopy.indicator(for: tab.permissions, isShown: tab === shown)
                 )
@@ -468,7 +526,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
             }
         }
         if change == .title || change == .load || change == .audio || change == .icon
-            || change == .permissions
+            || change == .permissions || change == .page
         {
             refreshStrip()
         }
@@ -489,7 +547,10 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
         case .focus: applyFocus(of: tab)
         case .history: refreshControls()
         case .console: developer.follow(tab)
-        case .page, .network: developer.followNetwork(of: tab)
+        case .page:
+            refreshPermissionControls()
+            developer.followNetwork(of: tab)
+        case .network: developer.followNetwork(of: tab)
         case .permissions: permissionsChanged(in: tab)
         case .audio, .icon, .fullscreen: break
         }
@@ -516,6 +577,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
         strip = TabStrip()
         shown = nil
         internalViews = [:]
+        fileViews = [:]
         settingsObservation?.cancel()
         developer.close()
         bookmarks.close()
@@ -549,7 +611,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
-        if let shown, shown.page == nil { shown.viewport.windowDidBecomeKey() }
+        if let shown, shown.page == nil, shown.folder == nil { shown.viewport.windowDidBecomeKey() }
     }
 
     func windowDidEnterFullScreen(_ notification: Notification) {
@@ -607,7 +669,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
     /// Keep a page's fullscreen session scoped to its selected tab. A browser
     /// fullscreen session that predates the request remains under user control.
     private func updateFullscreenPresentation() {
-        let active = shown?.isFullscreen == true && shown?.page == nil
+        let active = shown?.isFullscreen == true && shown?.page == nil && shown?.folder == nil
         chrome?.pageFullscreen = active
         if active { linkStatus.hide() }
         guard let window else { return }
@@ -630,7 +692,8 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
 
     /// Tab past the toolbar enters the selected page at its first or last control.
     private func moveFocusIntoPage(_ direction: KeyboardNavigation.FocusDirection) -> Bool {
-        if let shown, let view = internalViews[shown.id], let first = view.nextValidKeyView,
+        if let shown, let view = internalViews[shown.id] ?? fileViews[shown.id],
+            let first = view.nextValidKeyView,
             first.isDescendant(of: view)
         {
             let target = direction == .forward ? first : first.previousValidKeyView ?? first

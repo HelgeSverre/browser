@@ -171,8 +171,9 @@ struct ScrollGeometry {
         init?(box: Box, rect: CGRect, origin: CGPoint) {
             // These boxes publish additional per-frame state, have ink outside
             // their ordinary bounds, or can defer work to a later paint phase.
+            let outlineStyle = box.style["outline-style"]?.lowercased() ?? "none"
             guard !box.embedsDocument, box.select == nil, box.textGeometry == nil,
-                box.ellipsized == nil, box.style["outline-style"]?.lowercased() != "solid",
+                box.ellipsized == nil, outlineStyle == "none" || outlineStyle == "hidden",
                 box.style["box-shadow"] == nil || box.style["box-shadow"] == "none"
             else { return nil }
             top = rect.minY
@@ -198,7 +199,12 @@ struct ScrollGeometry {
                     let outset = CTFontGetSize(font) * 2
                     top = min(top, y - outset)
                     bottom = max(bottom, y + outset)
-                case .fill(let rect, _, _), .tile(_, let rect, _):
+                case .strokedText(_, let font, _, let point, _, let stroke):
+                    let y = point.y + offset
+                    let outset = CTFontGetSize(font) * 2 + stroke.width * 0.5
+                    top = min(top, y - outset)
+                    bottom = max(bottom, y + outset)
+                case .fill(let rect, _, _), .tile(_, let rect, _, _):
                     include(rect, offset: offset)
                 case .group(_, let effects, let children)
                 where effects.inlineLayer != nil && effects.isTrivial:

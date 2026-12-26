@@ -5,7 +5,8 @@ import Foundation
 let svgPaintProperties: Set<String> = [
     "fill", "fill-opacity", "fill-rule", "stroke", "stroke-opacity", "stroke-width",
     "stroke-linecap", "stroke-linejoin", "stroke-miterlimit", "stroke-dasharray",
-    "stroke-dashoffset", "paint-order",
+    "stroke-dashoffset", "paint-order", "marker-start", "marker-mid", "marker-end",
+    "shape-rendering",
 ]
 private let svgPresentationProperties = svgPaintProperties.union([
     "color", "display", "visibility", "opacity",
@@ -58,7 +59,7 @@ package func svgPresentationValue(_ raw: String, for name: String) -> String? {
 
 extension CSSPropertyValue {
     private enum SVGGrammar {
-        case paint, color, opacity, dashes, paintOrder, nonnegativeNumber
+        case paint, marker, color, opacity, dashes, paintOrder, nonnegativeNumber
         case length(negative: Bool, keywords: Set<String>)
         case keywords(Set<String>)
     }
@@ -66,6 +67,7 @@ extension CSSPropertyValue {
     private static let svgGrammars: [String: SVGGrammar] = {
         var result: [String: SVGGrammar] = [
             "fill": .paint, "stroke": .paint,
+            "marker": .marker, "marker-start": .marker, "marker-mid": .marker, "marker-end": .marker,
             "stop-color": .color,
             "fill-opacity": .opacity, "stroke-opacity": .opacity, "stop-opacity": .opacity,
             "stroke-dasharray": .dashes, "paint-order": .paintOrder,
@@ -81,6 +83,7 @@ extension CSSPropertyValue {
             "stroke-linejoin": .keywords(["miter", "round", "bevel"]),
             "vector-effect": .keywords(["none", "non-scaling-stroke"]),
             "text-anchor": .keywords(["start", "middle", "end"]),
+            "shape-rendering": .keywords(["auto", "optimizespeed", "crispedges", "geometricprecision"]),
         ]
         for name in ["cx", "cy", "x", "y"] { result[name] = .length(negative: true, keywords: []) }
         let baselines: Set<String> = [
@@ -111,7 +114,18 @@ extension CSSPropertyValue {
                 return serializedSpecifiedCSSColor(input) ?? input
             case .none:
                 return "none"
+            case .contextFill:
+                return "context-fill"
+            case .contextStroke:
+                return "context-stroke"
             }
+        case .marker:
+            if input.asciiLowercased == "none" { return "none" }
+            guard let first = input.utf8.first, first == 0x75 || first == 0x55,
+                let url = parseURLFunction(input, from: input.startIndex),
+                url.end == input.endIndex
+            else { return nil }
+            return "url(\(serializedCSSString(url.value)))"
         case .color:
             return serializedSpecifiedCSSColor(input)
         case .opacity:
@@ -159,6 +173,8 @@ package func svgLengthList(_ text: String) -> [String]? {
 /// SVG 2 §13.1. The value of `fill` or `stroke`.
 package enum CSSPaintValue {
     case none
+    case contextFill
+    case contextStroke
     case color(SIMD4<Float>)
     /// The text of a color that refers to `currentcolor`.
     case dependentColor(String)
@@ -183,12 +199,19 @@ package enum CSSPaintValue {
             self = .color(color)
             return
         }
-        if text.asciiLowercased == "none" {
+        switch text.asciiLowercased {
+        case "none":
             self = .none
-        } else if isCSSColor(text) {
-            self = .dependentColor(text)
-        } else {
-            return nil
+        case "context-fill":
+            self = .contextFill
+        case "context-stroke":
+            self = .contextStroke
+        default:
+            if isCSSColor(text) {
+                self = .dependentColor(text)
+            } else {
+                return nil
+            }
         }
     }
 }

@@ -139,7 +139,10 @@ package struct SelectionStyle: Sendable, Equatable {
     }
 
     private static func color(_ value: String, isDark: Bool) -> Color? {
-        let value = CSSElementContext.replacingLightDark(in: value, isDark: isDark)
+        let value = CSSElementContext.replacingSystemColors(
+            in: CSSElementContext.replacingLightDark(in: value, isDark: isDark),
+            isDark: isDark
+        )
         if value.lowercased() == "currentcolor" { return .currentColor }
         return parseColor(value).map(Color.rgba) ?? (isCSSColor(value) ? .dependent(value) : nil)
     }

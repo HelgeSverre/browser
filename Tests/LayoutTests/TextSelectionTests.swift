@@ -1,3 +1,4 @@
+import CoreText
 import DOM
 import Foundation
 import Graphics
@@ -321,6 +322,176 @@ struct TextSelectionTests {
         #expect((rect?.isEmpty == false) == isReachable)
     }
 
+    @Test func placeholderFullStylingLeavesRealValuesAndBoxSizeUnaffected() throws {
+        let html = """
+            <input id=hint placeholder="type here">
+            <input id=real value="plain text" placeholder="type here">
+            <textarea id=area placeholder="first&#10;second"></textarea>
+            <textarea id=filled placeholder="first&#10;second">one&#10;two</textarea>
+            """
+        let baseCSS = """
+            body { margin: 0 }
+            input, textarea {
+                font: 14px/18px Arial;
+                color: #000000;
+                background: #ffffff;
+                border: 3px solid #112233;
+                padding: 4px;
+            }
+            """
+        let styledCSS =
+            baseCSS + """
+                ::placeholder {
+                    color: #008000;
+                    font-family: Menlo;
+                    font-size: 24px;
+                    font-weight: 700;
+                    font-style: italic;
+                    letter-spacing: 3px;
+                    word-spacing: 4px;
+                    text-transform: uppercase;
+                    text-decoration: underline solid #0000ff;
+                    text-shadow: 2px 3px #ff0000;
+                    background-color: #ffff00;
+                    line-height: 30px;
+                }
+                """
+        let viewport = CGSize(width: 500, height: 300)
+        let plainDoc = HTMLParser.parse(html)
+        let plainEngine = LayoutEngine(plainDoc, css: baseCSS, viewport: viewport, images: [:], fonts: [:])
+        let styledDoc = HTMLParser.parse(html)
+        let styledEngine = LayoutEngine(
+            styledDoc,
+            css: styledCSS,
+            viewport: viewport,
+            images: [:],
+            fonts: [:]
+        )
+
+        let plainBoxes = plainEngine.clientBoxes(scroll: 0)
+        let styledBoxes = styledEngine.clientBoxes(scroll: 0)
+        for (plainNode, styledNode) in zip(
+            plainDoc.descendants.filter(\.isTextEntryControl),
+            styledDoc.descendants.filter(\.isTextEntryControl)
+        ) {
+            let plainRect = try #require(plainBoxes[ObjectIdentifier(plainNode)]?.rects.first)
+            let styledRect = try #require(styledBoxes[ObjectIdentifier(styledNode)]?.rects.first)
+            #expect(styledRect == plainRect)
+        }
+
+        let commands = styledEngine.paint(scroll: 0).displayList.commands
+        func collectText(in list: [DrawCommand]) -> [(
+            text: String, font: CTFont, color: Color, origin: CGPoint, spacing: TextSpacing
+        )] {
+            var out: [(String, CTFont, Color, CGPoint, TextSpacing)] = []
+            for command in list {
+                switch command {
+                case .text(let text, let font, let color, let origin, let spacing):
+                    out.append((text, font, color, origin, spacing))
+                case .group(_, _, let children):
+                    out.append(contentsOf: collectText(in: children))
+                default:
+                    continue
+                }
+            }
+            return out
+        }
+        func collectFills(in list: [DrawCommand]) -> [(rect: CGRect, color: Color)] {
+            var out: [(CGRect, Color)] = []
+            for command in list {
+                switch command {
+                case .fill(let rect, let color, _):
+                    out.append((rect, color))
+                case .group(_, _, let children):
+                    out.append(contentsOf: collectFills(in: children))
+                default:
+                    continue
+                }
+            }
+            return out
+        }
+        func collectShadowGroups(in list: [DrawCommand]) -> [[CastShadow]] {
+            var out: [[CastShadow]] = []
+            for command in list {
+                if case .group(_, let effects, let children) = command {
+                    for filter in effects.filters {
+                        if case .shadows(let shadows) = filter { out.append(shadows) }
+                    }
+                    out.append(contentsOf: collectShadowGroups(in: children))
+                }
+            }
+            return out
+        }
+
+        let texts = collectText(in: commands)
+        let green = Color(0, 128.0 / 255.0, 0, 1)
+        let yellow = Color(1, 1, 0, 1)
+        let blue = Color(0, 0, 1, 1)
+        let red = Color(1, 0, 0, 1)
+
+        // Placeholder text on <input> and <textarea> receives all typography & visual styles.
+        // Non-zero word-spacing gives the space separator its own tracking attribute, splitting CTRuns.
+        let typeRun = try #require(texts.first { $0.text == "TYPE" })
+        let spaceRun = try #require(texts.first { $0.text == " " })
+        let hereRun = try #require(texts.first { $0.text == "HERE" })
+        #expect(typeRun.color == green && spaceRun.color == green && hereRun.color == green)
+        #expect(CTFontGetSize(typeRun.font) == 24)
+        #expect((CTFontCopyFamilyName(typeRun.font) as String) == "Menlo")
+        let traits = CTFontGetSymbolicTraits(typeRun.font)
+        #expect(traits.contains(.boldTrait))
+        #expect(traits.contains(.italicTrait))
+        #expect(typeRun.spacing == TextSpacing(letter: 3, word: 4))
+        #expect(hereRun.origin.x > spaceRun.origin.x && spaceRun.origin.x > typeRun.origin.x)
+
+        let firstLine = try #require(texts.first { $0.text == "FIRST" })
+        let secondLine = try #require(texts.first { $0.text == "SECOND" })
+        #expect(secondLine.origin.y - firstLine.origin.y == 30)
+
+        let fills = collectFills(in: commands)
+        let hintNode = try #require(styledDoc.descendants.first { $0["id"] == "hint" })
+        let hintBorderBox = try #require(styledBoxes[ObjectIdentifier(hintNode)]?.rects.first)
+        let hintContentBox = hintBorderBox.insetBy(dx: 7, dy: 7)
+        #expect(
+            fills.contains {
+                $0.color == yellow && $0.rect.insetBy(dx: 0.5, dy: 0.5).minX >= hintContentBox.minX
+                    && $0.rect.maxX <= hintContentBox.maxX + 0.5
+                    && $0.rect.minY >= hintContentBox.minY - 0.5
+                    && $0.rect.maxY <= hintContentBox.maxY + 0.5
+            }
+        )
+        #expect(fills.contains { $0.color == blue })
+
+        let shadowGroups = collectShadowGroups(in: commands)
+        #expect(
+            shadowGroups.contains {
+                $0.contains { $0.offset == CGSize(width: 2, height: 3) && $0.color == red }
+            }
+        )
+
+        // Real values on <input> and <textarea> remain unaffected.
+        let realRun = try #require(texts.first { $0.text == "plain text" })
+        #expect(realRun.color == Color(0, 0, 0, 1))
+        #expect(CTFontGetSize(realRun.font) == 14)
+        #expect(realRun.spacing == TextSpacing())
+        let realOne = try #require(texts.first { $0.text == "one" })
+        let realTwo = try #require(texts.first { $0.text == "two" })
+        #expect(realTwo.origin.y - realOne.origin.y == 18)
+
+        // Verify a real-value-only document emits no placeholder decorations, background, or shadow.
+        let realOnlyDoc = HTMLParser.parse(
+            "<input value='plain text' placeholder='type here'><textarea placeholder='first'>one&#10;two</textarea>"
+        )
+        let realOnlyCommands = LayoutEngine(
+            realOnlyDoc,
+            css: styledCSS,
+            viewport: viewport,
+            images: [:],
+            fonts: [:]
+        ).paint(scroll: 0).displayList.commands
+        #expect(collectFills(in: realOnlyCommands).allSatisfy { $0.color != yellow && $0.color != blue })
+        #expect(collectShadowGroups(in: realOnlyCommands).isEmpty)
+    }
+
     private func makeLayout(_ html: String, css: String = "", width: Int) -> LayoutEngine {
         LayoutEngine(
             HTMLParser.parse("<!doctype html><body>\(html)</body>"),
@@ -329,5 +500,223 @@ struct TextSelectionTests {
             images: [:],
             fonts: [:]
         )
+    }
+
+    @Test func customHighlightsPaintByPriorityBelowSelection() throws {
+        let layout = makeLayout(
+            "<p>abcdef</p>",
+            css: """
+                p::highlight(base) { background-color: rgb(255, 0, 0); color: rgb(0, 128, 0) }
+                p::highlight(tie) { background-color: rgb(255, 165, 0) }
+                p::highlight(top) { background-color: rgb(0, 255, 255); color: rgb(255, 0, 255) }
+                p::highlight(ink) { color: rgb(128, 0, 128) }
+                p::selection { background-color: rgb(0, 0, 255); color: rgb(255, 255, 255) }
+                """,
+            width: 240
+        )
+        let full = try #require(layout.selectAllText())
+        let partial = TextSelection(anchor: 2, focus: 5)
+        let sel = TextSelection(anchor: 4, focus: 6)
+        let palette = SelectionPalette(foreground: Color(1, 1, 1, 1), background: Color(0, 0, 1, 1))
+
+        let commands = layout.paint(
+            scroll: 0,
+            selection: sel,
+            customHighlights: [
+                HighlightLayer(name: "top", priority: 5, ranges: [partial]),
+                HighlightLayer(name: "base", priority: 1, ranges: [full]),
+                HighlightLayer(name: "tie", priority: 1, ranges: [full]),
+            ],
+            palette: palette
+        ).displayList.commands
+
+        let red = Color(1, 0, 0, 1)
+        let orange = Color(1, 165.0 / 255.0, 0, 1)
+        let cyan = Color(0, 1, 1, 1)
+        let blue = Color(0, 0, 1, 1)
+        let fills = commands.compactMap { command -> Color? in
+            if case .fill(_, let color, _) = command { return color }
+            return nil
+        }
+        let redIdx = try #require(fills.firstIndex(of: red))
+        let orangeIdx = try #require(fills.firstIndex(of: orange))
+        let cyanIdx = try #require(fills.firstIndex(of: cyan))
+        let blueIdx = try #require(fills.firstIndex(of: blue))
+        // Paint order: base (prio 1, first) < tie (prio 1, later) < top (prio 5) < ::selection.
+        #expect(redIdx < orangeIdx)
+        #expect(orangeIdx < cyanIdx)
+        #expect(cyanIdx < blueIdx)
+
+        // Foreground-only ::highlight(ink) leaves background transparent (no fill emitted).
+        let inkCommands = layout.paint(
+            scroll: 0,
+            selection: nil,
+            customHighlights: [HighlightLayer(name: "ink", priority: 0, ranges: [full])],
+            palette: palette
+        ).displayList.commands
+        #expect(
+            inkCommands.allSatisfy {
+                if case .fill(_, let color, _) = $0 { return color == Color(1, 1, 1, 1) }
+                return true
+            }
+        )
+        #expect(
+            inkCommands.contains {
+                if case .text("abcdef", _, let color, _, _) = $0 {
+                    return color == Color(128.0 / 255.0, 0, 128.0 / 255.0, 1)
+                }
+                return false
+            }
+        )
+
+        // A higher-priority highlight explicitly setting color equal to the originating
+        // text color must still clip out a differently colored lower highlight beneath it.
+        let resetLayout = makeLayout(
+            "<p>abcdef</p>",
+            css: """
+                p { color: rgb(0, 0, 0) }
+                p::highlight(base) { color: rgb(0, 128, 0) }
+                p::highlight(reset) { color: rgb(0, 0, 0) }
+                """,
+            width: 240
+        )
+        let resetCommands = resetLayout.paint(
+            scroll: 0,
+            selection: nil,
+            customHighlights: [
+                HighlightLayer(name: "base", priority: 1, ranges: [full]),
+                HighlightLayer(name: "reset", priority: 2, ranges: [partial]),
+            ],
+            palette: palette
+        ).displayList.commands
+        let green = Color(0, 128.0 / 255.0, 0, 1)
+        let black = Color(0, 0, 0, 1)
+        let greenIdx = try #require(
+            resetCommands.firstIndex {
+                if case .text("abcdef", _, let color, _, _) = $0 { return color == green }
+                return false
+            }
+        )
+        #expect(greenIdx > 0)
+        // Lower green layer must be preceded by a clipOut for the higher reset layer.
+        #expect(
+            resetCommands[..<greenIdx].contains {
+                if case .clipOut = $0 { return true }
+                return false
+            }
+        )
+        // Higher reset layer still paints originating black inside its clipped region.
+        #expect(
+            resetCommands[(greenIdx + 1)...].contains {
+                if case .text("abcdef", _, let color, _, _) = $0 { return color == black }
+                return false
+            }
+        )
+    }
+
+    @Test("dir=\"auto\" resolves dynamically for input and textarea text controls")
+    func textControlDirAutoDirectionality() throws {
+        let html = """
+            <!doctype html>
+            <body>
+              <input id="dynamic" type="text" dir="auto" value="שלום">
+              <input id="empty-ph" type="text" dir="auto" placeholder="שלום">
+              <input id="neutral" type="text" dir="auto" value="123 !!">
+              <input id="tel" type="tel" dir="auto" value="שלום">
+              <input id="override" type="text" dir="auto" value="שלום" style="direction: ltr">
+              <input id="explicit-rtl" type="text" dir="rtl" value="hello">
+              <input id="explicit-ltr" type="text" dir="ltr" value="שלום">
+              <textarea id="ta" dir="auto">hello
+            שלום</textarea>
+              <textarea id="empty-ta" dir="auto" placeholder="שלום"></textarea>
+            </body>
+            """
+        let css = """
+            body { margin: 0; font: 16px/20px Helvetica; }
+            input, textarea { width: 200px; padding: 0; border: 0; margin: 0; display: block; }
+            """
+        let document = HTMLParser.parse(html)
+        let viewport = CGSize(width: 300, height: 400)
+        let engine = LayoutEngine(document, css: css, viewport: viewport, images: [:], fonts: [:])
+
+        func node(_ id: String) throws -> Node {
+            try #require(document.descendants.first { $0["id"] == id })
+        }
+        func caretX(_ id: String, offset: Int = 0) throws -> Double {
+            let target = try node(id)
+            return try #require(
+                engine.textControlPosition(in: target, from: offset, movingByLines: 0, scroll: 0)
+            ).rect.minX
+        }
+
+        // 1. RTL value aligns caret to right edge (200px), flipping to left edge (0px) after live edit.
+        let dynamicNode = try node("dynamic")
+        #expect(try caretX("dynamic") > 180)
+        // Right-edge hit test resolves near start (offset 0) for RTL text.
+        let rtlCaret = try #require(
+            engine.textControlPosition(in: dynamicNode, from: 0, movingByLines: 0, scroll: 0)
+        )
+        #expect(
+            engine.textControlPosition(
+                in: dynamicNode,
+                at: CGPoint(x: 199, y: rtlCaret.rect.midY),
+                scroll: 0
+            ) == 0
+        )
+        #expect(dynamicNode.setControlValue("hello"))
+        engine.reflowTextControls([ObjectIdentifier(dynamicNode)])
+        #expect(try caretX("dynamic") < 5)
+
+        // 2. Empty control falls back to placeholder's strong RTL direction (both caret and painted text).
+        let emptyPhNode = try node("empty-ph")
+        let emptyPhCaret = try #require(
+            engine.textControlPosition(in: emptyPhNode, from: 0, movingByLines: 0, scroll: 0)
+        )
+        #expect(emptyPhCaret.rect.minX > 180)
+        let painted = engine.paint(scroll: 0).displayList.commands
+        func findText(_ needle: String, yRange: ClosedRange<Double>, in list: [DrawCommand]) -> CGPoint? {
+            for command in list {
+                switch command {
+                case .text(let text, _, _, let origin, _)
+                where text.contains(needle) && yRange.contains(origin.y):
+                    return origin
+                case .group(_, _, let children):
+                    if let hit = findText(needle, yRange: yRange, in: children) { return hit }
+                default:
+                    continue
+                }
+            }
+            return nil
+        }
+        let phOrigin = try #require(
+            findText("שלום", yRange: emptyPhCaret.rect.minY...emptyPhCaret.rect.maxY, in: painted)
+        )
+        #expect(phOrigin.x > 100)
+
+        // 3. Neutral-only value and input[type=tel] both stay LTR.
+        // In LTR base direction, logical offset 0 of RTL text sits at the right edge of the
+        // text run (matching explicit dir="ltr"), not the right edge of the 200px control.
+        let explicitLTRX = try caretX("explicit-ltr")
+        #expect(explicitLTRX < 100)
+        #expect(try caretX("neutral") < 5)
+        #expect(try caretX("tel") == explicitLTRX)
+
+        // 4. Explicit author style="direction: ltr" and explicit dir="ltr"/"rtl" are preserved.
+        #expect(try caretX("override") == explicitLTRX)
+        #expect(try caretX("explicit-rtl") > 100)
+
+        // 5. <textarea dir="auto"> uses per-paragraph direction: line 1 LTR (left), line 2 RTL (right).
+        let taNode = try node("ta")
+        #expect(try caretX("ta", offset: 0) < 5)
+        let secondLineStart = ("hello\n" as NSString).length
+        #expect(try caretX("ta", offset: secondLineStart) > 180)
+
+        // Live edit on textarea updates directionality.
+        #expect(taNode.setControlValue("שלום"))
+        engine.reflowTextControls([ObjectIdentifier(taNode)])
+        #expect(try caretX("ta", offset: 0) > 180)
+
+        // Empty textarea with RTL placeholder aligns caret and placeholder to right edge.
+        #expect(try caretX("empty-ta", offset: 0) > 180)
     }
 }

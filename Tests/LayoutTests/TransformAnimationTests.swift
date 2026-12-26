@@ -514,4 +514,361 @@ struct TransformAnimationTests {
         #expect(!generalAxisFirst.isIdentity)
         #expect(generalAngleFirst == generalAxisFirst)
     }
+
+    @Test func motionPathEvaluatesOpenClampingClosedWrappingRotationRayAndCompositionOrder() throws {
+        func transform(css: String) throws -> Transform3D {
+            let document = HTMLParser.parse("<div class='target'></div>")
+            let result = LayoutEngine.render(
+                document,
+                css: """
+                    body { margin: 0; }
+                    .target { width: 20px; height: 20px; background: red; \(css) }
+                    """,
+                viewport: CGSize(width: 200, height: 200)
+            )
+            let group = result.displayList.commands.compactMap { command -> Transform3D? in
+                if case .group(_, let effects, _) = command { return effects.transform }
+                return nil
+            }.first
+            return try #require(group)
+        }
+        func mapped(_ t: Transform3D, _ x: Double, _ y: Double) -> CGPoint {
+            t.project(CGPoint(x: x, y: y)) ?? .zero
+        }
+        func approx(_ a: CGPoint, _ b: CGPoint, tol: Double = 0.01) -> Bool {
+            abs(a.x - b.x) <= tol && abs(a.y - b.y) <= tol
+        }
+
+        // Open path clamps >100% to endpoint (100, 0) with auto rotation along +Y -> 90deg.
+        let openClamped = try transform(
+            css: #"offset-path: path("M 0 0 L 100 0 L 100 100"); offset-distance: 150%; offset-rotate: auto;"#
+        )
+        // Center (10, 10) maps to path endpoint (100, 100); right edge (20, 10) rotates down to (100, 110).
+        #expect(approx(mapped(openClamped, 10, 10), CGPoint(x: 100, y: 100)))
+        #expect(approx(mapped(openClamped, 20, 10), CGPoint(x: 100, y: 110)))
+
+        // Closed square path (perimeter 400) wraps 125% -> 25% -> (100, 0).
+        let closedWrapped = try transform(
+            css:
+                #"offset-path: path("M 0 0 L 100 0 L 100 100 L 0 100 Z"); offset-distance: 125%; offset-rotate: 0deg;"#
+        )
+        #expect(approx(mapped(closedWrapped, 10, 10), CGPoint(x: 100, y: 0)))
+        #expect(approx(mapped(closedWrapped, 20, 10), CGPoint(x: 110, y: 0)))
+
+        // `reverse` rotates 180deg relative to +X tangent on horizontal path.
+        let reversed = try transform(
+            css: #"offset-path: path("M 0 0 L 100 0"); offset-distance: 50%; offset-rotate: reverse;"#
+        )
+        #expect(approx(mapped(reversed, 10, 10), CGPoint(x: 50, y: 0)))
+        #expect(approx(mapped(reversed, 20, 10), CGPoint(x: 40, y: 0)))
+
+        // `ray(90deg)` points east (+X) from center (10, 10).
+        let ray = try transform(css: "offset-path: ray(90deg); offset-distance: 30px; offset-rotate: 0deg;")
+        #expect(approx(mapped(ray, 10, 10), CGPoint(x: 40, y: 10)))
+
+        // Composition order: offset applies before `transform` (CSS Transforms 2 §7).
+        let composed = try transform(
+            css:
+                #"offset-path: path("M 0 0 L 100 0"); offset-distance: 50%; offset-rotate: 0deg; transform: scale(2);"#
+        )
+        let offsetOnly = try transform(
+            css: #"offset-path: path("M 0 0 L 100 0"); offset-distance: 50%; offset-rotate: 0deg;"#
+        )
+        #expect(!composed.isIdentity && composed != offsetOnly)
+        // offset translates center (10,10)->(50,0), and scale(2) around origin (10,10) maps (20,10)->(70,0).
+        #expect(approx(mapped(composed, 10, 10), CGPoint(x: 50, y: 0)))
+        #expect(approx(mapped(composed, 20, 10), CGPoint(x: 70, y: 0)))
+    }
+
+    @Test func motionPathOffsetPositionSetsRayStartingOrigin() throws {
+        func transform(html: String = "<div class='target'></div>", css: String, parentCSS: String = "")
+            -> Transform3D?
+        {
+            let document = HTMLParser.parse(html)
+            let result = LayoutEngine.render(
+                document,
+                css: """
+                    body { margin: 0; }
+                    \(parentCSS)
+                    .target { width: 20px; height: 20px; background: red; \(css) }
+                    """,
+                viewport: CGSize(width: 200, height: 200)
+            )
+            return result.displayList.commands.compactMap { command -> Transform3D? in
+                if case .group(_, let effects, _) = command { return effects.transform }
+                return nil
+            }.first
+        }
+        func mapped(_ t: Transform3D, _ x: Double, _ y: Double) -> CGPoint {
+            t.project(CGPoint(x: x, y: y)) ?? .zero
+        }
+        func approx(_ a: CGPoint, _ b: CGPoint, tol: Double = 0.01) -> Bool {
+            abs(a.x - b.x) <= tol && abs(a.y - b.y) <= tol
+        }
+
+        // 1. offset-position sets ray() starting point; offset-distance moves along ray angle.
+        let atStart = try #require(
+            transform(
+                css:
+                    "offset-path: ray(90deg); offset-position: 20px 40px; offset-distance: 0px; offset-rotate: 0deg;"
+            )
+        )
+        #expect(approx(mapped(atStart, 10, 10), CGPoint(x: 20, y: 40)))
+
+        let moved = try #require(
+            transform(
+                css:
+                    "offset-path: ray(90deg); offset-position: 20px 40px; offset-distance: 30px; offset-rotate: 0deg;"
+            )
+        )
+        #expect(approx(mapped(moved, 10, 10), CGPoint(x: 50, y: 40)))
+
+        // 2. Explicit ray(... at <position>) overrides offset-position.
+        let overridden = try #require(
+            transform(
+                css:
+                    "offset-path: ray(90deg at 10px 10px); offset-position: 80px 80px; offset-distance: 25px; offset-rotate: 0deg;"
+            )
+        )
+        #expect(approx(mapped(overridden, 10, 10), CGPoint(x: 35, y: 10)))
+
+        // 3. offset-position: normal and auto fall back to box center (10, 10) for ray().
+        for value in ["normal", "auto"] {
+            let fallback = try #require(
+                transform(
+                    css:
+                        "offset-path: ray(90deg); offset-position: \(value); offset-distance: 30px; offset-rotate: 0deg;"
+                )
+            )
+            #expect(approx(mapped(fallback, 10, 10), CGPoint(x: 40, y: 10)), "\(value)")
+        }
+
+        // 4. Percentage offset-position resolves against containing block (viewport 200x200).
+        let percentViewport = try #require(
+            transform(
+                css:
+                    "offset-path: ray(90deg); offset-position: 50% 50%; offset-distance: 0px; offset-rotate: 0deg;"
+            )
+        )
+        #expect(approx(mapped(percentViewport, 10, 10), CGPoint(x: 100, y: 100)))
+
+        // Distance 100% resolves against containing block extent from (100, 100) to (200, 100).
+        let percentDistance = try #require(
+            transform(
+                css:
+                    "offset-path: ray(90deg); offset-position: 50% 50%; offset-distance: 100%; offset-rotate: 0deg;"
+            )
+        )
+        #expect(approx(mapped(percentDistance, 10, 10), CGPoint(x: 200, y: 100)))
+
+        // Percentage offset-position resolves against query container ancestor when present.
+        let percentContainer = try #require(
+            transform(
+                html: "<div class='cb'><div class='target'></div></div>",
+                css:
+                    "offset-path: ray(90deg); offset-position: 50% 50%; offset-distance: 0px; offset-rotate: 0deg;",
+                parentCSS: ".cb { container-type: size; width: 120px; height: 80px; }"
+            )
+        )
+        #expect(approx(mapped(percentContainer, 10, 10), CGPoint(x: 60, y: 40)))
+
+        // 5. offset-path: none ignores offset-position (no transform group emitted).
+        let nonePath = transform(css: "offset-path: none; offset-position: 20px 40px;")
+        #expect(nonePath == nil)
+    }
+
+    @Test("offset-path: ray(... contain) reduces distance by half the largest border-box dimension")
+    func motionPathRayContain() throws {
+        func transform(
+            css: String,
+            boxSize: CGSize = CGSize(width: 40, height: 20),
+            viewport: CGSize = CGSize(width: 200, height: 200)
+        ) -> Transform3D? {
+            let document = HTMLParser.parse("<div class='target'></div>")
+            let result = LayoutEngine.render(
+                document,
+                css: """
+                    body { margin: 0; }
+                    .target {
+                        width: \(boxSize.width)px;
+                        height: \(boxSize.height)px;
+                        background: red;
+                        \(css)
+                    }
+                    """,
+                viewport: viewport
+            )
+            return result.displayList.commands.compactMap { command -> Transform3D? in
+                if case .group(_, let effects, _) = command { return effects.transform }
+                return nil
+            }.first
+        }
+        func mapped(_ t: Transform3D, _ x: Double, _ y: Double) -> CGPoint {
+            t.project(CGPoint(x: x, y: y)) ?? .zero
+        }
+        func approx(_ a: CGPoint, _ b: CGPoint, tol: Double = 0.01) -> Bool {
+            abs(a.x - b.x) <= tol && abs(a.y - b.y) <= tol
+        }
+
+        // Without contain: origin (100, 100), closest-side = 100 -> 100% lands at (200, 100).
+        let uncontained = try #require(
+            transform(
+                css:
+                    "offset-path: ray(90deg closest-side at 50% 50%); offset-distance: 100%; offset-rotate: 0deg;"
+            )
+        )
+        #expect(approx(mapped(uncontained, 20, 10), CGPoint(x: 200, y: 100)))
+
+        // With contain on a 40x20 box: rayLength = 100 - max(40, 20) / 2 = 80 -> 100% lands at (180, 100).
+        let contained = try #require(
+            transform(
+                css:
+                    "offset-path: ray(90deg closest-side contain at 50% 50%); offset-distance: 100%; offset-rotate: 0deg;"
+            )
+        )
+        #expect(approx(mapped(contained, 20, 10), CGPoint(x: 180, y: 100)))
+
+        // 50% distance resolves against the reduced rayLength (40px -> (140, 100)).
+        let containedHalf = try #require(
+            transform(
+                css:
+                    "offset-path: ray(90deg closest-side contain at 50% 50%); offset-distance: 50%; offset-rotate: 0deg;"
+            )
+        )
+        #expect(approx(mapped(containedHalf, 20, 10), CGPoint(x: 140, y: 100)))
+
+        // Tall 20x60 box uses max(width, height) / 2 = 30 -> 100% lands at (170, 100).
+        let tallContained = try #require(
+            transform(
+                css:
+                    "offset-path: ray(90deg sides contain at 50% 50%); offset-distance: 100%; offset-rotate: 0deg;",
+                boxSize: CGSize(width: 20, height: 60)
+            )
+        )
+        #expect(approx(mapped(tallContained, 10, 30), CGPoint(x: 170, y: 100)))
+
+        // Small containing block (16x16) with 40x20 box clamps rayLength to 0 instead of inverting.
+        let clamped = try #require(
+            transform(
+                css:
+                    "offset-path: ray(90deg closest-side contain at 50% 50%); offset-distance: 100%; offset-rotate: 0deg;",
+                viewport: CGSize(width: 16, height: 16)
+            )
+        )
+        #expect(approx(mapped(clamped, 20, 10), CGPoint(x: 8, y: 8)))
+    }
+
+    @Test(
+        "offset-path basic shapes follow CSS Motion Path 1 §2.1.3 start points, clockwise direction, and wrapping"
+    )
+    func motionPathBasicShapes() throws {
+        func transform(css: String, viewport: CGSize = CGSize(width: 200, height: 200)) throws -> Transform3D
+        {
+            let document = HTMLParser.parse("<div class='target'></div>")
+            let result = LayoutEngine.render(
+                document,
+                css: """
+                    body { margin: 0; }
+                    .target { width: 20px; height: 20px; background: red; \(css) }
+                    """,
+                viewport: viewport
+            )
+            let group = result.displayList.commands.compactMap { command -> Transform3D? in
+                if case .group(_, let effects, _) = command { return effects.transform }
+                return nil
+            }.first
+            return try #require(group)
+        }
+        func mapped(_ t: Transform3D, _ x: Double, _ y: Double) -> CGPoint {
+            t.project(CGPoint(x: x, y: y)) ?? .zero
+        }
+        func approx(_ a: CGPoint, _ b: CGPoint, tol: Double = 0.2) -> Bool {
+            abs(a.x - b.x) <= tol && abs(a.y - b.y) <= tol
+        }
+
+        // 1. circle(): starts at 3 o'clock (cx + r, cy), proceeds clockwise (down at 0%, left at 25%).
+        let circleStart = try transform(
+            css: "offset-path: circle(50px at 100px 100px); offset-distance: 0%; offset-rotate: auto;"
+        )
+        #expect(approx(mapped(circleStart, 10, 10), CGPoint(x: 150, y: 100)))
+        // Tangent at 3 o'clock clockwise points down (+Y = +90deg): (20, 10) -> (150, 110).
+        #expect(approx(mapped(circleStart, 20, 10), CGPoint(x: 150, y: 110)))
+
+        let circleQuarter = try transform(
+            css: "offset-path: circle(50px at 100px 100px); offset-distance: 25%; offset-rotate: 0deg;"
+        )
+        #expect(approx(mapped(circleQuarter, 10, 10), CGPoint(x: 100, y: 150)))
+
+        // Closed-path wrapping: 125% -> 25%, -25% -> 75% (12 o'clock).
+        let circleOver = try transform(
+            css: "offset-path: circle(50px at 100px 100px); offset-distance: 125%; offset-rotate: 0deg;"
+        )
+        #expect(approx(mapped(circleOver, 10, 10), CGPoint(x: 100, y: 150)))
+        let circleNeg = try transform(
+            css: "offset-path: circle(50px at 100px 100px); offset-distance: -25%; offset-rotate: 0deg;"
+        )
+        #expect(approx(mapped(circleNeg, 10, 10), CGPoint(x: 100, y: 50)))
+
+        // 2. ellipse() with percentage center/radii against 200x200 viewport.
+        let ellipseStart = try transform(
+            css: "offset-path: ellipse(25% 15% at 50% 50%); offset-distance: 0%; offset-rotate: 0deg;"
+        )
+        #expect(approx(mapped(ellipseStart, 10, 10), CGPoint(x: 150, y: 100)))
+        let ellipseHalf = try transform(
+            css: "offset-path: ellipse(25% 15% at 50% 50%); offset-distance: 50%; offset-rotate: 0deg;"
+        )
+        #expect(approx(mapped(ellipseHalf, 10, 10), CGPoint(x: 50, y: 100)))
+
+        // 3. inset() / rect() / xywh(): start at top-left, proceed clockwise.
+        let insetStart = try transform(
+            css: "offset-path: inset(20px 40px); offset-distance: 0%; offset-rotate: auto;"
+        )
+        #expect(approx(mapped(insetStart, 10, 10), CGPoint(x: 40, y: 20)))
+        #expect(approx(mapped(insetStart, 20, 10), CGPoint(x: 50, y: 20)))
+
+        let rectQuarter = try transform(
+            css: "offset-path: rect(20px 120px 120px 20px); offset-distance: 25%; offset-rotate: 0deg;"
+        )
+        #expect(approx(mapped(rectQuarter, 10, 10), CGPoint(x: 120, y: 20)))
+
+        let xywhHalf = try transform(
+            css: "offset-path: xywh(20px 20px 100px 100px); offset-distance: 50%; offset-rotate: 0deg;"
+        )
+        #expect(approx(mapped(xywhHalf, 10, 10), CGPoint(x: 120, y: 120)))
+
+        // 4. polygon(): starts at vertex 0, follows vertex order, closes back to vertex 0.
+        let polyStart = try transform(
+            css:
+                "offset-path: polygon(10px 20px, 110px 20px, 110px 120px, 10px 120px); offset-distance: 0%; offset-rotate: 0deg;"
+        )
+        #expect(approx(mapped(polyStart, 10, 10), CGPoint(x: 10, y: 20)))
+        let polyWrap = try transform(
+            css:
+                "offset-path: polygon(10px 20px, 110px 20px, 110px 120px, 10px 120px); offset-distance: -25%; offset-rotate: 0deg;"
+        )
+        #expect(approx(mapped(polyWrap, 10, 10), CGPoint(x: 10, y: 120)))
+
+        // 5. Rounded inset(20px round 10px) starts at (bounds.minX + 10, bounds.minY) and has no phantom close chord.
+        let roundedStart = try transform(
+            css: "offset-path: inset(20px round 10px); offset-distance: 0%; offset-rotate: 0deg;"
+        )
+        #expect(approx(mapped(roundedStart, 10, 10), CGPoint(x: 30, y: 20)))
+        let roundedHalf = try transform(
+            css: "offset-path: inset(20px round 10px); offset-distance: 50%; offset-rotate: 0deg;"
+        )
+        #expect(approx(mapped(roundedHalf, 10, 10), CGPoint(x: 170, y: 180)))
+        let roundedEnd = try transform(
+            css: "offset-path: inset(20px round 10px); offset-distance: 99%; offset-rotate: 0deg;"
+        )
+        let roundedEndPt = mapped(roundedEnd, 10, 10)
+        #expect(roundedEndPt.x >= 20 && roundedEndPt.x <= 30 && roundedEndPt.y >= 20 && roundedEndPt.y <= 30)
+
+        // 6. Degenerate zero-radius circle places element at center without NaN.
+        let zeroCircle = try transform(
+            css: "offset-path: circle(0px at 80px 60px); offset-distance: 50%; offset-rotate: 0deg;"
+        )
+        let zeroPoint = mapped(zeroCircle, 10, 10)
+        #expect(zeroPoint.x.isFinite && zeroPoint.y.isFinite)
+        #expect(approx(zeroPoint, CGPoint(x: 80, y: 60)))
+    }
 }

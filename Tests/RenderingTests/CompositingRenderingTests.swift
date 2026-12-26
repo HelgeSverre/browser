@@ -278,6 +278,101 @@ struct CompositingRenderingTests {
         )
     }
 
+    @Test("mask-composite operators combine mask layers bottom-to-top", arguments: renderers)
+    func maskCompositeOperators(metal: Bool) throws {
+        // Two 40x40 masks overlapping in the middle band (x: 10..30):
+        //   Top layer (index 0, S): x in [0, 30]
+        //   Bottom layer (index 1, D): x in [10, 40]
+        // Regions: left (x=5: S=1, D=0), middle (x=20: S=1, D=1), right (x=35: S=0, D=1).
+        func expectCoverage(_ op: String, left: Double, middle: Double, right: Double) throws {
+            let maskCSS = """
+                mask-image: linear-gradient(black, black), linear-gradient(black, black);
+                mask-size: 30px 40px, 30px 40px;
+                mask-position: 0 0, 10px 0;
+                mask-repeat: no-repeat;
+                mask-composite: \(op);
+                """
+            let result = try colors(
+                "<div></div>",
+                css: "div { width:40px; height:40px; background:red; \(maskCSS) }",
+                at: [(5, 20), (20, 20), (35, 20)],
+                metal: metal
+            )
+            for (color, coverage) in zip(result, [left, middle, right]) {
+                let rest = Int((255 * (1 - coverage)).rounded())
+                #expect(isClose(color, [255, rest, rest], within: 3), "\(op): \(color) expected \(coverage)")
+            }
+        }
+        try expectCoverage("add", left: 1, middle: 1, right: 1)
+        // CSS Masking 1 §7.10: subtract is source-out (S * (1 - D)).
+        try expectCoverage("subtract", left: 1, middle: 0, right: 0)
+        try expectCoverage("intersect", left: 0, middle: 1, right: 0)
+        try expectCoverage("exclude", left: 1, middle: 0, right: 1)
+    }
+
+    @Test("mask-mode switches gradient masks between alpha and luminance", arguments: renderers)
+    func maskModeLuminanceAndAlpha(metal: Bool) throws {
+        // An opaque gradient from black (left) to white (right):
+        //   alpha / match-source: full coverage everywhere (alpha = 1).
+        //   luminance: 0 on the left (black), 1 on the right (white), ~0.214 at mid-gray (128).
+        // At pixel centers (0.5/40, 20.5/40, 39.5/40) along linear-gradient(to right, black, white):
+        // sRGB values linearize to (~0.001, ~0.226, ~0.970), so white remainder is (~255, ~197, ~7).
+        func sample(_ mode: String) throws -> [[Int]] {
+            try colors(
+                "<div></div>",
+                css: """
+                    div {
+                      width: 40px; height: 40px; background: red;
+                      mask-image: linear-gradient(to right, black, white);
+                      mask-mode: \(mode);
+                    }
+                    """,
+                at: [(0, 20), (20, 20), (39, 20)],
+                metal: metal
+            )
+        }
+        let alphaColors = try sample("alpha")
+        for color in alphaColors { #expect(isClose(color, [255, 0, 0], within: 3)) }
+        let matchColors = try sample("match-source")
+        for color in matchColors { #expect(isClose(color, [255, 0, 0], within: 3)) }
+        let lumColors = try sample("luminance")
+        #expect(isClose(lumColors[0], [255, 255, 255], within: 3))
+        #expect(isClose(lumColors[1], [255, 197, 197], within: 4))
+        #expect(isClose(lumColors[2], [255, 7, 7], within: 3))
+
+        // Per-layer mask-mode cycled independently with mask-composite:
+        // black top layer (luminance = 0) intersected with opaque white bottom layer (alpha = 1) -> hidden.
+        let combined = try colors(
+            "<div></div>",
+            css: """
+                div {
+                  width: 40px; height: 40px; background: red;
+                  mask-image: linear-gradient(black, black), linear-gradient(white, white);
+                  mask-mode: luminance, alpha;
+                  mask-composite: intersect;
+                }
+                """,
+            at: [(20, 20)],
+            metal: metal
+        )
+        #expect(isClose(combined[0], [255, 255, 255], within: 3))
+
+        // Intersecting `none` (transparent) over an opaque mask yields zero coverage.
+        let noneIntersect = try colors(
+            "<div></div>",
+            css: """
+                div {
+                  width: 40px; height: 40px; background: red;
+                  mask-image: none, linear-gradient(black, black);
+                  mask-composite: intersect;
+                }
+                """,
+            at: [(20, 20)],
+            metal: metal
+        )
+        #expect(isClose(noneIntersect[0], [255, 255, 255], within: 3))
+    }
+
     @Test(
         "Basic shapes clip to their reference box",
         arguments: renderers,
@@ -612,5 +707,282 @@ struct CompositingRenderingTests {
             #expect(engine.updateUserActions(.hover))
             #expect(try center() == [255, 255, 255])
         }
+    }
+
+    @Test(
+        "Gradients support color hints, single stops, zero radii, and carried-forward none channels",
+        arguments: renderers
+    )
+    func gradientEdgeCases(metal: Bool) throws {
+        let size = CGSize(width: 100, height: 20)
+
+        let hinted = try colors(
+            "<div></div>",
+            css: "div { width:100px; height:20px; background:linear-gradient(to right, red, 25%, blue) }",
+            at: [(25, 10), (50, 10)],
+            metal: metal,
+            size: size
+        )
+        #expect(isClose(hinted[0], [126, 0, 129], within: 4))
+        #expect(isClose(hinted[1], [74, 0, 181], within: 4))
+
+        let stepped = try colors(
+            "<div></div>",
+            css: "div { width:100px; height:20px; background:linear-gradient(to right, red, 0%, blue) }",
+            at: [(10, 10)],
+            metal: metal,
+            size: size
+        )
+        #expect(isClose(stepped[0], [0, 0, 255], within: 2))
+
+        let singleStop = try colors(
+            "<div></div>",
+            css: "div { width:100px; height:20px; background:linear-gradient(red) }",
+            at: [(10, 10), (90, 10)],
+            metal: metal,
+            size: size
+        )
+        #expect(singleStop == [[255, 0, 0], [255, 0, 0]])
+
+        let repeatingSingle = try colors(
+            "<div></div>",
+            css: "div { width:100px; height:20px; background:repeating-linear-gradient(rgb(0 128 0)) }",
+            at: [(50, 10)],
+            metal: metal,
+            size: size
+        )
+        #expect(isClose(repeatingSingle[0], [0, 128, 0], within: 2))
+
+        for gradient in [
+            "radial-gradient(circle 0px, red, blue)",
+            "radial-gradient(0px 30px, red, blue)",
+            "radial-gradient(30px 0px, red, blue)",
+            "radial-gradient(0px 0px, red, blue)",
+        ] {
+            let zeroRadius = try colors(
+                "<div></div>",
+                css: "div { width:100px; height:20px; background:\(gradient) }",
+                at: [(50, 10)],
+                metal: metal,
+                size: size
+            )
+            #expect(isClose(zeroRadius[0], [0, 0, 255], within: 2))
+        }
+
+        let carriedNone = try colors(
+            "<div></div>",
+            css:
+                "div { width:100px; height:20px; background:linear-gradient(to right, rgb(none 255 0), rgb(100 0 0)) }",
+            at: [(25, 10), (75, 10)],
+            metal: metal,
+            size: size
+        )
+        #expect(isClose(carriedNone[0], [100, 191, 0], within: 4))
+        #expect(isClose(carriedNone[1], [100, 64, 0], within: 4))
+
+        let middleNone = try colors(
+            "<div></div>",
+            css:
+                "div { width:100px; height:20px; background:linear-gradient(to right, rgb(100 0 0), rgb(none 255 0), rgb(200 0 255)) }",
+            at: [(25, 10), (75, 10)],
+            metal: metal,
+            size: size
+        )
+        #expect(isClose(middleNone[0], [100, 128, 0], within: 4))
+        #expect(isClose(middleNone[1], [200, 128, 128], within: 4))
+
+        let alphaNone = try colors(
+            "<div></div>",
+            css:
+                "body { background:white } div { width:100px; height:20px; background:linear-gradient(to right, rgb(none 0 0 / none), rgb(100 0 0 / 0.5)) }",
+            at: [(25, 10)],
+            metal: metal,
+            size: size
+        )
+        // Carried-forward red=100, alpha=0.5 composited over white(255) -> (178, 128, 128).
+        #expect(isClose(alphaNone[0], [178, 128, 128], within: 4))
+
+        let malformed = try colors(
+            "<div></div>",
+            css: """
+                div { width:100px; height:20px; background:green;
+                      background-image:linear-gradient(25%, red, blue) }
+                """,
+            at: [(50, 10)],
+            metal: metal,
+            size: size
+        )
+        #expect(isClose(malformed[0], [0, 128, 0], within: 2))
+    }
+
+    @Test("background-blend-mode blends layers and color in an isolated group", arguments: renderers)
+    func backgroundBlendMode(metal: Bool) throws {
+        // Blend modes against background-color do not bleed into the backdrop behind.
+        for (mode, expected) in [
+            ("multiply", [47, 42, 11]),
+            ("screen", [173, 198, 109]),
+            ("difference", [20, 120, 60]),
+        ] {
+            let result = try colors(
+                "<div></div>",
+                css: """
+                    body { background:rgb(255, 0, 0) }
+                    div {
+                        width:20px; height:20px;
+                        background-color:rgb(100, 60, 30);
+                        background-image:linear-gradient(rgb(120, 180, 90), rgb(120, 180, 90));
+                        background-blend-mode:\(mode);
+                    }
+                    """,
+                at: [(10, 10), (40, 10)],
+                metal: metal
+            )
+            #expect(isClose(result[0], expected), "\(mode): \(result[0]) not \(expected)")
+            #expect(result[1] == [255, 0, 0])
+        }
+
+        // Transparent background-color isolates the layer from the parent backdrop.
+        let isolated = try colors(
+            "<section><div></div></section>",
+            css: """
+                section { background:yellow; height:30px }
+                div {
+                    width:20px; height:20px;
+                    background-image:linear-gradient(cyan, cyan);
+                    background-blend-mode:multiply;
+                }
+                """,
+            at: [(10, 10), (40, 10)],
+            metal: metal
+        )
+        #expect(isClose(isolated[0], [0, 255, 255]))
+        #expect(isClose(isolated[1], [255, 255, 0]))
+
+        // Multiple layers blend bottom-to-top, cycling the shorter blend-mode list.
+        // Base (100,100,100) + screen blue -> (100,100,255)
+        // + multiply red -> (100,0,0) + screen lime -> (100,255,0).
+        let multi = try colors(
+            "<div></div>",
+            css: """
+                body { background:white }
+                div {
+                    width:20px; height:20px;
+                    background-color:rgb(100, 100, 100);
+                    background-image:
+                        linear-gradient(rgb(0, 255, 0), rgb(0, 255, 0)),
+                        linear-gradient(rgb(255, 0, 0), rgb(255, 0, 0)),
+                        linear-gradient(rgb(0, 0, 255), rgb(0, 0, 255));
+                    background-blend-mode:screen, multiply;
+                }
+                """,
+            at: [(10, 10)],
+            metal: metal
+        )
+        #expect(isClose(multi[0], [100, 255, 0]), "multi: \(multi[0])")
+
+        // Rounded corners clip the blended layer inside the element.
+        let rounded = try colors(
+            "<div></div>",
+            css: """
+                body { background:red }
+                div {
+                    width:30px; height:30px; border-radius:10px;
+                    background-color:cyan;
+                    background-image:linear-gradient(yellow, yellow);
+                    background-blend-mode:multiply;
+                }
+                """,
+            at: [(15, 15), (0, 0)],
+            metal: metal
+        )
+        #expect(isClose(rounded[0], [0, 255, 0]))
+        #expect(isClose(rounded[1], [255, 0, 0]))
+
+        // Per-layer background-clip limits where the blended layer mixes with background-color.
+        let clipped = try colors(
+            "<div></div>",
+            css: """
+                body { background:red }
+                div {
+                    width:20px; height:20px; padding:10px;
+                    background-color:cyan;
+                    background-image:linear-gradient(yellow, yellow), none;
+                    background-clip:content-box, border-box;
+                    background-blend-mode:multiply, normal;
+                }
+                """,
+            at: [(20, 20), (5, 5)],
+            metal: metal
+        )
+        #expect(isClose(clipped[0], [0, 255, 0]))
+        #expect(isClose(clipped[1], [0, 255, 255]))
+    }
+
+    @Test(
+        "image(<color>) and cross-fade() render solid colors, fallbacks, and weighted blends",
+        arguments: renderers
+    )
+    func imageFunctionAndCrossFadeRendering(metal: Bool) throws {
+        // 1. image(red)
+        let solid = try colors(
+            "<div></div>",
+            css: "div { width:20px; height:20px; background-image: image(red); }",
+            at: [(10, 10)],
+            metal: metal
+        )
+        #expect(isClose(solid[0], [255, 0, 0]))
+
+        // 2. image(currentColor)
+        let currentColor = try colors(
+            "<div></div>",
+            css:
+                "div { width:20px; height:20px; color: rgb(0, 128, 255); background-image: image(currentColor); }",
+            at: [(10, 10)],
+            metal: metal
+        )
+        #expect(isClose(currentColor[0], [0, 128, 255]))
+
+        // 3. image(url(missing), green) fallback
+        let fallback = try colors(
+            "<div></div>",
+            css:
+                "div { width:20px; height:20px; background-image: image(url(missing.png), rgb(0, 200, 0)); }",
+            at: [(10, 10)],
+            metal: metal
+        )
+        #expect(isClose(fallback[0], [0, 200, 0]))
+
+        // 4. cross-fade(25% image(red), 75% image(blue)) -> (64, 0, 191)
+        let weighted = try colors(
+            "<div></div>",
+            css:
+                "div { width:20px; height:20px; background-image: cross-fade(25% image(red), 75% image(blue)); }",
+            at: [(10, 10)],
+            metal: metal
+        )
+        #expect(isClose(weighted[0], [64, 0, 191], within: 3))
+
+        // 5. Unweighted cross-fade(image(red), image(blue)) -> (128, 0, 128)
+        let equal = try colors(
+            "<div></div>",
+            css: "div { width:20px; height:20px; background-image: cross-fade(image(red), image(blue)); }",
+            at: [(10, 10)],
+            metal: metal
+        )
+        #expect(isClose(equal[0], [128, 0, 128], within: 3))
+
+        // 6. Gradient cross-fade(50% linear-gradient(red, red), 50% linear-gradient(lime, lime)) -> (128, 128, 0)
+        let gradients = try colors(
+            "<div></div>",
+            css: """
+                div {
+                  width: 20px; height: 20px;
+                  background-image: cross-fade(50% linear-gradient(red, red), 50% linear-gradient(rgb(0, 255, 0), rgb(0, 255, 0)));
+                }
+                """,
+            at: [(10, 10)],
+            metal: metal
+        )
+        #expect(isClose(gradients[0], [128, 128, 0], within: 3))
     }
 }

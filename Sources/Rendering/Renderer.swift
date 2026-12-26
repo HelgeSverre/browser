@@ -249,12 +249,30 @@ final class SoftwarePass {
                 text.draw(in: context)
                 contextDirty = true
 
-            case .tile(let image, let rect, let pattern):
+            case .strokedText(let string, let font, let color, let origin, let spacing, let stroke):
+                let text = glyphMask.makeGlyphLine(
+                    string,
+                    font: font,
+                    color: color,
+                    origin: origin,
+                    spacing: spacing,
+                    scale: scale,
+                    stroke: stroke
+                )
+                text.draw(in: context)
+                contextDirty = true
+
+            case .tile(let image, let rect, let pattern, let sampling):
                 guard pattern.isValid else { continue }
                 let size = CGSize(width: pattern.size.width * scale, height: pattern.size.height * scale)
-                let sampled = try images.resource(for: image, size: size) { try $0?.makeImage() ?? image }
+                let plan = ImageSampling.plan(for: image, to: size, sampling: sampling)
+                let sampled = try images.resource(for: image, preparation: plan.preparation) {
+                    try $0?.makeImage() ?? image
+                }
                 if pattern.step == pattern.size, size.width.rounded() == size.width,
-                    size.height.rounded() == size.height
+                    size.height.rounded() == size.height,
+                    CGFloat(sampled.width) == size.width,
+                    CGFloat(sampled.height) == size.height
                 {
                     withFlippedRect(rect, clip: rect, in: context) {
                         context.interpolationQuality = .none
@@ -264,16 +282,22 @@ final class SoftwarePass {
                     let raster = try ImageSampling.raster(of: sampled)
                     try raster.pixels.withUnsafeBytes { bytes in
                         let pixels = bytes.bindMemory(to: SIMD4<UInt8>.self)
+                        let useNearest = plan.filter == .nearest
                         try paintPattern(pattern, rect: rect, in: context) { point in
-                            let x = min(
-                                raster.width - 1,
-                                Int(point.x / pattern.size.width * Double(raster.width))
+                            let u = point.x / pattern.size.width
+                            let v = point.y / pattern.size.height
+                            if useNearest {
+                                let x = min(raster.width - 1, Int(u * Double(raster.width)))
+                                let y = min(raster.height - 1, Int(v * Double(raster.height)))
+                                return Color(pixels[y * raster.width + x]) / 255
+                            }
+                            return sampleBilinear(
+                                pixels: pixels,
+                                width: raster.width,
+                                height: raster.height,
+                                u: u,
+                                v: v
                             )
-                            let y = min(
-                                raster.height - 1,
-                                Int(point.y / pattern.size.height * Double(raster.height))
-                            )
-                            return Color(pixels[y * raster.width + x]) / 255
                         }
                     }
                 }
@@ -390,21 +414,18 @@ final class SoftwarePass {
                     // then transform the masked result about its origin.
                     let local = contentBounds.intersection(rect.applying(inverted))
                     guard !local.isEmpty, !local.isNull else { continue }
-                    let source = pixelRect(local, scale: scale).integral
-                    guard source.width > 0, source.height > 0,
-                        source.width.isFinite, source.height.isFinite,
-                        source.width <= RenderLimits.maximumDimension,
-                        source.height <= RenderLimits.maximumDimension
-                    else { continue }
-                    let layer = try rasterizeFiltered(commands, in: source, effects: effects)
+                    guard let fitted = fittedRasterScale(for: affine, localBounds: local) else { continue }
+                    let sourceScale = fitted.scale
+                    let source = fitted.source
+                    let pass = sourceScale == scale ? self : SoftwarePass(scale: sourceScale)
+                    let layer = try pass.rasterizeFiltered(commands, in: source, effects: effects)
                     let image = try layer.makeImage()
                     let coverage = try effects.mask.map {
-                        try rasterize($0.clippedCommands, in: source)
-                            .makeImage()
+                        try pass.rasterizeMask($0, in: source)
                     }
                     context.concatenate(affine)
                     context.clip(to: effects.clipShape)
-                    let area = pixelRect(source, scale: 1 / scale)
+                    let area = pixelRect(source, scale: 1 / sourceScale)
                     withFlippedRect(area, in: context) {
                         let target = CGRect(origin: .zero, size: area.size)
                         if let coverage { context.clip(to: target, mask: coverage) }
@@ -489,7 +510,12 @@ final class SoftwarePass {
                 input = target
             }
             var layer = try rasterize(commands, in: input)
-            layer.applyFilters(effects.filters, scale: scale)
+            layer.applyFilters(
+                effects.filters,
+                scale: scale,
+                surfaceBounds: input,
+                referenceBox: contentBounds ?? target
+            )
             return input == target ? layer : layer.cropped(from: input, to: target)
         }
         var layer = try rasterize(commands, in: target)
@@ -524,11 +550,33 @@ final class SoftwarePass {
         }
     }
 
+    private func rasterizeMask(_ mask: GroupMask, in bounds: CGRect) throws -> CGImage {
+        guard let layers = mask.layers, !layers.isEmpty else {
+            return try rasterize(mask.clippedCommands, in: bounds).makeImage()
+        }
+        var accumulated = try rasterizeMaskLayer(layers[0], in: bounds)
+        for layer in layers.dropFirst() {
+            let source = try rasterizeMaskLayer(layer, in: bounds)
+            accumulated.compositeMask(source, using: layer.composite)
+        }
+        return try accumulated.makeImage()
+    }
+
+    private func rasterizeMaskLayer(_ layer: GroupMask.Layer, in bounds: CGRect) throws -> Raster {
+        let commands = layer.clippedCommands
+        guard !commands.isEmpty else {
+            return try SoftwareRenderer.bitmap(in: bounds, scale: scale) { _ in }
+        }
+        var raster = try rasterize(commands, in: bounds)
+        if layer.isLuminance { raster.convertToLuminanceMask() }
+        return raster
+    }
+
     /// Applies the mask and the clipping shape before a projective transform resamples the layer.
     private func applyCoverage(of effects: GroupEffects, to layer: inout Raster, in bounds: CGRect) throws {
         guard effects.mask != nil || effects.clipShape != nil else { return }
         let image = try layer.makeImage()
-        let coverage = try effects.mask.map { try rasterize($0.clippedCommands, in: bounds).makeImage() }
+        let coverage = try effects.mask.map { try rasterizeMask($0, in: bounds) }
         layer = try SoftwareRenderer.bitmap(in: bounds, scale: scale) { context in
             context.clip(to: effects.clipShape)
             let area = pixelRect(bounds, scale: 1 / scale)
@@ -584,24 +632,21 @@ final class SoftwarePass {
             let contentBounds = plane.effects.covered(plane.bounds)
             let clipped = contentBounds.intersection(area.applying(inverted))
             guard !clipped.isEmpty, !clipped.isNull else { return }
-            let local = pixelRect(clipped, scale: scale).integral
-            guard local.width > 0, local.height > 0,
-                local.width.isFinite, local.height.isFinite,
-                local.width <= RenderLimits.maximumDimension,
-                local.height <= RenderLimits.maximumDimension
-            else { return }
-            let layer = try rasterizeFiltered(plane.commands, in: local, effects: plane.effects)
+            guard let fitted = fittedRasterScale(for: affine, localBounds: clipped) else { return }
+            let sourceScale = fitted.scale
+            let local = fitted.source
+            let pass = sourceScale == scale ? self : SoftwarePass(scale: sourceScale)
+            let layer = try pass.rasterizeFiltered(plane.commands, in: local, effects: plane.effects)
             let image = try layer.makeImage()
             let coverage = try plane.effects.mask.map {
-                try rasterize($0.clippedCommands, in: local)
-                    .makeImage()
+                try pass.rasterizeMask($0, in: local)
             }
             context.saveGState()
             defer { context.restoreGState() }
             context.setAlpha(plane.effects.opacity)
             context.concatenate(affine)
             context.clip(to: plane.effects.clipShape)
-            let localCSS = pixelRect(local, scale: 1 / scale)
+            let localCSS = pixelRect(local, scale: 1 / sourceScale)
             withFlippedRect(localCSS, in: context) {
                 let dest = CGRect(origin: .zero, size: localCSS.size)
                 if let coverage { context.clip(to: dest, mask: coverage) }
@@ -616,15 +661,21 @@ final class SoftwarePass {
             plane.transform.preimage(of: area).insetBy(dx: -2, dy: -2)
         )
         guard !localBounds.isEmpty, !localBounds.isNull else { return }
-        let source = pixelRect(localBounds, scale: scale).integral
-        guard source.width > 0, source.height > 0,
-            source.width.isFinite, source.height.isFinite,
-            source.width <= RenderLimits.maximumDimension,
-            source.height <= RenderLimits.maximumDimension
-        else { return }
-        var layer = try rasterizeFiltered(plane.commands, in: source, effects: plane.effects)
-        try applyCoverage(of: plane.effects, to: &layer, in: source)
-        let warped = try layer.warped(from: source, through: plane.transform, into: target, scale: scale)
+        guard let fitted = fittedProjectiveRasterScale(for: plane.transform, localBounds: localBounds) else {
+            return
+        }
+        let sourceScale = fitted.scale
+        let source = fitted.source
+        let pass = sourceScale == scale ? self : SoftwarePass(scale: sourceScale)
+        var layer = try pass.rasterizeFiltered(plane.commands, in: source, effects: plane.effects)
+        try pass.applyCoverage(of: plane.effects, to: &layer, in: source)
+        let warped = try layer.warped(
+            from: source,
+            through: plane.transform,
+            into: target,
+            sourceScale: sourceScale,
+            targetScale: scale
+        )
         let image = try warped.makeImage()
         context.saveGState()
         defer { context.restoreGState() }
@@ -634,6 +685,75 @@ final class SoftwarePass {
             context.interpolationQuality = .none
             context.draw(image, in: CGRect(origin: .zero, size: targetCSS.size))
         }
+    }
+
+    /// Computes a local raster scale for an affine transform so scaled text, borders,
+    /// and vectors rasterize at destination resolution without exceeding texture limits.
+    private func fittedRasterScale(
+        for affine: CGAffineTransform,
+        localBounds: CGRect
+    ) -> (scale: Double, source: CGRect)? {
+        let factor = max(hypot(affine.a, affine.b), hypot(affine.c, affine.d))
+        guard factor.isFinite, factor > 0 else { return nil }
+        return clampedRasterScale(desired: scale * max(1, factor), localBounds: localBounds)
+    }
+
+    /// Computes the peak local Jacobian scale of a projective homography across the
+    /// visible quad corners, clamped to `RenderLimits.maximumDimension`.
+    private func fittedProjectiveRasterScale(
+        for transform: Transform3D,
+        localBounds: CGRect
+    ) -> (scale: Double, source: CGRect)? {
+        let h = transform.homography
+        let corners = [
+            CGPoint(x: localBounds.minX, y: localBounds.minY),
+            CGPoint(x: localBounds.maxX, y: localBounds.minY),
+            CGPoint(x: localBounds.maxX, y: localBounds.maxY),
+            CGPoint(x: localBounds.minX, y: localBounds.maxY),
+        ]
+        var peak = 1.0
+        for corner in corners {
+            let p = SIMD3(Double(corner.x), Double(corner.y), 1.0)
+            let q = h * p
+            guard q.z > 1e-6, q.x.isFinite, q.y.isFinite, q.z.isFinite else { continue }
+            let invW2 = 1 / (q.z * q.z)
+            let dxdx = (h[0].x * q.z - q.x * h[0].z) * invW2
+            let dydx = (h[0].y * q.z - q.y * h[0].z) * invW2
+            let dxdy = (h[1].x * q.z - q.x * h[1].z) * invW2
+            let dydy = (h[1].y * q.z - q.y * h[1].z) * invW2
+            let localScale = max(hypot(dxdx, dydx), hypot(dxdy, dydy))
+            if localScale.isFinite, localScale > peak { peak = localScale }
+        }
+        return clampedRasterScale(desired: scale * peak, localBounds: localBounds)
+    }
+
+    private func clampedRasterScale(
+        desired: Double,
+        localBounds: CGRect
+    ) -> (scale: Double, source: CGRect)? {
+        guard desired.isFinite, desired > 0, scale.isFinite, scale > 0 else { return nil }
+        guard localBounds.width.isFinite, localBounds.height.isFinite,
+            localBounds.width > 0, localBounds.height > 0
+        else { return nil }
+        let maxDim = RenderLimits.maximumDimension
+        let largestExtent = max(localBounds.width, localBounds.height)
+        // Reserve 2 device pixels for floor/ceil rounding of min/max edges.
+        let maxScaleForExtent = max(0, (maxDim - 2) / largestExtent)
+        var chosen = min(desired, maxScaleForExtent)
+        if abs(chosen - scale) < 1e-4 { chosen = scale }
+        guard chosen.isFinite, chosen > 0 else { return nil }
+        var source = pixelRect(localBounds, scale: chosen).integral
+        if source.width > maxDim || source.height > maxDim {
+            let ratio = maxDim / max(source.width, source.height)
+            chosen *= ratio
+            guard chosen.isFinite, chosen > 0 else { return nil }
+            source = pixelRect(localBounds, scale: chosen).integral
+        }
+        guard source.width > 0, source.height > 0,
+            source.width.isFinite, source.height.isFinite,
+            source.width <= maxDim, source.height <= maxDim
+        else { return nil }
+        return (chosen, source)
     }
 }
 
@@ -925,15 +1045,30 @@ public final class MetalRenderer {
         float4 layerColor(float2 local, constant DrawUniforms& uniforms,
                           const device float4* stops, texture2d<float> source) {
             if (uniforms.kind == \(RenderKind.tile.rawValue)) {
+                constexpr sampler linear(coord::normalized, address::clamp_to_edge, filter::linear);
+                return source.sample(linear, local / uniforms.color.xy);
+            }
+            if (uniforms.kind == \(RenderKind.nearestTile.rawValue)) {
                 constexpr sampler nearest(coord::normalized, address::clamp_to_edge, filter::nearest);
                 return source.sample(nearest, local / uniforms.color.xy);
             }
             uint count = uniforms.parameterCount;
             stops += 1;
             local -= uniforms.color.xy;
-            float2 axis = uniforms.color.zw;
-            local.y *= uniforms.aspectRatio;
-            float d = all(axis == float2(0)) ? length(local) : dot(local, axis);
+            float d;
+            if (uniforms.kind == \(RenderKind.conicGradient.rawValue)) {
+                d = 0.0;
+                if (any(local != float2(0.0))) {
+                    d = precise::atan2(local.x, -local.y) * \(Float(0.5 / Double.pi))f - uniforms.color.z;
+                    d -= floor(d);
+                    // Metal may fuse the multiply-subtract; guard negative-zero underflow rounding to 1.0.
+                    if (d >= 1.0) d = 0.0;
+                }
+            } else {
+                float2 axis = uniforms.color.zw;
+                local.y *= uniforms.aspectRatio;
+                d = all(axis == float2(0)) ? length(local) : dot(local, axis);
+            }
             float start = stops[0].x;
             float period = stops[(count - 1) * 2].x - start;
             if (uniforms.lineWidth > 0.0 && period > 0.0) {
@@ -989,7 +1124,9 @@ public final class MetalRenderer {
             constexpr int kindStroke = \(RenderKind.stroke.rawValue);
             constexpr int kindImageTexture = \(RenderKind.imageTexture.rawValue);
             constexpr int kindGradient = \(RenderKind.gradient.rawValue);
+            constexpr int kindConicGradient = \(RenderKind.conicGradient.rawValue);
             constexpr int kindTile = \(RenderKind.tile.rawValue);
+            constexpr int kindNearestTile = \(RenderKind.nearestTile.rawValue);
 
             float2 point = input.position.xy + uniforms.canvas.zw;
             float coverage = clipCoverage(point, uniforms, clips);
@@ -1015,8 +1152,8 @@ public final class MetalRenderer {
             }
             constexpr sampler linearSampler(coord::normalized, address::clamp_to_edge, filter::linear);
             constexpr sampler nearestSampler(coord::normalized, address::clamp_to_edge, filter::nearest);
-            if (kind == kindGradient || kind == kindTile) {
-                float4 pattern = kind == kindTile ? uniforms.color : parameters[0];
+            if (kind == kindGradient || kind == kindConicGradient || kind == kindTile || kind == kindNearestTile) {
+                float4 pattern = (kind == kindTile || kind == kindNearestTile) ? uniforms.color : parameters[0];
                 float2 local = point - uniforms.rect.xy;
                 return patternColor(local, pattern, uniforms, parameters, source) * coverage;
             }
@@ -1403,6 +1540,8 @@ enum RenderKind: Int32 {
     case layerGlyphMask = 10
     case isolatedGlyphMask = 11
     case alphaMaskText = 12
+    case nearestTile = 13
+    case conicGradient = 14
 }
 
 func pixelRect(_ rect: CGRect, scale: Double) -> CGRect {
@@ -1502,6 +1641,33 @@ extension Float {
     }
 }
 
+private func sampleBilinear(
+    pixels: UnsafeBufferPointer<SIMD4<UInt8>>,
+    width: Int,
+    height: Int,
+    u: Double,
+    v: Double
+) -> Color {
+    let fx = u * Double(width) - 0.5
+    let fy = v * Double(height) - 0.5
+    let x0 = Int(floor(fx))
+    let y0 = Int(floor(fy))
+    let tx = Float(fx - Double(x0))
+    let ty = Float(fy - Double(y0))
+    func load(_ x: Int, _ y: Int) -> Color {
+        let cx = min(max(x, 0), width - 1)
+        let cy = min(max(y, 0), height - 1)
+        return Color(pixels[cy * width + cx]) / 255
+    }
+    let c00 = load(x0, y0)
+    let c10 = load(x0 + 1, y0)
+    let c01 = load(x0, y0 + 1)
+    let c11 = load(x0 + 1, y0 + 1)
+    let top = c00 + (c10 - c00) * tx
+    let bottom = c01 + (c11 - c01) * tx
+    return top + (bottom - top) * ty
+}
+
 /// Evaluate just the visible raster, independent of how many tiles fit into it.
 private func paintPattern(
     _ pattern: TilePattern?,
@@ -1535,14 +1701,31 @@ private func paintPattern(
 private func paintGradient(_ gradient: Gradient, rect: CGRect, in context: CGContext) throws {
     // Use the same device-space precision as Metal at discontinuous color stops.
     let scale = Double(abs(context.ctm.a))
-    let stops = gradient.stops.map { (offset: Float($0.offset * scale), color: $0.color) }
+    let isConic = gradient.conicStartAngle != nil
+    let stops = gradient.stops.map {
+        (offset: isConic ? Float($0.offset) : Float($0.offset * scale), color: $0.color)
+    }
     let period = stops[stops.count - 1].offset - stops[0].offset
     let origin = SIMD2<Float>(gradient.origin * scale)
     let axis = gradient.direction.map { SIMD2<Float>($0) }
+    let startAngle = gradient.conicStartAngle ?? 0
     try paintPattern(gradient.pattern, rect: rect, in: context) { point in
         var vector = SIMD2<Float>(point * scale) - origin
-        vector.y *= Float(gradient.aspectRatio)
-        var distance = axis.map { simd_dot(vector, $0) } ?? simd_length(vector)
+        var distance: Float
+        if isConic {
+            distance = 0
+            if vector.x != 0 || vector.y != 0 {
+                // Compute in Double so atan2(0, -1) rounds to exact 0.5 turns like Metal's precise::atan2.
+                var turns =
+                    atan2(Double(vector.x), Double(-vector.y)) * (0.5 / Double.pi) - startAngle
+                turns -= floor(turns)
+                distance = Float(turns)
+                if distance >= 1 { distance = 0 }
+            }
+        } else {
+            vector.y *= Float(gradient.aspectRatio)
+            distance = axis.map { simd_dot(vector, $0) } ?? simd_length(vector)
+        }
         if gradient.repeating, period > 0 {
             distance -= floor((distance - stops[0].offset) / period) * period
         }

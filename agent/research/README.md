@@ -19,7 +19,7 @@ The [brief](brief.md) separates data extraction, browser behavior and visual ver
 | [DOM events](dom-events.md), [callbacks](script-callbacks.md), [cookies](cookie-policy.md) and [network performance](network-performance.md) | Dispatch and navigation policies | Keep target state in DOM and cookie state in Networking | 🟡 host integration |
 | [Gopher](gopher.md) | Pinned RFC 1436, RFC 4266 and Gopher+ memo | Fetch over TCP, turn menus into documents, limit what a link can send | 🟢 protocol, 🟡 server practice |
 | [Gemini](gemini.md) | Pinned protocol and gemtext 0.24.1 | Share the Gopher transport, remember server certificates, hide sensitive answers | 🟢 protocol, 🟡 macOS transport |
-| [FTP and SFTP](file-servers.md) | RFC 959, 4217, 4251 to 4254 and the SFTP version 3 draft | Read only, share the URL loading of HTTP, keep credentials behind a replaceable backend | 🟢 protocol, 🟡 macOS transport |
+| [FTP and SFTP](file-servers.md) | RFC 959, 4217, 4251 to 4254 and the SFTP version 3 draft | Share the URL loading of HTTP, keep credentials behind a replaceable backend, show folders in a [native view](../design/file-views/README.md) | 🟢 protocol, 🟡 macOS transport |
 | [Content blocking](content-blocking.md), [filter lists](filter-list-syntax.md) and [existing engines](content-blocking-engines.md) | Public filter lists, downloaded at run time | Check requests in the session, hide elements from a user cascade origin, update lists in the profile | 🟢 syntax and list measurements, 🟡 Swift engine cost |
 | [WPT](wpt.md) | Upstream assertions and reftests | Track supported and skipped cases separately | 🟢 |
 | [Chrome](chrome.md) | Versioned captures | Fixed viewport and assets, then live smoke | 🟢 capture, 🟡 live reproducibility |

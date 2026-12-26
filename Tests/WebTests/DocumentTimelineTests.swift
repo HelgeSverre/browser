@@ -455,6 +455,225 @@ struct DocumentTimelineTests {
         #expect(weakBox == nil)
     }
 
+    @Test func smoothScrollingAnimatesAcrossTicksAndCancelsOnConflict() async throws {
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <style>
+                  body { margin: 0; }
+                  .tall { height: 1000px; }
+                  #scroller { width: 100px; height: 80px; overflow: auto; }
+                  #inner { width: 300px; height: 500px; position: relative; }
+                  #nestedTarget { position: absolute; left: 150px; top: 220px; width: 20px; height: 20px; }
+                </style>
+                <div id="scroller"><div id="inner"><div id="nestedTarget"></div></div></div>
+                <div class="tall"></div>
+                <div id="target" style="height: 20px;"></div>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        try await page.prepare(session: session, now: { clock.withLock { $0 } })
+        var layout: LayoutEngine? = page.makeLayout(viewport: size)
+        _ = layout?.paint(scroll: 0)
+
+        func runDueTicks() async throws {
+            while let deadline = page.nextTaskDeadline, deadline <= clock.withLock({ $0 }) {
+                guard let update = try await page.runDueTask(session: session) else { break }
+                _ = update.applyLayout(to: &layout)
+            }
+        }
+
+        // 1. Explicit behavior: "smooth" animates progressively across ticks.
+        _ = try await page.evaluateConsole(
+            "window.scrollTo({ top: 400, behavior: 'smooth' })",
+            in: page.console,
+            session: session
+        )
+        #expect(page.clientGeometry?.viewport?.scroll == 0)
+        #expect(page.clientGeometry?.nextSmoothScrollDeadline != nil)
+
+        clock.withLock { $0 = start + .milliseconds(150) }
+        try await runDueTicks()
+        let mid = try #require(page.clientGeometry?.viewport?.scroll)
+        #expect(mid > 0 && mid < 400)
+
+        clock.withLock { $0 = start + .milliseconds(700) }
+        try await runDueTicks()
+        #expect(page.clientGeometry?.viewport?.scroll == 400)
+        #expect(page.clientGeometry?.nextSmoothScrollDeadline == nil)
+
+        // 2. CSS scroll-behavior: smooth makes default behavior smooth; instant overrides & cancels.
+        _ = try await page.evaluateConsole(
+            "document.documentElement.style.scrollBehavior = 'smooth'",
+            in: page.console,
+            session: session
+        )
+        // Rebuild style/layout so computed scroll-behavior applies, then scroll.
+        layout = page.makeLayout(viewport: size)
+        _ = layout?.paint(scroll: page.clientGeometry?.viewport?.scroll ?? 0)
+        _ = try await page.evaluateConsole(
+            "window.scrollTo({ top: 100 })",
+            in: page.console,
+            session: session
+        )
+        #expect(page.clientGeometry?.viewport?.scroll == 400)
+        #expect(page.clientGeometry?.nextSmoothScrollDeadline != nil)
+
+        _ = try await page.evaluateConsole(
+            "window.scrollTo({ top: 250, behavior: 'instant' })",
+            in: page.console,
+            session: session
+        )
+        #expect(page.clientGeometry?.viewport?.scroll == 250)
+        #expect(page.clientGeometry?.nextSmoothScrollDeadline == nil)
+
+        // 3. Conflicting smooth scroll replaces the active one.
+        let t1 = clock.withLock { $0 }
+        _ = try await page.evaluateConsole(
+            "window.scrollTo({ top: 0, behavior: 'smooth' })",
+            in: page.console,
+            session: session
+        )
+        _ = try await page.evaluateConsole(
+            "window.scrollTo({ top: 600, behavior: 'smooth' })",
+            in: page.console,
+            session: session
+        )
+        clock.withLock { $0 = t1 + .milliseconds(700) }
+        try await runDueTicks()
+        #expect(page.clientGeometry?.viewport?.scroll == 600)
+
+        // 4. Element smooth scroll and user-scroll cancellation.
+        let scroller = try #require(page.document.descendants.first { $0["id"] == "scroller" })
+        let t2 = clock.withLock { $0 }
+        _ = try await page.evaluateConsole(
+            "document.getElementById('scroller').scrollTo({ top: 200, behavior: 'smooth' })",
+            in: page.console,
+            session: session
+        )
+        #expect(page.clientGeometry?.box(for: scroller)?.scrollOffset.y == 0)
+        clock.withLock { $0 = t2 + .milliseconds(100) }
+        try await runDueTicks()
+        let elemMid = try #require(page.clientGeometry?.box(for: scroller)?.scrollOffset.y)
+        #expect(elemMid > 0 && elemMid < 200)
+
+        // Simulate user wheel/pointer scroll canceling the smooth animation.
+        page.clientGeometry?.elementDidScroll(scroller)
+        #expect(page.clientGeometry?.nextSmoothScrollDeadline == nil)
+
+        // 5. 2D scrollIntoView({ behavior: "smooth" }) animates both x and y without dropping either axis.
+        let t3 = clock.withLock { $0 }
+        _ = try await page.evaluateConsole(
+            "document.getElementById('nestedTarget').scrollIntoView({ block: 'start', inline: 'start', behavior: 'smooth' })",
+            in: page.console,
+            session: session
+        )
+        #expect(page.clientGeometry?.nextSmoothScrollDeadline != nil)
+        clock.withLock { $0 = t3 + .milliseconds(700) }
+        try await runDueTicks()
+        let nestedOffset = try #require(page.clientGeometry?.box(for: scroller)?.scrollOffset)
+        #expect(nestedOffset.x > 0)
+        #expect(nestedOffset.y > 0)
+
+        // 6. scrollIntoView({ behavior: "smooth" }) scrolls viewport cleanly to target.
+        let t4 = clock.withLock { $0 }
+        _ = try await page.evaluateConsole(
+            "document.getElementById('target').scrollIntoView({ behavior: 'smooth' })",
+            in: page.console,
+            session: session
+        )
+        #expect(page.clientGeometry?.nextSmoothScrollDeadline != nil)
+        clock.withLock { $0 = t4 + .milliseconds(700) }
+        try await runDueTicks()
+        #expect(try #require(page.clientGeometry?.viewport?.scroll) > 600)
+        #expect(page.clientGeometry?.nextSmoothScrollDeadline == nil)
+
+        // 7. External viewport scroll delivered via didPresent cancels an active smooth viewport scroll.
+        _ = try await page.evaluateConsole(
+            "window.scrollTo({ top: 100, behavior: 'smooth' })",
+            in: page.console,
+            session: session
+        )
+        #expect(page.clientGeometry?.nextSmoothScrollDeadline != nil)
+        if let currentLayout = layout, let currentViewport = page.clientGeometry?.viewport {
+            let external = LayoutViewport(
+                size: currentViewport.size,
+                scroll: currentViewport.scroll + 25,
+                scale: currentViewport.scale,
+                scrollbarStyle: currentViewport.scrollbarStyle
+            )
+            page.clientGeometry?.didPresent(currentLayout, viewport: external)
+        }
+        #expect(page.clientGeometry?.nextSmoothScrollDeadline == nil)
+    }
+
+    @Test func webAnimationCompositeOptionDrivesTimelineAndLiveUpdates() async throws {
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <style>#box { width: 20px; opacity: 0.2; }</style>
+                <div id="box"></div>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        try await page.prepare(session: session, now: { clock.withLock { $0 } })
+        let layout = page.makeLayout(viewport: size)
+        _ = layout.paint(scroll: 0)
+
+        func run(_ script: String) async throws {
+            _ = try await page.evaluateConsole(script, in: page.console, session: session)
+        }
+        func widthAndComposite(_ keyframeIndex: Int, name: String) async throws -> String {
+            try await run(
+                "document.title = getComputedStyle(document.getElementById('box')).width + '|' + \(name).effect.getKeyframes()[\(keyframeIndex)].composite"
+            )
+            return page.title
+        }
+
+        // Effect-level composite: "add" adds 40px onto underlying 20px -> 60px (and keeps keyframes as "auto").
+        try await run(
+            """
+            window.anim = document.getElementById('box').animate(
+              [{ width: '40px' }, { width: '40px' }],
+              { duration: 1000, fill: 'forwards', composite: 'add' }
+            );
+            window.anim.currentTime = 500;
+            window.anim.pause();
+            """
+        )
+        #expect(try await widthAndComposite(0, name: "anim") == "60px|auto")
+
+        // Live effect.composite setter updates timeline output immediately.
+        try await run("window.anim.effect.composite = 'replace';")
+        #expect(try await widthAndComposite(0, name: "anim") == "40px|auto")
+
+        try await run("window.anim.effect.composite = 'accumulate';")
+        #expect(try await widthAndComposite(0, name: "anim") == "60px|auto")
+
+        // Per-keyframe composite overrides effect.composite ("replace").
+        try await run(
+            """
+            window.anim.cancel();
+            window.anim2 = document.getElementById('box').animate(
+              [
+                { width: '10px', composite: 'replace' },
+                { width: '30px', composite: 'add' }
+              ],
+              { duration: 1000, fill: 'forwards', composite: 'replace' }
+            );
+            window.anim2.currentTime = 500;
+            window.anim2.pause();
+            """
+        )
+        #expect(try await widthAndComposite(1, name: "anim2") == "30px|add")
+    }
+
     private func opacities(_ list: DisplayList, at time: ContinuousClock.Instant) -> [Double] {
         list.sampled(at: time).list.commands.compactMap { command in
             guard case .group(_, let effects, _) = command else { return nil }

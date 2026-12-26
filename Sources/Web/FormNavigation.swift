@@ -28,7 +28,7 @@ package struct FormNavigation: Sendable, Equatable {
     }
 
     func allows(_ destination: URL) -> Bool {
-        destination.isNavigable && destination.user == nil && destination.password == nil
+        destination.isNetworkNavigable && destination.user == nil && destination.password == nil
             && actions.allSatisfy { $0.allowsExternal(destination, documentURL: source) }
     }
 }
@@ -108,7 +108,8 @@ extension Page {
             } else {
                 guard
                     let destination = document.descendants.first(where: {
-                        $0.namespace == .html && $0.tag == "iframe" && $0["name"] == submission.target
+                        $0.namespace == .html && ($0.tag == "iframe" || $0.tag == "frame")
+                            && $0["name"] == submission.target
                     })
                 else { return }
                 frame = destination

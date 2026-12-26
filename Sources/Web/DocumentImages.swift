@@ -281,7 +281,7 @@ final class DocumentImages {
                     if fresh.url == nil || cached(fresh.source) {
                         let allowed: Bool =
                             if let url = fresh.url {
-                                url.scheme?.lowercased() == "blob"
+                                url.hasScheme(.blob)
                                     ? policy.blobURLs.resolve(url.absoluteString) != nil
                                         && policy.allowsResolvedBlobImage(url)
                                     : policy.iconRequestPolicy.allows(url)
@@ -347,7 +347,7 @@ final class DocumentImages {
                 continue
             }
             let blob =
-                request.address.scheme?.lowercased() == "blob"
+                request.address.hasScheme(.blob)
                 ? policy.blobURLs.resolve(request.address.absoluteString) : nil
             loader.enqueueResource(owner.node) { resources in
                 try await resources.image(

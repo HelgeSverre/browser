@@ -280,6 +280,30 @@ public final class Node: DOMEventTarget {
         }
     }
 
+    /// Resolved media pseudo-class state. Unsynced HTML media elements default to `:paused`
+    /// and mirror their `muted` content attribute until the media layer takes ownership.
+    package var effectiveMediaPlaybackState: MediaPlaybackPseudoState {
+        mediaPlaybackState ?? defaultMediaPlaybackState
+    }
+
+    /// Playback and audio pseudo-class state mirrored from `Sources/Web`.
+    package var mediaPlaybackState: MediaPlaybackPseudoState? {
+        didSet {
+            let previous = oldValue ?? defaultMediaPlaybackState
+            let current = mediaPlaybackState ?? defaultMediaPlaybackState
+            guard previous != current, let document = nodeDocument else { return }
+            document.selectorRevision &+= 1
+            if root(composed: true) === document {
+                document.changedElementStates.insert(.mediaState)
+                document.selectorStateDidChange?(false)
+            }
+        }
+    }
+
+    private var defaultMediaPlaybackState: MediaPlaybackPseudoState {
+        attributeList["muted"] != nil ? [.paused, .muted] : [.paused]
+    }
+
     package var userActionState: UserActionState = [] {
         didSet {
             guard userActionState != oldValue, let document = nodeDocument else { return }

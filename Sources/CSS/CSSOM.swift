@@ -19,8 +19,9 @@ package func canonicalCSSProperty(_ property: String) -> String {
 /// CSSNestedDeclarations object, keeping the original cascade order intact.
 package struct CSSRule: Sendable {
     package enum Kind: Sendable {
-        case style, `import`, media, container, fontFace, page, keyframes, keyframe, supports,
-            nestedDeclarations, layerBlock, layerStatement, property, scope, namespace
+        case style, `import`, media, container, fontFace, fontFeatureValues, page, keyframes, keyframe,
+            supports, nestedDeclarations, layerBlock, layerStatement, property, scope, namespace,
+            startingStyle
 
         /// Modern at-rules and nested declarations have no legacy CSSRule.type.
         package var type: Int {
@@ -34,14 +35,16 @@ package struct CSSRule: Sendable {
             case .keyframe: 8
             case .namespace: 10
             case .supports: 12
-            case .container, .nestedDeclarations, .layerBlock, .layerStatement, .property, .scope: 0
+            case .container, .fontFeatureValues, .nestedDeclarations, .layerBlock, .layerStatement,
+                .property, .scope, .startingStyle:
+                0
             }
         }
 
         /// Whether the rule holds other rules without a selector of its own.
         package var isGroup: Bool {
             switch self {
-            case .media, .container, .supports, .layerBlock, .scope: true
+            case .media, .container, .supports, .layerBlock, .scope, .startingStyle: true
             default: false
             }
         }
@@ -63,6 +66,7 @@ package struct CSSRule: Sendable {
     package var scopeStart: String? = nil
     package var scopeEnd: String? = nil
     package var namespaceRule: CSSNamespaceRuleValue? = nil
+    package var fontFeatureValuesRule: CSSFontFeatureValuesRuleValue? = nil
     package private(set) var importRule: StyleSheetImport? = nil
 
     package var mediaText: String { mediaQueries.joined(separator: ", ") }
@@ -112,6 +116,7 @@ package struct CSSRule: Sendable {
         if kind == .layerStatement { return "@layer " + layerNames.joined(separator: ", ") + ";" }
         if let propertyRule { return propertyRule.cssText }
         if let namespaceRule { return namespaceRule.cssText }
+        if let fontFeatureValuesRule { return fontFeatureValuesRule.cssText }
         let prelude: String
         switch kind {
         case .media: prelude = "@media " + mediaText
@@ -123,6 +128,7 @@ package struct CSSRule: Sendable {
             if let scopeStart { parts.append("(\(scopeStart))") }
             if let scopeEnd { parts.append("to (\(scopeEnd))") }
             prelude = parts.joined(separator: " ")
+        case .startingStyle: prelude = "@starting-style"
         case .page: prelude = selectorText.isEmpty ? "@page" : "@page " + selectorText
         case .fontFace: prelude = "@font-face"
         default: prelude = selectorText
@@ -469,12 +475,33 @@ package struct CSSStyleDeclaration: Sendable, Equatable {
             "border-style": sides.map { "border-\($0)-style" },
             "border-color": sides.map { "border-\($0)-color" },
             "border-radius": borderRadiusLonghands,
+            "border-image": borderImageLonghands,
             "border": borderLeafLonghands,
             "border-top": ["border-top-width", "border-top-style", "border-top-color"],
             "border-right": ["border-right-width", "border-right-style", "border-right-color"],
             "border-bottom": ["border-bottom-width", "border-bottom-style", "border-bottom-color"],
             "border-left": ["border-left-width", "border-left-style", "border-left-color"],
+            "border-inline": [
+                "border-left-width", "border-left-style", "border-left-color",
+                "border-right-width", "border-right-style", "border-right-color",
+            ],
+            "border-block": [
+                "border-top-width", "border-top-style", "border-top-color",
+                "border-bottom-width", "border-bottom-style", "border-bottom-color",
+            ],
+            "border-inline-start": ["border-left-width", "border-left-style", "border-left-color"],
+            "border-inline-end": ["border-right-width", "border-right-style", "border-right-color"],
+            "border-block-start": ["border-top-width", "border-top-style", "border-top-color"],
+            "border-block-end": ["border-bottom-width", "border-bottom-style", "border-bottom-color"],
+            "border-inline-width": ["border-left-width", "border-right-width"],
+            "border-inline-style": ["border-left-style", "border-right-style"],
+            "border-inline-color": ["border-left-color", "border-right-color"],
+            "border-block-width": ["border-top-width", "border-bottom-width"],
+            "border-block-style": ["border-top-style", "border-bottom-style"],
+            "border-block-color": ["border-top-color", "border-bottom-color"],
             "outline": ["outline-width", "outline-style", "outline-color"],
+            "columns": ["column-width", "column-count"],
+            "column-rule": ["column-rule-width", "column-rule-style", "column-rule-color"],
             "overflow": ["overflow-x", "overflow-y"],
             "overscroll-behavior": ["overscroll-behavior-x", "overscroll-behavior-y"],
             "gap": ["row-gap", "column-gap"],
@@ -498,8 +525,11 @@ package struct CSSStyleDeclaration: Sendable, Equatable {
             "transition": MotionShorthand.transition.longhands,
             "animation": MotionShorthand.animation.longhands,
             "background": backgroundLonghands,
+            "background-position": ["background-position-x", "background-position-y"],
             "mask": maskLonghands,
             "-webkit-mask": maskLonghands,
+            "mask-position": ["-webkit-mask-position-x", "-webkit-mask-position-y"],
+            "-webkit-mask-position": ["-webkit-mask-position-x", "-webkit-mask-position-y"],
             "grid-area": gridPlacementLonghands["grid-area"]!,
             "grid-row": gridPlacementLonghands["grid-row"]!,
             "grid-column": gridPlacementLonghands["grid-column"]!,
@@ -514,12 +544,12 @@ package struct CSSStyleDeclaration: Sendable, Equatable {
         let orderedShorthands = [
             "margin", "padding", "inset", "scroll-margin", "scroll-padding",
             "border", "border-top", "border-right", "border-bottom", "border-left",
-            "border-width", "border-style", "border-color", "border-radius",
-            "outline", "overflow", "overscroll-behavior", "gap",
+            "border-width", "border-style", "border-color", "border-radius", "border-image",
+            "outline", "columns", "column-rule", "overflow", "overscroll-behavior", "gap",
             "place-content", "place-items", "place-self", "flex-flow",
             "list-style", "text-decoration", "white-space", "text-wrap", "container",
             "font", "font-variant", "font-synthesis",
-            "transition", "animation", "background", "mask",
+            "transition", "animation", "background", "background-position", "mask", "mask-position",
             "grid-area", "grid-row", "grid-column", "grid", "grid-template",
         ]
         var result: [String: [String]] = [:]
@@ -565,6 +595,7 @@ package struct CSSStyleDeclaration: Sendable, Equatable {
             case "grid-gap": canonicalShorthand = "gap"
             case "-webkit-flex-flow": canonicalShorthand = "flex-flow"
             case "-webkit-mask": canonicalShorthand = "mask"
+            case "-webkit-mask-position": canonicalShorthand = "mask-position"
             default: canonicalShorthand = name
             }
             return expected.map {
@@ -618,6 +649,7 @@ package struct CSSStyleDeclaration: Sendable, Equatable {
             case "grid-gap": canonical = "gap"
             case "-webkit-flex-flow": canonical = "flex-flow"
             case "-webkit-mask": canonical = "mask"
+            case "-webkit-mask-position": canonical = "mask-position"
             default: canonical = shorthand
             }
             guard pending == canonical,
@@ -685,17 +717,47 @@ package struct CSSStyleDeclaration: Sendable, Equatable {
             let x = quad(radii.map { $0.first ?? "0px" })
             let y = quad(radii.map { $0.last ?? "0px" })
             return x == y ? x : x + " / " + y
+        case "border-image":
+            return serializeBorderImage(
+                source: value("border-image-source"),
+                slice: value("border-image-slice"),
+                width: value("border-image-width"),
+                outset: value("border-image-outset"),
+                repeatMode: value("border-image-repeat")
+            )
         case "border":
             let lines = sides.map { borderLine("border-" + $0) }
             return lines.allSatisfy { $0 == lines[0] } ? lines[0] : ""
         case "border-top", "border-right", "border-bottom", "border-left":
             return borderLine(name)
+        case "border-inline", "border-block":
+            let ends = name == "border-inline" ? ["left", "right"] : ["top", "bottom"]
+            let lines = ends.map { borderLine("border-" + $0) }
+            return lines[0] == lines[1] ? lines[0] : ""
+        case "border-inline-start": return borderLine("border-left")
+        case "border-inline-end": return borderLine("border-right")
+        case "border-block-start": return borderLine("border-top")
+        case "border-block-end": return borderLine("border-bottom")
+        case "border-inline-width", "border-inline-style", "border-inline-color":
+            let part = name.split(separator: "-")[2]
+            return pair("border-left-\(part)", "border-right-\(part)")
+        case "border-block-width", "border-block-style", "border-block-color":
+            let part = name.split(separator: "-")[2]
+            return pair("border-top-\(part)", "border-bottom-\(part)")
         case "outline":
             return omitInitial(
                 ["outline-color", "outline-style", "outline-width"],
                 defaults: ["currentcolor", "none", "medium"],
                 empty: "none"
             )
+        case "columns":
+            return omitInitial(
+                ["column-width", "column-count"],
+                defaults: ["auto", "auto"],
+                empty: "auto"
+            )
+        case "column-rule":
+            return borderLine("column-rule")
         case "overflow":
             return pair("overflow-x", "overflow-y")
         case "overscroll-behavior":
@@ -779,6 +841,10 @@ package struct CSSStyleDeclaration: Sendable, Equatable {
             return parts.joined(separator: " ")
         case "transition", "animation":
             return MotionShorthand.serialize(shorthand: name, value: value)
+        case "background-position", "mask-position", "-webkit-mask-position":
+            let longhands = shorthandTable[name, default: []]
+            guard longhands.count == 2 else { return "" }
+            return CSSPositionAxis.combine(x: value(longhands[0]), y: value(longhands[1]))
         case "background", "mask", "-webkit-mask":
             let prefix = name == "background" ? "background" : "mask"
             return serializeLayered(prefix, value: value)
@@ -803,7 +869,16 @@ package struct CSSStyleDeclaration: Sendable, Equatable {
                 .map { $0.trimmingCSSWhitespace() }
         }
         let images = list("image")
-        let positions = list("position")
+        let positionX = CSSComponentScanner.splitTopLevel(
+            value(name == "background" ? "background-position-x" : "-webkit-mask-position-x"),
+            separator: ",",
+            keepEmptyLast: true
+        ).map { $0.trimmingCSSWhitespace() }
+        let positionY = CSSComponentScanner.splitTopLevel(
+            value(name == "background" ? "background-position-y" : "-webkit-mask-position-y"),
+            separator: ",",
+            keepEmptyLast: true
+        ).map { $0.trimmingCSSWhitespace() }
         let sizes = list("size")
         let repeats = list("repeat")
         let origins = list("origin")
@@ -812,14 +887,14 @@ package struct CSSStyleDeclaration: Sendable, Equatable {
             name == "background" ? list("attachment") : Array(repeating: "scroll", count: images.count)
         let count = images.count
         guard count > 0,
-            positions.count == count, sizes.count == count, repeats.count == count,
+            positionX.count == count, positionY.count == count, sizes.count == count, repeats.count == count,
             origins.count == count, clips.count == count, attachments.count == count
         else { return "" }
         let baseOrigin = name == "background" ? "padding-box" : "border-box"
         return (0..<count).map { index in
             var parts: [String] = []
             if images[index] != "none" { parts.append(images[index]) }
-            let position = positions[index]
+            let position = CSSPositionAxis.combine(x: positionX[index], y: positionY[index])
             let size = sizes[index]
             if size != "auto" {
                 parts.append(position + " / " + size)

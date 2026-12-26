@@ -401,4 +401,49 @@ struct StreamsAndResponseFactoryTests {
                 == "true|w1,w2|error|0|308|https://example.test/moved|application/json|{\"ok\":true}"
         )
     }
+
+    @Test func responseStatusTextPreservesHTTP1AndLeavesHTTP2Empty() async throws {
+        let title = try await runPage(
+            """
+            const constructed = new Response("", { status: 201, statusText: "Custom" });
+            const err = Response.error();
+            document.title = [constructed.status, constructed.statusText, err.statusText === ""].join("|");
+            """
+        )
+        #expect(title == "201|Custom|true")
+
+        let url = URL(string: "https://example.test/item")!
+        let http1 = Response(
+            data: Data("ok".utf8),
+            url: url,
+            status: 200,
+            mimeType: "text/plain",
+            statusText: Response.reasonPhrase(for: 200, networkProtocol: "http/1.1")
+        )
+        let http2 = Response(
+            data: Data("ok".utf8),
+            url: url,
+            status: 200,
+            mimeType: "text/plain",
+            statusText: Response.reasonPhrase(for: 200, networkProtocol: "h2")
+        )
+        let missing = Response(
+            data: Data("missing".utf8),
+            url: url,
+            status: 404,
+            mimeType: "text/plain",
+            statusText: Response.reasonPhrase(for: 404, networkProtocol: "http/1.1")
+        )
+        let http3 = Response(
+            data: Data("ok".utf8),
+            url: url,
+            status: 200,
+            mimeType: "text/plain",
+            statusText: Response.reasonPhrase(for: 200, networkProtocol: "h3")
+        )
+        #expect(http1.statusText == "OK")
+        #expect(missing.statusText == "Not Found")
+        #expect(http2.statusText == "")
+        #expect(http3.statusText == "")
+    }
 }

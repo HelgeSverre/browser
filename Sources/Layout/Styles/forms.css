@@ -1,5 +1,19 @@
 /* Form controls. */
 
+fieldset {
+    display: block;
+    margin-inline: 2px;
+    border: 2px groove #c0c0c0;
+    border-color: light-dark(#c0c0c0, #555555);
+    padding: 0.35em 0.75em 0.625em;
+    min-inline-size: min-content;
+}
+
+legend {
+    display: block;
+    padding-inline: 2px;
+}
+
 input[type=hidden i] {
     display: none !important;
 }
@@ -14,13 +28,32 @@ select {
     user-select: none;
 }
 
+progress {
+    display: inline-block;
+    box-sizing: border-box;
+    width: 10em;
+    height: 1em;
+    vertical-align: -0.2em;
+    color: light-dark(black, #f0f0f0);
+}
+
+meter {
+    display: inline-block;
+    box-sizing: border-box;
+    width: 5em;
+    height: 1em;
+    vertical-align: -0.2em;
+    color: light-dark(black, #f0f0f0);
+}
+
 button, input, select, textarea {
     display: inline-block;
     box-sizing: border-box;
     font: 13.3333px Arial;
-    color: black;
-    background-color: #efefef;
+    color: light-dark(black, #f0f0f0);
+    background-color: light-dark(#efefef, #3b3b3b);
     border: 2px solid #767676;
+    border-color: light-dark(#767676, #858585);
     padding: 1px 6px;
     text-align: center;
     text-indent: 0;
@@ -52,14 +85,39 @@ input:not(
 ),
 textarea {
     box-sizing: content-box;
-    background-color: white;
+    background-color: light-dark(white, #2b2b2b);
     padding: 1px 2px;
     text-align: start;
     cursor: text;
 }
 
 ::placeholder {
-    color: #545454;
+    color: light-dark(#545454, #a0a0a0);
+}
+
+input[type=date i],
+input[type=month i],
+input[type=week i],
+input[type=time i],
+input[type=datetime-local i] {
+    box-sizing: content-box;
+    background-color: light-dark(white, #2b2b2b);
+    padding: 1px 2px;
+    text-align: start;
+}
+
+input[type=color i] {
+    width: 44px;
+    height: 23px;
+    border-width: 1px;
+    padding: 1px 2px;
+}
+
+input[type=file i] {
+    padding: 0;
+    border: 0;
+    background-color: transparent;
+    text-align: start;
 }
 
 textarea {
@@ -94,7 +152,8 @@ input[type=range i] {
 select {
     padding: 0;
     border: 1px solid #767676;
-    background-color: white;
+    border-color: light-dark(#767676, #858585);
+    background-color: light-dark(white, #2b2b2b);
     line-height: normal;
     text-align: left;
     white-space: nowrap;
@@ -115,12 +174,12 @@ select option:checked {
 
 select:disabled option:checked,
 select option:disabled:checked {
-    background-color: #ddd;
+    background-color: light-dark(#ddd, #4a4a4a);
 }
 
 select:disabled option,
 select:disabled optgroup,
 select option:disabled,
 select optgroup:disabled {
-    color: #767676;
+    color: light-dark(#767676, #8f8f8f);
 }

@@ -100,11 +100,20 @@ struct KeyframesRule: Sendable {
 
     /// CSS Cascade §6.4. The highest layer wins a name collision. A later
     /// definition in the same layer replaces the whole rule, even if empty.
-    static func active(_ rules: [Self], at width: Double, height: Double? = nil) -> [String: Self] {
+    static func active(
+        _ rules: [Self],
+        at width: Double,
+        height: Double? = nil,
+        layerRanks: [Int] = []
+    ) -> [String: Self] {
+        func ranked(_ layer: Layer, origin: Origin) -> Layer {
+            guard origin == .author, !layerRanks.isEmpty, !layer.path.isEmpty else { return layer }
+            return Layer(path: layer.path.map { $0 < layerRanks.count ? layerRanks[$0] : $0 })
+        }
         var active: [String: Self] = [:]
         for rule in rules where rule.media?.matches(width, height: height) != false {
             if let previous = active[rule.name], previous.origin == rule.origin,
-                previous.layer > rule.layer
+                ranked(previous.layer, origin: previous.origin) > ranked(rule.layer, origin: rule.origin)
             {
                 continue
             }
@@ -254,11 +263,17 @@ extension CSSParser {
                 } else {
                     return []
                 }
-            } else if basis == nil,
-                token.lowercased() == "auto" || token.lowercased() == "content"
-                    || isLengthOrPercentage(token, allowNegative: false)
-            {
-                basis = token
+            } else if basis == nil {
+                let tokenLower = token.asciiLowercased
+                if CSSPropertyValue.flexBasisKeywords.contains(tokenLower) {
+                    basis = tokenLower
+                } else if let fit = CSSPropertyValue.fitContentValue(token) {
+                    basis = fit
+                } else if isLengthOrPercentage(token, allowNegative: false) {
+                    basis = token
+                } else {
+                    return []
+                }
             } else {
                 return []
             }
@@ -307,6 +322,8 @@ private let transitionShorthandMap: [String: [String]] = [
     "flex": ["flex-grow", "flex-shrink", "flex-basis"],
     "overflow": ["overflow-x", "overflow-y"],
     "outline": ["outline-width", "outline-style", "outline-color"],
+    "columns": ["column-width", "column-count"],
+    "column-rule": ["column-rule-width", "column-rule-style", "column-rule-color"],
     "border-radius": [
         "border-top-left-radius", "border-top-right-radius",
         "border-bottom-right-radius", "border-bottom-left-radius",
@@ -338,6 +355,12 @@ private let transitionShorthandMap: [String: [String]] = [
         "border-top-width", "border-top-style", "border-top-color",
         "border-bottom-width", "border-bottom-style", "border-bottom-color",
     ],
+    "border-inline-width": ["border-left-width", "border-right-width"],
+    "border-inline-style": ["border-left-style", "border-right-style"],
+    "border-inline-color": ["border-left-color", "border-right-color"],
+    "border-block-width": ["border-top-width", "border-bottom-width"],
+    "border-block-style": ["border-top-style", "border-bottom-style"],
+    "border-block-color": ["border-top-color", "border-bottom-color"],
     "background": backgroundLonghands,
     "mask": maskLonghands,
     "font": fontLonghands,
@@ -382,6 +405,10 @@ extension StyleSheet {
         element: CSSElementContext
     ) -> [CSSAnimationEffect] {
         let lists = MotionLists(style, shorthand: .animation)
+        let compositions = style["animation-composition"].map { splitTopLevel($0, separator: ",") } ?? []
+        let timelines = style["animation-timeline"].map { splitTopLevel($0, separator: ",") } ?? []
+        let rangeStarts = style["animation-range-start"].map { splitTopLevel($0, separator: ",") } ?? []
+        let rangeEnds = style["animation-range-end"].map { splitTopLevel($0, separator: ",") } ?? []
         var resolver = CustomPropertyResolver(values: style.customProperties, registrations: registrations)
         let names = lists.values["animation-name"] ?? []
         return names.enumerated().compactMap { index, token in
@@ -391,6 +418,23 @@ extension StyleSheet {
                 parentStyle: parentStyle,
                 element: element
             )
+            let composition: AnimationComposition =
+                compositions.isEmpty
+                ? .replace
+                : AnimationComposition(rawValue: compositions[index % compositions.count].lowercased())
+                    ?? .replace
+            let timeline: AnimationTimeline =
+                timelines.isEmpty
+                ? .auto
+                : ScrollTimeline.parseAnimationTimeline(timelines[index % timelines.count]) ?? .auto
+            let rangeStart: AnimationRangeEdge =
+                rangeStarts.isEmpty
+                ? .normal
+                : ScrollTimeline.parseRangeEdge(rangeStarts[index % rangeStarts.count]) ?? .normal
+            let rangeEnd: AnimationRangeEdge =
+                rangeEnds.isEmpty
+                ? .normal
+                : ScrollTimeline.parseRangeEdge(rangeEnds[index % rangeEnds.count]) ?? .normal
             return CSSAnimationEffect(
                 name: name,
                 properties: stops,
@@ -404,7 +448,10 @@ extension StyleSheet {
                 fill: lists["animation-fill-mode", index].flatMap {
                     AnimationFill(rawValue: $0.lowercased())
                 } ?? .none,
-                paused: lists["animation-play-state", index]?.lowercased() == "paused"
+                paused: lists["animation-play-state", index]?.lowercased() == "paused",
+                composition: composition,
+                timeline: timeline,
+                range: AnimationRange(start: rangeStart, end: rangeEnd)
             )
         }
     }

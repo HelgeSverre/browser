@@ -9,6 +9,8 @@ package struct CSSUsedBox {
     package var padding: (top: Double, right: Double, bottom: Double, left: Double) = (0, 0, 0, 0)
     /// The distances from an absolutely positioned box to its containing block.
     package var inset: (top: Double, right: Double, bottom: Double, left: Double)?
+    package var gridTemplateColumns: String?
+    package var gridTemplateRows: String?
 
     package init() {}
 
@@ -17,6 +19,7 @@ package struct CSSUsedBox {
         "width", "height", "margin-top", "margin-right", "margin-bottom", "margin-left",
         "padding-top", "padding-right", "padding-bottom", "padding-left",
         "top", "right", "bottom", "left", "transform-origin", "perspective-origin",
+        "grid-template-columns", "grid-template-rows",
     ]
 
     func value(_ property: String) -> Double? {
@@ -52,6 +55,8 @@ package struct CSSResolvedStyle {
     let style: ComputedStyle
     let viewport: CGSize
     let fontSize: Double
+    let containerWidth: Double?
+    let containerHeight: Double?
     /// Reads the root element's style, so only relative lengths ask for it.
     let rootFontSize: () -> Double
     /// Reads layout, so only the properties in `CSSUsedBox.properties` ask for it. Without it the
@@ -59,20 +64,30 @@ package struct CSSResolvedStyle {
     let box: (() -> CSSUsedBox?)?
 
     private var lengths: CSSLength {
-        CSSLength(fontSize: fontSize, viewport: viewport, rootFontSize: rootFontSize())
+        CSSLength(
+            fontSize: fontSize,
+            viewport: viewport,
+            rootFontSize: rootFontSize(),
+            containerWidth: containerWidth,
+            containerHeight: containerHeight
+        )
     }
 
     package init(
         style: ComputedStyle,
         viewport: CGSize,
         rootFontSize: @escaping () -> Double,
-        box: (() -> CSSUsedBox?)?
+        box: (() -> CSSUsedBox?)?,
+        containerWidth: Double? = nil,
+        containerHeight: Double? = nil
     ) {
         self.style = style
         self.viewport = viewport
         self.rootFontSize = rootFontSize
         fontSize = style["font-size"].flatMap(CSSPropertyValue.primitive).map(\.number) ?? 16
         self.box = box
+        self.containerWidth = containerWidth
+        self.containerHeight = containerHeight
     }
 
     /// Every longhand that a computed style lists, in the order of their names.
@@ -113,6 +128,10 @@ package struct CSSResolvedStyle {
                 result["border-\(logical)-\(part)"] = "border-\(side)-\(part)"
             }
         }
+        result["border-start-start-radius"] = "border-top-left-radius"
+        result["border-start-end-radius"] = "border-top-right-radius"
+        result["border-end-start-radius"] = "border-bottom-left-radius"
+        result["border-end-end-radius"] = "border-bottom-right-radius"
         let prefixed = [
             "align-content", "align-items", "align-self", "backface-visibility", "background-clip",
             "background-origin", "background-size", "box-shadow", "box-sizing", "filter", "flex",
@@ -133,11 +152,12 @@ package struct CSSResolvedStyle {
             return color(value, for: property)
         }
         switch property {
-        case "border-top-width", "border-right-width", "border-bottom-width", "border-left-width":
-            // CSS Backgrounds 3 §4.3: a side without a style has no width.
+        case "border-top-width", "border-right-width", "border-bottom-width", "border-left-width",
+            "column-rule-width":
+            // CSS Backgrounds 3 §4.3 / CSS Multicol 1 §4.1: a side without a style has no width.
             let line = longhand(property.replacing("-width", with: "-style"), initial: "none").asciiLowercased
             return line == "none" || line == "hidden" ? "0px" : lineWidth(value)
-        case "outline-width", "column-rule-width", "-webkit-text-stroke-width": return lineWidth(value)
+        case "outline-width", "-webkit-text-stroke-width": return lineWidth(value)
         case "stroke-width", "stroke-dashoffset", "cx", "cy", "r", "rx", "ry", "x", "y", "baseline-shift":
             return userUnits(value)
         case "stroke-dasharray":
@@ -158,7 +178,13 @@ package struct CSSResolvedStyle {
             return value
         case "box-shadow", "text-shadow": return shadows(value, box: property == "box-shadow")
         case "filter", "backdrop-filter": return filters(value)
-        case "background-position", "mask-position", "object-position":
+        case "background-position-x", "background-position-y",
+            "-webkit-mask-position-x", "-webkit-mask-position-y":
+            let axis: CSSPositionAxis.Axis = property.hasSuffix("-x") ? .horizontal : .vertical
+            return splitTopLevel(value, separator: ",").map { positionAxis($0, axis: axis) }.joined(
+                separator: ", "
+            )
+        case "object-position":
             return splitTopLevel(value, separator: ",").map(position).joined(separator: ", ")
         case "transform-origin", "perspective-origin": return position(value)
         case "transform": return transform(value)
@@ -184,6 +210,8 @@ package struct CSSResolvedStyle {
 
     private func usedValue(_ property: String) -> String? {
         guard let box else { return nil }
+        if property == "grid-template-columns" { return box()?.gridTemplateColumns }
+        if property == "grid-template-rows" { return box()?.gridTemplateRows }
         if property.hasPrefix("margin") || property.hasPrefix("padding") {
             // Layout does not change an absolute length.
             guard let value = style[property], CSSLength.absoluteValue(value) == nil else { return nil }
@@ -227,6 +255,16 @@ package struct CSSResolvedStyle {
         case "medium": "3px"
         case "thick": "5px"
         default: absolute(value, zero: true, minimum: 0)
+        }
+    }
+
+    private func positionAxis(_ value: String, axis: CSSPositionAxis.Axis) -> String {
+        guard let parsed = CSSPositionAxis(value, axis: axis) else { return absolute(value, zero: true) }
+        let distance = parsed.offset.map { absolute($0, zero: true) }
+        switch parsed.edge {
+        case "center": return "50%"
+        case "right", "bottom": return distance.map { "calc(100% - \($0))" } ?? "100%"
+        default: return distance ?? "0%"
         }
     }
 
@@ -288,6 +326,8 @@ package struct CSSResolvedStyle {
                     + ([color(ink ?? "currentcolor", for: "")]
                     + [x, y, blur ?? "0px"].map { absolute($0, zero: true) }).joined(separator: " ")
                     + ")"
+            case .url(let reference):
+                "url(\(serializedCSSString(reference)))"
             }
         }.joined(separator: " ")
     }
@@ -338,7 +378,9 @@ package struct CSSResolvedStyle {
                 return token
             }
             // The size of a container is known only to layout.
-            guard !token.asciiLowercased.contains("cq"), let length = lengths.resolve(token, basis: 0) else {
+            guard containerWidth != nil || containerHeight != nil || !isContainerRelative(token),
+                let length = lengths.resolve(token, basis: 0)
+            else {
                 return token
             }
             return Self.pixels(max(minimum, length))
@@ -481,6 +523,13 @@ package struct CSSResolvedStyle {
             )
         case "text-wrap":
             return list(["text-wrap-mode", "text-wrap-style"], defaults: ["wrap", "auto"], empty: "wrap")
+        case "text-box":
+            let trim = value(for: "text-box-trim")
+            let edge = value(for: "text-box-edge")
+            if trim == "none" && edge == "auto" { return "normal" }
+            if edge == "auto" { return trim }
+            if trim == "trim-both" { return edge }
+            return "\(trim) \(edge)"
         case "list-style":
             return list(
                 ["list-style-position", "list-style-image", "list-style-type"],
@@ -495,6 +544,21 @@ package struct CSSResolvedStyle {
             )
         case "-webkit-text-stroke":
             return values(["-webkit-text-stroke-width", "-webkit-text-stroke-color"]).joined(separator: " ")
+        case "offset":
+            let path = value(for: "offset-path")
+            let distance = value(for: "offset-distance")
+            let rotate = value(for: "offset-rotate")
+            let anchor = value(for: "offset-anchor")
+            let position = value(for: "offset-position")
+            var parts: [String] = []
+            if position != "normal" || path == "none" { parts.append(position) }
+            if path != "none" {
+                parts.append(path)
+                if distance != "0px" { parts.append(distance) }
+                if rotate != "auto" { parts.append(rotate) }
+            }
+            if anchor != "auto" { parts.append("/ \(anchor)") }
+            return parts.joined(separator: " ")
         case "columns":
             return list(["column-width", "column-count"], defaults: ["auto", "auto"], empty: "auto")
         case "container":
@@ -524,6 +588,10 @@ package struct CSSResolvedStyle {
             return gridLines(name)
         case "grid", "grid-template":
             return serializedGridShorthand(name, values(gridShorthandLonghands[name, default: []]))
+        case "background-position", "mask-position":
+            let xName = name == "background-position" ? "background-position-x" : "-webkit-mask-position-x"
+            let yName = name == "background-position" ? "background-position-y" : "-webkit-mask-position-y"
+            return CSSPositionAxis.combine(x: value(for: xName), y: value(for: yName))
         case "background", "mask": return layered(name)
         case "animation":
             return motion(
@@ -606,7 +674,14 @@ package struct CSSResolvedStyle {
             splitTopLevel(value(for: "\(name)-\(part)"), separator: ",")
         }
         let images = list("image")
-        let position = list("position")
+        let positionX = splitTopLevel(
+            value(for: name == "background" ? "background-position-x" : "-webkit-mask-position-x"),
+            separator: ","
+        )
+        let positionY = splitTopLevel(
+            value(for: name == "background" ? "background-position-y" : "-webkit-mask-position-y"),
+            separator: ","
+        )
         let size = list("size")
         let tiling = list("repeat")
         let origin = list("origin")
@@ -619,7 +694,7 @@ package struct CSSResolvedStyle {
         return images.indices.map { index in
             var parts: [String] = []
             if images[index] != "none" { parts.append(images[index]) }
-            let place = item(position, index, "0% 0%")
+            let place = item(positionX, index, "0%") + " " + item(positionY, index, "0%")
             let extent = item(size, index, "auto")
             if extent != "auto" {
                 parts.append(place + " / " + extent)
@@ -657,24 +732,24 @@ extension CSSResolvedStyle {
             clip column-count column-width cursor flex-basis grid-auto-columns grid-auto-rows
             grid-column-end grid-column-start grid-row-end grid-row-start height image-rendering
             isolation justify-self left mask-size min-height min-width overflow-anchor
-            overscroll-behavior-x overscroll-behavior-y page pointer-events
+            overscroll-behavior-x overscroll-behavior-y page pointer-events position-anchor
             quotes right rx ry scroll-behavior scrollbar-color scrollbar-gutter scrollbar-width
             scroll-padding-bottom scroll-padding-left scroll-padding-right scroll-padding-top
             table-layout text-decoration-skip-ink text-decoration-thickness text-rendering
             text-underline-offset text-underline-position text-wrap-style top touch-action user-select
             width will-change z-index background-size font-kerning font-optical-sizing
-            hyphenate-character
+            hyphenate-character hyphenate-limit-chars -webkit-font-smoothing
             """
         )
         add(
             "none",
             """
-            animation-name appearance backdrop-filter background-image border-bottom-style
+            animation-name anchor-name appearance backdrop-filter background-image border-bottom-style
             border-image-source border-left-style border-right-style border-top-style box-shadow clear
             clip-path column-rule-style column-span contain container-name counter-increment
             counter-reset counter-set d filter float font-size-adjust grid-template-areas
             grid-template-columns grid-template-rows list-style-image mask-image max-height max-width
-            outline-style perspective resize rotate scale scroll-snap-align scroll-snap-type stroke
+            outline-style perspective position-area resize rotate scale scroll-snap-align scroll-snap-type stroke
             stroke-dasharray text-combine-upright text-decoration-line text-emphasis-style text-shadow
             text-transform transform translate white-space-trim
             """
@@ -725,7 +800,11 @@ extension CSSResolvedStyle {
         add("0", "flex-grow order")
         add("2", "orphans widows")
         add("start", "text-align text-anchor")
-        add("0% 0%", "background-position mask-position")
+        add(
+            "0%",
+            "background-position-x background-position-y -webkit-mask-position-x -webkit-mask-position-y"
+        )
+        add("0% 0%", "object-position")
         add("50% 50%", "object-position perspective-origin transform-origin")
         add("repeat", "background-repeat mask-repeat")
         add("border-box", "background-clip mask-clip mask-origin")
@@ -733,25 +812,36 @@ extension CSSResolvedStyle {
         add("nonzero", "clip-rule fill-rule")
         add("row", "flex-direction grid-auto-flow")
         for (name, initial) in [
-            ("animation-fill-mode", "none"), ("animation-play-state", "running"),
+            ("animation-composition", "replace"), ("animation-fill-mode", "none"),
+            ("animation-play-state", "running"), ("animation-range-end", "normal"),
+            ("animation-range-start", "normal"), ("animation-timeline", "auto"),
+            ("scroll-timeline-axis", "block"), ("scroll-timeline-name", "none"),
+            ("view-timeline-axis", "block"), ("view-timeline-inset", "auto"), ("view-timeline-name", "none"),
             ("background-attachment", "scroll"), ("background-origin", "padding-box"),
             ("box-decoration-break", "slice"), ("box-sizing", "content-box"), ("caption-side", "top"),
             ("color-interpolation", "srgb"), ("column-fill", "balance"), ("direction", "ltr"),
             ("display", "inline"), ("dominant-baseline", "auto"), ("empty-cells", "show"),
-            ("flex-wrap", "nowrap"), ("font-family", "serif"), ("font-size", "16px"),
+            ("flex-wrap", "nowrap"), ("field-sizing", "fixed"), ("font-family", "serif"),
+            ("font-size", "16px"),
             ("font-synthesis-small-caps", "auto"), ("font-synthesis-style", "auto"),
             ("font-synthesis-weight", "auto"), ("font-weight", "400"),
             ("font-width", "100%"), ("line-break", "auto"), ("hyphens", "manual"),
-            ("justify-items", "legacy"),
+            ("justify-items", "legacy"), ("image-orientation", "from-image"),
             ("list-style-position", "outside"), ("list-style-type", "disc"),
             ("mask-composite", "add"), ("mask-mode", "match-source"), ("mask-type", "luminance"),
-            ("object-fit", "fill"), ("paint-order", "normal"), ("position", "static"),
+            ("object-fit", "fill"), ("offset-anchor", "auto"), ("offset-distance", "0px"),
+            ("offset-path", "none"), ("offset-position", "normal"), ("offset-rotate", "auto"),
+            ("paint-order", "normal"), ("position", "static"),
+            ("quotes", "auto"),
             ("stroke-linecap", "butt"),
             ("stroke-linejoin", "miter"), ("stroke-miterlimit", "4"), ("stroke-width", "1px"),
-            ("tab-size", "8"), ("text-align-last", "auto"), ("text-decoration-style", "solid"),
+            ("tab-size", "8"), ("text-align-last", "auto"), ("text-box-edge", "auto"),
+            ("text-box-trim", "none"), ("text-decoration-skip-ink", "auto"),
+            ("text-decoration-style", "solid"), ("text-emphasis-position", "over right"),
             ("-webkit-line-clamp", "none"), ("-webkit-box-orient", "horizontal"),
             ("-webkit-box-pack", "start"), ("-webkit-box-align", "stretch"), ("-webkit-box-flex", "0"),
-            ("-webkit-box-ordinal-group", "1"), ("text-justify", "auto"), ("text-orientation", "mixed"),
+            ("-webkit-box-ordinal-group", "1"), ("-webkit-tap-highlight-color", "rgba(0, 0, 0, 0.18)"),
+            ("text-justify", "auto"), ("text-orientation", "mixed"),
             ("text-overflow", "clip"),
             ("text-wrap-mode", "wrap"), ("transform-box", "view-box"), ("transform-style", "flat"),
             ("transition-property", "all"), ("vertical-align", "baseline"), ("vector-effect", "none"),

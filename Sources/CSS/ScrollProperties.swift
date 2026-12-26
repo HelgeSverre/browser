@@ -9,6 +9,9 @@ enum ScrollProperty {
             "overscroll-behavior-block": ["overscroll-behavior-y"],
             "overscroll-behavior-x": ["overscroll-behavior-x"],
             "overscroll-behavior-y": ["overscroll-behavior-y"],
+            "scroll-timeline": ScrollTimeline.scrollTimelineLonghands,
+            "scroll-timeline-name": ["scroll-timeline-name"],
+            "scroll-timeline-axis": ["scroll-timeline-axis"],
         ]
         for prefix in ["scroll-margin", "scroll-padding"] {
             result[prefix] = ["top", "right", "bottom", "left"].map { "\(prefix)-\($0)" }
@@ -31,12 +34,32 @@ enum ScrollProperty {
 
     /// Returns the specified text of a valid value. Other scrolling properties keep theirs.
     static func normalized(_ input: String, for name: String) -> String? {
+        if name == "scroll-timeline" {
+            return ScrollTimeline.expandScrollTimeline(input).map { pair in
+                let names = CSSComponentScanner.splitTopLevel(pair.names, separator: ",")
+                let axes = CSSComponentScanner.splitTopLevel(pair.axes, separator: ",")
+                return zip(names, axes).map { name, axis in
+                    let n = name.trimmingCSSWhitespace()
+                    let a = axis.trimmingCSSWhitespace()
+                    return a == "block" ? n : "\(n) \(a)"
+                }.joined(separator: ", ")
+            }
+        }
+        if name == "scroll-timeline-name" || name == "scroll-timeline-axis" {
+            return ScrollTimeline.normalizedList(input, for: name)
+        }
         guard longhands[name] != nil else { return input }
         return values(input, for: name).map { $0.joined(separator: " ") }
     }
 
     /// Returns the values for the longhands of a property.
     static func expanded(_ input: String, for name: String) -> [String]? {
+        if name == "scroll-timeline" {
+            return ScrollTimeline.expandScrollTimeline(input).map { [$0.names, $0.axes] }
+        }
+        if name == "scroll-timeline-name" || name == "scroll-timeline-axis" {
+            return ScrollTimeline.normalizedList(input, for: name).map { [$0] }
+        }
         guard let count = longhands[name]?.count, let values = values(input, for: name) else { return nil }
         return Array(expandedQuad(values).prefix(count))
     }

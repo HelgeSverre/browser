@@ -619,4 +619,853 @@ import Testing
         )
         #expect(page.diagnostics.isEmpty)
     }
+
+    @Test func editingHostForwardDeleteMutationRecordsAndDesignModeHTMLGuard() async throws {
+        let page = Page(
+            html: """
+                <div id="host" contenteditable>ab</div>
+                <svg><rect id="shape" width="10" height="10"/></svg>
+                <script>
+                  window.events = [];
+                  window.mutations = [];
+                  window.cancelNext = false;
+                  const host = document.getElementById("host");
+                  host.addEventListener("beforeinput", e => {
+                    window.events.push("before:" + e.inputType + ":" + e.cancelable);
+                    if (window.cancelNext) e.preventDefault();
+                  });
+                  host.addEventListener("input", e => {
+                    window.events.push("input:" + e.inputType + ":" + e.cancelable);
+                  });
+                  const observer = new MutationObserver(records => {
+                    for (const r of records) {
+                      window.mutations.push(r.type + ":" + (r.oldValue ?? "") + "->" + (r.target.data ?? ""));
+                    }
+                  });
+                  observer.observe(host, {
+                    characterData: true,
+                    characterDataOldValue: true,
+                    childList: true,
+                    subtree: true,
+                  });
+                </script>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        let viewport = CGSize(width: 320, height: 160)
+        try await page.prepare(session: session, viewport: LayoutViewport(size: viewport))
+        let host = try #require(page.document.descendants.first { $0["id"] == "host" })
+        let shape = try #require(page.document.descendants.first { $0["id"] == "shape" })
+
+        func send(_ action: DocumentInput.Action) async throws {
+            let event = DocumentInput(documentID: ObjectIdentifier(page.document), action: action)
+            _ = try await page.runDueTask(session: session, input: event)
+        }
+
+        // Focus host and verify canceled forward Delete leaves text untouched.
+        try await send(.focus(ObjectIdentifier(host)))
+        try #require(page.scripts).evaluate("window.cancelNext = true", sourceName: "test")
+        try await send(.key(KeyboardEventDetails(key: "Delete", code: "Delete"), down: true))
+        #expect(host.textContent == "ab")
+
+        // Type, then forward Delete twice (removing "a", then "b" and empty text node).
+        try #require(page.scripts).evaluate("window.cancelNext = false", sourceName: "test")
+        try await send(.key(KeyboardEventDetails(key: "c", code: "KeyC"), down: true))
+        #expect(host.textContent == "abc")
+        try await send(.key(KeyboardEventDetails(key: "Delete", code: "Delete"), down: true))
+        #expect(host.textContent == "bc")
+        try await send(.key(KeyboardEventDetails(key: "Backspace", code: "Backspace"), down: true))
+        #expect(host.textContent == "b")
+        try await send(.key(KeyboardEventDetails(key: "Delete", code: "Delete"), down: true))
+        #expect(host.children.isEmpty)
+
+        // Forward Delete on empty host does not emit an input event.
+        try await send(.key(KeyboardEventDetails(key: "Delete", code: "Delete"), down: true))
+        // Leading <br> is removed by forward Delete.
+        try await send(.key(KeyboardEventDetails(key: "Enter", code: "Enter"), down: true))
+        #expect(host.children.last?.tag == "br")
+        try await send(.key(KeyboardEventDetails(key: "Delete", code: "Delete"), down: true))
+        #expect(host.children.isEmpty)
+
+        // Verify characterData mutation records carry accurate oldValue and new data.
+        try #require(page.scripts).evaluate("document.title = window.mutations.join('|')", sourceName: "test")
+        #expect(
+            page.title
+                == [
+                    "characterData:ab->abc",
+                    "characterData:abc->bc",
+                    "characterData:bc->b",
+                    "characterData:b->",
+                    "childList:->",
+                    "childList:->",
+                    "childList:->",
+                ].joined(separator: "|")
+        )
+
+        // Verify event sequence (canceled beforeinput does not fire input; empty delete does not fire input).
+        try #require(page.scripts).evaluate("document.title = window.events.join('|')", sourceName: "test")
+        #expect(
+            page.title
+                == [
+                    "before:deleteContentForward:true",
+                    "before:insertText:true",
+                    "input:insertText:false",
+                    "before:deleteContentForward:true",
+                    "input:deleteContentForward:false",
+                    "before:deleteContentBackward:true",
+                    "input:deleteContentBackward:false",
+                    "before:deleteContentForward:true",
+                    "input:deleteContentForward:false",
+                    "before:deleteContentForward:true",
+                    "before:insertLineBreak:true",
+                    "input:insertLineBreak:false",
+                    "before:deleteContentForward:true",
+                    "input:deleteContentForward:false",
+                ].joined(separator: "|")
+        )
+
+        // designMode="on" only applies to HTML elements, not SVG elements.
+        try #require(page.scripts).evaluate(
+            "document.designMode = 'on'; document.title = String(document.getElementById('host').isContentEditable) + ':' + String(Boolean(document.getElementById('shape').isContentEditable));",
+            sourceName: "test"
+        )
+        #expect(page.title == "true:false")
+        #expect(host.naturallyFocusable)
+        #expect(!shape.naturallyFocusable)
+        #expect(!shape.isEditable)
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func editingHostUndoRedoRespectsCancelableBeforeInputAndClearsRedo() async throws {
+        let page = Page(
+            html: """
+                <div id="a" contenteditable>hi</div>
+                <div id="b" contenteditable>other</div>
+                <script>
+                  window.events = [];
+                  window.cancelHistory = false;
+                  const a = document.getElementById("a");
+                  a.addEventListener("beforeinput", e => {
+                    window.events.push("before:" + e.inputType + ":" + e.cancelable);
+                    if (window.cancelHistory && (e.inputType === "historyUndo" || e.inputType === "historyRedo")) {
+                      e.preventDefault();
+                    }
+                  });
+                  a.addEventListener("input", e => {
+                    window.events.push("input:" + e.inputType + ":" + e.cancelable);
+                  });
+                </script>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(
+            session: session,
+            viewport: LayoutViewport(size: CGSize(width: 320, height: 160))
+        )
+        let hostA = try #require(page.document.descendants.first { $0["id"] == "a" })
+        let hostB = try #require(page.document.descendants.first { $0["id"] == "b" })
+
+        func send(_ action: DocumentInput.Action) async throws {
+            let event = DocumentInput(documentID: ObjectIdentifier(page.document), action: action)
+            _ = try await page.runDueTask(session: session, input: event)
+        }
+        func key(_ name: String, meta: Bool = false, ctrl: Bool = false, shift: Bool = false) async throws {
+            var details = KeyboardEventDetails(key: name, code: name)
+            details.modifiers.metaKey = meta
+            details.modifiers.ctrlKey = ctrl
+            details.modifiers.shiftKey = shift
+            try await send(.key(details, down: true))
+        }
+
+        // Perform typing, backspace, forward delete, and Enter in host A.
+        try await send(.focus(ObjectIdentifier(hostA)))
+        try await key("!")
+        #expect(hostA.textContent == "hi!")
+        try await key("Backspace")
+        #expect(hostA.textContent == "hi")
+        try await key("Delete")
+        #expect(hostA.textContent == "i")
+        try await key("Enter")
+        #expect(hostA.children.last?.tag == "br")
+
+        // Edit host B independently to verify stacks are scoped per host.
+        try await send(.focus(ObjectIdentifier(hostB)))
+        try await key("X")
+        #expect(hostB.textContent == "otherX")
+        try await key("z", meta: true)
+        #expect(hostB.textContent == "other")
+        #expect(hostA.children.last?.tag == "br")
+
+        // Canceled historyUndo does not mutate host A.
+        try await send(.focus(ObjectIdentifier(hostA)))
+        try #require(page.scripts).evaluate("window.cancelHistory = true", sourceName: "test")
+        try await key("z", meta: true)
+        #expect(hostA.children.last?.tag == "br")
+
+        // Undo through Enter -> Delete -> Backspace -> typing.
+        try #require(page.scripts).evaluate("window.cancelHistory = false", sourceName: "test")
+        try await key("z", meta: true)
+        #expect(hostA.children.last?.tag != "br")
+        #expect(hostA.textContent == "i")
+        try await key("z", ctrl: true)
+        #expect(hostA.textContent == "hi")
+        try await key("z", meta: true)
+        #expect(hostA.textContent == "hi!")
+        try await key("z", meta: true)
+        #expect(hostA.textContent == "hi")
+
+        // Canceled historyRedo does not mutate host A.
+        try #require(page.scripts).evaluate("window.cancelHistory = true", sourceName: "test")
+        try await key("z", meta: true, shift: true)
+        #expect(hostA.textContent == "hi")
+
+        // Redo via Shift+Cmd+Z and Ctrl+Y.
+        try #require(page.scripts).evaluate("window.cancelHistory = false", sourceName: "test")
+        try await key("z", meta: true, shift: true)
+        #expect(hostA.textContent == "hi!")
+        try await key("y", ctrl: true)
+        #expect(hostA.textContent == "hi")
+        try await key("y", ctrl: true)
+        #expect(hostA.textContent == "i")
+
+        // New edit clears redo stack.
+        try await key("?")
+        #expect(hostA.textContent == "i?")
+        try await key("z", meta: true, shift: true)
+        #expect(hostA.textContent == "i?")
+        try await key("z", meta: true)
+        #expect(hostA.textContent == "i")
+
+        try #require(page.scripts).evaluate(
+            "document.title = window.events.slice(-5).join('|')",
+            sourceName: "test"
+        )
+        #expect(
+            page.title
+                == [
+                    "before:insertText:true",
+                    "input:insertText:false",
+                    "before:historyRedo:true",
+                    "before:historyUndo:true",
+                    "input:historyUndo:false",
+                ].joined(separator: "|")
+        )
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func editingHostIMECompositionUndoAndMutationRecords() async throws {
+        let page = Page(
+            html: """
+                <div id="host" contenteditable>hi</div>
+                <div id="dm" contenteditable="false">ok</div>
+                <script>
+                  window.log = [];
+                  window.mutations = [];
+                  window.cancelStart = false;
+                  const host = document.getElementById("host");
+                  host.addEventListener("keyup", e => {
+                    window.log.push("keyup:" + e.isComposing);
+                  });
+                  for (const type of ["compositionstart", "compositionupdate", "beforeinput", "input", "compositionend"]) {
+                    host.addEventListener(type, e => {
+                      if (type === "compositionstart" && window.cancelStart) {
+                        e.preventDefault();
+                      }
+                      if (e instanceof InputEvent) {
+                        window.log.push([type, e.inputType, e.data ?? "", e.isComposing, e.cancelable].join(":"));
+                      } else {
+                        window.log.push([type, e.data ?? "", host.textContent].join(":"));
+                      }
+                    });
+                  }
+                  const observer = new MutationObserver(records => {
+                    for (const r of records) {
+                      window.mutations.push(r.type + ":" + (r.oldValue ?? "") + "->" + (r.target.data ?? ""));
+                    }
+                  });
+                  observer.observe(host, {
+                    characterData: true,
+                    characterDataOldValue: true,
+                    childList: true,
+                    subtree: true,
+                  });
+                </script>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(
+            session: session,
+            viewport: LayoutViewport(size: CGSize(width: 320, height: 160))
+        )
+        let host = try #require(page.document.descendants.first { $0["id"] == "host" })
+        let dm = try #require(page.document.descendants.first { $0["id"] == "dm" })
+        let id = ObjectIdentifier(host)
+
+        func send(_ action: DocumentInput.Action) async throws {
+            let event = DocumentInput(documentID: ObjectIdentifier(page.document), action: action)
+            _ = try await page.runDueTask(session: session, input: event)
+        }
+
+        // Canceled compositionstart makes no DOM change.
+        try await send(.focus(id))
+        try #require(page.scripts).evaluate("window.cancelStart = true", sourceName: "test")
+        try await send(.edit(.mark("z", selected: 1..<1, replacing: nil, continuing: false), target: id))
+        #expect(host.textContent == "hi")
+
+        // Compose "a" -> update to "é" -> commit -> undo reverts entire composition in one step.
+        try #require(page.scripts).evaluate(
+            "window.cancelStart = false; window.log = []; window.mutations = [];",
+            sourceName: "test"
+        )
+        try await send(.edit(.mark("a", selected: 1..<1, replacing: nil, continuing: false), target: id))
+        #expect(host.textContent == "hia")
+        try await send(.key(KeyboardEventDetails(key: "a", code: "KeyA"), down: false))
+        try await send(.edit(.insert("é", replacing: nil, composing: true), target: id))
+        #expect(host.textContent == "hié")
+        try await send(.key(KeyboardEventDetails(key: "a", code: "KeyA"), down: false))
+
+        // Verify composition event lifecycle order and flags.
+        try #require(page.scripts).evaluate("document.title = window.log.join('|')", sourceName: "test")
+        #expect(
+            page.title
+                == [
+                    "compositionstart::hi",
+                    "compositionupdate:a:hi",
+                    "beforeinput:insertCompositionText:a:true:false",
+                    "input:insertCompositionText:a:true:false",
+                    "keyup:true",
+                    "compositionupdate:é:hia",
+                    "beforeinput:insertCompositionText:é:true:false",
+                    "input:insertCompositionText:é:true:false",
+                    "compositionend:é:hié",
+                    "keyup:false",
+                ].joined(separator: "|")
+        )
+
+        // Single undo reverts entire composed text; redo restores it.
+        var undo = KeyboardEventDetails(key: "z", code: "KeyZ")
+        undo.modifiers.metaKey = true
+        try await send(.key(undo, down: true))
+        #expect(host.textContent == "hi")
+        var redo = KeyboardEventDetails(key: "z", code: "KeyZ")
+        redo.modifiers.metaKey = true
+        redo.modifiers.shiftKey = true
+        try await send(.key(redo, down: true))
+        #expect(host.textContent == "hié")
+
+        // Verify characterData mutation records across composition + undo/redo.
+        try #require(page.scripts).evaluate("document.title = window.mutations.join('|')", sourceName: "test")
+        #expect(
+            page.title
+                == [
+                    "characterData:hi->hia",
+                    "characterData:hia->hié",
+                    "characterData:hié->hi",
+                    "characterData:hi->hié",
+                ].joined(separator: "|")
+        )
+
+        // Composition canceled with empty string reverts DOM and pushes no undo entry.
+        try await send(.edit(.mark("q", selected: 1..<1, replacing: nil, continuing: false), target: id))
+        #expect(host.textContent == "hiéq")
+        try await send(.edit(.mark("", selected: 0..<0, replacing: nil, continuing: true), target: id))
+        #expect(host.textContent == "hié")
+        try await send(.key(undo, down: true))
+        #expect(host.textContent == "hi")
+
+        // Typing a key during an active composition commits it first and preserves undo order.
+        try #require(page.scripts).evaluate("window.log = [];", sourceName: "test")
+        try await send(.edit(.mark("a", selected: 1..<1, replacing: nil, continuing: false), target: id))
+        #expect(host.textContent == "hia")
+        try await send(.key(KeyboardEventDetails(key: "b", code: "KeyB"), down: true))
+        #expect(host.textContent == "hiab")
+        try #require(page.scripts).evaluate("document.title = window.log.join('|')", sourceName: "test")
+        #expect(
+            page.title
+                == [
+                    "compositionstart::hi",
+                    "compositionupdate:a:hi",
+                    "beforeinput:insertCompositionText:a:true:false",
+                    "input:insertCompositionText:a:true:false",
+                    "compositionend:a:hia",
+                    "beforeinput:insertText:b:false:true",
+                    "input:insertText:b:false:false",
+                ].joined(separator: "|")
+        )
+        try await send(.key(undo, down: true))
+        #expect(host.textContent == "hia")
+        try await send(.key(undo, down: true))
+        #expect(host.textContent == "hi")
+
+        // designMode host also supports IME composition and undo.
+        try #require(page.scripts).evaluate("document.designMode = 'on'", sourceName: "test")
+        let dmID = ObjectIdentifier(dm)
+        try await send(.focus(dmID))
+        try await send(.edit(.mark("!", selected: 1..<1, replacing: nil, continuing: false), target: dmID))
+        try await send(.edit(.unmark, target: dmID))
+        #expect(dm.textContent == "ok!")
+        try await send(.key(undo, down: true))
+        #expect(dm.textContent == "ok")
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func execCommandSupportsEditingUndoRedoFormattingAndQueries() async throws {
+        let page = Page(
+            html: """
+                <div id="host" contenteditable="true"></div>
+                <textarea id="area">ab</textarea>
+                <script></script>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        let scripts = try #require(page.scripts)
+
+        // Support/enabled queries with nothing editable focused.
+        let initial = try scripts.context.evaluate(
+            """
+            [
+              document.queryCommandSupported('insertText'),
+              document.queryCommandSupported('INSERTLINEBREAK'),
+              document.queryCommandSupported('delete'),
+              document.queryCommandSupported('forwardDelete'),
+              document.queryCommandSupported('undo'),
+              document.queryCommandSupported('redo'),
+              document.queryCommandSupported('bold'),
+              document.queryCommandSupported('italic'),
+              document.queryCommandSupported('underline'),
+              document.queryCommandSupported('strikethrough'),
+              document.queryCommandSupported('copy'),
+              document.queryCommandSupported('cut'),
+              document.queryCommandSupported('selectAll'),
+              document.queryCommandSupported('nonExistentCommand'),
+              document.queryCommandEnabled('insertText'),
+              document.queryCommandEnabled('bold'),
+              document.execCommand('insertText', false, 'nope')
+            ].join('|')
+            """
+        ).description
+        #expect(
+            initial
+                == "true|true|true|true|true|true|true|true|true|true|true|true|true|false|false|false|false"
+        )
+
+        // Focus contenteditable host and exercise insertText, insertLineBreak, delete, forwardDelete, undo, redo.
+        let editing = try scripts.context.evaluate(
+            """
+            (() => {
+              const host = document.getElementById('host');
+              host.focus();
+              const events = [];
+              host.addEventListener('beforeinput', e => events.push('before:' + e.inputType));
+              host.addEventListener('input', e => events.push('input:' + e.inputType));
+
+              const enabled = [
+                document.queryCommandEnabled('insertText'),
+                document.queryCommandEnabled('insertLineBreak'),
+                document.queryCommandEnabled('bold'),
+                document.queryCommandEnabled('undo'),
+              ].join(',');
+
+              const r1 = document.execCommand('insertText', false, 'hi');
+              const r2 = document.execCommand('insertLineBreak');
+              const afterBreak = host.innerHTML;
+              const r3 = document.execCommand('delete');
+              const afterBack = host.innerHTML;
+              const r4 = document.execCommand('forwardDelete');
+              const afterFwd = host.innerHTML;
+              const r5 = document.execCommand('undo');
+              const afterUndo1 = host.innerHTML;
+              const r6 = document.execCommand('undo');
+              const afterUndo2 = host.innerHTML;
+              const r7 = document.execCommand('redo');
+              const afterRedo = host.innerHTML;
+
+              // Cancelable beforeinput prevents mutation and returns false.
+              let canceled = false;
+              const blocker = e => { if (e.inputType === 'insertText') { e.preventDefault(); canceled = true; } };
+              host.addEventListener('beforeinput', blocker);
+              const blockedResult = document.execCommand('insertText', false, 'X');
+              host.removeEventListener('beforeinput', blocker);
+              const afterBlocked = host.innerHTML;
+
+              return [
+                enabled, r1, r2, afterBreak, r3, afterBack, r4, afterFwd,
+                r5, afterUndo1, r6, afterUndo2, r7, afterRedo,
+                canceled, blockedResult, afterBlocked,
+              ].join('|');
+            })()
+            """
+        ).description
+        #expect(
+            editing
+                == "true,true,true,true|true|true|hi<br>|true|hi|true|i|true|hi|true|hi<br>|true|hi|true|false|hi"
+        )
+
+        // Exercise inline formatting toggles (wrap, queryCommandState, unwrap, partial unwrap) + undo.
+        let formatting = try scripts.context.evaluate(
+            """
+            (() => {
+              const host = document.getElementById('host');
+              host.innerHTML = 'hello';
+              const sel = getSelection();
+              const range = document.createRange();
+              range.selectNodeContents(host);
+              sel.removeAllRanges();
+              sel.addRange(range);
+
+              const s0 = document.queryCommandState('bold');
+              const b1 = document.execCommand('bold');
+              const htmlBold = host.innerHTML;
+              const s1 = document.queryCommandState('bold');
+              const i1 = document.execCommand('italic');
+              const htmlBoldItalic = host.innerHTML;
+              const sBoldItalic = document.queryCommandState('bold') + ',' + document.queryCommandState('italic');
+              const u1 = document.execCommand('underline');
+              const sUnder = document.queryCommandState('underline');
+              const st1 = document.execCommand('strikethrough');
+              const sStrike = document.queryCommandState('strikethrough');
+              const htmlAll = host.innerHTML;
+
+              // Toggle strikethrough back off via unwrap.
+              const b2 = document.execCommand('strikethrough');
+              const sStrikeAfter = document.queryCommandState('strikethrough');
+
+              // Undo restores wrapped element.
+              document.execCommand('undo');
+              const htmlStrikeUndone = host.innerHTML;
+
+              // Partial unwrap inside <b>hello</b>.
+              host.innerHTML = '<b>hello</b>';
+              const text = host.firstChild.firstChild;
+              const partial = document.createRange();
+              partial.setStart(text, 1);
+              partial.setEnd(text, 4);
+              sel.removeAllRanges();
+              sel.addRange(partial);
+              const partialResult = document.execCommand('bold');
+              const partialHTML = host.innerHTML;
+              const partialState = document.queryCommandState('bold');
+
+              return [
+                s0, b1, htmlBold, s1, i1, htmlBoldItalic, sBoldItalic,
+                u1, sUnder, st1, sStrike, htmlAll,
+                b2, sStrikeAfter, htmlStrikeUndone,
+                partialResult, partialHTML, partialState,
+              ].join('|');
+            })()
+            """
+        ).description
+        #expect(
+            formatting
+                == [
+                    "false", "true", "<b>hello</b>", "true",
+                    "true", "<b><i>hello</i></b>", "true,true",
+                    "true", "true", "true", "true", "<b><i><u><s>hello</s></u></i></b>",
+                    "true", "false", "<b><i><u><s>hello</s></u></i></b>",
+                    "true", "<b>h</b>ell<b>o</b>", "false",
+                ].joined(separator: "|")
+        )
+
+        // Textarea supports insertText, insertLineBreak, delete, forwardDelete; rejects bold.
+        let control = try scripts.context.evaluate(
+            """
+            (() => {
+              const area = document.getElementById('area');
+              area.focus();
+              area.setSelectionRange(2, 2);
+              const okInsert = document.execCommand('insertText', false, 'c');
+              const okBreak = document.execCommand('insertLineBreak');
+              const okBold = document.execCommand('bold');
+              const val1 = area.value;
+              const okDel = document.execCommand('delete');
+              area.setSelectionRange(0, 0);
+              const okFwd = document.execCommand('forwardDelete');
+              return [okInsert, okBreak, okBold, JSON.stringify(val1), okDel, okFwd, area.value].join('|');
+            })()
+            """
+        ).description
+        #expect(control == #"true|true|false|"abc\n"|true|true|bc"#)
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func editingHostHonorsLiveDOMSelectionAcrossNestedNodes() async throws {
+        let page = Page(
+            html: """
+                <div id="host" contenteditable><span>abcd</span></div>
+                <script>
+                  window.cancelNext = false;
+                  document.getElementById("host").addEventListener("beforeinput", e => {
+                    if (window.cancelNext) e.preventDefault();
+                  });
+                </script>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(
+            session: session,
+            viewport: LayoutViewport(size: CGSize(width: 320, height: 160))
+        )
+        let host = try #require(page.document.descendants.first { $0["id"] == "host" })
+        let scripts = try #require(page.scripts)
+        func send(_ action: DocumentInput.Action) async throws {
+            let event = DocumentInput(documentID: ObjectIdentifier(page.document), action: action)
+            _ = try await page.runDueTask(session: session, input: event)
+        }
+        func key(_ name: String, meta: Bool = false, shift: Bool = false) async throws {
+            var details = KeyboardEventDetails(key: name, code: name)
+            details.modifiers.metaKey = meta
+            details.modifiers.shiftKey = shift
+            try await send(.key(details, down: true))
+        }
+        func eval(_ source: String) throws -> String {
+            try scripts.context.evaluate(source).description
+        }
+
+        // 1. Collapsed caret inside nested <span>: typing, Backspace, forward Delete, and Enter.
+        try await send(.focus(ObjectIdentifier(host)))
+        _ = try eval(
+            """
+            (() => {
+              const t = document.getElementById('host').firstChild.firstChild;
+              const r = document.createRange();
+              r.setStart(t, 2); r.setEnd(t, 2);
+              const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+            })()
+            """
+        )
+        try await key("X")
+        #expect(host.textContent == "abXcd")
+        #expect(try eval("getSelection().anchorOffset") == "3")
+
+        try await key("Backspace")
+        #expect(host.textContent == "abcd")
+        #expect(try eval("getSelection().anchorOffset") == "2")
+
+        try await key("Delete")
+        #expect(host.textContent == "abd")
+        #expect(try eval("getSelection().anchorOffset") == "2")
+
+        // Backspace across nested boundary when at offset 0 of second sibling span.
+        _ = try eval(
+            """
+            (() => {
+              const h = document.getElementById('host');
+              h.innerHTML = '<span>ab</span><span>cd</span>';
+              const r = document.createRange();
+              r.setStart(h.lastChild.firstChild, 0);
+              r.setEnd(h.lastChild.firstChild, 0);
+              const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+            })()
+            """
+        )
+        try await key("Backspace")
+        #expect(host.textContent == "acd")
+
+        // 2. Cross-node non-collapsed selection: typing replaces, Backspace deletes, undo/redo restores.
+        _ = try eval(
+            """
+            (() => {
+              const h = document.getElementById('host');
+              h.innerHTML = '<b>hel</b><i>world</i>';
+              const r = document.createRange();
+              r.setStart(h.firstChild.firstChild, 2);
+              r.setEnd(h.lastChild.firstChild, 2);
+              const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+            })()
+            """
+        )
+        // Cancel beforeinput prevents cross-node mutation.
+        _ = try eval("window.cancelNext = true")
+        try await key("Z")
+        #expect(host.textContent == "helworld")
+        _ = try eval("window.cancelNext = false")
+
+        // Replace cross-node selection with "X", then undo/redo.
+        try await key("X")
+        #expect(host.textContent == "heXrld")
+        let replacedHTML = try eval("document.getElementById('host').innerHTML")
+        try await key("z", meta: true)
+        #expect(host.textContent == "helworld")
+        #expect(try eval("document.getElementById('host').innerHTML") == "<b>hel</b><i>world</i>")
+        try await key("z", meta: true, shift: true)
+        #expect(try eval("document.getElementById('host').innerHTML") == replacedHTML)
+
+        // Backspace on cross-node selection deletes cleanly without removing host.
+        _ = try eval(
+            """
+            (() => {
+              const h = document.getElementById('host');
+              h.innerHTML = '<b>hel</b> <i>world</i>';
+              const r = document.createRange();
+              r.setStart(h.firstChild.firstChild, 1);
+              r.setEnd(h.lastChild.firstChild, 3);
+              const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+            })()
+            """
+        )
+        try await key("Backspace")
+        #expect(host.textContent == "hld")
+        #expect(host.parent != nil)
+
+        // Direct text insertion (.insert) honors live DOM caret inside nested span.
+        _ = try eval(
+            """
+            (() => {
+              const h = document.getElementById('host');
+              h.innerHTML = '<span>ac</span>';
+              const r = document.createRange();
+              r.setStart(h.firstChild.firstChild, 1);
+              r.setEnd(h.firstChild.firstChild, 1);
+              const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+            })()
+            """
+        )
+        try await send(.edit(.insert("b", replacing: nil, composing: false), target: ObjectIdentifier(host)))
+        #expect(host.textContent == "abc")
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func editingHostSupportsCaretNavigationShiftSelectionAndClipboard() async throws {
+        let page = Page(
+            html: """
+                <div id="host" contenteditable><span>a😀</span><span>bc</span></div>
+                <script>
+                  window.events = [];
+                  window.cancelClip = false;
+                  window.cancelBefore = false;
+                  const host = document.getElementById("host");
+                  for (const type of ["copy", "cut", "paste"]) {
+                    host.addEventListener(type, e => {
+                      window.events.push(type);
+                      if (window.cancelClip) e.preventDefault();
+                    });
+                  }
+                  host.addEventListener("beforeinput", e => {
+                    window.events.push("before:" + e.inputType);
+                    if (window.cancelBefore) e.preventDefault();
+                  });
+                  host.addEventListener("input", e => {
+                    window.events.push("input:" + e.inputType);
+                  });
+                </script>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(
+            session: session,
+            viewport: LayoutViewport(size: CGSize(width: 320, height: 160))
+        )
+        let host = try #require(page.document.descendants.first { $0["id"] == "host" })
+        let hostID = ObjectIdentifier(host)
+        let scripts = try #require(page.scripts)
+        @discardableResult func send(_ action: DocumentInput.Action) async throws -> String? {
+            let event = DocumentInput(documentID: ObjectIdentifier(page.document), action: action)
+            return try await page.runDueTask(session: session, input: event)?.clipboardText
+        }
+        func key(_ name: String, meta: Bool = false, shift: Bool = false) async throws {
+            var details = KeyboardEventDetails(key: name, code: name)
+            details.modifiers.metaKey = meta
+            details.modifiers.shiftKey = shift
+            _ = try await send(.key(details, down: true))
+        }
+        func eval(_ source: String) throws -> String {
+            try scripts.context.evaluate(source).description
+        }
+
+        // 1. ArrowLeft/ArrowRight/Home/End step by grapheme cluster across nested spans.
+        try await send(.focus(hostID))
+        _ = try eval(
+            """
+            (() => {
+              const first = document.getElementById('host').firstChild.firstChild;
+              const r = document.createRange();
+              r.setStart(first, 0); r.setEnd(first, 0);
+              const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+            })()
+            """
+        )
+        try await key("ArrowRight")
+        #expect(try eval("getSelection().toString()") == "")
+        try await key("ArrowRight")
+        // Skips the full surrogate pair 😀 (UTF-16 length 2) to offset 3.
+        #expect(try eval("getSelection().anchorOffset") == "3")
+        // Crossing boundary from end of first span into second span lands after 'b'.
+        try await key("ArrowRight")
+        #expect(try eval("getSelection().anchorOffset") == "1")
+        try await key("Home")
+        #expect(try eval("getSelection().anchorOffset") == "0")
+        try await key("End")
+        #expect(try eval("getSelection().anchorOffset") == "2")
+
+        // 2. Shift+Home selects entire host across nested spans; ArrowLeft collapses to start.
+        try await key("Home", shift: true)
+        #expect(try eval("getSelection().toString()") == "a😀bc")
+        try await key("ArrowLeft")
+        #expect(try eval("getSelection().isCollapsed") == "true")
+        #expect(try eval("getSelection().anchorOffset") == "0")
+
+        // 3. Shift+ArrowRight extends across emoji & span boundary; copy/cut/paste + undo/redo.
+        try await key("ArrowRight", shift: true)
+        try await key("ArrowRight", shift: true)
+        try await key("ArrowRight", shift: true)
+        #expect(try eval("getSelection().toString()") == "a😀b")
+
+        // Cancelable copy prevents clipboard write.
+        _ = try eval("window.events = []; window.cancelClip = true;")
+        try await key("c", meta: true)
+        #expect(try eval("window.events.join(',')") == "copy")
+
+        // Real copy + cut + paste via keyboard shortcuts.
+        _ = try eval("window.events = []; window.cancelClip = false;")
+        let copied = try await send(.edit(.clipboard(.copy), target: hostID))
+        #expect(copied == "a😀b")
+
+        // Cancelable beforeinput prevents cut mutation.
+        _ = try eval("window.events = []; window.cancelBefore = true;")
+        try await key("x", meta: true)
+        #expect(host.textContent == "a😀bc")
+        #expect(try eval("window.events.join(',')") == "cut,before:deleteByCut")
+
+        _ = try eval("window.events = []; window.cancelBefore = false;")
+        try await key("x", meta: true)
+        #expect(host.textContent == "c")
+        #expect(try eval("window.events.join(',')") == "cut,before:deleteByCut,input:deleteByCut")
+
+        // Paste literal HTML tags as sanitized plain text (no <b> element injected).
+        _ = try eval("window.events = [];")
+        _ = try await send(.edit(.clipboard(.paste("<b>tag</b>")), target: hostID))
+        #expect(host.textContent == "<b>tag</b>c")
+        #expect(try eval("document.getElementById('host').querySelector('b') === null") == "true")
+        #expect(
+            try eval("window.events.join(',')") == "paste,before:insertFromPaste,input:insertFromPaste"
+        )
+
+        // Keyboard paste replays last copied/cut plain text.
+        try await key("v", meta: true)
+        #expect(host.textContent == "<b>tag</b>a😀bc")
+
+        // Undo/redo restores pasted and cut state.
+        try await key("z", meta: true)
+        #expect(host.textContent == "<b>tag</b>c")
+        try await key("z", meta: true)
+        #expect(host.textContent == "c")
+        try await key("z", meta: true)
+        #expect(host.textContent == "a😀bc")
+        try await key("z", meta: true, shift: true)
+        #expect(host.textContent == "c")
+        #expect(page.diagnostics.isEmpty)
+    }
 }

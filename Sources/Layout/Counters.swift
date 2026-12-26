@@ -69,9 +69,11 @@ private func clamped(_ value: Int) -> Int { max(Int(Int32.min), min(value, Int(I
 /// Counters pass between siblings, so they cannot be resolved while a box is built on its own.
 private struct CounterPass {
     var scopes: CounterScopes
+    let customStyles: [String: CounterStyle]
     /// The number of counters with each name outside the innermost query container. Style containment
     /// lets its contents read these but not change them (CSS Containment 2 §3.4).
     var outer: [String: Int]
+    var quoteDepth = 0
     var uses: [(box: Box, parts: [Part])] = []
 
     enum Part {
@@ -79,8 +81,9 @@ private struct CounterPass {
         case counters([CounterScopes.Active], separator: String, style: String)
     }
 
-    init(scopes: CounterScopes) {
+    init(scopes: CounterScopes, customStyles: [String: CounterStyle] = [:]) {
         self.scopes = scopes
+        self.customStyles = customStyles
         outer = scopes.active.mapValues(\.count)
     }
 
@@ -102,11 +105,11 @@ private struct CounterPass {
             return
         }
         // An element without a box of its own leaves counters alone (CSS Lists 3 §4.5).
-        if let changes = box.counterChanges, box.display != "contents" {
+        if let changes = box.counterChanges, !box.displayKind.isContents {
             apply(changes, parent: parent, created: &created)
         }
-        if box.showsCounter {
-            uses.append((box, parts(of: box.generatedContent, parent: parent, created: &created)))
+        if box.showsCounter || box.showsQuote {
+            uses.append((box, parts(of: box.generatedContent, parent: parent, created: &created, for: box)))
         }
         guard box.isQueryContainer else { return visitChildren(of: box) }
         box.outerCounters = scopes
@@ -183,10 +186,26 @@ private struct CounterPass {
         }
     }
 
+    private static let defaultQuotes: [(open: String, close: String)] = [
+        ("\u{201C}", "\u{201D}"),
+        ("\u{2018}", "\u{2019}"),
+    ]
+
+    private static func quotePairs(for box: Box) -> [(open: String, close: String)]? {
+        let raw = box["quotes"].trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = raw.lowercased()
+        if lower == "none" { return nil }
+        if raw.isEmpty || lower == "auto" { return defaultQuotes }
+        let strings = cssStrings(in: raw)
+        guard !strings.isEmpty, strings.count.isMultiple(of: 2) else { return defaultQuotes }
+        return stride(from: 0, to: strings.count, by: 2).map { (strings[$0], strings[$0 + 1]) }
+    }
+
     private mutating func parts(
         of items: [GeneratedContent.Item],
         parent: ObjectIdentifier,
-        created: inout [String]
+        created: inout [String],
+        for box: Box
     ) -> [Part] {
         items.map { item in
             switch item {
@@ -199,6 +218,27 @@ private struct CounterPass {
                     separator: separator ?? "",
                     style: style
                 )
+            case .quote(let kind):
+                let pairs = Self.quotePairs(for: box)
+                switch kind {
+                case .open:
+                    let mark = pairs.map { $0[min(quoteDepth, $0.count - 1)].open } ?? ""
+                    quoteDepth += 1
+                    return .text(mark)
+                case .noOpen:
+                    quoteDepth += 1
+                    return .text("")
+                case .close:
+                    guard quoteDepth > 0 else { return .text("") }
+                    quoteDepth -= 1
+                    let mark = pairs.map { $0[min(quoteDepth, $0.count - 1)].close } ?? ""
+                    return .text(mark)
+                case .noClose:
+                    if quoteDepth > 0 { quoteDepth -= 1 }
+                    return .text("")
+                }
+            case .image:
+                return .text("")
             }
         }
     }
@@ -206,17 +246,61 @@ private struct CounterPass {
     /// Reversed counters know their start only now.
     func finish() {
         for (box, parts) in uses {
-            let text = parts.map { part in
-                switch part {
-                case .text(let text): return text
-                case .counters(_, _, "none"): return ""
-                case .counters(let counters, let separator, let style):
-                    return counters.map { CounterStyle.text(for: $0.number, in: style) }
+            let hasImage = box.generatedContent.contains {
+                if case .image = $0 { return true }
+                return false
+            }
+            if !hasImage {
+                let text = parts.map { part in
+                    switch part {
+                    case .text(let text): return text
+                    case .counters(_, _, "none"): return ""
+                    case .counters(let counters, let separator, let style):
+                        return counters.map {
+                            CounterStyle.text(for: $0.number, in: style, custom: customStyles)
+                        }
                         .joined(separator: separator)
+                    }
+                }.joined()
+                guard let node = box.children.last?.node, node.data != text else { continue }
+                node.data = text
+                continue
+            }
+            // Write each contiguous non-image run to its corresponding `#text` child.
+            let textChildren = box.children.filter { $0.node.tag == "#text" }
+            var childIndex = 0
+            var segment = ""
+            var segmentHasDynamic = false
+            func flush() {
+                defer {
+                    segment = ""
+                    segmentHasDynamic = false
                 }
-            }.joined()
-            guard let node = box.children.last?.node, node.data != text else { continue }
-            node.data = text
+                guard segmentHasDynamic || !segment.isEmpty, childIndex < textChildren.count else { return }
+                let node = textChildren[childIndex].node
+                if node.data != segment { node.data = segment }
+                childIndex += 1
+            }
+            for (item, part) in zip(box.generatedContent, parts) {
+                switch item {
+                case .image:
+                    flush()
+                case .counter, .quote:
+                    segmentHasDynamic = true
+                    switch part {
+                    case .text(let text): segment += text
+                    case .counters(_, _, "none"): break
+                    case .counters(let counters, let separator, let style):
+                        segment += counters.map {
+                            CounterStyle.text(for: $0.number, in: style, custom: customStyles)
+                        }
+                        .joined(separator: separator)
+                    }
+                case .text:
+                    if case .text(let text) = part { segment += text }
+                }
+            }
+            flush()
         }
     }
 }
@@ -226,7 +310,7 @@ extension Engine {
     func resolveCounters(in root: Box) {
         counterRoot = root
         guard usesCounters else { return }
-        var pass = CounterPass(scopes: CounterScopes())
+        var pass = CounterPass(scopes: CounterScopes(), customStyles: sheet.counterStyles)
         pass.visitChildren(of: root)
         pass.finish()
     }
@@ -239,7 +323,7 @@ extension Engine {
             if let counterRoot { resolveCounters(in: counterRoot) }
             return
         }
-        var pass = CounterPass(scopes: scopes)
+        var pass = CounterPass(scopes: scopes, customStyles: sheet.counterStyles)
         pass.visitChildren(of: box)
         pass.finish()
     }
@@ -249,6 +333,13 @@ extension Box {
     var showsCounter: Bool {
         generatedContent.contains {
             if case .counter = $0 { return true }
+            return false
+        }
+    }
+
+    var showsQuote: Bool {
+        generatedContent.contains {
+            if case .quote = $0 { return true }
             return false
         }
     }

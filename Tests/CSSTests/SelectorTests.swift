@@ -49,7 +49,40 @@ import Testing
         #expect(generated.pseudoElement == "before")
         #expect(sameElement.specificity == 10_100)
         #expect(repeatedParent.specificity == 20_000)
-        #expect(Selector.list("&.active").isEmpty)
+
+        // CSS Nesting §2.1: top-level `&` matches the scoping root (`:scope` / document root) with specificity 0.
+        let topLevelAmp = try #require(Selector.list("&").first)
+        #expect(topLevelAmp.specificity == 0)
+        #expect(topLevelAmp.matches(wrapper))
+        #expect(!topLevelAmp.matches(section))
+        #expect(topLevelAmp.matches(section, scope: section))
+        #expect(!topLevelAmp.matches(wrapper, scope: section))
+        #expect(ElementSelector.serialized("&") == "&")
+
+        let topLevelActive = try #require(Selector.list("&.active").first)
+        #expect(topLevelActive.specificity == 100)
+        #expect(!topLevelActive.matches(wrapper))
+        #expect(!topLevelActive.matches(section))
+        #expect(topLevelActive.matches(section, scope: section))
+
+        // Nested `&` under a pseudo-element matches nothing while preserving specificity.
+        let pseudoOnly = try #require(Selector.nestedList("&", parents: Selector.list("p::before")).first)
+        #expect(pseudoOnly.specificity == 2)
+        #expect(!pseudoOnly.matches(direct))
+        #expect(!pseudoOnly.matches(wrapper))
+        let pseudoChild = try #require(
+            Selector.nestedList("& span", parents: Selector.list("p::before")).first
+        )
+        #expect(!pseudoChild.matches(Node(tag: "span")))
+
+        // Mixed parent lists still match non-pseudo-element selectors and keep max specificity.
+        let mixed = try #require(
+            Selector.nestedList("&", parents: Selector.list("p::before, section")).first
+        )
+        #expect(mixed.specificity == 2)
+        #expect(!mixed.matches(direct))
+        #expect(mixed.matches(section))
+
         #expect(Selector.nestedList("& >", parents: parents).isEmpty)
         #expect(Selector.nestedList("&, , .item", parents: parents).isEmpty)
         #expect(Selector.nestedList("&", parents: []).isEmpty)
@@ -335,6 +368,81 @@ import Testing
         ] {
             #expect(!ElementSelector(source).matches(node))
         }
+
+        // :link / :any-link match HTML a/area[href] and SVG a[href | xlink:href], not SVG area or XML a.
+        let svgXLink = Node(tag: "a", namespace: .svg)
+        svgXLink.updateAttribute(
+            QualifiedName("href", namespace: QualifiedName.xlink, prefix: "xlink"),
+            value: "/svg-target"
+        )
+        let svgHref = Node(tag: "a", namespace: .svg, attributes: ["href": "/svg-direct"])
+        let svgBare = Node(tag: "a", namespace: .svg)
+        let svgArea = Node(tag: "area", namespace: .svg, attributes: ["href": "/ignored"])
+        let htmlArea = Node(tag: "area", namespace: .html, attributes: ["href": "/region"])
+        let htmlXLinkOnly = Node(tag: "a", namespace: .html)
+        htmlXLinkOnly.updateAttribute(
+            QualifiedName("href", namespace: QualifiedName.xlink, prefix: "xlink"),
+            value: "/ignored"
+        )
+        let xmlLink = Node(tag: "a", namespace: .other("urn:custom"), attributes: ["href": "/xml"])
+        for pseudo in [":link", ":any-link"] {
+            let selector = ElementSelector(pseudo)
+            #expect(selector.matches(node))
+            #expect(selector.matches(htmlArea))
+            #expect(selector.matches(svgXLink))
+            #expect(selector.matches(svgHref))
+            #expect(!selector.matches(svgBare))
+            #expect(!selector.matches(svgArea))
+            #expect(!selector.matches(htmlXLinkOnly))
+            #expect(!selector.matches(xmlLink))
+        }
+
+        // HTML §4.16.2 ASCII case-insensitive attribute values in HTML documents.
+        let htmlDoc = Node(tag: "#document")
+        let input = Node(
+            tag: "input",
+            attributes: [
+                "type": "radio", "dir": "rtl", "method": "post", "scope": "col",
+                "enctype": "multipart/form-data", "lang": "en-US", "media": "screen",
+                "value": "Radio", "data-key": "k",
+            ]
+        )
+        let form = Node(tag: "form", attributes: ["method": "post"])
+        htmlDoc.append(input)
+        htmlDoc.append(form)
+        for source in [
+            #"[type="RADIO"]"#, #"[type^="RAD"]"#, #"[dir="RTL"]"#, #"[method="POST"]"#,
+            #"[scope="COL"]"#, #"[enctype*="FORM-DATA"]"#, #"[lang|="EN"]"#, #"[media="SCREEN"]"#,
+            #"[type="radio" s]"#, #"[value="radio" i]"#, #"[rel~="STYLESHEET"]"#,
+        ] {
+            let target = source.contains("rel") ? node : input
+            #expect(ElementSelector(source).matches(target), "\(source)")
+        }
+        for source in [
+            #"[type="RADIO" s]"#, #"[value="RADIO"]"#, #"[data-key="K"]"#,
+        ] {
+            #expect(!ElementSelector(source).matches(input), "\(source)")
+        }
+        #expect(ElementSelector(#"[method="POST"]"#).matches(form))
+
+        // ASCII-only folding must not fold Kelvin sign U+212A to ASCII 'k'.
+        let kelvin = Node(tag: "div", attributes: ["data-key": "\u{212A}", "type": "\u{212A}"])
+        htmlDoc.append(kelvin)
+        #expect(!ElementSelector(#"[data-key="k" i]"#).matches(kelvin))
+        #expect(!ElementSelector(#"[type="k"]"#).matches(kelvin))
+
+        // XML documents and SVG elements remain case-sensitive unless `i` is specified.
+        let xmlDoc = Node.emptyDocument()
+        let xmlInput = Node(tag: "input", namespace: .html, attributes: ["type": "radio"])
+        xmlDoc.append(xmlInput)
+        #expect(!ElementSelector(#"[type="RADIO"]"#).matches(xmlInput))
+        #expect(ElementSelector(#"[type="RADIO" i]"#).matches(xmlInput))
+        #expect(ElementSelector(#"[type="radio"]"#).matches(xmlInput))
+
+        let svgNode = Node(tag: "rect", namespace: .svg, attributes: ["type": "radio"])
+        htmlDoc.append(svgNode)
+        #expect(!ElementSelector(#"[type="RADIO"]"#).matches(svgNode))
+        #expect(ElementSelector(#"[type="RADIO" i]"#).matches(svgNode))
     }
 
     @Test func quotedAttributeSelectorsDecodeCSSIdentifierEscapes() {
@@ -471,6 +579,22 @@ import Testing
         #expect(ElementSelector.serialized("a::-webkit-FOO") == "a::-webkit-foo")
         #expect(StyleSheet.supportsCondition("selector(::-webkit-foo)") == false)
         #expect(StyleSheet.supportsCondition("selector(::-webkit-input-placeholder)") == true)
+        #expect(StyleSheet.supportsCondition("selector(:is(div, span))") == true)
+        #expect(StyleSheet.supportsCondition("selector(:where(div, span))") == true)
+        #expect(StyleSheet.supportsCondition("selector(:is(div, :unknown))") == false)
+        #expect(StyleSheet.supportsCondition("selector(:where(div, :unknown))") == false)
+        #expect(StyleSheet.supportsCondition("selector(:is(:unknown))") == false)
+        #expect(StyleSheet.supportsCondition("selector(:is())") == false)
+        #expect(StyleSheet.supportsCondition("selector(:where())") == false)
+        #expect(StyleSheet.supportsCondition("selector(:is(div, :where(:unknown)))") == false)
+        #expect(StyleSheet.supportsCondition("selector(:is(div, ))") == false)
+        #expect(StyleSheet.supportsCondition("selector(:has(> :is(div, :unknown)))") == false)
+        #expect(StyleSheet.supportsCondition("selector(:nth-child(2n of :is(div, :unknown)))") == false)
+        #expect(StyleSheet.supportsCondition("selector(:is(div, ::-webkit-foo))") == false)
+        #expect(StyleSheet.supportsCondition("selector(div, span)") == false)
+        #expect(StyleSheet.supportsCondition("selector()") == false)
+        #expect(ElementSelector(validating: ":is(div, :unknown)")?.matches(Node(tag: "div")) == true)
+        #expect(ElementSelector(validating: ":where(div, :unknown)")?.matches(Node(tag: "div")) == true)
 
         let sheet = StyleSheet(
             "::-webkit-input-placeholder { color: red } ::-webkit-input-placeholder:hover { color: blue }",
@@ -581,6 +705,112 @@ import Testing
         )
         #expect(!ElementSelector("a::before").matches(node))
         #expect(ElementSelector(validating: "a::before.extra") == nil)
+    }
+
+    @Test func webkitDetailsMarkerPseudoElementMatches() {
+        #expect(StyleSheet.supports("selector(summary::-webkit-details-marker)"))
+        let summary = Node(tag: "summary")
+        let sheet = StyleSheet(
+            "summary::-webkit-details-marker { display: none; color: red; }",
+            viewportWidth: 320
+        )
+        let style = sheet.style(
+            for: sheet.match(summary, pseudoElement: "-webkit-details-marker"),
+            inheriting: [:]
+        )
+        #expect(style["display"] == "none")
+        #expect(style["color"] == "red")
+    }
+
+    @Test func detailsContentPseudoElementMatches() {
+        #expect(StyleSheet.supports("selector(::details-content)"))
+        #expect(StyleSheet.supports("selector(details::details-content)"))
+        #expect(StyleSheet.supports("selector(details[open]::details-content)"))
+        #expect(ElementSelector.pseudoElementName("::details-content") == "details-content")
+
+        let closed = Node(tag: "details")
+        let opened = Node(tag: "details", attributes: ["open": ""])
+        let sheet = StyleSheet(
+            """
+            details::details-content { padding: 12px; color: navy; }
+            details[open]::details-content { background-color: ivory; }
+            """,
+            viewportWidth: 320
+        )
+
+        let closedStyle = sheet.style(
+            for: sheet.match(closed, pseudoElement: "details-content"),
+            inheriting: [:]
+        )
+        #expect(closedStyle["padding-top"] == "12px")
+        #expect(closedStyle["color"] == "navy")
+        #expect(closedStyle["background-color"] == nil)
+
+        let openStyle = sheet.style(
+            for: sheet.match(opened, pseudoElement: "details-content"),
+            inheriting: [:]
+        )
+        #expect(openStyle["padding-top"] == "12px")
+        #expect(openStyle["color"] == "navy")
+        #expect(openStyle["background-color"] == "ivory")
+    }
+
+    @Test func formControlPartPseudoElementsMatch() {
+        #expect(StyleSheet.supports("selector(input::file-selector-button)"))
+        #expect(StyleSheet.supports("selector(input::-webkit-file-upload-button)"))
+        #expect(StyleSheet.supports("selector(input::-webkit-slider-thumb)"))
+        #expect(StyleSheet.supports("selector(input::-webkit-slider-runnable-track)"))
+        #expect(StyleSheet.supports("selector(progress::-webkit-progress-bar)"))
+        #expect(StyleSheet.supports("selector(progress::-webkit-progress-value)"))
+
+        let sheet = StyleSheet(
+            """
+            input::file-selector-button { background: navy; color: white; }
+            input::-webkit-file-upload-button { border-radius: 4px; }
+            input::-webkit-slider-runnable-track { background: gray; height: 8px; }
+            input::-webkit-slider-thumb { background: red; width: 20px; height: 20px; }
+            progress::-webkit-progress-bar { background: silver; }
+            progress::-webkit-progress-value { background: lime; }
+            """,
+            viewportWidth: 320
+        )
+        let input = Node(tag: "input")
+        let progress = Node(tag: "progress")
+
+        let fileStyle = sheet.style(
+            for: sheet.match(input, pseudoElement: "file-selector-button"),
+            inheriting: [:]
+        )
+        #expect(fileStyle["background-color"] == "navy")
+        #expect(fileStyle["color"] == "white")
+        #expect(fileStyle["border-top-left-radius"] == "4px")
+
+        let trackStyle = sheet.style(
+            for: sheet.match(input, pseudoElement: "-webkit-slider-runnable-track"),
+            inheriting: [:]
+        )
+        #expect(trackStyle["background-color"] == "gray")
+        #expect(trackStyle["height"] == "8px")
+
+        let thumbStyle = sheet.style(
+            for: sheet.match(input, pseudoElement: "-webkit-slider-thumb"),
+            inheriting: [:]
+        )
+        #expect(thumbStyle["background-color"] == "red")
+        #expect(thumbStyle["width"] == "20px")
+        #expect(thumbStyle["height"] == "20px")
+
+        let barStyle = sheet.style(
+            for: sheet.match(progress, pseudoElement: "-webkit-progress-bar"),
+            inheriting: [:]
+        )
+        #expect(barStyle["background-color"] == "silver")
+
+        let valueStyle = sheet.style(
+            for: sheet.match(progress, pseudoElement: "-webkit-progress-value"),
+            inheriting: [:]
+        )
+        #expect(valueStyle["background-color"] == "lime")
     }
 
     @Test func modalPseudoClassMatchesOnlyOpenModalDialogs() throws {
@@ -923,6 +1153,105 @@ import Testing
         #expect(ltr.matches(autoEmpty))
         #expect(rtl.matches(shadowChild))
         #expect(!ElementSelector(":dir(unknown)").matches(html))
+
+        // HTML §2.6.8: dir="auto" inspects controlValue for <textarea> and
+        // auto-capable <input> types (text, search, tel, url, email).
+        let inputRTL = Node(
+            tag: "input",
+            attributes: ["dir": "auto", "value": "123 \u{05E9}\u{05DC}\u{05D5}\u{05DD}"]
+        )
+        let inputSearchRTL = Node(
+            tag: "input",
+            attributes: [
+                "dir": "auto", "type": "search", "value": "\u{0645}\u{0631}\u{062D}\u{0628}\u{0627}",
+            ]
+        )
+        let inputTelRTL = Node(
+            tag: "input",
+            attributes: ["dir": "auto", "type": "tel", "value": "\u{05E9}\u{05DC}\u{05D5}\u{05DD}"]
+        )
+        let inputTelDefault = Node(
+            tag: "input",
+            attributes: ["type": "tel", "value": "\u{05E9}\u{05DC}\u{05D5}\u{05DD}"]
+        )
+        let inputURLLTR = Node(
+            tag: "input",
+            attributes: [
+                "dir": "auto", "type": "url",
+                "value": "https://example.test/\u{05E9}\u{05DC}\u{05D5}\u{05DD}",
+            ]
+        )
+        let inputEmailRTL = Node(
+            tag: "input",
+            attributes: ["dir": "auto", "type": "email", "value": "\u{05D0}@example.test"]
+        )
+        let inputPassword = Node(
+            tag: "input",
+            attributes: ["dir": "auto", "type": "password", "value": "\u{05E9}\u{05DC}\u{05D5}\u{05DD}"]
+        )
+        let inputEmpty = Node(tag: "input", attributes: ["dir": "auto", "type": "text", "value": ""])
+        let inputExplicitLTR = Node(
+            tag: "input",
+            attributes: ["dir": "ltr", "value": "\u{05E9}\u{05DC}\u{05D5}\u{05DD}"]
+        )
+        let inputIsolated = Node(
+            tag: "input",
+            attributes: [
+                "dir": "auto", "type": "text",
+                "value": "\u{2066}\u{05E9}\u{05DC}\u{05D5}\u{05DD}\u{2069} abc",
+            ]
+        )
+
+        let textarea = Node(tag: "textarea", attributes: ["dir": "auto"])
+        textarea.append(Node(tag: "#text", data: "\u{05E9}\u{05DC}\u{05D5}\u{05DD}"))
+        let textareaEmpty = Node(tag: "textarea", attributes: ["dir": "auto"])
+        let bdiParent = Node(tag: "div", attributes: ["dir": "auto"])
+        let bdiChild = Node(tag: "bdi")
+        bdiChild.append(Node(tag: "#text", data: "\u{05E9}\u{05DC}\u{05D5}\u{05DD}"))
+        bdiParent.append(bdiChild)
+        bdiParent.append(Node(tag: "#text", data: "hello"))
+
+        for node in [
+            inputRTL, inputSearchRTL, inputTelRTL, inputTelDefault, inputURLLTR, inputEmailRTL,
+            inputPassword, inputEmpty, inputExplicitLTR, inputIsolated, textarea, textareaEmpty,
+            bdiParent,
+        ] {
+            html.append(node)
+        }
+
+        #expect(rtl.matches(inputRTL))
+        #expect(rtl.matches(inputSearchRTL))
+        #expect(rtl.matches(inputTelRTL))
+        #expect(ltr.matches(inputTelDefault))
+        #expect(ltr.matches(inputURLLTR))
+        #expect(rtl.matches(inputEmailRTL))
+        #expect(ltr.matches(inputPassword))
+        #expect(ltr.matches(inputEmpty))
+        #expect(ltr.matches(inputExplicitLTR))
+        #expect(ltr.matches(inputIsolated))
+        #expect(ltr.matches(bdiParent))
+        #expect(rtl.matches(bdiChild))
+
+        #expect(rtl.matches(textarea))
+        #expect(ltr.matches(textareaEmpty))
+
+        // Live controlValue mutation updates :dir() matching without touching child text nodes.
+        textarea.setControlValue("hello world")
+        #expect(ltr.matches(textarea))
+        #expect(!rtl.matches(textarea))
+        inputRTL.setControlValue("updated")
+        #expect(ltr.matches(inputRTL))
+        #expect(!rtl.matches(inputRTL))
+        textareaEmpty.setControlValue("123 \u{0645}\u{0631}\u{062D}\u{0628}\u{0627}")
+        #expect(rtl.matches(textareaEmpty))
+        #expect(!ltr.matches(textareaEmpty))
+
+        // Verify :dir() registers .controlValue dependency for live style invalidation.
+        let dirSheet = StyleSheet(":dir(rtl) { color: red; }", viewportWidth: 800)
+        #expect(dirSheet.userActions.contains(.controlValue))
+        #expect(dirSheet.attributeSelectorNames.contains("dir"))
+        #expect(dirSheet.attributeSelectorNames.contains("type"))
+        #expect(dirSheet.attributeSelectorNames.contains("value"))
     }
 
     @Test func langMatchesInheritedAndSubtaggedLanguageRanges() throws {
@@ -1016,5 +1345,118 @@ import Testing
 
         p.append(Node(tag: "span"))
         #expect(!empty.matches(p))
+    }
+
+    @Test(
+        "Quirks mode matches class and ID selectors ASCII case-insensitively across indexes and Bloom filter"
+    )
+    func quirksModeClassAndIDMatching() {
+        func makeTree(quirks: Bool) -> (
+            document: Node, parent: Node, child: Node, nonASCII: Node, mixedASCII: Node
+        ) {
+            let document = Node(tag: "#document")
+            document.quirksMode = quirks
+            let parent = Node(tag: "div", attributes: ["class": "outer", "id": "rootid"])
+            let child = Node(tag: "span", attributes: ["class": "alpha beta", "id": "target"])
+            let nonASCII = Node(tag: "p", attributes: ["class": "café"])
+            let mixedASCII = Node(tag: "p", attributes: ["class": "Café"])
+            document.append(parent)
+            parent.append(child)
+            parent.append(nonASCII)
+            parent.append(mixedASCII)
+            return (document, parent, child, nonASCII, mixedASCII)
+        }
+
+        let sheet = StyleSheet(
+            """
+            .ALPHA { color: rgb(1, 0, 0); }
+            #TARGET { background-color: rgb(2, 0, 0); }
+            .OUTER .BETA { border-top-color: rgb(3, 0, 0); }
+            #RootID .Alpha#Target { border-bottom-color: rgb(4, 0, 0); }
+            .cafÉ { outline-color: rgb(5, 0, 0); }
+            .CAFé { border-left-color: rgb(6, 0, 0); }
+            """,
+            viewportWidth: 800
+        )
+
+        let quirks = makeTree(quirks: true)
+        #expect(ElementSelector(".ALPHA").matches(quirks.child))
+        #expect(ElementSelector("#TARGET").matches(quirks.child))
+        #expect(ElementSelector(".OUTER .BETA").matches(quirks.child))
+        #expect(ElementSelector("#RootID .Alpha#Target").matches(quirks.child))
+        #expect(!ElementSelector(".cafÉ").matches(quirks.nonASCII))
+        #expect(ElementSelector(".CAFé").matches(quirks.mixedASCII))
+        let quirksStyle = sheet.style(for: quirks.child)
+        #expect(quirksStyle["color"] == "rgb(1, 0, 0)")
+        #expect(quirksStyle["background-color"] == "rgb(2, 0, 0)")
+        #expect(quirksStyle["border-top-color"] == "rgb(3, 0, 0)")
+        #expect(quirksStyle["border-bottom-color"] == "rgb(4, 0, 0)")
+        #expect(sheet.style(for: quirks.nonASCII)["outline-color"] == nil)
+        #expect(sheet.style(for: quirks.mixedASCII)["border-left-color"] == "rgb(6, 0, 0)")
+
+        let standards = makeTree(quirks: false)
+        #expect(!ElementSelector(".ALPHA").matches(standards.child))
+        #expect(!ElementSelector("#TARGET").matches(standards.child))
+        #expect(!ElementSelector(".OUTER .BETA").matches(standards.child))
+        let standardsStyle = sheet.style(for: standards.child)
+        #expect(standardsStyle["color"] == nil)
+        #expect(standardsStyle["background-color"] == nil)
+        #expect(standardsStyle["border-top-color"] == nil)
+        #expect(standardsStyle["border-bottom-color"] == nil)
+        #expect(sheet.style(for: standards.mixedASCII)["border-left-color"] == nil)
+    }
+
+    @Test func mediaPseudoClassesMatchHTMLMediaElementsAndDefaults() throws {
+        let document = Node.htmlDocument(title: nil)
+        let body = try #require(document.descendants.first { $0.tag == "body" })
+        let video = Node(tag: "video")
+        let mutedAudio = Node(tag: "audio", attributes: ["muted": ""])
+        let div = Node(tag: "div", attributes: ["muted": ""])
+        let svgVideo = Node(tag: "video", namespace: .svg, attributes: ["muted": ""])
+        for node in [video, mutedAudio, div, svgVideo] { body.append(node) }
+
+        let cases: [(String, MediaPlaybackPseudoState)] = [
+            (":playing", .playing), (":paused", .paused), (":seeking", .seeking),
+            (":buffering", .buffering), (":stalled", .stalled), (":muted", .muted),
+            (":volume-locked", .volumeLocked),
+        ]
+
+        // All 7 parse, serialize, carry pseudo-class specificity, and pass selector support checks.
+        for (pseudo, _) in cases {
+            #expect(ElementSelector.serialized(pseudo) == pseudo)
+            #expect(ElementSelector.supports(pseudo))
+            #expect(Selector(pseudo).specificity == 100)
+            #expect(!ElementSelector(pseudo).matches(div))
+            #expect(!ElementSelector(pseudo).matches(svgVideo))
+        }
+
+        // Unsynced HTML media elements default to :paused and mirror the muted content attribute.
+        #expect(ElementSelector(":paused").matches(video))
+        #expect(!ElementSelector(":playing").matches(video))
+        #expect(!ElementSelector(":muted").matches(video))
+        #expect(ElementSelector(":paused").matches(mutedAudio))
+        #expect(ElementSelector(":muted").matches(mutedAudio))
+
+        // Synced state drives each pseudo-class bit independently on both <video> and <audio>.
+        let sheet = StyleSheet(
+            "video:playing { color: rgb(1, 2, 3) } video:paused { color: rgb(4, 5, 6) }",
+            viewportWidth: 800
+        )
+        #expect(sheet.style(for: video)["color"] == "rgb(4, 5, 6)")
+        for (pseudo, bit) in cases {
+            video.mediaPlaybackState = bit
+            mutedAudio.mediaPlaybackState = bit
+            for (otherPseudo, otherBit) in cases {
+                #expect(ElementSelector(otherPseudo).matches(video) == (otherBit == bit))
+                #expect(ElementSelector(otherPseudo).matches(mutedAudio) == (otherBit == bit))
+            }
+            #expect(!ElementSelector(pseudo).matches(div))
+            #expect(!ElementSelector(pseudo).matches(svgVideo))
+        }
+        video.mediaPlaybackState = [.playing, .buffering]
+        #expect(ElementSelector(":playing").matches(video))
+        #expect(ElementSelector(":buffering").matches(video))
+        #expect(!ElementSelector(":paused").matches(video))
+        #expect(sheet.style(for: video)["color"] == "rgb(1, 2, 3)")
     }
 }

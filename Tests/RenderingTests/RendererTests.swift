@@ -149,7 +149,7 @@ final class RendererTests: XCTestCase {
                 HTMLParser.parse("<a>abc<b>def</b> ghi</a>"),
                 css: """
                     body { margin: 0; font: 20px/40px Menlo; color: transparent }
-                    a { text-decoration: underline wavy \(color) 2px }
+                    a { text-decoration: underline wavy \(color) 2px; text-decoration-skip-ink: none }
                     """,
                 viewport: CGSize(width: 140, height: 40)
             ).displayList
@@ -301,6 +301,85 @@ final class RendererTests: XCTestCase {
         try requireMetal()
         let gpu = try MetalRenderer()
         compare(try gpu.render(result.displayList), defaultImage: try gpu.render(reference))
+    }
+
+    func testBackgroundImageRenderingMatchesAcrossSingleAndTiledLayers() throws {
+        let red: [UInt8] = [255, 0, 0, 255]
+        let blue: [UInt8] = [0, 0, 255, 255]
+        let source = try rgbaImage(width: 2, height: 1, pixels: red + blue)
+        let viewport = CGSize(width: 12, height: 18)
+        let result = LayoutEngine.render(
+            HTMLParser.parse(
+                """
+                <div class="single smooth"></div>
+                <div class="single crisp"></div>
+                <div class="single pixel"></div>
+                <div class="tiled smooth"></div>
+                <div class="tiled crisp"></div>
+                <div class="tiled pixel"></div>
+                """
+            ),
+            css: """
+                body { margin: 0 }
+                div { width: 12px; height: 3px; background-image: url(bitmap); background-size: 6px 3px }
+                .single { background-repeat: no-repeat }
+                .tiled { background-repeat: repeat }
+                .smooth { image-rendering: auto }
+                .crisp { image-rendering: crisp-edges }
+                .pixel { image-rendering: pixelated }
+                """,
+            viewport: viewport,
+            images: ["bitmap": source]
+        )
+
+        func check(_ rendered: CGImage) {
+            // Single upscaled background: auto blends around the midpoint (x = 2, 3),
+            // while crisp-edges and pixelated stay sharp red/blue steps.
+            XCTAssertNotEqual(pixel(rendered, x: 2, y: 1), red)
+            XCTAssertNotEqual(pixel(rendered, x: 3, y: 1), blue)
+            for x in 0..<6 {
+                XCTAssertEqual(pixel(rendered, x: x, y: 4), x < 3 ? red : blue)
+                XCTAssertEqual(pixel(rendered, x: x, y: 7), x < 3 ? red : blue)
+            }
+            // Tiled upscaled background: both tiles blend under auto and stay sharp under crisp/pixelated.
+            XCTAssertNotEqual(pixel(rendered, x: 2, y: 10), red)
+            XCTAssertNotEqual(pixel(rendered, x: 8, y: 10), red)
+            for x in 0..<12 {
+                let expected = (x % 6) < 3 ? red : blue
+                XCTAssertEqual(pixel(rendered, x: x, y: 13), expected)
+                XCTAssertEqual(pixel(rendered, x: x, y: 16), expected)
+            }
+        }
+
+        let software = try SoftwareRenderer.render(result.displayList)
+        check(software)
+        try requireMetal()
+        let metal = try MetalRenderer().render(result.displayList)
+        check(metal)
+
+        // Spaced tiling exercises the paintPattern fallback in Software and patternColor in Metal.
+        let spaced = LayoutEngine.render(
+            HTMLParser.parse("<div class='smooth'></div><div class='pixel'></div>"),
+            css: """
+                body { margin: 0 }
+                div { width: 14px; height: 2px; background: url(bitmap) 0 0 / 6px 2px space }
+                .smooth { image-rendering: auto }
+                .pixel { image-rendering: pixelated }
+                """,
+            viewport: CGSize(width: 14, height: 4),
+            images: ["bitmap": source]
+        ).displayList
+        func checkSpaced(_ rendered: CGImage) {
+            XCTAssertNotEqual(pixel(rendered, x: 2, y: 0), red)
+            XCTAssertNotEqual(pixel(rendered, x: 3, y: 0), blue)
+            XCTAssertNotEqual(pixel(rendered, x: 10, y: 0), red)
+            for x in 0..<6 {
+                XCTAssertEqual(pixel(rendered, x: x, y: 2), x < 3 ? red : blue)
+                XCTAssertEqual(pixel(rendered, x: x + 8, y: 2), x < 3 ? red : blue)
+            }
+        }
+        checkSpaced(try SoftwareRenderer.render(spaced))
+        checkSpaced(try MetalRenderer().render(spaced))
     }
 
     func testObjectPositionUsesTheSpaceLeftByTheFittedImage() throws {
@@ -497,6 +576,97 @@ final class RendererTests: XCTestCase {
         XCTAssertEqual(pixel(image, x: 58, y: 103), [0, 117, 255, 255])
     }
 
+    func testStyledFormControlPseudoElementsPaintCustomParts() throws {
+        let document = HTMLParser.parse(
+            """
+            <input id="range" type="range" value="50">
+            <div dir="rtl"><input id="rtl-range" type="range" value="0"></div>
+            <progress id="prog" max="100" value="50"></progress>
+            <input id="file-plain" type="file">
+            <input id="file-styled" type="file">
+            """
+        )
+        let layout = LayoutEngine.render(
+            document,
+            css: """
+                body { margin: 0 }
+                #range, #rtl-range {
+                  display: block;
+                  margin: 0;
+                  width: 100px;
+                  height: 24px;
+                  appearance: none;
+                }
+                #range::-webkit-slider-runnable-track,
+                #rtl-range::-webkit-slider-runnable-track {
+                  background: #00ff00;
+                  height: 8px;
+                }
+                #range::-webkit-slider-thumb,
+                #rtl-range::-webkit-slider-thumb {
+                  background: #ff0000;
+                  width: 20px;
+                  height: 20px;
+                  border-radius: 4px;
+                }
+                #prog {
+                  display: block;
+                  margin: 0;
+                  width: 100px;
+                  height: 20px;
+                }
+                #prog::-webkit-progress-bar {
+                  background: #0000ff;
+                }
+                #prog::-webkit-progress-value {
+                  background: #ffff00;
+                }
+                #file-plain, #file-styled {
+                  display: block;
+                  margin: 0;
+                  font: 12px/16px Menlo;
+                }
+                #file-styled::file-selector-button {
+                  background: #ff00ff;
+                  color: #ffffff;
+                  padding: 4px 10px;
+                  border: 2px solid #000000;
+                  border-radius: 4px;
+                }
+                """,
+            viewport: CGSize(width: 280, height: 140)
+        )
+        let image = try SoftwareRenderer.render(layout.displayList)
+
+        // Custom range: track is green away from center thumb; thumb is red at x=50.
+        XCTAssertEqual(pixel(image, x: 10, y: 12), [0, 255, 0, 255])
+        XCTAssertEqual(pixel(image, x: 50, y: 12), [255, 0, 0, 255])
+        XCTAssertEqual(pixel(image, x: 90, y: 12), [0, 255, 0, 255])
+
+        // RTL custom range with value=0 puts the 20px thumb on the right edge (x=80...100).
+        XCTAssertEqual(pixel(image, x: 90, y: 36), [255, 0, 0, 255])
+        XCTAssertEqual(pixel(image, x: 10, y: 36), [0, 255, 0, 255])
+
+        // Custom progress (y=48...68): left half yellow value, right half blue bar.
+        XCTAssertEqual(pixel(image, x: 20, y: 58), [255, 255, 0, 255])
+        XCTAssertEqual(pixel(image, x: 80, y: 58), [0, 0, 255, 255])
+
+        // File inputs emit button + status text, and styled ::file-selector-button paints magenta background.
+        let drawnText = layout.displayList.commands.compactMap { command -> String? in
+            if case .text(let text, _, _, _, _) = command { return text }
+            return nil
+        }
+        XCTAssertTrue(drawnText.contains("Choose File"))
+        XCTAssertTrue(drawnText.contains("No file chosen"))
+        let hasMagentaFill = layout.displayList.commands.contains { command in
+            if case .fill(_, let color, _) = command {
+                return color == SIMD4<Float>(1, 0, 1, 1)
+            }
+            return false
+        }
+        XCTAssertTrue(hasMagentaFill)
+    }
+
     func testSelectionPaintsOnlyTheSelectedPartOfAnExistingRun() throws {
         let viewport = CGSize(width: 125, height: 60)
         let palette = SelectionPalette(foreground: SIMD4(1, 0, 0, 1), background: SIMD4(0, 0, 1, 1))
@@ -595,7 +765,7 @@ final class RendererTests: XCTestCase {
 
     func testSelectionFollowsVerticallyAlignedCellText() throws {
         let layout = LayoutEngine(
-            HTMLParser.parse("<table><tr><td>H</td><td><div></div></td></tr></table>"),
+            HTMLParser.parse("<!doctype html><table><tr><td>H</td><td><div></div></td></tr></table>"),
             css: """
                 body { margin: 0; font: 20px/40px Menlo }
                 td { padding: 0; vertical-align: bottom }
@@ -884,6 +1054,453 @@ final class RendererTests: XCTestCase {
         XCTAssertEqual(pixel(image, x: 2, y: 3), [0, 0, 255, 255])
         try requireMetal()
         XCTAssertEqual(rgbaBytes(try MetalRenderer().render(list)), rgbaBytes(image))
+    }
+
+    func testBackgroundAttachmentLocalAndFixedInsideTransformInBothRenderers() throws {
+        // 1. background-attachment: local shifts with element scrollTop, while scroll stays fixed.
+        let scrollDoc = HTMLParser.parse(
+            """
+            <!doctype html>
+            <body>
+              <div id="local"><div class="tall"></div></div>
+              <div id="scroll"><div class="tall"></div></div>
+            </body>
+            """
+        )
+        let localNode = try XCTUnwrap(scrollDoc.descendants.first { $0["id"] == "local" })
+        let scrollNode = try XCTUnwrap(scrollDoc.descendants.first { $0["id"] == "scroll" })
+        let scrollEngine = LayoutEngine(
+            scrollDoc,
+            css: """
+                body { margin: 0; background: white; }
+                #local, #scroll {
+                  width: 40px; height: 20px; overflow: auto;
+                  background-image: linear-gradient(to bottom, rgb(255, 0, 0) 0px, rgb(255, 0, 0) 20px, rgb(0, 0, 255) 20px, rgb(0, 0, 255) 40px);
+                  background-size: 40px 40px;
+                }
+                #local { background-attachment: local; }
+                #scroll { background-attachment: scroll; }
+                .tall { height: 60px; }
+                """,
+            viewport: CGSize(width: 40, height: 40),
+            images: [:],
+            fonts: [:]
+        )
+        _ = scrollEngine.paint(scroll: 0)
+        _ = scrollEngine.scroll(at: ObjectIdentifier(localNode), by: CGVector(dx: 0, dy: 20))
+        _ = scrollEngine.scroll(at: ObjectIdentifier(scrollNode), by: CGVector(dx: 0, dy: 20))
+        let scrollList = scrollEngine.paint(scroll: 0).displayList
+        let scrollSW = try SoftwareRenderer.render(scrollList)
+        // #local scrolled down 20px shows blue; #scroll stays on red.
+        XCTAssertEqual(pixel(scrollSW, x: 10, y: 5), [0, 0, 255, 255])
+        XCTAssertEqual(pixel(scrollSW, x: 10, y: 25), [255, 0, 0, 255])
+        try requireMetal()
+        let scrollMetal = try MetalRenderer().render(scrollList)
+        XCTAssertEqual(rgbaBytes(scrollMetal), rgbaBytes(scrollSW))
+
+        // 2. background-attachment: fixed inside a transformed ancestor anchors to its padding box.
+        let fixedDoc = HTMLParser.parse(
+            """
+            <!doctype html>
+            <body>
+              <div id="host"><div id="inner"></div></div>
+            </body>
+            """
+        )
+        let fixedList = LayoutEngine.render(
+            fixedDoc,
+            css: """
+                body { margin: 0; background: white; }
+                #host { margin: 20px 0 0 30px; padding: 10px; transform: translateX(0); }
+                #inner {
+                  width: 40px; height: 20px;
+                  background-image: linear-gradient(to right, rgb(255, 0, 0) 0px, rgb(255, 0, 0) 20px, rgb(0, 0, 255) 20px, rgb(0, 0, 255) 40px);
+                  background-size: 40px 20px;
+                  background-repeat: no-repeat;
+                  background-attachment: fixed;
+                }
+                """,
+            viewport: CGSize(width: 100, height: 80)
+        ).displayList
+        let fixedSW = try SoftwareRenderer.render(fixedList)
+        // #host padding box starts at x=30, so #inner (x=40..80) spans red [30..50) and blue [50..70):
+        // x=45 is red, x=55 is blue (viewport-anchored would have painted empty white at x=45).
+        XCTAssertEqual(pixel(fixedSW, x: 45, y: 35), [255, 0, 0, 255])
+        XCTAssertEqual(pixel(fixedSW, x: 55, y: 35), [0, 0, 255, 255])
+        let fixedMetal = try MetalRenderer().render(fixedList)
+        XCTAssertEqual(rgbaBytes(fixedMetal), rgbaBytes(fixedSW))
+    }
+
+    func testFieldsetNotchesTopBorderBehindRenderedLegendInBothRenderers() throws {
+        let document = HTMLParser.parse(
+            """
+            <!doctype html>
+            <body>
+              <fieldset id="custom"><legend id="leg"></legend><div id="content"></div></fieldset>
+              <fieldset id="plain"><div id="pcontent"></div></fieldset>
+            </body>
+            """
+        )
+        let list = LayoutEngine.render(
+            document,
+            css: """
+                body { margin: 0; background: white; }
+                fieldset { margin: 0; }
+                #custom { width: 100px; border: 4px solid rgb(255, 0, 0); padding: 8px; background: white; }
+                #leg { width: 40px; height: 16px; padding: 0; background: transparent; }
+                #content { height: 20px; }
+                #plain { width: 100px; border: 4px solid rgb(0, 0, 255); padding: 8px; background: white; }
+                #pcontent { height: 10px; }
+                """,
+            viewport: CGSize(width: 140, height: 120)
+        ).displayList
+        let software = try SoftwareRenderer.render(list)
+
+        let red: [UInt8] = [255, 0, 0, 255]
+        let blue: [UInt8] = [0, 0, 255, 255]
+        let white: [UInt8] = [255, 255, 255, 255]
+
+        func check(_ image: CGImage) {
+            // Legend height is 16px over a 4px border, so painted top border sits at y = 6..9.
+            XCTAssertEqual(pixel(image, x: 4, y: 2), white)
+            XCTAssertEqual(pixel(image, x: 4, y: 7), red)
+            XCTAssertEqual(pixel(image, x: 80, y: 7), red)
+            // Top border is notched behind the legend (x = 12..51).
+            XCTAssertEqual(pixel(image, x: 30, y: 7), white)
+            // Left border stays continuous along the shifted border box.
+            XCTAssertEqual(pixel(image, x: 2, y: 20), red)
+            // Custom fieldset total height is 56px, so plain fieldset top border sits at y = 56..59.
+            XCTAssertEqual(pixel(image, x: 30, y: 57), blue)
+        }
+
+        check(software)
+        try requireMetal()
+        let metal = try MetalRenderer().render(list)
+        check(metal)
+        XCTAssertEqual(rgbaBytes(metal), rgbaBytes(software))
+    }
+
+    func testWrappedInlineOutlineJoinsWithoutInteriorSeamInBothRenderers() throws {
+        let document = HTMLParser.parse(
+            "<!doctype html><body><span>aaaa<br>aaaa<br>aa</span></body>"
+        )
+        let list = LayoutEngine.render(
+            document,
+            css: """
+                body { margin: 10px; background: white; font: 16px/16px monospace; }
+                span { color: transparent; outline: 2px solid rgb(255, 0, 0); outline-offset: 0; }
+                """,
+            viewport: CGSize(width: 120, height: 80)
+        ).displayList
+        let software = try SoftwareRenderer.render(list)
+        let red: [UInt8] = [255, 0, 0, 255]
+        let white: [UInt8] = [255, 255, 255, 255]
+
+        func check(_ image: CGImage) {
+            // Outer top border (just above line 1) and outer bottom border (just below line 3) are red.
+            XCTAssertEqual(pixel(image, x: 20, y: 9), red)
+            XCTAssertEqual(pixel(image, x: 20, y: 58), red)
+            // Interior seam between abutting lines 1 and 2 (x = 20, y = 26) must be white (no red stroke).
+            XCTAssertEqual(pixel(image, x: 20, y: 26), white)
+            // Outer right edge of line 1 and left edge of line 2 are red.
+            XCTAssertEqual(pixel(image, x: 9, y: 32), red)
+        }
+
+        check(software)
+        try requireMetal()
+        let metal = try MetalRenderer().render(list)
+        check(metal)
+        XCTAssertEqual(rgbaBytes(metal), rgbaBytes(software))
+    }
+
+    func testGradientColorInterpolationSpacesMatchInBothRenderers() throws {
+        let document = HTMLParser.parse(
+            """
+            <!doctype html>
+            <body>
+              <div id="short"></div>
+              <div id="long"></div>
+              <div id="oklch"></div>
+              <div id="p3"></div>
+              <div id="modern"></div>
+              <div id="fade"></div>
+            </body>
+            """
+        )
+        let list = LayoutEngine.render(
+            document,
+            css: """
+                body { margin: 0; background: white; }
+                div { width: 41px; height: 4px; }
+                #short { background-image: linear-gradient(to right in hsl shorter hue, red, blue); }
+                #long { background-image: linear-gradient(in hsl longer hue to right, red, blue); }
+                #oklch { background-image: linear-gradient(in oklch to right, red, blue); }
+                #p3 { background-image: radial-gradient(in display-p3, red, blue); }
+                #modern { background-image: linear-gradient(to right, oklch(0.627955 0.257683 29.233885), oklch(0.452014 0.313214 264.052021)); }
+                #fade { background-image: linear-gradient(to right in oklch, transparent, red); }
+                """,
+            viewport: CGSize(width: 41, height: 24)
+        ).displayList
+        let software = try SoftwareRenderer.render(list)
+
+        func check(_ image: CGImage) {
+            // Shorter hue 0->240 passes through magenta (r & b high, g low).
+            let shortMid = pixel(image, x: 20, y: 1)
+            XCTAssertGreaterThan(shortMid[0], 220)
+            XCTAssertLessThan(shortMid[1], 30)
+            XCTAssertGreaterThan(shortMid[2], 220)
+
+            // Longer hue 0->240 passes through green (g high, r & b low).
+            let longMid = pixel(image, x: 20, y: 5)
+            XCTAssertLessThan(longMid[0], 30)
+            XCTAssertGreaterThan(longMid[1], 220)
+            XCTAssertLessThan(longMid[2], 30)
+
+            // Explicit `in oklch` and default non-legacy `oklab` both produce smooth non-black midpoints.
+            let oklchMid = pixel(image, x: 20, y: 9)
+            XCTAssertGreaterThan(Int(oklchMid[0]) + Int(oklchMid[1]) + Int(oklchMid[2]), 180)
+            let modernMid = pixel(image, x: 20, y: 17)
+            XCTAssertGreaterThan(modernMid[0], 100)
+            XCTAssertGreaterThan(modernMid[2], 100)
+
+            // Radial display-p3 paints red center transitioning smoothly toward blue edge.
+            let p3Center = pixel(image, x: 20, y: 13)
+            let p3Edge = pixel(image, x: 0, y: 13)
+            XCTAssertGreaterThan(p3Center[0], p3Center[2])
+            XCTAssertGreaterThan(p3Edge[2], p3Edge[0])
+
+            // Transparent -> red in oklch produces clean tinted white-over-red blend with zero black fringe.
+            let fadeMid = pixel(image, x: 20, y: 21)
+            XCTAssertGreaterThan(fadeMid[0], 230)
+            XCTAssertGreaterThan(fadeMid[1], 80)
+        }
+
+        check(software)
+        try requireMetal()
+        let metal = try MetalRenderer().render(list)
+        check(metal)
+        let softwareBytes = rgbaBytes(software)
+        let metalBytes = rgbaBytes(metal)
+        XCTAssertEqual(metalBytes.count, softwareBytes.count)
+        let maxDiff = zip(metalBytes, softwareBytes).map { abs(Int($0) - Int($1)) }.max() ?? 0
+        XCTAssertLessThanOrEqual(maxDiff, 1)
+    }
+
+    func testLegacyWebKitGradientsPaintWithLegacyDirectionsInBothRenderers() throws {
+        let document = HTMLParser.parse(
+            """
+            <!doctype html>
+            <body>
+              <div id="angle"></div>
+              <div id="side"></div>
+              <div id="rep"></div>
+              <div id="rad"></div>
+              <div id="oldlin"></div>
+              <div id="oldrad"></div>
+            </body>
+            """
+        )
+        let list = LayoutEngine.render(
+            document,
+            css: """
+                body { margin: 0; background: white; }
+                div { width: 40px; height: 8px; }
+                #angle { background-image: -webkit-linear-gradient(0deg, red, blue); }
+                #side { background-image: -webkit-linear-gradient(top, red, blue); }
+                #rep { background-image: -webkit-repeating-linear-gradient(left, red 0px, red 10px, blue 10px, blue 20px); }
+                #rad { background-image: -webkit-radial-gradient(10px 4px, circle contain, red, blue); }
+                #oldlin { background-image: -webkit-gradient(linear, 0 0, 40 0, from(red), color-stop(50%, green), to(blue)); }
+                #oldrad { background-image: -webkit-gradient(radial, 20 4, 0, 20 4, 20, from(red), to(blue)); }
+                """,
+            viewport: CGSize(width: 40, height: 48)
+        ).displayList
+        let software = try SoftwareRenderer.render(list)
+
+        func check(_ image: CGImage) {
+            // -webkit-linear-gradient(0deg, red, blue): 0deg = East -> left red, right blue.
+            XCTAssertGreaterThan(pixel(image, x: 1, y: 4)[0], 220)
+            XCTAssertGreaterThan(pixel(image, x: 38, y: 4)[2], 220)
+            // -webkit-linear-gradient(top, red, blue): starts at top -> top red, bottom blue.
+            XCTAssertGreaterThan(pixel(image, x: 20, y: 8)[0], 220)
+            XCTAssertGreaterThan(pixel(image, x: 20, y: 15)[2], 220)
+            // -webkit-repeating-linear-gradient(left, ...): repeats at 20px.
+            XCTAssertEqual(pixel(image, x: 5, y: 20), [255, 0, 0, 255])
+            XCTAssertEqual(pixel(image, x: 15, y: 20), [0, 0, 255, 255])
+            XCTAssertEqual(pixel(image, x: 25, y: 20), [255, 0, 0, 255])
+            // -webkit-radial-gradient(10px 4px, circle contain, red, blue): radius 4px -> pixel (10.5, 4.5) is ~0.7px from center (r=210), x=15 is pure blue.
+            XCTAssertGreaterThan(pixel(image, x: 10, y: 28)[0], 200)
+            XCTAssertEqual(pixel(image, x: 15, y: 28), [0, 0, 255, 255])
+            // -webkit-gradient(linear, 0 0, 40 0, from(red), color-stop(50%, green), to(blue)).
+            XCTAssertGreaterThan(pixel(image, x: 1, y: 36)[0], 220)
+            XCTAssertGreaterThan(pixel(image, x: 20, y: 36)[1], 100)
+            XCTAssertGreaterThan(pixel(image, x: 38, y: 36)[2], 220)
+            // -webkit-gradient(radial, 20 4, 0, 20 4, 20, from(red), to(blue)).
+            XCTAssertGreaterThan(pixel(image, x: 20, y: 44)[0], 220)
+            XCTAssertGreaterThan(pixel(image, x: 0, y: 44)[2], 220)
+        }
+
+        check(software)
+        try requireMetal()
+        let metal = try MetalRenderer().render(list)
+        check(metal)
+        XCTAssertEqual(rgbaBytes(metal), rgbaBytes(software))
+    }
+
+    func testConicAndRepeatingConicGradientsMatchInBothRenderers() throws {
+        let document = HTMLParser.parse(
+            """
+            <!doctype html>
+            <body>
+              <div id="basic"></div>
+              <div id="rotated"></div>
+              <div id="shifted"></div>
+              <div id="hard"></div>
+              <div id="repeat"></div>
+              <div id="degen"></div>
+              <div id="polar"></div>
+              <div id="fade"></div>
+            </body>
+            """
+        )
+        let list = LayoutEngine.render(
+            document,
+            css: """
+                body { margin: 0; background: white; display: flex; flex-wrap: wrap; width: 164px; }
+                div { width: 41px; height: 41px; }
+                #basic { background-image: conic-gradient(red 0deg, lime 90deg, blue 180deg, yellow 270deg); }
+                #rotated { background-image: conic-gradient(from 90deg, red 0deg, lime 90deg, blue 180deg, yellow 270deg); }
+                #shifted { background-image: conic-gradient(at 25% 25%, red 0% 25%, blue 25% 50%, lime 50% 75%, yellow 75% 100%); }
+                #hard { background-image: conic-gradient(red 0% 25%, blue 25% 50%, lime 50% 100%); }
+                #repeat { background-image: repeating-conic-gradient(red 0deg 45deg, blue 45deg 90deg); }
+                #degen { background-image: repeating-conic-gradient(red 45deg, blue 45deg); }
+                #polar { background-image: conic-gradient(in hsl longer hue, red, blue); }
+                #fade { background-image: conic-gradient(transparent, red); }
+                """,
+            viewport: CGSize(width: 164, height: 82)
+        ).displayList
+
+        func check(_ image: CGImage) {
+            func sample(_ col: Int, _ row: Int, _ x: Int, _ y: Int) -> [UInt8] {
+                pixel(image, x: col * 41 + x, y: row * 41 + y)
+            }
+            // #basic: 0deg = north (red), 90deg = east (lime), 180deg = south (blue), 270deg = west (yellow).
+            XCTAssertEqual(sample(0, 0, 20, 4), [255, 0, 0, 255])
+            XCTAssertEqual(sample(0, 0, 36, 20), [0, 255, 0, 255])
+            XCTAssertEqual(sample(0, 0, 20, 36), [0, 0, 255, 255])
+            XCTAssertEqual(sample(0, 0, 4, 20), [255, 255, 0, 255])
+
+            // #rotated: from 90deg shifts start clockwise to east.
+            XCTAssertEqual(sample(1, 0, 36, 20), [255, 0, 0, 255])
+            XCTAssertEqual(sample(1, 0, 20, 36), [0, 255, 0, 255])
+            XCTAssertEqual(sample(1, 0, 4, 20), [0, 0, 255, 255])
+            XCTAssertEqual(sample(1, 0, 20, 4), [255, 255, 0, 255])
+
+            // #shifted: origin at 25% 25% (~10.25, 10.25).
+            XCTAssertEqual(sample(2, 0, 30, 2), [255, 0, 0, 255])
+            XCTAssertEqual(sample(2, 0, 30, 30), [0, 0, 255, 255])
+            XCTAssertEqual(sample(2, 0, 2, 30), [0, 255, 0, 255])
+            XCTAssertEqual(sample(2, 0, 2, 2), [255, 255, 0, 255])
+
+            // #hard: sharp quadrant fills.
+            XCTAssertEqual(sample(3, 0, 30, 10), [255, 0, 0, 255])
+            XCTAssertEqual(sample(3, 0, 30, 30), [0, 0, 255, 255])
+            XCTAssertEqual(sample(3, 0, 10, 30), [0, 255, 0, 255])
+            XCTAssertEqual(sample(3, 0, 10, 10), [0, 255, 0, 255])
+
+            // #repeat: 8 alternating 45deg wedges.
+            for (x, y, expected): (Int, Int, [UInt8]) in [
+                (26, 7, [255, 0, 0, 255]),
+                (34, 15, [0, 0, 255, 255]),
+                (34, 26, [255, 0, 0, 255]),
+                (26, 34, [0, 0, 255, 255]),
+                (15, 34, [255, 0, 0, 255]),
+                (7, 26, [0, 0, 255, 255]),
+                (7, 15, [255, 0, 0, 255]),
+                (15, 7, [0, 0, 255, 255]),
+            ] {
+                XCTAssertEqual(sample(0, 1, x, y), expected, "wedge at (\(x), \(y))")
+            }
+
+            // #degen: zero-period repeating conic renders solid average color (purple).
+            let degen = sample(1, 1, 10, 10)
+            XCTAssertEqual(degen[0], 128, accuracy: 1)
+            XCTAssertEqual(degen[1], 0)
+            XCTAssertEqual(degen[2], 128, accuracy: 1)
+            XCTAssertEqual(degen[3], 255)
+
+            // #polar: `in hsl longer hue` from red to blue passes through green at 180deg (south).
+            let polarMid = sample(2, 1, 20, 36)
+            XCTAssertLessThan(polarMid[0], 30)
+            XCTAssertGreaterThan(polarMid[1], 220)
+            XCTAssertLessThan(polarMid[2], 30)
+
+            // #fade: premultiplied alpha interpolation over white at 180deg has no dark fringe.
+            let fadeMid = sample(3, 1, 20, 36)
+            XCTAssertGreaterThan(fadeMid[0], 240)
+            XCTAssertGreaterThan(fadeMid[1], 110)
+            XCTAssertGreaterThan(fadeMid[2], 110)
+        }
+
+        let software = try SoftwareRenderer.render(list)
+        check(software)
+        try requireMetal()
+        let metal = try MetalRenderer().render(list)
+        check(metal)
+        let swBytes = rgbaBytes(software)
+        let mtBytes = rgbaBytes(metal)
+        XCTAssertEqual(mtBytes.count, swBytes.count)
+        var maxDiff = 0
+        var firstDiff = ""
+        for i in stride(from: 0, to: swBytes.count, by: 4) {
+            for c in 0..<4 {
+                let diff = abs(Int(mtBytes[i + c]) - Int(swBytes[i + c]))
+                if diff > maxDiff {
+                    maxDiff = diff
+                    if diff > 1 {
+                        let px = (i / 4) % software.width
+                        let py = (i / 4) / software.width
+                        firstDiff =
+                            "px=(\(px),\(py)) sw=\(Array(swBytes[i..<i+4])) mt=\(Array(mtBytes[i..<i+4]))"
+                    }
+                }
+            }
+        }
+        XCTAssertLessThanOrEqual(maxDiff, 1, firstDiff)
+
+        // Verify scale invariance (stop angles must not be multiplied by device scale).
+        let software2x = try SoftwareRenderer.render(list, scale: 2)
+        let metal2x = try MetalRenderer().render(list, scale: 2)
+        // #basic at 2x: 0deg=north (red), 90deg=east (lime), 180deg=south (blue), 270deg=west (yellow).
+        // Pixel center (40.5, 8.5) is 0.5px left of exact north (41.0), so allow slight stop blending.
+        func sample2x(_ col: Int, _ row: Int, _ x: Int, _ y: Int, in image: CGImage) -> [UInt8] {
+            pixel(image, x: (col * 41 + x) * 2, y: (row * 41 + y) * 2)
+        }
+        for image in [software2x, metal2x] {
+            let n = sample2x(0, 0, 20, 4, in: image)
+            let e = sample2x(0, 0, 36, 20, in: image)
+            let s = sample2x(0, 0, 20, 36, in: image)
+            let w = sample2x(0, 0, 4, 20, in: image)
+            XCTAssertGreaterThan(n[0], 240)
+            XCTAssertLessThan(n[2], 10)
+            XCTAssertGreaterThan(e[1], 240)
+            XCTAssertLessThan(e[0], 10)
+            XCTAssertGreaterThan(s[2], 240)
+            XCTAssertLessThan(s[1], 10)
+            XCTAssertGreaterThan(w[0], 240)
+            XCTAssertGreaterThan(w[1], 240)
+            // Hard stops and repeating 8-wedge pinwheel stay exact at 2x.
+            XCTAssertEqual(sample2x(3, 0, 30, 10, in: image), [255, 0, 0, 255])
+            XCTAssertEqual(sample2x(3, 0, 30, 30, in: image), [0, 0, 255, 255])
+            XCTAssertEqual(sample2x(0, 1, 26, 7, in: image), [255, 0, 0, 255])
+            XCTAssertEqual(sample2x(0, 1, 34, 15, in: image), [0, 0, 255, 255])
+            XCTAssertEqual(sample2x(0, 1, 34, 26, in: image), [255, 0, 0, 255])
+            XCTAssertEqual(sample2x(0, 1, 26, 34, in: image), [0, 0, 255, 255])
+        }
+        let sw2Bytes = rgbaBytes(software2x)
+        let mt2Bytes = rgbaBytes(metal2x)
+        XCTAssertEqual(mt2Bytes.count, sw2Bytes.count)
+        let maxDiff2x = zip(mt2Bytes, sw2Bytes).map { abs(Int($0) - Int($1)) }.max() ?? 0
+        XCTAssertLessThanOrEqual(maxDiff2x, 1)
     }
 
     func testPropagatedBackgroundCanPaintBeyondAnEmptyPositioningBox() throws {
@@ -1875,6 +2492,82 @@ final class RendererTests: XCTestCase {
         }
     }
 
+    func testRoundedDashedAndDottedBordersPaintCornerArcs() throws {
+        let document = HTMLParser.parse("<div></div>")
+        let white: [UInt8] = [255, 255, 255, 255]
+        let blue: [UInt8] = [0, 0, 255, 255]
+        let red: [UInt8] = [255, 0, 0, 255]
+        let viewport = CGSize(width: 80, height: 80)
+
+        let dashedCSS = """
+            body { margin: 0 }
+            div { box-sizing: border-box; width: 80px; height: 80px;
+                  border: 4px dashed #0000ff; border-radius: 24px }
+            """
+        let dottedCSS = """
+            body { margin: 0 }
+            div { box-sizing: border-box; width: 80px; height: 80px;
+                  border: 4px dotted #ff0000; border-radius: 24px }
+            """
+        let circleCSS = """
+            body { margin: 0 }
+            div { box-sizing: border-box; width: 64px; height: 64px;
+                  border: 4px dotted #ff0000; border-radius: 50% }
+            """
+
+        // Sample arc pixels around the top-left corner centerline.
+        func cornerSamples(_ image: CGImage, center: CGFloat, radius: CGFloat) -> [[UInt8]] {
+            (1...19).map { step in
+                let t = (Double(step) / 20.0) * (.pi / 2)
+                let x = Int((center - radius * sin(t)).rounded())
+                let y = Int((center - radius * cos(t)).rounded())
+                return pixel(image, x: x, y: y)
+            }
+        }
+
+        let dashedList = LayoutEngine.render(document, css: dashedCSS, viewport: viewport, scale: 1)
+            .displayList
+        let groupCount = dashedList.commands.filter {
+            if case .group = $0 { return true }
+            return false
+        }.count
+        XCTAssertGreaterThanOrEqual(groupCount, 4)
+
+        let dottedList = LayoutEngine.render(document, css: dottedCSS, viewport: viewport, scale: 1)
+            .displayList
+        let dotFillCount = dottedList.commands.filter {
+            if case .fill(_, _, let radii) = $0, radii != .zero { return true }
+            return false
+        }.count
+        XCTAssertGreaterThan(dotFillCount, 8)
+
+        let circleList = LayoutEngine.render(
+            document,
+            css: circleCSS,
+            viewport: CGSize(width: 64, height: 64),
+            scale: 1
+        ).displayList
+
+        for (list, ink, center, radius) in [
+            (dashedList, blue, CGFloat(24), CGFloat(22)),
+            (dottedList, red, CGFloat(24), CGFloat(22)),
+            (circleList, red, CGFloat(32), CGFloat(30)),
+        ] {
+            func check(_ image: CGImage) {
+                let samples = cornerSamples(image, center: center, radius: radius)
+                let hasInk = samples.contains { $0[0] == ink[0] && $0[1] == ink[1] && $0[2] == ink[2] }
+                let hasGap = samples.contains(white)
+                XCTAssertTrue(hasInk, "expected ink along rounded corner arc")
+                XCTAssertTrue(hasGap, "expected gaps along rounded corner arc")
+                XCTAssertEqual(pixel(image, x: Int(center), y: Int(center)), white)
+            }
+            check(try SoftwareRenderer.render(list, scale: 1))
+            if MTLCreateSystemDefaultDevice() != nil {
+                check(try MetalRenderer().render(list, scale: 1))
+            }
+        }
+    }
+
     func testMetalCompositorRendersAnInsideStroke() throws {
         try requireMetal()
         let list = DisplayList(
@@ -2197,6 +2890,88 @@ final class RendererTests: XCTestCase {
         }
     }
 
+    func testImageSetSelectsByResolutionTypeGradientAndScalesIntrinsicSize() throws {
+        func solidImage(width: Int, height: Int, r: UInt8, g: UInt8, b: UInt8) throws -> CGImage {
+            var pixels = [UInt8](repeating: 0, count: width * height * 4)
+            for i in stride(from: 0, to: pixels.count, by: 4) {
+                pixels[i] = r
+                pixels[i + 1] = g
+                pixels[i + 2] = b
+                pixels[i + 3] = 255
+            }
+            let data = Data(pixels)
+            let provider = try XCTUnwrap(CGDataProvider(data: data as CFData))
+            return try XCTUnwrap(
+                CGImage(
+                    width: width,
+                    height: height,
+                    bitsPerComponent: 8,
+                    bitsPerPixel: 32,
+                    bytesPerRow: width * 4,
+                    space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                    provider: provider,
+                    decode: nil,
+                    shouldInterpolate: false,
+                    intent: .defaultIntent
+                )
+            )
+        }
+
+        let red16 = try solidImage(width: 16, height: 16, r: 255, g: 0, b: 0)
+        let blue32 = try solidImage(width: 32, height: 32, r: 0, g: 0, b: 255)
+        let green32 = try solidImage(width: 32, height: 32, r: 0, g: 255, b: 0)
+        let images = ["low.png": red16, "high.png": blue32, "skip.jxl": green32]
+        let doc = HTMLParser.parse("<div></div>")
+        let viewport = CGSize(width: 40, height: 40)
+
+        let css = """
+            body { margin: 0 }
+            div { width: 40px; height: 40px; background-repeat: no-repeat;
+                  background-image: image-set("low.png" 1x, "skip.jxl" 2x type("image/jxl"), url(high.png) 2x type("image/png")) }
+            """
+        // At 1x, selects low.png (red, 16x16 CSS px).
+        let list1x = LayoutEngine.render(doc, css: css, viewport: viewport, images: images, scale: 1)
+            .displayList
+        // At 2x, skips unsupported image/jxl and selects high.png (blue, 32x32 bitmap -> 16x16 CSS px).
+        let list2x = LayoutEngine.render(doc, css: css, viewport: viewport, images: images, scale: 2)
+            .displayList
+
+        for (list, expected, scale) in [
+            (list1x, [UInt8(255), 0, 0, 255], 1.0),
+            (list2x, [UInt8(0), 0, 255, 255], 2.0),
+        ] {
+            func check(_ image: CGImage) {
+                XCTAssertEqual(pixel(image, x: Int(8 * scale), y: Int(8 * scale)), expected)
+                // Outside the 16x16 CSS px scaled image remains white.
+                XCTAssertEqual(pixel(image, x: Int(24 * scale), y: Int(8 * scale)), [255, 255, 255, 255])
+            }
+            check(try SoftwareRenderer.render(list, scale: scale))
+            if MTLCreateSystemDefaultDevice() != nil {
+                check(try MetalRenderer().render(list, scale: scale))
+            }
+        }
+
+        // Gradient candidate inside image-set().
+        let gradCSS = """
+            body { margin: 0 }
+            div { width: 20px; height: 20px;
+                  background-image: image-set(linear-gradient(#ff0000, #ff0000) 1x, linear-gradient(#0000ff, #0000ff) 2x) }
+            """
+        let grad1x = LayoutEngine.render(doc, css: gradCSS, viewport: CGSize(width: 20, height: 20), scale: 1)
+            .displayList
+        let grad2x = LayoutEngine.render(doc, css: gradCSS, viewport: CGSize(width: 20, height: 20), scale: 2)
+            .displayList
+        XCTAssertEqual(pixel(try SoftwareRenderer.render(grad1x, scale: 1), x: 10, y: 10), [255, 0, 0, 255])
+        XCTAssertEqual(pixel(try SoftwareRenderer.render(grad2x, scale: 2), x: 20, y: 20), [0, 0, 255, 255])
+        if MTLCreateSystemDefaultDevice() != nil {
+            XCTAssertEqual(
+                pixel(try MetalRenderer().render(grad2x, scale: 2), x: 20, y: 20),
+                [0, 0, 255, 255]
+            )
+        }
+    }
+
     private func requireMetal() throws {
         try XCTSkipIf(MTLCreateSystemDefaultDevice() == nil, "This macOS host has no Metal device.")
     }
@@ -2217,6 +2992,103 @@ final class RendererTests: XCTestCase {
             count += (Int(rect.minX)..<Int(rect.maxX)).reduce(into: 0) { rowCount, x in
                 if bytes[(y * image.width + x) * 4 + 3] > 0 { rowCount += 1 }
             }
+        }
+    }
+
+    func testTextStrokeAndPaintOrderMatchInBothRenderers() throws {
+        let document = HTMLParser.parse(
+            """
+            <!doctype html>
+            <body>
+              <div id="default">H</div>
+              <div id="under">H</div>
+              <div id="hollow">H</div>
+              <div id="shadow">H</div>
+            </body>
+            """
+        )
+        let list = LayoutEngine.render(
+            document,
+            css: """
+                body { margin: 0; background: white; font: bold 48px Helvetica; }
+                div { height: 60px; line-height: 60px; padding-left: 12px; }
+                #default { color: rgb(255, 0, 0); -webkit-text-stroke: 6px rgb(0, 0, 255); }
+                #under { color: rgb(255, 0, 0); -webkit-text-stroke: 6px rgb(0, 0, 255); paint-order: stroke fill; }
+                #hollow { -webkit-text-fill-color: transparent; -webkit-text-stroke: 4px rgb(0, 128, 0); }
+                #shadow { color: rgb(255, 0, 0); -webkit-text-stroke: 4px rgb(0, 0, 255); text-shadow: 4px 4px 0 rgb(0, 0, 0); }
+                """,
+            viewport: CGSize(width: 100, height: 240)
+        ).displayList
+
+        func counts(in image: CGImage, yRange: Range<Int>, predicate: ([UInt8]) -> Bool) -> Int {
+            let bytes = rgbaBytes(image)
+            var total = 0
+            for y in yRange {
+                for x in 0..<image.width {
+                    let i = (y * image.width + x) * 4
+                    if predicate([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]) { total += 1 }
+                }
+            }
+            return total
+        }
+
+        func check(_ image: CGImage, scale: Int) {
+            let isRed: ([UInt8]) -> Bool = { $0[0] > 180 && $0[2] < 80 }
+            let isBlue: ([UInt8]) -> Bool = { $0[2] > 180 && $0[0] < 80 }
+            let isGreen: ([UInt8]) -> Bool = { $0[1] > 80 && $0[0] < 60 && $0[2] < 60 }
+
+            let defaultRed = counts(in: image, yRange: 0..<(60 * scale), predicate: isRed)
+            let defaultBlue = counts(in: image, yRange: 0..<(60 * scale), predicate: isBlue)
+            let underRed = counts(in: image, yRange: (60 * scale)..<(120 * scale), predicate: isRed)
+            let underBlue = counts(in: image, yRange: (60 * scale)..<(120 * scale), predicate: isBlue)
+            let hollowRed = counts(in: image, yRange: (120 * scale)..<(180 * scale), predicate: isRed)
+            let hollowGreen = counts(in: image, yRange: (120 * scale)..<(180 * scale), predicate: isGreen)
+            let shadowBlue = counts(in: image, yRange: (180 * scale)..<(240 * scale), predicate: isBlue)
+            let shadowDark = counts(
+                in: image,
+                yRange: (180 * scale)..<(240 * scale),
+                predicate: { $0[0] < 40 && $0[1] < 40 && $0[2] < 40 }
+            )
+
+            // `paint-order: stroke fill` preserves more red fill and hides the inner blue stroke half.
+            XCTAssertGreaterThan(defaultBlue, 0)
+            XCTAssertGreaterThan(underBlue, 0)
+            XCTAssertGreaterThan(underRed, defaultRed)
+            XCTAssertGreaterThan(defaultBlue, underBlue)
+
+            // Transparent fill leaves only the green stroke.
+            XCTAssertEqual(hollowRed, 0)
+            XCTAssertGreaterThan(hollowGreen, 0)
+
+            // text-shadow renders alongside stroked text.
+            XCTAssertGreaterThan(shadowBlue, 0)
+            XCTAssertGreaterThan(shadowDark, 0)
+        }
+
+        try requireMetal()
+        for scale in [1.0, 2.0] {
+            let software = try SoftwareRenderer.render(list, scale: scale)
+            let metal = try MetalRenderer().render(list, scale: scale)
+            check(software, scale: Int(scale))
+            check(metal, scale: Int(scale))
+            let swBytes = rgbaBytes(software)
+            let mtBytes = rgbaBytes(metal)
+            XCTAssertEqual(mtBytes.count, swBytes.count)
+            var maxDiff = 0
+            var firstDiff = ""
+            for i in stride(from: 0, to: swBytes.count, by: 4) {
+                for c in 0..<4 {
+                    let diff = abs(Int(mtBytes[i + c]) - Int(swBytes[i + c]))
+                    if diff > maxDiff {
+                        maxDiff = diff
+                        let px = (i / 4) % software.width
+                        let py = (i / 4) / software.width
+                        firstDiff =
+                            "scale=\(scale) px=(\(px),\(py)) sw=\(Array(swBytes[i..<i+4])) mt=\(Array(mtBytes[i..<i+4]))"
+                    }
+                }
+            }
+            XCTAssertLessThanOrEqual(maxDiff, 1, firstDiff)
         }
     }
 }

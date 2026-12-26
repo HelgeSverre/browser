@@ -3,10 +3,41 @@ import CoreText
 import DOM
 import Foundation
 
+/// Minimum character counts for automatic hyphenation (CSS Text 4 §5.3).
+struct HyphenateLimitChars: Equatable {
+    let word: Int
+    let before: Int
+    let after: Int
+
+    static let auto = Self(word: 5, before: 2, after: 2)
+
+    init(_ value: String) {
+        let tokens = value.split(whereSeparator: \.isWhitespace)
+        guard !tokens.isEmpty, tokens.count <= 3 else {
+            self = .auto
+            return
+        }
+        func parse(_ token: Substring, fallback: Int) -> Int {
+            if token.lowercased() == "auto" { return fallback }
+            guard let number = Int(token), number >= 1 else { return fallback }
+            return number
+        }
+        let word = parse(tokens[0], fallback: 5)
+        let before = tokens.count >= 2 ? parse(tokens[1], fallback: 2) : 2
+        let after = tokens.count == 3 ? parse(tokens[2], fallback: 2) : before
+        self.init(word: word, before: before, after: after)
+    }
+
+    private init(word: Int, before: Int, after: Int) {
+        self.word = word
+        self.before = before
+        self.after = after
+    }
+}
+
 /// The soft wrap opportunities inside a text (CSS Text §5). Unicode's line breaking
 /// rules supply them, and `word-break`, `line-break` and `hyphens` add or remove some.
 struct LineBreakRules: Equatable {
-    private enum WordBreak { case normal, breakAll, keepAll }
     private enum Strictness: String { case normal, loose, strict }
 
     private let wraps: Bool
@@ -14,6 +45,9 @@ struct LineBreakRules: Equatable {
     private let breaksSpaces: Bool
     private let breaksAnywhere: Bool
     private let hyphenates: Bool
+    private let hyphenatesAuto: Bool
+    private let hyphenLanguage: String?
+    private let hyphenLimit: HyphenateLimitChars
     private let wordBreak: WordBreak
     private let strictness: Strictness
     /// CSS Text §5.3 relaxes more punctuation in Chinese and Japanese text.
@@ -25,22 +59,26 @@ struct LineBreakRules: Equatable {
         guard wraps else {
             breaksAnywhere = false
             hyphenates = false
+            hyphenatesAuto = false
+            hyphenLanguage = nil
+            hyphenLimit = .auto
             wordBreak = .normal
             strictness = .normal
             isChineseOrJapanese = false
             return
         }
-        switch box["word-break"] {
-        case "break-all": wordBreak = .breakAll
-        case "keep-all": wordBreak = .keepAll
-        default: wordBreak = .normal
-        }
+        let rawWordBreak = box.wordBreakKind
+        wordBreak = (rawWordBreak == .breakAll || rawWordBreak == .keepAll) ? rawWordBreak : .normal
         let lineBreak = box["line-break"]
         breaksAnywhere = lineBreak == "anywhere"
-        hyphenates = box.hyphenatesAtSoftHyphens
+        let explicitHyphens = box["hyphens"]
+        hyphenates = explicitHyphens != "none" && !breaksAnywhere
+        let language = box.node.elementAncestors.first.flatMap(contentLanguage)
+        hyphenatesAuto = explicitHyphens == "auto" && !breaksAnywhere && !(language?.isEmpty ?? true)
+        hyphenLanguage = hyphenatesAuto ? language : nil
+        hyphenLimit = hyphenatesAuto ? HyphenateLimitChars(box["hyphenate-limit-chars"]) : .auto
         if let explicit = Strictness(rawValue: lineBreak) {
             strictness = explicit
-            let language = box.node.elementAncestors.first.flatMap(contentLanguage)
             let primary = language?.prefix { $0 != "-" }
             isChineseOrJapanese = explicit != .strict && (primary == "ja" || primary == "zh")
         } else {
@@ -49,11 +87,18 @@ struct LineBreakRules: Equatable {
         }
     }
 
-    /// The UTF-8 offsets inside the text where a line can end, in ascending order.
-    func opportunities(in text: String) -> [Int] {
-        guard wraps else { return [] }
-        if breaksAnywhere { return text.characterBoundaries(in: 0..<text.utf8.count) }
-        if wordBreak != .breakAll, Self.isUnbreakable(text) { return [] }
+    /// The UTF-8 offsets inside the text where a line can end, in ascending order,
+    /// along with the subset of those offsets introduced by automatic hyphenation.
+    func opportunities(in text: String, includeAutoHyphens: Bool = true) -> (
+        breaks: [Int], autoHyphens: [Int]
+    ) {
+        guard wraps else { return ([], []) }
+        if breaksAnywhere { return (text.characterBoundaries(in: 0..<text.utf8.count), []) }
+        if wordBreak != .breakAll, Self.isUnbreakable(text) {
+            guard includeAutoHyphens, hyphenatesAuto else { return ([], []) }
+            let auto = autoHyphenOffsets(in: text)
+            return (auto, auto)
+        }
         let scalars = Array(text.unicodeScalars)
         var allowed = boundaries(of: scalars.map(resolvingPunctuation))
         for index in scalars.indices where allowed[index] {
@@ -90,6 +135,116 @@ struct LineBreakRules: Equatable {
             if allowed[index] { result.append(offset) }
             offset += scalar.utf8.count
         }
+        guard includeAutoHyphens, hyphenatesAuto else { return (result, []) }
+        let auto = autoHyphenOffsets(in: text)
+        guard !auto.isEmpty else { return (result, []) }
+        return Self.merge(result, withAutoHyphens: auto)
+    }
+
+    private static func merge(_ regular: [Int], withAutoHyphens auto: [Int]) -> ([Int], [Int]) {
+        if regular.isEmpty { return (auto, auto) }
+        var combined: [Int] = []
+        var autoOnly: [Int] = []
+        combined.reserveCapacity(regular.count + auto.count)
+        var i = 0
+        var j = 0
+        while i < regular.count && j < auto.count {
+            if regular[i] < auto[j] {
+                combined.append(regular[i])
+                i += 1
+            } else if auto[j] < regular[i] {
+                combined.append(auto[j])
+                autoOnly.append(auto[j])
+                j += 1
+            } else {
+                combined.append(regular[i])
+                i += 1
+                j += 1
+            }
+        }
+        while i < regular.count {
+            combined.append(regular[i])
+            i += 1
+        }
+        while j < auto.count {
+            combined.append(auto[j])
+            autoOnly.append(auto[j])
+            j += 1
+        }
+        return (combined, autoOnly)
+    }
+
+    /// Computes automatic hyphenation break offsets (UTF-8) using CoreFoundation
+    /// for each maximal alphabetic word run in `text`.
+    private func autoHyphenOffsets(in text: String) -> [Int] {
+        guard hyphenatesAuto, wordBreak != .breakAll, let language = hyphenLanguage else { return [] }
+        // CSS Text 4 §5.4: soft hyphens take precedence within a word.
+        if text.utf8.contains(0xC2), text.contains("\u{AD}") { return [] }
+        let locale = Locale(identifier: language) as CFLocale
+        guard CFStringIsHyphenationAvailableForLocale(locale) else { return [] }
+        let cfText = text as CFString
+        let characters = Array(text)
+        var utf16Offsets: [Int] = []
+        var utf8Offsets: [Int] = []
+        utf16Offsets.reserveCapacity(characters.count + 1)
+        utf8Offsets.reserveCapacity(characters.count + 1)
+        var u16 = 0
+        var u8 = 0
+        for character in characters {
+            utf16Offsets.append(u16)
+            utf8Offsets.append(u8)
+            u16 += character.utf16.count
+            u8 += character.utf8.count
+        }
+        utf16Offsets.append(u16)
+        utf8Offsets.append(u8)
+
+        var result: [Int] = []
+        var start = 0
+        while start < characters.count {
+            guard characters[start].unicodeScalars.first?.properties.isAlphabetic == true else {
+                start += 1
+                continue
+            }
+            var end = start + 1
+            while end < characters.count,
+                characters[end].unicodeScalars.first.map({
+                    $0.properties.isAlphabetic || $0.isMark
+                }) == true
+            {
+                end += 1
+            }
+            let wordLength = end - start
+            if wordLength >= hyphenLimit.word {
+                let rangeStart = utf16Offsets[start]
+                let rangeEnd = utf16Offsets[end]
+                let wordRange = CFRangeMake(rangeStart, rangeEnd - rangeStart)
+                var found: [Int] = []
+                var cursor = rangeEnd
+                var charCursor = end
+                while cursor > rangeStart {
+                    let loc = CFStringGetHyphenationLocationBeforeIndex(
+                        cfText,
+                        cursor,
+                        wordRange,
+                        0,
+                        locale,
+                        nil
+                    )
+                    if loc == kCFNotFound || loc <= rangeStart { break }
+                    cursor = loc
+                    while charCursor > start, utf16Offsets[charCursor] > loc { charCursor -= 1 }
+                    guard utf16Offsets[charCursor] == loc else { continue }
+                    let before = charCursor - start
+                    let after = end - charCursor
+                    if before >= hyphenLimit.before && after >= hyphenLimit.after {
+                        found.append(utf8Offsets[charCursor])
+                    }
+                }
+                result.append(contentsOf: found.reversed())
+            }
+            start = end
+        }
         return result
     }
 
@@ -98,7 +253,8 @@ struct LineBreakRules: Equatable {
     func allowsBreak(between left: String, and right: String) -> Bool {
         let context = 16
         let start = String(left.suffix(context))
-        return opportunities(in: start + String(right.prefix(context))).contains(start.utf8.count)
+        return opportunities(in: start + String(right.prefix(context)), includeAutoHyphens: false).breaks
+            .contains(start.utf8.count)
     }
 
     /// Reject the common words of alphabetic scripts without segmenting them.

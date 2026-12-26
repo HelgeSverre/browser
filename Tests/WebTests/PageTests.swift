@@ -893,6 +893,81 @@ import Web
         #expect(result.frames[ObjectIdentifier(inner)]?.size == CGSize(width: 55, height: 45))
     }
 
+    @Test func scrollAnchoringPreservesPositionAcrossRelayout() async throws {
+        let session = BrowserSession()
+        let viewport = CGSize(width: 320, height: 200)
+        let page = Page(
+            html: """
+                <style>
+                  body { margin: 0; }
+                  #top { height: 200px; }
+                  #anchor { height: 100px; }
+                  #tail { height: 500px; }
+                </style>
+                <div id="top"></div>
+                <div id="anchor"></div>
+                <div id="tail"></div>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+
+        func currentScroll() async throws -> String {
+            _ = try await page.evaluateConsole(
+                "document.title = String(window.scrollY)",
+                in: page.console,
+                session: session
+            )
+            return page.title
+        }
+
+        // At scroll == 0, growing content above does not shift scroll.
+        _ = page.layout(viewport: viewport, scroll: 0)
+        _ = try await page.evaluateConsole(
+            "document.getElementById('top').style.height = '260px'",
+            in: page.console,
+            session: session
+        )
+        _ = page.layout(viewport: viewport)
+        #expect(try await currentScroll() == "0")
+
+        // Scroll down to 280 so #anchor (now at 260..360) is the anchor.
+        _ = page.layout(viewport: viewport, scroll: 280)
+        #expect(try await currentScroll() == "280")
+
+        // Insert a 90px element above #anchor; relayout shifts scroll to 370.
+        _ = try await page.evaluateConsole(
+            "const el = document.createElement('div'); el.style.height = '90px'; document.body.prepend(el);",
+            in: page.console,
+            session: session
+        )
+        _ = page.layout(viewport: viewport)
+        #expect(try await currentScroll() == "370")
+
+        // Explicit scroll skips anchoring and resets the anchor at the explicit offset.
+        _ = page.layout(viewport: viewport, scroll: 200)
+        #expect(try await currentScroll() == "200")
+
+        // overflow-anchor: none on body suppresses adjustment across relayout.
+        _ = try await page.evaluateConsole(
+            """
+            document.body.style.overflowAnchor = 'none';
+            const el2 = document.createElement('div');
+            el2.style.height = '50px';
+            document.body.prepend(el2);
+            """,
+            in: page.console,
+            session: session
+        )
+        _ = page.layout(viewport: viewport)
+        #expect(try await currentScroll() == "200")
+
+        // A second relayout with overflow-anchor: none (scrollAnchor is now nil) still preserves scroll.
+        _ = page.layout(viewport: viewport)
+        #expect(try await currentScroll() == "200")
+    }
+
     @Test func cssEscapeSerializesIdentifiersForSelectors() async throws {
         let page = Page(
             html: """
@@ -1188,6 +1263,71 @@ import Web
         #expect(page.title == "rgb(0, 0, 255)|rgb(255, 0, 0)/2|rgb(0, 128, 0)/green|rgb(0, 0, 255)|1")
     }
 
+    @Test func getComputedStyleResolvesContainerQueriesAndUnits() async throws {
+        let page = Page(
+            html: """
+                <style>
+                  .box {
+                    container-type: size;
+                    width: 300px;
+                    height: 200px;
+                    --theme: dark;
+                  }
+                  .box::before { content: "x"; color: rgb(0, 0, 0); }
+                  .child {
+                    color: rgb(1, 2, 3);
+                    font-size: 10cqw;
+                    line-height: 10cqh;
+                    padding-left: 10cqi;
+                    padding-top: 10cqb;
+                    border-top-left-radius: 10cqmin;
+                    letter-spacing: 10cqmax;
+                  }
+                  .hidden { display: none; color: rgb(1, 2, 3); font-size: 10cqw; }
+                  @container (min-width: 200px) {
+                    .child, .hidden { color: rgb(10, 20, 30); }
+                    .box::before { color: rgb(50, 60, 70); }
+                  }
+                  @container style(--theme: dark) {
+                    .child { background-color: rgb(4, 5, 6); }
+                  }
+                  @container style(--theme: light) {
+                    .child { background-color: rgb(7, 8, 9); }
+                  }
+                </style>
+                <div class="box"><div class="child">a</div><div class="hidden">b</div></div>
+                <script>
+                  const box = document.querySelector('.box');
+                  const child = document.querySelector('.child');
+                  const hidden = document.querySelector('.hidden');
+                  const before = getComputedStyle(box, '::before');
+                  const cs = getComputedStyle(child);
+                  const hs = getComputedStyle(hidden);
+                  const initial = [
+                    cs.color, cs.backgroundColor, cs.fontSize, cs.lineHeight,
+                    cs.paddingLeft, cs.paddingTop, cs.borderTopLeftRadius, cs.letterSpacing,
+                    before.color, hs.color, hs.fontSize
+                  ].join(',');
+                  box.style.width = '120px';
+                  box.style.setProperty('--theme', 'light');
+                  const resized = [cs.color, cs.backgroundColor, cs.fontSize, before.color, hs.color].join(',');
+                  document.title = initial + '|' + resized;
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(
+            session: BrowserSession(),
+            viewport: .init(size: CGSize(width: 600, height: 400))
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title
+                == "rgb(10, 20, 30),rgb(4, 5, 6),30px,20px,30px,20px,20px,30px,rgb(50, 60, 70),rgb(10, 20, 30),30px"
+                + "|rgb(1, 2, 3),rgb(7, 8, 9),12px,rgb(0, 0, 0),rgb(1, 2, 3)"
+        )
+    }
+
     @Test func onlyTheActiveDocumentStartsVisible() async throws {
         let page = Page(
             html: """
@@ -1332,6 +1472,67 @@ import Web
         page.updateScreen(ScreenMetrics(size: CGSize(width: 400, height: 680), angle: -90))
         _ = try await page.runDueTask(session: session)
         #expect(page.title == rotated + "/screen:400/screen:400/portrait-secondary:270")
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func deviceMediaFeaturesFollowScreenSizeAcrossStyleAndMatchMedia() async throws {
+        let page = Page(
+            html: """
+                <style>
+                  body { margin: 0; color: rgb(0, 0, 0); }
+                  @media (device-width: 1200px) and (device-height: 800px) {
+                    body { color: rgb(1, 2, 3); }
+                  }
+                  @media (device-aspect-ratio: 4/3) {
+                    body { color: rgb(4, 5, 6); }
+                  }
+                </style>
+                <body>
+                <script>
+                  const events = [];
+                  const qWide = matchMedia('(min-device-width: 1000px)');
+                  const qRatio = matchMedia('(device-aspect-ratio: 4/3)');
+                  qWide.addEventListener('change', e => events.push('w:' + e.matches));
+                  qRatio.addEventListener('change', e => events.push('r:' + e.matches));
+                  window.report = () => [
+                    getComputedStyle(document.body).color,
+                    matchMedia('(device-width: 1200px)').matches,
+                    matchMedia('(width: 400px)').matches,
+                    qWide.matches,
+                    qRatio.matches,
+                    events.join(',')
+                  ].join('|');
+                </script>
+                </body>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        let session = BrowserSession()
+        try await page.prepare(
+            session: session,
+            viewport: .init(size: CGSize(width: 400, height: 600)),
+            screen: ScreenMetrics(size: CGSize(width: 1200, height: 800))
+        )
+        let before = try await page.automationEvaluate(
+            expression: "report()",
+            awaitPromise: false,
+            returnByValue: true,
+            session: session,
+            timeout: .seconds(5)
+        )
+        #expect(before.result.value == .string("rgb(1, 2, 3)|true|true|true|false|"))
+
+        // Changing screen size updates @media and fires matchMedia change events even with unchanged viewport.
+        page.updateScreen(ScreenMetrics(size: CGSize(width: 800, height: 600)))
+        while try await page.runDueTask(session: session) != nil {}
+        let after = try await page.automationEvaluate(
+            expression: "report()",
+            awaitPromise: false,
+            returnByValue: true,
+            session: session,
+            timeout: .seconds(5)
+        )
+        #expect(after.result.value == .string("rgb(4, 5, 6)|false|true|false|true|w:false,r:true"))
         #expect(page.diagnostics.isEmpty)
     }
 
@@ -2661,7 +2862,7 @@ import Web
         #expect(page.images["./icon).png"]?.bitmap === original.bitmap)
         #expect(
             result.displayList.commands.contains { command in
-                if case .tile(let tile, _, _) = command { return tile.width == 1 }
+                if case .tile(let tile, _, _, _) = command { return tile.width == 1 }
                 return false
             }
         )
@@ -3184,7 +3385,7 @@ import Web
         #expect(layout.frames[ObjectIdentifier(image)]?.size == natural)
         #expect(
             layout.displayList.commands.contains {
-                if case .tile(_, _, let pattern) = $0 { return pattern.size == natural }
+                if case .tile(_, _, let pattern, _) = $0 { return pattern.size == natural }
                 return false
             }
         )
@@ -3293,7 +3494,7 @@ import Web
             #expect(
                 result.displayList.commands.contains { command in
                     switch command {
-                    case .image(_, let rect, _), .tile(_, let rect, _): return rect.origin == frame.origin
+                    case .image(_, let rect, _), .tile(_, let rect, _, _): return rect.origin == frame.origin
                     default: return false
                     }
                 }
@@ -3555,6 +3756,292 @@ import Web
         #expect(iframe.parent?.remove(iframe) == true)
         _ = page.layout(viewport: viewport)
         #expect(try await page.runDueTask(session: BrowserSession(), input: up) == nil)
+    }
+
+    @Test func exifImageOrientationAppliesByDefaultAndHonorsNone() async throws {
+        func syntheticTIFF(orientation: Int) throws -> String {
+            // 4x2 RGBA image: top-left pixel (0, 0) is red; rest is blue.
+            var pixels = [UInt8](repeating: 0, count: 4 * 2 * 4)
+            for y in 0..<2 {
+                for x in 0..<4 {
+                    let i = (y * 4 + x) * 4
+                    pixels[i] = (x == 0 && y == 0) ? 255 : 0
+                    pixels[i + 2] = (x == 0 && y == 0) ? 0 : 255
+                    pixels[i + 3] = 255
+                }
+            }
+            let colorSpace = CGColorSpaceCreateDeviceRGB()
+            let bitmap = try #require(
+                pixels.withUnsafeMutableBytes { buffer in
+                    CGContext(
+                        data: buffer.baseAddress,
+                        width: 4,
+                        height: 2,
+                        bitsPerComponent: 8,
+                        bytesPerRow: 16,
+                        space: colorSpace,
+                        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                    )?.makeImage()
+                }
+            )
+            let data = NSMutableData()
+            let destination = try #require(
+                CGImageDestinationCreateWithData(data, "public.tiff" as CFString, 1, nil)
+            )
+            CGImageDestinationAddImage(
+                destination,
+                bitmap,
+                [kCGImagePropertyOrientation: orientation] as CFDictionary
+            )
+            try #require(CGImageDestinationFinalize(destination))
+            return "data:image/tiff;base64," + (data as Data).base64EncodedString()
+        }
+
+        func pixelRGB(_ image: CGImage, x: Int, y: Int) throws -> (UInt8, UInt8, UInt8) {
+            var pixel = [UInt8](repeating: 0, count: 4)
+            let context = try #require(
+                pixel.withUnsafeMutableBytes { buffer in
+                    CGContext(
+                        data: buffer.baseAddress,
+                        width: 1,
+                        height: 1,
+                        bitsPerComponent: 8,
+                        bytesPerRow: 4,
+                        space: CGColorSpaceCreateDeviceRGB(),
+                        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                    )
+                }
+            )
+            context.interpolationQuality = .none
+            context.draw(
+                image,
+                in: CGRect(x: -x, y: -(image.height - 1 - y), width: image.width, height: image.height)
+            )
+            return (pixel[0], pixel[1], pixel[2])
+        }
+
+        let rotatedURL = try syntheticTIFF(orientation: 6)  // 90 deg CW: 4x2 -> 2x4, red moves to (1, 0)
+        let flippedURL = try syntheticTIFF(orientation: 2)  // flip X: 4x2 -> 4x2, red moves to (3, 0)
+
+        let page = Page(
+            html: """
+                <style>
+                  body { margin: 0; }
+                  img { display: block; }
+                  #raw { image-orientation: none; }
+                  #bg-default { width: 20px; height: 20px; background: url("\(rotatedURL)") no-repeat; }
+                  #bg-raw { width: 20px; height: 20px; image-orientation: none; background: url("\(rotatedURL)") no-repeat; }
+                </style>
+                <img id="rot" src="\(rotatedURL)">
+                <img id="raw" src="\(rotatedURL)">
+                <img id="flip" src="\(flippedURL)">
+                <div id="bg-default"></div>
+                <div id="bg-raw"></div>
+                <script>
+                  window.report = () => {
+                    const rot = document.getElementById("rot");
+                    const raw = document.getElementById("raw");
+                    const flip = document.getElementById("flip");
+                    return [
+                      CSS.supports("image-orientation", "from-image"),
+                      CSS.supports("image-orientation", "none"),
+                      CSS.supports("image-orientation", "90deg"),
+                      rot.naturalWidth + "x" + rot.naturalHeight,
+                      rot.getBoundingClientRect().width + "x" + rot.getBoundingClientRect().height,
+                      raw.getBoundingClientRect().width + "x" + raw.getBoundingClientRect().height,
+                      flip.naturalWidth + "x" + flip.naturalHeight
+                    ].join("|");
+                  };
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        let session = BrowserSession()
+        try await page.prepare(session: session, viewport: .init(size: CGSize(width: 200, height: 200)))
+        let report = try await page.automationEvaluate(
+            expression: "report()",
+            awaitPromise: false,
+            returnByValue: true,
+            session: session,
+            timeout: .seconds(5)
+        )
+        #expect(report.result.value == .string("true|true|false|2x4|2x4|4x2|4x2"))
+
+        let displayList = page.layout(viewport: CGSize(width: 200, height: 200)).displayList
+        let images = displayList.commands.compactMap { command -> (CGImage, CGRect)? in
+            if case .image(let bitmap, let rect, _) = command { return (bitmap, rect) }
+            return nil
+        }
+        // Order: rot (2x4), raw (4x2), flip (4x2), bg-default (2x4), bg-raw (4x2)
+        try #require(images.count == 5)
+        #expect(images[0].1.size == CGSize(width: 2, height: 4))
+        #expect(images[1].1.size == CGSize(width: 4, height: 2))
+        #expect(images[2].1.size == CGSize(width: 4, height: 2))
+        #expect(images[3].1.size == CGSize(width: 2, height: 4))
+        #expect(images[4].1.size == CGSize(width: 4, height: 2))
+        #expect(try pixelRGB(images[0].0, x: 1, y: 0).0 > 200)  // rotated red at top-right
+        #expect(try pixelRGB(images[1].0, x: 0, y: 0).0 > 200)  // raw red stays at top-left
+        #expect(try pixelRGB(images[2].0, x: 3, y: 0).0 > 200)  // flipped red at top-right
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func cssRegisterPropertyValidatesDefinitionsAndUpdatesComputedStyles() async throws {
+        let page = Page(
+            html: """
+                <style>
+                  @property --accent { syntax: "<color>"; inherits: true; initial-value: rgb(1, 2, 3); }
+                  #parent { --accent: rgb(10, 20, 30); --len: 12px; --uni: raw-value; }
+                  #bad { --len: not-a-length; }
+                </style>
+                <div id="parent"><div id="child"></div></div>
+                <div id="bad"></div>
+                <script>
+                  function errorName(fn) {
+                    try { fn(); return "ok"; } catch (e) { return e.name; }
+                  }
+                  const parent = document.getElementById("parent");
+                  const child = document.getElementById("child");
+                  const bad = document.getElementById("bad");
+
+                  // Read before registration to confirm style invalidation after registration.
+                  const beforeAccent = getComputedStyle(child).getPropertyValue("--accent");
+
+                  CSS.registerProperty({
+                    name: "--accent",
+                    syntax: "<color>",
+                    inherits: false,
+                    initialValue: "rgb(4, 5, 6)"
+                  });
+                  CSS.registerProperty({
+                    name: "--len",
+                    syntax: "<length>",
+                    inherits: true,
+                    initialValue: "20px"
+                  });
+                  CSS.registerProperty({
+                    name: "--uni",
+                    inherits: false
+                  });
+                  CSS.registerProperty({
+                    name: "--uni-init",
+                    syntax: "*",
+                    inherits: true,
+                    initialValue: "10px solid"
+                  });
+
+                  window.report = () => [
+                    beforeAccent,
+                    getComputedStyle(parent).getPropertyValue("--accent"),
+                    getComputedStyle(child).getPropertyValue("--accent"),
+                    getComputedStyle(child).getPropertyValue("--len"),
+                    getComputedStyle(bad).getPropertyValue("--len"),
+                    getComputedStyle(parent).getPropertyValue("--uni"),
+                    getComputedStyle(child).getPropertyValue("--uni"),
+                    getComputedStyle(child).getPropertyValue("--uni-init"),
+                  ].join("|");
+
+                  window.errors = [
+                    errorName(() => CSS.registerProperty()),
+                    errorName(() => CSS.registerProperty(null)),
+                    errorName(() => CSS.registerProperty({ inherits: false })),
+                    errorName(() => CSS.registerProperty({ name: "--a" })),
+                    errorName(() => CSS.registerProperty({ name: "--", inherits: false })),
+                    errorName(() => CSS.registerProperty({ name: "color", inherits: false })),
+                    errorName(() => CSS.registerProperty({ name: "--bad name", inherits: false })),
+                    errorName(() => CSS.registerProperty({ name: "--accent", syntax: "<color>", inherits: true, initialValue: "red" })),
+                    errorName(() => CSS.registerProperty({ name: "--s1", syntax: "<nope>", inherits: false, initialValue: "1px" })),
+                    errorName(() => CSS.registerProperty({ name: "--s2", syntax: "", inherits: false, initialValue: "1px" })),
+                    errorName(() => CSS.registerProperty({ name: "--t1", syntax: "<length>", inherits: false })),
+                    errorName(() => CSS.registerProperty({ name: "--t2", syntax: "<length>", inherits: false, initialValue: "2em" })),
+                    errorName(() => CSS.registerProperty({ name: "--t3", syntax: "<length>", inherits: false, initialValue: "var(--x)" })),
+                    errorName(() => CSS.registerProperty({ name: "--t4", syntax: "<length>", inherits: false, initialValue: "initial" })),
+                    errorName(() => CSS.registerProperty({ name: "--u1", syntax: "*", inherits: false, initialValue: "a (b" })),
+                    errorName(() => CSS.registerProperty({ name: "--u2", syntax: "*", inherits: false, initialValue: '"unclosed' })),
+                  ].join(",");
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        let session = BrowserSession()
+        try await page.prepare(session: session, viewport: .init(size: CGSize(width: 400, height: 300)))
+        let report = try await page.automationEvaluate(
+            expression: "report()",
+            awaitPromise: false,
+            returnByValue: true,
+            session: session,
+            timeout: .seconds(5)
+        )
+        #expect(
+            report.result.value
+                == .string("rgb(10, 20, 30)|rgb(10, 20, 30)|rgb(4, 5, 6)|12px|20px|raw-value||10px solid")
+        )
+        // Registrations persist across viewport resize.
+        _ = page.layout(viewport: CGSize(width: 800, height: 600))
+        let afterResize = try await page.automationEvaluate(
+            expression: "report()",
+            awaitPromise: false,
+            returnByValue: true,
+            session: session,
+            timeout: .seconds(5)
+        )
+        #expect(afterResize.result.value == report.result.value)
+
+        let errors = try await page.automationEvaluate(
+            expression: "errors",
+            awaitPromise: false,
+            returnByValue: true,
+            session: session,
+            timeout: .seconds(5)
+        )
+        #expect(
+            errors.result.value
+                == .string(
+                    "TypeError,TypeError,TypeError,TypeError,"
+                        + "SyntaxError,SyntaxError,SyntaxError,"
+                        + "InvalidModificationError,"
+                        + "SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError"
+                )
+        )
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func registeredCustomPropertiesComputeLengthsAnglesAndColorsInGetComputedStyle() async throws {
+        let page = Page(
+            html: """
+                <style>
+                  @property --step { syntax: "<length>"; inherits: true; initial-value: 0px; }
+                  @property --root-step { syntax: "<length>"; inherits: true; initial-value: 0px; }
+                  @property --rot { syntax: "<angle>"; inherits: true; initial-value: 0deg; }
+                  @property --tint { syntax: "<color>"; inherits: true; initial-value: black; }
+                  html { font-size: 20px; }
+                  #parent { font-size: 10px; color: rgb(0, 128, 255); --step: 2em; --root-step: 2rem; --rot: 0.25turn; --tint: currentColor; }
+                  #child { font-size: 30px; color: rgb(255, 0, 0); }
+                </style>
+                <div id="parent"><div id="child"></div></div>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        let session = BrowserSession()
+        try await page.prepare(session: session, viewport: .init(size: CGSize(width: 400, height: 300)))
+        let result = try await page.automationEvaluate(
+            expression: """
+                (() => {
+                  const cs = getComputedStyle(document.getElementById("child"));
+                  return [
+                    cs.getPropertyValue("--step"),
+                    cs.getPropertyValue("--root-step"),
+                    cs.getPropertyValue("--rot"),
+                    cs.getPropertyValue("--tint"),
+                  ].join("|");
+                })()
+                """,
+            awaitPromise: false,
+            returnByValue: true,
+            session: session,
+            timeout: .seconds(5)
+        )
+        #expect(result.result.value == .string("20px|40px|90deg|rgb(0, 128, 255)"))
+        #expect(page.diagnostics.isEmpty)
     }
 }
 

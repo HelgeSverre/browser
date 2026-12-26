@@ -497,4 +497,359 @@ struct PositioningTests {
         let regions = text.contentRegions(in: text.paint(scroll: 0), scroll: 0)
         #expect(regions.map(\.node.tag) == ["i"])
     }
+
+    @Test("Absolutely positioned boxes align within their inset-modified containing block")
+    func absoluteSelfAlignment() throws {
+        let page = Page(
+            """
+            <section style="position:relative;width:200px;height:120px">
+              <div id="center" style="position:absolute;inset:10px 20px;width:40px;height:20px;justify-self:center;align-self:center"></div>
+              <div id="end" style="position:absolute;inset:10px 20px;width:40px;height:20px;justify-self:end;align-self:end"></div>
+              <div id="auto-size" style="position:absolute;inset:0;justify-self:center;align-self:end"><b style="display:block;width:30px;height:16px"></b></div>
+              <div id="margin-wins" style="position:absolute;inset:0;width:40px;height:20px;margin:auto;justify-self:end;align-self:end"></div>
+            </section>
+            <section style="position:relative;direction:rtl;width:200px;height:60px">
+              <div id="rtl-start" style="position:absolute;left:10px;right:20px;top:0;bottom:0;width:40px;height:20px;justify-self:start"></div>
+              <div id="rtl-left" style="position:absolute;left:10px;right:20px;top:0;bottom:0;width:40px;height:20px;justify-self:left"></div>
+            </section>
+            """
+        )
+        let boxes = page.engine.clientBoxes(scroll: 0)
+        func rect(_ id: String) throws -> CGRect {
+            let node = try #require(page.document.descendants.first { $0["id"] == id })
+            return try #require(boxes[ObjectIdentifier(node)]?.rects.first)
+        }
+
+        // IMCB is x=[20, 180] (width 160), y=[10, 110] (height 100).
+        #expect(try rect("center") == CGRect(x: 80, y: 50, width: 40, height: 20))
+        #expect(try rect("end") == CGRect(x: 140, y: 90, width: 40, height: 20))
+        // Non-normal/stretch self-alignment prevents implicit inset stretching of auto size.
+        #expect(try rect("auto-size") == CGRect(x: 85, y: 104, width: 30, height: 16))
+        // Auto margins absorb free space before self-alignment.
+        #expect(try rect("margin-wins") == CGRect(x: 80, y: 50, width: 40, height: 20))
+        // Second section starts at y = 120; RTL inline-start aligns to x = 200 - 20 - 40 = 140; left stays at x = 10.
+        #expect(try rect("rtl-start") == CGRect(x: 140, y: 120, width: 40, height: 20))
+        #expect(try rect("rtl-left") == CGRect(x: 10, y: 120, width: 40, height: 20))
+    }
+
+    @Test("Anchor positioning resolves default, explicit, keyword, percentage, and fallback insets")
+    func anchorPositioningInsets() throws {
+        let page = Page(
+            """
+            <section id="s" style="position:relative;width:400px;height:300px">
+              <div id="a" style="anchor-name:--a;margin-left:40px;margin-top:20px;width:80px;height:30px"></div>
+              <div id="b" style="anchor-name:--b;margin-left:200px;margin-top:30px;width:60px;height:40px"></div>
+              <div id="below-a" style="position:absolute;position-anchor:--a;top:anchor(bottom);left:anchor(left);width:50px;height:20px"></div>
+              <div id="explicit-b" style="position:absolute;position-anchor:--a;top:anchor(--b bottom);right:anchor(--b left);width:30px;height:20px"></div>
+              <div id="center-pct" style="position:absolute;position-anchor:--a;top:anchor(center);left:anchor(50%);width:10px;height:10px"></div>
+              <div id="in-out" style="position:absolute;position-anchor:--a;top:anchor(inside);left:anchor(outside);width:15px;height:12px"></div>
+              <div id="fallback-missing" style="position:absolute;top:anchor(--missing bottom, 24px);left:anchor(--missing right, 16px);width:10px;height:10px"></div>
+              <div id="fallback-axis" style="position:absolute;position-anchor:--a;top:anchor(left, 33px);left:anchor(top, 44px);width:10px;height:10px"></div>
+              <div id="no-fallback" style="position:absolute;top:anchor(--missing bottom);left:anchor(--missing left);width:10px;height:10px"></div>
+            </section>
+            """
+        )
+        let boxes = page.engine.clientBoxes(scroll: 0)
+        func rect(_ id: String) throws -> CGRect {
+            let node = try #require(page.document.descendants.first { $0["id"] == id })
+            return try #require(boxes[ObjectIdentifier(node)]?.rects.first)
+        }
+
+        let s = try rect("s")
+        let a = try rect("a")
+        let b = try rect("b")
+        // Default position-anchor places popover directly below --a, left-aligned.
+        let belowA = try rect("below-a")
+        #expect(belowA.minY == a.maxY)
+        #expect(belowA.minX == a.minX)
+
+        // Explicit anchor name overrides position-anchor.
+        let explicitB = try rect("explicit-b")
+        #expect(explicitB.minY == b.maxY)
+        #expect(explicitB.maxX == b.minX)
+
+        // center / 50% resolve to midpoint of anchor border box.
+        let centerPct = try rect("center-pct")
+        #expect(centerPct.minY == a.midY)
+        #expect(centerPct.minX == a.midX)
+
+        // inside matches the same edge; outside matches the opposite edge.
+        let inOut = try rect("in-out")
+        #expect(inOut.minY == a.minY)
+        #expect(inOut.minX == a.maxX)
+
+        // Missing anchor falls back to provided length (relative to containing block origin).
+        let fallbackMissing = try rect("fallback-missing")
+        #expect(fallbackMissing.minY - s.minY == 24)
+        #expect(fallbackMissing.minX - s.minX == 16)
+
+        // Axis mismatch falls back to provided length (relative to containing block origin).
+        let fallbackAxis = try rect("fallback-axis")
+        #expect(fallbackAxis.minY - s.minY == 33)
+        #expect(fallbackAxis.minX - s.minX == 44)
+
+        // Missing anchor without fallback behaves like auto (static position, does not crash).
+        let noFallback = try rect("no-fallback")
+        #expect(noFallback.width == 10)
+        #expect(noFallback.height == 10)
+    }
+
+    @Test("Anchor positioning uses last matching name in tree order and ignores self-anchoring")
+    func anchorPrecedenceAndSelfExclusion() throws {
+        let page = Page(
+            """
+            <section style="position:relative;width:300px;height:200px">
+              <div id="first" style="anchor-name:--dup;width:40px;height:20px"></div>
+              <div id="second" style="anchor-name:--dup;margin-left:90px;margin-top:10px;width:50px;height:25px"></div>
+              <div id="target" style="position:absolute;top:anchor(--dup bottom);left:anchor(--dup left);width:20px;height:10px"></div>
+              <div id="self" style="position:absolute;anchor-name:--self;top:anchor(--self bottom, 55px);left:anchor(--self left, 66px);width:20px;height:10px"></div>
+              <div id="parent-self" style="position:absolute;top:anchor(--desc bottom, 77px);left:anchor(--desc left, 88px);width:20px;height:10px">
+                <div style="anchor-name:--desc;width:10px;height:10px"></div>
+              </div>
+            </section>
+            """
+        )
+        let boxes = page.engine.clientBoxes(scroll: 0)
+        func rect(_ id: String) throws -> CGRect {
+            let node = try #require(page.document.descendants.first { $0["id"] == id })
+            return try #require(boxes[ObjectIdentifier(node)]?.rects.first)
+        }
+
+        let second = try rect("second")
+        let target = try rect("target")
+        #expect(target.minY == second.maxY)
+        #expect(target.minX == second.minX)
+
+        // Self-anchoring falls back cleanly.
+        let selfBox = try rect("self")
+        #expect(selfBox.minY == 55)
+        #expect(selfBox.minX == 66)
+
+        // Anchoring to a descendant falls back cleanly.
+        let parentSelf = try rect("parent-self")
+        #expect(parentSelf.minY == 77)
+        #expect(parentSelf.minX == 88)
+    }
+
+    @Test("Anchor positioning resolves anchor-size() dimensions, defaults, cross-axis, and fallbacks")
+    func anchorSizeSizingAndFallbacks() throws {
+        let page = Page(
+            """
+            <section style="position:relative;width:400px;height:300px">
+              <div id="a" style="anchor-name:--a;margin-left:40px;margin-top:20px;width:80px;height:30px"></div>
+              <div id="b" style="anchor-name:--b;margin-left:200px;margin-top:20px;width:120px;height:50px"></div>
+              <div id="sized" style="position:absolute;position-anchor:--a;top:0;left:0;width:anchor-size(width);height:anchor-size(--b height, 40px)"></div>
+              <div id="implicit" style="position:absolute;position-anchor:--a;top:0;left:0;width:anchor-size();height:anchor-size()"></div>
+              <div id="swapped" style="position:absolute;position-anchor:--a;top:0;left:0;width:anchor-size(block);height:anchor-size(inline)"></div>
+              <div id="clamped" style="position:absolute;position-anchor:--a;top:0;left:0;width:10px;min-width:anchor-size(width);height:200px;max-height:anchor-size(--b height)"></div>
+              <div id="missing" style="position:absolute;top:0;left:0;width:anchor-size(--missing width, 64px);height:anchor-size(--missing height, 40px)"></div>
+              <div id="self" style="position:absolute;anchor-name:--self;top:0;left:0;width:anchor-size(--self width, 52px);height:anchor-size(--self height, 28px)"></div>
+              <div id="desc-host" style="position:absolute;top:0;left:0;width:anchor-size(--desc width, 71px);height:anchor-size(--desc height, 33px)">
+                <div style="anchor-name:--desc;width:100px;height:90px"></div>
+              </div>
+            </section>
+            """
+        )
+        let boxes = page.engine.clientBoxes(scroll: 0)
+        func rect(_ id: String) throws -> CGRect {
+            let node = try #require(page.document.descendants.first { $0["id"] == id })
+            return try #require(boxes[ObjectIdentifier(node)]?.rects.first)
+        }
+
+        #expect(try rect("sized").size == CGSize(width: 80, height: 50))
+        #expect(try rect("implicit").size == CGSize(width: 80, height: 30))
+        #expect(try rect("swapped").size == CGSize(width: 30, height: 80))
+        #expect(try rect("clamped").size == CGSize(width: 80, height: 50))
+        #expect(try rect("missing").size == CGSize(width: 64, height: 40))
+        #expect(try rect("self").size == CGSize(width: 52, height: 28))
+        #expect(try rect("desc-host").size == CGSize(width: 71, height: 33))
+
+        // Relayout keeps original specified expressions intact so updated anchor geometry re-resolves.
+        func findBox(in box: Box, for node: Node) -> Box? {
+            if box.node === node { return box }
+            for child in box.children {
+                if let match = findBox(in: child, for: node) { return match }
+            }
+            return nil
+        }
+        let anchorNode = try #require(page.document.descendants.first { $0["id"] == "a" })
+        let anchorBox = try #require(findBox(in: page.engine.root, for: anchorNode))
+        let sizedNode = try #require(page.document.descendants.first { $0["id"] == "sized" })
+        let sizedBox = try #require(findBox(in: page.engine.root, for: sizedNode))
+        #expect(sizedBox.style["width"] == "anchor-size(width)")
+        #expect(sizedBox.style["height"] == "anchor-size(--b height, 40px)")
+        anchorBox.style["width"] = "110px"
+        page.engine.engine.layoutDocument(page.engine.root)
+        let relaid = page.engine.clientBoxes(scroll: 0)
+        #expect(relaid[ObjectIdentifier(sizedNode)]?.rects.first?.size == CGSize(width: 110, height: 50))
+    }
+
+    @Test("position-area places boxes in the 3x3 anchor grid with anchor-facing alignment and RTL support")
+    func positionAreaPlacement() throws {
+        let page = Page(
+            """
+            <section id="ltr" style="position:relative;width:400px;height:300px">
+              <div id="a" style="anchor-name:--a;margin-left:100px;margin-top:80px;width:80px;height:40px"></div>
+              <div id="top" style="position:absolute;position-anchor:--a;position-area:top;width:60px;height:20px"></div>
+              <div id="bottom-span-right" style="position:absolute;position-anchor:--a;position-area:bottom span-right;width:60px;height:20px"></div>
+              <div id="left-center" style="position:absolute;position-anchor:--a;position-area:left center;width:50px;height:20px"></div>
+              <div id="logical-ltr" style="position:absolute;position-anchor:--a;position-area:block-end inline-start;width:40px;height:20px"></div>
+              <div id="override-align" style="position:absolute;position-anchor:--a;position-area:top;justify-self:start;align-self:start;width:60px;height:20px"></div>
+              <div id="missing-area" style="position:absolute;position-anchor:--missing;position-area:top;width:30px;height:15px"></div>
+            </section>
+            <section id="rtl" dir="rtl" style="position:relative;direction:rtl;width:400px;height:300px">
+              <div id="b" style="anchor-name:--b;position:absolute;left:120px;top:80px;width:80px;height:40px"></div>
+              <div id="logical-rtl" style="position:absolute;position-anchor:--b;position-area:block-end inline-start;width:40px;height:20px"></div>
+            </section>
+            """
+        )
+        let boxes = page.engine.clientBoxes(scroll: 0)
+        func rect(_ id: String) throws -> CGRect {
+            let node = try #require(page.document.descendants.first { $0["id"] == id })
+            return try #require(boxes[ObjectIdentifier(node)]?.rects.first)
+        }
+
+        let ltr = try rect("ltr")
+        let a = try rect("a")
+        // top: Y cell [cb.minY, a.minY] aligned to bottom; X cell span-all [cb.minX, cb.maxX] centered.
+        let topBox = try rect("top")
+        #expect(topBox.maxY == a.minY)
+        #expect(topBox.midX == ltr.midX)
+
+        // bottom span-right: Y cell [a.maxY, cb.maxY] aligned to top; X cell [a.minX, cb.maxX] aligned to left.
+        let bsr = try rect("bottom-span-right")
+        #expect(bsr.minY == a.maxY)
+        #expect(bsr.minX == a.minX)
+
+        // left center: X cell [cb.minX, a.minX] aligned to right; Y cell [a.minY, a.maxY] centered.
+        let lc = try rect("left-center")
+        #expect(lc.maxX == a.minX)
+        #expect(lc.midY == a.midY)
+
+        // LTR block-end inline-start: below anchor, right-aligned to anchor's left edge.
+        let logicalLTR = try rect("logical-ltr")
+        #expect(logicalLTR.minY == a.maxY)
+        #expect(logicalLTR.maxX == a.minX)
+
+        // Explicit justify-self/align-self override default anchor-facing alignment.
+        let overrideAlign = try rect("override-align")
+        #expect(overrideAlign.minX == ltr.minX)
+        #expect(overrideAlign.minY == ltr.minY)
+
+        // Missing anchor leaves dimensions intact without crashing.
+        #expect(try rect("missing-area").size == CGSize(width: 30, height: 15))
+
+        // RTL block-end inline-start: below anchor, left-aligned to anchor's right edge.
+        let b = try rect("b")
+        let logicalRTL = try rect("logical-rtl")
+        #expect(logicalRTL.minY == b.maxY)
+        #expect(logicalRTL.minX == b.maxX)
+
+        // Specified inset/alignment styles are restored after positioning.
+        func findBox(in box: Box, for node: Node) -> Box? {
+            if box.node === node { return box }
+            for child in box.children {
+                if let match = findBox(in: child, for: node) { return match }
+            }
+            return nil
+        }
+        let topNode = try #require(page.document.descendants.first { $0["id"] == "top" })
+        let topLayoutBox = try #require(findBox(in: page.engine.root, for: topNode))
+        #expect(topLayoutBox.style["top"] == nil)
+        #expect(topLayoutBox.style["justify-self"] == nil)
+        #expect(topLayoutBox.style["align-self"] == nil)
+    }
+
+    @Test("position-try-fallbacks applies flip-block, flip-inline, flip-start, and combinations on overflow")
+    func positionTryFallbackFlipTactics() throws {
+        let page = Page(
+            """
+            <section id="cb-block" style="position:relative;width:300px;height:200px">
+              <div id="a-block" style="anchor-name:--ab;position:absolute;left:40px;top:150px;width:60px;height:30px"></div>
+              <div id="flip-block-area" style="position:absolute;position-anchor:--ab;position-area:bottom;position-try-fallbacks:flip-block;width:60px;height:40px"></div>
+              <div id="flip-block-inset" style="position:absolute;position-anchor:--ab;top:anchor(bottom);left:anchor(left);position-try-fallbacks:flip-block;width:60px;height:40px"></div>
+            </section>
+            <section id="cb-inline" style="position:relative;width:300px;height:200px">
+              <div id="a-inline" style="anchor-name:--ai;position:absolute;left:240px;top:40px;width:40px;height:30px"></div>
+              <div id="flip-inline-area" style="position:absolute;position-anchor:--ai;position-area:right center;position-try-fallbacks:flip-inline;width:50px;height:30px"></div>
+              <div id="flip-inline-inset" style="position:absolute;position-anchor:--ai;left:anchor(right);top:anchor(top);position-try-fallbacks:flip-inline;width:50px;height:30px"></div>
+            </section>
+            <section id="cb-combo" style="position:relative;width:300px;height:200px">
+              <div id="a-corner" style="anchor-name:--ac;position:absolute;left:240px;top:150px;width:40px;height:30px"></div>
+              <div id="flip-both" style="position:absolute;position-anchor:--ac;position-area:bottom right;position-try-fallbacks:flip-block, flip-inline, flip-block flip-inline;width:50px;height:40px"></div>
+            </section>
+            <section id="cb-start" style="position:relative;width:300px;height:220px">
+              <div id="a-start" style="anchor-name:--as;position:absolute;left:180px;top:10px;width:40px;height:40px"></div>
+              <div id="flip-start-box" style="position:absolute;position-anchor:--as;top:anchor(bottom);left:anchor(left);width:180px;height:40px;position-try-fallbacks:flip-start"></div>
+            </section>
+            <section id="cb-none" style="position:relative;width:100px;height:100px">
+              <div id="a-tight" style="anchor-name:--at;position:absolute;left:35px;top:35px;width:30px;height:30px"></div>
+              <div id="revert-base" style="position:absolute;position-anchor:--at;position-area:bottom;position-try-fallbacks:flip-block, flip-inline;width:40px;height:80px"></div>
+            </section>
+            <section id="cb-fit" style="position:relative;width:300px;height:200px">
+              <div id="a-fit" style="anchor-name:--af;position:absolute;left:40px;top:40px;width:40px;height:30px"></div>
+              <div id="keeps-base" style="position:absolute;position-anchor:--af;position-area:bottom;position-try-fallbacks:flip-block;width:40px;height:30px"></div>
+            </section>
+            """
+        )
+        let boxes = page.engine.clientBoxes(scroll: 0)
+        func rect(_ id: String) throws -> CGRect {
+            let node = try #require(page.document.descendants.first { $0["id"] == id })
+            return try #require(boxes[ObjectIdentifier(node)]?.rects.first)
+        }
+
+        // flip-block moves overflowing bottom placement above the anchor.
+        let aBlock = try rect("a-block")
+        let fbArea = try rect("flip-block-area")
+        let fbInset = try rect("flip-block-inset")
+        #expect(fbArea.maxY == aBlock.minY)
+        #expect(fbInset.maxY == aBlock.minY)
+        #expect(fbInset.minX == aBlock.minX)
+
+        // flip-inline moves overflowing right placement to the left of the anchor.
+        let aInline = try rect("a-inline")
+        let fiArea = try rect("flip-inline-area")
+        let fiInset = try rect("flip-inline-inset")
+        #expect(fiArea.maxX == aInline.minX)
+        #expect(fiInset.maxX == aInline.minX)
+        #expect(fiInset.minY == aInline.minY)
+
+        // Skips single-axis flips that still overflow and picks combined `flip-block flip-inline`.
+        let aCorner = try rect("a-corner")
+        let both = try rect("flip-both")
+        #expect(both.maxY == aCorner.minY)
+        #expect(both.maxX == aCorner.minX)
+
+        // flip-start swaps axes and dimensions (180x40 -> 40x180) so the box fits beside the anchor.
+        let aStart = try rect("a-start")
+        let flippedStart = try rect("flip-start-box")
+        #expect(flippedStart.size == CGSize(width: 40, height: 180))
+        #expect(flippedStart.minX == aStart.maxX)
+        #expect(flippedStart.minY == aStart.minY)
+
+        // Reverts to base placement when no fallback fits within the containing block.
+        let aTight = try rect("a-tight")
+        let reverted = try rect("revert-base")
+        #expect(reverted.minY == aTight.maxY)
+
+        // Keeps base placement when it already fits.
+        let aFit = try rect("a-fit")
+        let keepsBase = try rect("keeps-base")
+        #expect(keepsBase.minY == aFit.maxY)
+
+        // Original specified style properties are restored after fallback evaluation.
+        func findBox(in box: Box, for node: Node) -> Box? {
+            if box.node === node { return box }
+            for child in box.children {
+                if let match = findBox(in: child, for: node) { return match }
+            }
+            return nil
+        }
+        let startNode = try #require(page.document.descendants.first { $0["id"] == "flip-start-box" })
+        let startBox = try #require(findBox(in: page.engine.root, for: startNode))
+        #expect(startBox.style["width"] == "180px")
+        #expect(startBox.style["height"] == "40px")
+        #expect(startBox.style["top"] == "anchor(bottom)")
+        #expect(startBox.style["left"] == "anchor(left)")
+    }
 }

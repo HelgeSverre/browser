@@ -571,4 +571,1304 @@ struct SVGPaintingTests {
         #expect(box("a") == CGRect(x: 3, y: 0, width: 50, height: 4))
         #expect(box("b") == CGRect(x: 10, y: 5, width: 20, height: 20))
     }
+
+    @Test func cssTransformsApplyWithOriginAndTransformBox() throws {
+        let size = CGSize(width: 100, height: 100)
+
+        // CSS translate on a shape and scale on a group.
+        let translated = try raster(
+            "<rect x='10' y='10' width='10' height='10' fill='red'/>",
+            size: size,
+            css: "rect { transform: translate(30px, 20px); }"
+        )
+        #expect(translated.ink == CGRect(x: 40, y: 30, width: 10, height: 10))
+
+        let scaledGroup = try raster(
+            "<g><rect x='5' y='5' width='10' height='10' fill='red'/></g>",
+            size: size,
+            css: "g { transform: scale(2); }"
+        )
+        #expect(scaledGroup.ink == CGRect(x: 10, y: 10, width: 20, height: 20))
+
+        // Default transform-origin for SVG is 0 0 (not 50% 50%).
+        // Compare default 0 0 origin vs view-box 50% 50% on a rect at (50, 0, 20, 10).
+        let viewBoxDefault = try raster(
+            "<rect x='50' y='0' width='20' height='10' fill='red'/>",
+            size: size,
+            css: "rect { transform: rotate(90deg); }"
+        )
+        #expect(viewBoxDefault.ink.isNull)
+
+        let viewBoxCenter = try raster(
+            "<rect x='50' y='0' width='20' height='10' fill='red'/>",
+            size: size,
+            css: "rect { transform-box: view-box; transform-origin: 50% 50%; transform: rotate(90deg); }"
+        )
+        // About (50,50): (50..70, 0..10) -> (90..100, 50..70).
+        #expect(viewBoxCenter.ink == CGRect(x: 90, y: 50, width: 10, height: 20))
+
+        // fill-box + default origin (0 0) rotates about the rect's own top-left (40, 20),
+        // whether set via CSS transform or the SVG transform attribute.
+        let fillBoxDefault = try raster(
+            "<rect x='40' y='20' width='20' height='10' fill='red'/>",
+            size: size,
+            css: "rect { transform-box: fill-box; transform: rotate(90deg); }"
+        )
+        // About (40,20): (40..60, 20..30) -> (30..40, 20..40).
+        #expect(fillBoxDefault.ink == CGRect(x: 30, y: 20, width: 10, height: 20))
+
+        let fillBoxAttribute = try raster(
+            "<rect x='40' y='20' width='20' height='10' transform='rotate(90)' fill='red'/>",
+            size: size,
+            css: "rect { transform-box: fill-box; }"
+        )
+        #expect(fillBoxAttribute.ink == CGRect(x: 30, y: 20, width: 10, height: 20))
+
+        // fill-box + 50% 50% rotates about the rect's own center (50, 30).
+        let fillBoxCenter = try raster(
+            "<rect x='40' y='20' width='20' height='20' fill='red'/>",
+            size: size,
+            css: "rect { transform-box: fill-box; transform-origin: 50% 50%; transform: rotate(90deg); }"
+        )
+        #expect(fillBoxCenter.ink == CGRect(x: 40, y: 20, width: 20, height: 20))
+
+        // stroke-box includes half stroke-width on each side: fill (40,20,20,10), stroke-width 10 -> (35,15,30,20).
+        // Rotating 90deg about stroke-box origin (35,15) maps (35..65, 15..35) -> (15..35, 15..45).
+        let strokeBoxDefault = try raster(
+            "<rect x='40' y='20' width='20' height='10' fill='red' stroke='red' stroke-width='10'/>",
+            size: size,
+            css: "rect { transform-box: stroke-box; transform: rotate(90deg); }"
+        )
+        #expect(strokeBoxDefault.ink == CGRect(x: 15, y: 15, width: 20, height: 30))
+
+        // CSS transform (and transform: none) override the SVG transform attribute.
+        let cssOverrides = try raster(
+            "<rect x='0' y='0' width='10' height='10' transform='translate(60, 0)' fill='red'/>",
+            size: size,
+            css: "rect { transform: translate(20px, 0); }"
+        )
+        #expect(cssOverrides.ink == CGRect(x: 20, y: 0, width: 10, height: 10))
+
+        let noneOverrides = try raster(
+            "<rect x='0' y='0' width='10' height='10' transform='translate(60, 0)' fill='red'/>",
+            size: size,
+            css: "rect { transform: none; }"
+        )
+        #expect(noneOverrides.ink == CGRect(x: 0, y: 0, width: 10, height: 10))
+
+        // Individual transform properties and svgTransform(of:) agree; root SVG ignores CSS transform.
+        let document = HTMLParser.parse(
+            """
+            <svg width='100' height='100'>
+              <rect id='r' x='10' y='10' width='20' height='20' fill='red'/>
+            </svg>
+            """
+        )
+        let svg = try #require(document.descendants.first { $0.tag == "svg" })
+        let rect = try #require(document.elementByID(.unicode("r")))
+        let engine = LayoutEngine(
+            document,
+            css: "svg { transform: translate(50px, 0); } #r { translate: 15px 5px; }",
+            viewport: size,
+            images: [:],
+            fonts: [:]
+        )
+        #expect(
+            engine.svgTransform(of: rect, toOutermost: true)
+                == CGAffineTransform(translationX: 15, y: 5)
+        )
+        #expect(engine.svgTransform(of: svg, toOutermost: true) == .identity)
+    }
+
+    @Test func markersPlaceAtStartMidAndEndVertices() throws {
+        let image = try raster(
+            """
+            <defs>
+              <marker id='s' markerUnits='userSpaceOnUse' markerWidth='6' markerHeight='6' refX='3' refY='3'>
+                <rect width='6' height='6' fill='red'/>
+              </marker>
+              <marker id='m' markerUnits='userSpaceOnUse' markerWidth='6' markerHeight='6' refX='3' refY='3'>
+                <rect width='6' height='6' fill='lime'/>
+              </marker>
+              <marker id='e' markerUnits='userSpaceOnUse' markerWidth='6' markerHeight='6' refX='3' refY='3'>
+                <rect width='6' height='6' fill='blue'/>
+              </marker>
+            </defs>
+            <polyline points='10,10 50,10 90,10' fill='none' stroke='black' stroke-width='2'
+                      marker-start='url(#s)' marker-mid='url(#m)' marker-end='url(#e)'/>
+            """
+        )
+        #expect(image.matches(10, 10, Self.red))
+        #expect(image.matches(50, 10, Self.lime))
+        #expect(image.matches(90, 10, Self.blue))
+
+        let shorthand = try raster(
+            """
+            <defs>
+              <marker id='Dot' markerUnits='userSpaceOnUse' markerWidth='6' markerHeight='6' refX='3' refY='3'>
+                <rect width='6' height='6' fill='red'/>
+              </marker>
+            </defs>
+            <path d='M10 10 L50 10 L90 10' fill='none' stroke='none'/>
+            """,
+            css: "path { marker: url(#Dot); marker-end: none; }"
+        )
+        #expect(shorthand.matches(10, 10, Self.red))
+        #expect(shorthand.matches(50, 10, Self.red))
+        #expect(shorthand.matches(90, 10, Self.clear))
+    }
+
+    @Test func markersHonorOrientAndTangentBisectors() throws {
+        let size = CGSize(width: 100, height: 100)
+        func renderOrient(_ orient: String) throws -> Raster {
+            try raster(
+                """
+                <defs>
+                  <marker id='arr' markerUnits='userSpaceOnUse' markerWidth='12' markerHeight='6'
+                          refX='0' refY='3' orient='\(orient)'>
+                    <rect x='6' y='0' width='6' height='6' fill='red'/>
+                  </marker>
+                </defs>
+                <path d='M20 20 L60 20 L60 60' fill='none' stroke='none'
+                      marker-start='url(#arr)' marker-mid='url(#arr)' marker-end='url(#arr)'/>
+                """,
+                size: size
+            )
+        }
+
+        let auto = try renderOrient("auto")
+        #expect(auto.matches(28, 20, Self.red))
+        #expect(auto.matches(12, 20, Self.clear))
+        // Mid vertex bisects +x and +y -> +45deg (down-right).
+        #expect(auto.matches(66, 26, Self.red))
+        #expect(auto.matches(60, 68, Self.red))
+
+        let reversed = try renderOrient("auto-start-reverse")
+        #expect(reversed.matches(12, 20, Self.red))
+        #expect(reversed.matches(28, 20, Self.clear))
+        #expect(reversed.matches(66, 26, Self.red))
+        #expect(reversed.matches(60, 68, Self.red))
+
+        let fixed = try renderOrient("90deg")
+        #expect(fixed.matches(20, 28, Self.red))
+        #expect(fixed.matches(28, 20, Self.clear))
+
+        // Geometry checks for curves, zero-length segments, closed subpaths, and 180deg reversals.
+        let path = CGMutablePath()
+        path.move(to: CGPoint(x: 0, y: 0))
+        path.addLine(to: CGPoint(x: 0, y: 0))
+        path.addLine(to: CGPoint(x: 20, y: 0))
+        path.addLine(to: CGPoint(x: 0, y: 0))
+        path.closeSubpath()
+        let reversedVertices = SVGMarker.vertices(of: path)
+        #expect(reversedVertices.count == 5)
+        #expect(reversedVertices.allSatisfy { $0.angle.isFinite })
+        #expect(abs(reversedVertices[0].angle) < 1e-6 || abs(abs(reversedVertices[0].angle) - .pi / 2) < 1e-6)
+        #expect(abs(reversedVertices[2].angle - .pi / 2) < 1e-6)
+
+        let curved = CGMutablePath()
+        curved.move(to: CGPoint(x: 0, y: 0))
+        curved.addQuadCurve(to: CGPoint(x: 20, y: 20), control: CGPoint(x: 20, y: 0))
+        curved.addCurve(
+            to: CGPoint(x: 40, y: 20),
+            control1: CGPoint(x: 20, y: 40),
+            control2: CGPoint(x: 40, y: 40)
+        )
+        let curvedVertices = SVGMarker.vertices(of: curved)
+        #expect(curvedVertices.count == 3)
+        #expect(abs(curvedVertices[0].angle) < 1e-6)
+        #expect(abs(curvedVertices[1].angle - .pi / 2) < 1e-6)
+        #expect(abs(curvedVertices[2].angle + .pi / 2) < 1e-6)
+    }
+
+    @Test func markersHonorMarkerUnitsViewBoxAndOverflow() throws {
+        let size = CGSize(width: 60, height: 40)
+        let strokeScaled = try raster(
+            """
+            <defs>
+              <marker id='box' viewBox='0 0 10 10' markerWidth='4' markerHeight='4'
+                      refX='center' refY='center'>
+                <rect width='10' height='10' fill='red'/>
+              </marker>
+            </defs>
+            <line x1='30' y1='20' x2='50' y2='20' stroke='none' stroke-width='3'
+                  marker-start='url(#box)'/>
+            """,
+            size: size
+        )
+        // 4 * strokeWidth(3) = 12x12 centered at (30, 20) -> [24..36, 14..26].
+        #expect(strokeScaled.ink == CGRect(x: 24, y: 14, width: 12, height: 12))
+
+        let zeroStrokeWidth = try raster(
+            """
+            <defs>
+              <marker id='sw' markerWidth='4' markerHeight='4'><rect width='4' height='4' fill='red'/></marker>
+              <marker id='us' markerUnits='userSpaceOnUse' markerWidth='6' markerHeight='6'
+                      refX='3' refY='3'><rect width='6' height='6' fill='blue'/></marker>
+            </defs>
+            <line x1='10' y1='20' x2='40' y2='20' stroke='none' stroke-width='0'
+                  marker-start='url(#sw)' marker-end='url(#us)'/>
+            """,
+            size: size
+        )
+        #expect(zeroStrokeWidth.ink == CGRect(x: 37, y: 17, width: 6, height: 6))
+        #expect(zeroStrokeWidth.matches(40, 20, Self.blue))
+
+        let clipped = try raster(
+            """
+            <defs>
+              <marker id='clip' markerUnits='userSpaceOnUse' markerWidth='10' markerHeight='10'>
+                <rect x='-10' y='-10' width='30' height='30' fill='red'/>
+              </marker>
+            </defs>
+            <line x1='20' y1='15' x2='50' y2='15' stroke='none' marker-start='url(#clip)'/>
+            """,
+            size: size
+        )
+        #expect(clipped.ink == CGRect(x: 20, y: 15, width: 10, height: 10))
+
+        let unclipped = try raster(
+            """
+            <defs>
+              <marker id='open' markerUnits='userSpaceOnUse' markerWidth='10' markerHeight='10'
+                      overflow='visible'>
+                <rect x='-5' y='-5' width='20' height='20' fill='red'/>
+              </marker>
+            </defs>
+            <line x1='20' y1='15' x2='50' y2='15' stroke='none' marker-start='url(#open)'/>
+            """,
+            size: size
+        )
+        #expect(unclipped.ink == CGRect(x: 15, y: 10, width: 20, height: 20))
+    }
+
+    @Test func markersResolveContextPaintAndPaintOrder() throws {
+        let contextPaint = try raster(
+            """
+            <defs>
+              <marker id='ctx' markerUnits='userSpaceOnUse' markerWidth='12' markerHeight='12'
+                      refX='6' refY='6'>
+                <rect x='1' y='1' width='10' height='10' fill='context-fill'
+                      stroke='context-stroke' stroke-width='2'/>
+              </marker>
+            </defs>
+            <path d='M20 10 H60' fill='lime' stroke='blue' stroke-width='2' marker-end='url(#ctx)'/>
+            <rect x='0' y='0' width='10' height='10' fill='context-fill'/>
+            """
+        )
+        #expect(contextPaint.matches(60, 10, Self.lime))
+        #expect(contextPaint.matches(55, 10, Self.blue))
+        #expect(contextPaint.matches(5, 5, Self.clear))
+
+        let defaultOrder = try raster(
+            """
+            <defs>
+              <marker id='dot' markerUnits='userSpaceOnUse' markerWidth='10' markerHeight='10'
+                      refX='5' refY='5'>
+                <rect width='10' height='10' fill='blue'/>
+              </marker>
+            </defs>
+            <path d='M10 10 H50' fill='none' stroke='red' stroke-width='6' marker-end='url(#dot)'/>
+            """
+        )
+        #expect(defaultOrder.matches(48, 10, Self.blue))
+
+        let markersBehindStroke = try raster(
+            """
+            <defs>
+              <marker id='dot' markerUnits='userSpaceOnUse' markerWidth='10' markerHeight='10'
+                      refX='5' refY='5'>
+                <rect width='10' height='10' fill='blue'/>
+              </marker>
+            </defs>
+            <path d='M10 10 H50' fill='none' stroke='red' stroke-width='6'
+                  paint-order='markers stroke' marker-end='url(#dot)'/>
+            """
+        )
+        #expect(markersBehindStroke.matches(48, 10, Self.red))
+        #expect(markersBehindStroke.matches(53, 10, Self.blue))
+    }
+
+    @Test func recursiveMarkerReferencesDoNotLoop() throws {
+        let selfCycle = try raster(
+            """
+            <defs>
+              <marker id='self' markerUnits='userSpaceOnUse' markerWidth='10' markerHeight='10'
+                      refX='5' refY='5'>
+                <path d='M0 0 H10 V10 H0 Z' fill='red' marker-end='url(#self)'/>
+              </marker>
+            </defs>
+            <path d='M20 10 H50' fill='none' stroke='none' marker-end='url(#self)'/>
+            """
+        )
+        #expect(selfCycle.matches(50, 10, Self.red))
+
+        let mutualCycle = try raster(
+            """
+            <defs>
+              <marker id='a' markerUnits='userSpaceOnUse' markerWidth='10' markerHeight='10'
+                      refX='5' refY='5'>
+                <path d='M0 0 H10 V10 H0 Z' fill='red' marker-end='url(#b)'/>
+              </marker>
+              <marker id='b' markerUnits='userSpaceOnUse' markerWidth='6' markerHeight='6'
+                      refX='3' refY='3'>
+                <path d='M0 0 H6 V6 H0 Z' fill='blue' marker-end='url(#a)'/>
+              </marker>
+            </defs>
+            <path d='M20 10 H50' fill='none' stroke='none' marker-end='url(#a)'/>
+            """
+        )
+        #expect(mutualCycle.matches(45, 5, Self.blue))
+        #expect(mutualCycle.matches(52, 12, Self.red))
+    }
+
+    // MARK: - Outer Inline <svg> overflow: visible (SVG 2 §8.2)
+
+    private func paintInlineSVG(
+        _ markup: String,
+        css: String = "",
+        viewport: CGSize = CGSize(width: 100, height: 100),
+        scale: Double = 1
+    ) throws -> (bitmap: CGImage, destination: CGRect, clips: [CGRect]) {
+        let layout = LayoutEngine(
+            HTMLParser.parse(markup),
+            css: css,
+            viewport: viewport,
+            images: [:],
+            fonts: [:],
+            scale: scale
+        )
+        let list = layout.paint(scroll: 0).displayList
+        let image = try #require(
+            list.commands.compactMap { command -> (CGImage, CGRect)? in
+                if case .image(let img, let rect, _) = command { return (img, rect) }
+                return nil
+            }.first
+        )
+        let clips = list.commands.compactMap { command -> CGRect? in
+            if case .clip(let rect, _) = command { return rect }
+            return nil
+        }
+        return (image.0, image.1, clips)
+    }
+
+    @Test(arguments: [1.0, 2.0])
+    func outerInlineSVGOverflowVisibleExpandsBitmapAndAlignsOrigin(scale: Double) throws {
+        let painted = try paintInlineSVG(
+            """
+            <svg width="20" height="20">
+              <rect x="-10" y="-8" width="44" height="38" fill="red"/>
+            </svg>
+            """,
+            css: "body { margin: 0; } svg { position: absolute; left: 40px; top: 30px; overflow: visible; }",
+            viewport: CGSize(width: 200, height: 200),
+            scale: scale
+        )
+        #expect(painted.destination == CGRect(x: 30, y: 22, width: 44, height: 38))
+        #expect(painted.bitmap.width == Int(44 * scale))
+        #expect(painted.bitmap.height == Int(38 * scale))
+        #expect(painted.clips.allSatisfy { $0.contains(painted.destination) })
+
+        let pixels = Raster(painted.bitmap)
+        #expect(pixels.matches(0, 0, Self.red))
+        #expect(pixels.matches(painted.bitmap.width - 1, painted.bitmap.height - 1, Self.red))
+    }
+
+    @Test func outerInlineSVGOverflowVisibleIncludesStrokesAndClampsExtremeCoords() throws {
+        // Stroke extends 5px past each edge of the 20x20 viewport.
+        let stroke = try paintInlineSVG(
+            """
+            <svg width="20" height="20">
+              <rect x="0" y="0" width="20" height="20" fill="none" stroke="lime" stroke-width="10"/>
+            </svg>
+            """,
+            css: "body { margin: 0; } svg { position: absolute; left: 20px; top: 20px; overflow: visible; }"
+        )
+        #expect(stroke.destination == CGRect(x: 15, y: 15, width: 30, height: 30))
+        let strokePixels = Raster(stroke.bitmap)
+        #expect(strokePixels.matches(2, 15, Self.lime))
+        #expect(strokePixels.matches(27, 15, Self.lime))
+        #expect(strokePixels.matches(15, 15, Self.clear))
+
+        // Extreme coordinates clamp to DecodedImage.maximumTextureDimension.
+        let extreme = try paintInlineSVG(
+            """
+            <svg width="20" height="20">
+              <rect x="0" y="0" width="100000" height="10" fill="red"/>
+            </svg>
+            """,
+            css: "body { margin: 0; } svg { overflow: visible; }"
+        )
+        #expect(extreme.bitmap.width == DecodedImage.maximumTextureDimension)
+        #expect(extreme.bitmap.height == 20)
+    }
+
+    @Test func outerInlineSVGDefaultOverflowHiddenAndIndependentAxes() throws {
+        // Default UA SVG overflow stays hidden.
+        let defaultSVG = try paintInlineSVG(
+            """
+            <svg width="20" height="20">
+              <rect x="-10" y="-10" width="50" height="50" fill="blue"/>
+            </svg>
+            """,
+            css: "body { margin: 0; } svg { position: absolute; left: 20px; top: 20px; }"
+        )
+        #expect(defaultSVG.destination == CGRect(x: 20, y: 20, width: 20, height: 20))
+        #expect(defaultSVG.bitmap.width == 20)
+        #expect(defaultSVG.bitmap.height == 20)
+
+        // Independent overflow-x: visible; overflow-y: hidden expands X only and keeps Y clipped.
+        let xOnly = try paintInlineSVG(
+            """
+            <svg width="20" height="20">
+              <rect x="-10" y="-10" width="44" height="50" fill="red"/>
+            </svg>
+            """,
+            css:
+                "body { margin: 0; } svg { position: absolute; left: 20px; top: 20px; overflow-x: visible; overflow-y: hidden; }"
+        )
+        #expect(xOnly.destination == CGRect(x: 10, y: 20, width: 44, height: 20))
+        #expect(xOnly.bitmap.width == 44)
+        #expect(xOnly.bitmap.height == 20)
+
+        // Independent overflow-x: clip; overflow-y: visible expands Y only and keeps X clipped.
+        let yOnly = try paintInlineSVG(
+            """
+            <svg width="20" height="20">
+              <rect x="-10" y="-8" width="50" height="40" fill="red"/>
+            </svg>
+            """,
+            css:
+                "body { margin: 0; } svg { position: absolute; left: 20px; top: 20px; overflow-x: clip; overflow-y: visible; }"
+        )
+        #expect(yOnly.destination == CGRect(x: 20, y: 12, width: 20, height: 40))
+        #expect(yOnly.bitmap.width == 20)
+        #expect(yOnly.bitmap.height == 40)
+
+        // Standalone SVGImage.rasterize stays clipped to its box even with overflow='visible'.
+        let standalone = HTMLParser.parse(
+            "<svg width='20' height='20' overflow='visible'><rect x='-10' y='-10' width='50' height='50' fill='red'/></svg>"
+        )
+        let svgNode = try #require(standalone.descendants.first { $0.tag == "svg" })
+        let standaloneImage = try #require(
+            SVGImage.rasterize(
+                svgNode,
+                size: CGSize(width: 20, height: 20),
+                currentColor: Color(0, 0, 0, 1),
+                sheet: StyleSheet("", viewportWidth: 20)
+            )
+        )
+        #expect(standaloneImage.width == 20)
+        #expect(standaloneImage.height == 20)
+    }
+
+    @Test("SVG filter colorMatrix, offset, and gaussianBlur transform pixels in filter region")
+    func svgFilterColorMatrixOffsetAndBlur() throws {
+        let matrix = try raster(
+            """
+            <defs>
+              <filter id="Swap">
+                <feColorMatrix type="matrix" values="0 0 0 0 0  1 0 0 0 0  0 0 0 0 0  0 0 0 1 0"/>
+              </filter>
+              <filter id="Lum">
+                <feColorMatrix type="luminanceToAlpha"/>
+              </filter>
+              <filter id="Off" x="0" y="0" width="300%" height="200%">
+                <feOffset dx="20" dy="0"/>
+              </filter>
+              <filter id="Blur" x="-50%" y="-50%" width="200%" height="200%">
+                <feGaussianBlur stdDeviation="2"/>
+              </filter>
+            </defs>
+            <rect x="0" y="0" width="10" height="10" fill="red" filter="url(#Swap)"/>
+            <rect x="15" y="0" width="10" height="10" fill="rgb(255,255,255)" filter="url(#Lum)"/>
+            <rect x="30" y="0" width="10" height="10" fill="blue" filter="url(#Off)"/>
+            <rect x="75" y="5" width="10" height="10" fill="lime" filter="url(#Blur)"/>
+            """,
+            size: CGSize(width: 100, height: 20)
+        )
+        #expect(matrix.matches(5, 5, Self.lime))
+        #expect(matrix.matches(20, 5, [0, 0, 0, 255]))
+        // Offset shifts [30..40) to [50..60).
+        #expect(matrix.matches(35, 5, Self.clear))
+        #expect(matrix.matches(55, 5, Self.blue))
+        // Blur spreads alpha outside [75..85).
+        #expect(matrix[73, 10][3] > 0 && matrix[73, 10][3] < 255)
+        #expect(matrix[80, 10][1] > 100)
+    }
+
+    @Test("SVG filter flood, composite, blend, dropShadow, and merge chains")
+    func svgFilterFloodCompositeBlendDropShadowAndMerge() throws {
+        let img = try raster(
+            """
+            <defs>
+              <filter id="Comp" x="0" y="0" width="100%" height="100%">
+                <feFlood flood-color="blue" flood-opacity="1" result="bg"/>
+                <feComposite in="SourceGraphic" in2="bg" operator="in"/>
+              </filter>
+              <filter id="Arith" x="0" y="0" width="100%" height="100%">
+                <feFlood flood-color="rgb(0,255,0)" result="g"/>
+                <feComposite in="SourceGraphic" in2="g" operator="arithmetic" k1="0" k2="1" k3="1" k4="0"/>
+              </filter>
+              <filter id="Mul" x="0" y="0" width="100%" height="100%">
+                <feFlood flood-color="rgb(255,0,0)" result="r"/>
+                <feBlend in="SourceGraphic" in2="r" mode="multiply"/>
+              </filter>
+              <filter id="Shadow" x="-20%" y="-20%" width="220%" height="220%">
+                <feDropShadow dx="10" dy="0" stdDeviation="0" flood-color="blue" flood-opacity="1"/>
+              </filter>
+              <filter id="Chain" x="-20%" y="-20%" width="260%" height="200%">
+                <feOffset in="SourceAlpha" dx="10" dy="0" result="shifted"/>
+                <feFlood flood-color="red" result="tint"/>
+                <feComposite in="tint" in2="shifted" operator="in" result="shadow"/>
+                <feMerge>
+                  <feMergeNode in="shadow"/>
+                  <feMergeNode in="SourceGraphic"/>
+                </feMerge>
+              </filter>
+            </defs>
+            <rect x="0" y="0" width="10" height="10" fill="red" filter="url(#Comp)"/>
+            <rect x="15" y="0" width="10" height="10" fill="rgb(255,0,0)" filter="url(#Arith)"/>
+            <rect x="30" y="0" width="10" height="10" fill="rgb(255,255,0)" filter="url(#Mul)"/>
+            <rect x="45" y="0" width="10" height="10" fill="lime" filter="url(#Shadow)"/>
+            <rect x="70" y="0" width="10" height="10" fill="lime" filter="url(#Chain)"/>
+            """,
+            size: CGSize(width: 100, height: 20)
+        )
+        // `in` keeps SourceGraphic (red) inside opaque blue flood.
+        #expect(img.matches(5, 5, Self.red))
+        // `arithmetic` adds red + green = yellow.
+        #expect(img.matches(20, 5, [255, 255, 0, 255]))
+        // `multiply` yellow (1,1,0) * red (1,0,0) = red (1,0,0).
+        #expect(img.matches(35, 5, Self.red))
+        // `feDropShadow` keeps lime rect and places blue shadow at x + 10.
+        #expect(img.matches(50, 5, Self.lime))
+        #expect(img.matches(60, 5, Self.blue))
+        // `feMerge` places red shifted SourceAlpha shadow beneath lime SourceGraphic.
+        #expect(img.matches(75, 5, Self.lime))
+        #expect(img.matches(85, 5, Self.red))
+    }
+
+    @Test("SVG filter handles empty filter, missing or mismatched IDs, and cycles safely")
+    func svgFilterEdgeCasesAndCycles() throws {
+        let img = try raster(
+            """
+            <defs>
+              <filter id="Empty"></filter>
+              <filter id="Swap">
+                <feColorMatrix type="matrix" values="0 0 0 0 0  0 1 0 0 0  1 0 0 0 0  0 0 0 1 0"/>
+              </filter>
+              <rect id="NotAFilter" width="5" height="5"/>
+              <g id="CyclicGroup" filter="url(#Swap)">
+                <rect x="60" y="0" width="10" height="10" fill="red"/>
+                <use href="#CyclicGroup"/>
+              </g>
+            </defs>
+            <rect x="0" y="0" width="10" height="10" fill="red" filter="url(#Empty)"/>
+            <rect x="15" y="0" width="10" height="10" fill="red" filter="url(#Missing)"/>
+            <rect x="30" y="0" width="10" height="10" fill="red" filter="url(#swap)"/>
+            <rect x="45" y="0" width="10" height="10" fill="red" filter="url(#NotAFilter)"/>
+            <use href="#CyclicGroup"/>
+            """,
+            size: CGSize(width: 80, height: 20)
+        )
+        // Empty <filter> yields transparent output.
+        #expect(img.matches(5, 5, Self.clear))
+        // Missing ID, wrong case, and non-<filter> target are no-ops.
+        #expect(img.matches(20, 5, Self.red))
+        #expect(img.matches(35, 5, Self.red))
+        #expect(img.matches(50, 5, Self.red))
+        // Cyclic <use> terminates cleanly and still applies #Swap (red -> blue).
+        #expect(img.matches(65, 5, Self.blue))
+    }
+
+    @Test("partial primitive subregion and CSS filters on scaled or stroked SVGs do not clip")
+    func svgFilterPartialSubregionAndScaledCSSFilters() throws {
+        // Default units: filterUnits=objectBoundingBox, primitiveUnits=userSpaceOnUse.
+        // Omitted width/height on feFlood must fall back to the filter region, not 1x1px.
+        let partial = try raster(
+            """
+            <defs>
+              <filter id="HalfFlood">
+                <feFlood x="15" flood-color="blue"/>
+              </filter>
+            </defs>
+            <rect x="0" y="0" width="30" height="10" fill="red" filter="url(#HalfFlood)"/>
+            """,
+            size: CGSize(width: 40, height: 12)
+        )
+        #expect(partial.matches(5, 5, Self.clear))
+        #expect(partial.matches(20, 5, Self.blue))
+        #expect(partial.matches(31, 5, Self.blue))
+
+        // Scaled viewBox (scale = 0.2) with CSS filter blur must not clip content on the far right.
+        let doc = HTMLParser.parse(
+            """
+            <svg viewBox="0 0 1000 500">
+              <rect x="750" y="150" width="100" height="200" fill="red" style="filter: blur(10px)"/>
+            </svg>
+            """
+        )
+        let svg = try #require(doc.descendants.first { $0.tag == "svg" })
+        let scaledImg = Raster(
+            try #require(
+                SVGImage.rasterize(
+                    svg,
+                    size: CGSize(width: 200, height: 100),
+                    scale: 1,
+                    currentColor: Color(0, 0, 0, 1),
+                    sheet: StyleSheet("", viewportWidth: 200)
+                )
+            )
+        )
+        // Rect spans x=[150..170], y=[30..70] in output pixels.
+        #expect(scaledImg[160, 50][0] > 150)
+        #expect(scaledImg[160, 50][3] > 150)
+
+        // Thick stroke extending outside fill bbox must survive CSS opacity filter.
+        let stroked = try raster(
+            """
+            <rect x="10" y="10" width="20" height="20" fill="none" stroke="red" stroke-width="8" style="filter: opacity(0.5)"/>
+            """,
+            size: CGSize(width: 40, height: 40)
+        )
+        // Outer half of left stroke sits at x=7 (outside fill bbox x=10..30).
+        #expect(stroked[7, 20][0] > 100 && stroked[7, 20][0] < 160)
+        #expect(stroked[7, 20][3] > 100 && stroked[7, 20][3] < 160)
+    }
+
+    @Test("inner SVG clip-path supports userSpaceOnUse, objectBoundingBox, evenodd, CSS shapes, and cycles")
+    func innerSVGClipPathUnitsRulesAndCycles() throws {
+        let img = try raster(
+            """
+            <defs>
+              <clipPath id="LeftHalf">
+                <rect x="0" y="0" width="10" height="20"/>
+              </clipPath>
+              <clipPath id="TopHalfOBB" clipPathUnits="objectBoundingBox">
+                <rect x="0" y="0" width="1" height="0.5"/>
+              </clipPath>
+              <clipPath id="Donut">
+                <path clip-rule="evenodd" d="M40 0 H60 V20 H40 Z M46 6 H54 V14 H46 Z"/>
+              </clipPath>
+              <clipPath id="Cyclic">
+                <use href="#Cyclic"/>
+                <rect x="80" y="0" width="10" height="20"/>
+              </clipPath>
+            </defs>
+            <rect x="0" y="0" width="20" height="20" fill="red" clip-path="url(#LeftHalf)"/>
+            <rect x="20" y="0" width="20" height="20" fill="lime" clip-path="url(#TopHalfOBB)"/>
+            <rect x="40" y="0" width="20" height="20" fill="blue" clip-path="url(#Donut)"/>
+            <rect x="60" y="0" width="20" height="20" fill="red" style="clip-path: circle(5px at 50% 50%)"/>
+            <rect x="80" y="0" width="20" height="20" fill="lime" clip-path="url(#Cyclic)"/>
+            """,
+            size: CGSize(width: 100, height: 20)
+        )
+        // userSpaceOnUse left half
+        #expect(img.matches(5, 10, Self.red))
+        #expect(img.matches(15, 10, Self.clear))
+        // objectBoundingBox top half
+        #expect(img.matches(30, 5, Self.lime))
+        #expect(img.matches(30, 15, Self.clear))
+        // evenodd donut hole
+        #expect(img.matches(42, 10, Self.blue))
+        #expect(img.matches(50, 10, Self.clear))
+        // CSS basic shape circle() centered on [60..80, 0..20] -> (70, 10)
+        #expect(img.matches(70, 10, Self.red))
+        #expect(img.matches(61, 1, Self.clear))
+        // Cyclic <clipPath> terminates cleanly and still applies valid shape.
+        #expect(img.matches(85, 10, Self.lime))
+        #expect(img.matches(95, 10, Self.clear))
+
+        // Cyclic <use> with objectBoundingBox clip-path must not overflow the stack.
+        let cyclicUse = try raster(
+            """
+            <defs>
+              <clipPath id="OBB" clipPathUnits="objectBoundingBox">
+                <rect x="0" y="0" width="1" height="0.5"/>
+              </clipPath>
+              <g id="Loop">
+                <rect x="0" y="0" width="20" height="20" fill="red"/>
+                <use href="#Loop" clip-path="url(#OBB)"/>
+              </g>
+            </defs>
+            <use id="u1" href="#u2" clip-path="url(#OBB)"/>
+            <use id="u2" href="#u1"/>
+            <use href="#Loop"/>
+            """,
+            size: CGSize(width: 20, height: 20)
+        )
+        #expect(cyclicUse.matches(10, 5, Self.red))
+    }
+
+    @Test("inner SVG mask supports top-to-bottom luminance, alpha mode, OBB units, and cycles")
+    func innerSVGMaskOrientationAlphaAndCycles() throws {
+        let img = try raster(
+            """
+            <defs>
+              <mask id="TopWhite" maskUnits="userSpaceOnUse" x="0" y="0" width="20" height="20">
+                <rect x="0" y="0" width="20" height="10" fill="white"/>
+                <rect x="0" y="10" width="20" height="10" fill="black"/>
+              </mask>
+              <mask id="AlphaTop" mask-type="alpha" maskUnits="userSpaceOnUse" x="20" y="0" width="20" height="20">
+                <rect x="20" y="0" width="20" height="10" fill="black"/>
+                <rect x="20" y="10" width="20" height="10" fill="white" fill-opacity="0"/>
+              </mask>
+              <mask id="OBBMask" maskUnits="objectBoundingBox" maskContentUnits="objectBoundingBox">
+                <rect x="0" y="0" width="0.5" height="1" fill="white"/>
+              </mask>
+              <mask id="SelfMask" maskUnits="userSpaceOnUse" x="60" y="0" width="20" height="20">
+                <rect x="60" y="0" width="20" height="20" fill="white" mask="url(#SelfMask)"/>
+              </mask>
+            </defs>
+            <rect x="0" y="0" width="20" height="20" fill="red" mask="url(#TopWhite)"/>
+            <rect x="20" y="0" width="20" height="20" fill="lime" mask="url(#AlphaTop)"/>
+            <rect x="40" y="0" width="20" height="20" fill="blue" mask="url(#OBBMask)"/>
+            <rect x="60" y="0" width="20" height="20" fill="red" mask="url(#SelfMask)"/>
+            """,
+            size: CGSize(width: 80, height: 20)
+        )
+        // Luminance mask: top half white (visible), bottom half black (hidden).
+        #expect(img.matches(10, 5, Self.red))
+        #expect(img.matches(10, 15, Self.clear))
+        // Alpha mask: opaque black keeps top half visible; alpha=0 hides bottom half.
+        #expect(img.matches(30, 5, Self.lime))
+        #expect(img.matches(30, 15, Self.clear))
+        // objectBoundingBox mask: left half visible, right half hidden.
+        #expect(img.matches(45, 10, Self.blue))
+        #expect(img.matches(55, 10, Self.clear))
+        // Self-referencing mask terminates cleanly and reveals masked rect.
+        #expect(img.matches(70, 10, Self.red))
+    }
+
+    @Test("inner SVG mix-blend-mode composites overlapping shapes cleanly")
+    func innerSVGMixBlendMode() throws {
+        let img = try raster(
+            """
+            <rect x="0" y="0" width="20" height="20" fill="rgb(255,255,0)"/>
+            <rect x="0" y="0" width="20" height="20" fill="rgb(0,255,255)" style="mix-blend-mode: multiply"/>
+            <rect x="20" y="0" width="20" height="20" fill="rgb(255,0,0)"/>
+            <rect x="20" y="0" width="20" height="20" fill="rgb(0,255,0)" style="mix-blend-mode: difference"/>
+            <g style="mix-blend-mode: multiply">
+              <rect x="40" y="0" width="20" height="20" fill="rgb(255,255,0)"/>
+            </g>
+            """,
+            size: CGSize(width: 60, height: 20)
+        )
+        // yellow (1,1,0) * cyan (0,1,1) = lime (0,1,0)
+        #expect(img.matches(10, 10, Self.lime))
+        // difference(red (1,0,0), lime (0,1,0)) = yellow (1,1,0)
+        #expect(img.matches(30, 10, [255, 255, 0, 255]))
+        // Over transparent backdrop, multiply preserves source color.
+        #expect(img.matches(50, 10, [255, 255, 0, 255]))
+    }
+
+    private func rasterInline(
+        _ contents: String,
+        size: CGSize = CGSize(width: 100, height: 60),
+        scale: Double = 1,
+        css: String = "",
+        images: [String: DecodedImage] = [:]
+    ) throws -> Raster {
+        let document = HTMLParser.parse(
+            "<svg width=\"\(Int(size.width))\" height=\"\(Int(size.height))\">\(contents)</svg>"
+        )
+        let svg = try #require(document.descendants.first { $0.tag == "svg" })
+        let engine = Engine(
+            viewport: size,
+            sheet: StyleSheet(author: css, userAgent: userAgentCSS, viewport: size),
+            images: images,
+            fonts: FontBook(fonts: [:]),
+            scale: scale
+        )
+        let box = engine.build(svg)
+        engine.rasterizeSVG(box, size: size, scale: scale)
+        return Raster(try #require(box.image?.bitmap))
+    }
+
+    @Test("foreignObject renders HTML background, border, and right-side-up text")
+    func foreignObjectHTMLBlockAndText() throws {
+        let img = try rasterInline(
+            """
+            <foreignObject x="10" y="10" width="80" height="40">
+              <div style="width:80px;height:40px;box-sizing:border-box;background:blue;border:4px solid red;color:white;font-size:28px;line-height:32px;font-family:sans-serif;text-align:center">T</div>
+            </foreignObject>
+            """,
+            size: CGSize(width: 100, height: 60)
+        )
+        // Outside foreignObject remains transparent.
+        #expect(img.matches(5, 5, Self.clear))
+        #expect(img.matches(95, 55, Self.clear))
+        // Red border sits along the inner edge of [10..90, 10..50].
+        #expect(img.matches(12, 30, Self.red))
+        #expect(img.matches(87, 30, Self.red))
+        // Blue background fills interior corners away from the glyph.
+        #expect(img.matches(20, 20, Self.blue))
+
+        // Verify right-side-up orientation: capital "T" has far more white ink
+        // in the upper half of its content box than in the lower half.
+        var topInk = 0
+        var bottomInk = 0
+        for y in 14..<30 {
+            for x in 14..<86 {
+                let p = img[x, y]
+                if p[0] > 180 && p[1] > 180 && p[2] > 180 { topInk += 1 }
+            }
+        }
+        for y in 30..<46 {
+            for x in 14..<86 {
+                let p = img[x, y]
+                if p[0] > 180 && p[1] > 180 && p[2] > 180 { bottomInk += 1 }
+            }
+        }
+        #expect(topInk > 0)
+        #expect(bottomInk > 0)
+        #expect(topInk > bottomInk)
+    }
+
+    @Test("foreignObject clips overflow by default and honors overflow: visible")
+    func foreignObjectOverflowClipping() throws {
+        let clipped = try rasterInline(
+            """
+            <foreignObject x="10" y="10" width="30" height="20">
+              <div style="width:60px;height:50px;background:lime"></div>
+            </foreignObject>
+            """,
+            size: CGSize(width: 100, height: 80)
+        )
+        #expect(clipped.matches(25, 20, Self.lime))
+        #expect(clipped.matches(50, 20, Self.clear))
+        #expect(clipped.matches(25, 45, Self.clear))
+
+        let visible = try rasterInline(
+            """
+            <foreignObject x="10" y="10" width="30" height="20" style="overflow: visible">
+              <div style="width:60px;height:50px;background:lime"></div>
+            </foreignObject>
+            """,
+            size: CGSize(width: 100, height: 80)
+        )
+        #expect(visible.matches(25, 20, Self.lime))
+        #expect(visible.matches(55, 20, Self.lime))
+        #expect(visible.matches(25, 45, Self.lime))
+        #expect(visible.matches(80, 70, Self.clear))
+    }
+
+    @Test("foreignObject composes with SVG transform and opacity and skips zero sizes")
+    func foreignObjectTransformOpacityAndZeroSize() throws {
+        let img = try rasterInline(
+            """
+            <foreignObject x="0" y="0" width="20" height="20" transform="translate(20, 10)" opacity="0.5">
+              <div style="width:20px;height:20px;background:red"></div>
+            </foreignObject>
+            <foreignObject x="0" y="0" width="0" height="20">
+              <div style="width:20px;height:20px;background:lime"></div>
+            </foreignObject>
+            <foreignObject x="0" y="0" width="20" height="0">
+              <div style="width:20px;height:20px;background:blue"></div>
+            </foreignObject>
+            """,
+            size: CGSize(width: 60, height: 40)
+        )
+        // Original origin stays clear (both translated and zero-sized skipped).
+        #expect(img.matches(10, 10, Self.clear))
+        // Translated rect at [20..40, 10..30] with 0.5 opacity (premultiplied red ~128, 0, 0, 128).
+        let p = img[30, 20]
+        #expect(p[0] > 100 && p[0] < 160)
+        #expect(p[1] == 0)
+        #expect(p[2] == 0)
+        #expect(p[3] > 100 && p[3] < 160)
+    }
+
+    @Test("foreignObject guards re-entrant SVG cycles while rendering nested non-cyclic SVG")
+    func foreignObjectCycleSafetyAndNestedSVG() throws {
+        let img = try rasterInline(
+            """
+            <defs>
+              <foreignObject id="CycleFO" x="0" y="0" width="20" height="20">
+                <div style="width:20px;height:20px;background:red">
+                  <svg width="20" height="20"><use href="#CycleFO"/></svg>
+                </div>
+              </foreignObject>
+            </defs>
+            <use href="#CycleFO"/>
+            <foreignObject x="20" y="0" width="20" height="20">
+              <svg width="20" height="20"><rect x="0" y="0" width="20" height="20" fill="lime"/></svg>
+            </foreignObject>
+            """,
+            size: CGSize(width: 40, height: 20)
+        )
+        // Cyclic foreignObject terminates cleanly and still paints non-cyclic background.
+        #expect(img.matches(10, 10, Self.red))
+        // Nested non-cyclic SVG inside foreignObject renders properly.
+        #expect(img.matches(30, 10, Self.lime))
+    }
+
+    @Test("foreignObject normalizes CSS pixel-offset linear and radial gradients")
+    func foreignObjectGradients() throws {
+        let img = try rasterInline(
+            """
+            <foreignObject x="0" y="0" width="100" height="40">
+              <div style="width:100px;height:20px;background:linear-gradient(to right, red, blue)"></div>
+              <div style="width:100px;height:20px;background:radial-gradient(circle, red, blue)"></div>
+            </foreignObject>
+            """,
+            size: CGSize(width: 100, height: 40)
+        )
+        // Linear gradient spans [0..100]: left red, center purple blend, right blue.
+        #expect(img[2, 10][0] > 230 && img[2, 10][2] < 25)
+        #expect(img[50, 10][0] > 90 && img[50, 10][2] > 90)
+        #expect(img[98, 10][2] > 230 && img[98, 10][0] < 25)
+
+        // Radial gradient centered at (50, 30): center red, far edge blue.
+        #expect(img[50, 30][0] > 220 && img[50, 30][2] < 35)
+        #expect(img[2, 30][2] > 220 && img[2, 30][0] < 35)
+    }
+
+    private func rasterAt(
+        _ contents: String,
+        time: Double,
+        size: CGSize = CGSize(width: 100, height: 40)
+    ) throws -> Raster {
+        let document = HTMLParser.parse(
+            "<svg width='\(Int(size.width))' height='\(Int(size.height))'>\(contents)</svg>"
+        )
+        let svg = try #require(document.descendants.first { $0.tag == "svg" })
+        let image = SVGImage.rasterize(
+            svg,
+            size: size,
+            scale: 1,
+            currentColor: Color(0, 0, 0, 1),
+            sheet: StyleSheet("", viewportWidth: size.width),
+            animationTime: time
+        )
+        return Raster(try #require(image))
+    }
+
+    @Test("declarative SVG <set> applies during active interval and honors fill=freeze vs remove")
+    func declarativeSetAnimation() throws {
+        let markup = """
+            <rect id="frozen" x="0" y="0" width="20" height="20" fill="rgb(255, 0, 0)">
+              <set attributeName="fill" to="rgb(0, 128, 0)" begin="0.5s" dur="1s" fill="freeze"/>
+            </rect>
+            <rect id="removed" x="30" y="0" width="20" height="20" fill="rgb(255, 0, 0)">
+              <set attributeName="fill" to="rgb(0, 128, 0)" begin="0.5s" dur="1s" fill="remove"/>
+            </rect>
+            """
+        let green = [0, 128, 0, 255]
+        let before = try rasterAt(markup, time: 0.25)
+        #expect(before.matches(10, 10, Self.red))
+        #expect(before.matches(40, 10, Self.red))
+
+        let active = try rasterAt(markup, time: 1.0)
+        #expect(active.matches(10, 10, green))
+        #expect(active.matches(40, 10, green))
+
+        let after = try rasterAt(markup, time: 2.0)
+        #expect(after.matches(10, 10, green))
+        #expect(after.matches(40, 10, Self.red))
+    }
+
+    @Test("declarative SVG <animate> interpolates numeric geometry and colors across time")
+    func declarativeAnimateNumericAndColor() throws {
+        let markup = """
+            <rect x="0" y="0" width="20" height="20" fill="rgb(255, 0, 0)">
+              <animate attributeName="x" from="0" to="40" dur="2s" fill="freeze"/>
+              <animate attributeName="fill" values="rgb(255, 0, 0); rgb(0, 0, 255)" dur="2s" fill="freeze"/>
+            </rect>
+            """
+        let t0 = try rasterAt(markup, time: 0)
+        #expect(t0.matches(10, 10, Self.red))
+        #expect(t0.matches(50, 10, Self.clear))
+
+        let t1 = try rasterAt(markup, time: 1)
+        #expect(t1.matches(10, 10, Self.clear))
+        #expect(t1.matches(30, 10, [128, 0, 128, 255], tolerance: 6))
+
+        let t2 = try rasterAt(markup, time: 2)
+        #expect(t2.matches(50, 10, Self.blue))
+        #expect(t2.matches(30, 10, Self.clear))
+    }
+
+    @Test("declarative SVG <animateTransform> supports translate, scale, rotate, and additive=sum")
+    func declarativeAnimateTransform() throws {
+        let translateMarkup = """
+            <rect x="0" y="0" width="10" height="10" fill="rgb(0, 255, 0)" transform="translate(10, 0)">
+              <animateTransform attributeName="transform" type="translate" from="0 0" to="20 10"
+                                dur="1s" additive="sum" fill="freeze"/>
+            </rect>
+            """
+        let t0 = try rasterAt(translateMarkup, time: 0)
+        #expect(t0.matches(15, 5, Self.lime))
+        let tMid = try rasterAt(translateMarkup, time: 0.5)
+        #expect(tMid.matches(25, 10, Self.lime))
+        #expect(tMid.matches(12, 2, Self.clear))
+        let tEnd = try rasterAt(translateMarkup, time: 1)
+        #expect(tEnd.matches(35, 15, Self.lime))
+
+        let scaleMarkup = """
+            <rect x="0" y="0" width="10" height="10" fill="rgb(0, 0, 255)">
+              <animateTransform attributeName="transform" type="scale" from="1" to="3"
+                                dur="1s" fill="freeze"/>
+            </rect>
+            """
+        let scaled = try rasterAt(scaleMarkup, time: 1)
+        #expect(scaled.matches(25, 25, Self.blue))
+        #expect(scaled.matches(35, 25, Self.clear))
+
+        let rotateMarkup = """
+            <rect x="20" y="0" width="20" height="10" fill="rgb(255, 0, 0)">
+              <animateTransform attributeName="transform" type="rotate" from="0 20 0" to="90 20 0"
+                                dur="1s" fill="freeze"/>
+            </rect>
+            """
+        let rotated = try rasterAt(rotateMarkup, time: 1)
+        #expect(rotated.matches(15, 15, Self.red))
+        #expect(rotated.matches(35, 5, Self.clear))
+    }
+
+    @Test("declarative SVG animations wrap repeatCount=indefinite and safely ignore malformed timing")
+    func declarativeAnimateRepeatAndMalformedInputs() throws {
+        let repeating = """
+            <rect x="0" y="0" width="10" height="10" fill="rgb(255, 0, 0)">
+              <animate attributeName="x" from="0" to="40" dur="1s" repeatCount="indefinite"/>
+            </rect>
+            """
+        let wrap = try rasterAt(repeating, time: 2.5)
+        #expect(wrap.matches(25, 5, Self.red))
+        #expect(wrap.matches(5, 5, Self.clear))
+
+        let malformed = """
+            <rect x="0" y="0" width="20" height="20" fill="rgb(0, 255, 0)">
+              <animate attributeName="x" from="40" to="80" dur="0s"/>
+              <animate attributeName="fill" values="rgb(255, 0, 0)" begin="bad" dur="2s"/>
+              <set attributeName="fill" to="rgb(0, 0, 255)" dur="-1s"/>
+            </rect>
+            """
+        let safe = try rasterAt(malformed, time: 1)
+        #expect(safe.matches(10, 10, Self.lime))
+        #expect(safe.matches(50, 10, Self.clear))
+
+        // Extreme finite timing values must never trap or produce NaN progress.
+        let extreme = """
+            <rect x="0" y="0" width="10" height="10" fill="rgb(255, 0, 0)">
+              <animate attributeName="x" from="0" to="40" begin="-1e20" dur="1s" repeatCount="indefinite"/>
+              <animate attributeName="y" from="0" to="10" begin="-1s" dur="1e-300" repeatCount="1e30" fill="freeze"/>
+              <set attributeName="fill" to="rgb(0, 0, 255)" dur="indefinite" end="1s" fill="remove"/>
+            </rect>
+            """
+        let extremeAt0 = try rasterAt(extreme, time: 0)
+        #expect(extremeAt0.matches(5, 15, Self.blue))
+        let extremeAt2 = try rasterAt(extreme, time: 2)
+        #expect(extremeAt2.matches(5, 15, Self.red))
+    }
+
+    @Test(
+        "SVG animateMotion follows path, mpath, keyPoints, rotate, additive=sum, and ignores malformed paths"
+    )
+    func declarativeAnimateMotion() throws {
+        let tall = CGSize(width: 100, height: 60)
+
+        // 1. Direct path attribute sampled at t=0, t=1, t=2 (with fill="freeze").
+        let linear = """
+            <rect x="0" y="0" width="10" height="10" fill="rgb(255, 0, 0)">
+              <animateMotion path="M 0 0 L 40 20" dur="2s" fill="freeze"/>
+            </rect>
+            """
+        let t0 = try rasterAt(linear, time: 0, size: tall)
+        #expect(t0.matches(5, 5, Self.red))
+        let t1 = try rasterAt(linear, time: 1, size: tall)
+        #expect(t1.matches(25, 15, Self.red))
+        #expect(t1.matches(5, 5, Self.clear))
+        let t2 = try rasterAt(linear, time: 2, size: tall)
+        #expect(t2.matches(45, 25, Self.red))
+        #expect(t2.matches(25, 15, Self.clear))
+
+        // 2. Child <mpath href="#motionPath"/> references <defs><path id="motionPath"/>.
+        let mpath = """
+            <defs>
+              <path id="motionPath" d="M 10 30 L 50 30"/>
+            </defs>
+            <rect x="0" y="0" width="10" height="10" fill="rgb(0, 255, 0)">
+              <animateMotion dur="2s" fill="freeze">
+                <mpath href="#motionPath"/>
+              </animateMotion>
+            </rect>
+            """
+        let mpMid = try rasterAt(mpath, time: 1, size: tall)
+        #expect(mpMid.matches(35, 35, Self.lime))
+        #expect(mpMid.matches(15, 35, Self.clear))
+
+        // 3. rotate="auto", rotate="auto-reverse", and fixed rotate="90" on vertical path M 30 10 L 30 50.
+        // At t=1 (midpoint: tx=30, ty=30), tangent angle = +90deg.
+        let autoRot = """
+            <rect x="0" y="0" width="20" height="6" fill="rgb(255, 0, 0)">
+              <animateMotion path="M 30 10 L 30 50" dur="2s" rotate="auto" fill="freeze"/>
+            </rect>
+            """
+        let autoSample = try rasterAt(autoRot, time: 1, size: tall)
+        // Rotated +90deg: (10, 3) -> (-3, 10) + (30, 30) = (27, 40).
+        #expect(autoSample.matches(27, 40, Self.red))
+        #expect(autoSample.matches(40, 33, Self.clear))
+
+        let autoRev = """
+            <rect x="0" y="0" width="20" height="6" fill="rgb(0, 0, 255)">
+              <animateMotion path="M 30 10 L 30 50" dur="2s" rotate="auto-reverse" fill="freeze"/>
+            </rect>
+            """
+        let revSample = try rasterAt(autoRev, time: 1, size: tall)
+        // Rotated +270deg (-90deg): (10, 3) -> (3, -10) + (30, 30) = (33, 20).
+        #expect(revSample.matches(33, 20, Self.blue))
+        #expect(revSample.matches(27, 40, Self.clear))
+
+        let fixedRot = """
+            <rect x="0" y="0" width="20" height="6" fill="rgb(255, 0, 0)">
+              <animateMotion path="M 30 30 L 70 30" dur="2s" rotate="90" fill="freeze"/>
+            </rect>
+            """
+        let fixedSample = try rasterAt(fixedRot, time: 0, size: tall)
+        // Rotated fixed 90deg at (30, 30): (10, 3) -> (-3, 10) + (30, 30) = (27, 40).
+        #expect(fixedSample.matches(27, 40, Self.red))
+        #expect(fixedSample.matches(40, 33, Self.clear))
+
+        // 4. keyPoints + keyTimes + calcMode="linear" and additive="sum" composing with base transform.
+        let keyPoints = """
+            <rect x="0" y="0" width="10" height="10" fill="rgb(255, 0, 0)">
+              <animateMotion path="M 0 0 L 80 0" dur="2s" calcMode="linear"
+                             keyPoints="0;0.25;1" keyTimes="0;0.5;1" fill="freeze"/>
+            </rect>
+            """
+        let kpMid = try rasterAt(keyPoints, time: 1, size: tall)
+        #expect(kpMid.matches(25, 5, Self.red))
+        #expect(kpMid.matches(45, 5, Self.clear))
+
+        let additive = """
+            <rect x="0" y="0" width="10" height="10" fill="rgb(0, 255, 0)" transform="translate(10 15)">
+              <animateMotion path="M 0 0 L 40 0" dur="2s" additive="sum" fill="freeze"/>
+            </rect>
+            """
+        let addEnd = try rasterAt(additive, time: 2, size: tall)
+        #expect(addEnd.matches(55, 20, Self.lime))
+        #expect(addEnd.matches(45, 5, Self.clear))
+
+        // 5. Missing <mpath>, malformed path="", and zero-length path are safe no-ops.
+        let safeNoOps = """
+            <rect x="0" y="0" width="15" height="15" fill="rgb(0, 0, 255)">
+              <animateMotion dur="1s" fill="freeze">
+                <mpath href="#doesNotExist"/>
+              </animateMotion>
+              <animateMotion path="" dur="1s" fill="freeze"/>
+              <animateMotion path="M 40 40 L 40 40" dur="1s" fill="freeze"/>
+            </rect>
+            """
+        let safeSample = try rasterAt(safeNoOps, time: 1, size: tall)
+        #expect(safeSample.matches(7, 7, Self.blue))
+        #expect(safeSample.matches(45, 45, Self.clear))
+    }
+
+    @Test("SVG shape-rendering parses, inherits, rejects invalid keywords, and toggles antialiasing")
+    func shapeRendering() throws {
+        // 1. Parsing, case normalization, inheritance, and invalid keyword rejection.
+        let html = """
+            <svg xmlns="http://www.w3.org/2000/svg" width="40" height="40">
+              <g id="g" shape-rendering="crispEdges">
+                <rect id="child" x="0" y="0" width="10" height="10"/>
+                <rect id="override" x="0" y="0" width="10" height="10" shape-rendering="geometricPrecision"/>
+                <rect id="bad" x="0" y="0" width="10" height="10" shape-rendering="invalidValue"/>
+              </g>
+              <rect id="speed" x="0" y="0" width="10" height="10" style="shape-rendering: optimizeSpeed"/>
+              <rect id="badcss" x="0" y="0" width="10" height="10" style="shape-rendering: bogus"/>
+            </svg>
+            """
+        let document = HTMLParser.parse(html)
+        let sheet = StyleSheet("", viewportWidth: 40)
+        func find(_ id: String) -> Node? {
+            document.descendants.first { $0["id"] == id }
+        }
+        let gStyle = sheet.style(for: try #require(find("g")))
+        let childStyle = sheet.style(for: try #require(find("child")), inheriting: gStyle)
+        let overrideStyle = sheet.style(for: try #require(find("override")), inheriting: gStyle)
+        let badStyle = sheet.style(for: try #require(find("bad")), inheriting: gStyle)
+        let speedStyle = sheet.style(for: try #require(find("speed")))
+        let badCSSStyle = sheet.style(for: try #require(find("badcss")))
+        #expect(gStyle["shape-rendering"] == "crispedges")
+        #expect(childStyle["shape-rendering"] == "crispedges")
+        #expect(overrideStyle["shape-rendering"] == "geometricprecision")
+        #expect(badStyle["shape-rendering"] == "crispedges")
+        #expect(speedStyle["shape-rendering"]?.lowercased() == "optimizespeed")
+        #expect(badCSSStyle["shape-rendering"] == nil)
+
+        // 2. Diagonal line produces partial-alpha edge pixels under auto/geometricPrecision,
+        //    but binary 0 or 255 alpha pixels under crispEdges/optimizeSpeed.
+        let box = CGSize(width: 40, height: 40)
+        func countPartialAlpha(_ rendering: String) throws -> Int {
+            let body =
+                "<line x1='2' y1='2' x2='38' y2='20' stroke='rgb(255,0,0)' stroke-width='2' shape-rendering='\(rendering)'/>"
+            let pixels = try raster(body, size: box)
+            var count = 0
+            for y in 0..<40 {
+                for x in 0..<40 {
+                    let a = pixels[x, y][3]
+                    if a > 0 && a < 255 { count += 1 }
+                }
+            }
+            return count
+        }
+        #expect(try countPartialAlpha("auto") > 0)
+        #expect(try countPartialAlpha("geometricPrecision") > 0)
+        #expect(try countPartialAlpha("crispEdges") == 0)
+        #expect(try countPartialAlpha("optimizeSpeed") == 0)
+    }
+
+    @Test("SVG text honors text-decoration-color, text-decoration-thickness, and text-underline-offset")
+    func svgTextDecorationProperties() throws {
+        let box = CGSize(width: 80, height: 60)
+
+        // 1. Explicit text-decoration-color overrides fill; currentcolor/unset falls back to fill.
+        let redLine = try raster(
+            """
+            <text x="5" y="25" font-size="20" fill="rgb(0,0,255)"
+                  style="text-decoration: underline; text-decoration-color: rgb(255,0,0); text-decoration-thickness: 4px; text-underline-offset: 6px">HH</text>
+            """,
+            size: box
+        )
+        // Underline band sits at y=[31, 35) in red while glyph remains blue above y=25.
+        #expect(redLine.matches(12, 32, Self.red))
+        #expect(redLine.matches(12, 34, Self.red))
+        #expect(redLine.matches(12, 29, Self.clear))
+
+        // 2. currentcolor falls back to element's fill color.
+        let fallbackLine = try raster(
+            """
+            <text x="5" y="25" font-size="20" fill="rgb(0,0,255)"
+                  style="text-decoration: underline; text-decoration-color: currentcolor; text-decoration-thickness: 4px; text-underline-offset: 6px">HH</text>
+            """,
+            size: box
+        )
+        #expect(fallbackLine.matches(12, 32, Self.blue))
+
+        // 3. Percentage thickness and offset resolve against font-size (20px: 20% = 4px, 50% = 10px).
+        let pctLine = try raster(
+            """
+            <text x="5" y="25" font-size="20" fill="rgb(0,255,0)"
+                  style="text-decoration: underline; text-decoration-thickness: 20%; text-underline-offset: 50%">HH</text>
+            """,
+            size: box
+        )
+        // Underline band sits at y=[35, 39).
+        #expect(pctLine.matches(12, 36, Self.lime))
+        #expect(pctLine.matches(12, 38, Self.lime))
+        #expect(pctLine.matches(12, 33, Self.clear))
+
+        // 4. Default (auto/unset) renders a thinner line closer to baseline than thick/offset line.
+        let defaultLine = try raster(
+            """
+            <text x="5" y="25" font-size="20" fill="rgb(255,0,0)"
+                  style="text-decoration: underline">HH</text>
+            """,
+            size: box
+        )
+        #expect(defaultLine.matches(12, 26, Self.red))
+        #expect(defaultLine.matches(12, 32, Self.clear))
+    }
 }

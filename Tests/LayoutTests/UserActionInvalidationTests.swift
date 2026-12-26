@@ -361,6 +361,47 @@ struct UserActionInvalidationTests {
         #expect(texts.contains("shown"))
     }
 
+    @Test func mediaPseudoStateInvalidatesStyleAndUnsyncedMutedAttribute() throws {
+        let document = HTMLParser.parse("<video></video>")
+        let video = try #require(document.descendants.first { $0.tag == "video" })
+        let pausedColor = Color(4 / 255, 5 / 255, 6 / 255, 1)
+        let playingColor = Color(1 / 255, 2 / 255, 3 / 255, 1)
+        let mutedColor = Color(7 / 255, 8 / 255, 9 / 255, 1)
+        let engine = LayoutEngine(
+            document,
+            css: """
+                video { display: block; width: 20px; height: 20px }
+                video:paused { background-color: #040506 }
+                video:playing { background-color: #010203 }
+                video:muted { background-color: #070809 }
+                """,
+            viewport: CGSize(width: 120, height: 80),
+            images: [:],
+            fonts: [:]
+        )
+
+        #expect(fillColor(pausedColor, in: engine.paint(scroll: 0).displayList.commands))
+
+        // Unsynced :muted reacts to the muted content attribute.
+        #expect(engine.usesStyleAttribute("muted"))
+        video.setAttribute("muted", value: "")
+        #expect(engine.updateAttributeStyles() == .paint)
+        #expect(fillColor(mutedColor, in: engine.paint(scroll: 0).displayList.commands))
+
+        // Syncing identical effective state produces no spurious invalidation.
+        video.mediaPlaybackState = [.paused, .muted]
+        #expect(document.takeChangedElementStates().isEmpty)
+
+        // Live playback/mute transitions emit .mediaState and repaint without full layout.
+        video.mediaPlaybackState = [.playing]
+        let changes = document.takeChangedElementStates()
+        #expect(changes == .mediaState)
+        #expect(engine.updateUserActions(changes))
+        let updated = engine.paint(scroll: 0).displayList.commands
+        #expect(fillColor(playingColor, in: updated))
+        #expect(!fillColor(mutedColor, in: updated))
+    }
+
     private func fillColor(_ expected: Color, in commands: [DrawCommand]) -> Bool {
         for command in commands {
             switch command {

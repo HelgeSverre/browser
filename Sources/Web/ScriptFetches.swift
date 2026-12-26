@@ -131,7 +131,8 @@ final class ScriptFetches {
             success: Bool,
             fatal: Bool = false,
             bodyByteCount: Int = 0,
-            endTime: ContinuousClock.Instant? = nil
+            endTime: ContinuousClock.Instant? = nil,
+            timing: NavigationFetchTiming? = nil
         )
         case read(Data?)
         case chunk(Data)
@@ -633,13 +634,15 @@ final class ScriptFetches {
                     }
                     body.finish()
                     let endTime = now()
+                    let completedTiming = stream.completedTiming()
                     inbox.post(
                         Reply(
                             id: request.id,
                             delivery: .finished(
                                 success: true,
                                 bodyByteCount: receivedBytes,
-                                endTime: endTime
+                                endTime: endTime,
+                                timing: completedTiming
                             )
                         ),
                         at: endTime
@@ -812,7 +815,7 @@ final class ScriptFetches {
             }
         case .progress(let body):
             if case .stream(let update) = consumers[reply.id] { try update(.bytes(body.take())) }
-        case .finished(let success, let fatal, let bodyByteCount, let endTime):
+        case .finished(let success, let fatal, let bodyByteCount, let endTime, let timing):
             aborts.removeValue(forKey: reply.id)?.remove()
             deadlines.remove(reply.id)
             active.removeValue(forKey: reply.id)
@@ -825,7 +828,8 @@ final class ScriptFetches {
                     initiatorType: record.initiatorType,
                     startTime: record.startTime,
                     endTime: endTime ?? now,
-                    decodedSize: bodyByteCount
+                    decodedSize: bodyByteCount,
+                    timing: timing
                 )
             }
             switch consumers.removeValue(forKey: reply.id) {

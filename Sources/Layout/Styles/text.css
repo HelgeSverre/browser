@@ -104,3 +104,20 @@ pre {
 nobr {
     white-space: nowrap;
 }
+
+q::before {
+    content: open-quote;
+}
+
+q::after {
+    content: close-quote;
+}
+
+rp {
+    display: none;
+}
+
+rt {
+    font-size: 50%;
+    line-height: 1;
+}

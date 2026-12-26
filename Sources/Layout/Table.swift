@@ -25,8 +25,9 @@ final class TableState {
     let borders: CollapsedBorders?
     /// Measuring for another width resolves the padding of the cells again, so it ends the layout.
     var measure: TableMeasure? { didSet { layout = nil } }
-    /// What the current positions of the cells and captions follow from, and the resulting height.
-    var layout: (constraints: TableConstraints, height: Double)?
+    /// What the current positions of the cells and captions follow from, the resulting height,
+    /// and a shrunk table content width when columns are collapsed.
+    var layout: (constraints: TableConstraints, height: Double, width: Double?)?
     /// The space that captions take above and below the grid box, if there are any.
     var captions: Edges?
 
@@ -38,17 +39,17 @@ final class TableState {
 }
 
 extension Box {
-    var isTable: Bool { display == "table" || display == "inline-table" }
+    var isTable: Bool { displayKind.isTable }
     /// CSS Display 3 §2.7 makes an absolutely positioned cell a block, which has no row.
-    var isTableCell: Bool { display == "table-cell" && !outOfFlow }
-    var isTableCaption: Bool { display == "table-caption" }
-    fileprivate var isAtTableBottom: Bool { self["caption-side"].lowercased() == "bottom" }
-    var hasCollapsedBorders: Bool { isTable && self["border-collapse"] == "collapse" }
+    var isTableCell: Bool { displayKind == .tableCell && !outOfFlow }
+    var isTableCaption: Bool { displayKind == .tableCaption }
+    fileprivate var isAtTableBottom: Bool { captionSideKind == .bottom }
+    var hasCollapsedBorders: Bool { isTable && borderCollapseKind == .collapse }
 
     var isTableTrack: Bool {
-        switch display {
-        case "table-row", "table-row-group", "table-header-group", "table-footer-group",
-            "table-column", "table-column-group":
+        switch displayKind {
+        case .tableRow, .tableRowGroup, .tableHeaderGroup, .tableFooterGroup,
+            .tableColumn, .tableColumnGroup:
             true
         default:
             false
@@ -67,27 +68,27 @@ extension Engine {
     /// CSS 2.2 §17.2.1. Only the formatting tree gets anonymous wrappers.
     func fixupTableChildren(of box: Box) {
         guard !box.children.isEmpty else { return }
-        switch box.display {
-        case "table-column":
+        switch box.displayKind {
+        case .tableColumn:
             box.children.removeAll()
             return
-        case "table-column-group":
-            box.children.removeAll { $0.display != "table-column" }
+        case .tableColumnGroup:
+            box.children.removeAll { $0.displayKind != .tableColumn }
             return
-        case "table", "inline-table":
+        case .table, .inlineTable:
             discardTableWhitespace(in: box, atEdges: true)
             wrapChildren(of: box, in: "table-row") { !$0.isTableChild }
-        case "table-row-group", "table-header-group", "table-footer-group":
+        case .tableRowGroup, .tableHeaderGroup, .tableFooterGroup:
             discardTableWhitespace(in: box, atEdges: true)
-            wrapChildren(of: box, in: "table-row") { $0.display != "table-row" }
-        case "table-row":
+            wrapChildren(of: box, in: "table-row") { $0.displayKind != .tableRow }
+        case .tableRow:
             discardTableWhitespace(in: box, atEdges: true)
             wrapChildren(of: box, in: "table-cell") { !$0.isTableCell }
         default:
             guard box.children.contains(where: \.needsTableParent) else { return }
             discardTableWhitespace(in: box, atEdges: false)
             wrapChildren(of: box, in: "table-row", where: \.isTableCell)
-            let display = box.display == "inline" ? "inline-table" : "table"
+            let display = box.displayKind == .inline ? "inline-table" : "table"
             wrapChildren(of: box, in: display, where: \.isTableChild)
         }
     }
@@ -143,8 +144,8 @@ extension Box {
 
     fileprivate var isPercentageHeightScroller: Bool {
         (overflow.allowsWheelX || overflow.allowsWheelY) && self["height"].contains("%")
-            && !display.hasPrefix("inline") && !isTable && !isReplaced && !usesTextControl && select == nil
-            && ["", "none"].contains(self["float"].lowercased())
+            && displayKind != .inline && !displayKind.isInlinePrefixed && !isTable && !isReplaced
+            && !usesTextControl && select == nil && floatSideKind == .none
     }
 
     /// The captions belong to the table's box, but its background, borders and
@@ -203,18 +204,20 @@ extension Engine {
         // double with every nested table.
         if let layout = state.layout, layout.constraints == constraints { return layout.height }
         let result = layoutTable(box, state: state, constraints: constraints)
-        state.layout = (constraints, result)
-        return result
+        state.layout = (constraints, result.height, result.width)
+        return result.height
     }
 
-    private func layoutTable(_ box: Box, state: TableState, constraints: TableConstraints) -> Double {
+    private func layoutTable(_ box: Box, state: TableState, constraints: TableConstraints) -> (
+        height: Double, width: Double?
+    ) {
         let width = constraints.width
         let height = constraints.height
         let heightLimits = constraints.heightLimits
         let captions = layoutCaptions(of: box, width: width)
         state.captions = captions
         let covered = constraints.heightCoversCaptions ? captions?.vertical ?? 0 : 0
-        let gridHeight = tableGrid(
+        let grid = tableGrid(
             box,
             state: state,
             width: width,
@@ -222,13 +225,13 @@ extension Engine {
             minimumHeight: max(heightLimits.lowerBound, min(height ?? 0, heightLimits.upperBound)) - covered,
             percentageBasis: height.map { max(0, $0 - covered) }
         )
-        guard let captions else { return gridHeight }
-        let bottom = captions.top + gridHeight + box.border.vertical + box.padding.vertical
+        guard let captions else { return grid }
+        let bottom = captions.top + grid.height + box.border.vertical + box.padding.vertical
         for caption in box.children
         where caption.isTableCaption && !caption.outOfFlow && caption.isAtTableBottom {
             caption.frame.origin.y += bottom
         }
-        return captions.vertical + gridHeight
+        return (captions.vertical + grid.height, grid.width)
     }
 
     /// Stacks the captions of each side from the table's border edge. Bottom captions
@@ -264,9 +267,9 @@ extension Engine {
         y top: Double,
         minimumHeight: Double,
         percentageBasis: Double?
-    ) -> Double {
+    ) -> (height: Double, width: Double?) {
         let grid = state.grid
-        guard !grid.rows.isEmpty else { return max(0, minimumHeight) }
+        guard !grid.rows.isEmpty else { return (max(0, minimumHeight), nil) }
 
         let measure = state.measure ?? measureTable(box, basis: width)
         let spacing = measure.spacing
@@ -275,9 +278,13 @@ extension Engine {
             columns: measure.columns,
             scale: scale
         )
-        let gridWidth =
-            columns.isEmpty
-            ? max(0, width - 2 * spacing.horizontal) : trackTotal(columns, gap: spacing.horizontal)
+        let collapsedRows = grid.rows.map(\.isCollapsed)
+        let collapsedColumns = (0..<columns.count).map { index in
+            index < grid.columns.count && grid.columns[index].isCollapsed
+        }
+        let hasCollapsedColumns = collapsedColumns.contains(true)
+        let hasVisibleRow = collapsedRows.contains(false)
+        let hasVisibleColumn = columns.isEmpty || collapsedColumns.contains(false)
 
         var rows = grid.rows.map { TableRow(size: $0.box.tableSize("height", basis: 0)) }
         var rowBaselines = Array(repeating: 0.0, count: rows.count)
@@ -328,14 +335,26 @@ extension Engine {
 
         // Resolve spans after single-row cells establish each row's minimum.
         let spanning = grid.slots.indices.filter { grid.slots[$0].rowSpan > 1 }
-        for index in spanning.sorted(by: { grid.slots[$0].rowSpan < grid.slots[$1].rowSpan }) {
+        let rowspanStarts = Set(spanning.map { grid.slots[$0].row })
+        for index in spanning.sorted(by: {
+            (grid.slots[$0].rowSpan, grid.slots[$0].row) < (grid.slots[$1].rowSpan, grid.slots[$1].row)
+        }) {
             let slot = grid.slots[index]
             var needed = cellHeights[index]
             if let baseline = cellBaselines[index] { needed += rowBaselines[slot.row] - baseline }
             if case .length(let length) = cellHints[index] {
                 needed = max(needed, slot.cell.borderBoxLength(length, extra: slot.cell.extras.height))
             }
-            TableRow.grow(&rows, in: slot.rows, to: needed, gap: spacing.vertical, isSpan: true, scale: scale)
+            let preferred = slot.rows.dropFirst().filter { rowspanStarts.contains($0) }
+            TableRow.grow(
+                &rows,
+                in: slot.rows,
+                to: needed,
+                gap: spacing.vertical,
+                preferring: preferred,
+                isSpan: true,
+                scale: scale
+            )
         }
         growSections(
             &rows,
@@ -347,12 +366,27 @@ extension Engine {
             }
         )
 
-        let rowHeights = rows.map(\.height)
-        let (columnOrigins, _) = trackOrigins(columns, gap: spacing.horizontal)
-        let (rowOrigins, totalHeight) = trackOrigins(rowHeights, gap: spacing.vertical)
+        // CSS 2.2 §17.5.5. Collapse track dimensions after measuring so column widths stay unchanged.
+        let uncollapsedRowHeights = rows.map(\.height)
+        let rowHeights = rows.indices.map { collapsedRows[$0] ? 0 : rows[$0].height }
+        let visibleColumns = columns.indices.map { collapsedColumns[$0] ? 0 : columns[$0] }
+        let (columnOrigins, totalWidth) = trackOrigins(
+            visibleColumns,
+            collapsed: collapsedColumns,
+            gap: spacing.horizontal
+        )
+        let (rowOrigins, totalHeight) = trackOrigins(
+            rowHeights,
+            collapsed: collapsedRows,
+            gap: spacing.vertical
+        )
+        let gridWidth = columns.isEmpty ? max(0, width - 2 * spacing.horizontal) : totalWidth
         let gridTop = top + spacing.vertical
-        state.borders?.columnLines = columnOrigins + [gridWidth]
-        state.borders?.rowLines = (rowOrigins + [totalHeight]).map { $0 + gridTop }
+        state.borders?.columnLines =
+            visibleColumns.indices.filter { !collapsedColumns[$0] }.map { columnOrigins[$0] } + [gridWidth]
+        state.borders?.rowLines =
+            (rowHeights.indices.filter { !collapsedRows[$0] }.map { rowOrigins[$0] } + [totalHeight])
+            .map { $0 + gridTop }
         TableGrid.place(grid.rows) { index in
             CGRect(
                 x: spacing.horizontal,
@@ -365,39 +399,71 @@ extension Engine {
             CGRect(
                 x: spacing.horizontal + columnOrigins[index],
                 y: gridTop,
-                width: columns[index],
+                width: visibleColumns[index],
                 height: totalHeight
             )
         }
         for (index, slot) in grid.slots.enumerated() {
             let cell = slot.cell
-            let height = trackSpan(rowHeights, range: slot.rows, gap: spacing.vertical)
+            let allRowsCollapsed = slot.rows.allSatisfy { $0 < collapsedRows.count && collapsedRows[$0] }
+            let allColumnsCollapsed =
+                !columns.isEmpty
+                && slot.columns.allSatisfy { $0 < collapsedColumns.count && collapsedColumns[$0] }
+            let isCollapsedCell = allRowsCollapsed || allColumnsCollapsed
+            let touchesCollapsed =
+                slot.rows.contains { $0 < collapsedRows.count && collapsedRows[$0] }
+                || slot.columns.contains { $0 < collapsedColumns.count && collapsedColumns[$0] }
+            cell.isInCollapsedTrack = isCollapsedCell
+            cell.clipsCollapsedSpan = !isCollapsedCell && touchesCollapsed
+            let cellWidth = trackSpan(
+                visibleColumns,
+                collapsed: collapsedColumns,
+                range: slot.columns,
+                gap: spacing.horizontal
+            )
+            let height = trackSpan(
+                rowHeights,
+                collapsed: collapsedRows,
+                range: slot.rows,
+                gap: spacing.vertical
+            )
             var free = max(0, height - cellHeights[index])
-            if needsHeight.contains(index) {
-                let cellWidth = cell.frame.width
-                layout(cell, width: width, forcedWidth: cellWidth, forcedHeight: height)
-                cell.frame.size.width = cellWidth
+            if needsHeight.contains(index), !isCollapsedCell {
+                let layoutWidth = cell.frame.width
+                let layoutHeight =
+                    touchesCollapsed
+                    ? trackSpan(uncollapsedRowHeights, range: slot.rows, gap: spacing.vertical) : height
+                layout(cell, width: width, forcedWidth: layoutWidth, forcedHeight: layoutHeight)
                 free = cell.flowOffsetY
             }
-            cell.frame.origin = CGPoint(x: columnOrigins[slot.column], y: 0)
-            cell.frame.size.height = height
-            switch cell["vertical-align"].asciiLowercased {
-            case "top": cell.flowOffsetY = 0
-            case "middle": cell.flowOffsetY = free / 2
-            case "bottom": cell.flowOffsetY = free
+            let originColumn =
+                slot.columns.first { $0 >= collapsedColumns.count || !collapsedColumns[$0] } ?? slot.column
+            let originRow =
+                slot.rows.first { $0 >= collapsedRows.count || !collapsedRows[$0] } ?? slot.row
+            cell.frame.origin = CGPoint(x: columnOrigins[originColumn], y: 0)
+            cell.frame.size = CGSize(width: cellWidth, height: height)
+            switch cell.verticalAlignKind {
+            case .top: cell.flowOffsetY = 0
+            case .middle: cell.flowOffsetY = free / 2
+            case .bottom: cell.flowOffsetY = free
             default: cell.flowOffsetY = cellBaselines[index].map { rowBaselines[slot.row] - $0 } ?? 0
             }
             let origin = CGPoint(
-                x: spacing.horizontal + columnOrigins[slot.column],
-                y: gridTop + rowOrigins[slot.row]
+                x: spacing.horizontal + columnOrigins[originColumn],
+                y: gridTop + rowOrigins[originRow]
             )
             cell.tableBackgrounds.removeAll(keepingCapacity: true)
-            if slot.column < grid.columns.count {
-                grid.columns[slot.column].addBackgrounds(to: cell, at: origin)
+            if !isCollapsedCell {
+                if slot.column < grid.columns.count {
+                    grid.columns[slot.column].addBackgrounds(to: cell, at: origin)
+                }
+                grid.rows[slot.row].addBackgrounds(to: cell, at: origin)
             }
-            grid.rows[slot.row].addBackgrounds(to: cell, at: origin)
         }
-        return totalHeight + 2 * spacing.vertical
+        let finalHeight = hasVisibleRow ? totalHeight + 2 * spacing.vertical : 0
+        let finalWidth: Double? =
+            hasCollapsedColumns ? (hasVisibleColumn ? gridWidth + 2 * spacing.horizontal : 0) : nil
+        return (finalHeight, finalWidth)
     }
 
     /// Gives a section its own height, then spreads the rest of the table's height. Bodies take it
@@ -426,7 +492,7 @@ extension Engine {
         guard height > trackTotal(sections.map(\.height), gap: gap) else { return }
         let bodies = sections.indices.filter {
             let group = grid.rows[ranges[$0].lowerBound].group
-            return group == nil || group?.display == "table-row-group"
+            return group == nil || group?.displayKind == .tableRowGroup
         }
         TableRow.grow(
             &sections,
@@ -455,7 +521,12 @@ struct TableGrid {
         let box: Box
         let group: Box?
 
+        var isCollapsed: Bool {
+            box.isCollapsedTrack || group?.isCollapsedTrack == true
+        }
+
         fileprivate func addBackgrounds(to cell: Box, at origin: CGPoint) {
+            guard !isCollapsed else { return }
             func add(_ source: Box, frame: CGRect) {
                 guard source.hasBackground, !source.isHidden else { return }
                 let area = frame.offsetBy(dx: -origin.x, dy: -origin.y)
@@ -561,20 +632,20 @@ struct TableGrid {
         var bodies: [Track] = []
         var footers: [Track] = []
         func appendRows(_ candidate: Box, into target: inout [Track]) {
-            if candidate.display == "table-row" {
+            if candidate.displayKind == .tableRow {
                 target.append(Track(box: candidate, group: nil))
                 return
             }
-            for row in candidate.children where row.display == "table-row" {
+            for row in candidate.children where row.displayKind == .tableRow {
                 target.append(Track(box: row, group: candidate))
             }
         }
         for child in box.children {
-            if child.display == "table-header-group" {
+            if child.displayKind == .tableHeaderGroup {
                 appendRows(child, into: &headers)
-            } else if child.display == "table-footer-group" {
+            } else if child.displayKind == .tableFooterGroup {
                 appendRows(child, into: &footers)
-            } else if ["table-column", "table-column-group", "table-caption"].contains(child.display) {
+            } else if [.tableColumn, .tableColumnGroup, .tableCaption].contains(child.displayKind) {
                 continue
             } else {
                 appendRows(child, into: &bodies)
@@ -591,9 +662,9 @@ struct TableGrid {
             result += repeatElement(Track(box: column, group: group), count: length)
         }
         for child in box.children {
-            if child.display == "table-column" { add(child) }
-            if child.display == "table-column-group" {
-                let columns = child.children.filter { $0.display == "table-column" }
+            if child.displayKind == .tableColumn { add(child) }
+            if child.displayKind == .tableColumnGroup {
+                let columns = child.children.filter { $0.displayKind == .tableColumn }
                 if columns.isEmpty { add(child) } else { columns.forEach { add($0, group: child) } }
             }
         }
@@ -673,7 +744,7 @@ private struct TableRow {
         if !flexible.isEmpty {
             distribute(extra, over: flexible, into: &sizes, weights: sizes, scale: scale)
         } else if isSpan, filled.isEmpty {
-            sizes[range.upperBound - 1] += extra
+            sizes[candidates.last ?? (range.upperBound - 1)] += extra
         } else if !isSpan, !empty.isEmpty {
             let open = empty.filter(isFlexible)
             distribute(extra, over: open.isEmpty ? empty : open, into: &sizes, scale: scale)
@@ -697,7 +768,7 @@ extension Engine {
 extension Box {
     /// CSS 2.2 §17.5.4. A cell with any other value than these aligns its baseline with the row.
     fileprivate var alignsTableBaseline: Bool {
-        !["top", "middle", "bottom"].contains(self["vertical-align"].asciiLowercased)
+        ![.top, .middle, .bottom].contains(verticalAlignKind)
     }
 }
 
@@ -738,14 +809,31 @@ func trackSpan(_ sizes: [Double], range: Range<Int>, gap: Double) -> Double {
     return sizes[clamped].reduce(0, +) + Double(max(0, range.count - 1)) * gap
 }
 
-func trackOrigins(_ sizes: [Double], gap: Double) -> (origins: [Double], total: Double) {
+func trackSpan(_ sizes: [Double], collapsed: [Bool], range: Range<Int>, gap: Double) -> Double {
+    guard range.lowerBound < sizes.count else { return 0 }
+    var total = 0.0
+    var count = 0
+    for index in range.clamped(to: sizes.indices) where !collapsed[index] {
+        total += sizes[index]
+        count += 1
+    }
+    return total + Double(max(0, count - 1)) * gap
+}
+
+func trackOrigins(_ sizes: [Double], collapsed: [Bool], gap: Double) -> (origins: [Double], total: Double) {
     var origins: [Double] = []
     origins.reserveCapacity(sizes.count)
     var cursor = 0.0
-    for size in sizes {
+    var hasPrevious = false
+    for index in sizes.indices {
+        if collapsed[index] {
+            origins.append(cursor)
+            continue
+        }
+        if hasPrevious { cursor += gap }
         origins.append(cursor)
-        cursor += size + gap
+        cursor += sizes[index]
+        hasPrevious = true
     }
-    let total = sizes.isEmpty ? 0 : cursor - gap
-    return (origins, total)
+    return (origins, cursor)
 }

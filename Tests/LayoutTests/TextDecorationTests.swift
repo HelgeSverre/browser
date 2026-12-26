@@ -86,7 +86,8 @@ struct TextDecorationTests {
     /// Separate parts would show where their antialiased edges meet. Nested boxes add their own line.
     @Test(arguments: ["underline", "line-through", "underline double", "overline line-through"])
     func solidLinesCrossTheTextsOfOneLineInOnePart(decoration: String) throws {
-        let css = "a { text-decoration:\(decoration) 6px red } u { text-decoration:underline blue }"
+        let css =
+            "a { text-decoration:\(decoration) 6px red; text-decoration-skip-ink:none } u { text-decoration:underline blue }"
         let (runs, fills) = render("<a>ab cd <b style='font-weight:400'>ef</b> <u>gh</u></a>", css: css)
         let last = try #require(runs.last)
         let end = last.origin.x + last.font.advance(of: last.text)
@@ -99,7 +100,7 @@ struct TextDecorationTests {
     }
 
     @Test func dashesKeepTheirRhythmAcrossTheTextsOfOneLine() throws {
-        let css = "a { text-decoration:underline dashed 2px }"
+        let css = "a { text-decoration:underline dashed 2px; text-decoration-skip-ink:none }"
         let (runs, fills) = render("<a>abc<b style='font-weight:400'>def</b> ghi</a>", css: css)
         let last = try #require(runs.last)
         let end = last.origin.x + last.font.advance(of: last.text)
@@ -160,6 +161,56 @@ struct TextDecorationTests {
         }
     }
 
+    @Test(
+        "text-decoration-skip-ink validates, inherits, skips descenders for auto, and preserves line-through"
+    )
+    func skipInkBehavior() throws {
+        for valid in ["auto", "none", "all", "AUTO"] {
+            #expect(StyleSheet.supports("text-decoration-skip-ink: \(valid)"))
+        }
+        for invalid in ["always", "auto none", "0"] {
+            #expect(!StyleSheet.supports("text-decoration-skip-ink: \(invalid)"))
+        }
+        let sheet = StyleSheet("p { text-decoration-skip-ink: none; }", viewportWidth: 400)
+        let p = Node(tag: "p")
+        let span = Node(tag: "span")
+        p.append(span)
+        let parentStyle = sheet.style(for: p)
+        #expect(parentStyle["text-decoration-skip-ink"] == "none")
+        #expect(sheet.style(for: span, inheriting: parentStyle)["text-decoration-skip-ink"] == "none")
+
+        let (_, autoFills) = render(
+            "<a>pgy</a>",
+            css: "a { text-decoration:underline red; text-decoration-skip-ink:auto }"
+        )
+        let (_, defaultFills) = render(
+            "<a>pgy</a>",
+            css: "a { text-decoration:underline red }"
+        )
+        let (_, noneFills) = render(
+            "<a>pgy</a>",
+            css: "a { text-decoration:underline red; text-decoration-skip-ink:none }"
+        )
+        let (_, allFills) = render(
+            "<a>pgy</a>",
+            css: "a { text-decoration:underline red; text-decoration-skip-ink:all }"
+        )
+        let (_, strikeAuto) = render(
+            "<a>pgy</a>",
+            css: "a { text-decoration:line-through red; text-decoration-skip-ink:auto }"
+        )
+        let (_, strikeAll) = render(
+            "<a>pgy</a>",
+            css: "a { text-decoration:line-through red; text-decoration-skip-ink:all }"
+        )
+        #expect(autoFills.count > 1)
+        #expect(defaultFills.count == autoFills.count)
+        #expect(noneFills.count == 1)
+        #expect(allFills.isEmpty)
+        #expect(strikeAuto.count == 1)
+        #expect(strikeAll.count == 1)
+    }
+
     private func commands(_ content: String, css: String, scale: Double = 1) -> [DrawCommand] {
         LayoutEngine.render(
             HTMLParser.parse("<!doctype html><body>\(content)</body>"),
@@ -183,6 +234,130 @@ struct TextDecorationTests {
             }
         }
         return (runs, fills)
+    }
+
+    @Test func textEmphasisMarksRenderOverAndUnderGlyphs() throws {
+        func textCommands(_ content: String, css: String) -> [(
+            text: String, font: CTFont, color: Color, origin: CGPoint
+        )] {
+            commands(content, css: css).compactMap { command in
+                guard case .text(let text, let font, let color, let origin, _) = command else {
+                    return nil
+                }
+                return (text, font, color, origin)
+            }
+        }
+
+        let over = textCommands("<p>a, b!</p>", css: "p { text-emphasis: filled dot red }")
+        let baseOver = try #require(over.first { $0.text == "a," })
+        let overMarks = over.filter { $0.text == "\u{2022}" }
+        #expect(overMarks.count == 2)
+        for mark in overMarks {
+            #expect(mark.color == Color(1, 0, 0, 1))
+            #expect(mark.origin.y < baseOver.origin.y)
+            #expect(CTFontGetSize(mark.font) == 10)
+        }
+
+        // Under position places marks below the base glyph baseline; shorthand preserves position.
+        let under = textCommands(
+            "<p><span>ab</span></p>",
+            css: "p { text-emphasis-position: under left; text-emphasis: open circle blue }"
+        )
+        let baseUnder = try #require(under.first { $0.text == "ab" })
+        let underMarks = under.filter { $0.text == "\u{25CB}" }
+        #expect(underMarks.count == 2)
+        for mark in underMarks {
+            #expect(mark.color == Color(0, 0, 1, 1))
+            #expect(mark.origin.y > baseUnder.origin.y)
+        }
+
+        // String style uses only the first grapheme cluster and skips whitespace/punctuation.
+        let custom = textCommands(
+            "<p>x y!</p>",
+            css: "p { text-emphasis-style: '*z'; color: rgb(0, 128, 0) }"
+        )
+        let customMarks = custom.filter { $0.text == "*" }
+        #expect(customMarks.count == 2)
+        #expect(customMarks.allSatisfy { $0.color == Color(0, 128.0 / 255.0, 0, 1) })
+
+        // text-emphasis: none emits no marks.
+        let none = textCommands("<p>ab</p>", css: "p { text-emphasis: none }")
+        #expect(none.count == 1)
+        #expect(none[0].text == "ab")
+
+        // Emphasis marks live outside box.lines so textBaseline(last:) and textSources stay intact.
+        let doc = HTMLParser.parse(
+            "<!doctype html><body><p class='emph'><span>ab</span><b>cd</b></p><p class='plain'><span>ab</span><b>cd</b></p></body>"
+        )
+        let engine = LayoutEngine(
+            doc,
+            css:
+                "body, p { margin:0 } body { font:20px/40px Menlo } .emph span { text-emphasis: filled dot red }",
+            viewport: CGSize(width: 400, height: 240),
+            images: [:],
+            fonts: [:]
+        )
+        var boxes: [String: Box] = [:]
+        var stack = [engine.root]
+        while let box = stack.popLast() {
+            if let cls = box.node["class"] { boxes[cls] = box }
+            stack.append(contentsOf: box.children)
+        }
+        let emph = try #require(boxes["emph"])
+        let plain = try #require(boxes["plain"])
+        let emphTexts = emph.lines.filter {
+            if case .text = $0 { return true }
+            return false
+        }
+        #expect(emph.textBaseline(last: true) == plain.textBaseline(last: true))
+        #expect(emphTexts.count == emph.textSources.count)
+        #expect(emph.emphasisMarks.count == 2)
+    }
+
+    @Test("text-emphasis-skip controls which characters receive emphasis marks")
+    func textEmphasisSkipBehavior() {
+        func textCommands(_ content: String, css: String) -> [(
+            text: String, font: CTFont, color: Color, origin: CGPoint
+        )] {
+            commands(content, css: css).compactMap { command in
+                guard case .text(let text, let font, let color, let origin, _) = command else {
+                    return nil
+                }
+                return (text, font, color, origin)
+            }
+        }
+        // Default skips spaces and punctuation, keeps letters and symbols: "a,+ !" -> "a", "+" (2 marks).
+        let defaultMarks = textCommands("<p>a,+ !</p>", css: "p { text-emphasis: filled dot red }")
+            .filter { $0.text == "\u{2022}" }
+        #expect(defaultMarks.count == 2)
+
+        // none marks every character including internal space and punctuation: "a, !" -> 4 marks.
+        let noneMarks = textCommands(
+            "<p>a, !</p>",
+            css: "p { text-emphasis: filled dot red; text-emphasis-skip: none }"
+        ).filter { $0.text == "\u{2022}" }
+        #expect(noneMarks.count == 4)
+
+        // symbols skips "+" and "$", keeping "a" and "b": "a+$b" -> 2 marks.
+        let symbolMarks = textCommands(
+            "<p>a+$b</p>",
+            css: "p { text-emphasis: filled dot red; text-emphasis-skip: symbols }"
+        ).filter { $0.text == "\u{2022}" }
+        #expect(symbolMarks.count == 2)
+
+        // narrow skips ASCII/narrow letters while keeping wide CJK characters: "a漢bあ" -> 2 marks.
+        let narrowMarks = textCommands(
+            "<p>a漢bあ</p>",
+            css: "p { text-emphasis: filled dot red; text-emphasis-skip: narrow }"
+        ).filter { $0.text == "\u{2022}" }
+        #expect(narrowMarks.count == 2)
+
+        // Inherits into child spans.
+        let inheritedMarks = textCommands(
+            "<p><span>a,!</span></p>",
+            css: "p { text-emphasis-skip: none } span { text-emphasis: filled dot red }"
+        ).filter { $0.text == "\u{2022}" }
+        #expect(inheritedMarks.count == 3)
     }
 }
 

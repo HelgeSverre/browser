@@ -136,4 +136,63 @@ struct SelectionStyleTests {
             #expect(highlight.colors(currentColor: normal)?.background == SIMD4<Float>.zero)
         }
     }
+
+    @Test func customHighlightSelectorParsingAndCascade() {
+        #expect(ElementSelector.pseudoElementName("::highlight(accent)") == "highlight(accent)")
+        #expect(ElementSelector.pseudoElementName("::highlight(CaseKey)") == "highlight(CaseKey)")
+        #expect(ElementSelector.pseudoElementName("::highlight( accent )") == "highlight(accent)")
+        #expect(ElementSelector.serialized("p::highlight(accent)") == "p::highlight(accent)")
+        #expect(ElementSelector.serialized("p::highlight(CaseKey)") == "p::highlight(CaseKey)")
+        #expect(StyleSheet.supports("selector(::highlight(accent))"))
+        #expect(StyleSheet.supports("selector(p::highlight(match-1))"))
+
+        let invalid = [
+            "::highlight", "::highlight()", "::highlight(   )", "::highlight(123)",
+            "::highlight(a b)", "::highlight(\"a\")", "::highlight(initial)", "::highlight(inherit)",
+            "::highlight(unset)", "::highlight(revert)", "::highlight(revert-layer)", "::highlight(default)",
+            ":highlight(accent)", "::highlight(accent):hover", "::highlight(accent) span",
+        ]
+        for selector in invalid {
+            #expect(ElementSelector.pseudoElementName(selector) == nil, "\(selector)")
+            #expect(!StyleSheet.supports("selector(\(selector))"), "\(selector)")
+        }
+        #expect(ElementSelector.pseudoElementName("::highlight(accent) ") == nil)
+
+        let parent = Node(tag: "p")
+        let child = Node(tag: "em")
+        parent.append(child)
+        let sheet = StyleSheet(
+            """
+            p::highlight(Hit) { color: red; width: 40px !important; --bg: gold }
+            p::highlight(hit) { background-color: var(--bg, cyan) }
+            p::highlight(colorOnly) { color: green; padding: 12px }
+            em::highlight(colorOnly) { color: blue }
+            """,
+            viewportWidth: 320
+        )
+        let normal = SIMD4<Float>(0, 0, 0, 1)
+        let upper = sheet.highlightStyle(named: "Hit", for: parent, originatingStyle: [:])
+        let lower = sheet.highlightStyle(named: "hit", for: parent, originatingStyle: [:])
+        let missing = sheet.highlightStyle(named: "absent", for: parent, originatingStyle: [:])
+        let colorOnly = sheet.highlightStyle(named: "colorOnly", for: parent, originatingStyle: [:])
+        let inherited = sheet.highlightStyle(
+            named: "colorOnly",
+            for: child,
+            originatingStyle: [:],
+            inheriting: colorOnly
+        )
+
+        #expect(sheet.hasHighlightStyle(named: "Hit"))
+        #expect(sheet.hasHighlightStyle(named: "hit"))
+        #expect(!sheet.hasHighlightStyle(named: "absent"))
+        #expect(upper.colors(currentColor: normal)?.foreground == parseColor("red"))
+        #expect(upper.colors(currentColor: normal)?.background == SIMD4<Float>.zero)
+        #expect(lower.colors(currentColor: normal)?.foreground == nil)
+        #expect(lower.colors(currentColor: normal)?.background == parseColor("cyan"))
+        #expect(missing.colors(currentColor: normal) == nil)
+        #expect(colorOnly.colors(currentColor: normal)?.foreground == parseColor("green"))
+        #expect(colorOnly.colors(currentColor: normal)?.background == SIMD4<Float>.zero)
+        #expect(inherited.colors(currentColor: normal)?.foreground == parseColor("blue"))
+        #expect(inherited.colors(currentColor: normal)?.background == SIMD4<Float>.zero)
+    }
 }

@@ -351,6 +351,59 @@ extension ViewportTests {
         #expect(window.window?.firstResponder is NSTextView)
     }
 
+    @Test func localFileURLsOpenFromAddressBarAndLinksAndAreBookmarkable() async throws {
+        let file = FileManager.default.temporaryDirectory
+            .appending(path: "\(UUID().uuidString).html")
+        let linked = FileManager.default.temporaryDirectory
+            .appending(path: "\(UUID().uuidString).html")
+        defer {
+            try? FileManager.default.removeItem(at: file)
+            try? FileManager.default.removeItem(at: linked)
+        }
+        try "<title>Local Note</title><p>Hello</p>".write(to: file, atomically: true, encoding: .utf8)
+        try "<title>Linked Note</title><p>World</p>".write(to: linked, atomically: true, encoding: .utf8)
+
+        let browser = makeBrowser()
+        let window = BrowserWindow(
+            browser: browser,
+            session: TabPages.session(),
+            profile: browser.profile
+        )
+        defer { window.close() }
+        var rejections = 0
+        window.onRejectedInput = { rejections += 1 }
+        let tab = window.openTab()
+
+        tab.addressText = file.absoluteString
+        tab.go()
+        await settle(tab)
+        #expect(rejections == 0)
+        #expect(tab.current?.standardizedFileURL == file.standardizedFileURL)
+        #expect(tab.committedTitle == "Local Note")
+        #expect(AddressField.site(of: file.absoluteString) == file.absoluteString)
+        #expect(window.bookmarks.canBookmarkPage)
+        window.bookmarks.bookmarkPage()
+        let stored = try #require(browser.profile.bookmarks.value.ids(for: tab.current!).first)
+        #expect(
+            browser.profile.bookmarks.value.node(stored)?.url?.standardizedFileURL == file.standardizedFileURL
+        )
+
+        // Following a link from a local file to another local file succeeds.
+        tab.viewport.onLink(linked, .currentTab, file)
+        await settle(tab)
+        #expect(rejections == 0)
+        #expect(tab.current?.standardizedFileURL == linked.standardizedFileURL)
+        #expect(tab.committedTitle == "Linked Note")
+
+        // A network page cannot navigate to a local file URL.
+        let webTab = window.openTab(beside: tab)
+        await load("/next", in: webTab)
+        webTab.viewport.onLink(file, .currentTab, URL(string: "https://example.test/next"))
+        await settle(webTab)
+        #expect(webTab.current?.absoluteString == "https://example.test/next")
+        #expect(webTab.committedTitle != "Local Note")
+    }
+
     @Test func documentVisibilityFollowsTabSelectionAndWindowOcclusion() async throws {
         let browser = makeBrowser()
         let controller = BrowserWindow(

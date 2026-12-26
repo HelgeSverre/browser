@@ -153,6 +153,95 @@ extension BrowserSession {
         logins[question.server] = login
     }
 
+    /// Resolves the account credentials for a file server URL and returns the capabilities advertised
+    /// at login (connecting if no cached capabilities exist yet).
+    package func fileServerCapabilities(for url: URL) async throws -> FileServerCapabilities {
+        let (address, login) = try resolvedFileServerLogin(for: url)
+        return try await fileServerPool.capabilities(for: address, login: login)
+    }
+
+    /// Lists a directory on a file server through this session's connection pool.
+    package func listFileServerDirectory(at url: URL) async throws -> (path: Data, listing: FileListing) {
+        let (address, login) = try resolvedFileServerLogin(for: url)
+        return try await fileServerPool.list(address, login: login)
+    }
+
+    /// Queries free bytes on a file server (`AVBL` on FTP, `statvfs@openssh.com` on SFTP) if offered.
+    package func fileServerAvailableSpace(for url: URL) async throws -> Int64? {
+        let (address, login) = try resolvedFileServerLogin(for: url)
+        return try await fileServerPool.availableSpace(at: address, login: login)
+    }
+
+    /// Downloads a file from a file server directly into `downloadFolder` regardless of media type.
+    package func downloadFileServerFile(at url: URL, to downloadFolder: URL) async throws -> Download? {
+        guard let address = FileServerAddress(url), let place = address.url else { throw URLError(.badURL) }
+        guard let login = login(for: address), let target = address.url(with: login) else {
+            throw LoginRequired(url: place, server: address.server, user: address.user, message: nil)
+        }
+        let response = try await exchange(
+            place,
+            nil,
+            downloadFolder,
+            nil,
+            sending: target,
+            forceDownload: true
+        ).response
+        return response.download
+    }
+
+    /// Reads the target of a symbolic link on a file server on demand (e.g. SFTP `SSH_FXP_READLINK`).
+    package func fileServerReadLink(for url: URL) async throws -> Data? {
+        let (address, login) = try resolvedFileServerLogin(for: url)
+        return try await fileServerPool.readLink(at: address, login: login)
+    }
+
+    /// Closes any kept connection for the server and account associated with `url`.
+    package func disconnectFileServer(for url: URL) async {
+        guard let address = FileServerAddress(url), let login = login(for: address) else { return }
+        await fileServerPool.close(for: address, login: login)
+    }
+
+    /// Clears the in-memory login for `url`'s server and closes its pooled connection, returning a
+    /// `LoginRequired` prompt for the caller to present immediately.
+    @discardableResult
+    package func forgetFileServerLogin(for url: URL) async -> LoginRequired? {
+        guard let address = FileServerAddress(url), let place = address.url else { return nil }
+        if let login = login(for: address) {
+            await fileServerPool.close(for: address, login: login)
+        }
+        logins[address.server] = nil
+        return LoginRequired(url: place, server: address.server, user: nil, message: nil)
+    }
+
+    /// Returns a `FilePlace` describing the server and currently active account for `url`, useful
+    /// when a folder cannot be listed (e.g. permission refused).
+    package func fileServerPlace(for url: URL) async -> FilePlace? {
+        guard let address = FileServerAddress(url) else { return nil }
+        let resolvedLogin = login(for: address)
+        let account = resolvedLogin?.user ?? address.user ?? "anonymous"
+        let cached =
+            if let resolvedLogin {
+                await fileServerPool.cachedCapabilities(for: address, login: resolvedLogin)
+            } else {
+                nil as FileServerCapabilities?
+            }
+        let offers = cached?.fileActions ?? FileServerCapabilities.ftpDefault.fileActions
+        return FilePlace.server(
+            address,
+            account: account,
+            offers: offers,
+            isEncrypted: address.service != .ftp
+        )
+    }
+
+    private func resolvedFileServerLogin(for url: URL) throws -> (FileServerAddress, ServerLogin) {
+        guard let address = FileServerAddress(url), let place = address.url else { throw URLError(.badURL) }
+        guard let login = login(for: address) else {
+            throw LoginRequired(url: place, server: address.server, user: address.user, message: nil)
+        }
+        return (address, login)
+    }
+
     /// The user accepts the certificate that a server changed to.
     package func accept(_ change: ServerCertificateChanged) {
         remember(change.presented, of: change.server)
@@ -185,12 +274,18 @@ extension BrowserSession {
         _ downloadFolder: URL?,
         _ hop: NetworkLog.Hop?,
         over connection: GeminiConnection? = nil,
-        sending target: URL? = nil
+        sending target: URL? = nil,
+        forceDownload: Bool = false
     ) async throws -> ExchangeResult {
         var request = URLRequest(url: target ?? url, cachePolicy: .reloadIgnoringLocalCacheData)
+        if forceDownload {
+            request.setValue("1", forHTTPHeaderField: FileServerProtocol.forceDownloadHeader)
+        }
         hop?.prepare(&request)
         let name = connection?.attach(to: &request)
         defer { name.map { _ = GeminiConnection.remove($0) } }
+        let poolKey = target.map { _ in FileServerProtocol.attach(fileServerPool, to: &request) }
+        defer { poolKey.map { _ = FileServerProtocol.removePool($0) } }
         let collector = ResponseCollector(
             limit: .max,
             downloadFolder: downloadFolder,

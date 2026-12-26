@@ -61,10 +61,12 @@ extension BrowserWindow {
     func refreshPermissionControls() {
         guard let tab = shown else {
             address.showsSite = false
+            address.leadingIcon = .search
             address.setChips([])
             return
         }
         address.showsSite = tab.site != nil
+        address.leadingIcon = tab.folder?.chromeIcon ?? .search
         let chips = PermissionCopy.chips(for: tab.permissions, site: tab.site)
         address.setChips(
             chips.map { ($0.icons, $0.title, $0.tone) }

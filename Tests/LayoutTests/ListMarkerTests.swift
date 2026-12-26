@@ -285,4 +285,161 @@ struct ListMarkerTests {
             #expect(frame.minX == 40 && frame.width == 120)
         }
     }
+
+    @Test("Two-value display syntax builds matching flex, grid, table, inline-block, and list-item boxes")
+    func twoValueDisplayProducesMatchingBoxes() throws {
+        let document = HTMLParser.parse(
+            """
+            <body>
+              <div id="fx" class="fx"><b style="width:20px;height:10px"></b><b style="width:30px;height:10px"></b></div>
+              <div id="gr" class="gr"><b style="height:10px"></b><b style="height:10px"></b></div>
+              <div id="ib" style="display:flow-root inline;width:25px;height:12px"></div>
+              <div id="li" style="display:list-item flow-root;margin-left:24px">a</div>
+              <div id="tb" class="tb"><span style="display:table-cell;width:15px;height:10px"></span><span style="display:table-cell;width:25px;height:10px"></span></div>
+            </body>
+            """
+        )
+        let result = LayoutEngine.render(
+            document,
+            css: base + """
+                .fx { display: flex block }
+                .gr { display: block grid; grid-template-columns: 40px 50px }
+                .tb { display: table inline; border-spacing: 0 }
+                """,
+            viewport: CGSize(width: 200, height: 200)
+        )
+        func frame(_ id: String) throws -> CGRect {
+            let node = try #require(document.descendants.first { $0["id"] == id })
+            return try #require(result.frames[ObjectIdentifier(node)])
+        }
+        let fx = try #require(document.descendants.first { $0["id"] == "fx" })
+        let fxItems = fx.children.compactMap { result.frames[ObjectIdentifier($0)] }
+        #expect(fxItems.count == 2)
+        #expect(fxItems[1].minX == fxItems[0].maxX)
+        let gr = try #require(document.descendants.first { $0["id"] == "gr" })
+        let grItems = gr.children.compactMap { result.frames[ObjectIdentifier($0)] }
+        #expect(grItems.map(\.width) == [40, 50])
+        #expect((try frame("ib")).size == CGSize(width: 25, height: 12))
+        let tb = try frame("tb")
+        #expect(tb.width == 40)
+        #expect(fills(result.displayList.commands).count == 1)
+    }
+
+    @Test func summaryDisclosureMarkerSupportsClosedOpenWebkitHidingAndStyling() throws {
+        func triangleImages(in commands: [DrawCommand]) -> [(image: CGImage, bounds: CGRect)] {
+            var images: [(CGImage, CGRect)] = []
+            for command in commands {
+                switch command {
+                case .image(let image, let bounds, _): images.append((image, bounds))
+                case .group(_, _, let nested): images += triangleImages(in: nested)
+                default: break
+                }
+            }
+            return images
+        }
+
+        func pixelRGBA(_ image: CGImage, x: Int, y: Int) -> [UInt8] {
+            var bytes = [UInt8](repeating: 0, count: 4)
+            let context = CGContext(
+                data: &bytes,
+                width: 1,
+                height: 1,
+                bitsPerComponent: 8,
+                bytesPerRow: 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )
+            context?.draw(
+                image,
+                in: CGRect(x: -x, y: -(image.height - 1 - y), width: image.width, height: image.height)
+            )
+            return bytes
+        }
+
+        let closedHTML = "<details><summary>Item</summary></details>"
+        let openHTML = "<details open><summary>Item</summary></details>"
+
+        let closed = triangleImages(in: commands(closedHTML))
+        let open = triangleImages(in: commands(openHTML))
+        #expect(closed.count == 1)
+        #expect(open.count == 1)
+        let closedImage = try #require(closed.first?.image)
+        let openImage = try #require(open.first?.image)
+        // Closed triangle points right (center-right filled, top-right empty).
+        #expect(pixelRGBA(closedImage, x: closedImage.width - 2, y: closedImage.height / 2)[3] > 0)
+        #expect(pixelRGBA(closedImage, x: closedImage.width - 2, y: 1)[3] == 0)
+        // Open triangle points down (top-center filled, bottom-left empty).
+        #expect(pixelRGBA(openImage, x: openImage.width / 2, y: 1)[3] > 0)
+        #expect(pixelRGBA(openImage, x: 1, y: openImage.height - 2)[3] == 0)
+
+        // `summary::-webkit-details-marker { display: none; }` and `list-style: none` hide the marker;
+        // standard `summary::marker { display: none; }` keeps it visible per CSS Lists 3.
+        #expect(
+            triangleImages(
+                in: commands(closedHTML, css: " summary::-webkit-details-marker { display: none; }")
+            ).isEmpty
+        )
+        #expect(triangleImages(in: commands(closedHTML, css: " summary { list-style: none; }")).isEmpty)
+        #expect(
+            triangleImages(in: commands(closedHTML, css: " summary::marker { display: none; }")).count == 1
+        )
+
+        // `::-webkit-details-marker` preserves `::marker` color when only font-size is overridden.
+        let styled = triangleImages(
+            in: commands(
+                closedHTML,
+                css: " summary::marker { color: red; } summary::-webkit-details-marker { font-size: 24px; }"
+            )
+        )
+        let styledEntry = try #require(styled.first)
+        let closedWidth = try #require(closed.first?.bounds.width)
+        #expect(styledEntry.bounds.width > closedWidth)
+        let redSample = pixelRGBA(styledEntry.image, x: 2, y: styledEntry.image.height / 2)
+        #expect(redSample[0] > 200 && redSample[1] < 20)
+
+        // `::marker { content: "+ "; }` replaces the triangle with text.
+        let replaced = commands(closedHTML, css: " summary::marker { content: '+ '; }")
+        #expect(triangleImages(in: replaced).isEmpty)
+        #expect(written(replaced).contains("+Item"))
+    }
+
+    @Test func customCounterStyleRulesFormatMarkersAndCounters() {
+        let css = """
+            @counter-style capped {
+                system: fixed;
+                symbols: "A" "B";
+                prefix: "[";
+                suffix: "] ";
+                fallback: decimal;
+            }
+            @counter-style stars { system: symbolic; symbols: "*"; suffix: " "; }
+            @counter-style binary { system: numeric; symbols: "0" "1"; pad: 3 "0"; }
+            @counter-style ext-stars { system: extends stars; prefix: "<"; }
+            @counter-style disc { system: cyclic; symbols: "#"; suffix: " "; }
+            ol.capped { list-style-type: capped; }
+            ol.stars { list-style-type: stars; }
+            ol.ext-stars { list-style-type: ext-stars; }
+            p { counter-increment: n; }
+            p::before { content: counter(n, binary) ":"; }
+            """
+        let html =
+            "<ol class='capped'><li>x<li>y<li>z</ol>"
+            + "<ol class='stars'><li>u<li>v</ol>"
+            + "<ol class='ext-stars'><li>w</ol>"
+            + "<ul><li>m</ul>"
+            + "<p>a</p><p>b</p>"
+        // Initial rule's prefix/suffix apply even on item 3 falling back to decimal.
+        #expect(
+            written(commands(html, css: css))
+                == "[A]x[B]y[3]z*u**v<*w#m001:a010:b"
+        )
+        let nested = commands(
+            "<ol><li>a<ol><li>b<li>c</ol></ol>",
+            css: """
+                @counter-style ext-bin { system: numeric; symbols: "0" "1"; }
+                li::marker { content: counters(list-item, ".", ext-bin) ") "; }
+                """
+        )
+        #expect(written(nested) == "1)a1.1)b1.10)c")
+    }
 }

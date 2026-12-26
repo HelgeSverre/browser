@@ -844,6 +844,143 @@ struct LinkedStyleSheetTests {
         )
     }
 
+    @Test("Script-inserted links load imports before load and report nested failures")
+    func scriptInsertedLinkLoadsImportsBeforeLoad() async throws {
+        let page = try await prepareLinks(
+            """
+            <p>sample</p>
+            <script>
+              const link = document.createElement("link");
+              link.rel = "stylesheet";
+              link.href = "/entry.css";
+              link.onerror = () => { document.title = "error"; };
+              link.onload = () => {
+                const style = getComputedStyle(document.querySelector("p"));
+                const nested = link.sheet.cssRules[0].styleSheet;
+                const initiators = performance.getEntriesByType("resource").map(entry => entry.initiatorType);
+                document.title = [
+                  style.color, style.width, style.height,
+                  nested !== null && nested.cssRules.length === 2 && nested.cssRules[0].styleSheet === null,
+                  initiators.includes("link"), initiators.includes("css"),
+                ].join("|");
+              };
+              document.head.appendChild(link);
+            </script>
+            """,
+            routes: [
+                "origin.example.test/entry.css": .init(
+                    """
+                    @import "part.css"; @import "missing.css"; @import "module.css";
+                    p { color: red }
+                    """
+                ),
+                "origin.example.test/part.css": .init(
+                    "@import 'part.css'; p { width: 21px; height: 13px }",
+                    negotiated: true
+                ),
+                "origin.example.test/module.css": .init(
+                    "p { height: 90px }",
+                    headers: ["Content-Type": "text/javascript"]
+                ),
+            ]
+        )
+        #expect(page.title == "rgb(255, 0, 0)|21px|13px|true|true|true")
+        #expect(page.diagnostics == [.resourceLoadFailure])
+        #expect(
+            LinkedSheetProtocol.accepts.withLock { $0["origin.example.test/part.css"] }
+                == "text/css,*/*;q=0.1"
+        )
+        #expect(
+            LinkedSheetProtocol.referrers.withLock { $0["origin.example.test/part.css"] }
+                == "https://origin.example.test/entry.css"
+        )
+    }
+
+    @Test(
+        "Dynamic and written style elements load, replace and cancel imports while constructed sheets ignore them"
+    )
+    func dynamicStyleElementsManageImports() async throws {
+        let written = try await prepareLinks(
+            """
+            <p>sample</p>
+            <script>
+              document.write("<style>@import '/written.css'; p { width: 8px }</style>");
+              window.addEventListener("load", () => {
+                const style = getComputedStyle(document.querySelector("p"));
+                document.title = [style.color, style.width].join("|");
+              });
+            </script>
+            """,
+            routes: [
+                "origin.example.test/written.css": .init("p { color: green }")
+            ]
+        )
+        #expect(written.diagnostics.isEmpty)
+        #expect(written.title == "rgb(0, 128, 0)|8px")
+
+        let replaced = try await prepareLinks(
+            """
+            <p>sample</p>
+            <script>
+              const s = document.createElement("style");
+              s.textContent = "@import '/slow.css'; p { width: 3px }";
+              document.head.appendChild(s);
+              const removed = document.createElement("style");
+              removed.textContent = "@import '/removed.css';";
+              document.head.appendChild(removed);
+              setTimeout(() => {
+                removed.remove();
+                s.textContent = "@import '/fast.css'; p { width: 15px }";
+              }, 20);
+              (async () => {
+                const constructed = new CSSStyleSheet();
+                constructed.replaceSync("@import '/ignored.css'; p { height: 7px }");
+                await constructed.replace("@import '/ignored.css'; p { height: 9px }");
+                document.adoptedStyleSheets = [constructed];
+              })();
+              window.addEventListener("load", () => {
+                const cs = getComputedStyle(document.querySelector("p"));
+                document.title = [cs.color, cs.width, cs.height].join("|");
+              });
+            </script>
+            """,
+            routes: [
+                "origin.example.test/slow.css": .init(stalled: true),
+                "origin.example.test/removed.css": .init(stalled: true),
+                "origin.example.test/fast.css": .init("p { color: blue }"),
+            ]
+        )
+        #expect(replaced.title == "rgb(0, 0, 255)|15px|9px")
+        #expect(replaced.diagnostics.isEmpty)
+        let requests = LinkedSheetProtocol.requests.withLock { $0 }
+        #expect(requests.contains("origin.example.test/fast.css"))
+        #expect(!requests.contains("origin.example.test/ignored.css"))
+
+        // Dynamic style element imports enforce CSP from the document policy.
+        let blocked = try await prepareLinks(
+            """
+            <meta http-equiv="Content-Security-Policy" content="style-src https://other.example.test">
+            <p>sample</p>
+            <script>
+              const s = document.createElement("style");
+              s.textContent = "@import '/direct.css'; @import 'https://other.example.test/nested.css';";
+              document.head.appendChild(s);
+              window.addEventListener("load", () => {
+                document.title = getComputedStyle(document.querySelector("p")).height;
+              });
+            </script>
+            """,
+            routes: [
+                "other.example.test/nested.css": .init(
+                    "@import 'https://origin.example.test/direct.css'; p { height: 19px }"
+                )
+            ]
+        )
+        #expect(blocked.title == "19px")
+        #expect(blocked.diagnostics == [.resourceLoadFailure])
+        #expect(LinkedSheetProtocol.requests.withLock { $0 } == ["other.example.test/nested.css"])
+    }
+
     @Test func optInAppliesOnlyToLaterLinksAndRespectsDocumentOrigin() async throws {
         let log = NetworkLog()
         log.isRecording = true

@@ -7,6 +7,7 @@ extension Engine {
     private struct ContainingBlock {
         let area: CGRect
         var isViewport = false
+        var direction: TextDirection = .ltr
         /// The scroll containers inside this block that enclose the current box.
         var scrollers: [ScrollerReference] = []
 
@@ -29,6 +30,7 @@ extension Engine {
         let initial = CGRect(origin: .zero, size: viewport)
         let page = ContainingBlock(area: initial)
         let screen = ContainingBlock(area: initial, isViewport: true)
+        let anchors = AnchorRegistry.collect(from: root)
         var pending = [(root, root.frame, page, screen)]
         while let (box, frame, outerAbsolute, outerFixed) = pending.popLast() {
             let content = box.formattingContent(in: frame)
@@ -38,7 +40,10 @@ extension Engine {
             fixed.enter(box)
             let establishesFixed = box.establishesFixedContainingBlock
             if box.positioning != .static || establishesFixed {
-                absolute = ContainingBlock(area: box.containingPaddingBox(in: frame))
+                absolute = ContainingBlock(
+                    area: box.containingPaddingBox(in: frame),
+                    direction: box.directionKind
+                )
             }
             if establishesFixed { fixed = absolute }
             for child in box.children {
@@ -47,15 +52,62 @@ extension Engine {
                 if child.outOfFlow, !child.isOutsideMarker {
                     child.isCapturedFixed = child.positioning == .fixed && !block.isViewport
                     child.bypassedScrollers = block.scrollers
-                    // Painting and hit testing still walk the original parent chain,
-                    // except top-layer elements which use the initial containing block.
-                    position(
-                        child,
-                        in: block.isViewport
-                            ? initial : block.area.offsetBy(dx: -content.minX, dy: -content.minY),
-                        parent: topLayer ? root : box,
-                        content: topLayer ? initial : content
-                    )
+                    let pageArea = block.isViewport ? initial : block.area
+                    let containerDirection = block.isViewport ? root.directionKind : block.direction
+                    let parentBox = topLayer ? root : box
+                    let parentContent = topLayer ? initial : content
+
+                    func place(tactics: [AnchorRegistry.FlipTactic]) -> CGRect {
+                        let anchorLayout = anchors?.resolve(
+                            to: child,
+                            in: pageArea,
+                            containerDirection: containerDirection,
+                            tactics: tactics
+                        )
+                        let effectivePageArea = anchorLayout?.area ?? pageArea
+                        // Painting and hit testing still walk the original parent chain,
+                        // except top-layer elements which use the initial containing block.
+                        position(
+                            child,
+                            in: block.isViewport
+                                ? effectivePageArea
+                                : effectivePageArea.offsetBy(dx: -content.minX, dy: -content.minY),
+                            parent: parentBox,
+                            content: parentContent,
+                            overrides: anchorLayout
+                        )
+                        return topLayer || child.isViewportFixed
+                            ? child.frame
+                            : child.positionedFrame(at: content.origin, parentSize: frame.size)
+                    }
+
+                    func fits(_ rect: CGRect, in bounds: CGRect) -> Bool {
+                        let epsilon = 0.01
+                        return rect.minX >= bounds.minX - epsilon
+                            && rect.minY >= bounds.minY - epsilon
+                            && rect.maxX <= bounds.maxX + epsilon
+                            && rect.maxY <= bounds.maxY + epsilon
+                    }
+
+                    var placed = place(tactics: [])
+                    if anchors != nil, !fits(placed, in: pageArea) {
+                        let fallbacks = AnchorRegistry.parseTryFallbacks(child["position-try-fallbacks"])
+                        if !fallbacks.isEmpty {
+                            var matched = false
+                            for tactics in fallbacks {
+                                let candidate = place(tactics: tactics)
+                                if fits(candidate, in: pageArea) {
+                                    placed = candidate
+                                    matched = true
+                                    break
+                                }
+                            }
+                            if !matched {
+                                placed = place(tactics: [])
+                            }
+                        }
+                    }
+                    anchors?.updatePositioned(child, borderBox: placed)
                 }
                 if topLayer, let backdrop = child.backdrop {
                     position(backdrop, in: initial, parent: root, content: initial)
@@ -77,9 +129,17 @@ extension Engine {
     func layoutOutOfFlow(
         _ box: Box,
         in area: CGSize,
-        insets: (left: Double?, right: Double?, top: Double?, bottom: Double?)
+        insets: (left: Double?, right: Double?, top: Double?, bottom: Double?),
+        stretch: (x: Bool, y: Bool) = (true, true),
+        overrides: AnchorLayoutOverride? = nil
     ) {
-        func isAutomatic(_ property: String) -> Bool { box[property].isEmpty || box[property] == "auto" }
+        func prop(_ property: String) -> String {
+            overrides?.string(for: property, in: box.style) ?? box[property]
+        }
+        func isAutomatic(_ property: String) -> Bool {
+            let value = prop(property)
+            return value.isEmpty || value == "auto"
+        }
         let margin = box.margin
         let available = area.width - (insets.left ?? 0) - (insets.right ?? 0) - margin.horizontal
         // Insets position a replaced element without stretching it.
@@ -88,22 +148,33 @@ extension Engine {
                 box,
                 width: area.width,
                 height: area.height,
-                forcedWidth: replacedWidth(of: box, in: area, available: max(0, available))
+                forcedWidth: replacedWidth(
+                    of: box,
+                    in: area,
+                    available: max(0, available),
+                    overrides: overrides
+                ),
+                overrides: overrides
             )
             return
         }
         var height: Double?
-        if let top = insets.top, let bottom = insets.bottom, isAutomatic("height"), !box.isTable {
-            let limits = box.heightLimits(in: area.height)
+        if let top = insets.top, let bottom = insets.bottom, isAutomatic("height"), !box.isTable, stretch.y {
+            let limits = box.heightLimits(in: area.height, overrides: overrides)
             let stretched = area.height - top - bottom - margin.vertical
             height = max(limits.lowerBound, min(stretched, limits.upperBound))
         }
         let hasBothSides = insets.left != nil && insets.right != nil
         var width =
-            intrinsicKeywordWidth(of: box, width: area.width, available: max(0, available))
-            ?? box.dimension("width", area.width)
+            intrinsicKeywordWidth(
+                of: box,
+                width: area.width,
+                available: max(0, available),
+                overrides: overrides
+            )
+            ?? box.dimension("width", area.width, overrides: overrides)
         if let ratio = box.preferredRatio {
-            let specified = box.dimension("height", area.height)
+            let specified = box.dimension("height", area.height, overrides: overrides)
             if width == nil, let basis = specified ?? (hasBothSides ? nil : height) {
                 width = ratio.width(forHeight: basis)
                 // The automatic minimum keeps the content inside the box.
@@ -116,14 +187,28 @@ extension Engine {
         }
         let used =
             width
-            ?? (hasBothSides && !box.isTable
+            ?? (hasBothSides && !box.isTable && stretch.x
                 ? available : shrinkToFit(box, width: area.width, available: available))
+        let keywordMax = IntrinsicSizeKeyword(prop("max-width")).flatMap {
+            resolveWidthKeyword($0, of: box, width: area.width, available: max(0, available), forLimit: true)
+        }
+        let keywordMin = IntrinsicSizeKeyword(prop("min-width")).flatMap {
+            resolveWidthKeyword($0, of: box, width: area.width, available: max(0, available), forLimit: true)
+        }
+        var clamped = box.clampWidth(
+            used,
+            in: area.width,
+            defaultMax: keywordMax ?? used,
+            overrides: overrides
+        )
+        if let keywordMin { clamped = max(clamped, keywordMin) }
         layout(
             box,
             width: area.width,
             height: area.height,
-            forcedWidth: box.clampWidth(used, in: area.width, defaultMax: used),
-            forcedHeight: height
+            forcedWidth: clamped,
+            forcedHeight: height,
+            overrides: overrides
         )
     }
 }
@@ -131,20 +216,27 @@ extension Engine {
 extension Engine {
     /// CSS 2 §10.3.8 and §10.4. An automatic width is the natural width, however little space there
     /// is, and the limits of the height apply through the ratio. Nil if a specified size sets it.
-    private func replacedWidth(of box: Box, in area: CGSize, available: Double) -> Double? {
-        guard intrinsicKeywordWidth(of: box, width: area.width, available: available) == nil,
-            box.dimension("width", area.width) == nil
+    private func replacedWidth(
+        of box: Box,
+        in area: CGSize,
+        available: Double,
+        overrides: AnchorLayoutOverride? = nil
+    ) -> Double? {
+        guard
+            intrinsicKeywordWidth(of: box, width: area.width, available: available, overrides: overrides)
+                == nil,
+            box.dimension("width", area.width, overrides: overrides) == nil
         else { return nil }
         let ratio = box.preferredRatio
-        let hasHeight = box.dimension("height", area.height) != nil
+        let hasHeight = box.dimension("height", area.height, overrides: overrides) != nil
         if ratio != nil, hasHeight { return nil }
         let natural = box.naturalDimensions?.size.width ?? box.embeddedViewportSize?.width ?? 0
         let width = box.fillsAvailableWidth ? available : natural + box.extras.width
-        let limits = box.widthLimits(in: area.width)
+        let limits = box.widthLimits(in: area.width, overrides: overrides)
         guard let ratio, !hasHeight else {
             return max(limits.lowerBound, min(width, limits.upperBound))
         }
-        let heights = box.heightLimits(in: area.height)
+        let heights = box.heightLimits(in: area.height, overrides: overrides)
         let minimum = max(
             limits.lowerBound,
             min(ratio.width(forHeight: heights.lowerBound), limits.upperBound)
@@ -218,7 +310,7 @@ extension Engine {
         floats: FloatContext?,
         earlierFloats: Int
     ) {
-        let rtl = container["direction"] == "rtl"
+        let rtl = container.directionKind.isRTL
         var text: [ObjectIdentifier: (start: Double, end: Double)] = [:]
         for source in sources {
             guard let box = source.styleSource else { continue }
@@ -269,10 +361,10 @@ extension Engine {
             let span = floats?.span(at: top, lineHeight: container.lineHeight, before: floatCount)
             let left = span?.left ?? 0
             let free = span?.width ?? width
-            switch container["text-align"].lowercased() {
-            case "center": return left + free / 2 + advance
-            case "right", "end": return left + free + advance
-            case "left": return left + advance
+            switch container.textAlignKind {
+            case .center: return left + free / 2 + advance
+            case .right, .end: return left + free + advance
+            case .left: return left + advance
             default: return (rtl ? left + free : left) + advance
             }
         }
@@ -284,7 +376,7 @@ extension Engine {
             case .wordBreak: break
             case .outOfFlow(let box, _):
                 let point: CGPoint
-                if box.display.hasPrefix("inline") {
+                if box.displayKind == .inline || box.displayKind.isInlinePrefixed {
                     point = CGPoint(x: startX(at: index), y: edges.top)
                 } else {
                     // A block-level box would end the line that it follows.
@@ -331,7 +423,7 @@ extension ComputedStyle {
     /// CSS Will Change 1 §2 with the properties that make a containing block for fixed boxes, and
     /// CSS Containment 2 §3. A transform or containment does not apply to an inline box.
     var fixedContainingBlockHint: (inline: Bool, block: Bool) {
-        var block = hasLayoutContainment || self["transform-style"]?.lowercased() == "preserve-3d"
+        var block = hasLayoutContainment || transformStyleKind == .preserve3D
         if let value = self["will-change"], value != "auto" {
             for name in splitTopLevel(value.lowercased(), separator: ",") {
                 switch name.trimmingCharacters(in: .whitespacesAndNewlines) {
@@ -378,7 +470,7 @@ extension Box {
     /// The place in a block container, or the start corner of any other container.
     func staticPosition(in parent: Box, content: CGRect) -> StaticPosition {
         if isTopLayer { return StaticPosition() }
-        guard parent.isGrid || parent.isTable, parent["direction"] == "rtl" else { return staticPosition }
+        guard parent.isGrid || parent.isTable, parent.directionKind.isRTL else { return staticPosition }
         return StaticPosition(point: CGPoint(x: content.width, y: 0), startsAtRight: true)
     }
 
@@ -453,4 +545,199 @@ extension Box {
 
 extension ArraySlice where Element == DrawCommand {
     fileprivate func textBaseline() -> Double? { Array(self).textBaseline() }
+}
+
+extension Engine {
+    func position(
+        _ child: Box,
+        in area: CGRect,
+        parent: Box,
+        content: CGRect,
+        overrides: AnchorLayoutOverride? = nil
+    ) {
+        let fixed = child.isViewportFixed
+        let usesGridArea =
+            parent.isGrid && !child.isTopLayer && child.positioning != .fixed
+            && (parent.positioning != .static || parent.establishesFixedContainingBlock)
+        let area =
+            usesGridArea
+            ? gridAbsoluteContainingBlock(for: child, in: parent, paddingBox: area)
+            : area
+        let w = area.width
+        let h = area.height
+        definiteHeight.value = h
+        defer { definiteHeight.value = nil }
+        prepare(child, width: w, overrides: overrides)
+        let margin = child.margin
+        var left = child.value("left", w, overrides: overrides)
+        var right = child.value("right", w, overrides: overrides)
+        var top = child.value("top", h, overrides: overrides)
+        let bottom = child.value("bottom", h, overrides: overrides)
+        let isStatic = (x: left == nil && right == nil, y: top == nil && bottom == nil)
+        if !parent.isFlex {
+            if usesGridArea {
+                if isStatic.x {
+                    if parent.directionKind.isRTL { right = 0 } else { left = 0 }
+                }
+                if isStatic.y { top = 0 }
+            } else {
+                let place = child.staticPosition(in: parent, content: content)
+                let origin = fixed ? CGPoint(x: content.minX, y: content.minY) : .zero
+                if isStatic.x {
+                    let x = origin.x + place.point.x - area.minX
+                    if place.startsAtRight { right = w - x } else { left = x }
+                }
+                if isStatic.y { top = origin.y + place.point.y - area.minY }
+            }
+        }
+        let justifySelf = absposSelfAlignment(child, property: "justify-self", overrides: overrides)
+        let alignSelf = absposSelfAlignment(child, property: "align-self", overrides: overrides)
+        let stretchX =
+            !justifySelf.isSafe && !justifySelf.isUnsafe
+            && (justifySelf.kind == .normal || justifySelf.kind == .stretch)
+        let stretchY =
+            !alignSelf.isSafe && !alignSelf.isUnsafe
+            && (alignSelf.kind == .normal || alignSelf.kind == .stretch)
+        layoutOutOfFlow(
+            child,
+            in: area.size,
+            insets: (left, right, top, bottom),
+            stretch: (stretchX, stretchY),
+            overrides: overrides
+        )
+        func childProp(_ key: String) -> String {
+            overrides?.string(for: key, in: child.style) ?? child[key]
+        }
+        var resolvedMargin = margin
+        var alignOffsetX = 0.0
+        if let left, let right {
+            let remaining = w - left - right - child.frame.width
+            let autoLeft = childProp("margin-left") == "auto"
+            let autoRight = childProp("margin-right") == "auto"
+            if autoLeft && autoRight {
+                if remaining >= 0 {
+                    resolvedMargin.left = (remaining / 2).layoutUnit()
+                    resolvedMargin.right = remaining - resolvedMargin.left
+                } else if parent.directionKind.isRTL {
+                    resolvedMargin.right = 0
+                    resolvedMargin.left = remaining
+                } else {
+                    resolvedMargin.left = 0
+                    resolvedMargin.right = remaining
+                }
+            } else if autoLeft {
+                resolvedMargin.left = remaining - resolvedMargin.right
+            } else if autoRight {
+                resolvedMargin.right = remaining - resolvedMargin.left
+            } else if !isStatic.x {
+                alignOffsetX = absposAlignOffset(
+                    justifySelf,
+                    available: w - left - right - resolvedMargin.horizontal,
+                    used: Double(child.frame.width),
+                    containerRTL: parent.directionKind.isRTL,
+                    selfRTL: child.directionKind.isRTL,
+                    isInline: true
+                )
+            }
+        }
+        var alignOffsetY = 0.0
+        if let top, let bottom {
+            let remaining = h - top - bottom - child.frame.height
+            let autoTop = childProp("margin-top") == "auto"
+            let autoBottom = childProp("margin-bottom") == "auto"
+            if autoTop && autoBottom {
+                let half = max(0, remaining / 2).layoutUnit()
+                resolvedMargin.top = half
+                resolvedMargin.bottom = max(0, remaining - half)
+            } else if autoTop {
+                resolvedMargin.top = remaining - resolvedMargin.bottom
+            } else if autoBottom {
+                resolvedMargin.bottom = remaining - resolvedMargin.top
+            } else if !isStatic.y {
+                alignOffsetY = absposAlignOffset(
+                    alignSelf,
+                    available: h - top - bottom - resolvedMargin.vertical,
+                    used: Double(child.frame.height),
+                    containerRTL: false,
+                    selfRTL: false,
+                    isInline: false
+                )
+            }
+        }
+        child.margin = resolvedMargin
+        child.preparedState = nil
+        var staticOrigin = CGPoint.zero
+        if parent.isFlex, isStatic.x || isStatic.y {
+            staticOrigin = staticFlexOffset(of: child, in: parent, size: content.size)
+            if fixed {
+                staticOrigin.x += content.minX
+                staticOrigin.y += content.minY
+            }
+        }
+        let x =
+            left.map { area.minX + $0 + resolvedMargin.left + alignOffsetX }
+            ?? right.map { area.maxX - $0 - child.frame.width - resolvedMargin.right }
+            ?? (staticOrigin.x + resolvedMargin.left)
+        let y =
+            top.map { area.minY + $0 + resolvedMargin.top + alignOffsetY }
+            ?? bottom.map { area.maxY - $0 - child.frame.height - resolvedMargin.bottom }
+            ?? (staticOrigin.y + resolvedMargin.top)
+        child.frame.origin = CGPoint(x: x, y: y)
+        if parent.isGrid, !child.isTopLayer {
+            let shift = staticGridOffset(
+                of: child,
+                in: parent,
+                size: usesGridArea ? area.size : content.size
+            )
+            if isStatic.x { child.frame.origin.x += shift.x }
+            if isStatic.y { child.frame.origin.y += shift.y }
+        }
+    }
+
+    private func absposSelfAlignment(
+        _ child: Box,
+        property: String,
+        overrides: AnchorLayoutOverride? = nil
+    ) -> BoxAlignment {
+        let raw = overrides?.string(for: property, in: child.style) ?? child[property]
+        let alignment = BoxAlignment(raw)
+        if alignment.position.isEmpty
+            || (!alignment.isSafe && !alignment.isUnsafe && alignment.kind == .auto)
+        {
+            return BoxAlignment("normal")
+        }
+        return alignment
+    }
+
+    private func absposAlignOffset(
+        _ alignment: BoxAlignment,
+        available: Double,
+        used: Double,
+        containerRTL: Bool,
+        selfRTL: Bool,
+        isInline: Bool
+    ) -> Double {
+        let free = available - used
+        if alignment.isSafe, free < 0 {
+            return (isInline && containerRTL) ? free : 0
+        }
+        switch alignment.kind {
+        case .center:
+            return free / 2
+        case .start, .flexStart:
+            return (isInline && containerRTL) ? free : 0
+        case .end, .flexEnd:
+            return (isInline && containerRTL) ? 0 : free
+        case .selfStart:
+            return (isInline && selfRTL) ? free : 0
+        case .selfEnd:
+            return (isInline && selfRTL) ? 0 : free
+        case .left, .top:
+            return 0
+        case .right, .bottom:
+            return free
+        default:
+            return 0
+        }
+    }
 }

@@ -6,7 +6,28 @@ import Graphics
 extension Box {
     /// CSS 2 §17.5.5. A collapsed row or column shows none of its content.
     var isCollapsedTrack: Bool {
-        style["visibility"]?.lowercased() == "collapse" && isTableTrack
+        style.visibilityKind == .collapse && isTableTrack
+    }
+
+    /// CSS 2.2 §17.6.1.1. In the separated-borders model, empty cells with `empty-cells: hide`
+    /// suppress their borders and backgrounds (including track backgrounds).
+    var hidesEmptyTableCell: Bool {
+        isTableCell && collapsedBorder == nil
+            && style.emptyCellsKind == .hide
+            && isEmptyTableCell
+    }
+
+    private var isEmptyTableCell: Bool {
+        guard !isHidden else { return true }
+        for child in children where !child.isCollapsibleWhitespace {
+            if child.positioning == .absolute || child.positioning == .fixed { continue }
+            if child.node.tag == "#text" {
+                if !child.isHidden { return false }
+                continue
+            }
+            return false
+        }
+        return true
     }
 
     /// The bitmap and the shapes of an `svg` element depend on the styles of its descendants.
@@ -23,7 +44,7 @@ extension Engine {
         if box.node.tag == "svg" { return !visibleShapes(in: box).isEmpty }
         return box.children.contains { child in
             !child.isCollapsedTrack
-                && (child.style["visibility"].map { !Box.isVisibilityHidden($0) } == true
+                && (child.style["visibility"].map { !Visibility($0).isHidden } == true
                     || hasVisibleDescendant(child))
         }
     }
@@ -43,8 +64,8 @@ extension Engine {
             of use: Node?,
             placement: CGAffineTransform
         ) {
-            guard style["display"] != "none" else { return }
-            let isVisible = !Box.isVisibilityHidden(style["visibility"])
+            guard !style.displayKind.isNone else { return }
+            let isVisible = !style.visibilityKind.isHidden
             let place = fragment.transform(from: node, toOutermost: true).concatenating(placement)
             func add(_ path: CGPath?) {
                 var place = place

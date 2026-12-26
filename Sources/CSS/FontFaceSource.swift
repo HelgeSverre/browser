@@ -14,13 +14,25 @@ package enum FontFaceSource: Hashable, Sendable {
         }
     }
 
-    private static let formats: Set<String> = [
-        "truetype", "opentype", "collection", "woff", "woff2", "truetype-variations", "opentype-variations",
-        "woff-variations", "woff2-variations",
+    private static let queryFormats: Set<String> = [
+        "truetype", "opentype", "collection", "woff", "woff2",
     ]
+    private static let formats: Set<String> = queryFormats.union([
+        "truetype-variations", "opentype-variations", "woff-variations", "woff2-variations",
+    ])
     private static let technologies: Set<String> = [
         "features-opentype", "features-aat", "variations", "color-colrv0", "color-sbix", "color-svg",
     ]
+
+    /// Whether a `<font-format>` keyword is supported by `@supports font-format()`.
+    static func supportsFormat(_ keyword: String) -> Bool {
+        queryFormats.contains(keyword)
+    }
+
+    /// Whether a `<font-tech>` keyword is supported by `@supports font-tech()`.
+    static func supportsTechnology(_ keyword: String) -> Bool {
+        technologies.contains(keyword)
+    }
 
     private static func entry(_ text: String) -> FontFaceSource? {
         if let argument = argument(of: "local", in: text) {

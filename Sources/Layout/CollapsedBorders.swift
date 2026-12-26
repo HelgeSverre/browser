@@ -77,6 +77,8 @@ final class CollapsedBorders {
         var bottom = Edge()
         var left = Edge()
 
+        init() {}
+
         init(of box: Box, isTable: Bool = false, scale: Double) {
             func edge(_ side: String) -> Edge {
                 let key = "border-\(side)-style"
@@ -95,6 +97,9 @@ final class CollapsedBorders {
 
     private let rowCount: Int
     private let columnCount: Int
+    private let rowPositions: [Int]
+    private let columnPositions: [Int]
+    private let hasVisibleTracks: Bool
     /// The edges on the line above each row, then the one below the last row, column by column.
     private var horizontal: [Edge]
     /// The edges on the line before each column, then the one after the last column, row by row.
@@ -108,26 +113,58 @@ final class CollapsedBorders {
     var rowLines: [Double] = []
 
     init(grid: TableGrid, table: Box, scale: Double) {
-        let rowCount = grid.rows.count
-        let columnCount = grid.columnCount
+        let collapsedRows = grid.rows.map(\.isCollapsed)
+        let collapsedColumns = (0..<grid.columnCount).map {
+            $0 < grid.columns.count && grid.columns[$0].isCollapsed
+        }
+        var rowPositions = [0]
+        rowPositions.reserveCapacity(collapsedRows.count + 1)
+        for collapsed in collapsedRows {
+            rowPositions.append(rowPositions[rowPositions.count - 1] + (collapsed ? 0 : 1))
+        }
+        var columnPositions = [0]
+        columnPositions.reserveCapacity(collapsedColumns.count + 1)
+        for collapsed in collapsedColumns {
+            columnPositions.append(columnPositions[columnPositions.count - 1] + (collapsed ? 0 : 1))
+        }
+        self.rowPositions = rowPositions
+        self.columnPositions = columnPositions
+        let visibleRowIndices = collapsedRows.indices.filter { !collapsedRows[$0] }
+        let visibleColumnIndices = collapsedColumns.indices.filter { !collapsedColumns[$0] }
+        let rowCount = visibleRowIndices.count
+        let columnCount = visibleColumnIndices.count
         self.rowCount = rowCount
         self.columnCount = columnCount
         horizontal = Array(repeating: Edge(), count: (rowCount + 1) * columnCount)
         vertical = Array(repeating: Edge(), count: rowCount * (columnCount + 1))
-        guard rowCount > 0, columnCount > 0 else { return }
+        hasVisibleTracks = rowCount > 0 && columnCount > 0
+        guard hasVisibleTracks else { return }
 
-        // Which cell covers each position, or -1.
+        // Project cells and tracks onto visible rows/columns so collapsed tracks neither create
+        // coincident grid lines nor leak borders into conflict resolution or table outer edges.
         var owners = Array(repeating: -1, count: rowCount * columnCount)
         for (index, slot) in grid.slots.enumerated() {
-            for row in slot.rows {
-                for column in slot.columns { owners[row * columnCount + column] = index }
+            let rows = rowPositions[slot.rows.lowerBound]..<rowPositions[slot.rows.upperBound]
+            let columns = columnPositions[slot.columns.lowerBound]..<columnPositions[slot.columns.upperBound]
+            guard !rows.isEmpty, !columns.isEmpty else { continue }
+            for row in rows {
+                for column in columns { owners[row * columnCount + column] = index }
             }
         }
-        func sides(of tracks: [TableGrid.Track]) -> (boxes: [Sides], groups: [Sides?]) {
+        let visibleRows: [TableGrid.Track?] = visibleRowIndices.map { grid.rows[$0] }
+        let visibleColumns: [TableGrid.Track?] = visibleColumnIndices.map {
+            $0 < grid.columns.count ? grid.columns[$0] : nil
+        }
+        func sides(of tracks: [TableGrid.Track?]) -> (boxes: [Sides], groups: [Sides?]) {
             var boxes: [Sides] = []
             var groups: [Sides?] = []
             for (index, track) in tracks.enumerated() {
                 let previous = index > 0 ? tracks[index - 1] : nil
+                guard let track else {
+                    boxes.append(Sides())
+                    groups.append(nil)
+                    continue
+                }
                 boxes.append(
                     previous?.box === track.box ? boxes[index - 1] : Sides(of: track.box, scale: scale)
                 )
@@ -139,14 +176,14 @@ final class CollapsedBorders {
             return (boxes, groups)
         }
         let cells = grid.slots.map { Sides(of: $0.cell, scale: scale) }
-        let rows = sides(of: grid.rows)
-        let columns = sides(of: grid.columns)
+        let rows = sides(of: visibleRows)
+        let columns = sides(of: visibleColumns)
         let whole = Sides(of: table, isTable: true, scale: scale)
 
         /// Adds the borders that two neighboring tracks and their groups put on the line between them.
         func merge(
             _ sides: (boxes: [Sides], groups: [Sides?]),
-            of tracks: [TableGrid.Track],
+            of tracks: [TableGrid.Track?],
             at line: Int,
             _ end: KeyPath<Sides, Edge>,
             _ start: KeyPath<Sides, Edge>,
@@ -155,14 +192,14 @@ final class CollapsedBorders {
             let before = line > 0 && line <= tracks.count ? line - 1 : nil
             let after = line < tracks.count ? line : nil
             // A column group without columns covers several tracks, with one border around them all.
-            if let before, let after, tracks[before].box === tracks[after].box,
-                tracks[before].box.display == "table-column-group"
+            if let before, let after, let first = tracks[before], let second = tracks[after],
+                first.box === second.box, first.box.displayKind == .tableColumnGroup
             {
                 return
             }
             if let before { edge.merge(sides.boxes[before][keyPath: end]) }
             if let after { edge.merge(sides.boxes[after][keyPath: start]) }
-            if let before, let after, tracks[before].group === tracks[after].group { return }
+            if let before, let after, tracks[before]?.group === tracks[after]?.group { return }
             if let before, let group = sides.groups[before] { edge.merge(group[keyPath: end]) }
             if let after, let group = sides.groups[after] { edge.merge(group[keyPath: start]) }
         }
@@ -176,13 +213,11 @@ final class CollapsedBorders {
                 var edge = Edge()
                 if above >= 0 { edge.merge(cells[above].bottom) }
                 if below >= 0 { edge.merge(cells[below].top) }
-                merge(rows, of: grid.rows, at: line, \.bottom, \.top, into: &edge)
+                merge(rows, of: visibleRows, at: line, \.bottom, \.top, into: &edge)
                 if line == 0 || line == rowCount {
                     let side: KeyPath<Sides, Edge> = line == 0 ? \.top : \.bottom
-                    if column < grid.columns.count {
-                        edge.merge(columns.boxes[column][keyPath: side])
-                        if let group = columns.groups[column] { edge.merge(group[keyPath: side]) }
-                    }
+                    edge.merge(columns.boxes[column][keyPath: side])
+                    if let group = columns.groups[column] { edge.merge(group[keyPath: side]) }
                     edge.merge(whole[keyPath: side])
                 }
                 horizontal[line * columnCount + column] = edge
@@ -204,7 +239,7 @@ final class CollapsedBorders {
                     edge.merge(rows.boxes[row][keyPath: side])
                     if let group = rows.groups[row] { edge.merge(group[keyPath: side]) }
                 }
-                merge(columns, of: grid.columns, at: line, \.right, \.left, into: &edge)
+                merge(columns, of: visibleColumns, at: line, \.right, \.left, into: &edge)
                 if isOuter { edge.merge(whole[keyPath: side]) }
                 vertical[row * (columnCount + 1) + line] = edge
                 if line == 0 { widest.left = max(widest.left, edge.width) }
@@ -222,19 +257,23 @@ final class CollapsedBorders {
 
     /// A cell keeps half of the widest edge along each of its sides.
     func edges(of slot: TableGrid.Slot) -> Edges {
+        guard hasVisibleTracks else { return Edges() }
+        let rows = rowPositions[slot.rows.lowerBound]..<rowPositions[slot.rows.upperBound]
+        let columns = columnPositions[slot.columns.lowerBound]..<columnPositions[slot.columns.upperBound]
+        guard !rows.isEmpty, !columns.isEmpty else { return Edges() }
         func widest(_ edges: some Sequence<Edge>) -> Double { edges.reduce(0) { max($0, $1.width) } / 2 }
         func line(_ index: Int) -> ArraySlice<Edge> {
             let start = index * columnCount
-            return horizontal[(start + slot.columns.lowerBound)..<(start + slot.columns.upperBound)]
+            return horizontal[(start + columns.lowerBound)..<(start + columns.upperBound)]
         }
         func column(_ index: Int) -> some Sequence<Edge> {
-            slot.rows.lazy.map { self.vertical[$0 * (self.columnCount + 1) + index] }
+            rows.lazy.map { self.vertical[$0 * (self.columnCount + 1) + index] }
         }
         return Edges(
-            top: widest(line(slot.rows.lowerBound)),
-            right: widest(column(slot.columns.upperBound)),
-            bottom: widest(line(slot.rows.upperBound)),
-            left: widest(column(slot.columns.lowerBound))
+            top: widest(line(rows.lowerBound)),
+            right: widest(column(columns.upperBound)),
+            bottom: widest(line(rows.upperBound)),
+            left: widest(column(columns.lowerBound))
         )
     }
 
@@ -267,7 +306,9 @@ final class CollapsedBorders {
         table: Box,
         commands: inout [DrawCommand]
     ) {
-        guard !table.isHidden, rowLines.count == rowCount + 1, columnLines.count == columnCount + 1 else {
+        guard !table.isHidden, hasVisibleTracks, rowLines.count == rowCount + 1,
+            columnLines.count == columnCount + 1
+        else {
             return
         }
         func paint(_ line: Line) {

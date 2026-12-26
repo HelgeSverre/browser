@@ -189,6 +189,53 @@ struct TableTests {
         #expect(widths == [CGFloat(width), share, share, CGFloat(width) - 2 * share])
     }
 
+    @Test(
+        "Overlapping colspan chains resolve leftmost first regardless of row order",
+        arguments: [false, true]
+    )
+    func overlappingColspanOrder(reversedRows: Bool) {
+        let rowA = #"<tr><td></td><td colspan="2"><b style="width:100px"></b></td></tr>"#
+        let rowB = #"<tr><td colspan="2"><b style="width:100px"></b></td><td></td></tr>"#
+        let rows = reversedRows ? rowB + rowA : rowA + rowB
+        let page = Rendering(
+            """
+            <table style="width:180px;border-spacing:2px">
+            \(rows)
+            <tr><td><b style="width:20px"></b></td><td><b style="width:20px"></b></td><td><b style="width:20px"></b></td></tr>
+            </table>
+            """
+        )
+        let bottomRow = page.frames("td").suffix(3).map { Double($0.width) }
+        // In (span, startColumn) order, [0, 1] expands (20, 20) -> (49, 49), then [1, 2]
+        // expands (49, 20) -> (69.59, 28.41), before distributing remaining width proportionally.
+        #expect(bottomRow[0] > bottomRow[2] + 20)
+        #expect(abs(bottomRow.reduce(0, +) - 172) < 0.05)
+    }
+
+    @Test("Overlapping rowspan cells direct excess height to shared rows with later span starts")
+    func overlappingRowspanHeightDistribution() {
+        let overlapping = Rendering(
+            """
+            <table style="border-collapse:collapse">
+            <tr><td><b style="height:16px"></b></td><td rowspan="2"><b style="height:36px"></b></td></tr>
+            <tr><td><b style="height:16px"></b></td><td rowspan="2"><b style="height:36px"></b></td></tr>
+            <tr><td><b style="height:16px"></b></td></tr>
+            </table>
+            """
+        )
+        #expect(overlapping.frames("tr").map { Double($0.height) } == [16, 20, 16])
+
+        let single = Rendering(
+            """
+            <table style="border-collapse:collapse">
+            <tr><td><b style="height:16px"></b></td><td rowspan="2"><b style="height:36px"></b></td></tr>
+            <tr><td><b style="height:16px"></b></td></tr>
+            </table>
+            """
+        )
+        #expect(single.frames("tr").map { Double($0.height) } == [18, 18])
+    }
+
     @Test func rowSpanReservesCellsPastAThousandRows() {
         let table = Node(tag: "table", attributes: ["cellspacing": "0"])
         let first = Node(tag: "tr")
@@ -1204,6 +1251,272 @@ struct TableTests {
         #expect(page.color(x: 10, y: 14) == Self.red)
         #expect(page.color(x: 35, y: 16) == Self.blue)
         #expect(page.color(x: 35, y: 14) != Self.blue)
+    }
+
+    @Test(
+        "Collapsed rows and row groups remove their height and spacing while keeping column widths",
+        arguments: [0, 4]
+    )
+    func collapsesRowsAndRowGroups(gap: Int) throws {
+        let page = Rendering(
+            """
+            <table>
+              <tbody>
+                <tr><td><b></b></td><td><b></b></td></tr>
+                <tr class="gone"><td style="visibility:visible;background:red"><u></u></td><td><b></b></td></tr>
+              </tbody>
+              <tbody class="gone">
+                <tr style="visibility:visible"><td style="background:red"><b></b></td><td><b></b></td></tr>
+              </tbody>
+              <tbody>
+                <tr><td><b></b></td><td><b></b></td></tr>
+              </tbody>
+            </table>
+            """,
+            css: """
+                table { border-spacing:\(gap)px }
+                .gone { visibility:collapse }
+                """
+        )
+        let rows = page.frames("tr")
+        let bodies = page.frames("tbody")
+        try #require(rows.count == 3)
+        try #require(bodies.count == 3)
+        #expect(bodies.map(\.height) == [10, 0, 10])
+        #expect(rows[0].height == 10)
+        #expect(rows[1].height == 0)
+        #expect(rows[2].height == 10)
+        #expect(rows[2].minY == rows[0].maxY + CGFloat(gap))
+        // The collapsed row's 100px box still determines the first column's width.
+        #expect(rows[0].width == 120 + CGFloat(gap))
+        #expect(
+            page.frames("table") == [
+                CGRect(x: 0, y: 0, width: 120 + 3 * CGFloat(gap), height: 20 + 3 * CGFloat(gap))
+            ]
+        )
+        #expect(page.color(x: 10, y: CGFloat(gap) + 10) != Self.red)
+        let tds = page.document.descendants.filter { $0.tag == "td" }
+        #expect(!page.result.hitRegions.contains { $0.nodeID == ObjectIdentifier(tds[2]) })
+        #expect(!page.result.hitRegions.contains { $0.nodeID == ObjectIdentifier(tds[4]) })
+    }
+
+    @Test(
+        "Collapsed columns and column groups shrink the table and hide cells originating inside them",
+        arguments: [0, 4]
+    )
+    func collapsesColumnsAndColumnGroups(gap: Int) throws {
+        let page = Rendering(
+            """
+            <table>
+              <col>
+              <col class="gone">
+              <colgroup class="gone"><col style="visibility:visible;background:red"></colgroup>
+              <col>
+              <tr>
+                <td><b></b></td>
+                <td style="visibility:visible;background:red"><i></i></td>
+                <td style="background:red"><b></b></td>
+                <td><b></b></td>
+              </tr>
+            </table>
+            """,
+            css: """
+                table { border-spacing:\(gap)px }
+                .gone { visibility:collapse }
+                """
+        )
+        let cells = page.frames("td")
+        try #require(cells.count == 4)
+        #expect(cells[0].width == 20)
+        #expect(cells[1].width == 0)
+        #expect(cells[2].width == 0)
+        #expect(cells[3].width == 20)
+        #expect(cells[3].minX == cells[0].maxX + CGFloat(gap))
+        #expect(
+            page.frames("table") == [
+                CGRect(x: 0, y: 0, width: 40 + 3 * CGFloat(gap), height: 10 + 2 * CGFloat(gap))
+            ]
+        )
+        #expect(page.color(x: cells[3].minX, y: cells[3].midY) != Self.red)
+        let tds = page.document.descendants.filter { $0.tag == "td" }
+        #expect(!page.result.hitRegions.contains { $0.nodeID == ObjectIdentifier(tds[1]) })
+        #expect(!page.result.hitRegions.contains { $0.nodeID == ObjectIdentifier(tds[2]) })
+        #expect(page.result.hitRegions.contains { $0.nodeID == ObjectIdentifier(tds[3]) })
+    }
+
+    @Test("Collapsing all rows or columns collapses the table and hides collapsed borders")
+    func collapsesAllTracks() {
+        let allRows = Rendering(
+            "<table><tr class='gone'><td><b></b></td></tr></table>",
+            css: Self.collapse
+                + "table { border-spacing:4px } td { border:4px solid red } .gone { visibility:collapse }"
+        )
+        #expect(allRows.frames("table").map(\.height) == [0])
+        #expect(
+            !allRows.result.displayList.commands.contains {
+                if case .fill(_, Self.red, _) = $0 { true } else { false }
+            }
+        )
+
+        let allCols = Rendering(
+            "<table><col class='gone'><tr><td><b></b></td></tr></table>",
+            css: "table { border-spacing:4px } .gone { visibility:collapse }"
+        )
+        #expect(allCols.frames("table").map(\.width) == [0])
+
+        let cellCollapse = Rendering(
+            "<table><tr><td style='visibility:collapse'><b></b></td><td><b></b></td></tr></table>"
+        )
+        #expect(cellCollapse.frames("td").map(\.width) == [20, 20])
+        #expect(cellCollapse.frames("table") == [CGRect(x: 0, y: 0, width: 40, height: 10)])
+    }
+
+    @Test("Spanning cells intersecting a collapsed row or column shrink and clip their contents")
+    func clipsSpanningCellsAcrossCollapsedTracks() throws {
+        let page = Rendering(
+            """
+            <table>
+              <col><col style="visibility:collapse">
+              <tr><td colspan="2" style="background:blue"><i style="background:red"></i></td></tr>
+              <tr><td rowspan="2" style="background:blue"><b style="height:30px;background:red"></b></td><td><b></b></td></tr>
+              <tr style="visibility:collapse"><td><b></b></td></tr>
+            </table>
+            """
+        )
+        let cells = page.frames("td")
+        try #require(cells.count == 3)
+        // Extra width (60 - 40) and height (30 - 20) split evenly across both tracks before collapse.
+        #expect(cells[0].width == 30)
+        #expect(cells[1].height == 15)
+        // Content overflowing past the collapsed edge is clipped inside the cell.
+        let clips = page.result.displayList.commands.compactMap { command -> CGRect? in
+            guard case .clip(let rect, _) = command else { return nil }
+            return rect
+        }
+        #expect(clips.contains(cells[0]))
+        #expect(clips.contains(cells[1]))
+    }
+
+    @Test("Collapsed row borders do not leak into adjacent visible rows in border-collapse mode")
+    func suppressesCollapsedRowBorders() {
+        let lime = SIMD4<Float>(0, 1, 0, 1)
+        let page = Rendering(
+            """
+            <table>
+              <tr><td style="border-bottom:6px solid lime;border-left:hidden"><b></b></td></tr>
+              <tr style="visibility:collapse"><td style="border:6px solid red"><b></b></td></tr>
+              <tr><td style="border-top:2px solid blue;border-left:hidden"><b></b></td></tr>
+            </table>
+            """,
+            css: Self.collapse + "table { border-left:8px solid red } td { border:2px solid blue }"
+        )
+        #expect(page.frames("tr").map(\.height) == [14, 0, 14])
+        // The stronger 6px lime border from row 0 must beat row 2's 2px blue border, and the
+        // collapsed row must not leak either its own red border or the table's hidden left border.
+        #expect(page.color(x: 10, y: 14) == lime)
+        // 20px content + 1px inner right border half + 1px outer right border half (0px left).
+        #expect(page.frames("table").map(\.width) == [22])
+        let hasRed = page.result.displayList.commands.contains {
+            if case .fill(_, Self.red, _) = $0 { true } else { false }
+        }
+        #expect(!hasRed)
+    }
+
+    @Test("A colspan cell starting in a collapsed middle column aligns with the next visible column")
+    func alignsColspanStartingInCollapsedColumn() throws {
+        let page = Rendering(
+            """
+            <table>
+              <col><col style="visibility:collapse"><col>
+              <tr><td><b></b></td><td colspan="2"><b></b></td></tr>
+              <tr><td><b></b></td><td><b></b></td><td><b></b></td></tr>
+            </table>
+            """,
+            css: "table { border-spacing:4px }"
+        )
+        let cells = page.frames("td")
+        try #require(cells.count == 5)
+        // col 0 is at x=4..24, 4px gap, col 2 is at x=28..48.
+        #expect(cells[1].width == 20)
+        #expect(cells[1].minX == cells[4].minX)
+        #expect(cells[1].minX == cells[0].maxX + 4)
+    }
+
+    @Test(
+        "empty-cells: hide suppresses empty cell borders and backgrounds in separated-borders tables",
+        arguments: ["hide", "show"]
+    )
+    func emptyCellsSeparated(mode: String) throws {
+        let lime = SIMD4<Float>(0, 1, 0, 1)
+        let page = Rendering(
+            """
+            <table>
+              <col style="background:blue">
+              <col style="background:blue">
+              <tr>
+                <td id="empty"></td>
+                <td id="ws">   </td>
+                <td id="abs" style="position:relative"><div style="position:absolute;top:2px;left:2px;width:4px;height:4px;background:blue"></div></td>
+                <td id="nbsp">&nbsp;</td>
+                <td id="pre" style="white-space:pre"> </td>
+                <td id="elem"><span></span></td>
+                <td id="flt"><div style="float:left;width:2px;height:2px"></div></td>
+              </tr>
+            </table>
+            """,
+            css: """
+                table { border-collapse:separate; empty-cells:\(mode); background:lime }
+                td { width:20px; height:20px; border:2px solid red; background:red }
+                """
+        )
+        func frame(_ id: String) throws -> CGRect {
+            let node = try #require(page.document.descendants.first { $0["id"] == id })
+            return try #require(page.result.frames[ObjectIdentifier(node)])
+        }
+        for id in ["empty", "ws", "abs"] {
+            let rect = try frame(id)
+            #expect(rect.size == CGSize(width: 24, height: 24))
+            let expected = mode == "hide" ? lime : Self.red
+            #expect(page.color(x: rect.minX + 1, y: rect.midY) == expected)
+            #expect(page.color(x: rect.maxX - 4, y: rect.midY) == expected)
+        }
+        // The absolutely positioned child inside an empty cell still paints.
+        let abs = try frame("abs")
+        #expect(page.color(x: abs.minX + 5, y: abs.minY + 5) == Self.blue)
+        // Non-empty cells (nbsp, preserved space, empty in-flow element, float) keep borders & background.
+        for id in ["nbsp", "pre", "elem", "flt"] {
+            let rect = try frame(id)
+            #expect(page.color(x: rect.minX + 1, y: rect.midY) == Self.red)
+            #expect(page.color(x: rect.maxX - 4, y: rect.midY) == Self.red)
+        }
+    }
+
+    @Test("empty-cells: hide has no effect with border-collapse: collapse")
+    func emptyCellsIgnoredWhenCollapsed() throws {
+        let page = Rendering(
+            "<table><tr><td></td></tr></table>",
+            css: Self.collapse
+                + "table { empty-cells:hide; background:lime } td { width:20px; height:20px; border:2px solid blue; background:red }"
+        )
+        let cell = try #require(page.frames("td").first)
+        #expect(page.color(x: cell.minX + 0.5, y: cell.midY) == Self.blue)
+        #expect(page.color(x: cell.midX, y: cell.midY) == Self.red)
+    }
+
+    @Test("presentational frame and rules collapse table borders as specified")
+    func frameAndRulesCollapsedBorders() throws {
+        let page = Rendering(
+            #"<table frame="hsides" rules="rows" border="2"><tr><td><b></b></td></tr><tr><td><b></b></td></tr></table>"#,
+            css:
+                "table { border-color: blue } tr { border-color: red } b { display:block; width:20px; height:10px }"
+        )
+        let table = try #require(page.frames("table").first)
+        // Outer top and bottom borders render from frame="hsides" (blue, 2px); left edge is hidden.
+        #expect(page.color(x: table.midX, y: table.minY + 0.5) == Self.blue)
+        #expect(page.color(x: table.midX, y: table.maxY - 0.5) == Self.blue)
+        #expect(page.color(x: table.minX + 0.5, y: table.midY) != Self.blue)
+        // Horizontal rule between the two rows renders in red from tr.
+        #expect(page.color(x: table.midX, y: table.midY) == Self.red)
     }
 
     private func makeEngine(scale: Double = 1) -> Engine {

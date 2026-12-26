@@ -12,7 +12,7 @@ enum InlineFrameSource: Equatable {
     init(_ element: Node) {
         if element.tag == "object", let data = element["data"] {
             self = .external(data)
-        } else if let srcdoc = element["srcdoc"] {
+        } else if element.tag == "iframe", let srcdoc = element["srcdoc"] {
             self = .srcdoc(srcdoc)
         } else if let src = element["src"], !src.isEmpty, src.lowercased() != "about:blank" {
             self = .external(src)
@@ -381,6 +381,14 @@ final class InlineFrameDocument {
         start(parent: parent, session: session, link: link, initialViewport: nil)
     }
 
+    private func isNearViewport(in parent: Page) -> Bool {
+        guard let geometry = parent.clientGeometry, let viewport = geometry.resolveViewport(),
+            let box = geometry.box(for: element), let rect = box.rects.first,
+            rect.width > 0 || rect.height > 0
+        else { return false }
+        return rect.intersects(CGRect(origin: .zero, size: viewport.size))
+    }
+
     func start(
         parent: Page,
         session: BrowserSession,
@@ -395,10 +403,10 @@ final class InlineFrameDocument {
         guard !started || page.confirmUnload(session: session) else { return }
         // A beforeunload listener can remove the frame.
         guard !closed else { return }
-        started = true
         let declared = source.declaredURL(relativeTo: parent.linkBaseURL, inheriting: parent.url)
         let destinationSource: FrameNavigation.Source
         if reload {
+            started = true
             let currentURL = page.location.documentURL
             if currentURL.absoluteString == "about:blank" {
                 destinationSource = .inline(
@@ -421,8 +429,16 @@ final class InlineFrameDocument {
                 destinationSource = .network(page.url)
             }
         } else if let destination {
+            started = true
             destinationSource = .network(destination)
         } else if case .external = source, canLoad(declared) {
+            // HTML §4.8.5: defer external loading="lazy" iframes while outside the viewport.
+            if element.tag == "iframe", element["loading"]?.asciiLowercased == "lazy",
+                !isNearViewport(in: parent)
+            {
+                return
+            }
+            started = true
             destinationSource = .network(declared)
         } else if case .srcdoc(let html) = source, parent.permitsScripting,
             FrameSandbox.parse(element["sandbox"]).allowsScripts,
@@ -431,6 +447,7 @@ final class InlineFrameDocument {
                 $0.tag == "script" || $0.tag == "iframe" || ScriptBridge.hasContentHandler($0)
             })
         {
+            started = true
             destinationSource = .inline(
                 html,
                 base: parent.linkBaseURL,
@@ -438,6 +455,7 @@ final class InlineFrameDocument {
                 navigation: parent.navigationContext
             )
         } else {
+            started = true
             inlineLoad = parent.frameClock()
             return
         }
@@ -620,6 +638,7 @@ extension Page {
     /// The provisional document can paint local styles before embedding
     /// policies exist. Scripted srcdoc uses the navigation path once they do.
     func prepareInlineFrameDocument(inheriting parent: Page, element: Node) {
+        forcedLayoutTrace = parent.forcedLayoutTrace
         installClientGeometry(viewport: nil)
         clientGeometry?.measureInitialViewport = { [weak self, weak parent, weak element] in
             guard let self, let element,
@@ -710,7 +729,9 @@ extension Page {
     func synchronizeInlineFrames(in elements: [Node]) {
         var frames: [Node] = []
         func collect(_ node: Node) {
-            guard node.namespace == .html, node.tag == "iframe" || node.tag == "object" else { return }
+            guard node.namespace == .html,
+                node.tag == "iframe" || node.tag == "frame" || node.tag == "object"
+            else { return }
             var ancestor = node.parent
             while let current = ancestor {
                 if current.tag == "object", current.objectRepresentation != .fallback,

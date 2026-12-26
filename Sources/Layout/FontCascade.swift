@@ -108,8 +108,28 @@ package final class FontCascade {
     private(set) lazy var zeroAdvance: Double = {
         var zero: UniChar = 48
         var glyph: CGGlyph = 0
-        CTFontGetGlyphsForCharacters(primary, &zero, &glyph, 1)
-        return CTFontGetAdvancesForGlyphs(primary, .horizontal, &glyph, nil, 1)
+        guard CTFontGetGlyphsForCharacters(primary, &zero, &glyph, 1), glyph != 0 else {
+            return Double(CTFontGetSize(primary)) * 0.5
+        }
+        let advance = CTFontGetAdvancesForGlyphs(primary, .horizontal, &glyph, nil, 1)
+        return advance > 0 ? advance : Double(CTFontGetSize(primary)) * 0.5
+    }()
+    private(set) lazy var xHeight: Double = {
+        let height = Double(CTFontGetXHeight(primary))
+        return height > 0 ? height : Double(CTFontGetSize(primary)) * 0.5
+    }()
+    private(set) lazy var capHeight: Double = {
+        let height = Double(CTFontGetCapHeight(primary))
+        return height > 0 ? height : Double(CTFontGetAscent(primary))
+    }()
+    private(set) lazy var icAdvance: Double = {
+        var water: UniChar = 0x6C34
+        var glyph: CGGlyph = 0
+        guard CTFontGetGlyphsForCharacters(primary, &water, &glyph, 1), glyph != 0 else {
+            return Double(CTFontGetSize(primary))
+        }
+        let advance = CTFontGetAdvancesForGlyphs(primary, .horizontal, &glyph, nil, 1)
+        return advance > 0 ? advance : Double(CTFontGetSize(primary))
     }()
     package let primary: CTFont
     private let primaryMetrics: FontMetricOverrides
@@ -120,7 +140,44 @@ package final class FontCascade {
     /// The font of all text, if there is no choice.
     private let single: CTFont?
 
-    init(faces: [Face], fallback: StyledFont) {
+    init(
+        faces: [Face],
+        fallback: StyledFont,
+        requestedSize: Double? = nil,
+        sizeAdjust: CSSFontSizeAdjust? = nil
+    ) {
+        var faces = faces
+        var fallback = fallback
+        if let sizeAdjust, let requestedSize, requestedSize > 0, requestedSize.isFinite {
+            let targetAspect: Double?
+            switch sizeAdjust.value {
+            case .number(let n):
+                targetAspect = n
+            case .fromFont:
+                let firstFont = faces.compactMap { $0.font?.font }.first ?? fallback.font
+                targetAspect = StyledFont.aspectRatio(of: firstFont, metric: sizeAdjust.metric)
+            }
+            if let targetAspect {
+                faces = faces.map { face in
+                    guard case .loaded(let styled, let coverage) = face.source else { return face }
+                    let adjusted = styled.adjusted(
+                        requestedSize: requestedSize,
+                        targetAspect: targetAspect,
+                        metric: sizeAdjust.metric
+                    )
+                    return Face(
+                        source: .loaded(adjusted, coverage),
+                        ranges: face.ranges,
+                        metrics: face.metrics
+                    )
+                }
+                fallback = fallback.adjusted(
+                    requestedSize: requestedSize,
+                    targetAspect: targetAspect,
+                    metric: sizeAdjust.metric
+                )
+            }
+        }
         hasPendingFaces = faces.contains { $0.font == nil }
         self.faces = faces
         self.fallback = fallback
@@ -143,6 +200,12 @@ package final class FontCascade {
         let result = FontMetrics(primary, overrides: primaryMetrics, scale: scale)
         cachedMetrics = (scale, result)
         return result
+    }
+
+    func metrics(for font: CTFont, scale: Double) -> FontMetrics {
+        if font === primary { return metrics(scale: scale) }
+        let overrides = faces.first { $0.font?.font === font }?.metrics ?? FontMetricOverrides()
+        return FontMetrics(font, overrides: overrides, scale: scale)
     }
 
     /// The initial discovery pass needs only one lookup per distinct ASCII

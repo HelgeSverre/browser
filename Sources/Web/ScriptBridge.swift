@@ -17,6 +17,7 @@ final class ScriptBridge {
     var dialogHandler: ((PageDialogRequest) -> PageDialogResponse)?
     var selectedFiles: ((Node) -> [SelectedFile])?
     var clearSelectedFiles: ((Node) -> Void)?
+    var openSelectPicker: ((Node) -> Void)?
     var cachedFileSnapshots: [ObjectIdentifier: [SelectedFile]] = [:]
     var emulatedMediaType: (() -> String?)?
     let loader: DocumentLoader
@@ -123,16 +124,24 @@ final class ScriptBridge {
         layoutRequired = true
     }
 
-    func invalidateLayout(changingChildrenOf parent: Node? = nil, previous: [Node]? = nil) {
+    func invalidateLayout(
+        changingChildrenOf parent: Node? = nil,
+        previous: [Node]? = nil,
+        reason: String? = nil
+    ) {
         layoutRequired = true
-        clientGeometry?.invalidate(changingChildrenOf: parent, previous: previous)
+        clientGeometry?.invalidate(
+            changingChildrenOf: parent,
+            previous: previous,
+            reason: reason ?? (parent != nil ? "child-list" : "dom")
+        )
         cachedNames = nil
         authorSheets.invalidate()
     }
 
     var styleAttributesChanged = false {
         didSet {
-            if styleAttributesChanged { clientGeometry?.invalidate() }
+            if styleAttributesChanged { clientGeometry?.invalidate(reason: "style-attribute") }
         }
     }
     let clientGeometry: ClientGeometry?
@@ -141,7 +150,7 @@ final class ScriptBridge {
     var needsPaint = false
     var animatedStylesChanged = false {
         didSet {
-            if animatedStylesChanged { clientGeometry?.invalidate() }
+            if animatedStylesChanged { clientGeometry?.invalidate(reason: "animation") }
         }
     }
     var scrollWake: AsyncStream<Void>.Continuation?
@@ -243,6 +252,12 @@ final class ScriptBridge {
     lazy var ruleInterfaces = RuleInterfaces(self)
     lazy var styleDeclarationPrototype = installStyleDeclarationPrototype()
     lazy var sheetPrototype = installStyleSheets()
+    /// Script-registered custom properties from `CSS.registerProperty()`.
+    var registeredProperties: [String: PropertyRegistration] = [:]
+    var registeredPropertiesDidChange: (() -> Void)?
+    /// Live CSS Custom Highlight API entries and mutation hook.
+    var customHighlightLayers: (() -> [CustomHighlightEntry])?
+    var onHighlightsChange: (() -> Void)?
     /// The `document.fonts` of the document that this window shows, once a script has read it.
     weak var documentFontFaces: ScriptFontFaceSet?
     lazy var typedOM = TypedOMInterfaces(self)
@@ -727,8 +742,11 @@ final class ScriptBridge {
         nextTaskDeadline.map { $0 <= timers.now() } ?? false
     }
 
-    func runNextTask(session: BrowserSession, execute: (Node, DocumentLoader.Delivery) throws -> Void) throws
-    {
+    func runNextTask(
+        session: BrowserSession,
+        execute: (Node, DocumentLoader.Delivery) throws -> Void,
+        styleSheet: ((Node, Result<DocumentLoader.LoadedStyleSheet, Error>) throws -> Void)? = nil
+    ) throws {
         let giveOthersTurn = lastTaskWasMedia
         lastTaskWasMedia = false
         // The checkpoint after this task runs them.
@@ -876,7 +894,12 @@ final class ScriptBridge {
                 return
             }
         }
-        if try loader.deliver(before: timers.nextDeadline, now: timers.now(), execute: execute) {
+        if try loader.deliver(
+            before: timers.nextDeadline,
+            now: timers.now(),
+            execute: execute,
+            styleSheet: styleSheet
+        ) {
             return
         }
         if let event = audio.nextDeadline, event <= timers.now(),
@@ -1010,6 +1033,9 @@ final class ScriptBridge {
         closeStorage()
         clipboardChanges.removeAll { _ in true }
         deliverClipboardChange = nil
+        registeredPropertiesDidChange = nil
+        customHighlightLayers = nil
+        onHighlightsChange = nil
         fetches.cancelAll()
         rtcConnections.discard()
         for queue in mediaRequests { queue.cancelAll() }

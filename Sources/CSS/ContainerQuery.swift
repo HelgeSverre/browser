@@ -9,12 +9,20 @@ package struct ContainerSnapshot: Sendable, Equatable {
     package let width: Double?
     package let height: Double?
     package let fontSize: Double
+    package let customProperties: [String: String]
 
-    package init(names: [String], width: Double?, height: Double?, fontSize: Double = 16) {
+    package init(
+        names: [String],
+        width: Double?,
+        height: Double?,
+        fontSize: Double = 16,
+        customProperties: [String: String] = [:]
+    ) {
         self.names = names
         self.width = width
         self.height = height
         self.fontSize = fontSize
+        self.customProperties = customProperties
     }
 }
 
@@ -23,7 +31,7 @@ package struct ContainerQuery: Sendable {
     package let name: String?
     package let queryText: String
     package var preludeText: String {
-        if let name { return "\(name) \(queryText)" }
+        if let name { return queryText.isEmpty ? name : "\(name) \(queryText)" }
         return queryText
     }
     private let expression: ContainerConditionExpression
@@ -36,7 +44,7 @@ package struct ContainerQuery: Sendable {
         guard !trimmed.isEmpty else { return nil }
         var parsedName: String?
         let conditionSource: String
-        if trimmed.first == "(" || isGeneralEnclosedFunction(trimmed.asciiLowercased) {
+        if trimmed.first == "(" || startsWithGeneralEnclosedFunction(trimmed.asciiLowercased) {
             conditionSource = trimmed
         } else if let (ident, remainder) = leadingIdentifier(in: trimmed) {
             let lower = ident.asciiLowercased
@@ -44,9 +52,16 @@ package struct ContainerQuery: Sendable {
                 conditionSource = trimmed
             } else {
                 guard !["and", "or", "none"].contains(lower),
-                    !CSSPropertyValue.cssWideKeywords.contains(lower),
-                    !remainder.isEmpty
+                    !CSSPropertyValue.cssWideKeywords.contains(lower)
                 else { return nil }
+                if remainder.isEmpty {
+                    name = ident
+                    queryText = ""
+                    expression = .constant(.true)
+                    requiresInline = false
+                    requiresBlock = false
+                    return
+                }
                 parsedName = ident
                 conditionSource = remainder
             }
@@ -63,15 +78,24 @@ package struct ContainerQuery: Sendable {
     }
 
     package func matches(in containers: [ContainerSnapshot], rootFontSize: Double = 16) -> Bool {
+        let queriesSize = requiresInline || requiresBlock
         for container in containers {
             if let name, !container.names.contains(name) { continue }
-            if requiresInline && container.width == nil { continue }
-            if requiresBlock && container.height == nil { continue }
+            if queriesSize {
+                // CSS Containment 3 §3.1: orientation/aspect-ratio require both
+                // axes on the same container; boolean combinations qualify when
+                // at least one leaf can be evaluated so missing axes yield
+                // `unknown` inside Kleene `and`/`or`/`not`.
+                guard expression.hasAvailableAxis(width: container.width, height: container.height) else {
+                    continue
+                }
+            }
             return expression.evaluate(
                 width: container.width,
                 height: container.height,
                 fontSize: container.fontSize,
-                rootFontSize: rootFontSize
+                rootFontSize: rootFontSize,
+                customProperties: container.customProperties
             ).matches
         }
         return false
@@ -82,12 +106,7 @@ private struct ContainerLengthValue: Sendable {
     let raw: String
 
     func resolve(fontSize: Double, rootFontSize: Double) -> Double? {
-        let context = CSSLength(
-            fontSize: fontSize,
-            viewport: CGSize(width: Double.nan, height: Double.nan),
-            rootFontSize: rootFontSize
-        )
-        return context.resolve(raw, basis: 0)
+        mediaLength(raw, fontSize: fontSize, rootFontSize: rootFontSize)
     }
 }
 
@@ -98,14 +117,45 @@ private indirect enum ContainerConditionExpression: Sendable {
     case orientation(Bool?)
     case aspectRatio(numerator: Double, denominator: Double, comparison: MediaComparison, reversed: Bool)
     case hasAspectRatio
+    case styleExists(String)
+    case styleEquals(name: String, value: String)
     case negated(ContainerConditionExpression)
     case conjunction(ContainerConditionExpression, ContainerConditionExpression)
     case disjunction(ContainerConditionExpression, ContainerConditionExpression)
 
-    func evaluate(width: Double?, height: Double?, fontSize: Double, rootFontSize: Double) -> MediaTruth {
+    func hasAvailableAxis(width: Double?, height: Double?) -> Bool {
+        switch self {
+        case .constant, .styleExists, .styleEquals:
+            return false
+        case .width:
+            return width != nil
+        case .height:
+            return height != nil
+        case .orientation, .aspectRatio, .hasAspectRatio:
+            return width != nil && height != nil
+        case .negated(let inner):
+            return inner.hasAvailableAxis(width: width, height: height)
+        case .conjunction(let lhs, let rhs), .disjunction(let lhs, let rhs):
+            return lhs.hasAvailableAxis(width: width, height: height)
+                || rhs.hasAvailableAxis(width: width, height: height)
+        }
+    }
+
+    func evaluate(
+        width: Double?,
+        height: Double?,
+        fontSize: Double,
+        rootFontSize: Double,
+        customProperties: [String: String]
+    ) -> MediaTruth {
         switch self {
         case .constant(let truth):
             return truth
+        case .styleExists(let name):
+            return customProperties[name] != nil ? .true : .false
+        case .styleEquals(let name, let expected):
+            guard let actual = customProperties[name] else { return .false }
+            return actual.trimmingCSSWhitespace() == expected ? .true : .false
         case .width(let length, let comparison, let reversed):
             guard let width, let target = length.resolve(fontSize: fontSize, rootFontSize: rootFontSize)
             else { return .unknown }
@@ -138,25 +188,40 @@ private indirect enum ContainerConditionExpression: Sendable {
                 width: width,
                 height: height,
                 fontSize: fontSize,
-                rootFontSize: rootFontSize
+                rootFontSize: rootFontSize,
+                customProperties: customProperties
             ).negated()
         case .conjunction(let lhs, let rhs):
             return lhs.evaluate(
                 width: width,
                 height: height,
                 fontSize: fontSize,
-                rootFontSize: rootFontSize
+                rootFontSize: rootFontSize,
+                customProperties: customProperties
             ).and(
-                rhs.evaluate(width: width, height: height, fontSize: fontSize, rootFontSize: rootFontSize)
+                rhs.evaluate(
+                    width: width,
+                    height: height,
+                    fontSize: fontSize,
+                    rootFontSize: rootFontSize,
+                    customProperties: customProperties
+                )
             )
         case .disjunction(let lhs, let rhs):
             return lhs.evaluate(
                 width: width,
                 height: height,
                 fontSize: fontSize,
-                rootFontSize: rootFontSize
+                rootFontSize: rootFontSize,
+                customProperties: customProperties
             ).or(
-                rhs.evaluate(width: width, height: height, fontSize: fontSize, rootFontSize: rootFontSize)
+                rhs.evaluate(
+                    width: width,
+                    height: height,
+                    fontSize: fontSize,
+                    rootFontSize: rootFontSize,
+                    customProperties: customProperties
+                )
             )
         }
     }
@@ -169,7 +234,8 @@ private struct ContainerQueryParser {
     private var requiresBlock = false
 
     init(_ source: String) {
-        self.source = source.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        // Preserve casing so custom property names and values inside `style(...)` stay case-sensitive.
+        self.source = source.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     mutating func parse() -> (
@@ -183,10 +249,10 @@ private struct ContainerQueryParser {
         guard stack.hasSpace else { return nil }
         let text = source.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
-        if let remainder = consumingKeyword("not", from: text) {
+        if let remainder = consumingASCIIKeyword("not", from: text) {
             return parseQueryInParens(remainder).map(ContainerConditionExpression.negated)
         }
-        guard let parts = splitMediaCondition(text), let first = parts.terms.first else { return nil }
+        guard let parts = splitContainerCondition(text), let first = parts.terms.first else { return nil }
         guard Set(parts.connectors).count <= 1 else { return nil }
         var result = parseQueryInParens(first)
         for (connector, term) in zip(parts.connectors, parts.terms.dropFirst()) {
@@ -208,11 +274,74 @@ private struct ContainerQueryParser {
             }
             return parseFeature(contents) ?? .constant(.unknown)
         }
+        if let contents = styleFunctionContents(text) {
+            return parseStyleCondition(contents) ?? .constant(.unknown)
+        }
         return isGeneralEnclosedFunction(text) ? .constant(.unknown) : nil
     }
 
-    private mutating func parseFeature(_ source: String) -> ContainerConditionExpression? {
+    private mutating func parseStyleCondition(_ source: String) -> ContainerConditionExpression? {
+        guard stack.hasSpace else { return nil }
         let text = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
+        if let remainder = consumingASCIIKeyword("not", from: text),
+            let inner = parseStyleQueryInParens(remainder)
+        {
+            return .negated(inner)
+        }
+        if let parts = splitContainerCondition(text), !parts.connectors.isEmpty,
+            Set(parts.connectors).count <= 1,
+            let first = parts.terms.first,
+            var result = parseStyleQueryInParens(first)
+        {
+            var matchedAll = true
+            for (connector, term) in zip(parts.connectors, parts.terms.dropFirst()) {
+                guard let termResult = parseStyleQueryInParens(term) else {
+                    matchedAll = false
+                    break
+                }
+                result =
+                    connector == "and" ? .conjunction(result, termResult) : .disjunction(result, termResult)
+            }
+            if matchedAll { return result }
+        }
+        if let parens = parseStyleQueryInParens(text) {
+            return parens
+        }
+        return parseStyleFeature(text)
+    }
+
+    private mutating func parseStyleQueryInParens(_ source: String) -> ContainerConditionExpression? {
+        guard stack.hasSpace else { return nil }
+        let text = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.first == "(", let close = matchingParen(in: text, from: text.startIndex),
+            text.index(after: close) == text.endIndex
+        {
+            let contents = String(text[text.index(after: text.startIndex)..<close])
+            return parseStyleCondition(contents) ?? .constant(.unknown)
+        }
+        return isGeneralEnclosedFunction(text) ? .constant(.unknown) : nil
+    }
+
+    private func parseStyleFeature(_ source: String) -> ContainerConditionExpression {
+        let text = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return .constant(.unknown) }
+        if let colon = CSSComponentScanner.firstTopLevelColon(in: text) {
+            let name = text[..<colon].trimmingCSSWhitespace()
+            let value = text[text.index(after: colon)...].trimmingCSSWhitespace()
+            guard name.isCustomPropertyName, isSupportedProperty(name) else {
+                return .constant(.unknown)
+            }
+            return .styleEquals(name: name, value: value)
+        }
+        guard text.isCustomPropertyName, isSupportedProperty(text) else {
+            return .constant(.unknown)
+        }
+        return .styleExists(text)
+    }
+
+    private mutating func parseFeature(_ source: String) -> ContainerConditionExpression? {
+        let text = source.trimmingCharacters(in: .whitespacesAndNewlines).asciiLowercased
         guard !text.isEmpty else { return nil }
         if let colon = CSSComponentScanner.firstTopLevelColon(in: text) {
             let name = text[..<colon].trimmingCharacters(in: .whitespacesAndNewlines)
@@ -396,4 +525,64 @@ private struct ContainerQueryParser {
         guard mediaLength(source) != nil else { return nil }
         return ContainerLengthValue(raw: source.trimmingCharacters(in: .whitespacesAndNewlines))
     }
+}
+
+private func styleFunctionContents(_ text: String) -> String? {
+    guard text.count >= 7, String(text.prefix(6)).asciiLowercased == "style(" else { return nil }
+    let open = text.index(text.startIndex, offsetBy: 5)
+    guard let close = matchingParen(in: text, from: open),
+        text.index(after: close) == text.endIndex
+    else { return nil }
+    return String(text[text.index(after: open)..<close])
+}
+
+private func consumingASCIIKeyword(_ keyword: String, from source: String) -> String? {
+    guard source.count >= keyword.count else { return nil }
+    let end = source.index(source.startIndex, offsetBy: keyword.count)
+    guard String(source[..<end]).asciiLowercased == keyword else { return nil }
+    guard end == source.endIndex || source[end].isWhitespace else { return nil }
+    return source[end...].trimmingCharacters(in: .whitespacesAndNewlines)
+}
+
+private func splitContainerCondition(_ source: String) -> (terms: [String], connectors: [String])? {
+    var terms: [String] = []
+    var connectors: [String] = []
+    var start = source.startIndex
+    var index = source.startIndex
+    var state = CSSComponentScanner.State()
+    while index < source.endIndex {
+        let (top, _) = state.consume(source, at: index)
+        guard !state.unmatchedClosing else { return nil }
+        if top, state.blocks.isEmpty, state.quote == nil, state.commentEnd == nil,
+            let (word, end) = containerConnectorEnd(in: source, at: index)
+        {
+            let term = source[start..<index].trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !term.isEmpty else { return nil }
+            terms.append(term)
+            connectors.append(word)
+            start = end
+            index = end
+            continue
+        }
+        index = source.index(after: index)
+    }
+    guard state.blocks.isEmpty, state.quote == nil, !state.unmatchedClosing else { return nil }
+    let final = source[start...].trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !final.isEmpty else { return nil }
+    terms.append(final)
+    return (terms, connectors)
+}
+
+private func containerConnectorEnd(in source: String, at index: String.Index) -> (String, String.Index)? {
+    let before = index == source.startIndex || source[source.index(before: index)].isWhitespace
+    guard before else { return nil }
+    let remaining = source[index...]
+    for word in ["and", "or"] {
+        guard remaining.count >= word.count else { continue }
+        let end = source.index(index, offsetBy: word.count)
+        guard String(source[index..<end]).asciiLowercased == word else { continue }
+        let after = end == source.endIndex || source[end].isWhitespace
+        if after { return (word, end) }
+    }
+    return nil
 }

@@ -32,6 +32,7 @@ package final class PreparedLayout {
             scrollOffsets: scrollOffsets
         )
         engine.scrollbarStyle = scrollbarStyle
+        scrollOffsets.scrollbarStyle = scrollbarStyle
         engine.visitedLink = visitedLink
         engine.imageProvider = imageProvider
         engine.canvasProvider = canvasProvider
@@ -48,14 +49,33 @@ package final class PreparedLayout {
                 SVGBounds(box, in: nil, engine: engine).requestFonts()
                 return
             }
-            guard box.fontCascade.hasPendingFaces else { return }
             let text: String
-            if box.node.tag == "#text", !box.isCollapsibleWhitespace {
-                text = box.textTransform.apply(to: box.node.data)
-            } else if box.usesTextControl {
-                text = box.textControlContent.text
+            if box.usesTextControl {
+                let content = box.textControlContent
+                if content.placeholder {
+                    let placeholder = TextControlPlaceholderStyle(
+                        box: box,
+                        sheet: engine.sheet,
+                        viewport: engine.viewport,
+                        fonts: engine.fonts,
+                        scale: engine.scale
+                    )
+                    if placeholder.fontCascade.hasPendingFaces {
+                        placeholder.fontCascade.requestFonts(
+                            in: placeholder.textTransform.apply(to: content.text)
+                        )
+                    }
+                    return
+                }
+                guard box.fontCascade.hasPendingFaces else { return }
+                text = content.text
             } else {
-                return
+                guard box.fontCascade.hasPendingFaces else { return }
+                if box.node.tag == "#text", !box.isCollapsibleWhitespace {
+                    text = box.textTransform.apply(to: box.node.data)
+                } else {
+                    return
+                }
             }
             box.fontCascade.requestFonts(in: text)
         }
@@ -71,7 +91,7 @@ package final class PreparedLayout {
             if box.fontCascade.hasPendingFaces { box.refreshFonts(using: engine.fonts) }
             if box.select != nil { selects.append(box) }
         }
-        engine.textMeasurements.removeAll(keepingCapacity: true)
+        engine.clearTextMeasurements()
         for box in selects { box.select = SelectControl(box, engine: engine) }
     }
 

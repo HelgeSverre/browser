@@ -6,17 +6,24 @@ enum SizeContainment {
     case none, inline, both
 
     init(style: ComputedStyle, display: String, isGenerated: Bool) {
+        let displayKind = Display(display)
         // Tables, their parts and boxes without a principal box have no size containment.
-        guard display != "none", display != "contents", !display.contains("table") else {
+        guard !displayKind.isNone, !displayKind.isContents, !displayKind.isTable, !displayKind.isTablePart
+        else {
             self = .none
+            return
+        }
+        // CSS Containment 2 §4.1: `content-visibility: hidden` skips contents and applies size containment.
+        if !isGenerated && style["content-visibility"]?.asciiLowercased == "hidden" {
+            self = .both
             return
         }
         let contained = style["contain"].map { splitWhitespace($0.asciiLowercased) } ?? []
         // Query containers are elements. Generated boxes ignore the property here.
-        let container = isGenerated ? nil : style["container-type"]?.asciiLowercased
-        if container == "size" || contained.contains("size") || contained.contains("strict") {
+        let container = isGenerated ? .normal : style.containerTypeKind
+        if container.isSizeContainer || contained.contains("size") || contained.contains("strict") {
             self = .both
-        } else if container == "inline-size" || contained.contains("inline-size") {
+        } else if container == .inlineSize || contained.contains("inline-size") {
             self = .inline
         } else {
             self = .none
@@ -25,6 +32,13 @@ enum SizeContainment {
 }
 
 extension Box {
+    /// CSS Containment 2 §4.1. Whether this box skips layout, painting, and hit-testing of its contents.
+    var skipsContents: Bool {
+        let kind = displayKind
+        return !isGenerated && !kind.isNone && !kind.isContents && !kind.isTable && !kind.isTablePart
+            && self["content-visibility"].asciiLowercased == "hidden"
+    }
+
     /// CSS Sizing 4 §6.1. The size that the style gives in place of the contents. A last remembered
     /// size is not kept, so `auto` has no effect.
     fileprivate func containedSize(_ axis: String, logical: String) -> Double? {

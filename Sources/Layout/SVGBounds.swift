@@ -5,6 +5,7 @@ import DOM
 import Foundation
 import Graphics
 import Platform
+import simd
 
 /// The geometry of the elements in one rendered SVG fragment. The outermost `svg` element has a
 /// layout box. Its descendants have styles and coordinate systems but no boxes of their own.
@@ -204,7 +205,7 @@ struct SVGBounds {
     func style(of node: Node) -> ComputedStyle? {
         var style = rootStyle
         for ancestor in node.elementAncestors.prefix(while: { $0 !== root }).reversed() {
-            guard style["display"] != "none" else { return nil }
+            guard !style.displayKind.isNone else { return nil }
             style = self.style(of: ancestor, inheriting: style)
         }
         return style
@@ -215,12 +216,12 @@ struct SVGBounds {
     func styleOfReference(_ node: Node) -> ComputedStyle? {
         let ancestors = node.elementAncestors
         guard !ancestors.contains(where: { $0 === root }) else {
-            return style(of: node).flatMap { $0["display"] == "none" ? nil : $0 }
+            return style(of: node).flatMap { $0.displayKind.isNone ? nil : $0 }
         }
         var style: ComputedStyle = [:]
         for ancestor in ancestors.reversed() {
             style = self.style(of: ancestor, inheriting: style)
-            if style["display"] == "none" { return nil }
+            if style.displayKind.isNone { return nil }
         }
         return style
     }
@@ -322,13 +323,380 @@ struct SVGBounds {
         )
     }
 
-    /// Maps the coordinate system for the contents of an element to that of its parent.
-    private func transform(of node: Node) -> CGAffineTransform {
-        guard establishesViewport(node), let viewport = nearestViewport(from: node) else {
+    /// The element's CSS or presentation-attribute transform in its parent's user space.
+    /// The outermost `svg` element's CSS transform is already applied to its layout box.
+    func elementTransform(
+        of node: Node,
+        style: ComputedStyle,
+        viewport: CGSize? = nil
+    ) -> CGAffineTransform {
+        guard node !== root else { return SVGImage.transform(of: node) }
+        let cssTransform = style["transform"]
+        let cssTranslate = style["translate"]
+        let cssRotate = style["rotate"]
+        let cssScale = style["scale"]
+        let cssOrigin = style["transform-origin"]
+        let boxKind = style["transform-box"]?.lowercased()
+        let shiftsOrigin = boxKind == "fill-box" || boxKind == "content-box" || boxKind == "stroke-box"
+        let hasCSSTransform =
+            cssTransform != nil
+            || (cssTranslate.map { !$0.isEmpty && $0 != "none" } ?? false)
+            || (cssRotate.map { !$0.isEmpty && $0 != "none" } ?? false)
+            || (cssScale.map { !$0.isEmpty && $0 != "none" } ?? false)
+        guard hasCSSTransform || cssOrigin != nil || (shiftsOrigin && node["transform"] != nil) else {
             return SVGImage.transform(of: node)
         }
+
+        let cssLengths = lengths(style)
+        let viewportSize = viewport ?? nearestViewport(from: node.parent)?.contentSize ?? rootSize
+        var cachedRefBox: CGRect?
+        func referenceBox() -> CGRect {
+            if let cachedRefBox { return cachedRefBox }
+            let resolved: CGRect
+            switch boxKind {
+            case "fill-box", "content-box":
+                resolved = box(of: node, style: style) ?? .zero
+            case "stroke-box":
+                resolved = strokeBox(of: node, style: style) ?? .zero
+            default:
+                // "view-box" (initial for SVG) and "border-box".
+                resolved = CGRect(origin: .zero, size: viewportSize)
+            }
+            cachedRefBox = resolved
+            return resolved
+        }
+
+        var matrix = matrix_identity_double4x4
+        // CSS Transforms 2 §7: translate, then rotate, then scale, then transform.
+        if let cssTranslate, !cssTranslate.isEmpty, cssTranslate != "none",
+            let offset = TransformInterpolation.resolveTranslateProperty(
+                cssTranslate,
+                lengths: cssLengths,
+                size: referenceBox().size
+            )
+        {
+            matrix = matrix * AbsoluteTransformList.Operation.translate(offset).matrix
+        }
+        if let cssRotate, !cssRotate.isEmpty, cssRotate != "none",
+            let parsed = TransformInterpolation.parseRotateProperty(cssRotate), !parsed.isNone
+        {
+            matrix =
+                matrix * AbsoluteTransformList.Operation.rotate(parsed.axis, degrees: parsed.degrees).matrix
+        }
+        if let cssScale, !cssScale.isEmpty, cssScale != "none",
+            let factors = TransformInterpolation.parseScaleProperty(cssScale)
+        {
+            matrix = matrix * AbsoluteTransformList.Operation.scale(factors).matrix
+        }
+        if let cssTransform {
+            if !cssTransform.isEmpty, cssTransform.lowercased() != "none",
+                let list = AbsoluteTransformList(
+                    cssTransform,
+                    length: { text, axis in
+                        switch axis {
+                        case .x: cssLengths.resolve(text, basis: referenceBox().width)
+                        case .y: cssLengths.resolve(text, basis: referenceBox().height)
+                        case .z: text.contains("%") ? nil : cssLengths.resolve(text, basis: 0)
+                        }
+                    }
+                )
+            {
+                matrix = matrix * list.matrix
+            }
+        } else if node["transform"] != nil {
+            let base = SVGImage.transform(of: node)
+            var baseMatrix = matrix_identity_double4x4
+            baseMatrix[0] = SIMD4(base.a, base.b, 0, 0)
+            baseMatrix[1] = SIMD4(base.c, base.d, 0, 0)
+            baseMatrix[3] = SIMD4(base.tx, base.ty, 0, 1)
+            matrix = matrix * baseMatrix
+        }
+
+        guard matrix != matrix_identity_double4x4 else { return .identity }
+        let affine = CGAffineTransform(
+            a: matrix[0][0],
+            b: matrix[0][1],
+            c: matrix[1][0],
+            d: matrix[1][1],
+            tx: matrix[3][0],
+            ty: matrix[3][1]
+        )
+        // CSS Transforms 1 §7.1: transform-origin defaults to 0 0 relative to the reference box for SVG.
+        let origin: CGPoint
+        if let cssOrigin, !cssOrigin.isEmpty {
+            let refBox = referenceBox()
+            let tokens = Array(splitWhitespace(cssOrigin).prefix(2))
+            let local = CSSPosition(tokens)?.resolve(in: refBox.size, lengths: cssLengths) ?? .zero
+            origin = CGPoint(x: refBox.minX + local.x, y: refBox.minY + local.y)
+        } else if shiftsOrigin {
+            origin = referenceBox().origin
+        } else {
+            return affine
+        }
+        guard origin != .zero else { return affine }
+        return CGAffineTransform(translationX: -origin.x, y: -origin.y)
+            .concatenating(affine)
+            .concatenating(CGAffineTransform(translationX: origin.x, y: origin.y))
+    }
+
+    /// Maps the coordinate system for the contents of an element to that of its parent.
+    private func transform(of node: Node, style: ComputedStyle? = nil) -> CGAffineTransform {
+        let resolvedStyle = style ?? self.style(of: node)
+        let own =
+            resolvedStyle.map { elementTransform(of: node, style: $0) } ?? SVGImage.transform(of: node)
+        guard establishesViewport(node), let viewport = nearestViewport(from: node) else {
+            return own
+        }
         let contents = contentTransform(of: node, in: viewport)
-        return node === root ? contents : contents.concatenating(SVGImage.transform(of: node))
+        return node === root ? contents : contents.concatenating(own)
+    }
+
+    /// Union of painted geometry (fills, strokes, markers, `<use>`, images, and text)
+    /// in the outermost SVG viewport's CSS coordinate system.
+    func paintedBounds(in viewportTransform: CGAffineTransform, viewport: CGSize) -> CGRect? {
+        paintedBounds(
+            of: root,
+            style: rootStyle,
+            transform: viewportTransform,
+            outerViewport: viewport,
+            isRoot: true,
+            activeMarkers: []
+        )
+    }
+
+    private func paintedBounds(
+        of node: Node,
+        style: ComputedStyle,
+        transform: CGAffineTransform,
+        outerViewport: CGSize,
+        isRoot: Bool,
+        activeMarkers: Set<ObjectIdentifier>
+    ) -> CGRect? {
+        guard stack.hasSpace, !style.displayKind.isNone, svgOpacity(style["opacity"]) > 0 else {
+            return nil
+        }
+        let currentTransform: CGAffineTransform
+        if isRoot {
+            currentTransform = SVGImage.transform(of: node).concatenating(transform)
+        } else {
+            let own = elementTransform(of: node, style: style, viewport: outerViewport)
+            currentTransform = own.concatenating(transform)
+        }
+        func union(_ lhs: CGRect?, _ rhs: CGRect?) -> CGRect? {
+            guard let rhs, !rhs.isNull, !rhs.isEmpty,
+                rhs.minX.isFinite, rhs.minY.isFinite, rhs.maxX.isFinite, rhs.maxY.isFinite
+            else { return lhs }
+            return lhs?.union(rhs) ?? rhs
+        }
+        switch node.tag {
+        case "svg" where !isRoot,
+            "symbol" where instance?.target === node:
+            guard !SVGViewBox.disablesRendering(node["viewBox"]) else { return nil }
+            let nested = viewport(of: node, style: style, in: outerViewport)
+            guard nested.frame.width > 0, nested.frame.height > 0 else { return nil }
+            let innerTransform = contentTransform(of: node, in: nested).concatenating(currentTransform)
+            var result: CGRect?
+            for child in node.renderedSVGChildren {
+                result = union(
+                    result,
+                    paintedBounds(
+                        of: child,
+                        style: self.style(of: child, inheriting: style),
+                        transform: innerTransform,
+                        outerViewport: nested.contentSize,
+                        isRoot: false,
+                        activeMarkers: activeMarkers
+                    )
+                )
+            }
+            guard var bounds = result else { return nil }
+            let overflow = SVGRenderer.overflowVisibility(of: node, style: style)
+            if !overflow.x || !overflow.y {
+                let frameBounds = nested.frame.applying(currentTransform)
+                let minX = overflow.x ? bounds.minX : max(bounds.minX, frameBounds.minX)
+                let maxX = overflow.x ? bounds.maxX : min(bounds.maxX, frameBounds.maxX)
+                let minY = overflow.y ? bounds.minY : max(bounds.minY, frameBounds.minY)
+                let maxY = overflow.y ? bounds.maxY : min(bounds.maxY, frameBounds.maxY)
+                guard maxX > minX, maxY > minY else { return nil }
+                bounds = CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+            }
+            return bounds
+        case "svg", "g", "a", "switch":
+            var result: CGRect?
+            for child in node.renderedSVGChildren {
+                result = union(
+                    result,
+                    paintedBounds(
+                        of: child,
+                        style: self.style(of: child, inheriting: style),
+                        transform: currentTransform,
+                        outerViewport: outerViewport,
+                        isRoot: false,
+                        activeMarkers: activeMarkers
+                    )
+                )
+            }
+            return result
+        case "use":
+            let lengths = self.lengths(style, in: outerViewport)
+            guard let shown = instance(of: node, style: style, lengths: lengths),
+                let target = shown.instance?.target,
+                !activeMarkers.contains(ObjectIdentifier(target))
+            else { return nil }
+            let useTransform = offset(style, lengths).concatenating(currentTransform)
+            return shown.paintedBounds(
+                of: target,
+                style: shown.style(of: target, inheriting: style),
+                transform: useTransform,
+                outerViewport: outerViewport,
+                isRoot: false,
+                activeMarkers: activeMarkers
+            )
+        case "image":
+            guard style.visibilityKind == .visible,
+                node.svgImageSource != nil,
+                let frame = imageFrame(of: node, style: style, lengths: lengths(style, in: outerViewport)),
+                frame.width > 0, frame.height > 0
+            else { return nil }
+            return frame.applying(currentTransform)
+        case "text":
+            guard style.visibilityKind == .visible,
+                let textBounds = textLayout(of: node)?.bounds(of: node),
+                !textBounds.isNull, !textBounds.isEmpty
+            else { return nil }
+            return textBounds.applying(currentTransform)
+        case "path", "rect", "circle", "ellipse", "line", "polyline", "polygon":
+            guard style.visibilityKind == .visible else { return nil }
+            let lengths = self.lengths(style, in: outerViewport)
+            let isDashed = (style["stroke-dasharray"] ?? "none") != "none"
+            guard
+                let path =
+                    isDashed
+                    ? SVGImage.measurablePath(for: node, style: style, lengths: lengths)
+                    : SVGImage.path(for: node, style: style, lengths: lengths),
+                !path.isEmpty
+            else { return nil }
+            let localBounds = path.boundingBoxOfPath
+            if ["rect", "circle", "ellipse"].contains(node.tag),
+                localBounds.width == 0 || localBounds.height == 0
+            {
+                return nil
+            }
+            var result: CGRect?
+            var matrix = currentTransform
+            if (style["fill"] ?? "black") != "none" {
+                let fillBounds = path.copy(using: &matrix)?.boundingBoxOfPath ?? localBounds.applying(matrix)
+                result = union(result, fillBounds)
+            }
+            if let paint = style["stroke"], paint != "none",
+                let stroke = SVGStroke(style, lengths: lengths)
+            {
+                let strokeBounds: CGRect?
+                if style.vectorEffectKind == .nonScalingStroke {
+                    strokeBounds = path.copy(using: &matrix).map {
+                        stroke.outline(of: $0, node: node).boundingBoxOfPath
+                    }
+                } else {
+                    let outline = stroke.outline(of: path, node: node)
+                    strokeBounds =
+                        outline.copy(using: &matrix)?.boundingBoxOfPath
+                        ?? outline.boundingBoxOfPath.applying(matrix)
+                }
+                result = union(result, strokeBounds)
+            }
+            if SVGMarker.markableShapes.contains(node.tag) {
+                let startMarker = SVGMarker.reference(from: style["marker-start"]).flatMap {
+                    element($0).flatMap { SVGMarker($0, in: self) }
+                }
+                let midMarker = SVGMarker.reference(from: style["marker-mid"]).flatMap {
+                    element($0).flatMap { SVGMarker($0, in: self) }
+                }
+                let endMarker = SVGMarker.reference(from: style["marker-end"]).flatMap {
+                    element($0).flatMap { SVGMarker($0, in: self) }
+                }
+                if startMarker != nil || midMarker != nil || endMarker != nil {
+                    let strokeWidth =
+                        style["stroke-width"].flatMap { svgUserUnits($0) ?? lengths.value($0, .other) } ?? 1
+                    for vertex in SVGMarker.vertices(of: path) {
+                        let marker: SVGMarker?
+                        switch vertex.position {
+                        case .start: marker = startMarker
+                        case .mid: marker = midMarker
+                        case .end: marker = endMarker
+                        }
+                        guard let marker,
+                            !activeMarkers.contains(ObjectIdentifier(marker.element)),
+                            let placement = marker.placement(at: vertex, strokeWidth: strokeWidth)
+                        else { continue }
+                        let placed = placement.concatenating(currentTransform)
+                        let markerTransform = marker.contentsTransform.concatenating(placed)
+                        let markerFragment = SVGBounds(
+                            marker.element,
+                            style: marker.style,
+                            size: marker.contentViewport,
+                            in: self
+                        )
+                        var nextActive = activeMarkers
+                        nextActive.insert(ObjectIdentifier(marker.element))
+                        var markerBounds: CGRect?
+                        for child in marker.element.renderedSVGChildren {
+                            markerBounds = union(
+                                markerBounds,
+                                markerFragment.paintedBounds(
+                                    of: child,
+                                    style: markerFragment.style(of: child, inheriting: marker.style),
+                                    transform: markerTransform,
+                                    outerViewport: marker.contentViewport,
+                                    isRoot: false,
+                                    activeMarkers: nextActive
+                                )
+                            )
+                        }
+                        if marker.clipsOverflow, let bounds = markerBounds {
+                            markerBounds = bounds.intersection(
+                                CGRect(origin: .zero, size: marker.size).applying(placed)
+                            )
+                        }
+                        result = union(result, markerBounds)
+                    }
+                }
+            }
+            return result
+        default:
+            return nil
+        }
+    }
+
+    /// SVG stroke bounding box in the element's own user space (CSS Transforms 1 §7.2).
+    private func strokeBox(of node: Node, style: ComputedStyle) -> CGRect? {
+        guard stack.hasSpace, !style.displayKind.isNone else { return nil }
+        switch node.tag {
+        case "svg", "g", "a", "switch",
+            "symbol" where instance?.target === node:
+            return node.renderedSVGChildren.reduce(nil as CGRect?) { bounds, child in
+                let childStyle = self.style(of: child, inheriting: style)
+                guard let box = strokeBox(of: child, style: childStyle) else { return bounds }
+                let mapped = box.applying(transform(of: child, style: childStyle))
+                return bounds?.union(mapped) ?? mapped
+            }
+        case "path", "rect", "circle", "ellipse", "line", "polyline", "polygon":
+            let lengths = self.lengths(of: node, style: style)
+            let path =
+                (style["stroke-dasharray"] ?? "none") != "none"
+                ? SVGImage.measurablePath(for: node, style: style, lengths: lengths)
+                : SVGImage.path(for: node, style: style, lengths: lengths)
+            guard let path, !path.isEmpty else { return nil }
+            var bounds = path.boundingBoxOfPath
+            if let paint = style["stroke"], paint != "none",
+                let stroke = SVGStroke(style, lengths: lengths)
+            {
+                let outline = stroke.outline(of: path, node: node).boundingBoxOfPath
+                if !outline.isNull, !outline.isEmpty { bounds = bounds.union(outline) }
+            }
+            return bounds
+        default:
+            return box(of: node, style: style)
+        }
     }
 
     /// SVG 2 §4.6.3. Maps the element's coordinate system to its nearest ancestor viewport,
@@ -346,27 +714,27 @@ struct SVGBounds {
     /// descendants in the element's own user space. Strokes and clipping do not affect it.
     /// Returns nil when nothing in the subtree is rendered.
     func box(of node: Node, style: ComputedStyle) -> CGRect? {
-        guard stack.hasSpace, style["display"] != "none" else { return nil }
+        guard stack.hasSpace, !style.displayKind.isNone else { return nil }
         switch node.tag {
         case "svg", "g", "a", "switch",
             "symbol" where instance?.target === node:
             if let text = node.svgTextRoot { return textLayout(of: text)?.bounds(of: node) }
             return node.renderedSVGChildren.reduce(nil as CGRect?) { bounds, child in
-                guard let box = box(of: child, style: self.style(of: child, inheriting: style))
-                else { return bounds }
-                let mapped = box.applying(transform(of: child))
+                let childStyle = self.style(of: child, inheriting: style)
+                guard let box = box(of: child, style: childStyle) else { return bounds }
+                let mapped = box.applying(transform(of: child, style: childStyle))
                 return bounds?.union(mapped) ?? mapped
             }
         case "use":
             let lengths = lengths(of: node, style: style)
             guard let shown = instance(of: node, style: style, lengths: lengths),
-                let instance = shown.instance,
-                let box = shown.box(
-                    of: instance.target,
-                    style: shown.style(of: instance.target, inheriting: style)
-                )
+                let instance = shown.instance
             else { return nil }
-            return box.applying(shown.transform(of: instance.target)).applying(offset(style, lengths))
+            let targetStyle = shown.style(of: instance.target, inheriting: style)
+            guard let box = shown.box(of: instance.target, style: targetStyle) else { return nil }
+            return box.applying(shown.transform(of: instance.target, style: targetStyle)).applying(
+                offset(style, lengths)
+            )
         case "image":
             return imageFrame(of: node, style: style, lengths: lengths(of: node, style: style))
         case "foreignobject", "foreignObject":
@@ -468,7 +836,7 @@ struct SVGBounds {
 
     /// Returns nil when the text element is not rendered.
     func textLayout(of text: Node) -> SVGTextLayout? {
-        guard let style = style(of: text), style["display"] != "none" else { return nil }
+        guard let style = style(of: text), !style.displayKind.isNone else { return nil }
         return SVGTextLayout(text, style: style, in: self)
     }
 
@@ -541,7 +909,7 @@ extension LayoutEngine {
     /// outermost `svg` element. Returns nil when the element is not rendered.
     package func svgTransform(of node: Node, toOutermost: Bool) -> CGAffineTransform? {
         guard let fragment = svgFragment(of: node), let style = fragment.style(of: node),
-            style["display"] != "none"
+            !style.displayKind.isNone
         else { return nil }
         return fragment.transform(from: node, toOutermost: toOutermost)
     }
@@ -564,5 +932,219 @@ extension LayoutEngine {
     /// The laid out characters of a `text` element, or nil when it is not rendered.
     package func svgTextLayout(of text: Node) -> SVGTextLayout? {
         svgFragment(of: text)?.textLayout(of: text)
+    }
+
+    private static let nonRenderedSVGContainers: Set<String> = [
+        "defs", "clippath", "mask", "pattern", "marker", "symbol",
+        "lineargradient", "radialgradient", "filter", "title", "desc",
+        "metadata", "style", "script",
+    ]
+
+    /// Transformed axis-aligned client rects in viewport CSS pixels for an inline SVG descendant.
+    /// Returns empty when the element is unrendered (e.g. `display: none` or inside `<defs>`).
+    package func svgClientRects(of node: Node, contentTransform: CGAffineTransform) -> [CGRect] {
+        guard node.namespace == .svg, let fragment = svgFragment(of: node),
+            !SVGViewBox.disablesRendering(fragment.root["viewBox"])
+        else { return [] }
+        for ancestor in node.elementAncestors {
+            if ancestor === fragment.root { break }
+            if Self.nonRenderedSVGContainers.contains(ancestor.tag.lowercased()) { return [] }
+        }
+        guard let style = fragment.style(of: node), !style.displayKind.isNone,
+            let localBox = fragment.box(of: node, style: style), !localBox.isNull
+        else { return [] }
+        let toViewport = fragment.transform(from: node, toOutermost: true).concatenating(contentTransform)
+        return [localBox.applying(toViewport)]
+    }
+
+    /// Hit-tests rendered inline SVG descendants inside `outermost` at a viewport CSS point,
+    /// returning matches topmost-first while respecting `pointer-events`, `visibility`, and transforms.
+    package func svgHitTargets(
+        at point: CGPoint,
+        outermost: Node,
+        contentTransform: CGAffineTransform
+    ) -> [Node] {
+        guard outermost.namespace == .svg, let fragment = svgFragment(of: outermost),
+            !SVGViewBox.disablesRendering(fragment.root["viewBox"]),
+            abs(contentTransform.a * contentTransform.d - contentTransform.b * contentTransform.c) > 1e-12
+        else { return [] }
+        let svgPoint = point.applying(contentTransform.inverted())
+        var hits: [Node] = []
+
+        func hitTest(
+            _ node: Node,
+            style: ComputedStyle,
+            parentTransform: CGAffineTransform,
+            outerViewport: CGSize,
+            in fragment: SVGBounds,
+            targetNode: Node?,
+            inheritedPointerEvents: PointerEvents
+        ) {
+            let isInstancedSymbol = node.tag == "symbol" && fragment.instance?.target === node
+            guard !style.displayKind.isNone,
+                isInstancedSymbol || !Self.nonRenderedSVGContainers.contains(node.tag.lowercased())
+            else { return }
+            let pointerEvents =
+                style["pointer-events"].map(PointerEvents.init)
+                ?? node["pointer-events"].map(PointerEvents.init)
+                ?? inheritedPointerEvents
+            let isRoot = node === fragment.root && targetNode == nil
+            let isNestedViewport = node.tag == "svg" && !isRoot
+            let ownTransform = fragment.elementTransform(of: node, style: style, viewport: outerViewport)
+            let nodeToParent: CGAffineTransform
+            let nextViewport: CGSize
+            if isRoot {
+                let nested = fragment.viewport(of: node, style: style, in: outerViewport)
+                nodeToParent = fragment.contentTransform(of: node, in: nested)
+                nextViewport = nested.contentSize
+            } else if isNestedViewport {
+                if SVGViewBox.disablesRendering(node["viewBox"]) { return }
+                let nested = fragment.viewport(of: node, style: style, in: outerViewport)
+                guard nested.frame.width > 0, nested.frame.height > 0 else { return }
+                let overflow =
+                    style["overflow-x"].map { OverflowMode($0, default: .hidden) }
+                    ?? OverflowMode(node["overflow"] ?? "hidden", default: .hidden)
+                let clips = overflow != .visible && overflow != .auto
+                if clips {
+                    let frameTransform = ownTransform.concatenating(parentTransform)
+                    if abs(frameTransform.a * frameTransform.d - frameTransform.b * frameTransform.c) > 1e-12
+                    {
+                        let local = svgPoint.applying(frameTransform.inverted())
+                        if !nested.frame.contains(local) { return }
+                    }
+                }
+                nodeToParent = fragment.contentTransform(of: node, in: nested).concatenating(ownTransform)
+                nextViewport = nested.contentSize
+            } else {
+                nodeToParent = ownTransform
+                nextViewport = outerViewport
+            }
+            let currentTransform = nodeToParent.concatenating(parentTransform)
+            let emitTarget = targetNode ?? node
+
+            switch node.tag {
+            case "svg", "g", "a", "switch":
+                for child in node.renderedSVGChildren {
+                    hitTest(
+                        child,
+                        style: fragment.style(of: child, inheriting: style),
+                        parentTransform: currentTransform,
+                        outerViewport: nextViewport,
+                        in: fragment,
+                        targetNode: targetNode,
+                        inheritedPointerEvents: pointerEvents
+                    )
+                }
+            case "symbol" where fragment.instance?.target === node:
+                let nested = fragment.viewport(of: node, style: style, in: outerViewport)
+                let symbolTransform = fragment.contentTransform(of: node, in: nested)
+                    .concatenating(ownTransform)
+                    .concatenating(parentTransform)
+                for child in node.renderedSVGChildren {
+                    hitTest(
+                        child,
+                        style: fragment.style(of: child, inheriting: style),
+                        parentTransform: symbolTransform,
+                        outerViewport: nested.contentSize,
+                        in: fragment,
+                        targetNode: targetNode,
+                        inheritedPointerEvents: pointerEvents
+                    )
+                }
+            case "use":
+                let lengths = fragment.lengths(style, in: nextViewport)
+                guard let shown = fragment.instance(of: node, style: style, lengths: lengths),
+                    let target = shown.instance?.target
+                else { return }
+                let useTransform = fragment.offset(style, lengths).concatenating(currentTransform)
+                hitTest(
+                    target,
+                    style: shown.style(of: target, inheriting: style),
+                    parentTransform: useTransform,
+                    outerViewport: nextViewport,
+                    in: shown,
+                    targetNode: emitTarget,
+                    inheritedPointerEvents: pointerEvents
+                )
+            case "path", "rect", "circle", "ellipse", "line", "polyline", "polygon":
+                guard !pointerEvents.isNone else { return }
+                let visible = style.visibilityKind == .visible
+                let checksVisibility =
+                    pointerEvents == .visiblePainted || pointerEvents == .visibleFill
+                    || pointerEvents == .visibleStroke || pointerEvents == .visible
+                if checksVisibility, !visible { return }
+                guard
+                    abs(currentTransform.a * currentTransform.d - currentTransform.b * currentTransform.c)
+                        > 1e-12
+                else { return }
+                let localPoint = svgPoint.applying(currentTransform.inverted())
+                let lengths = fragment.lengths(style, in: nextViewport)
+                let isDashed = (style["stroke-dasharray"] ?? "none") != "none"
+                guard
+                    let path =
+                        isDashed
+                        ? SVGImage.measurablePath(for: node, style: style, lengths: lengths)
+                        : SVGImage.path(for: node, style: style, lengths: lengths),
+                    !path.isEmpty
+                else { return }
+                let hasFill = (style["fill"] ?? "black") != "none"
+                let hasStroke = (style["stroke"] ?? "none") != "none"
+                let testFill: Bool
+                let testStroke: Bool
+                switch pointerEvents {
+                case .all, .visible:
+                    testFill = true
+                    testStroke = true
+                case .fill, .visibleFill:
+                    testFill = true
+                    testStroke = false
+                case .stroke, .visibleStroke:
+                    testFill = false
+                    testStroke = true
+                case .boundingBox:
+                    if path.boundingBoxOfPath.contains(localPoint) { hits.append(emitTarget) }
+                    return
+                default:
+                    testFill = hasFill
+                    testStroke = hasStroke
+                }
+                let rule: CGPathFillRule = style.fillRuleKind == .evenodd ? .evenOdd : .winding
+                let hitFill = testFill && path.contains(localPoint, using: rule)
+                let hitStroke =
+                    testStroke
+                    && (SVGStroke(style, lengths: lengths)?.outline(of: path, node: node).contains(localPoint)
+                        ?? false)
+                if hitFill || hitStroke { hits.append(emitTarget) }
+            case "image", "foreignobject", "foreignObject", "text":
+                guard !pointerEvents.isNone else { return }
+                let checksVisibility =
+                    pointerEvents == .visiblePainted || pointerEvents == .visibleFill
+                    || pointerEvents == .visibleStroke || pointerEvents == .visible
+                if checksVisibility, style.visibilityKind != .visible {
+                    return
+                }
+                guard
+                    abs(currentTransform.a * currentTransform.d - currentTransform.b * currentTransform.c)
+                        > 1e-12,
+                    let localBox = fragment.box(of: node, style: style), !localBox.isNull
+                else { return }
+                if localBox.contains(svgPoint.applying(currentTransform.inverted())) {
+                    hits.append(emitTarget)
+                }
+            default:
+                break
+            }
+        }
+
+        hitTest(
+            fragment.root,
+            style: fragment.rootStyle,
+            parentTransform: .identity,
+            outerViewport: fragment.rootSize,
+            in: fragment,
+            targetNode: nil,
+            inheritedPointerEvents: .visiblePainted
+        )
+        return hits.reversed()
     }
 }

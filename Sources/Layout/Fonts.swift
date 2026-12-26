@@ -112,12 +112,22 @@ final class FontBook {
                 }
             }
             if let systemFont = Self.systemCache.font(named: key, for: request) {
-                return FontCascade(faces: faces, fallback: systemFont)
+                return FontCascade(
+                    faces: faces,
+                    fallback: systemFont,
+                    requestedSize: request.size,
+                    sizeAdjust: request.details?.sizeAdjust
+                )
             }
         }
         let fallback =
-            Self.systemCache.font(named: "Helvetica", for: request) ?? Self.systemCache.systemUI(for: request)
-        return FontCascade(faces: faces, fallback: fallback)
+            Self.systemCache.font(named: "serif", for: request) ?? Self.systemCache.systemUI(for: request)
+        return FontCascade(
+            faces: faces,
+            fallback: fallback,
+            requestedSize: request.size,
+            sizeAdjust: request.details?.sizeAdjust
+        )
     }
 
     private static func rank(_ rule: FontFaceRule?, for request: FontRequest) -> (Int, Double, Int, Double) {
@@ -201,7 +211,10 @@ final class FontBook {
             base = variable
         }
         let descriptor = base == nil ? Self.nearestFace(descriptors, to: request) : first
-        let font = base ?? CTFontCreateWithFontDescriptor(descriptor, size, nil)
+        let font = SystemFontCache.applyingCascadeList(
+            to: base ?? CTFontCreateWithFontDescriptor(descriptor, size, nil),
+            language: request.language
+        )
         var faceWeight = weight ?? axisWeight ?? CSSFontWeight.normal
         if request.weight >= FontSynthesis.boldWeight || request.style != .normal {
             let face = SystemFace(descriptor)

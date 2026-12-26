@@ -78,6 +78,17 @@ struct MediaQueryTests {
         #expect(!MediaQuery("(width >= 1qu)").matches(viewportWidth: 800))
         #expect(MediaQuery("(width 500px) or (min-width: 0)").matches(viewportWidth: 800))
         #expect(!MediaQuery("not (height >= 1px)").matches(viewportWidth: 800))
+        #expect(!MediaQuery("not (unknown-feature)").matches(viewportWidth: 800))
+        #expect(!MediaQuery("(unknown-feature) and (min-width: 0)").matches(viewportWidth: 800))
+        #expect(MediaQuery("not ((unknown-feature) and (max-width: 0))").matches(viewportWidth: 800))
+        #expect(!MediaQuery("not ((unknown-feature) and (min-width: 0))").matches(viewportWidth: 800))
+        #expect(MediaQuery("probe(value) or (min-width: 0)").matches(viewportWidth: 800))
+        #expect(!MediaQuery("not probe(value)").matches(viewportWidth: 800))
+        #expect(CSSRule.parseMediaQueries("not (unknown-feature)") == ["not (unknown-feature)"])
+        #expect(
+            CSSRule.parseMediaQueries("(unknown-feature) or (min-width: 0)")
+                == ["(unknown-feature) or (min-width: 0)"]
+        )
     }
 
     @Test("conditions only mix and and or through nested parentheses")
@@ -130,6 +141,49 @@ struct MediaQueryTests {
         #expect(!MediaQuery("(min-width: 300pt)").matches(viewportWidth: 300))
         #expect(MediaQuery("(min-width: 300pt)").matches(viewportWidth: 400))
         #expect(!MediaQuery("(min-width: 50%)").matches(viewportWidth: 400))
+    }
+
+    @Test("math functions and negative lengths evaluate in media features and ranges")
+    func mediaMathFunctionsAndNegativeLengths() {
+        // calc(), min(), max(), clamp() at default 16px root/initial font size
+        #expect(MediaQuery("(min-width: calc(100px + 10em))").matches(viewportWidth: 260))
+        #expect(!MediaQuery("(min-width: calc(100px + 10em))").matches(viewportWidth: 259))
+        #expect(MediaQuery("(max-width: min(300px, 20rem))").matches(viewportWidth: 300))
+        #expect(!MediaQuery("(max-width: min(300px, 20rem))").matches(viewportWidth: 301))
+        #expect(MediaQuery("(width >= max(200px, 15em))").matches(viewportWidth: 240))
+        #expect(!MediaQuery("(width >= max(200px, 15em))").matches(viewportWidth: 239))
+        #expect(MediaQuery("(width = clamp(100px, 12em, 300px))").matches(viewportWidth: 192))
+        #expect(
+            MediaQuery("(calc(100px + 20px) <= width <= max(200px, 18em))").matches(viewportWidth: 250)
+        )
+        #expect(
+            !MediaQuery("(calc(100px + 20px) <= width <= max(200px, 18em))").matches(viewportWidth: 119)
+        )
+        #expect(
+            MediaQuery("(min-height: calc(10rem + 40px))").matches(viewport: CGSize(width: 400, height: 200))
+        )
+
+        // Negative lengths are syntactically valid (not unknown).
+        #expect(MediaQuery("(min-width: -10px)").matches(viewportWidth: 0))
+        #expect(!MediaQuery("(max-width: -1px)").matches(viewportWidth: 0))
+        #expect(MediaQuery("not (max-width: -1px)").matches(viewportWidth: 0))
+        #expect(MediaQuery("(min-width: calc(10px - 30px))").matches(viewportWidth: 0))
+        #expect(!MediaQuery("(max-width: min(-5px, 10px))").matches(viewportWidth: 0))
+        #expect(MediaQuery("not (max-width: min(-5px, 10px))").matches(viewportWidth: 0))
+
+        // Percentages, viewport units, and non-length math remain unknown.
+        for invalid in [
+            "(min-width: calc(10px + 50%))",
+            "(min-width: min(100px, 50%))",
+            "(min-width: clamp(10px, 50%, 100px))",
+            "(min-width: calc(10px + 10vw))",
+            "(min-width: calc(10px + 10vh))",
+            "(min-width: calc(0))",
+            "(min-width: calc(5))",
+        ] {
+            #expect(!MediaQuery(invalid).matches(viewportWidth: 800), "\(invalid)")
+            #expect(!MediaQuery("not \(invalid)").matches(viewportWidth: 800), "not \(invalid)")
+        }
     }
 
     @Test("height, orientation, and aspect-ratio queries evaluate against viewport CGSize")
@@ -226,5 +280,45 @@ struct MediaQueryTests {
         #expect(MediaQuery("all, not all and (unknown-feature)").matches(viewport: viewport))
         #expect(!MediaQuery("all and color").matches(viewport: viewport))
         #expect(!MediaQuery("all and min-color: 0").matches(viewport: viewport))
+
+        // Device dimensions evaluate against MediaPreferences, falling back to viewport when unset.
+        let device = MediaPreferences(deviceWidth: 1440, deviceHeight: 900)
+        #expect(MediaQuery("(device-width)", preferences: device).matches(viewport: viewport))
+        #expect(MediaQuery("(device-width: 1440px)", preferences: device).matches(viewport: viewport))
+        #expect(!MediaQuery("(device-width: 800px)", preferences: device).matches(viewport: viewport))
+        #expect(MediaQuery("(min-device-width: 1200px)", preferences: device).matches(viewport: viewport))
+        #expect(MediaQuery("(max-device-width: 1440px)", preferences: device).matches(viewport: viewport))
+        #expect(
+            MediaQuery("(1000px <= device-width <= 1500px)", preferences: device).matches(viewport: viewport)
+        )
+        #expect(MediaQuery("(device-height)", preferences: device).matches(viewport: viewport))
+        #expect(MediaQuery("(device-height: 900px)", preferences: device).matches(viewport: viewport))
+        #expect(
+            MediaQuery("(800px < device-height < 1000px)", preferences: device).matches(viewport: viewport)
+        )
+        #expect(MediaQuery("(device-aspect-ratio)", preferences: device).matches(viewport: viewport))
+        #expect(MediaQuery("(device-aspect-ratio: 16/10)", preferences: device).matches(viewport: viewport))
+        #expect(
+            MediaQuery("(min-device-aspect-ratio: 3/2)", preferences: device).matches(viewport: viewport)
+        )
+        #expect(
+            MediaQuery("(max-device-aspect-ratio: 16/9)", preferences: device).matches(viewport: viewport)
+        )
+        #expect(
+            MediaQuery("(4/3 < device-aspect-ratio < 16/9)", preferences: device).matches(viewport: viewport)
+        )
+        #expect(!MediaQuery("(device-aspect-ratio: 4/3)", preferences: device).matches(viewport: viewport))
+        #expect(
+            MediaQuery("(width: 800px) and (device-width: 1440px)", preferences: device).matches(
+                viewport: viewport
+            )
+        )
+        // Unset device dimensions fall back to the viewport size.
+        #expect(MediaQuery("(device-width: 800px)").matches(viewport: viewport))
+        #expect(MediaQuery("(device-height: 600px)").matches(viewport: viewport))
+        #expect(MediaQuery("(device-aspect-ratio: 4/3)").matches(viewport: viewport))
+        let zeroDevice = MediaPreferences(deviceWidth: 0, deviceHeight: 0)
+        #expect(!MediaQuery("(device-width)", preferences: zeroDevice).matches(viewport: viewport))
+        #expect(!MediaQuery("(device-aspect-ratio)", preferences: zeroDevice).matches(viewport: viewport))
     }
 }

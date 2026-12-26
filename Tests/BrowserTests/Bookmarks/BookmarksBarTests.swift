@@ -1246,7 +1246,7 @@ extension ViewportTests {
         let imported = try #require(tree.children(of: tree.other).first)
         #expect(tree.children(of: tree.other).count == 1)
         #expect(imported.title == folderTitle && imported.added == day)
-        #expect(tree.children(of: imported.id).map(\.title) == ["Three", "Work"])
+        #expect(tree.children(of: imported.id).map(\.title) == ["Three", "Local notes", "Work"])
         #expect(tree.children(of: imported.id).first?.url?.absoluteString == "https://example.org/three")
         #expect(window.bookmarks.bar.visibleItems.map(\.title) == ["One", "Reading"])
         #expect(!window.bookmarks.bar.other.isHidden)
@@ -1258,7 +1258,7 @@ extension ViewportTests {
         let again = browser.profile.bookmarks.value
         #expect(again.children(of: again.bar).map(\.title) == ["One", "Reading"])
         #expect(again.children(of: again.other).map(\.title) == [folderTitle])
-        #expect(again.children(of: imported.id).map(\.title) == ["Three", "Work", "Toolbar"])
+        #expect(again.children(of: imported.id).map(\.title) == ["Three", "Local notes", "Work", "Toolbar"])
         window.importBookmarks(nil)
         await window.bookmarks.importing?.value
         #expect(browser.profile.bookmarks.value == again)

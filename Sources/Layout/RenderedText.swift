@@ -30,6 +30,7 @@ struct TextSource {
     weak var styleSource: Box?
     var cursor: String { styleSource?["cursor"] ?? "" }
     var pointerEvents: String { styleSource?["pointer-events"] ?? "" }
+    var pointerEventsKind: PointerEvents { styleSource?.pointerEventsKind ?? .auto }
 
     mutating func offset(_ point: CGPoint) {
         command = command.offset(point)
@@ -77,7 +78,18 @@ final class RenderedText {
             scrollingClip: CGRect?,
             fixed: Bool
         ) {
-            guard case .text(let value, let font, _, let point, let spacing) = source.command else {
+            let value: String
+            let font: CTFont
+            let point: CGPoint
+            let spacing: TextSpacing
+            switch source.command {
+            case .text(let text, let textFont, _, let origin, let textSpacing),
+                .strokedText(let text, let textFont, _, let origin, let textSpacing, _):
+                value = text
+                font = textFont
+                point = origin
+                spacing = textSpacing
+            default:
                 return nil
             }
             self.source = source
@@ -258,7 +270,7 @@ final class RenderedText {
             if let shape = box.clipPath(in: frame) { paths.intersect(shape.bounds, fixed: fixed) }
             if let path = fixed ? paths.stationary : paths.scrolling { clip = clip.intersection(path) }
             let scrollingClip = fixed ? paths.scrolling : nil
-            if !blocked, !box.isHidden, box.node.tag != "#text", box["pointer-events"] != "none" {
+            if !blocked, !box.isHidden, box.node.tag != "#text", !box.pointerEventsKind.isNone {
                 let bounds = frame.intersection(clip)
                 if !bounds.isEmpty {
                     boxRegions.append(
@@ -470,6 +482,95 @@ final class RenderedText {
         return (node, nodeOffset, CGRect(x: caretX, y: caretY, width: 0, height: caretHeight))
     }
 
+    /// Map a DOM boundary pair (`Range` or `StaticRange`) to rendered text offsets.
+    /// Returns `nil` for collapsed, inverted, invalid, cross-tree, or unrendered ranges.
+    func selection(
+        startContainer: Node,
+        startOffset: Int,
+        endContainer: Node,
+        endOffset: Int
+    ) -> TextSelection? {
+        let rangeRoot = startContainer.root(composed: false)
+        guard rangeRoot === endContainer.root(composed: false),
+            startOffset >= 0, startOffset <= startContainer.domLength,
+            endOffset >= 0, endOffset <= endContainer.domLength
+        else { return nil }
+        let start = DOMRange.BoundaryPoint(node: startContainer, offset: startOffset)
+        let end = DOMRange.BoundaryPoint(node: endContainer, offset: endOffset)
+        guard DOMRange.comparePoints(start, end) < 0 else { return nil }
+
+        if startContainer === endContainer, startContainer.tag == "#text" {
+            return textNodeSelection(
+                nodeID: ObjectIdentifier(startContainer),
+                startOffset: startOffset,
+                endOffset: endOffset
+            )
+        }
+
+        let startIsText = startContainer.tag == "#text"
+        let endIsText = endContainer.tag == "#text"
+        var consumedByNode: [ObjectIdentifier: Int] = [:]
+        var anchor: Int?
+        var focus: Int?
+
+        for (span, run) in runs {
+            guard let runNode = run.source.styleSource?.node ?? run.source.owner,
+                runNode.root(composed: false) === rangeRoot
+            else { continue }
+            let runNodeID = run.source.node
+            let consumed = consumedByNode[runNodeID, default: 0]
+            consumedByNode[runNodeID] = consumed + run.length
+
+            let runStart: Int?
+            if runNode === startContainer, startIsText {
+                let localStart = startOffset - consumed
+                runStart = localStart < run.length ? span.location + max(0, localStart) : nil
+            } else {
+                let rel = DOMRange.comparePoints(DOMRange.BoundaryPoint(node: runNode, offset: 0), start)
+                runStart = rel >= 0 ? span.location : nil
+            }
+
+            let runEnd: Int?
+            if runNode === endContainer, endIsText {
+                let localEnd = endOffset - consumed
+                runEnd = localEnd > 0 ? span.location + min(run.length, localEnd) : nil
+            } else {
+                let rel = DOMRange.comparePoints(DOMRange.BoundaryPoint(node: runNode, offset: 0), end)
+                runEnd = rel < 0 ? NSMaxRange(span) : nil
+            }
+
+            guard let s = runStart, let e = runEnd, s < e else { continue }
+            if anchor == nil { anchor = s }
+            focus = e
+        }
+
+        guard let anchor, let focus, anchor < focus else { return nil }
+        return TextSelection(anchor: anchor, focus: focus)
+    }
+
+    private func textNodeSelection(
+        nodeID: ObjectIdentifier,
+        startOffset: Int,
+        endOffset: Int
+    ) -> TextSelection? {
+        var consumed = 0
+        var anchor: Int?
+        var focus: Int?
+        for (span, run) in runs where run.source.node == nodeID {
+            let localStart = max(0, startOffset - consumed)
+            let localEnd = min(run.length, endOffset - consumed)
+            if localStart < localEnd {
+                let s = span.location + localStart
+                let e = span.location + localEnd
+                if anchor == nil { anchor = s }
+                focus = e
+            }
+            consumed += run.length
+        }
+        guard let anchor, let focus, anchor < focus else { return nil }
+        return TextSelection(anchor: anchor, focus: focus)
+    }
+
     private func position(in index: Int, at x: Double, extendingFrom anchor: Int?) -> Int? {
         if runs[index].run.source.selectable { return position(in: index, at: x) }
         guard let anchor else { return nil }
@@ -559,7 +660,7 @@ final class RenderedText {
             }
         }
         var best: (index: Int, vertical: CGFloat, horizontal: CGFloat)?
-        for (index, rect) in visibleRuns where runs[index].run.source.pointerEvents != "none" {
+        for (index, rect) in visibleRuns where !runs[index].run.source.pointerEventsKind.isNone {
             let dy = max(rect.minY - point.y, point.y - rect.maxY, 0)
             let dx = max(rect.minX - point.x, point.x - rect.maxX, 0)
             if !nearest, dx > 0 || dy > 0 { continue }

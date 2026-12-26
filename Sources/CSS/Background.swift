@@ -1,8 +1,9 @@
 import Foundation
 
 let backgroundLonghands = [
-    "background-image", "background-position", "background-size", "background-repeat",
-    "background-attachment", "background-origin", "background-clip", "background-color",
+    "background-image", "background-position-x", "background-position-y", "background-size",
+    "background-repeat", "background-attachment", "background-origin", "background-clip",
+    "background-color",
 ]
 
 func background(_ value: String, make: (String, String) -> Declaration) -> [Declaration] {
@@ -22,7 +23,8 @@ func background(_ value: String, make: (String, String) -> Declaration) -> [Decl
     }
     return [
         make("background-image", values(\.image)),
-        make("background-position", values(\.position)),
+        make("background-position-x", values(\.positionX)),
+        make("background-position-y", values(\.positionY)),
         make("background-size", values(\.size)),
         make("background-repeat", values(\.repeatStyle)),
         make("background-attachment", values(\.attachment)),
@@ -33,7 +35,8 @@ func background(_ value: String, make: (String, String) -> Declaration) -> [Decl
 }
 
 let maskLonghands = [
-    "mask-image", "mask-position", "mask-size", "mask-repeat", "mask-origin", "mask-clip",
+    "mask-image", "-webkit-mask-position-x", "-webkit-mask-position-y", "mask-size",
+    "mask-repeat", "mask-origin", "mask-clip",
 ]
 
 /// The layers of an image mask share background positioning and repeat syntax.
@@ -49,7 +52,8 @@ func mask(_ value: String, make: (String, String) -> Declaration) -> [Declaratio
     }
     return [
         make("mask-image", values(\.image)),
-        make("mask-position", values(\.position)),
+        make("-webkit-mask-position-x", values(\.positionX)),
+        make("-webkit-mask-position-y", values(\.positionY)),
         make("mask-size", values(\.size)),
         make("mask-repeat", values(\.repeatStyle)),
         make("mask-origin", values(\.origin)),
@@ -59,7 +63,8 @@ func mask(_ value: String, make: (String, String) -> Declaration) -> [Declaratio
 
 private struct BackgroundLayer {
     var image = "none"
-    var position = "0% 0%"
+    var positionX = "0%"
+    var positionY = "0%"
     var size = "auto"
     var repeatStyle = "repeat"
     var attachment = "scroll"
@@ -125,7 +130,10 @@ private struct BackgroundLayer {
                 sizeParts.count == 1 || !sizeParts.contains(where: { $0 == "cover" || $0 == "contain" })
             else { return nil }
         }
-        if !positionParts.isEmpty { position = positionParts.joined(separator: " ") }
+        if !positionParts.isEmpty {
+            guard let parsed = CSSPosition(positionParts, background: true) else { return nil }
+            (positionX, positionY) = parsed.axisValues
+        }
         if !sizeParts.isEmpty { size = sizeParts.joined(separator: " ") }
         if !repeatParts.isEmpty { repeatStyle = repeatParts.joined(separator: " ") }
         if let first = boxes.first {
@@ -155,13 +163,329 @@ func normalizedBackgroundImage(_ token: String) -> String? {
     switch token[..<start].lowercased() {
     case "url":
         return cssSerializedURL(token)
-    case "image", "image-set", "-webkit-image-set", "cross-fade", "element", "paint",
-        "linear-gradient", "radial-gradient", "conic-gradient",
-        "repeating-linear-gradient", "repeating-radial-gradient", "repeating-conic-gradient":
+    case "image-set", "-webkit-image-set":
+        return CSSImageSet.parse(token) != nil ? token : nil
+    case "linear-gradient", "repeating-linear-gradient",
+        "radial-gradient", "repeating-radial-gradient":
+        guard token.last == ")" else { return nil }
+        let body = String(token[token.index(after: start)..<token.index(before: token.endIndex)])
+        if let first = splitTopLevel(body, separator: ",").first {
+            let words = splitWhitespace(first.lowercased())
+            if !ColorMixSpace.extractFromGradientHeader(words).valid { return nil }
+        }
+        return token
+    case "conic-gradient", "repeating-conic-gradient":
+        guard token.last == ")" else { return nil }
+        let body = String(token[token.index(after: start)..<token.index(before: token.endIndex)])
+        return isValidConicGradient(body) ? token : nil
+    case "image":
+        return CSSImageFunction.parse(token) != nil ? token : nil
+    case "cross-fade":
+        return CSSCrossFade.parse(token) != nil ? token : nil
+    case "element", "paint",
+        "-webkit-linear-gradient", "-webkit-repeating-linear-gradient",
+        "-webkit-radial-gradient", "-webkit-repeating-radial-gradient",
+        "-webkit-gradient":
         return token.last == ")" ? token : nil
     default:
         return nil
     }
+}
+
+/// CSS Images 4 §2.3 `image( <image-tags>? [ <image-src>? , ]* [ <image-src> | <color> ] )`.
+package struct CSSImageFunction: Equatable {
+    package enum Source: Equatable {
+        case url(String)
+        case color(String)
+    }
+
+    package let sources: [Source]
+
+    package static func parse(_ token: String) -> CSSImageFunction? {
+        guard let body = extractFunctionBody(token, name: "image") else { return nil }
+        var trimmed = body.trimmingASCIIWhitespace()
+        guard !trimmed.isEmpty, !trimmed.hasSuffix(",") else { return nil }
+
+        // Optional leading directionality tag (`ltr` or `rtl`).
+        let firstTokens = splitTopLevelWhitespace(trimmed)
+        if let first = firstTokens.first?.asciiLowercased, first == "ltr" || first == "rtl" {
+            guard firstTokens.count >= 2 else { return nil }
+            let afterTag = trimmed.dropFirst(firstTokens[0].count)
+            trimmed = afterTag.trimmingASCIIWhitespace()
+        }
+
+        let parts = splitTopLevel(trimmed, separator: ",")
+        guard !parts.isEmpty else { return nil }
+        var sources: [Source] = []
+        sources.reserveCapacity(parts.count)
+        for (index, rawPart) in parts.enumerated() {
+            let part = rawPart.trimmingASCIIWhitespace()
+            guard !part.isEmpty else { return nil }
+            let isLast = index == parts.count - 1
+            if part.asciiLowercased.hasPrefix("url(") {
+                guard let serialized = cssSerializedURL(part),
+                    let parsed = parseURLFunction(serialized, from: serialized.startIndex)
+                else { return nil }
+                sources.append(.url(parsed.value))
+            } else if part.first == "\"" || part.first == "'" {
+                guard let parsed = quotedString(in: part, from: part.startIndex),
+                    parsed.end == part.endIndex
+                else { return nil }
+                sources.append(.url(parsed.value))
+            } else if isLast, parseColor(part, currentColor: SIMD4<Float>(0, 0, 0, 1)) != nil {
+                sources.append(.color(part))
+            } else {
+                return nil
+            }
+        }
+        return sources.isEmpty ? nil : CSSImageFunction(sources: sources)
+    }
+}
+
+/// CSS Images 4 §2.4 `cross-fade( [ <percentage [0,100]>? && [ <image> | <color> ] ]# )`.
+package struct CSSCrossFade: Equatable {
+    package struct Item: Equatable {
+        package let weight: Double?
+        package let value: String
+        package let isColor: Bool
+    }
+
+    package let items: [Item]
+
+    package static func parse(_ token: String, depth: Int = 0) -> CSSCrossFade? {
+        guard depth < 16, let body = extractFunctionBody(token, name: "cross-fade") else { return nil }
+        let trimmed = body.trimmingASCIIWhitespace()
+        guard !trimmed.isEmpty, !trimmed.hasSuffix(",") else { return nil }
+        let parts = splitTopLevel(trimmed, separator: ",")
+        guard !parts.isEmpty else { return nil }
+
+        var items: [Item] = []
+        items.reserveCapacity(parts.count)
+        for rawPart in parts {
+            let part = rawPart.trimmingASCIIWhitespace()
+            guard !part.isEmpty else { return nil }
+            let tokens = splitTopLevelWhitespace(part)
+            guard !tokens.isEmpty, tokens.count <= 2 else { return nil }
+
+            var weight: Double?
+            var valueToken: String?
+            if tokens.count == 2 {
+                if let firstWeight = parseCrossFadePercentage(tokens[0]) {
+                    weight = firstWeight
+                    valueToken = tokens[1]
+                } else if let secondWeight = parseCrossFadePercentage(tokens[1]) {
+                    weight = secondWeight
+                    valueToken = tokens[0]
+                } else {
+                    return nil
+                }
+            } else {
+                valueToken = tokens[0]
+            }
+            guard let candidate = valueToken, !candidate.isEmpty, candidate.asciiLowercased != "none" else {
+                return nil
+            }
+            if candidate.asciiLowercased.hasPrefix("cross-fade(") {
+                guard parse(candidate, depth: depth + 1) != nil else { return nil }
+                items.append(Item(weight: weight, value: candidate, isColor: false))
+            } else if candidate.contains("("),
+                !candidate.asciiLowercased.hasPrefix("rgb("),
+                !candidate.asciiLowercased.hasPrefix("rgba("),
+                !candidate.asciiLowercased.hasPrefix("hsl("),
+                !candidate.asciiLowercased.hasPrefix("hsla("),
+                !candidate.asciiLowercased.hasPrefix("hwb("),
+                !candidate.asciiLowercased.hasPrefix("lab("),
+                !candidate.asciiLowercased.hasPrefix("lch("),
+                !candidate.asciiLowercased.hasPrefix("oklab("),
+                !candidate.asciiLowercased.hasPrefix("oklch("),
+                !candidate.asciiLowercased.hasPrefix("color("),
+                !candidate.asciiLowercased.hasPrefix("color-mix("),
+                !candidate.asciiLowercased.hasPrefix("light-dark(")
+            {
+                guard normalizedBackgroundImage(candidate) != nil else { return nil }
+                items.append(Item(weight: weight, value: candidate, isColor: false))
+            } else if parseColor(candidate, currentColor: SIMD4<Float>(0, 0, 0, 1)) != nil {
+                items.append(Item(weight: weight, value: candidate, isColor: true))
+            } else {
+                return nil
+            }
+        }
+        return items.isEmpty ? nil : CSSCrossFade(items: items)
+    }
+
+    /// Normalizes explicit and omitted percentage weights per CSS Images 4 §2.4.
+    package func normalizedWeights() -> [Double] {
+        var explicitSum = 0.0
+        var missingCount = 0
+        for item in items {
+            if let weight = item.weight {
+                explicitSum += weight
+            } else {
+                missingCount += 1
+            }
+        }
+        if explicitSum > 1.0 {
+            return items.map { ($0.weight ?? 0) / explicitSum }
+        }
+        let remainder = missingCount > 0 ? max(0, 1.0 - explicitSum) / Double(missingCount) : 0
+        return items.map { $0.weight ?? remainder }
+    }
+}
+
+private func parseCrossFadePercentage(_ token: String) -> Double? {
+    guard token.hasSuffix("%"), let value = cssNumber(String(token.dropLast())),
+        value.isFinite, value >= 0, value <= 100
+    else { return nil }
+    return value / 100.0
+}
+
+private func extractFunctionBody(_ token: String, name: String) -> String? {
+    let trimmed = String(token.trimmingASCIIWhitespace())
+    guard let open = trimmed.firstIndex(of: "("),
+        String(trimmed[..<open]).asciiLowercased == name,
+        let close = matchingParen(in: trimmed, from: open),
+        trimmed.index(after: close) == trimmed.endIndex
+    else { return nil }
+    return String(trimmed[trimmed.index(after: open)..<close])
+}
+
+private func splitTopLevelWhitespace(_ text: String) -> [String] {
+    var result: [String] = []
+    var start: String.Index?
+    var depth = 0
+    var quote: Character?
+    var index = text.startIndex
+    while index < text.endIndex {
+        let ch = text[index]
+        if let q = quote {
+            if ch == "\\" {
+                index = text.index(after: index)
+                if index < text.endIndex { index = text.index(after: index) }
+                continue
+            }
+            if ch == q { quote = nil }
+        } else if ch == "\"" || ch == "'" {
+            if start == nil { start = index }
+            quote = ch
+        } else if ch == "(" {
+            if start == nil { start = index }
+            depth += 1
+        } else if ch == ")" {
+            if depth > 0 { depth -= 1 }
+        } else if depth == 0 && (ch == " " || ch == "\t" || ch == "\n" || ch == "\r" || ch == "\u{000C}") {
+            if let s = start {
+                result.append(String(text[s..<index]))
+                start = nil
+            }
+        } else if start == nil {
+            start = index
+        }
+        index = text.index(after: index)
+    }
+    if let s = start { result.append(String(text[s...])) }
+    return result
+}
+
+/// Parsed prelude of a CSS `conic-gradient()` or `repeating-conic-gradient()`.
+/// Grammar: `[ [ [ from <angle> ]? [ at <position> ]? ] || <color-interpolation-method> ]?`
+package struct ConicGradientHeader {
+    /// Start angle in turns (`0` = north / 12 o'clock, increasing clockwise).
+    package let startAngle: Double
+    package let position: CSSPosition?
+    package let colorSpace: ColorMixSpace?
+
+    /// Parses a comma-delimited gradient prelude if it starts with `from`, `at`, or `in`.
+    /// Returns `.some(header)` for a valid header, `.none` when the text is a color stop
+    /// (does not start with a prelude keyword), or throws nothing via the tuple flag.
+    package static func parse(_ prelude: String) -> (
+        header: ConicGradientHeader?, isHeader: Bool, valid: Bool
+    ) {
+        let words = splitWhitespace(prelude.lowercased())
+        guard let first = words.first else { return (nil, false, false) }
+        let hasPreludeKeyword = first == "from" || first == "at" || first == "in"
+        let hasIn = words.contains("in")
+        guard hasPreludeKeyword || hasIn else { return (nil, false, true) }
+
+        // Per CSS Images 4 §3.3.1, `in <color-interpolation-method>` cannot split `from` and `at`.
+        if let inIndex = words.firstIndex(of: "in"),
+            let fromIndex = words.firstIndex(of: "from"),
+            let atIndex = words.firstIndex(of: "at"),
+            fromIndex < inIndex && inIndex < atIndex
+        {
+            return (nil, true, false)
+        }
+
+        let extracted = ColorMixSpace.extractFromGradientHeader(words)
+        guard extracted.valid else { return (nil, true, false) }
+
+        var startAngle = 0.0
+        var position: CSSPosition?
+        var rest = extracted.remaining[...]
+        if rest.first == "from" {
+            rest.removeFirst()
+            guard let angleToken = rest.popFirst(),
+                let degrees = cssRawAngle(angleToken)
+            else { return (nil, true, false) }
+            startAngle = degrees / 360.0
+        }
+        if rest.first == "at" {
+            rest.removeFirst()
+            guard !rest.isEmpty, let parsed = CSSPosition(Array(rest), background: true) else {
+                return (nil, true, false)
+            }
+            position = parsed
+            rest.removeAll()
+        }
+        guard rest.isEmpty else { return (nil, true, false) }
+        return (
+            ConicGradientHeader(startAngle: startAngle, position: position, colorSpace: extracted.space),
+            true,
+            true
+        )
+    }
+}
+
+/// Parses an `<angle-percentage>` stop offset for conic gradients into turns (`100%` = `360deg` = `1`).
+package func conicStopOffset(_ token: String) -> Double? {
+    let lower = token.trimmingASCIIWhitespace().asciiLowercased
+    if lower.hasSuffix("%") {
+        guard let value = cssNumber(String(lower.dropLast())) else { return nil }
+        let turns = value / 100.0
+        return turns.isFinite ? turns : nil
+    }
+    guard let degrees = cssRawAngle(lower) else { return nil }
+    let turns = degrees / 360.0
+    return turns.isFinite ? turns : nil
+}
+
+private func isValidConicGradient(_ body: String) -> Bool {
+    guard !body.trimmingASCIIWhitespace().hasSuffix(",") else { return false }
+    var parts = splitTopLevel(body, separator: ",")
+    guard !parts.isEmpty else { return false }
+    let parsedHeader = ConicGradientHeader.parse(parts[0])
+    guard parsedHeader.valid else { return false }
+    if parsedHeader.isHeader {
+        parts.removeFirst()
+    }
+    var stopCount = 0
+    var previousWasHint = false
+    for part in parts {
+        let tokens = splitWhitespace(part)
+        guard let first = tokens.first else { return false }
+        let lowerFirst = first.lowercased()
+        if isColorToken(lowerFirst) {
+            guard tokens.count <= 3,
+                tokens.dropFirst().allSatisfy({ conicStopOffset($0) != nil })
+            else { return false }
+            stopCount += 1
+            previousWasHint = false
+        } else if tokens.count == 1, stopCount > 0, !previousWasHint, conicStopOffset(first) != nil {
+            previousWasHint = true
+        } else {
+            return false
+        }
+    }
+    return stopCount >= 2 && !previousWasHint
 }
 
 private func isBackgroundSizeToken(_ token: String) -> Bool {
@@ -174,10 +498,9 @@ private func isColorToken(_ token: String) -> Bool {
     }
     if let start = token.firstIndex(of: "("), token.last == ")" {
         switch token[..<start] {
-        case "rgb", "rgba", "hsl", "hsla", "hwb", "oklab", "oklch", "color", "color-mix", "light-dark":
+        case "rgb", "rgba", "hsl", "hsla", "hwb", "lab", "lch", "oklab", "oklch", "color", "color-mix",
+            "contrast-color", "light-dark":
             return isCSSColor(token)
-        case "lab", "lch":
-            return true
         default:
             return false
         }
