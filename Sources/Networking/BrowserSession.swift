@@ -45,6 +45,7 @@ public struct Response: Sendable {
     public let data: Data
     public let url: URL
     public let status: Int
+    public let statusText: String
     public let mimeType: String?
     package let charset: String?
     /// Fetch's internal response policy applies even when CORS does not expose the header to script.
@@ -74,11 +75,13 @@ public struct Response: Sendable {
         status: Int,
         mimeType: String?,
         headers: [String: [String]] = [:],
-        navigationContext: NavigationContext = .sameSite
+        navigationContext: NavigationContext = .sameSite,
+        statusText: String = ""
     ) {
         self.data = data
         self.url = url
         self.status = status
+        self.statusText = statusText
         self.headers = headers.reduce(into: [:]) { fields, entry in
             fields[entry.key.lowercased(), default: []].append(contentsOf: entry.value)
         }
@@ -98,6 +101,83 @@ public struct Response: Sendable {
     }
 
     package var lastModified: Date? { headerValues(for: "Last-Modified").first.flatMap(parseHTTPDate) }
+
+    /// Fetch §5.4: HTTP/1.x preserves the status reason phrase; HTTP/2, HTTP/3, and
+    /// unknown protocols report an empty string.
+    package static func reasonPhrase(for status: Int, networkProtocol: String?) -> String {
+        guard let networkProtocol, networkProtocol.lowercased().hasPrefix("http/1.") else {
+            return ""
+        }
+        if let known = standardReasonPhrases[status] { return known }
+        let localized = HTTPURLResponse.localizedString(forStatusCode: status)
+        // Foundation returns "no error" for 200 on macOS instead of "OK".
+        return localized.lowercased() == "no error" ? "OK" : localized
+    }
+
+    private static let standardReasonPhrases: [Int: String] = [
+        100: "Continue",
+        101: "Switching Protocols",
+        102: "Processing",
+        103: "Early Hints",
+        200: "OK",
+        201: "Created",
+        202: "Accepted",
+        203: "Non-Authoritative Information",
+        204: "No Content",
+        205: "Reset Content",
+        206: "Partial Content",
+        207: "Multi-Status",
+        208: "Already Reported",
+        226: "IM Used",
+        300: "Multiple Choices",
+        301: "Moved Permanently",
+        302: "Found",
+        303: "See Other",
+        304: "Not Modified",
+        305: "Use Proxy",
+        307: "Temporary Redirect",
+        308: "Permanent Redirect",
+        400: "Bad Request",
+        401: "Unauthorized",
+        402: "Payment Required",
+        403: "Forbidden",
+        404: "Not Found",
+        405: "Method Not Allowed",
+        406: "Not Acceptable",
+        407: "Proxy Authentication Required",
+        408: "Request Timeout",
+        409: "Conflict",
+        410: "Gone",
+        411: "Length Required",
+        412: "Precondition Failed",
+        413: "Content Too Large",
+        414: "URI Too Long",
+        415: "Unsupported Media Type",
+        416: "Range Not Satisfiable",
+        417: "Expectation Failed",
+        418: "I'm a Teapot",
+        421: "Misdirected Request",
+        422: "Unprocessable Content",
+        423: "Locked",
+        424: "Failed Dependency",
+        425: "Too Early",
+        426: "Upgrade Required",
+        428: "Precondition Required",
+        429: "Too Many Requests",
+        431: "Request Header Fields Too Large",
+        451: "Unavailable For Legal Reasons",
+        500: "Internal Server Error",
+        501: "Not Implemented",
+        502: "Bad Gateway",
+        503: "Service Unavailable",
+        504: "Gateway Timeout",
+        505: "HTTP Version Not Supported",
+        506: "Variant Also Negotiates",
+        507: "Insufficient Storage",
+        508: "Loop Detected",
+        510: "Not Extended",
+        511: "Network Authentication Required",
+    ]
 }
 
 /// The embedder decides which requests may leave and which responses may
@@ -1082,7 +1162,11 @@ public actor BrowserSession {
                     status: http.statusCode,
                     mimeType: nil,
                     headers: fields,
-                    navigationContext: cookieContext.navigationContext
+                    navigationContext: cookieContext.navigationContext,
+                    statusText: Response.reasonPhrase(
+                        for: http.statusCode,
+                        networkProtocol: result.transaction?.networkProtocolName
+                    )
                 )
                 if hop?.isRecording == true { received = response }
                 guard requestPolicy?.allows(response) ?? true else {

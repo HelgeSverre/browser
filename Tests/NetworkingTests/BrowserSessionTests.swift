@@ -1945,6 +1945,34 @@ final class BrowserSessionTests: XCTestCase {
         XCTAssertEqual(stored, "strict=1")
     }
 
+    func testResponseStatusTextFollowsHTTPVersion() async throws {
+        XCTAssertEqual(Response.reasonPhrase(for: 200, networkProtocol: "http/1.1"), "OK")
+        XCTAssertEqual(Response.reasonPhrase(for: 200, networkProtocol: "HTTP/1.0"), "OK")
+        XCTAssertEqual(Response.reasonPhrase(for: 201, networkProtocol: "http/1.1"), "Created")
+        XCTAssertEqual(Response.reasonPhrase(for: 404, networkProtocol: "http/1.1"), "Not Found")
+        XCTAssertEqual(Response.reasonPhrase(for: 500, networkProtocol: "http/1.1"), "Internal Server Error")
+        XCTAssertEqual(Response.reasonPhrase(for: 200, networkProtocol: "h2"), "")
+        XCTAssertEqual(Response.reasonPhrase(for: 404, networkProtocol: "h2"), "")
+        XCTAssertEqual(Response.reasonPhrase(for: 200, networkProtocol: "h3"), "")
+        XCTAssertEqual(Response.reasonPhrase(for: 200, networkProtocol: nil), "")
+        XCTAssertEqual(Response.reasonPhrase(for: 200, networkProtocol: "unknown"), "")
+
+        try await withLoopbackServer { line, _, _ in
+            if line.hasPrefix("GET /missing ") {
+                return ("404 Not Found\r\nContent-Type: text/plain", "missing")
+            }
+            return ("200 OK\r\nContent-Type: text/plain", "ok")
+        } run: { base in
+            let session = BrowserSession()
+            let ok = try await session.fetchForScript(base.appendingPathComponent("ok"), from: base)
+            XCTAssertEqual(ok.status, 200)
+            XCTAssertEqual(ok.statusText, "OK")
+            let missing = try await session.fetchForScript(base.appendingPathComponent("missing"), from: base)
+            XCTAssertEqual(missing.status, 404)
+            XCTAssertEqual(missing.statusText, "Not Found")
+        }
+    }
+
     private func configuration() -> URLSessionConfiguration {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [StubURLProtocol.self]

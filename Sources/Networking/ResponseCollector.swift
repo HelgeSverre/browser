@@ -311,9 +311,7 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
         didFinishCollecting metrics: URLSessionTaskMetrics
     ) {
         hop?.collect(metrics)
-        if networkHints != nil || timingForDocument {
-            transfer.withLock { if !$0.closed { $0.metrics = metrics } }
-        }
+        transfer.withLock { if !$0.closed { $0.metrics = metrics } }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
@@ -396,7 +394,7 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
                             response: http,
                             responseStart: completed.responseStart,
                             responseEnd: end,
-                            transaction: timingForDocument ? completed.metrics?.transactionMetrics.last : nil
+                            transaction: completed.metrics?.transactionMetrics.last
                         )
                     )
                 } else {

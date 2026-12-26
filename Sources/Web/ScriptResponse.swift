@@ -43,7 +43,7 @@ final class ScriptResponse {
         fileprivate init(_ response: Response, body: ScriptFetches.Body?, fetches: ScriptFetches) {
             status = response.status
             let local = response.url.scheme == "blob" || response.url.scheme == "data"
-            statusText = local ? (status == 206 ? "Partial Content" : "OK") : ""
+            statusText = local ? (status == 206 ? "Partial Content" : "OK") : response.statusText
             type = response.isCORS ? "cors" : "basic"
             url = String(response.url.absoluteString.prefix { $0 != "#" })
             redirected = response.redirected
