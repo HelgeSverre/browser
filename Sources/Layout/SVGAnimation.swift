@@ -109,6 +109,7 @@ struct SVGAnimationState {
                 if let resolved = spec.evaluate(
                     at: sample,
                     base: baseValue,
+                    attributeName: animation.attributeName,
                     additive: animation.additive,
                     accumulate: animation.accumulate,
                     currentColor: ink
@@ -651,6 +652,7 @@ private struct SVGAnimation {
         let keySplines: [KeySpline]?
         let calcMode: CalcMode
         let isByOnly: Bool
+        let isFromBy: Bool
         let hasFrom: Bool
         let hasTo: Bool
         let byValue: String?
@@ -686,6 +688,7 @@ private struct SVGAnimation {
                     keyTimes = parsedTimes
                 }
                 isByOnly = false
+                isFromBy = false
                 hasFrom = false
                 hasTo = false
                 byValue = nil
@@ -707,25 +710,32 @@ private struct SVGAnimation {
             if let f = validFrom, let t = validTo {
                 values = [f, t]
                 isByOnly = false
+                isFromBy = false
             } else if let f = validFrom, let b = validBy {
-                guard let resolvedTo = SVGAnimation.addValues(f, b) else { return nil }
-                values = [f, resolvedTo]
+                guard SVGAnimation.addValues(f, b, currentColor: Color(0, 0, 0, 1)) != nil else {
+                    return nil
+                }
+                values = [f]
                 isByOnly = false
+                isFromBy = true
             } else if let t = validTo {
                 values = [t]
                 isByOnly = false
+                isFromBy = false
             } else if let b = validBy {
                 values = [b]
                 isByOnly = true
+                isFromBy = false
             } else {
                 return nil
             }
 
+            let frameCount = isFromBy ? 2 : values.count
             if requestedMode == .paced {
                 calcMode = .paced
                 keySplines = nil
             } else if requestedMode == .spline,
-                let parsedSplines = SVGAnimation.parseKeySplines(rawKeySplines, count: values.count)
+                let parsedSplines = SVGAnimation.parseKeySplines(rawKeySplines, count: frameCount)
             {
                 calcMode = .spline
                 keySplines = parsedSplines
@@ -738,27 +748,54 @@ private struct SVGAnimation {
         func evaluate(
             at sample: Sample,
             base: String?,
+            attributeName: String,
             additive: Bool,
             accumulate: Bool,
             currentColor: Color
         ) -> String? {
+            let clampNonNegative = attributeName == "stroke-dasharray"
             if isByOnly {
                 guard let byValue else { return nil }
-                guard let baseVal = SVGAnimation.parseLength(base ?? "0"),
-                    let delta = SVGAnimation.parseLength(byValue)
-                else {
-                    return sample.progress >= 1 ? byValue : base
+                let factor = (accumulate ? Double(sample.iteration) : 0) + sample.progress
+                if let baseVal = SVGAnimation.parseLength(base ?? "0"),
+                    let delta = SVGAnimation.parseLength(byValue),
+                    baseVal.unit.isEmpty || delta.unit.isEmpty || baseVal.unit == delta.unit
+                {
+                    let unit = delta.unit.isEmpty ? baseVal.unit : delta.unit
+                    let total = baseVal.number + delta.number * factor
+                    return SVGAnimation.formatLength(
+                        clampNonNegative ? max(0, total) : total,
+                        unit: unit
+                    )
                 }
-                let unit = delta.unit.isEmpty ? baseVal.unit : delta.unit
-                let accumulated = accumulate ? Double(sample.iteration) * delta.number : 0
-                return SVGAnimation.formatLength(
-                    baseVal.number + accumulated + delta.number * sample.progress,
-                    unit: unit
-                )
+                let effectiveBase =
+                    base ?? (SVGAnimation.isColorAttribute(attributeName) ? "rgb(0, 0, 0)" : nil)
+                if let effectiveBase,
+                    let added = SVGAnimation.addValues(
+                        effectiveBase,
+                        byValue,
+                        scaleB: factor,
+                        currentColor: currentColor,
+                        clampNonNegative: clampNonNegative
+                    )
+                {
+                    return added
+                }
+                return sample.progress >= 1 ? byValue : base
             }
 
             let resolvedValues: [String]
-            if values.count == 1, hasTo, !hasFrom, let base, !base.isEmpty {
+            if isFromBy {
+                guard let f = values.first, let b = byValue,
+                    let resolvedTo = SVGAnimation.addValues(
+                        f,
+                        b,
+                        currentColor: currentColor,
+                        clampNonNegative: clampNonNegative
+                    )
+                else { return nil }
+                resolvedValues = [f, resolvedTo]
+            } else if values.count == 1, hasTo, !hasFrom, let base, !base.isEmpty {
                 resolvedValues = [base, values[0]]
             } else {
                 resolvedValues = values
@@ -800,26 +837,36 @@ private struct SVGAnimation {
                         from: resolvedValues[index],
                         to: resolvedValues[index + 1],
                         t: localT,
-                        currentColor: currentColor
+                        currentColor: currentColor,
+                        clampNonNegative: clampNonNegative
                     ) ?? resolvedValues[index]
             }
 
             var output = rawValue
             if accumulate, sample.iteration > 0, let endVal = resolvedValues.last,
-                let endLen = SVGAnimation.parseLength(endVal),
-                let curLen = SVGAnimation.parseLength(output),
-                endLen.unit.isEmpty || curLen.unit.isEmpty || endLen.unit == curLen.unit
-            {
-                let unit = curLen.unit.isEmpty ? endLen.unit : curLen.unit
-                output = SVGAnimation.formatLength(
-                    curLen.number + Double(sample.iteration) * endLen.number,
-                    unit: unit
+                let accumulated = SVGAnimation.addValues(
+                    output,
+                    endVal,
+                    scaleB: Double(sample.iteration),
+                    currentColor: currentColor,
+                    clampNonNegative: clampNonNegative
                 )
-            }
-            if additive, let base,
-                let summed = SVGAnimation.addValues(base, output)
             {
-                output = summed
+                output = accumulated
+            }
+            if additive {
+                let effectiveBase =
+                    base ?? (SVGAnimation.isColorAttribute(attributeName) ? "rgb(0, 0, 0)" : nil)
+                if let effectiveBase,
+                    let summed = SVGAnimation.addValues(
+                        effectiveBase,
+                        output,
+                        currentColor: currentColor,
+                        clampNonNegative: clampNonNegative
+                    )
+                {
+                    output = summed
+                }
             }
             return output
         }
@@ -883,7 +930,7 @@ private struct SVGAnimation {
                 isByOnly = false
             } else if let f = from, let b = by {
                 let paired = Self.normalizedPair(f, b, type: type)
-                frames = [paired.0, zip(paired.0, paired.1).map(+)]
+                frames = [paired.0, Self.addParams(paired.0, paired.1, type: type)]
                 isByOnly = false
             } else if let t = to {
                 let identity = Self.identityParams(matching: t, type: type)
@@ -891,7 +938,8 @@ private struct SVGAnimation {
                 isByOnly = false
             } else if let b = by {
                 let identity = Self.identityParams(matching: b, type: type)
-                frames = [identity, b]
+                let paired = Self.normalizedPair(identity, b, type: type)
+                frames = [paired.0, Self.addParams(paired.0, paired.1, type: type)]
                 isByOnly = true
             } else {
                 return nil
@@ -948,6 +996,24 @@ private struct SVGAnimation {
             }
         }
 
+        private static func addParams(
+            _ base: [Double],
+            _ delta: [Double],
+            type: TransformType
+        ) -> [Double] {
+            let (a, b) = normalizedPair(base, delta, type: type)
+            switch type {
+            case .rotate:
+                // Preserve pivot coordinates (cx, cy) instead of summing them.
+                if a.count >= 3 {
+                    return [a[0] + b[0], a[1], a[2]]
+                }
+                return [a[0] + b[0]]
+            case .translate, .scale, .skewX, .skewY:
+                return zip(a, b).map(+)
+            }
+        }
+
         func evaluate(
             type: TransformType,
             at sample: Sample,
@@ -993,7 +1059,20 @@ private struct SVGAnimation {
             if accumulate, sample.iteration > 0, let endFrame = frames.last {
                 let (cur, end) = Self.normalizedPair(params, endFrame, type: type)
                 let count = Double(sample.iteration)
-                params = zip(cur, end).map { $0 + $1 * count }
+                switch type {
+                case .rotate:
+                    // Preserve pivot coordinates (cx, cy); accumulate only the rotation angle.
+                    if cur.count >= 3 {
+                        params = [cur[0] + end[0] * count, cur[1], cur[2]]
+                    } else {
+                        params = [cur[0] + end[0] * count]
+                    }
+                case .scale where isByOnly:
+                    // `by` scale animates [1, 1 + by], so each accumulated iteration adds `by` (= end - 1).
+                    params = zip(cur, end).map { $0 + ($1 - 1) * count }
+                case .translate, .scale, .skewX, .skewY:
+                    params = zip(cur, end).map { $0 + $1 * count }
+                }
             }
             return Self.matrix(type: type, params: params)
         }
@@ -1537,6 +1616,18 @@ private struct SVGAnimation {
             let distance = (dr * dr + dg * dg + db * db + da * da).squareRoot()
             return distance.isFinite ? distance : nil
         }
+        if let leftList = parseLengthList(from), let rightList = parseLengthList(to),
+            let pairs = alignedLengthLists(leftList, rightList)
+        {
+            var sumSq = 0.0
+            for (l, r, _) in pairs {
+                let d = r.number - l.number
+                sumSq += d * d
+                guard sumSq.isFinite else { return nil }
+            }
+            let distance = sumSq.squareRoot()
+            return distance.isFinite ? distance : nil
+        }
         return nil
     }
 
@@ -1624,40 +1715,159 @@ private struct SVGAnimation {
         return "\(text)\(unit)"
     }
 
-    static func addValues(_ a: String, _ b: String) -> String? {
-        guard let left = parseLength(a), let right = parseLength(b),
+    private static let colorAttributes: Set<String> = [
+        "fill", "stroke", "color", "stop-color", "flood-color", "lighting-color",
+    ]
+
+    static func isColorAttribute(_ name: String) -> Bool {
+        colorAttributes.contains(name)
+    }
+
+    static func formatColor(_ color: Color) -> String {
+        let r = Int((min(1, max(0, color.x.isFinite ? color.x : 0)) * 255).rounded())
+        let g = Int((min(1, max(0, color.y.isFinite ? color.y : 0)) * 255).rounded())
+        let b = Int((min(1, max(0, color.z.isFinite ? color.z : 0)) * 255).rounded())
+        let a = min(1, max(0, color.w.isFinite ? color.w : 0))
+        if a >= 0.9999 {
+            return "rgb(\(r), \(g), \(b))"
+        }
+        var alpha = String(format: "%.4f", a)
+        while alpha.hasSuffix("0") { alpha.removeLast() }
+        if alpha.hasSuffix(".") { alpha.removeLast() }
+        return "rgba(\(r), \(g), \(b), \(alpha))"
+    }
+
+    static func parseLengthList(_ raw: String) -> [LengthValue]? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.caseInsensitiveCompare("none") != .orderedSame else { return nil }
+        let tokens = trimmed.split(whereSeparator: { $0 == "," || $0.isWhitespace })
+        guard !tokens.isEmpty else { return nil }
+        var list: [LengthValue] = []
+        list.reserveCapacity(tokens.count)
+        for token in tokens {
+            guard let length = parseLength(String(token)) else { return nil }
+            list.append(length)
+        }
+        return list
+    }
+
+    /// Repeats two length lists to their least common multiple length (CSS Values / SVG repeatable list).
+    static func alignedLengthLists(
+        _ left: [LengthValue],
+        _ right: [LengthValue]
+    ) -> [(LengthValue, LengthValue, String)]? {
+        guard !left.isEmpty, !right.isEmpty else { return nil }
+        var a = left.count
+        var b = right.count
+        while b != 0 {
+            let r = a % b
+            a = b
+            b = r
+        }
+        let (lcmCount, overflow) = (left.count / a).multipliedReportingOverflow(by: right.count)
+        // Technical memory-safety cap against coprime huge untrusted dash lists.
+        guard !overflow, lcmCount > 0, lcmCount <= 65536 else { return nil }
+        var pairs: [(LengthValue, LengthValue, String)] = []
+        pairs.reserveCapacity(lcmCount)
+        for i in 0..<lcmCount {
+            let l = left[i % left.count]
+            let r = right[i % right.count]
+            guard l.unit.isEmpty || r.unit.isEmpty || l.unit == r.unit else { return nil }
+            pairs.append((l, r, l.unit.isEmpty ? r.unit : l.unit))
+        }
+        return pairs
+    }
+
+    static func formatLengthList(
+        _ values: [(number: Double, unit: String)],
+        clampNonNegative: Bool
+    ) -> String {
+        values.map { item in
+            formatLength(clampNonNegative ? max(0, item.number) : item.number, unit: item.unit)
+        }.joined(separator: " ")
+    }
+
+    static func addValues(
+        _ a: String,
+        _ b: String,
+        scaleB: Double = 1,
+        currentColor: Color = Color(0, 0, 0, 1),
+        clampNonNegative: Bool = false
+    ) -> String? {
+        guard scaleB.isFinite else { return nil }
+        if let left = parseLength(a), let right = parseLength(b),
             left.unit.isEmpty || right.unit.isEmpty || left.unit == right.unit
-        else { return nil }
-        return formatLength(left.number + right.number, unit: left.unit.isEmpty ? right.unit : left.unit)
+        {
+            let total = left.number + right.number * scaleB
+            guard total.isFinite else { return nil }
+            return formatLength(
+                clampNonNegative ? max(0, total) : total,
+                unit: left.unit.isEmpty ? right.unit : left.unit
+            )
+        }
+        if let c0 = parseColor(a, currentColor: currentColor),
+            let c1 = parseColor(b, currentColor: currentColor)
+        {
+            let s = Float(scaleB)
+            guard s.isFinite else { return nil }
+            return formatColor(
+                Color(
+                    min(1, max(0, c0.x + c1.x * s)),
+                    min(1, max(0, c0.y + c1.y * s)),
+                    min(1, max(0, c0.z + c1.z * s)),
+                    min(1, max(0, c0.w + c1.w * s))
+                )
+            )
+        }
+        if let leftList = parseLengthList(a), let rightList = parseLengthList(b),
+            let pairs = alignedLengthLists(leftList, rightList)
+        {
+            var summed: [(number: Double, unit: String)] = []
+            summed.reserveCapacity(pairs.count)
+            for (l, r, unit) in pairs {
+                let total = l.number + r.number * scaleB
+                guard total.isFinite else { return nil }
+                summed.append((number: total, unit: unit))
+            }
+            return formatLengthList(summed, clampNonNegative: clampNonNegative)
+        }
+        return nil
     }
 
     static func interpolateValue(
         from: String,
         to: String,
         t: Double,
-        currentColor: Color
+        currentColor: Color,
+        clampNonNegative: Bool = false
     ) -> String? {
         if let left = parseLength(from), let right = parseLength(to),
             left.unit.isEmpty || right.unit.isEmpty || left.unit == right.unit
         {
             let unit = left.unit.isEmpty ? right.unit : left.unit
-            return formatLength(left.number + (right.number - left.number) * t, unit: unit)
+            let value = left.number + (right.number - left.number) * t
+            return formatLength(clampNonNegative ? max(0, value) : value, unit: unit)
         }
         if let c0 = parseColor(from, currentColor: currentColor),
             let c1 = parseColor(to, currentColor: currentColor)
         {
             let ft = Float(t)
-            let r = Int((min(1, max(0, c0.x + (c1.x - c0.x) * ft)) * 255).rounded())
-            let g = Int((min(1, max(0, c0.y + (c1.y - c0.y) * ft)) * 255).rounded())
-            let b = Int((min(1, max(0, c0.z + (c1.z - c0.z) * ft)) * 255).rounded())
-            let a = min(1, max(0, c0.w + (c1.w - c0.w) * ft))
-            if a >= 0.9999 {
-                return "rgb(\(r), \(g), \(b))"
+            return formatColor(
+                Color(
+                    c0.x + (c1.x - c0.x) * ft,
+                    c0.y + (c1.y - c0.y) * ft,
+                    c0.z + (c1.z - c0.z) * ft,
+                    c0.w + (c1.w - c0.w) * ft
+                )
+            )
+        }
+        if let leftList = parseLengthList(from), let rightList = parseLengthList(to),
+            let pairs = alignedLengthLists(leftList, rightList)
+        {
+            let interpolated = pairs.map { (l, r, unit) in
+                (number: l.number + (r.number - l.number) * t, unit: unit)
             }
-            var alpha = String(format: "%.4f", a)
-            while alpha.hasSuffix("0") { alpha.removeLast() }
-            if alpha.hasSuffix(".") { alpha.removeLast() }
-            return "rgba(\(r), \(g), \(b), \(alpha))"
+            return formatLengthList(interpolated, clampNonNegative: clampNonNegative)
         }
         return t < 1 ? from : to
     }
