@@ -74,32 +74,50 @@ struct FirstLetterStyle {
 
         // Fast path: check this container and its first-in-flow block ancestors.
         // Outer block ::first-letter rules apply first; inner rules override them.
+        // CSS Pseudo-Elements 4 §2.2: ancestor ::first-letter only propagates into
+        // the first in-flow block-level child of each block container ancestor; a
+        // floated, out-of-flow, inline-block, or table-* child stops propagation
+        // (while still allowing its own ::first-letter rule).
         var layers: [StyleSheet.MatchedRules] = []
         var ancestorCandidates: [(Node, StyleSheet.MatchedRules)] = []
         var current = container.node
-        while let parent = current.parent, parent.isElement {
-            let parentRules = sheet.match(parent, pseudoElement: "first-letter")
-            if !parentRules.isEmpty {
+        let canPropagateFromContainer =
+            !container.outOfFlow
+            && isPropagatableFloat(container["float"])
+            && isPropagatableBlockDisplay(container.display)
+        if canPropagateFromContainer {
+            while let parent = current.parent, parent.isElement {
                 guard
-                    isFirstInFlowChild(
-                        current,
-                        of: parent,
+                    isBlockContainerForPropagation(
+                        parent,
                         sheet: sheet,
                         rootFontSize: container.rootFontSize,
                         containers: container.ancestorContainers
                     )
                 else { break }
-                ancestorCandidates.append((parent, parentRules))
-            } else if hasPrecedingInFlowSibling(
-                current,
-                in: parent,
-                sheet: sheet,
-                rootFontSize: container.rootFontSize,
-                containers: container.ancestorContainers
-            ) {
-                break
+                guard
+                    !hasPrecedingInFlowSibling(
+                        current,
+                        in: parent,
+                        sheet: sheet,
+                        rootFontSize: container.rootFontSize,
+                        containers: container.ancestorContainers
+                    )
+                else { break }
+                let parentRules = sheet.match(parent, pseudoElement: "first-letter")
+                if !parentRules.isEmpty {
+                    ancestorCandidates.append((parent, parentRules))
+                }
+                guard
+                    isInFlowBlockForPropagation(
+                        parent,
+                        sheet: sheet,
+                        rootFontSize: container.rootFontSize,
+                        containers: container.ancestorContainers
+                    )
+                else { break }
+                current = parent
             }
-            current = parent
         }
         for (_, rules) in ancestorCandidates.reversed() {
             layers.append(rules)
@@ -132,7 +150,21 @@ struct FirstLetterStyle {
             && box.display != "inline" && box.display != "none" && box.display != "contents"
     }
 
-    private static func isBlockContainerElement(
+    private static func isPropagatableFloat(_ value: String) -> Bool {
+        let lower = value.lowercased()
+        return lower.isEmpty || lower == "none"
+    }
+
+    private static func isPropagatableBlockDisplay(_ display: String) -> Bool {
+        switch display.lowercased() {
+        case "", "block", "flow-root", "list-item":
+            return true
+        default:
+            return false
+        }
+    }
+
+    private static func isBlockContainerForPropagation(
         _ node: Node,
         sheet: StyleSheet,
         rootFontSize: Double,
@@ -145,14 +177,27 @@ struct FirstLetterStyle {
             rootFontSize: rootFontSize
         )
         let display = style["display"]?.lowercased() ?? "block"
-        if display == "inline" || display == "none" || display == "contents"
-            || display == "flex" || display == "inline-flex"
-            || display == "grid" || display == "inline-grid"
-            || display == "table" || display == "inline-table"
-        {
-            return false
-        }
-        return true
+        return isPropagatableBlockDisplay(display)
+    }
+
+    private static func isInFlowBlockForPropagation(
+        _ node: Node,
+        sheet: StyleSheet,
+        rootFontSize: Double,
+        containers: [ContainerSnapshot]
+    ) -> Bool {
+        let style = sheet.style(
+            for: sheet.match(node),
+            inheriting: [:],
+            containers: containers,
+            rootFontSize: rootFontSize
+        )
+        let display = style["display"]?.lowercased() ?? "block"
+        let position = style["position"]?.lowercased() ?? ""
+        let float = style["float"]?.lowercased() ?? ""
+        return isPropagatableBlockDisplay(display)
+            && position != "absolute" && position != "fixed"
+            && isPropagatableFloat(float)
     }
 
     private static func hasPrecedingInFlowSibling(
@@ -189,28 +234,6 @@ struct FirstLetterStyle {
             return true
         }
         return false
-    }
-
-    private static func isFirstInFlowChild(
-        _ child: Node,
-        of parent: Node,
-        sheet: StyleSheet,
-        rootFontSize: Double,
-        containers: [ContainerSnapshot]
-    ) -> Bool {
-        isBlockContainerElement(
-            parent,
-            sheet: sheet,
-            rootFontSize: rootFontSize,
-            containers: containers
-        )
-            && !hasPrecedingInFlowSibling(
-                child,
-                in: parent,
-                sheet: sheet,
-                rootFontSize: rootFontSize,
-                containers: containers
-            )
     }
 
     /// Slices the CSS Pseudo-Elements 4 §2.2 typographic first-letter unit from `text`.

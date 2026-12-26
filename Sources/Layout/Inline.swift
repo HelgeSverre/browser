@@ -463,6 +463,7 @@ extension Engine {
                 case .float, .outOfFlow, .edge, .wordBreak:
                     continue
                 case .box(let item, let context):
+                    if item.isMarkerPart { continue }
                     if item.node.tag != "#text" { break findFirstLetter }
                     let mode = whitespaceMode(of: item)
                     switch FirstLetterStyle.slice(item.node.data, collapsesWhitespace: mode.collapses) {

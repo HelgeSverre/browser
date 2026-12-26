@@ -2076,5 +2076,50 @@ struct InlineTests {
             dropCap.engine.selectedText(in: dropCapSelection)
                 == "Lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod"
         )
+
+        // 6. Ancestor ::first-letter does not leak into floated/abspos children or through flex wrappers,
+        //    and own ::first-letter on a floated child still applies.
+        let floatAndAbspos = render(
+            """
+            <div id='outer'>
+              <div id='fl' style='float:left'>F</div>
+              <div id='ap' style='position:absolute; top:40px'>A</div>
+              <p id='t'>Hello</p>
+            </div>
+            """,
+            css: """
+                #outer, #t, #fl, #ap { margin: 0; font: 12px/16px Menlo; color: rgb(0, 0, 0); }
+                #outer::first-letter { color: rgb(255, 0, 0); font-size: 24px; }
+                #fl::first-letter { color: rgb(0, 0, 255); }
+                """
+        )
+        let floatRun = try #require(floatAndAbspos.runs.first { $0.text == "F" })
+        let absposRun = try #require(floatAndAbspos.runs.first { $0.text == "A" })
+        let paraFirstRun = try #require(floatAndAbspos.runs.first { $0.text == "H" })
+        #expect(floatRun.color == Color(0, 0, 1, 1) && floatRun.size == 12)
+        #expect(absposRun.color == Color(0, 0, 0, 1) && absposRun.size == 12)
+        #expect(paraFirstRun.color == Color(1, 0, 0, 1) && paraFirstRun.size == 24)
+
+        let flexBlocked = render(
+            "<div id='outer'><div style='display:flex'><p id='t'>Flex</p></div></div>",
+            css: """
+                #outer, #t { margin: 0; font: 12px/16px Menlo; color: rgb(0, 0, 0); }
+                #outer::first-letter { color: rgb(255, 0, 0); font-size: 24px; }
+                """
+        )
+        #expect(flexBlocked.runs.allSatisfy { $0.color == Color(0, 0, 0, 1) && $0.size == 12 })
+
+        // 7. list-style-position: inside skips the ::marker box when locating ::first-letter.
+        let listItem = render(
+            "<ul><li id='t'>Item</li></ul>",
+            css: """
+                ul { margin: 0; padding: 0; }
+                #t { list-style-position: inside; font: 12px/16px Menlo; color: rgb(0, 0, 0); }
+                #t::first-letter { color: rgb(255, 0, 0); font-size: 20px; }
+                """
+        )
+        let itemFirst = try #require(listItem.runs.first { $0.text == "I" })
+        #expect(itemFirst.color == Color(1, 0, 0, 1) && itemFirst.size == 20)
+        #expect(listItem.runs.contains { $0.text == "tem" && $0.color == Color(0, 0, 0, 1) && $0.size == 12 })
     }
 }
