@@ -1872,7 +1872,8 @@ struct GridTests {
                 == CGRect(x: transformed.minX + 5, y: transformed.minY + 7, width: 10, height: 10)
         )
         let rtl = try frame("rtl")
-        #expect(try frame("rtl-static") == CGRect(x: rtl.minX + 100, y: rtl.minY, width: 20, height: 10))
+        // In RTL, column 2 occupies [0..120] and justify-self: end aligns to its left edge.
+        #expect(try frame("rtl-static") == CGRect(x: rtl.minX, y: rtl.minY, width: 20, height: 10))
     }
 
     @Test("column and row subgrids inherit parent track sizes and gaps")
@@ -2349,6 +2350,115 @@ struct GridTests {
         }
         #expect(try frame("a1") == CGRect(x: 0, y: 0, width: 120, height: 10))
         #expect(try frame("a2") == CGRect(x: 0, y: 10, width: 120, height: 10))
+    }
+
+    @Test("RTL grids reverse column track order and resolve justify-content and justify-self")
+    func rtlGridColumnOrderingAndAlignment() throws {
+        func render(
+            _ html: String,
+            css: String,
+            width: Double = 200
+        ) -> (Node, LayoutResult) {
+            let document = HTMLParser.parse(html)
+            let result = LayoutEngine.render(
+                document,
+                css: "body{margin:0}\n" + css,
+                viewport: CGSize(width: width, height: 200)
+            )
+            return (document, result)
+        }
+        func frame(_ id: String, in doc: Node, res: LayoutResult) throws -> CGRect {
+            let node = try #require(doc.descendants.first { $0["id"] == id })
+            return try #require(res.frames[ObjectIdentifier(node)])
+        }
+
+        // Column tracks advance right-to-left with gap preserved.
+        let (orderDoc, orderRes) = render(
+            "<main><div id=a></div><div id=b></div><div id=c></div></main>",
+            css:
+                "main{display:grid;direction:rtl;width:200px;grid-template-columns:30px 50px 20px;column-gap:10px} div{height:10px}"
+        )
+        #expect(try frame("a", in: orderDoc, res: orderRes) == CGRect(x: 170, y: 0, width: 30, height: 10))
+        #expect(try frame("b", in: orderDoc, res: orderRes) == CGRect(x: 110, y: 0, width: 50, height: 10))
+        #expect(try frame("c", in: orderDoc, res: orderRes) == CGRect(x: 80, y: 0, width: 20, height: 10))
+
+        // Spanning items anchor their right edge at the lower column track and extend left.
+        let (spanDoc, spanRes) = render(
+            "<main><div id=s></div><div id=r></div></main>",
+            css: """
+                main{display:grid;direction:rtl;width:200px;grid-template-columns:30px 50px 20px;column-gap:10px}
+                div{height:10px}
+                #s{grid-column:1 / span 2}
+                #r{grid-column:3}
+                """
+        )
+        #expect(try frame("s", in: spanDoc, res: spanRes) == CGRect(x: 110, y: 0, width: 90, height: 10))
+        #expect(try frame("r", in: spanDoc, res: spanRes) == CGRect(x: 80, y: 0, width: 20, height: 10))
+
+        // justify-content distributes RTL tracks against the right start edge.
+        for (justify, expectedA, expectedB) in [
+            ("start", 170.0, 130.0),
+            ("end", 40.0, 0.0),
+            ("left", 40.0, 0.0),
+            ("right", 170.0, 130.0),
+            ("center", 105.0, 65.0),
+            ("space-between", 170.0, 0.0),
+        ] {
+            let (doc, res) = render(
+                "<main><div id=a></div><div id=b></div></main>",
+                css:
+                    "main{display:grid;direction:rtl;width:200px;grid-template-columns:30px 40px;justify-content:\(justify)} div{height:10px}"
+            )
+            #expect(
+                try frame("a", in: doc, res: res).minX == expectedA,
+                "justify-content: \(justify) track 0"
+            )
+            #expect(
+                try frame("b", in: doc, res: res).minX == expectedB,
+                "justify-content: \(justify) track 1"
+            )
+        }
+
+        // Overflowing safe / space-around / space-evenly pin the right (start) edge.
+        for justify in ["safe center", "safe left", "space-around", "space-evenly"] {
+            let (doc, res) = render(
+                "<main><div id=a></div><div id=b></div></main>",
+                css:
+                    "main{display:grid;direction:rtl;width:100px;grid-template-columns:80px 60px;justify-content:\(justify)} div{height:10px}"
+            )
+            #expect(try frame("a", in: doc, res: res).minX == 20, "overflow \(justify) track 0")
+            #expect(try frame("b", in: doc, res: res).minX == -40, "overflow \(justify) track 1")
+        }
+
+        // justify-items / justify-self resolve logical start/end, self-start/self-end, and left/right.
+        let (alignDoc, alignRes) = render(
+            """
+            <main>
+              <div id=def></div>
+              <div id=end></div>
+              <div id=left></div>
+              <div id=right></div>
+              <div id=selfStart style="direction:ltr"></div>
+              <div id=selfEnd style="direction:ltr"></div>
+            </main>
+            """,
+            css: """
+                main{display:grid;direction:rtl;width:600px;grid-template-columns:repeat(6, 100px);justify-items:start}
+                div{width:20px;height:10px}
+                #end{justify-self:end}
+                #left{justify-self:left}
+                #right{justify-self:right}
+                #selfStart{justify-self:self-start}
+                #selfEnd{justify-self:self-end}
+                """,
+            width: 600
+        )
+        #expect(try frame("def", in: alignDoc, res: alignRes).minX == 580)
+        #expect(try frame("end", in: alignDoc, res: alignRes).minX == 400)
+        #expect(try frame("left", in: alignDoc, res: alignRes).minX == 300)
+        #expect(try frame("right", in: alignDoc, res: alignRes).minX == 280)
+        #expect(try frame("selfStart", in: alignDoc, res: alignRes).minX == 100)
+        #expect(try frame("selfEnd", in: alignDoc, res: alignRes).minX == 80)
     }
 
     private func makeEngine() -> Engine {
