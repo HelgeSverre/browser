@@ -165,8 +165,9 @@ extension Engine {
         }
         if let wrapHeight, wrapHeight > 0 {
             let columnGap = box.gap(vertical: false, basis: width)
-            let firstCross = wrap.isReversed ? columns.count - 1 : 0
-            let lastCross = wrap.isReversed ? 0 : columns.count - 1
+            let crossRunsReversed = wrap.isReversed != box.directionKind.isRTL
+            let firstCross = crossRunsReversed ? columns.count - 1 : 0
+            let lastCross = crossRunsReversed ? 0 : columns.count - 1
             var total = 0.0
             for (colIndex, column) in columns.enumerated() {
                 let trimLeft = colIndex == firstCross && containerTrim.contains(.left)
@@ -195,7 +196,9 @@ extension Engine {
         let shouldWrap = mainIsDefinite && wrap.wraps
         let containerTrim = flexPhysicalTrimmedEdges(of: box)
         let isRightToLeftRow = !isColumn && box.directionKind.isRTL
+        let isRightToLeftColumn = isColumn && box.directionKind.isRTL
         let mainRunsReversed = isReverse != isRightToLeftRow
+        let crossRunsReversed = wrap.isReversed != isRightToLeftColumn
         let mainStartEdge: TrimmedEdges = isColumn ? .top : .left
         let mainEndEdge: TrimmedEdges = isColumn ? .bottom : .right
         let crossStartEdge: TrimmedEdges = isColumn ? .left : .top
@@ -336,7 +339,7 @@ extension Engine {
                 containerTrim: containerTrim,
                 isColumn: isColumn,
                 mainRunsReversed: mainRunsReversed,
-                crossReversed: wrap.isReversed,
+                crossReversed: crossRunsReversed,
                 containerWidth: width
             )
         }
@@ -403,7 +406,7 @@ extension Engine {
                         containerTrim: containerTrim,
                         isColumn: isColumn,
                         mainRunsReversed: mainRunsReversed,
-                        crossReversed: wrap.isReversed,
+                        crossReversed: crossRunsReversed,
                         containerWidth: width
                     )
                 }
@@ -448,6 +451,7 @@ extension Engine {
         distributeFlexLines(
             &lines,
             box: box,
+            isColumn: isColumn,
             wraps: wrap.wraps,
             usedCross: usedCross,
             gap: crossGap,
@@ -503,10 +507,13 @@ extension Engine {
         func offset(_ alignment: String, horizontal: Bool, reversed: Bool) -> Double {
             let free = horizontal ? width : height
             let rtl = horizontal && box.directionKind.isRTL
+            let childRTL = horizontal && child.directionKind.isRTL
             let value = BoxAlignment(alignment)
             switch value.isSafe && free < 0 ? .start : value.kind {
-            case .start, .selfStart: return rtl ? free : 0
-            case .end, .selfEnd: return rtl ? 0 : free
+            case .start: return rtl ? free : 0
+            case .end: return rtl ? 0 : free
+            case .selfStart: return childRTL ? free : 0
+            case .selfEnd: return childRTL ? 0 : free
             case .left where horizontal: return 0
             case .right where horizontal: return free
             default:
@@ -1190,6 +1197,7 @@ extension Engine {
     fileprivate func distributeFlexLines(
         _ lines: inout [FlexLine],
         box: Box,
+        isColumn: Bool,
         wraps: Bool,
         usedCross: Double,
         gap: Double,
@@ -1207,21 +1215,25 @@ extension Engine {
         var free = usedCross - trackTotal(lines.map(\.cross), gap: gap)
         // `normal` computes to stretch for a flex container. The cascade keeps
         // that initial value explicit, so recognize both spellings here.
-        let alignment = box["align-content"].lowercased()
-        if free > 0, alignment.isEmpty || alignment == "normal" || alignment == "stretch" {
+        let rawAlignment = box["align-content"]
+        let alignment = BoxAlignment(rawAlignment)
+        if free > 0, alignment.position.isEmpty || alignment.kind == .normal || alignment.kind == .stretch {
             let extra = free / Double(lines.count)
             for index in lines.indices { lines[index].cross += extra }
             free = 0
         }
+        let isRightToLeftColumn = isColumn && box.directionKind.isRTL
+        let runsReversed = reverse != isRightToLeftColumn
         let distribution = flexDistribution(
-            alignment,
+            rawAlignment,
             free: free,
             count: lines.count,
             gap: gap,
-            isReversed: reverse
+            isReversed: runsReversed,
+            isRightToLeft: isRightToLeftColumn
         )
         var cursor = distribution.start
-        for index in reverse ? Array(lines.indices.reversed()) : Array(lines.indices) {
+        for index in runsReversed ? Array(lines.indices.reversed()) : Array(lines.indices) {
             lines[index].crossStart = cursor
             cursor += lines[index].cross + distribution.gap
         }
@@ -1280,7 +1292,9 @@ extension Engine {
         gap: Double
     ) {
         guard !line.items.isEmpty else { return }
+        let containerRTL = box.directionKind.isRTL
         let isCrossReversed = box.flexWrapKind.isReversed
+        let crossRunsReversed = isColumn ? (isCrossReversed != containerRTL) : isCrossReversed
         let autoMargins = line.items.reduce(0) {
             $0 + ($1.mainStartAutoMargin ? 1 : 0) + ($1.mainEndAutoMargin ? 1 : 0)
         }
@@ -1296,7 +1310,7 @@ extension Engine {
         // Flexbox §5.1. A row's main axis follows the inline direction, so a right-to-left row
         // starts at the right edge and `row-reverse` starts at the left one. Positions run from
         // the left, which makes the axis physically reversed when exactly one of them applies.
-        let isRightToLeftRow = !isColumn && box.directionKind.isRTL
+        let isRightToLeftRow = !isColumn && containerRTL
         let runsRightToLeft = reverse != isRightToLeftRow
         let distribution = flexDistribution(
             box["justify-content"],
@@ -1312,28 +1326,11 @@ extension Engine {
             var item = line.items[index]
             cursor += item.mainStartMargin
             let alignment = BoxAlignment(item.alignment)
-            func freeCross() -> Double {
-                lineCrossSize - item.cross - item.crossStartMargin - item.crossEndMargin
-            }
-            let crossSpace = alignment.isSafe ? max(0, freeCross()) : freeCross()
-            var crossOffset = lineCrossStart + item.crossStartMargin
-            if item.crossStartAutoMargin || item.crossEndAutoMargin {
-                let autoCount = (item.crossStartAutoMargin ? 1 : 0) + (item.crossEndAutoMargin ? 1 : 0)
-                if crossSpace > 0 {
-                    let share = crossSpace / Double(autoCount)
-                    if item.crossStartAutoMargin { crossOffset += share }
-                }
-            } else if let baseline = item.baseline {
-                if item.isLastBaseline {
-                    crossOffset = lineCrossStart + lineCrossSize - line.lastBaselineFromEnd - baseline
-                } else {
-                    crossOffset = lineCrossStart + line.baseline - baseline
-                }
-            } else if [.end, .flexEnd, .selfEnd, .lastBaseline].contains(alignment.kind) {
-                crossOffset += crossSpace
-            } else if alignment.kind == .center {
-                crossOffset += crossSpace / 2
-            } else if alignment.kind == .stretch, item.box.isAutomatic(isColumn ? "width" : "height") {
+            if !item.crossStartAutoMargin, !item.crossEndAutoMargin,
+                item.baseline == nil,
+                alignment.kind == .stretch,
+                item.box.isAutomatic(isColumn ? "width" : "height")
+            {
                 // Flexbox §9.4: the item's own limits still apply when it stretches.
                 let limits =
                     isColumn
@@ -1366,12 +1363,42 @@ extension Engine {
                 }
             }
 
-            // Flexbox §8.3. The cross axis of a container with `wrap-reverse` starts at the other side.
-            if isCrossReversed, item.baseline == nil, !item.crossStartAutoMargin, !item.crossEndAutoMargin,
-                !alignment.ignoresReversal(free: freeCross())
-            {
-                let start = lineCrossStart + item.crossStartMargin
-                crossOffset = start + freeCross() - (crossOffset - start)
+            let free = lineCrossSize - item.cross - item.crossStartMargin - item.crossEndMargin
+            let crossBase = lineCrossStart + item.crossStartMargin
+            var crossOffset = crossBase
+            if item.crossStartAutoMargin || item.crossEndAutoMargin {
+                if free > 0 {
+                    let autoCount = (item.crossStartAutoMargin ? 1 : 0) + (item.crossEndAutoMargin ? 1 : 0)
+                    let share = free / Double(autoCount)
+                    if item.crossStartAutoMargin { crossOffset += share }
+                } else if crossRunsReversed {
+                    crossOffset += free
+                }
+            } else if let baseline = item.baseline {
+                if item.isLastBaseline {
+                    crossOffset = lineCrossStart + lineCrossSize - line.lastBaselineFromEnd - baseline
+                } else {
+                    crossOffset = lineCrossStart + line.baseline - baseline
+                }
+            } else if isColumn {
+                crossOffset += horizontalCrossOffset(
+                    alignment,
+                    free: free,
+                    containerRTL: containerRTL,
+                    itemRTL: item.box.directionKind.isRTL,
+                    crossRunsReversed: crossRunsReversed
+                )
+            } else {
+                let crossSpace = alignment.isSafe ? max(0, free) : free
+                if [.end, .flexEnd, .selfEnd, .lastBaseline].contains(alignment.kind) {
+                    crossOffset += crossSpace
+                } else if alignment.kind == .center {
+                    crossOffset += crossSpace / 2
+                }
+                // Flexbox §8.3. The cross axis of a container with `wrap-reverse` starts at the other side.
+                if isCrossReversed, !alignment.ignoresReversal(free: free) {
+                    crossOffset = crossBase + free - (crossOffset - crossBase)
+                }
             }
 
             let mainOrigin = cursor
@@ -1382,6 +1409,40 @@ extension Engine {
             }
             line.items[index] = item
             cursor += item.target + item.mainEndMargin + distribution.gap
+        }
+    }
+
+    private func horizontalCrossOffset(
+        _ alignment: BoxAlignment,
+        free: Double,
+        containerRTL: Bool,
+        itemRTL: Bool,
+        crossRunsReversed: Bool
+    ) -> Double {
+        if alignment.isSafe, free < 0 {
+            return containerRTL ? free : 0
+        }
+        switch alignment.kind {
+        case .flexStart, .normal, .stretch, .baseline, .firstBaseline:
+            return crossRunsReversed ? free : 0
+        case .flexEnd, .lastBaseline:
+            return crossRunsReversed ? 0 : free
+        case .start:
+            return containerRTL ? free : 0
+        case .end:
+            return containerRTL ? 0 : free
+        case .selfStart:
+            return itemRTL ? free : 0
+        case .selfEnd:
+            return itemRTL ? 0 : free
+        case .left:
+            return 0
+        case .right:
+            return free
+        case .center:
+            return free / 2
+        default:
+            return crossRunsReversed ? free : 0
         }
     }
 
