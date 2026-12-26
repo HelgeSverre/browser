@@ -291,6 +291,92 @@ func svgFilterGraph(
                 )
             )
 
+        case "fecomponenttransfer":
+            var red: SVGFilterGraph.TransferFunction = .identity
+            var green: SVGFilterGraph.TransferFunction = .identity
+            var blue: SVGFilterGraph.TransferFunction = .identity
+            var alpha: SVGFilterGraph.TransferFunction = .identity
+            for funcNode in child.children where funcNode.isElement {
+                switch funcNode.tag.lowercased() {
+                case "fefuncr":
+                    red = parseTransferFunction(funcNode)
+                case "fefuncg":
+                    green = parseTransferFunction(funcNode)
+                case "fefuncb":
+                    blue = parseTransferFunction(funcNode)
+                case "fefunca":
+                    alpha = parseTransferFunction(funcNode)
+                default:
+                    continue
+                }
+            }
+            primitives.append(
+                .componentTransfer(
+                    input: parseFilterInput(svgAttribute(child, "in")),
+                    red: red,
+                    green: green,
+                    blue: blue,
+                    alpha: alpha,
+                    subregion: subregion,
+                    result: result
+                )
+            )
+
+        case "feturbulence":
+            let typeName = (svgAttribute(child, "type") ?? "turbulence")
+                .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let turbType: SVGFilterGraph.TurbulenceType =
+                typeName == "fractalnoise" ? .fractalNoise : .turbulence
+            let freqs = parseSVGNumberList(svgAttribute(child, "baseFrequency"))
+            let fx: Double
+            let fy: Double
+            if let first = freqs.first {
+                let second = freqs.count > 1 ? freqs[1] : first
+                fx = first
+                fy = second
+            } else {
+                fx = 0
+                fy = 0
+            }
+            let numOctaves: Int
+            if let rawOctaves = parseSVGNumber(svgAttribute(child, "numOctaves")), rawOctaves.isFinite {
+                // Clamp in Double before Int conversion to avoid trapping on huge values; amplitudes decay by 2^-n.
+                numOctaves = Int(max(0, min(32, rawOctaves.rounded(.towardZero))))
+            } else {
+                numOctaves = 1
+            }
+            let rawSeed = parseSVGNumber(svgAttribute(child, "seed")) ?? 0
+            let seed = Float(rawSeed)
+            let stitchName = (svgAttribute(child, "stitchTiles") ?? "nostitch")
+                .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let stitchTiles = stitchName == "stitch"
+            primitives.append(
+                .turbulence(
+                    type: turbType,
+                    baseFrequencyX: fx,
+                    baseFrequencyY: fy,
+                    numOctaves: numOctaves,
+                    seed: seed.isFinite ? seed : 0,
+                    stitchTiles: stitchTiles,
+                    subregion: subregion,
+                    result: result
+                )
+            )
+
+        case "fedisplacementmap":
+            let scale = parseSVGNumber(svgAttribute(child, "scale")) ?? 0
+            primitives.append(
+                .displacementMap(
+                    input1: parseFilterInput(svgAttribute(child, "in")),
+                    input2: parseFilterInput(svgAttribute(child, "in2")),
+                    scale: scale,
+                    xChannelSelector: parseColorChannel(svgAttribute(child, "xChannelSelector")),
+                    yChannelSelector: parseColorChannel(svgAttribute(child, "yChannelSelector")),
+                    subregion: subregion,
+                    result: result
+                )
+            )
+
         default:
             continue
         }
@@ -466,4 +552,36 @@ private func resolveFloodColor(_ element: Node, style: ComputedStyle?, currentCo
         }
     }
     return color
+}
+
+private func parseTransferFunction(_ element: Node) -> SVGFilterGraph.TransferFunction {
+    let type = (svgAttribute(element, "type") ?? "identity")
+        .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    switch type {
+    case "table":
+        return .table(parseSVGNumberList(svgAttribute(element, "tableValues")).map(Float.init))
+    case "discrete":
+        return .discrete(parseSVGNumberList(svgAttribute(element, "tableValues")).map(Float.init))
+    case "linear":
+        let slope = Float(parseSVGNumber(svgAttribute(element, "slope")) ?? 1)
+        let intercept = Float(parseSVGNumber(svgAttribute(element, "intercept")) ?? 0)
+        return .linear(slope: slope, intercept: intercept)
+    case "gamma":
+        let amplitude = Float(parseSVGNumber(svgAttribute(element, "amplitude")) ?? 1)
+        let exponent = Float(parseSVGNumber(svgAttribute(element, "exponent")) ?? 1)
+        let offset = Float(parseSVGNumber(svgAttribute(element, "offset")) ?? 0)
+        return .gamma(amplitude: amplitude, exponent: exponent, offset: offset)
+    default:
+        return .identity
+    }
+}
+
+private func parseColorChannel(_ raw: String?) -> SVGFilterGraph.ColorChannel {
+    guard let raw else { return .a }
+    switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+    case "r": return .r
+    case "g": return .g
+    case "b": return .b
+    default: return .a
+    }
 }
