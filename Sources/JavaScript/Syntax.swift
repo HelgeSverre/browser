@@ -143,18 +143,12 @@ final class JSFunctionNode {
     var scopeNames = JSRepeatedNames()
     /// How the names of this function relate to the code around and inside it, once analyzed.
     var names: JSFunctionNames?
-    var compiled: JSCode? {
-        didSet {
-            compiledRaw = compiled.map { Unmanaged.passUnretained($0).toOpaque() }
-            let isDirect = kind == .normal && compiled?.isBytecode == false && !compiled!.needsArguments
-            directCodeRaw = isDirect ? compiledRaw : nil
-        }
+    /// The bytecode of the function, once a call has compiled it.
+    var compiled: JSBytecode? {
+        didSet { compiledRaw = compiled.map { Unmanaged.passUnretained($0).toOpaque() } }
     }
     /// Raw, non-owning pointer mirroring `compiled` so calls do not retain/release.
     private(set) var compiledRaw: UnsafeMutableRawPointer?
-    /// The code of a `JSCompiledFunction` whose call can evaluate its arguments into the registers of the
-    /// function.
-    private(set) var directCodeRaw: UnsafeMutableRawPointer?
     /// Cleared when the syntax-tree evaluator has to run this function.
     var canCompile = true
     /// The slots that the last object of this constructor used, to make room for the next one at once.

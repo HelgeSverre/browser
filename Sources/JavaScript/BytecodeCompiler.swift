@@ -138,13 +138,9 @@ struct JSBytecodeCompiler {
     /// run of it reaches in order. The statements in a branch or in an inner loop do not count.
     private var steps = 1
 
-    /// `JS_BYTECODE=0` in the environment leaves every function to `JSFunctionCompiler`, for tests that
-    /// compare the two.
-    static let isEnabled = ProcessInfo.processInfo.environment["JS_BYTECODE"] != "0"
-
     /// Throws a `Failure` when another engine has to run `node`.
     static func compile(_ node: JSFunctionNode, stackLimit: NativeStackLimit) throws -> JSBytecode {
-        guard isEnabled, !node.isAsync, !node.isGenerator, !node.usesDirectEval,
+        guard !node.isAsync, !node.isGenerator, !node.usesDirectEval,
             node.kind != .derivedConstructor
         else { throw Failure.unsupportedSyntax }
         guard let names = JSFunctionNames.names(of: node, stackLimit: stackLimit) else {

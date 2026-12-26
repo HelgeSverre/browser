@@ -472,11 +472,11 @@ Memory on a page with many host wrappers has not been measured.
 
 ### 3.0 Finished code
 
-Steps 1 to 8 are done. Where the code differs from the sections below, this table is right.
+Steps 1 to 9 are done. Where the code differs from the sections below, this table is right. The tables of steps 4 to 8 describe those steps as they ended, when the tree compiler still ran beside the bytecode. The table of step 9 says what went with it.
 
 | Topic | Finished code | Reason |
 |---|---|---|
-| Shared parts | `ValueStorage.swift`, `Arithmetic.swift`, `ElementAccess.swift`, `EnvironmentCache.swift`. They take registers, objects, scopes and cache pointers, never a node or a frame | Both engines use them until step 9. |
+| Shared parts | `ValueStorage.swift`, `Arithmetic.swift`, `ElementAccess.swift`, `EnvironmentCache.swift`. They take registers, objects, scopes and cache pointers, never a node or a frame | The tree compiler used them too, until step 9. |
 | `JSEnvironmentCache` | Holds the packed name itself, so a hit and a slot check read the cache only. The general lookup needs the `JSIdentifier` of the site, which stands behind the cache in `JSEnvironmentSite` | The name index of the plan would need a second table on every check. |
 | Instruction table | `JSOpcode.format` in `Bytecode.swift`: the operand kinds of each opcode and whether the next instruction can run. `JSBytecodeAssembler.emit` checks its arguments against it, and `defect` and `disassembly` walk it | A new opcode is one enum case and one line. A new operand kind is one case that the disassembler and verifier must handle to compile. |
 | Opcodes so far | Those of steps 4 to 8 | Others come with the step that runs them. |
@@ -624,7 +624,23 @@ Step 8:
 | Tree compiler | The register for the value of a `return` is given out before the body is compiled. It used to be the one behind the names of the function, which is also the first name of a block, so a `finally` block read the value of the `return` in place of that name | Tests of this step compare the two engines. |
 | Verifier | The range of a handler holds whole instructions, its target is one, its register or registers exist, and the records at the target agree with every other way there. A table is complete and jumps forward to instructions | |
 
-A function that the tree accepts and bytecode refuses is now one with a parameter list of the kind above. Step 9 needs 4.3 step 5 for those first.
+After this step a function that the tree accepted and bytecode refused was one with a parameter list of the kind above. Step 9 compiles those.
+
+Step 9:
+
+| Topic | Finished code | Reason |
+|---|---|---|
+| The list of refused functions | A debug build wrote down every function that the tree compiler took after the bytecode compiler had refused it, over JavaScriptTests, WebTests and all sections of `agent/js-bench`. All 656 were in JavaScriptTests and had one cause, the parameter lists that step 8 had left out. The `js.*` workloads have no such list. After the change the same run lists nothing | |
+| The arguments object with parameter expressions | Its register lies behind the parameters and behind the array of a rest parameter. It never mirrors parameters, and it exists before the first expression of the list runs | The array and the object had the same register. |
+| Functions that the list makes | Need nothing of their own: a name that one of them holds lives in the record of the function, without a value until its turn | |
+| A body with a scope of its own | `JSFunctionNames.separatesBody`: the list uses a name from outside that the body declares again, a function of the list holds a name that the body declares again, or the body declares `arguments` with `let`, `const` or `class` beside the object. The analysis then gives the names of the body the identity `bodyScopeLayout()`. The compiler opens that scope behind the list (`enterBody`), with a record if a closure holds one of its names, and copies each parameter that the body declares again with `var` into the variable. In every other function the list and the body share one scope, as before | Nothing but these three cases can tell the two scopes apart, and a second record for each call would slow the common function with a default value down. This is 4.3 step 5 without mapped arguments and `using`. |
+| Variables of the function | `JSBlockEnvironment.holdsVariables` marks the record of such a body, so that a function declared in a block finds the variable it also assigns | `hoistFunction` looks for the record of the variables. |
+| Deleted | `FunctionCompiler.swift`, `CompiledFunction.swift`, `CompiledExpressions.swift`, `CompiledStatements.swift`, `CompiledPatterns.swift`, `CompiledVariables.swift`, `CompiledCalls.swift`, `JSPropertyCaches` with its arena, `JSSourceSite`, `JSCode`, `ExecutionState.operand`, `JSFunctionNode.directCodeRaw`, `JS_BYTECODE` and `JSBytecodeCompiler.isEnabled` | |
+| `JSCode` | Gone. `JSBytecode` has its fields, and `JSFrame.code` and `JSFunctionNode.compiled` have that type | One kind of compiled code is left. |
+| `JSFrame` | Without `site`, `label` and `arguments`, 72 bytes instead of 96 | The tree alone used them. Recursion of plain functions now ends after 233,016 calls instead of 174,762. |
+| What stays | `JSEnvironmentLayout` and `JSBlockEnvironment` (`EnvironmentLayout.swift`), `receiver`, `compiledCode(for:)` and `JSArgumentLists` (`ExecuteCalls.swift`) | Bytecode uses them. |
+| A function that bytecode refuses | Runs in the evaluator of the syntax tree: async functions, generators, derived constructors, and functions with a direct `eval`, `with`, `using` or `for await` | #1659 compiles them. |
+| Position of evaluated syntax in a trace | The instruction that runs the syntax (`evaluate`, `evaluateCallee`) gives the position of a function that runs as bytecode | A frame has no site any more. This is what traces showed before, because they never read the site of a bytecode frame. |
 
 Kernels of this step, best of five runs, million cycles (million instructions):
 

@@ -1455,15 +1455,7 @@ extension JSInterpreter {
             if node.isDirectCallable, !(object === evalFunction && isEvalCallee(callee)) {
                 let closure = target.closure.takeUnretainedValue()
                 if !closure.hasWith, let code = try compiledCode(for: node) {
-                    return try callCompiled(
-                        code,
-                        node: node,
-                        closure: closure,
-                        function: object,
-                        this: receiver,
-                        arguments,
-                        in: scope
-                    )
+                    return try callCompiled(code, function: object, this: receiver, arguments, in: scope)
                 }
                 let calleeScope = try prepareDirectCallScope(
                     arguments,
@@ -1483,42 +1475,21 @@ extension JSInterpreter {
         return try invoke(callee, function: function, this: receiver, arguments: values, in: scope)
     }
 
-    /// Evaluates arguments into the registers of the compiled function they are for.
+    /// Evaluates arguments into the registers of the function they are for.
     @inline(never)
     private func callCompiled(
-        _ code: JSCode,
-        node: JSFunctionNode,
-        closure: JSScope,
+        _ code: JSBytecode,
         function: JSObject,
         this: JSValue,
         _ arguments: [JSExpression],
         in scope: JSScope
     ) throws -> JSValue {
-        if code.isBytecode {
-            let code = unsafeDowncast(code, to: JSBytecode.self)
-            return try run(code, function, count: arguments.count) { registers in
-                for index in 0..<arguments.count {
-                    (registers + index).initialize(to: try evaluate(arguments[index], in: scope))
-                }
-                return this
+        try run(code, function, count: arguments.count) { registers in
+            for index in 0..<arguments.count {
+                (registers + index).initialize(to: try evaluate(arguments[index], in: scope))
             }
+            return this
         }
-        let registers = try executionState.pointee.frameStack.reserve(code.registerCount)
-        defer { executionState.pointee.frameStack.release(registers, count: code.registerCount) }
-        for index in 0..<arguments.count {
-            let value = try evaluate(arguments[index], in: scope)
-            if index < code.parameterCount { registers[index] = value }
-        }
-        return try enter(
-            code,
-            node: node,
-            registers: registers,
-            closure: closure,
-            function: function,
-            this: this,
-            arguments: nil,
-            newTarget: nil
-        )
     }
 
     /// Evaluates up to 4 direct arguments in its own frame so the argument locals

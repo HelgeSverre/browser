@@ -25,14 +25,6 @@ package struct JSSourcePosition: Sendable {
     }
 }
 
-extension JSCode {
-    /// Identifies the function in a trace.
-    var traceIdentity: ObjectIdentifier {
-        isBytecode
-            ? ObjectIdentifier(unsafeDowncast(self, to: JSBytecode.self).sites) : ObjectIdentifier(self)
-    }
-}
-
 /// The functions on the stack at one moment, innermost first.
 ///
 /// Most traces are never read, and runaway recursion can have more than 100,000 functions on the stack.
@@ -48,17 +40,7 @@ struct JSTrace {
     private var others: [JSSourceFrame] = []
 
     mutating func append(_ frame: JSFramePointer) {
-        let code = frame.pointee.code.takeUnretainedValue()
-        guard code.isBytecode else {
-            return append(
-                JSSourceFrame(
-                    functionName: code.name,
-                    position: frame.pointee.site?.takeUnretainedValue().position,
-                    function: code.traceIdentity
-                )
-            )
-        }
-        let bytecode = unsafeDowncast(code, to: JSBytecode.self)
+        let bytecode = frame.pointee.code.takeUnretainedValue()
         let word = frame.pointee.instruction.map { $0 - UnsafePointer(bytecode.words) }
         places.append(Place(sites: bytecode.sites, index: word ?? -1))
     }
@@ -90,13 +72,6 @@ final class JSErrorStack {
     }
 
     var text: String { title + JSInterpreter.traceText(trace.frames) }
-}
-
-/// The position of a statement or call in a compiled function.
-final class JSSourceSite {
-    let position: JSSourcePosition
-
-    init(_ position: JSSourcePosition) { self.position = position }
 }
 
 package struct JSSourceFrame: Sendable {
@@ -184,26 +159,16 @@ final class JSSourceStack {
 
     @inline(__always)
     func at<T>(_ position: JSSourcePosition, _ operation: () throws -> T) rethrows -> T {
-        if let compiled { return try at(position, in: compiled, operation) }
+        // The instruction that runs the syntax has the position of a function that runs as bytecode.
+        if compiled != nil {
+            unwinding = nil
+            return try tracked(operation)
+        }
         let saved = evaluated.position
         evaluated.position = position
         unwinding = nil
         defer { evaluated.position = saved }
         return try tracked(operation)
-    }
-
-    /// Runs syntax that a compiled function leaves to the evaluator.
-    private func at<T>(
-        _ position: JSSourcePosition,
-        in frame: JSFramePointer,
-        _ operation: () throws -> T
-    ) rethrows -> T {
-        let site = JSSourceSite(position)
-        let saved = frame.pointee.site
-        frame.pointee.site = Unmanaged.passUnretained(site)
-        unwinding = nil
-        defer { frame.pointee.site = saved }
-        return try withExtendedLifetime(site) { try tracked(operation) }
     }
 
     @inline(__always)
@@ -294,7 +259,9 @@ extension JSInterpreter {
                     var identities: [ObjectIdentifier] = []
                     if let node = function.asFunction?.node {
                         identities.append(ObjectIdentifier(node))
-                        if let compiled = node.compiled { identities.append(compiled.traceIdentity) }
+                        if let compiled = node.compiled {
+                            identities.append(ObjectIdentifier(compiled.sites))
+                        }
                     }
                     let call = frames.firstIndex { $0.function.map(identities.contains) == true }
                     frames = call.map { frames[($0 + 1)...] } ?? []

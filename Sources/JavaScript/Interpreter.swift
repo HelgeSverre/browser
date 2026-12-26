@@ -92,8 +92,6 @@ final class JSInterpreter {
         var returnlessIterators: (receiver: UInt32, hops: JSShapeHops) = (.max, (0, 0, 0, 0, 0))
         var constructorPrototype = JSRememberedSlot()
         var frameStack = JSFrameStack()
-        /// An operand that is not a number, between its evaluation and its use.
-        var operand = JSValue.undefined
         var bindingEpoch: UInt64 = 0
         /// The innermost compiled function.
         var frame: JSFramePointer?
@@ -1992,7 +1990,7 @@ final class JSInterpreter {
             shapes: realm.shapes
         )
         realm.add(function)
-        if let code = node.compiledRaw, !closure.hasWith, node.compiled?.isBytecode == true {
+        if let code = node.compiledRaw, !closure.hasWith {
             function.code = Unmanaged.fromOpaque(code)
         }
         if node.bindsOwnName, let name = node.name {
@@ -2129,19 +2127,7 @@ final class JSInterpreter {
         scopeOut: UnsafeMutablePointer<JSScope?>?
     ) throws -> JSValue {
         if recycleScopes, let this, !closure.hasWith, let code = try compiledCode(for: node) {
-            if code.isBytecode {
-                let code = unsafeDowncast(code, to: JSBytecode.self)
-                return try run(code, function, this: this, arguments, newTarget: newTarget)
-            }
-            return try runCompiled(
-                code,
-                node: node,
-                closure: closure,
-                function: function,
-                this: this,
-                arguments,
-                newTarget: newTarget
-            )
+            return try run(code, function, this: this, arguments, newTarget: newTarget)
         }
         let savedDepth = executionState.pointee.callDepth
         guard savedDepth < limits.maximumCallDepth else { throw JSError.range("maximumCallDepth reached") }

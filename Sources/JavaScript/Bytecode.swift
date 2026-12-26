@@ -542,7 +542,19 @@ struct JSCodeTable<Element> {
 /// An instruction is a word with the opcode in its low byte, and one word for each operand. The rest
 /// of the first word is zero. All of it is plain memory at a fixed address, so running code counts no
 /// references for it.
-final class JSBytecode: JSCode {
+final class JSBytecode {
+    /// The name that traces show.
+    let name: String?
+    let strict: Bool
+    /// The script or module that defined the function.
+    let referrer: JSDynamicImportReferrer?
+    /// The first registers receive the arguments.
+    let parameterCount: Int
+    let registerCount: Int
+    /// The function or its closures read `this` or the function object.
+    let needsReceiver: Bool
+    /// What `JSInterpreter.charge` takes when the body starts.
+    let entrySteps: Int
     let words: UnsafeMutablePointer<Int32>
     let wordCount: Int
     /// Primitive values. An object would escape the collection of cycles here.
@@ -630,18 +642,13 @@ final class JSBytecode: JSCode {
         callees = tables.callees
         readCaches = JSCodeTable(repeating: JSReadCache(), count: tables.readCacheCount)
         writeCaches = JSCodeTable(repeating: JSWriteCache(), count: tables.writeCacheCount)
-        super.init(
-            isBytecode: true,
-            name: name,
-            strict: strict,
-            referrer: referrer,
-            parameterCount: parameterCount,
-            registerCount: registerCount,
-            resultRegister: 0,
-            needsArguments: entry.takesArguments,
-            needsReceiver: needsReceiver,
-            entrySteps: entrySteps
-        )
+        self.name = name
+        self.strict = strict
+        self.referrer = referrer
+        self.parameterCount = parameterCount
+        self.registerCount = registerCount
+        self.needsReceiver = needsReceiver
+        self.entrySteps = entrySteps
     }
 
     deinit {

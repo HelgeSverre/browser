@@ -1441,7 +1441,7 @@ private func enter(isMethod: Bool, _ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c
     if top < end { state.pointee.frameStack.top = end }
     // The window keeps the function, which keeps the closure and the code.
     entered.start(
-        code.asCode,
+        code,
         at: code.words,
         registers: registers,
         scope: window.knownObject._withUnsafeGuaranteedRef { $0.closureToEnter },
@@ -1980,9 +1980,6 @@ extension Unmanaged<JSBytecode> {
 
     @_transparent
     fileprivate var words: UnsafePointer<Int32> { _withUnsafeGuaranteedRef { UnsafePointer($0.words) } }
-
-    @_transparent
-    fileprivate var asCode: Unmanaged<JSCode> { Unmanaged<JSCode>.fromOpaque(toOpaque()) }
 
     /// The constants, read caches and variables of the code, and its first instruction.
     @_transparent

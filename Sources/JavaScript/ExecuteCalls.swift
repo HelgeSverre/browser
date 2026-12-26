@@ -397,10 +397,9 @@ extension JSInterpreter {
             return nil
         }
         if let code = function.code { return code }
-        guard !node.isAsync, !node.isGenerator, !closure.hasWith, let code = try compiledCode(for: node),
-            code.isBytecode
+        guard !node.isAsync, !node.isGenerator, !closure.hasWith, let code = try compiledCode(for: node)
         else { return nil }
-        function.code = Unmanaged.passUnretained(unsafeDowncast(code, to: JSBytecode.self))
+        function.code = Unmanaged.passUnretained(code)
         return function.code
     }
 
@@ -444,7 +443,6 @@ extension JSInterpreter {
             )
         }
         if steps > 0 { try charge(steps) }
-        if let result = try callTree(object, window, count) { return complete(result, window, frame, pc) }
         return try callWithList(window, count, frame, pc)
     }
 
@@ -590,33 +588,6 @@ extension JSInterpreter {
         // This can release the bound function, which `native` holds for the caller.
         window.store(.object(target))
         return try enter(window, count + added, frame, pc, steps: 0)
-    }
-
-    /// Calls a function that runs as a tree, or returns nil if it runs in another way.
-    private func callTree(_ function: JSObject, _ window: UnsafeMutablePointer<JSValue>, _ count: Int) throws
-        -> JSValue?
-    {
-        guard let (node, closure) = function.scriptFunction,
-            let raw = try directCode(for: node.takeUnretainedValue()),
-            !closure.takeUnretainedValue().hasWith
-        else { return nil }
-        let code = raw.takeUnretainedValue()
-        let registers = try executionState.pointee.frameStack.reserve(code.registerCount)
-        defer { executionState.pointee.frameStack.release(registers, count: code.registerCount) }
-        for index in 0..<count {
-            let value = (window - JSBytecode.functionRegister + index).take()
-            if index < code.parameterCount { (registers + index).initialize(to: value) }
-        }
-        return try enter(
-            code,
-            node: node.takeUnretainedValue(),
-            registers: registers,
-            closure: closure.takeUnretainedValue(),
-            function: function,
-            this: window[1],
-            arguments: nil,
-            newTarget: nil
-        )
     }
 
     /// Stores the value of a call that other code has carried out. The function and the receiver stay in
@@ -773,5 +744,81 @@ extension JSValue {
     fileprivate var scriptNode: JSFunctionNode? {
         guard case .object(let object) = self else { return nil }
         return object.asFunction?.node
+    }
+}
+
+extension JSInterpreter {
+    /// The receiver that a function sees. Code that is not strict gets an object.
+    @inline(__always)
+    func receiver(_ this: JSValue, strict: Bool) throws -> JSValue {
+        if strict { return this }
+        switch this {
+        case .object: return this
+        case .undefined, .null: return .object(globalObject)
+        default: return .object(try toObject(this))
+        }
+    }
+
+    /// The bytecode of `node`, or nil when the evaluator has to run it.
+    @inline(__always)
+    func compiledCode(for node: JSFunctionNode) throws -> JSBytecode? {
+        if let code = node.compiled { return code }
+        return node.canCompile ? try compile(node) : nil
+    }
+
+    @inline(never)
+    private func compile(_ node: JSFunctionNode) throws -> JSBytecode? {
+        do {
+            node.compiled = try JSBytecodeCompiler.compile(
+                node,
+                stackLimit: executionState.pointee.stackLimit
+            )
+        } catch JSBytecodeCompiler.Failure.stackExhausted {
+            // A call with more room on the stack can compile the function.
+            throw JSError.range("native stack nesting is too deep")
+        } catch {
+            node.canCompile = false
+        }
+        return node.compiled
+    }
+}
+
+/// Emptied argument lists of calls to built-in functions, for the next such calls.
+///
+/// They lie in memory of their own, where taking one out is a move. An array of arrays would check on
+/// every call that nothing else refers to it.
+final class JSArgumentLists {
+    /// Calls nest as deep as the script recurses. The lists of the outermost ones serve the calls that
+    /// follow, and deeper ones allocate theirs.
+    private static let capacity = 8
+    private let lists = UnsafeMutablePointer<[JSValue]>.allocate(capacity: capacity)
+    private var count = 0
+
+    deinit {
+        removeAll()
+        lists.deallocate()
+    }
+
+    @inline(__always)
+    func take() -> [JSValue] {
+        if count == 0 { return [] }
+        count -= 1
+        return (lists + count).move()
+    }
+
+    /// Keeps the storage of an argument list for a later call. A function that kept the list
+    /// has a copy, which emptying this one leaves alone.
+    @inline(__always)
+    func recycle(_ values: inout [JSValue]) {
+        // Removing them one by one is the way that stays out of the generic code of arrays.
+        while !values.isEmpty { values.removeLast() }
+        guard count < Self.capacity else { return }
+        (lists + count).initialize(to: values)
+        count += 1
+    }
+
+    func removeAll() {
+        lists.deinitialize(count: count)
+        count = 0
     }
 }

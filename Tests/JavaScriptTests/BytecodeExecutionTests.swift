@@ -11,7 +11,7 @@ struct BytecodeExecutionTests {
         return function
     }
 
-    private func code(of function: JSObject) -> JSCode? {
+    private func code(of function: JSObject) -> JSBytecode? {
         function.scriptFunction?.node.takeUnretainedValue().compiled
     }
 
@@ -605,9 +605,7 @@ struct BytecodeExecutionTests {
             try context.interpreter.invoke(report, this: .undefined, [.object(function)]).description
                 == expected
         )
-        if JSBytecodeCompiler.isEnabled {
-            #expect(code(of: function) is JSBytecode)
-        }
+        #expect(code(of: function) != nil)
     }
 
     @Test(
@@ -763,7 +761,7 @@ struct BytecodeExecutionTests {
         let function = try function(source, in: context)
         context.setGlobal("f", value: .object(function))
         #expect(try context.evaluate(use).description == expected)
-        if JSBytecodeCompiler.isEnabled { #expect(code(of: function) is JSBytecode) }
+        #expect(code(of: function) != nil)
     }
 
     /// A statement that leaves a block in one of the ways that there are.
@@ -827,13 +825,13 @@ struct BytecodeExecutionTests {
                 .joined(separator: Self.completion(second, "f"))
             let compiled = try function("function (log, it) { \(body) }", in: context)
             // The evaluator of the syntax tree runs a function with a direct eval, and shares no code with
-            // the compilers.
+            // the compiler.
             let evaluated = try function("function (log, it) { eval(''); \(body) }", in: context)
             let result = try context.interpreter.invoke(report, this: .undefined, [.object(compiled)])
             let expected = try context.interpreter.invoke(report, this: .undefined, [.object(evaluated)])
             #expect(result.description == expected.description, "\(first), then \(second)")
             #expect(code(of: evaluated) == nil)
-            if JSBytecodeCompiler.isEnabled { #expect(code(of: compiled) is JSBytecode) }
+            #expect(code(of: compiled) != nil)
         }
     }
 

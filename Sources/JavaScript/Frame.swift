@@ -1,52 +1,6 @@
 import Darwin
 
-/// What every form of compiled code tells a call of its function and the traces of it.
-class JSCode {
-    /// Whether this is a `JSBytecode`. Otherwise it is a `JSCompiledFunction`.
-    final let isBytecode: Bool
-    /// The name that traces show.
-    final let name: String?
-    final let strict: Bool
-    /// The script or module that defined the function.
-    final let referrer: JSDynamicImportReferrer?
-    /// The first registers receive the arguments.
-    final let parameterCount: Int
-    final let registerCount: Int
-    /// The register that a `return` of a `JSCompiledFunction` stores its value in, or 0.
-    final let resultRegister: Int
-    /// The parameter list needs every argument, including those without a parameter.
-    final let needsArguments: Bool
-    /// The function or its closures read `this` or the function object.
-    final let needsReceiver: Bool
-    /// What `JSInterpreter.charge` takes when the body starts.
-    final let entrySteps: Int
-
-    init(
-        isBytecode: Bool,
-        name: String?,
-        strict: Bool,
-        referrer: JSDynamicImportReferrer?,
-        parameterCount: Int,
-        registerCount: Int,
-        resultRegister: Int,
-        needsArguments: Bool,
-        needsReceiver: Bool,
-        entrySteps: Int
-    ) {
-        self.isBytecode = isBytecode
-        self.name = name
-        self.strict = strict
-        self.referrer = referrer
-        self.parameterCount = parameterCount
-        self.registerCount = registerCount
-        self.resultRegister = resultRegister
-        self.needsArguments = needsArguments
-        self.needsReceiver = needsReceiver
-        self.entrySteps = entrySteps
-    }
-}
-
-/// The state of one running compiled function, in the frame region of `JSFrameStack`. Every field is
+/// The state of one running function, in the frame region of `JSFrameStack`. Every field is
 /// plain memory, so entering and leaving a function counts no references for the frame itself.
 struct JSFrame {
     struct Flags {
@@ -67,65 +21,38 @@ struct JSFrame {
     }
 
     var registers: UnsafeMutablePointer<JSValue>
-    /// The innermost environment record, from `JSScope.reference`. In a tree, a block that creates a
-    /// record holds it while this points to it.
+    /// The innermost environment record, from `JSScope.reference`.
     var scope: UnsafeMutableRawPointer
-    /// The source site being evaluated, for traces of a `JSCompiledFunction`.
-    var site: Unmanaged<JSSourceSite>?
-    /// The instruction of a `JSBytecode` that runs. It is up to date while code outside the loop runs
-    /// that can throw, call a function or take a trace.
+    /// The instruction that runs. It is up to date while code outside the loop runs that can throw, call
+    /// a function or take a trace.
     var instruction: UnsafePointer<Int32>?
-    /// The target of a labeled completion.
-    var label: Int32 = -1
-    /// The records that the function and its blocks have entered as bytecode. While there are any, the
-    /// frame holds one reference to the innermost, which holds the others.
+    /// The records that the function and its blocks have entered. While there are any, the frame holds
+    /// one reference to the innermost, which holds the others.
     var scopeDepth: Int32 = 0
     var flags = Flags.none
-    /// `ExecutionState.strict` before the call of a `JSBytecode`.
+    /// `ExecutionState.strict` before the call.
     var callerIsStrict = false
-    /// Where the registers in use ended before the call of a `JSBytecode`.
+    /// Where the registers in use ended before the call.
     var callerTop: UnsafeMutablePointer<JSValue>?
-    /// Every argument, for the parameter list of a `JSCompiledFunction` that needs them.
-    var arguments: UnsafePointer<[JSValue]>?
-    /// The register that receives the value of a `return` completion. For a `JSBytecode` it is a register
-    /// of its caller.
+    /// The register of the caller that receives the value of a `return`.
     var result: UnsafeMutablePointer<JSValue>
-    var code: Unmanaged<JSCode>
-    /// The next compiled function on the stack.
+    var code: Unmanaged<JSBytecode>
+    /// The next function on the stack that runs as bytecode.
     var caller: JSFramePointer?
     /// The number of evaluated functions below this one.
     var sourceDepth: Int
 
     @inline(__always) var environment: JSScope { JSScope.record(of: scope) }
-
-    /// The frame of a `JSCompiledFunction`.
-    init(
-        registers: UnsafeMutablePointer<JSValue>,
-        scope: UnsafeMutableRawPointer,
-        arguments: UnsafePointer<[JSValue]>?,
-        result: UnsafeMutablePointer<JSValue>,
-        code: Unmanaged<JSCode>,
-        caller: JSFramePointer?,
-        sourceDepth: Int
-    ) {
-        self.registers = registers
-        self.scope = scope
-        self.arguments = arguments
-        self.result = result
-        self.code = code
-        self.caller = caller
-        self.sourceDepth = sourceDepth
-    }
 }
 
 typealias JSFramePointer = UnsafeMutablePointer<JSFrame>
 
 extension UnsafeMutablePointer<JSFrame> {
-    /// Makes memory without a value the frame of a `JSBytecode` in front of its first instruction. It
-    /// stores each field in place, because a frame that is built first is copied as a whole.
+    /// Makes memory without a value the frame of a function in front of its first instruction. It stores
+    /// each field in place, because a frame that is built first is copied as a whole.
     @_transparent
     func start(
-        _ code: Unmanaged<JSCode>,
+        _ code: Unmanaged<JSBytecode>,
         at instruction: UnsafePointer<Int32>,
         registers: UnsafeMutablePointer<JSValue>,
         scope: UnsafeMutableRawPointer,
@@ -138,14 +65,11 @@ extension UnsafeMutablePointer<JSFrame> {
     ) {
         pointee.registers = registers
         pointee.scope = scope
-        pointee.site = nil
         pointee.instruction = instruction
-        pointee.label = -1
         pointee.scopeDepth = 0
         pointee.flags = flags
         pointee.callerIsStrict = callerIsStrict
         pointee.callerTop = callerTop
-        pointee.arguments = nil
         pointee.result = result
         pointee.code = code
         pointee.caller = caller
@@ -153,7 +77,7 @@ extension UnsafeMutablePointer<JSFrame> {
     }
 }
 
-/// The registers and frames of the compiled functions that run in one interpreter.
+/// The registers and frames of the functions that run as bytecode in one interpreter.
 ///
 /// Both grow in address space of their own and never move, so a pointer to a register or a frame is
 /// good until its function returns. Memory is used only as far as calls have reached.
