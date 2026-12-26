@@ -1309,6 +1309,9 @@ struct CSSAnimationEngineTests {
             ("minmax(min-content, 1fr)", "minmax(max-content, 1fr)"),
             ("minmax(100px, 200px)", "minmax(100px, 1fr)"),
             ("repeat(auto-fill, 100px)", "repeat(auto-fill, 200px)"),
+            ("-50%", "50%"),
+            ("fit-content(-50%)", "fit-content(50%)"),
+            ("repeat(1000000, 10px)", "repeat(1000000, 20px)"),
         ]
         for (from, to) in discretePairs {
             #expect(

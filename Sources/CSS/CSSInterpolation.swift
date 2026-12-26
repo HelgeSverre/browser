@@ -1648,7 +1648,7 @@ package enum CSSInterpolation {
         guard let lp = parseLinearLengthPercent(text, context: context, allowsPercent: true) else {
             return nil
         }
-        if lp.percent == 0 && lp.px < 0 && !lower.hasPrefix("calc(") {
+        if !lower.hasPrefix("calc(") && (lp.px < 0 || lp.percent < 0) {
             return nil
         }
         return .length(lp)
@@ -1674,13 +1674,17 @@ package enum CSSInterpolation {
             guard let lp = parseLinearLengthPercent(inner, context: context, allowsPercent: true) else {
                 return nil
             }
-            if lp.percent == 0 && lp.px < 0 && !inner.lowercased().hasPrefix("calc(") {
+            if !inner.lowercased().hasPrefix("calc(") && (lp.px < 0 || lp.percent < 0) {
                 return nil
             }
             return .fitContent(lp)
         }
         return parseGridTrackBreadth(token, context: context, allowFlex: true).map(GridTrackSize.breadth)
     }
+
+    // Matches Grid.swift's gridExpansionRange (CSS Grid 2 §5.4 / memory safety) so
+    // an oversized repeat() falls back discretely instead of exhausting memory.
+    private static let maxGridTrackCount = 10_000
 
     private static func parseGridTrackList(
         _ source: String,
@@ -1732,7 +1736,9 @@ package enum CSSInterpolation {
                         segLines.append([])
                     }
                 }
-                guard !segTracks.isEmpty else { return nil }
+                guard !segTracks.isEmpty,
+                    count <= (Self.maxGridTrackCount - tracks.count) / segTracks.count
+                else { return nil }
                 for _ in 0..<count {
                     for (index, track) in segTracks.enumerated() {
                         lineNames[tracks.count].append(contentsOf: segLines[index])
@@ -1742,7 +1748,9 @@ package enum CSSInterpolation {
                     lineNames[tracks.count].append(contentsOf: segLines[segTracks.count])
                 }
             } else {
-                guard let size = parseGridTrackSize(token, context: context) else { return nil }
+                guard tracks.count < Self.maxGridTrackCount,
+                    let size = parseGridTrackSize(token, context: context)
+                else { return nil }
                 tracks.append(size)
                 lineNames.append([])
             }
