@@ -16,6 +16,27 @@ struct StyledFont {
     /// Whether the font depends on the character.
     var mixesFonts: Bool { reduced != nil }
 
+    /// Computes the merged OpenType feature map in CSS Fonts 4 §7.2 precedence order:
+    /// `@font-face` features → `text-rendering` defaults → `font-kerning`/`font-variant-*`
+    /// → `font-feature-settings`.
+    static func resolvedFeatures(
+        details: FontDetails?,
+        ruleFeatures: [CSSFontSetting] = [],
+        capitals: [String] = []
+    ) -> [String: Int] {
+        var values: [String: Int] = [:]
+        // OpenType feature values are 32-bit integers.
+        func add(_ settings: [CSSFontSetting]) {
+            for setting in settings { values[setting.tag] = Int(min(setting.value, Double(Int32.max))) }
+        }
+        add(ruleFeatures)
+        add(details?.renderingDefaults ?? [])
+        add(details?.variants ?? [])
+        for tag in capitals { values[tag] = 1 }
+        add(details?.features ?? [])
+        return values
+    }
+
     /// Applies features in the order of CSS Fonts 4 §7.2: the ones of the `@font-face` rule, then the ones
     /// of the element. The `base` font must not have another owner unless it is shared.
     init(
@@ -30,13 +51,6 @@ struct StyledFont {
             return
         }
         var synthesis = synthesis
-        var values: [String: Int] = [:]
-        // OpenType feature values are 32-bit integers.
-        func add(_ settings: [CSSFontSetting]) {
-            for setting in settings { values[setting.tag] = Int(min(setting.value, Double(Int32.max))) }
-        }
-        add(ruleFeatures)
-        add(details?.variants ?? [])
         let capitals = details.flatMap { Capitals.all[$0.capitals] }
         let available = capitals.flatMap { capitals in
             capitals.features.first { $0.allSatisfy { FontFeature.setting($0, in: base) != nil } }
@@ -44,8 +58,11 @@ struct StyledFont {
         // A font without unicase letters can have small capitals to mix in.
         let mixesCapitals =
             available == nil && capitals?.mixed.map { FontFeature.setting($0, in: base) != nil } == true
-        for tag in available ?? [] { values[tag] = 1 }
-        add(details?.features ?? [])
+        var values = Self.resolvedFeatures(
+            details: details,
+            ruleFeatures: ruleFeatures,
+            capitals: available ?? []
+        )
         // Core Text applies kerning tables unless the text turns them off.
         if let kerning = values.removeValue(forKey: "kern") { synthesis.disablesKerning = kerning == 0 }
 

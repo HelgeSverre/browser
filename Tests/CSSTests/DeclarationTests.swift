@@ -2195,6 +2195,40 @@ struct DeclarationTests {
         )
         #expect(scrollbarReset["scrollbar-color"] == "auto")
 
+        // text-rendering validation, canonical camelCase serialization, and inheritance.
+        for (input, expected) in [
+            ("auto", "auto"),
+            ("AUTO", "auto"),
+            ("optimizeSpeed", "optimizeSpeed"),
+            ("OPTIMIZESPEED", "optimizeSpeed"),
+            ("optimizeLegibility", "optimizeLegibility"),
+            ("optimizelegibility", "optimizeLegibility"),
+            ("geometricPrecision", "geometricPrecision"),
+            ("GEOMETRICPRECISION", "geometricPrecision"),
+        ] {
+            #expect(StyleSheet.supports("text-rendering: \(input)"), "text-rendering: \(input)")
+            #expect(CSSParser.normalizedValue(input, for: "text-rendering") == expected)
+        }
+        for invalid in ["", "fast", "crispEdges", "auto optimizeSpeed", "12px"] {
+            #expect(!StyleSheet.supports("text-rendering: \(invalid)"), "text-rendering: \(invalid)")
+        }
+        let textRenderingSheet = StyleSheet(
+            """
+            div { text-rendering: optimizeSpeed; text-rendering: bogus; }
+            .reset { text-rendering: auto; }
+            """,
+            viewportWidth: 800
+        )
+        let trParent = textRenderingSheet.style(for: Node(tag: "div"))
+        #expect(trParent["text-rendering"] == "optimizeSpeed")
+        let trChild = textRenderingSheet.style(for: Node(tag: "span"), inheriting: trParent)
+        #expect(trChild["text-rendering"] == "optimizeSpeed")
+        let trReset = textRenderingSheet.style(
+            for: Node(tag: "span", attributes: ["class": "reset"]),
+            inheriting: trParent
+        )
+        #expect(trReset["text-rendering"] == "auto")
+
         // Positive integer properties: orphans and widows.
         for property in ["orphans", "widows"] {
             for (input, expected) in [("1", "1"), ("2", "2"), ("+3", "3"), ("calc(2)", "calc(2)")] {
