@@ -61,8 +61,11 @@ package enum CSSInterpolation {
         case unitNumber  // 0...1 (opacity, fill-opacity, ...)
         case integer(min: Double?)  // z-index, order, column-count
         case nonNegativeNumber  // flex-grow, flex-shrink, tab-size, stroke-miterlimit
+        case zoom  // non-negative number or percentage (100% == 1)
+        case aspectRatio  // log-ratio interpolation for matching <ratio> / auto <ratio>
         case fontWeight  // 1...1000
         case fontWidth  // percentage >= 0
+        case fontSizeAdjust  // matching metric basis + non-negative number
         case fontVariations  // numbers for the same axes
         case lineHeight  // unitless number OR length/percentage >= 0
         case length(nonNegative: Bool, allowsPercent: Bool)
@@ -89,6 +92,7 @@ package enum CSSInterpolation {
         case clipPath
         case position(multiLayer: Bool, allowsZ: Bool)
         case backgroundSize
+        case backgroundImage
         case gridTrackList
         case visibility
         case display
@@ -112,10 +116,16 @@ package enum CSSInterpolation {
             return .integer(min: 1)
         case "flex-grow", "flex-shrink", "tab-size", "stroke-miterlimit":
             return .nonNegativeNumber
+        case "zoom":
+            return .zoom
+        case "aspect-ratio":
+            return .aspectRatio
         case "font-weight":
             return .fontWeight
         case "font-width":
             return .fontWidth
+        case "font-size-adjust":
+            return .fontSizeAdjust
         case "font-variation-settings":
             return .fontVariations
         case "line-height":
@@ -161,7 +171,8 @@ package enum CSSInterpolation {
         case "border-image-outset":
             return .borderImageOutset
         case "border-top-width", "border-right-width", "border-bottom-width", "border-left-width",
-            "outline-width", "column-rule-width", "text-decoration-thickness":
+            "outline-width", "column-rule-width", "text-decoration-thickness",
+            "-webkit-text-stroke-width":
             return .borderWidth
         case "border-top-left-radius", "border-top-right-radius",
             "border-bottom-right-radius", "border-bottom-left-radius":
@@ -196,6 +207,8 @@ package enum CSSInterpolation {
             return .position(multiLayer: false, allowsZ: false)
         case "background-size", "mask-size":
             return .backgroundSize
+        case "background-image":
+            return .backgroundImage
         case "grid-template-rows", "grid-template-columns":
             return .gridTrackList
         case "visibility":
@@ -219,7 +232,7 @@ package enum CSSInterpolation {
         let name = canonicalCSSProperty(rawName)
         switch name {
         case "opacity", "fill-opacity", "stroke-opacity", "flood-opacity", "stop-opacity", "flex-shrink",
-            "border-image-width":
+            "border-image-width", "zoom":
             return "1"
         case "flex-grow", "order", "border-image-outset":
             return "0"
@@ -260,7 +273,8 @@ package enum CSSInterpolation {
             return "0px"
         case "stroke-width":
             return "1px"
-        case "offset-distance", "stroke-dashoffset", "cx", "cy", "x", "y", "r", "overflow-clip-margin":
+        case "offset-distance", "stroke-dashoffset", "cx", "cy", "x", "y", "r", "overflow-clip-margin",
+            "-webkit-text-stroke-width":
             return "0px"
         case "offset-rotate":
             return "auto"
@@ -276,7 +290,7 @@ package enum CSSInterpolation {
         case "width", "height", "min-width", "min-height", "top", "right", "bottom", "left",
             "z-index", "flex-basis", "column-count", "column-width", "background-size", "mask-size",
             "caret-color", "accent-color", "text-decoration-thickness", "text-underline-offset",
-            "offset-anchor", "rx", "ry":
+            "offset-anchor", "rx", "ry", "aspect-ratio":
             return "auto"
         case "transform", "translate", "rotate", "scale", "filter", "backdrop-filter",
             "box-shadow", "text-shadow", "clip-path", "offset-path", "object-view-box",
@@ -284,7 +298,7 @@ package enum CSSInterpolation {
             "background-image", "list-style-image", "counter-reset", "counter-increment", "counter-set",
             "stroke", "stroke-dasharray", "border-top-style", "border-right-style",
             "border-bottom-style", "border-left-style", "outline-style", "text-decoration-line",
-            "grid-template-rows", "grid-template-columns":
+            "grid-template-rows", "grid-template-columns", "font-size-adjust":
             return "none"
         case "vertical-align":
             return "baseline"
@@ -352,12 +366,19 @@ package enum CSSInterpolation {
         case .integer, .nonNegativeNumber:
             guard let va = cssNumber(a), let vb = cssNumber(b) else { return false }
             return abs(va - vb) < 1e-9
+        case .zoom:
+            guard let va = parseZoom(a), let vb = parseZoom(b) else { return false }
+            return abs(va - vb) < 1e-9
+        case .aspectRatio:
+            return aspectRatiosEqual(a, b)
         case .fontWeight:
             guard let va = CSSFontWeight.absolute(a), let vb = CSSFontWeight.absolute(b) else { return false }
             return abs(va - vb) < 1e-9
         case .fontWidth:
             guard let va = CSSFontWidth.number(a), let vb = CSSFontWidth.number(b) else { return false }
             return abs(va - vb) < 1e-9
+        case .fontSizeAdjust:
+            return fontSizeAdjustsEqual(a, b)
         case .fontVariations:
             return CSSFontSetting.computed(a, as: .variation) == CSSFontSetting.computed(b, as: .variation)
         case .length(_, let allowsPercent):
@@ -443,6 +464,8 @@ package enum CSSInterpolation {
                 && abs(ca.z - cb.z) < 1e-4 && abs(ca.w - cb.w) < 1e-4
         case .transform:
             return TransformInterpolation.listsEqual(a, b, context: context)
+        case .backgroundImage:
+            return backgroundImagesEqual(a, b)
         case .gridTrackList:
             if let ga = parseGridTrackList(a, context: context),
                 let gb = parseGridTrackList(b, context: context)
@@ -522,6 +545,13 @@ package enum CSSInterpolation {
         case .nonNegativeNumber:
             guard let a = cssNumber(base), let b = cssNumber(value) else { return effect }
             return formatNumber(max(0, a + b))
+        case .zoom:
+            guard let a = parseZoom(base), let b = parseZoom(value) else { return effect }
+            let sum = max(0, a + b)
+            guard sum.isFinite else { return effect }
+            return formatNumber(sum)
+        case .aspectRatio:
+            return compositeAspectRatio(underlying: base, effect: value) ?? effect
         case .fontWeight:
             guard let a = CSSFontWeight.absolute(base), let b = CSSFontWeight.absolute(value) else {
                 return effect
@@ -532,6 +562,8 @@ package enum CSSInterpolation {
                 return effect
             }
             return formatNumber(max(0, a + b)) + "%"
+        case .fontSizeAdjust:
+            return compositeFontSizeAdjust(underlying: base, effect: value) ?? effect
         case .lineHeight:
             if let a = cssNumber(base), let b = cssNumber(value), a >= 0, b >= 0 {
                 return formatNumber(max(0, a + b))
@@ -635,7 +667,7 @@ package enum CSSInterpolation {
                 context: context
             ) ?? effect
         case .fontVariations, .clipPath, .offsetPath, .objectViewBox, .position, .backgroundSize,
-            .gridTrackList, .visibility, .display, .discrete, .notAnimatable:
+            .backgroundImage, .gridTrackList, .visibility, .display, .discrete, .notAnimatable:
             return effect
         }
     }
@@ -717,6 +749,15 @@ package enum CSSInterpolation {
             else { return nil }
             return formatNumber(max(0, a + (b - a) * p))
 
+        case .zoom:
+            guard p.isFinite, let a = parseZoom(from), let b = parseZoom(to) else { return nil }
+            let value = max(0, p == 1 ? b : a + (b - a) * p)
+            guard value.isFinite else { return nil }
+            return formatNumber(value)
+
+        case .aspectRatio:
+            return interpolateAspectRatio(from: from, to: to, progress: p)
+
         case .fontWeight:
             guard let a = CSSFontWeight.absolute(from.trimmingCharacters(in: .cssWhitespace)),
                 let b = CSSFontWeight.absolute(to.trimmingCharacters(in: .cssWhitespace))
@@ -728,6 +769,9 @@ package enum CSSInterpolation {
                 let b = CSSFontWidth.number(to.trimmingCharacters(in: .cssWhitespace))
             else { return nil }
             return formatNumber(max(0, a + (b - a) * p)) + "%"
+
+        case .fontSizeAdjust:
+            return interpolateFontSizeAdjust(from: from, to: to, progress: p)
 
         case .fontVariations:
             return CSSFontSetting.interpolateVariations(from: from, to: to, progress: p)
@@ -793,10 +837,13 @@ package enum CSSInterpolation {
             return interpolateBorderImageOutset(from: from, to: to, progress: p, context: context)
 
         case .borderWidth:
-            guard let a = resolveBorderWidth(from, context: context),
-                let b = resolveBorderWidth(to, context: context)
+            guard p.isFinite,
+                let a = resolveBorderWidth(from, context: context), a.isFinite,
+                let b = resolveBorderWidth(to, context: context), b.isFinite
             else { return nil }
-            return formatNumber(max(0, a + (b - a) * p)) + "px"
+            let value = max(0, a + (b - a) * p)
+            guard value.isFinite else { return nil }
+            return formatNumber(value) + "px"
 
         case .borderRadius:
             return interpolateBorderRadius(from: from, to: to, progress: p, context: context)
@@ -852,6 +899,9 @@ package enum CSSInterpolation {
 
         case .backgroundSize:
             return interpolateBackgroundSize(from: from, to: to, progress: p, context: context)
+
+        case .backgroundImage:
+            return interpolateBackgroundImage(from: from, to: to, progress: p)
 
         case .gridTrackList:
             return interpolateGridTrackList(from: from, to: to, progress: p, context: context)
@@ -2691,6 +2741,210 @@ package enum CSSInterpolation {
             parts.append("[" + trailing.joined(separator: " ") + "]")
         }
         return parts.joined(separator: " ")
+    }
+
+    // MARK: - Zoom, Aspect Ratio, Font Size Adjust, Background Image
+
+    private static func parseZoom(_ raw: String) -> Double? {
+        let text = raw.trimmingCharacters(in: .cssWhitespace)
+        guard !text.isEmpty else { return nil }
+        if text.utf8.last == 0x25 {
+            guard let pct = cssNumber(String(text.dropLast())), pct.isFinite, pct >= 0 else { return nil }
+            return pct / 100.0
+        }
+        guard let num = cssNumber(text), num.isFinite, num >= 0 else { return nil }
+        return num
+    }
+
+    private enum ParsedAspectRatio: Equatable {
+        case autoOnly
+        case ratio(Double)
+        case autoWithRatio(Double)
+    }
+
+    private static func parseAspectRatio(_ raw: String) -> ParsedAspectRatio? {
+        let text = raw.trimmingCharacters(in: .cssWhitespace)
+        guard !text.isEmpty, let parsed = CSSAspectRatio(text) else { return nil }
+        switch parsed {
+        case .auto(let fallback):
+            guard let ratio = fallback, ratio.isFinite, ratio > 0 else { return .autoOnly }
+            return .autoWithRatio(ratio)
+        case .ratio(let ratio):
+            guard ratio.isFinite, ratio > 0 else { return .autoOnly }
+            return .ratio(ratio)
+        }
+    }
+
+    private static func formatAspectRatio(_ ratio: Double, withAuto: Bool) -> String {
+        let serialized = "\(formatNumber(ratio)) / 1"
+        return withAuto ? "auto \(serialized)" : serialized
+    }
+
+    private static func aspectRatiosEqual(_ lhs: String, _ rhs: String) -> Bool {
+        guard let a = parseAspectRatio(lhs), let b = parseAspectRatio(rhs) else {
+            return lhs.lowercased() == rhs.lowercased()
+        }
+        switch (a, b) {
+        case (.autoOnly, .autoOnly):
+            return true
+        case (.ratio(let ra), .ratio(let rb)), (.autoWithRatio(let ra), .autoWithRatio(let rb)):
+            return abs(ra - rb) < 1e-9
+        default:
+            return false
+        }
+    }
+
+    private static func interpolateAspectRatio(from: String, to: String, progress p: Double) -> String? {
+        guard p.isFinite, let a = parseAspectRatio(from), let b = parseAspectRatio(to) else { return nil }
+        let ra: Double
+        let rb: Double
+        let withAuto: Bool
+        switch (a, b) {
+        case (.ratio(let fa), .ratio(let fb)):
+            ra = fa
+            rb = fb
+            withAuto = false
+        case (.autoWithRatio(let fa), .autoWithRatio(let fb)):
+            ra = fa
+            rb = fb
+            withAuto = true
+        default:
+            return nil
+        }
+        // CSS Values 4 §11.1: <ratio> interpolates linearly in log space.
+        let value: Double =
+            if p == 0 {
+                ra
+            } else if p == 1 {
+                rb
+            } else {
+                exp(log(ra) + (log(rb) - log(ra)) * p)
+            }
+        guard value.isFinite, value > 0 else { return nil }
+        return formatAspectRatio(value, withAuto: withAuto)
+    }
+
+    private static func compositeAspectRatio(underlying: String, effect: String) -> String? {
+        guard let a = parseAspectRatio(underlying), let b = parseAspectRatio(effect) else { return nil }
+        switch (a, b) {
+        case (.ratio(let ra), .ratio(let rb)):
+            let product = ra * rb
+            guard product.isFinite, product > 0 else { return nil }
+            return formatAspectRatio(product, withAuto: false)
+        case (.autoWithRatio(let ra), .autoWithRatio(let rb)):
+            let product = ra * rb
+            guard product.isFinite, product > 0 else { return nil }
+            return formatAspectRatio(product, withAuto: true)
+        default:
+            return nil
+        }
+    }
+
+    private static func formatFontSizeAdjust(metric: CSSFontSizeAdjust.Metric, value: Double) -> String {
+        let number = formatNumber(value)
+        return metric == .exHeight ? number : "\(metric.rawValue) \(number)"
+    }
+
+    private static func fontSizeAdjustsEqual(_ lhs: String, _ rhs: String) -> Bool {
+        let a = lhs.trimmingCharacters(in: .cssWhitespace)
+        let b = rhs.trimmingCharacters(in: .cssWhitespace)
+        if a.asciiLowercased == "none" && b.asciiLowercased == "none" { return true }
+        guard let pa = CSSFontSizeAdjust.parse(a), let pb = CSSFontSizeAdjust.parse(b),
+            pa.metric == pb.metric
+        else { return false }
+        switch (pa.value, pb.value) {
+        case (.fromFont, .fromFont):
+            return true
+        case (.number(let va), .number(let vb)):
+            return abs(va - vb) < 1e-9
+        default:
+            return false
+        }
+    }
+
+    private static func interpolateFontSizeAdjust(from: String, to: String, progress p: Double) -> String? {
+        guard p.isFinite,
+            let a = CSSFontSizeAdjust.parse(from),
+            let b = CSSFontSizeAdjust.parse(to),
+            a.metric == b.metric,
+            case .number(let va) = a.value,
+            case .number(let vb) = b.value
+        else { return nil }
+        let value = max(0, p == 1 ? vb : va + (vb - va) * p)
+        guard value.isFinite else { return nil }
+        return formatFontSizeAdjust(metric: a.metric, value: value)
+    }
+
+    private static func compositeFontSizeAdjust(underlying: String, effect: String) -> String? {
+        guard let a = CSSFontSizeAdjust.parse(underlying),
+            let b = CSSFontSizeAdjust.parse(effect),
+            a.metric == b.metric,
+            case .number(let va) = a.value,
+            case .number(let vb) = b.value
+        else { return nil }
+        let sum = max(0, va + vb)
+        guard sum.isFinite else { return nil }
+        return formatFontSizeAdjust(metric: a.metric, value: sum)
+    }
+
+    private static func parseBackgroundImageLayers(_ raw: String) -> [String]? {
+        let trimmed = raw.trimmingCharacters(in: .cssWhitespace)
+        guard !trimmed.isEmpty, !trimmed.hasSuffix(",") else { return nil }
+        let parts = CSSComponentScanner.splitTopLevel(trimmed, separator: ",", keepEmptyLast: true)
+        guard !parts.isEmpty else { return nil }
+        var layers: [String] = []
+        layers.reserveCapacity(parts.count)
+        for part in parts {
+            let token = part.trimmingCharacters(in: .cssWhitespace)
+            guard !token.isEmpty, let normalized = normalizedBackgroundImage(token) else { return nil }
+            layers.append(normalized)
+        }
+        return layers
+    }
+
+    private static func backgroundImagesEqual(_ lhs: String, _ rhs: String) -> Bool {
+        guard let a = parseBackgroundImageLayers(lhs),
+            let b = parseBackgroundImageLayers(rhs),
+            let count = safeLCM(a.count, b.count)
+        else { return lhs.lowercased() == rhs.lowercased() }
+        for index in 0..<count {
+            if a[index % a.count] != b[index % b.count] { return false }
+        }
+        return true
+    }
+
+    private static func interpolateBackgroundImage(from: String, to: String, progress p: Double) -> String? {
+        guard p.isFinite,
+            let fromLayers = parseBackgroundImageLayers(from),
+            let toLayers = parseBackgroundImageLayers(to),
+            let count = safeLCM(fromLayers.count, toLayers.count)
+        else { return nil }
+        var result: [String] = []
+        result.reserveCapacity(count)
+        var hasInterpolatedImage = false
+        for index in 0..<count {
+            let f = fromLayers[index % fromLayers.count]
+            let t = toLayers[index % toLayers.count]
+            let fNone = f.asciiLowercased == "none"
+            let tNone = t.asciiLowercased == "none"
+            if fNone || tNone {
+                guard fNone && tNone else { return nil }
+                result.append("none")
+                continue
+            }
+            hasInterpolatedImage = true
+            if f == t || p <= 0 {
+                result.append(f)
+            } else if p >= 1 {
+                result.append(t)
+            } else {
+                let fromWeight = formatNumber(clamp01(1 - p) * 100) + "%"
+                let toWeight = formatNumber(clamp01(p) * 100) + "%"
+                result.append("cross-fade(\(fromWeight) \(f), \(toWeight) \(t))")
+            }
+        }
+        guard hasInterpolatedImage else { return nil }
+        return result.joined(separator: ", ")
     }
 
     // MARK: - Utilities
