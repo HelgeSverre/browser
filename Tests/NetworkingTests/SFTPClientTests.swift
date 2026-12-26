@@ -8,7 +8,7 @@ struct SFTPClientTests {
     private static let login = ServerLogin(user: "name", password: "secret")
 
     private func logIn(to server: SSHServer, as login: ServerLogin = login) async throws -> SFTPClient {
-        let address = try #require(URL(string: "sftp://example.test/").flatMap(FileServerAddress.init))
+        let address = try #require(URL(string: "sftp://example.test").flatMap(FileServerAddress.init))
         return try await SFTPClient.logIn(to: address, as: login) { _, _, _ in server }
     }
 
@@ -59,6 +59,139 @@ struct SFTPClientTests {
         let missing = await #expect(throws: URLError.self) { try await client.open(Data("/none".utf8)) }
         #expect(missing?.code == .fileDoesNotExist && missing?.localizedDescription == "Not here")
     }
+
+    @Test func versionExtensionsHandlesAndSpaceQueryWorkAcrossReusedConnection() async throws {
+        let file = Data("hello world".utf8)
+        let server = SSHServer(
+            login: Self.login,
+            file: file,
+            extensions: [
+                "posix-rename@openssh.com": "1",
+                "statvfs@openssh.com": "2",
+                "copy-data": "1",
+            ],
+            availableSpace: (fragmentSize: 4096, availableBlocks: 1000)
+        )
+        let client = try await logIn(to: server)
+        #expect(client.capabilities.sftpVersion == 3)
+        #expect(client.capabilities.supportsPosixRename)
+        #expect(client.capabilities.supportsAvailableSpace)
+        #expect(client.capabilities.supportsCopyData)
+        #expect(client.capabilities.hasExtension("posix-rename@openssh.com"))
+
+        // Opening three directories on one connection logs in once and closes each handle.
+        for _ in 0..<3 {
+            guard case .directory(let path, _) = try await client.open(Data()) else {
+                Issue.record("Expected a directory")
+                return
+            }
+            #expect(path == Data("/home/".utf8))
+        }
+        #expect(server.closedHandles.count == 3)
+        #expect(try await client.availableSpace(at: Data("/home".utf8)) == 4_096_000)
+
+        // Reading a file and throwing early from the consumer still sends SSH_FXP_CLOSE.
+        guard case .file = try await client.open(Data("/file".utf8)) else {
+            Issue.record("Expected a file")
+            return
+        }
+        struct Stop: Error {}
+        await #expect(throws: Stop.self) {
+            try await client.read { _ in throw Stop() }
+        }
+        #expect(server.closedHandles.count == 4)
+        #expect(client.isUsable)
+
+        // A directory read error also closes its handle without poisoning the connection.
+        server.failNextReadDir = (3, "Denied")
+        await #expect(throws: URLError.self) { _ = try await client.open(Data()) }
+        #expect(server.closedHandles.count == 5)
+        #expect(client.isUsable)
+    }
+
+    @Test func poolReusesSFTPConnectionReconnectsOnDropAndIsolatesAccounts() async throws {
+        let serverState = SSHPoolHarness()
+        let poolA = FileServerPool(connect: serverState.connect)
+        let poolB = FileServerPool(connect: serverState.connect)
+        let address = try #require(URL(string: "sftp://example.test").flatMap(FileServerAddress.init))
+        let alice = ServerLogin(user: "alice", password: "one")
+        let bob = ServerLogin(user: "bob", password: "two")
+
+        for _ in 0..<3 {
+            let result = try await poolA.list(address, login: alice)
+            #expect(result.path == Data("/home/".utf8))
+        }
+        #expect(serverState.loginCount == 1)
+
+        // Dropped idle connection reconnects transparently on the next read.
+        serverState.dropAll()
+        let afterDrop = try await poolA.list(address, login: alice)
+        #expect(afterDrop.path == Data("/home/".utf8))
+        #expect(serverState.loginCount == 2)
+
+        // Second account gets its own connection.
+        _ = try await poolA.list(address, login: bob)
+        #expect(serverState.loginCount == 3)
+        #expect(await poolA.openConnectionCount() == 2)
+
+        // A separate pool (different BrowserSession) shares no connection.
+        _ = try await poolB.list(address, login: alice)
+        #expect(serverState.loginCount == 4)
+
+        // Mutating command failing due to dropped connection is never retried automatically.
+        let calls = Counter()
+        serverState.dropNextStatOnActive()
+        await #expect(throws: URLError.self) {
+            try await poolA.withWrite(for: address, login: alice) { client in
+                calls.increment()
+                _ = try await client.open(Data("/file".utf8))
+            }
+        }
+        #expect(calls.value == 1)
+
+        // Cancelled SFTP command closes/discards the connection so the next command succeeds cleanly.
+        let cancelled = Task {
+            try await poolA.withRead(for: address, login: alice) { client in
+                withUnsafeCurrentTask { $0?.cancel() }
+                return try await client.open(Data())
+            }
+        }
+        _ = try? await cancelled.value
+        let recovered = try await poolA.list(address, login: alice)
+        #expect(recovered.path == Data("/home/".utf8))
+    }
+}
+
+private final class Counter: @unchecked Sendable {
+    private var count = 0
+    var value: Int { count }
+    func increment() { count += 1 }
+}
+
+private final class SSHPoolHarness: @unchecked Sendable {
+    private(set) var loginCount = 0
+    private var servers: [SSHServer] = []
+
+    var connect: StreamConnector {
+        { _, _, _ in
+            self.loginCount += 1
+            let server = SSHServer(
+                login: ServerLogin(user: "alice", password: "one"),
+                file: Data("data".utf8),
+                acceptAnyLogin: true
+            )
+            self.servers.append(server)
+            return server
+        }
+    }
+
+    func dropAll() {
+        for server in servers { server.close() }
+    }
+
+    func dropNextStatOnActive() {
+        for server in servers { server.dropNextStat() }
+    }
 }
 
 /// An SSH server with one file and one directory. It answers each write at once, so a read never waits.
@@ -66,9 +199,17 @@ private final class SSHServer: ByteStream, @unchecked Sendable {
     private static let version = "SSH-2.0-Test"
 
     private(set) var keyExchanges = 0
+    private(set) var closedHandles: [Data] = []
+    var failNextReadDir: (UInt32, String)?
     private let login: ServerLogin
     private let method: String
     private let file: Data
+    private let extensions: [String: String]
+    private let availableSpace: (fragmentSize: UInt64, availableBlocks: UInt64)?
+    private let acceptAnyLogin: Bool
+    private var dropOnNextStat: Bool
+    private var closed = false
+    private var handleSequence = 0
 
     private var input = Data()
     private var output = Data("A line before the version\r\n\(version)\r\n".utf8)
@@ -82,22 +223,43 @@ private final class SSHServer: ByteStream, @unchecked Sendable {
     /// Messages that wait for the end of a key exchange.
     private var held: [Data]?
     private var channelInput = Data()
-    private var hasListed = false
+    private var listedHandles: Set<Data> = []
 
-    init(login: ServerLogin, method: String = "password", file: Data) {
+    init(
+        login: ServerLogin,
+        method: String = "password",
+        file: Data,
+        extensions: [String: String] = [:],
+        availableSpace: (fragmentSize: UInt64, availableBlocks: UInt64)? = nil,
+        acceptAnyLogin: Bool = false,
+        dropOnNextStat: Bool = false
+    ) {
         self.login = login
         self.method = method
         self.file = file
+        self.extensions = extensions
+        self.availableSpace = availableSpace
+        self.acceptAnyLogin = acceptAnyLogin
+        self.dropOnNextStat = dropOnNextStat
     }
 
-    func close() {}
+    func close() {
+        closed = true
+        output = Data()
+    }
+
+    func dropNextStat() {
+        dropOnNextStat = true
+    }
 
     func read() async throws -> Data? {
+        if closed { return nil }
         defer { output = Data() }
         return output.isEmpty ? nil : output
     }
 
     func write(_ data: Data) async throws {
+        if closed { throw URLError(.networkConnectionLost) }
         input.append(data)
         if clientVersion == nil, let end = input.firstIndex(of: 0x0A) {
             clientVersion = Data(input[..<end].dropLast())
@@ -203,7 +365,8 @@ private final class SSHServer: ByteStream, @unchecked Sendable {
             switch try body.text() {
             case "password" where method == "password":
                 _ = try body.bool()
-                try finishLogin(user == login.user && body.text() == login.password)
+                let password = try body.text()
+                try finishLogin(acceptAnyLogin || (user == login.user && password == login.password))
             case "keyboard-interactive" where method == "keyboard-interactive":
                 var question = SSHWriter(.userAuthInfoRequest)
                 for _ in 0..<3 { question.string("") }
@@ -284,8 +447,18 @@ private final class SSHServer: ByteStream, @unchecked Sendable {
         }
         switch kind {
         case 1:
-            // The number is the version, and the reply has the same form.
-            try reply(2) { _ in }
+            // The number is the version, followed by optional extension name/data pairs.
+            try reply(2) { writer in
+                for (name, value) in extensions.sorted(by: { $0.key < $1.key }) {
+                    writer.string(name)
+                    writer.string(value)
+                }
+            }
+        case 4:
+            let handle = try request.string()
+            closedHandles.append(handle)
+            listedHandles.remove(handle)
+            try fail(0, "OK")
         case 16:
             try reply(104) {
                 $0.uint32(1)
@@ -294,16 +467,30 @@ private final class SSHServer: ByteStream, @unchecked Sendable {
                 $0.uint32(0)
             }
         case 17:
+            if dropOnNextStat {
+                dropOnNextStat = false
+                close()
+                throw URLError(.networkConnectionLost)
+            }
             let path = try request.text()
             guard path == "/file" || path == "/home" else { return try fail(2, "Not here") }
             try reply(105) { attributes(&$0, isDirectory: path == "/home") }
         case 3:
-            try reply(102) { $0.string("handle") }
+            handleSequence += 1
+            let handle = Data("file-\(handleSequence)".utf8)
+            try reply(102) { $0.string(handle) }
             offerKeys()
-        case 11: try reply(102) { $0.string("handle") }
+        case 11:
+            handleSequence += 1
+            let handle = Data("dir-\(handleSequence)".utf8)
+            try reply(102) { $0.string(handle) }
         case 12:
-            guard !hasListed else { return try fail(1, "End") }
-            hasListed = true
+            let handle = try request.string()
+            if let failure = failNextReadDir {
+                failNextReadDir = nil
+                return try fail(failure.0, failure.1)
+            }
+            guard listedHandles.insert(handle).inserted else { return try fail(1, "End") }
             try reply(104) {
                 $0.uint32(2)
                 for name in ["file", "sub"] {
@@ -320,6 +507,19 @@ private final class SSHServer: ByteStream, @unchecked Sendable {
             // A server may send less than was asked for.
             let part = file.dropFirst(start).prefix(min(count, 30_000))
             try reply(103) { $0.string(part) }
+        case 200:
+            let name = try request.text()
+            guard name == "statvfs@openssh.com", let space = availableSpace else {
+                return try fail(8, "Unsupported")
+            }
+            try reply(201) { writer in
+                writer.uint64(4096)  // f_bsize
+                writer.uint64(space.fragmentSize)  // f_frsize
+                writer.uint64(10_000)  // f_blocks
+                writer.uint64(space.availableBlocks)  // f_bfree
+                writer.uint64(space.availableBlocks)  // f_bavail
+                for _ in 0..<6 { writer.uint64(0) }
+            }
         default: try fail(0, "")
         }
     }

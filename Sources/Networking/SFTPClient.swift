@@ -1,12 +1,14 @@
 import Foundation
+import Synchronization
 
 /// Version 3 of the SSH File Transfer Protocol, the one every server speaks. It is described by
 /// draft-ietf-secsh-filexfer-02.
-final class SFTPClient: FileServerClient {
+final class SFTPClient: FileServerClient, @unchecked Sendable {
     private enum Packet: UInt8 {
         case initialize = 1
         case version = 2
         case open = 3
+        case close = 4
         case read = 5
         case openDirectory = 11
         case readDirectory = 12
@@ -17,6 +19,8 @@ final class SFTPClient: FileServerClient {
         case data = 103
         case name = 104
         case attributes = 105
+        case extended = 200
+        case extendedReply = 201
     }
 
     private enum Status {
@@ -48,12 +52,21 @@ final class SFTPClient: FileServerClient {
     private static let readsAhead = 32
 
     private let connection: SSHConnection
+    private let usable = Mutex(true)
+    private let closed = Mutex(false)
+    private let openTransfer = Mutex(false)
     private var lastRequest: UInt32 = 0
     /// Replies that arrived before the one awaited.
     private var replies: [UInt32: (kind: Packet, body: SSHReader)] = [:]
     private var file: Data?
+    private(set) var capabilities = FileServerCapabilities(sftpVersion: 3, extensions: [:])
+
+    var isUsable: Bool { usable.withLock { $0 } && !closed.withLock { $0 } }
+    var hasOpenTransfer: Bool { openTransfer.withLock { $0 } }
 
     private init(_ connection: SSHConnection) { self.connection = connection }
+
+    deinit { close() }
 
     static func logIn(
         to address: FileServerAddress,
@@ -61,15 +74,44 @@ final class SFTPClient: FileServerClient {
         over connect: StreamConnector
     ) async throws -> SFTPClient {
         let connection = try await SSHConnection.open(connect(address.host, address.port, .none))
-        try await connection.logIn(login)
-        try await connection.startSubsystem("sftp")
-        let client = SFTPClient(connection)
-        var hello = SSHWriter()
-        hello.byte(Packet.initialize.rawValue)
-        hello.uint32(3)
-        try await client.send(hello)
-        guard try await client.receive().kind == .version else { throw URLError(.badServerResponse) }
-        return client
+        do {
+            try await connection.logIn(login)
+            try await connection.startSubsystem("sftp")
+            let client = SFTPClient(connection)
+            var hello = SSHWriter()
+            hello.byte(Packet.initialize.rawValue)
+            hello.uint32(3)
+            try await client.send(hello)
+            var (kind, body) = try await client.receive()
+            guard kind == .version else { throw URLError(.badServerResponse) }
+            let version = try body.uint32()
+            var extensions: [String: String] = [:]
+            while body.hasRemaining {
+                let name = try body.text()
+                let value = try body.text()
+                extensions[name] = value
+            }
+            client.capabilities = FileServerCapabilities(sftpVersion: version, extensions: extensions)
+            return client
+        } catch {
+            connection.close()
+            throw error
+        }
+    }
+
+    func close() {
+        usable.withLock { $0 = false }
+        openTransfer.withLock { $0 = false }
+        let shouldClose = closed.withLock { state -> Bool in
+            if state { return false }
+            state = true
+            return true
+        }
+        if shouldClose { connection.close() }
+    }
+
+    private func markUnusable() {
+        usable.withLock { $0 = false }
     }
 
     // MARK: Files
@@ -95,37 +137,100 @@ final class SFTPClient: FileServerClient {
             as: .handle
         )
         file = try opened.string()
+        openTransfer.withLock { $0 = true }
         return .file(size: attributes.size)
     }
 
     func read(_ deliver: (Data) throws -> Void) async throws {
-        guard let file else { return }
+        guard let handle = file else {
+            openTransfer.withLock { $0 = false }
+            return
+        }
+        file = nil
+        defer { openTransfer.withLock { $0 = false } }
         func ask(_ offset: UInt64, _ size: UInt32) async throws -> UInt32 {
             try await request(.read) {
-                $0.string(file)
+                $0.string(handle)
                 $0.uint64(offset)
                 $0.uint32(size)
             }
         }
         var offset: UInt64 = 0
         var waiting: [(request: UInt32, offset: UInt64, size: UInt32)] = []
-        while true {
-            while waiting.count < Self.readsAhead {
-                waiting.append((try await ask(offset, Self.readSize), offset, Self.readSize))
-                offset += UInt64(Self.readSize)
+        var failure: (any Error)?
+        do {
+            while true {
+                try Task.checkCancellation()
+                while waiting.count < Self.readsAhead {
+                    waiting.append((try await ask(offset, Self.readSize), offset, Self.readSize))
+                    offset += UInt64(Self.readSize)
+                }
+                let next = waiting.removeFirst()
+                var (kind, body) = try await reply(to: next.request)
+                if kind == .status, try Self.status(&body).code == Status.end { break }
+                guard kind == .data else { throw try Self.error(kind, body) }
+                let data = try body.string()
+                guard !data.isEmpty else { break }
+                try deliver(data)
+                let missing = next.size - min(next.size, UInt32(data.count))
+                if missing > 0 {
+                    // A server may send less than asked for before the end. The rest comes before what follows.
+                    let start = next.offset + UInt64(data.count)
+                    waiting.insert((try await ask(start, missing), start, missing), at: 0)
+                }
             }
-            let next = waiting.removeFirst()
-            var (kind, body) = try await reply(to: next.request)
-            if kind == .status, try Self.status(&body).code == Status.end { return }
-            guard kind == .data else { throw try Self.error(kind, body) }
-            let data = try body.string()
-            guard !data.isEmpty else { return }
-            try deliver(data)
-            let missing = next.size - min(next.size, UInt32(data.count))
-            if missing > 0 {
-                // A server may send less than asked for before the end. The rest comes before what follows.
-                let start = next.offset + UInt64(data.count)
-                waiting.insert((try await ask(start, missing), start, missing), at: 0)
+        } catch {
+            failure = error
+        }
+        if Task.isCancelled {
+            markUnusable()
+        } else {
+            await closeHandle(handle)
+            // Drain replies for any pipelined reads that were already on the wire so the next command
+            // starts with an empty reply buffer.
+            await drainReplies(for: waiting.map(\.request))
+        }
+        if let failure { throw failure }
+    }
+
+    func availableSpace(at path: Data?) async throws -> Int64? {
+        guard capabilities.supportsAvailableSpace else { return nil }
+        let target = path.flatMap { $0.isEmpty ? nil : $0 } ?? Data(".".utf8)
+        let id = try await request(.extended) {
+            $0.string("statvfs@openssh.com")
+            $0.string(target)
+        }
+        var (kind, body) = try await reply(to: id)
+        if kind == .status { return nil }
+        guard kind == .extendedReply else { throw URLError(.badServerResponse) }
+        // OpenSSH statvfs reply: bsize, frsize, blocks, bfree, bavail, ...
+        _ = try body.uint64()
+        let fragmentSize = try body.uint64()
+        _ = try body.uint64()
+        _ = try body.uint64()
+        let availableBlocks = try body.uint64()
+        let (product, overflow) = fragmentSize.multipliedReportingOverflow(by: availableBlocks)
+        return overflow ? Int64.max : Int64(exactly: product)
+    }
+
+    private func closeHandle(_ handle: Data) async {
+        guard isUsable else { return }
+        do {
+            let id = try await request(.close) { $0.string(handle) }
+            _ = try await reply(to: id)
+        } catch {
+            markUnusable()
+        }
+    }
+
+    private func drainReplies(for requests: [UInt32]) async {
+        for id in requests {
+            guard isUsable else { return }
+            do {
+                _ = try await reply(to: id)
+            } catch {
+                markUnusable()
+                return
             }
         }
     }
@@ -134,28 +239,41 @@ final class SFTPClient: FileServerClient {
         var opened = try await reply(to: request(.openDirectory) { $0.string(path) }, as: .handle)
         let handle = try opened.string()
         var entries: [FileListing.Entry] = []
-        while true {
-            var (kind, body) = try await reply(to: request(.readDirectory) { $0.string(handle) })
-            if kind == .status, try Self.status(&body).code == Status.end { return FileListing(entries) }
-            guard kind == .name else { throw try Self.error(kind, body) }
-            for _ in 0..<(try body.uint32()) {
-                let name = try body.string()
-                // The same entry as `ls -l` writes it, the only place with names for the owner and group.
-                let line = FileListing.entry(unix: try body.string())
-                let attributes = try Self.attributes(&body)
-                entries.append(
-                    FileListing.Entry(
-                        name: name,
-                        kind: attributes.kind,
-                        size: attributes.kind == .file ? attributes.size : nil,
-                        modified: attributes.modified.map(FileTime.instant),
-                        mode: attributes.permissions.map { UInt16($0 & 0o7777) },
-                        owner: line?.owner ?? attributes.user.map(String.init),
-                        group: line?.group ?? attributes.group.map(String.init)
+        var failure: (any Error)?
+        do {
+            while true {
+                try Task.checkCancellation()
+                var (kind, body) = try await reply(to: request(.readDirectory) { $0.string(handle) })
+                if kind == .status, try Self.status(&body).code == Status.end { break }
+                guard kind == .name else { throw try Self.error(kind, body) }
+                for _ in 0..<(try body.uint32()) {
+                    let name = try body.string()
+                    // The same entry as `ls -l` writes it, the only place with names for the owner and group.
+                    let line = FileListing.entry(unix: try body.string())
+                    let attributes = try Self.attributes(&body)
+                    entries.append(
+                        FileListing.Entry(
+                            name: name,
+                            kind: attributes.kind,
+                            size: attributes.kind == .file ? attributes.size : nil,
+                            modified: attributes.modified.map(FileTime.instant),
+                            mode: attributes.permissions.map { UInt16($0 & 0o7777) },
+                            owner: line?.owner ?? attributes.user.map(String.init),
+                            group: line?.group ?? attributes.group.map(String.init)
+                        )
                     )
-                )
+                }
             }
+        } catch {
+            failure = error
         }
+        if Task.isCancelled {
+            markUnusable()
+        } else {
+            await closeHandle(handle)
+        }
+        if let failure { throw failure }
+        return FileListing(entries)
     }
 
     private static func attributes(_ body: inout SSHReader) throws -> Attributes {
@@ -195,16 +313,27 @@ final class SFTPClient: FileServerClient {
     private func send(_ message: SSHWriter) async throws {
         var packet = SSHWriter()
         packet.string(message.data)
-        try await connection.write(packet.data)
+        do {
+            try await connection.write(packet.data)
+        } catch {
+            markUnusable()
+            throw error
+        }
     }
 
     private func receive() async throws -> (kind: Packet, body: SSHReader) {
-        var length = SSHReader(try await connection.read(4))
-        let packet = try await connection.read(Int(try length.uint32()))
-        guard let kind = packet.first.flatMap(Packet.init(rawValue:)) else {
-            throw URLError(.badServerResponse)
+        do {
+            var length = SSHReader(try await connection.read(4))
+            let packet = try await connection.read(Int(try length.uint32()))
+            guard let kind = packet.first.flatMap(Packet.init(rawValue:)) else {
+                markUnusable()
+                throw URLError(.badServerResponse)
+            }
+            return (kind, SSHReader(packet.dropFirst()))
+        } catch {
+            markUnusable()
+            throw error
         }
-        return (kind, SSHReader(packet.dropFirst()))
     }
 
     private func reply(to request: UInt32) async throws -> (kind: Packet, body: SSHReader) {

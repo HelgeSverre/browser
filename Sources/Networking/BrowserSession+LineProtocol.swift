@@ -153,6 +153,33 @@ extension BrowserSession {
         logins[question.server] = login
     }
 
+    /// Resolves the account credentials for a file server URL and returns the capabilities advertised
+    /// at login (connecting if no cached capabilities exist yet).
+    package func fileServerCapabilities(for url: URL) async throws -> FileServerCapabilities {
+        let (address, login) = try resolvedFileServerLogin(for: url)
+        return try await fileServerPool.capabilities(for: address, login: login)
+    }
+
+    /// Lists a directory on a file server through this session's connection pool.
+    package func listFileServerDirectory(at url: URL) async throws -> (path: Data, listing: FileListing) {
+        let (address, login) = try resolvedFileServerLogin(for: url)
+        return try await fileServerPool.list(address, login: login)
+    }
+
+    /// Queries free bytes on a file server (`AVBL` on FTP, `statvfs@openssh.com` on SFTP) if offered.
+    package func fileServerAvailableSpace(for url: URL) async throws -> Int64? {
+        let (address, login) = try resolvedFileServerLogin(for: url)
+        return try await fileServerPool.availableSpace(at: address, login: login)
+    }
+
+    private func resolvedFileServerLogin(for url: URL) throws -> (FileServerAddress, ServerLogin) {
+        guard let address = FileServerAddress(url), let place = address.url else { throw URLError(.badURL) }
+        guard let login = login(for: address) else {
+            throw LoginRequired(url: place, server: address.server, user: address.user, message: nil)
+        }
+        return (address, login)
+    }
+
     /// The user accepts the certificate that a server changed to.
     package func accept(_ change: ServerCertificateChanged) {
         remember(change.presented, of: change.server)
@@ -191,6 +218,8 @@ extension BrowserSession {
         hop?.prepare(&request)
         let name = connection?.attach(to: &request)
         defer { name.map { _ = GeminiConnection.remove($0) } }
+        let poolKey = target.map { _ in FileServerProtocol.attach(fileServerPool, to: &request) }
+        defer { poolKey.map { _ = FileServerProtocol.removePool($0) } }
         let collector = ResponseCollector(
             limit: .max,
             downloadFolder: downloadFolder,

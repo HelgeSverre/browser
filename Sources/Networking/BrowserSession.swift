@@ -405,6 +405,8 @@ public actor BrowserSession {
     package nonisolated let localStorage: LocalStorage
     package nonisolated let blobURLs = BlobURLStore()
     package nonisolated let downloadTransfers = DownloadTransfers()
+    /// Connection pool isolated to this session so separate sessions share no file-server connections.
+    package nonisolated let fileServerPool: FileServerPool
 
     public init(storageDirectory: URL? = nil, isReadOnly: Bool = false) {
         self.init(
@@ -437,8 +439,10 @@ public actor BrowserSession {
         savedCookies: [Cookie],
         writeCookies: (@Sendable ([Cookie]) -> Bool)?,
         knownServers: KnownServers = KnownServers(),
-        writeKnownServers: (@Sendable (KnownServers) -> Bool)? = nil
+        writeKnownServers: (@Sendable (KnownServers) -> Bool)? = nil,
+        fileServerPool: FileServerPool = FileServerPool()
     ) {
+        self.fileServerPool = fileServerPool
         let copied = configuration.copy() as! URLSessionConfiguration
         copied.httpShouldSetCookies = false
         copied.httpCookieStorage = nil
@@ -470,7 +474,11 @@ public actor BrowserSession {
         }
     }
 
-    deinit { session.invalidateAndCancel() }
+    deinit {
+        session.invalidateAndCancel()
+        let pool = fileServerPool
+        Task { await pool.closeAll() }
+    }
 
     /// WebSockets use the browsing session's HTTP credentials and site for cookies.
     /// The transport URL keeps its WebSocket scheme, while policy sees the HTTP upgrade.
