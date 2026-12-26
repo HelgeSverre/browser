@@ -12,6 +12,18 @@ enum SVGBrush {
     case pattern(SVGPattern)
 }
 
+/// SVG 2 §14.2.3. The values of `color-interpolation`, which a keyword states in any case.
+private enum ColorInterpolation: String, CaseIterable {
+    case auto
+    case sRGB
+    case linearRGB
+
+    init(_ computed: String?) {
+        let keyword = computed?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        self = Self.allCases.first { keyword.caseInsensitiveCompare($0.rawValue) == .orderedSame } ?? .auto
+    }
+}
+
 /// SVG 2 §14.1. A gradient or pattern element followed by the elements it takes missing
 /// attributes and contents from.
 final class SVGPaintServer {
@@ -149,7 +161,7 @@ final class SVGPaintServer {
                 stops: stops,
                 spread: spread,
                 transform: transform,
-                interpolatesInLinearRGB: style["color-interpolation"]?.lowercased() == "linearrgb"
+                interpolatesInLinearRGB: ColorInterpolation(style["color-interpolation"]) == .linearRGB
             )
         )
     }
