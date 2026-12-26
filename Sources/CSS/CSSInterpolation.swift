@@ -79,6 +79,7 @@ package enum CSSInterpolation {
         case clipPath
         case position(multiLayer: Bool, allowsZ: Bool)
         case backgroundSize
+        case gridTrackList
         case visibility
         case display
         case notAnimatable
@@ -162,6 +163,8 @@ package enum CSSInterpolation {
             return .position(multiLayer: false, allowsZ: false)
         case "background-size", "mask-size":
             return .backgroundSize
+        case "grid-template-rows", "grid-template-columns":
+            return .gridTrackList
         case "visibility":
             return .visibility
         case "display":
@@ -238,7 +241,8 @@ package enum CSSInterpolation {
             "box-shadow", "text-shadow", "clip-path", "max-width", "max-height", "perspective",
             "background-image", "list-style-image", "counter-reset", "counter-increment", "counter-set",
             "stroke", "border-top-style", "border-right-style",
-            "border-bottom-style", "border-left-style", "outline-style", "text-decoration-line":
+            "border-bottom-style", "border-left-style", "outline-style", "text-decoration-line",
+            "grid-template-rows", "grid-template-columns":
             return "none"
         case "vertical-align":
             return "baseline"
@@ -335,6 +339,13 @@ package enum CSSInterpolation {
                 && abs(ca.z - cb.z) < 1e-4 && abs(ca.w - cb.w) < 1e-4
         case .transform:
             return TransformInterpolation.listsEqual(a, b, context: context)
+        case .gridTrackList:
+            if let ga = parseGridTrackList(a, context: context),
+                let gb = parseGridTrackList(b, context: context)
+            {
+                return gridTrackListsEqual(ga, gb)
+            }
+            return a.lowercased() == b.lowercased()
         default:
             return a.lowercased() == b.lowercased()
         }
@@ -503,7 +514,7 @@ package enum CSSInterpolation {
                 isBoxShadow: false,
                 context: context
             ) ?? effect
-        case .fontVariations, .clipPath, .position, .backgroundSize,
+        case .fontVariations, .clipPath, .position, .backgroundSize, .gridTrackList,
             .visibility, .display, .discrete, .notAnimatable:
             return effect
         }
@@ -685,6 +696,9 @@ package enum CSSInterpolation {
 
         case .backgroundSize:
             return interpolateBackgroundSize(from: from, to: to, progress: p, context: context)
+
+        case .gridTrackList:
+            return interpolateGridTrackList(from: from, to: to, progress: p, context: context)
 
         case .visibility, .display, .discrete, .notAnimatable:
             return nil
@@ -1547,6 +1561,315 @@ package enum CSSInterpolation {
         default:
             return nil
         }
+    }
+
+    // MARK: - grid-template-rows / grid-template-columns (CSS Grid 2 §7.2)
+
+    private enum GridTrackBreadth {
+        case length(LinearLengthPercent)
+        case flex(Double)
+        case keyword(String)  // auto, min-content, max-content
+    }
+
+    private enum GridTrackSize {
+        case breadth(GridTrackBreadth)
+        case fitContent(LinearLengthPercent)
+        case minmax(min: GridTrackBreadth, max: GridTrackBreadth)
+    }
+
+    private struct ParsedGridTrackList {
+        var tracks: [GridTrackSize]
+        var lineNames: [[String]]  // count == tracks.count + 1
+    }
+
+    private static func tokenizeGridTrackList(_ source: String) -> [String]? {
+        var tokens: [String] = []
+        var index = source.startIndex
+        while index < source.endIndex {
+            let character = source[index]
+            if character.isWhitespace {
+                index = source.index(after: index)
+            } else if character == "[" {
+                let nameStart = source.index(after: index)
+                guard let end = source[nameStart...].firstIndex(of: "]") else { return nil }
+                if source[nameStart..<end].contains("[") { return nil }
+                let after = source.index(after: end)
+                tokens.append(String(source[index..<after]))
+                index = after
+            } else {
+                let start = index
+                var depth = 0
+                while index < source.endIndex {
+                    let current = source[index]
+                    if depth == 0 && (current.isWhitespace || current == "[") { break }
+                    index = source.index(after: index)
+                    if current == "(" {
+                        depth += 1
+                    } else if current == ")" {
+                        depth -= 1
+                        if depth < 0 { return nil }
+                        if depth == 0 { break }
+                    }
+                }
+                if depth != 0 { return nil }
+                let token = String(source[start..<index])
+                if !token.isEmpty { tokens.append(token) }
+            }
+        }
+        return tokens
+    }
+
+    private static func parseGridLineNames(_ token: String) -> [String]? {
+        guard token.hasPrefix("["), token.hasSuffix("]") else { return nil }
+        return splitWhitespace(String(token.dropFirst().dropLast()))
+    }
+
+    private static func parseGridTrackBreadth(
+        _ raw: String,
+        context: CSSInterpolationContext,
+        allowFlex: Bool
+    ) -> GridTrackBreadth? {
+        let text = raw.trimmingCharacters(in: .cssWhitespace)
+        guard !text.isEmpty else { return nil }
+        let lower = text.lowercased()
+        switch lower {
+        case "auto", "min-content", "max-content":
+            return .keyword(lower)
+        default:
+            break
+        }
+        if lower.hasSuffix("fr") {
+            guard allowFlex,
+                let amount = cssNumber(String(text.dropLast(2))),
+                amount.isFinite, amount >= 0
+            else { return nil }
+            return .flex(amount)
+        }
+        guard let lp = parseLinearLengthPercent(text, context: context, allowsPercent: true) else {
+            return nil
+        }
+        if !lower.hasPrefix("calc(") && (lp.px < 0 || lp.percent < 0) {
+            return nil
+        }
+        return .length(lp)
+    }
+
+    private static func parseGridTrackSize(
+        _ raw: String,
+        context: CSSInterpolationContext
+    ) -> GridTrackSize? {
+        let token = raw.trimmingCharacters(in: .cssWhitespace)
+        let lower = token.lowercased()
+        if lower.hasPrefix("minmax(") && token.hasSuffix(")") {
+            let inner = String(token.dropFirst(7).dropLast())
+            let parts = CSSComponentScanner.splitTopLevel(inner, separator: ",", keepEmptyLast: true)
+            guard parts.count == 2,
+                let minBreadth = parseGridTrackBreadth(parts[0], context: context, allowFlex: false),
+                let maxBreadth = parseGridTrackBreadth(parts[1], context: context, allowFlex: true)
+            else { return nil }
+            return .minmax(min: minBreadth, max: maxBreadth)
+        }
+        if lower.hasPrefix("fit-content(") && token.hasSuffix(")") {
+            let inner = String(token.dropFirst(12).dropLast()).trimmingCharacters(in: .cssWhitespace)
+            guard let lp = parseLinearLengthPercent(inner, context: context, allowsPercent: true) else {
+                return nil
+            }
+            if !inner.lowercased().hasPrefix("calc(") && (lp.px < 0 || lp.percent < 0) {
+                return nil
+            }
+            return .fitContent(lp)
+        }
+        return parseGridTrackBreadth(token, context: context, allowFlex: true).map(GridTrackSize.breadth)
+    }
+
+    // Matches Grid.swift's gridExpansionRange (CSS Grid 2 §5.4 / memory safety) so
+    // an oversized repeat() falls back discretely instead of exhausting memory.
+    private static let maxGridTrackCount = 10_000
+
+    private static func parseGridTrackList(
+        _ source: String,
+        context: CSSInterpolationContext
+    ) -> ParsedGridTrackList? {
+        let cleaned = CSSComponentScanner.strippingComments(source).trimmingCharacters(in: .cssWhitespace)
+        guard !cleaned.isEmpty else { return nil }
+        let lower = cleaned.lowercased()
+        if lower == "none" || lower == "subgrid" || lower.hasPrefix("subgrid ")
+            || lower.hasPrefix("subgrid[")
+        {
+            return nil
+        }
+        guard let tokens = tokenizeGridTrackList(cleaned), !tokens.isEmpty else { return nil }
+
+        var tracks: [GridTrackSize] = []
+        var lineNames: [[String]] = [[]]
+        for token in tokens {
+            if let names = parseGridLineNames(token) {
+                lineNames[tracks.count].append(contentsOf: names)
+            } else if token.lowercased().hasPrefix("repeat(") && token.hasSuffix(")") {
+                let inner = String(token.dropFirst(7).dropLast())
+                let parts = CSSComponentScanner.splitTopLevel(inner, separator: ",", keepEmptyLast: true)
+                guard parts.count == 2 else { return nil }
+                let countText = parts[0].trimmingCharacters(in: .cssWhitespace)
+                let countLower = countText.lowercased()
+                if countLower == "auto-fill" || countLower == "auto-fit" {
+                    return nil
+                }
+                guard !countText.isEmpty,
+                    countText.allSatisfy({ $0.isASCII && $0.isNumber }),
+                    let count = Int(countText),
+                    count >= 1
+                else { return nil }
+                guard let bodyTokens = tokenizeGridTrackList(parts[1]), !bodyTokens.isEmpty else {
+                    return nil
+                }
+                var segTracks: [GridTrackSize] = []
+                var segLines: [[String]] = [[]]
+                for bodyToken in bodyTokens {
+                    if let names = parseGridLineNames(bodyToken) {
+                        segLines[segTracks.count].append(contentsOf: names)
+                    } else if bodyToken.lowercased().hasPrefix("repeat(") {
+                        // CSS Grid 2 §7.2.3.1 disallows nested repeat().
+                        return nil
+                    } else {
+                        guard let size = parseGridTrackSize(bodyToken, context: context) else { return nil }
+                        segTracks.append(size)
+                        segLines.append([])
+                    }
+                }
+                guard !segTracks.isEmpty,
+                    count <= (Self.maxGridTrackCount - tracks.count) / segTracks.count
+                else { return nil }
+                for _ in 0..<count {
+                    for (index, track) in segTracks.enumerated() {
+                        lineNames[tracks.count].append(contentsOf: segLines[index])
+                        tracks.append(track)
+                        lineNames.append([])
+                    }
+                    lineNames[tracks.count].append(contentsOf: segLines[segTracks.count])
+                }
+            } else {
+                guard tracks.count < Self.maxGridTrackCount,
+                    let size = parseGridTrackSize(token, context: context)
+                else { return nil }
+                tracks.append(size)
+                lineNames.append([])
+            }
+        }
+        guard !tracks.isEmpty else { return nil }
+        return ParsedGridTrackList(tracks: tracks, lineNames: lineNames)
+    }
+
+    private static func linearLengthsEqual(_ a: LinearLengthPercent, _ b: LinearLengthPercent) -> Bool {
+        abs(a.px - b.px) < 1e-9 && abs(a.percent - b.percent) < 1e-9
+    }
+
+    private static func gridTrackBreadthsEqual(_ a: GridTrackBreadth, _ b: GridTrackBreadth) -> Bool {
+        switch (a, b) {
+        case (.length(let la), .length(let lb)):
+            return linearLengthsEqual(la, lb)
+        case (.flex(let fa), .flex(let fb)):
+            return abs(fa - fb) < 1e-9
+        case (.keyword(let ka), .keyword(let kb)):
+            return ka == kb
+        default:
+            return false
+        }
+    }
+
+    private static func gridTrackListsEqual(_ a: ParsedGridTrackList, _ b: ParsedGridTrackList) -> Bool {
+        guard a.tracks.count == b.tracks.count, a.lineNames == b.lineNames else { return false }
+        for (ta, tb) in zip(a.tracks, b.tracks) {
+            switch (ta, tb) {
+            case (.breadth(let ba), .breadth(let bb)):
+                if !gridTrackBreadthsEqual(ba, bb) { return false }
+            case (.fitContent(let la), .fitContent(let lb)):
+                if !linearLengthsEqual(la, lb) { return false }
+            case (.minmax(let minA, let maxA), .minmax(let minB, let maxB)):
+                if !gridTrackBreadthsEqual(minA, minB) || !gridTrackBreadthsEqual(maxA, maxB) {
+                    return false
+                }
+            default:
+                return false
+            }
+        }
+        return true
+    }
+
+    private static func formatNonNegativeLengthPercent(
+        _ a: LinearLengthPercent,
+        _ b: LinearLengthPercent,
+        progress p: Double
+    ) -> String {
+        var px = a.px + (b.px - a.px) * p
+        var pct = a.percent + (b.percent - a.percent) * p
+        if abs(px) < 1e-9 { px = 0 }
+        if abs(pct) < 1e-9 { pct = 0 }
+        return formatLengthPercent(px: px, percent: pct, nonNegative: true)
+    }
+
+    private static func interpolateGridTrackBreadth(
+        _ a: GridTrackBreadth,
+        _ b: GridTrackBreadth,
+        progress p: Double
+    ) -> String? {
+        switch (a, b) {
+        case (.length(let la), .length(let lb)):
+            return formatNonNegativeLengthPercent(la, lb, progress: p)
+        case (.flex(let fa), .flex(let fb)):
+            var value = max(0, fa + (fb - fa) * p)
+            if abs(value) < 1e-9 { value = 0 }
+            return "\(formatNumber(value))fr"
+        case (.keyword(let ka), .keyword(let kb)) where ka == kb:
+            return ka
+        default:
+            return nil
+        }
+    }
+
+    private static func interpolateGridTrackList(
+        from: String,
+        to: String,
+        progress p: Double,
+        context: CSSInterpolationContext
+    ) -> String? {
+        guard let a = parseGridTrackList(from, context: context),
+            let b = parseGridTrackList(to, context: context),
+            a.tracks.count == b.tracks.count
+        else { return nil }
+
+        var parts: [String] = []
+        parts.reserveCapacity(a.tracks.count * 2 + 1)
+        for index in 0..<a.tracks.count {
+            let names =
+                a.lineNames[index] == b.lineNames[index]
+                ? a.lineNames[index]
+                : (p < 0.5 ? a.lineNames[index] : b.lineNames[index])
+            if !names.isEmpty {
+                parts.append("[" + names.joined(separator: " ") + "]")
+            }
+            switch (a.tracks[index], b.tracks[index]) {
+            case (.breadth(let ba), .breadth(let bb)):
+                guard let value = interpolateGridTrackBreadth(ba, bb, progress: p) else { return nil }
+                parts.append(value)
+            case (.fitContent(let la), .fitContent(let lb)):
+                parts.append("fit-content(\(formatNonNegativeLengthPercent(la, lb, progress: p)))")
+            case (.minmax(let minA, let maxA), .minmax(let minB, let maxB)):
+                guard let minValue = interpolateGridTrackBreadth(minA, minB, progress: p),
+                    let maxValue = interpolateGridTrackBreadth(maxA, maxB, progress: p)
+                else { return nil }
+                parts.append("minmax(\(minValue), \(maxValue))")
+            default:
+                return nil
+            }
+        }
+        let trailing =
+            a.lineNames[a.tracks.count] == b.lineNames[a.tracks.count]
+            ? a.lineNames[a.tracks.count]
+            : (p < 0.5 ? a.lineNames[a.tracks.count] : b.lineNames[a.tracks.count])
+        if !trailing.isEmpty {
+            parts.append("[" + trailing.joined(separator: " ") + "]")
+        }
+        return parts.joined(separator: " ")
     }
 
     // MARK: - Utilities
