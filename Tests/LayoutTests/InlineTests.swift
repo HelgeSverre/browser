@@ -1825,4 +1825,117 @@ struct InlineTests {
         )
         #expect(inlineSpan.height == 40)
     }
+
+    @Test(
+        "::first-line styles only the first formatted line, re-breaks on metric changes, and ignores disallowed properties"
+    )
+    func firstLineStylingLayoutAndFiltering() throws {
+        func textRuns(
+            _ html: String,
+            css: String,
+            width: Double = 140
+        ) -> (height: Double, frame: CGRect?, runs: [(text: String, size: Double, color: Color, y: Double)]) {
+            let document = HTMLParser.parse(html)
+            let result = LayoutEngine.render(
+                document,
+                css: "body { margin: 0; font: 12px/16px Menlo; color: rgb(0, 0, 0); }\n" + css,
+                viewport: CGSize(width: width, height: 300)
+            )
+            let target = document.descendants.first { $0["id"] == "t" }
+            let frame = target.flatMap { result.frames[ObjectIdentifier($0)] }
+            var runs: [(String, Double, Color, Double)] = []
+            for command in result.displayList.commands {
+                if case .text(let text, let font, let color, let origin, _) = command {
+                    runs.append((text, Double(CTFontGetSize(font)), color, Double(origin.y)))
+                }
+            }
+            return (Double(frame?.height ?? 0), frame, runs)
+        }
+
+        // 1. Color, font-size, line-height, text-transform apply only to line 1; spilled word reverts.
+        let basic = textRuns(
+            "<p id='t'>alpha beta gamma delta</p>",
+            css: """
+                #t { margin: 0; width: 140px; font: 12px/16px Menlo; color: rgb(0, 0, 0); }
+                #t::first-line { color: rgb(255, 0, 0); font-size: 20px; line-height: 32px; text-transform: uppercase; }
+                """
+        )
+        let firstY = try #require(basic.runs.first?.y)
+        let line1 = basic.runs.filter { abs($0.y - firstY) < 0.5 }
+        let line2 = basic.runs.filter { $0.y > firstY + 1 }
+        #expect(!line1.isEmpty)
+        #expect(!line2.isEmpty)
+        #expect(line1.allSatisfy { $0.size == 20 && $0.color == Color(1, 0, 0, 1) })
+        #expect(line1.map(\.text).joined() == line1.map(\.text).joined().uppercased())
+        #expect(line2.allSatisfy { $0.size == 12 && $0.color == Color(0, 0, 0, 1) })
+        #expect(line2.map(\.text).joined().contains("beta") || line2.map(\.text).joined().contains("gamma"))
+        #expect(line2.map(\.text).joined() == line2.map(\.text).joined().lowercased())
+
+        // 2. Larger font-size / letter-spacing on ::first-line breaks line 1 earlier than normal.
+        let normalWrap = textRuns(
+            "<p id='t'>one two three four</p>",
+            css: "#t { margin: 0; width: 100px; font: 12px/16px Menlo; }"
+        )
+        let wideFirstLine = textRuns(
+            "<p id='t'>one two three four</p>",
+            css: """
+                #t { margin: 0; width: 100px; font: 12px/16px Menlo; }
+                #t::first-line { font-size: 20px; letter-spacing: 2px; }
+                """
+        )
+        let normalFirstY = try #require(normalWrap.runs.first?.y)
+        let wideFirstY = try #require(wideFirstLine.runs.first?.y)
+        let normalLine1Text = normalWrap.runs.filter { abs($0.y - normalFirstY) < 0.5 }.map(\.text).joined()
+        let wideLine1Text = wideFirstLine.runs.filter { abs($0.y - wideFirstY) < 0.5 }.map(\.text).joined()
+        #expect(wideLine1Text.count < normalLine1Text.count)
+        // Words on line 2+ must wrap using normal 12px metrics (both "three" and "four" fit on line 2;
+        // under ::first-line's 20px + 2px letter-spacing advance widths, "four" would wrap to line 3).
+        let wideLine2Runs = wideFirstLine.runs.filter { $0.y > wideFirstY + 1 }
+        let wideLine2Y = try #require(wideLine2Runs.first?.y)
+        let wideLine2Text = wideLine2Runs.filter { abs($0.y - wideLine2Y) < 0.5 }.map(\.text).joined()
+        #expect(wideLine2Text == "threefour")
+        #expect(wideLine2Runs.allSatisfy { $0.size == 12 })
+
+        // 3. Inline descendants inherit ::first-line unless overridden by their own rule.
+        let inherited = textRuns(
+            "<p id='t'>lead <span class='plain'>same</span> <span class='own'>blue</span></p>",
+            css: """
+                #t { margin: 0; width: 300px; font: 12px/16px Menlo; color: rgb(0, 0, 0); }
+                #t::first-line { color: rgb(255, 0, 0); font-size: 18px; }
+                .own { color: rgb(0, 0, 255); }
+                """,
+            width: 300
+        )
+        let sameRun = try #require(inherited.runs.first { $0.text.contains("same") })
+        let blueRun = try #require(inherited.runs.first { $0.text.contains("blue") })
+        #expect(sameRun.color == Color(1, 0, 0, 1))
+        #expect(sameRun.size == 18)
+        #expect(blueRun.color == Color(0, 0, 1, 1))
+        #expect(blueRun.size == 18)
+
+        // 4. Disallowed box properties (margin, padding, border, width) are ignored on ::first-line.
+        let baseline = textRuns(
+            "<p id='t'>sample text</p>",
+            css: "#t { margin: 0; width: 200px; font: 12px/16px Menlo; }",
+            width: 240
+        )
+        let disallowed = textRuns(
+            "<p id='t'>sample text</p>",
+            css: """
+                #t { margin: 0; width: 200px; font: 12px/16px Menlo; }
+                #t::first-line { margin: 40px; padding: 30px; border: 10px solid rgb(0, 255, 0); width: 40px; color: rgb(255, 0, 0); }
+                """,
+            width: 240
+        )
+        #expect(disallowed.frame == baseline.frame)
+        #expect(disallowed.runs.first?.color == Color(1, 0, 0, 1))
+
+        // 5. ::first-line does not apply to inline elements.
+        let inlineEl = textRuns(
+            "<p><span id='t'>inline text</span></p>",
+            css: "#t::first-line { color: rgb(255, 0, 0); font-size: 24px; }",
+            width: 240
+        )
+        #expect(inlineEl.runs.allSatisfy { $0.color == Color(0, 0, 0, 1) && $0.size == 12 })
+    }
 }

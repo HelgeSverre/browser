@@ -449,6 +449,7 @@ extension Engine {
         floats: FloatContext? = nil,
         startsBlock: Bool = true,
         clamp: LineClamp? = nil,
+        firstLine: FirstLineStyle? = nil,
         lines: inout InlineLines?
     ) -> Double {
         var output = InlineLineAccumulator(
@@ -458,7 +459,8 @@ extension Engine {
             width: max(0, width),
             floats: floats,
             start: startsBlock ? .first : .soft,
-            clamp: clamp
+            clamp: clamp,
+            firstLine: firstLine
         )
         output.lines = lines
         var collapsingSpace = true
@@ -499,6 +501,8 @@ extension Engine {
 
         func addText(_ box: Box, context: InlineContext?, before following: ArraySlice<InlineContent>) {
             let mode = whitespaceMode(of: box)
+            let styledBox = output.styledForFirstLine(box, context: context)
+            let usesFirstLine = styledBox !== box
             func add(
                 _ text: String,
                 _ kind: InlineTextRun.Kind,
@@ -508,18 +512,20 @@ extension Engine {
                 breaks: [Int] = [],
                 hyphenBreaks: [Int] = [],
                 precedesPreservedSpace: Bool = false,
-                endsParagraph: Bool = false
+                endsParagraph: Bool = false,
+                fallbackText: String? = nil
             ) {
                 let run = InlineTextRun(
                     text: text,
                     kind: kind,
-                    box: box,
+                    box: activeBox,
                     context: context,
                     breakBefore: breakBefore,
                     spacing: spacing,
                     advanceWidth: advanceWidth,
                     breaks: breaks,
-                    hyphenBreaks: hyphenBreaks
+                    hyphenBreaks: hyphenBreaks,
+                    fallbackText: fallbackText
                 )
                 output.add(
                     .text(run),
@@ -527,28 +533,47 @@ extension Engine {
                     endsParagraph: endsParagraph
                 )
             }
-            let pieces = inlinePieces(box, mode: mode)
-            for (index, piece) in pieces.enumerated() {
+            let activeBox = styledBox
+            let pieces = inlinePieces(activeBox, mode: mode)
+            var originalPieces: [InlinePiece]? =
+                usesFirstLine && activeBox.textTransform != box.textTransform
+                ? inlinePieces(box, mode: mode)
+                : nil
+            for (index, rawPiece) in pieces.enumerated() {
+                let pieceBox = output.firstLineActive ? activeBox : box
+                let piece: InlinePiece
+                if !output.firstLineActive && usesFirstLine {
+                    if originalPieces == nil { originalPieces = inlinePieces(box, mode: mode) }
+                    piece =
+                        originalPieces.flatMap { $0.indices.contains(index) ? $0[index] : nil } ?? rawPiece
+                } else {
+                    piece = rawPiece
+                }
                 switch piece {
                 case .break:
                     output.forceBreak(in: context)
                     collapsingSpace = true
                 case .space(let left, let right):
                     if mode.collapses && collapsingSpace { continue }
-                    let spacing = spaceSpacing(in: box, left: left, right: right)
-                    let advanceWidth = singleRunWidth(" ", box: box, spacing: spacing)
+                    let spacing = spaceSpacing(in: pieceBox, left: left, right: right)
+                    let advanceWidth = singleRunWidth(" ", box: pieceBox, spacing: spacing)
                     // The box that holds a space controls the break there (CSS Text §5.1).
                     // The text before it can still end with an opportunity of its own.
                     let followsWordBreak = output.takeWordBreak()
                     let breakBefore =
                         mode.wraps || followsWordBreak
                         || index == 0 && output.allowsBreak(before: " ", in: context)
-                    add(
-                        " ",
-                        .space,
+                    let run = InlineTextRun(
+                        text: " ",
+                        kind: .space,
+                        box: pieceBox,
+                        context: context,
                         breakBefore: breakBefore,
                         spacing: spacing,
-                        advanceWidth: advanceWidth,
+                        advanceWidth: advanceWidth
+                    )
+                    output.add(
+                        .text(run),
                         precedesPreservedSpace: mode.wraps && index == pieces.count - 1
                             && startsWithPreservedSpace(following),
                         endsParagraph: output.alignment.distinguishesLastLine
@@ -557,25 +582,40 @@ extension Engine {
                     collapsingSpace = mode.collapses
                 case .preservedSpace(let value, let advanceWidth):
                     let followsWordBreak = output.takeWordBreak()
-                    add(
-                        value,
-                        .preservedSpace,
+                    let run = InlineTextRun(
+                        text: value,
+                        kind: .preservedSpace,
+                        box: pieceBox,
+                        context: context,
                         breakBefore: followsWordBreak,
-                        spacing: box.spacing,
+                        spacing: pieceBox.spacing,
                         advanceWidth: advanceWidth
                     )
+                    output.add(.text(run), precedesPreservedSpace: false, endsParagraph: false)
                     collapsingSpace = false
                 case .word(let value, let advanceWidth, let breaks, let hyphenBreaks):
                     let breakBefore = output.allowsBreak(before: value, in: context)
-                    add(
-                        value,
-                        .word,
+                    let fallbackWord: String? =
+                        if output.firstLineActive, let originalPieces, originalPieces.indices.contains(index),
+                            case .word(let original, _, _, _) = originalPieces[index]
+                        {
+                            original
+                        } else {
+                            nil
+                        }
+                    let run = InlineTextRun(
+                        text: value,
+                        kind: .word,
+                        box: pieceBox,
+                        context: context,
                         breakBefore: breakBefore,
-                        spacing: box.spacing,
+                        spacing: pieceBox.spacing,
                         advanceWidth: advanceWidth,
                         breaks: breaks,
-                        hyphenBreaks: hyphenBreaks
+                        hyphenBreaks: hyphenBreaks,
+                        fallbackText: fallbackWord
                     )
+                    output.add(.text(run), precedesPreservedSpace: false, endsParagraph: false)
                     collapsingSpace = false
                 }
             }
@@ -628,7 +668,7 @@ extension Engine {
         )
     }
 
-    private func singleRunWidth(_ text: String, box: Box, spacing: TextSpacing) -> Double? {
+    fileprivate func singleRunWidth(_ text: String, box: Box, spacing: TextSpacing) -> Double? {
         guard let font = box.fontCascade.singleFont(for: text) else { return nil }
         return runWidth(text, font: font, spacing: spacing)
     }
@@ -1001,6 +1041,8 @@ final class InlineTextRun {
     let hyphenBreaks: [Int]
     /// Whether this fragment ends at an automatic hyphenation break point.
     let endsWithAutoHyphen: Bool
+    /// Untransformed/original text for reverting a `::first-line` run that spills to line 2.
+    let fallbackText: String?
 
     var endsWithHyphen: Bool {
         endsWithAutoHyphen || (text.endsWithSoftHyphen && box.hyphenatesAtSoftHyphens)
@@ -1016,7 +1058,8 @@ final class InlineTextRun {
         advanceWidth: Double? = nil,
         breaks: [Int] = [],
         hyphenBreaks: [Int] = [],
-        endsWithAutoHyphen: Bool = false
+        endsWithAutoHyphen: Bool = false,
+        fallbackText: String? = nil
     ) {
         self.text = text
         self.kind = kind
@@ -1028,6 +1071,7 @@ final class InlineTextRun {
         self.breaks = breaks
         self.hyphenBreaks = hyphenBreaks
         self.endsWithAutoHyphen = endsWithAutoHyphen
+        self.fallbackText = fallbackText
     }
 
     /// A piece of the word. Its first character keeps the break before the word.
@@ -1036,6 +1080,11 @@ final class InlineTextRun {
         let atAutoHyphen =
             range.upperBound == text.utf8.count
             ? endsWithAutoHyphen : self.hyphenBreaks.contains(range.upperBound)
+        let slicedFallback =
+            fallbackText.flatMap { fallback -> String? in
+                guard range.upperBound <= fallback.utf8.count else { return nil }
+                return fallback.slice(range)
+            }
         return InlineTextRun(
             text: text.slice(range),
             kind: kind,
@@ -1045,7 +1094,8 @@ final class InlineTextRun {
             spacing: spacing,
             breaks: breaks,
             hyphenBreaks: hyphenBreaks,
-            endsWithAutoHyphen: atAutoHyphen
+            endsWithAutoHyphen: atAutoHyphen,
+            fallbackText: slicedFallback
         )
     }
 
@@ -1251,6 +1301,12 @@ private struct InlineLineAccumulator {
     private let startY: Double
     private let textBoxTrim: TextBoxTrim?
     private var isFirstLine: Bool
+    private let firstLine: FirstLineStyle?
+    private let firstLineContainer: Box?
+    var firstLineActive: Bool
+    private var firstLineBoxes: [ObjectIdentifier: Box] = [:]
+    private var originalByFirstLineBox: [ObjectIdentifier: Box] = [:]
+    private var declaredCache: [ObjectIdentifier: Set<String>] = [:]
     private var lastLineEndTrim: Double?
     private(set) var maxLineEnd = 0.0
     private(set) var minLineStart = 0.0
@@ -1322,7 +1378,8 @@ private struct InlineLineAccumulator {
         width: Double,
         floats: Engine.FloatContext?,
         start: TextIndent.LineStart,
-        clamp: LineClamp?
+        clamp: LineClamp?,
+        firstLine: FirstLineStyle? = nil
     ) {
         self.engine = engine
         self.clamp = clamp
@@ -1332,19 +1389,87 @@ private struct InlineLineAccumulator {
         self.startY = y
         self.textBoxTrim = TextBoxTrim(container: container, scale: engine.scale)
         self.isFirstLine = start == .first
+        self.firstLine = firstLine
+        self.firstLineActive = firstLine != nil && start == .first
+        if let firstLine, start == .first {
+            var cache: [ObjectIdentifier: Set<String>] = [:]
+            self.firstLineContainer = firstLine.styledBox(
+                for: container,
+                container: container,
+                inlineAncestors: [],
+                engine: engine,
+                declaredCache: &cache
+            )
+            self.declaredCache = cache
+        } else {
+            self.firstLineContainer = nil
+        }
         self.width = width
         self.tolerance = 1 / (64 * engine.scale)
         self.floats = floats
         alignment = LineAlignment(container)
         indent = TextIndent(container, basis: width)
         self.start = start
-        if floats == nil, engine.whitespaceMode(of: container).wraps {
+        if firstLine == nil, floats == nil, engine.whitespaceMode(of: container).wraps {
             wrapStyle = WrapStyle(rawValue: container["text-wrap-style"].lowercased()) ?? .auto
         } else {
             wrapStyle = .auto
         }
         updateIndentation()
         updateSpan()
+    }
+
+    mutating func styledForFirstLine(_ box: Box, context: InlineContext?) -> Box {
+        guard firstLineActive, let firstLine else { return box }
+        let id = ObjectIdentifier(box)
+        if let cached = firstLineBoxes[id] { return cached }
+        var ancestors: [Box] = []
+        var current = context
+        while let inline = current {
+            ancestors.append(inline.box)
+            current = inline.parent
+        }
+        let clone = firstLine.styledBox(
+            for: box,
+            container: container,
+            inlineAncestors: ancestors,
+            engine: engine,
+            declaredCache: &declaredCache
+        )
+        firstLineBoxes[id] = clone
+        if clone !== box { originalByFirstLineBox[ObjectIdentifier(clone)] = box }
+        return clone
+    }
+
+    private func restoreOriginalStyle(_ item: InlineItem) -> InlineItem {
+        guard case .text(let run) = item,
+            let original = originalByFirstLineBox[ObjectIdentifier(run.box)]
+        else { return item }
+        let text = run.fallbackText ?? run.text
+        let spacing = original.spacing
+        let advance: Double? =
+            run.kind == .word || run.kind == .space || run.kind == .preservedSpace
+            ? engine.singleRunWidth(text, box: original, spacing: spacing)
+            : run.advanceWidth
+        return .text(
+            InlineTextRun(
+                text: text,
+                kind: run.kind,
+                box: original,
+                context: run.context,
+                breakBefore: run.breakBefore,
+                spacing: spacing,
+                advanceWidth: advance,
+                breaks: text.utf8.count == run.text.utf8.count ? run.breaks : [],
+                hyphenBreaks: text.utf8.count == run.text.utf8.count ? run.hyphenBreaks : [],
+                endsWithAutoHyphen: run.endsWithAutoHyphen
+            )
+        )
+    }
+
+    private mutating func restoreOriginalStyles(in slice: inout ArraySlice<InlineItem>) {
+        guard !originalByFirstLineBox.isEmpty else { return }
+        slice = slice.map { restoreOriginalStyle($0) }[...]
     }
 
     private mutating func updateIndentation() {
@@ -1490,7 +1615,10 @@ private struct InlineLineAccumulator {
         precedesPreservedSpace: Bool = false,
         endsParagraph: Bool = false
     ) {
-        var item = rawItem
+        var item =
+            !firstLineActive && !originalByFirstLineBox.isEmpty
+            ? restoreOriginalStyle(rawItem)
+            : rawItem
         if case .text(let run) = item, run.kind == .preservedSpace, run.text == "\t", run.advanceWidth == nil
         {
             item = .text(
@@ -1551,7 +1679,9 @@ private struct InlineLineAccumulator {
 
     /// Add an item that cannot be divided. It moves to a new line if the line
     /// has an earlier break opportunity, and overflows otherwise.
-    private mutating func place(_ item: InlineItem, width itemWidth: Double) {
+    private mutating func place(_ initialItem: InlineItem, width initialWidth: Double) {
+        var item = initialItem
+        var itemWidth = initialWidth
         while true {
             guard resume(at: item) else { return }
             let kern = item.text == nil ? 0 : engine.kerning(from: precedingText, to: item.text)
@@ -1559,7 +1689,12 @@ private struct InlineLineAccumulator {
                 if let position = lastBreak(allowedAtEnd: item.canBreakBefore)
                     ?? lastResort(before: item, allowedAtEnd: item.canBreakBefore)
                 {
+                    let wasFirstLine = firstLineActive
                     wrap(at: position)
+                    if wasFirstLine && !firstLineActive {
+                        item = restoreOriginalStyle(item)
+                        itemWidth = measure(item)
+                    }
                     continue
                 }
                 if moveBelowFloat() { continue }
@@ -1588,7 +1723,15 @@ private struct InlineLineAccumulator {
             if last == nil {
                 let allowedAtEnd = start == 0 && word.breakBefore
                 if let opportunity = lastBreak(allowedAtEnd: allowedAtEnd) {
+                    let wasFirstLine = firstLineActive
                     wrap(at: opportunity)
+                    if wasFirstLine && !firstLineActive,
+                        case .text(let restored) = restoreOriginalStyle(.text(word.suffix(from: start))),
+                        restored.box !== word.box
+                    {
+                        place(restored)
+                        return
+                    }
                     continue
                 }
                 if width > 0 || floats == nil, divided < ends[next], word.box.canBreakLongWords() {
@@ -1597,7 +1740,15 @@ private struct InlineLineAccumulator {
                     continue
                 }
                 if let position = lastResort(before: .text(word), allowedAtEnd: allowedAtEnd) {
+                    let wasFirstLine = firstLineActive
                     wrap(at: position)
+                    if wasFirstLine && !firstLineActive,
+                        case .text(let restored) = restoreOriginalStyle(.text(word.suffix(from: start))),
+                        restored.box !== word.box
+                    {
+                        place(restored)
+                        return
+                    }
                     // The word may fit whole after the rest of the divided text.
                     ends = word.breaks + [length]
                     next = 0
@@ -1611,7 +1762,15 @@ private struct InlineLineAccumulator {
             let part = end == length ? word.suffix(from: start) : word.part(start..<end)
             append(.text(part), width: kern + measure(.text(part)))
             if end == length { return }
+            let wasFirstLine = firstLineActive
             flush(.soft, then: .none)
+            if wasFirstLine && !firstLineActive,
+                case .text(let restored) = restoreOriginalStyle(.text(word.suffix(from: end))),
+                restored.box !== word.box
+            {
+                place(restored)
+                return
+            }
             start = end
             next = (last ?? next) + 1
         }
@@ -1698,8 +1857,12 @@ private struct InlineLineAccumulator {
         } else if let first = trailing.firstIndex(where: { !$0.isOpeningEdge }), trailing[first].isSpace {
             space = trailing.remove(at: first)
         }
+        let wasFirstLine = firstLineActive
         used = lineWidth()
         flush(.soft, then: space == nil ? .none : .space, space: space)
+        if wasFirstLine && !firstLineActive {
+            restoreOriginalStyles(in: &trailing)
+        }
         startLine(with: trailing)
         used = lineWidth()
     }
@@ -2135,7 +2298,9 @@ private struct InlineLineAccumulator {
                 height = max(0, height - startTrim)
             }
         }
+        let paintedFirstLine = isFirstLine
         isFirstLine = false
+        firstLineActive = false
         if let textBoxTrim, textBoxTrim.end {
             lastLineEndTrim = (cursor + height - rootBaseline) - textBoxTrim.underEdge
         }
@@ -2149,6 +2314,13 @@ private struct InlineLineAccumulator {
         let elide = overflows || clamps
         if elide { transition(to: []) }
         let lineStart = container.lines.count
+        if paintedFirstLine, let firstLineContainer,
+            let bg = firstLineContainer.resolvedColor("background-color"), bg.w > 0
+        {
+            container.lines.append(
+                .fill(CGRect(x: left, y: cursor, width: available, height: height), bg, radius: 0)
+            )
+        }
         // Text that starts at the right edge has its indent there.
         let indented = alignment.isRightToLeft ? left : left + indentation
         var x = indented + alignment.offset(of: available - (used - hanging), isLast: endsParagraph)
@@ -2793,8 +2965,9 @@ private struct InlineLineAccumulator {
         positions: [ObjectIdentifier: InlinePosition], height: Double, baseline: Double
     ) {
         let root = AlignedSubtree(.baseline)
-        let strut = container.fontMetrics.baseline(lineHeight: container.lineHeight)
-        root.include(top: -strut, height: container.lineHeight)
+        let rootBox = (isFirstLine ? firstLineContainer : nil) ?? container
+        let strut = rootBox.fontMetrics.baseline(lineHeight: rootBox.lineHeight)
+        root.include(top: -strut, height: rootBox.lineHeight)
         var edges: [AlignedSubtree] = []
         var positions: [ObjectIdentifier: InlinePosition] = [:]
 

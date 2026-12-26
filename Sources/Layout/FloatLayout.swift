@@ -155,6 +155,11 @@ extension Box {
 extension Engine {
     func blockWithFloats(_ box: Box, width: Double, height: Double?, parent: BlockParent?) -> Double {
         let inherited = parent?.context(for: box, width: width)
+        let activeFirstLine = FirstLineStyle.resolve(
+            for: box,
+            sheet: sheet,
+            inherited: propagatedFirstLine
+        )
         let ownClamp = inherited == nil ? LegacyFlexbox(box.style)?.lineClamp.map(LineClamp.init) : nil
         let context = inherited ?? FloatContext(width: width, clamp: ownClamp)
         let outerFloats = context.count
@@ -227,6 +232,7 @@ extension Engine {
                     floats: floats,
                     startsBlock: isFirstLine,
                     clamp: clamp,
+                    firstLine: isFirstLine ? activeFirstLine : nil,
                     lines: &lines
                 ) : 0
             if let lines {
@@ -272,6 +278,9 @@ extension Engine {
                 blockifyFloat(child)
                 // CSS 2 §10.3.5 sizes a float against the containing block.
                 // Its position depends on the line at its source location.
+                let previousFirstLine = propagatedFirstLine
+                propagatedFirstLine = nil
+                defer { propagatedFirstLine = previousFirstLine }
                 layout(child, width: width, height: height, fitContentWidth: true)
                 inlineRun.append(.float(child))
                 hasInlineFloat = true
@@ -332,6 +341,12 @@ extension Engine {
                 joining: joinsStart ? parent : nil
             )
             let origin: CGPoint
+            let descendsFirstLine =
+                isFirstLine && !hasInFlowBox && !child.isFlex && !child.isGrid
+                && !child.isTable && !child.isReplaced && !child.isMultiColumn
+            let previousFirstLine = propagatedFirstLine
+            propagatedFirstLine = descendsFirstLine ? activeFirstLine : nil
+            defer { propagatedFirstLine = previousFirstLine }
             if context.bottom > placement.top, child.establishesFormattingContext {
                 origin = layoutBesideFloats(child, in: context, height: height, parent: placement)
             } else {
