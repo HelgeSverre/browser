@@ -639,7 +639,7 @@ final class Box {
             style: style,
             outOfFlow: positioning == .absolute || positioning == .fixed
         )
-        if node.tag == "#text", style.textTransformKind == .capitalize { engine.capitalizesText = true }
+        if node.tag == "#text", style.textTransformKind.isCapitalize { engine.capitalizesText = true }
         let parentSize = parent?.fontSize ?? 16
         let inheritedRoot = parent?.node.tag == "html" ? parent : parent?.rootBox
         let size =
