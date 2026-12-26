@@ -89,10 +89,10 @@ struct SVGRenderer {
     private static let overflowOrigins = OverflowOriginCache()
 
     static func overflowVisibility(of node: Node, style: ComputedStyle) -> (x: Bool, y: Bool) {
-        let fallback = node["overflow"] ?? "hidden"
-        let x = (style["overflow-x"] ?? fallback).lowercased()
-        let y = (style["overflow-y"] ?? fallback).lowercased()
-        return (x == "visible" || x == "auto", y == "visible" || y == "auto")
+        let fallback = OverflowMode(node["overflow"] ?? "hidden")
+        let x = style["overflow-x"].map(OverflowMode.init) ?? fallback
+        let y = style["overflow-y"].map(OverflowMode.init) ?? fallback
+        return (x == .visible || x == .auto, y == .visible || y == .auto)
     }
 
     static func overflowOrigin(for box: Box) -> CGPoint {
@@ -400,7 +400,7 @@ struct SVGRenderer {
             style: &effectiveStyle,
             currentColor: resources.currentColor
         )
-        guard effectiveStyle["display"] != "none" else { return }
+        guard !effectiveStyle.displayKind.isNone else { return }
         context.saveGState()
         defer { context.restoreGState() }
         let baseTransform = fragment.elementTransform(of: node, style: effectiveStyle, viewport: viewport)
@@ -410,7 +410,7 @@ struct SVGRenderer {
         let clipValue = effectiveStyle["clip-path"] ?? svgAttribute(node, "clip-path")
         let maskValue = effectiveStyle["mask-image"] ?? effectiveStyle["mask"] ?? svgAttribute(node, "mask")
         let blendMode = Self.cgBlendMode(from: effectiveStyle["mix-blend-mode"])
-        let isolated = effectiveStyle["isolation"]?.lowercased() == "isolate"
+        let isolated = effectiveStyle.isolationKind == .isolate
         // SVG 2 / Filter Effects / CSS Masking order:
         // element -> filter -> clip-path -> mask -> opacity + mix-blend-mode.
         composite(svgOpacity(effectiveStyle["opacity"]), blendMode: blendMode, isolated: isolated) {
@@ -428,25 +428,24 @@ struct SVGRenderer {
 
     static func cgBlendMode(from raw: String?) -> CGBlendMode {
         guard let raw, !raw.isEmpty else { return .normal }
-        switch raw.lowercased() {
-        case "normal": return .normal
-        case "multiply": return .multiply
-        case "screen": return .screen
-        case "overlay": return .overlay
-        case "darken": return .darken
-        case "lighten": return .lighten
-        case "color-dodge": return .colorDodge
-        case "color-burn": return .colorBurn
-        case "hard-light": return .hardLight
-        case "soft-light": return .softLight
-        case "difference": return .difference
-        case "exclusion": return .exclusion
-        case "hue": return .hue
-        case "saturation": return .saturation
-        case "color": return .color
-        case "luminosity": return .luminosity
-        case "plus-lighter": return .plusLighter
-        default: return .normal
+        switch MixBlendMode(raw) {
+        case .normal, .plusDarker: return .normal
+        case .multiply: return .multiply
+        case .screen: return .screen
+        case .overlay: return .overlay
+        case .darken: return .darken
+        case .lighten: return .lighten
+        case .colorDodge: return .colorDodge
+        case .colorBurn: return .colorBurn
+        case .hardLight: return .hardLight
+        case .softLight: return .softLight
+        case .difference: return .difference
+        case .exclusion: return .exclusion
+        case .hue: return .hue
+        case .saturation: return .saturation
+        case .color: return .color
+        case .luminosity: return .luminosity
+        case .plusLighter: return .plusLighter
         }
     }
 
@@ -546,7 +545,7 @@ struct SVGRenderer {
 
         func appendShape(_ element: Node, transform: CGAffineTransform) {
             let elStyle = fragment.styleOfReference(element) ?? style
-            if elStyle["display"] == "none" { return }
+            if elStyle.displayKind.isNone { return }
             guard
                 let path = SVGImage.path(
                     for: element,
@@ -788,12 +787,12 @@ struct SVGRenderer {
         )
         maskRenderer.drawChildren(of: maskElement, style: maskStyle)
 
-        let maskMode = (style["mask-mode"] ?? "").lowercased()
+        let maskMode = style["mask-mode"].map(MaskMode.init) ?? .matchSource
         let maskType = (maskStyle["mask-type"] ?? svgAttribute(maskElement, "mask-type") ?? "luminance")
             .lowercased()
         let usesAlpha =
             explicitAlpha
-            ?? (maskMode == "alpha" ? true : maskMode == "luminance" ? false : maskType == "alpha")
+            ?? (maskMode == .alpha ? true : maskMode == .luminance ? false : maskType == "alpha")
         if !usesAlpha {
             Self.convertLuminanceToAlpha(in: maskContext)
         }
@@ -977,7 +976,7 @@ struct SVGRenderer {
             var union = CGRect.null
             for child in node.renderedSVGChildren {
                 let childStyle = fragment.style(of: child, inheriting: style)
-                guard childStyle["display"] != "none",
+                guard !childStyle.displayKind.isNone,
                     let childBox = objectBoundingBox(of: child, style: childStyle),
                     !childBox.isNull, !childBox.isEmpty
                 else { continue }
@@ -1147,7 +1146,8 @@ struct SVGRenderer {
     }
 
     private func clipsOverflow(_ node: Node, style: ComputedStyle) -> Bool {
-        !["visible", "auto"].contains(style["overflow-x"] ?? node["overflow"] ?? "hidden")
+        let mode = style["overflow-x"].map(OverflowMode.init) ?? OverflowMode(node["overflow"] ?? "hidden")
+        return mode != .visible && mode != .auto
     }
 
     private func drawUse(_ node: Node, style: ComputedStyle) {
@@ -1173,10 +1173,10 @@ struct SVGRenderer {
         guard resources.foreignObjects.insert(id).inserted else { return }
         defer { resources.foreignObjects.remove(id) }
         // SVG 2 §11.2: clip to the foreignObject viewport unless overflow is visible.
-        let fallback = (node["overflow"] ?? "hidden").lowercased()
-        let overflowX = (style["overflow-x"] ?? fallback).lowercased()
-        let overflowY = (style["overflow-y"] ?? fallback).lowercased()
-        let clips = overflowX != "visible" || overflowY != "visible"
+        let fallback = OverflowMode(node["overflow"] ?? "hidden")
+        let overflowX = style["overflow-x"].map(OverflowMode.init) ?? fallback
+        let overflowY = style["overflow-y"].map(OverflowMode.init) ?? fallback
+        let clips = overflowX != .visible || overflowY != .visible
         if clips { context.clip(to: frame) }
         painter(node, style, frame, clips, context, resources)
     }
@@ -1200,7 +1200,8 @@ struct SVGRenderer {
         if clipsOverflow(node, style: style) { context.clip(to: CGRect(origin: .zero, size: frame.size)) }
         let scale = max(hypot(context.ctm.a, context.ctm.b), hypot(context.ctm.c, context.ctm.d))
         context.interpolationQuality =
-            ["pixelated", "crisp-edges"].contains(style["image-rendering"]) ? .none : .high
+            style.imageRenderingKind == .pixelated || style.imageRenderingKind == .crispEdges
+            ? .none : .high
         draw(image.bitmap(for: destination.size, scale: scale), in: destination)
     }
 
@@ -1218,7 +1219,7 @@ struct SVGRenderer {
 
     // MARK: Shapes
 
-    func isVisible(_ style: ComputedStyle) -> Bool { (style["visibility"] ?? "visible") == "visible" }
+    func isVisible(_ style: ComputedStyle) -> Bool { style.visibilityKind == .visible }
 
     func lengths(_ style: ComputedStyle) -> SVGLengthContext {
         fragment.lengths(style, in: viewport)
@@ -1347,7 +1348,7 @@ struct SVGRenderer {
     }
 
     func fill(_ path: CGPath, style: ComputedStyle, bounds: CGRect) {
-        let rule: CGPathFillRule = style["fill-rule"] == "evenodd" ? .evenOdd : .winding
+        let rule: CGPathFillRule = style.fillRuleKind == .evenodd ? .evenOdd : .winding
         let opacity = svgOpacity(style["fill-opacity"])
         let antialias = shouldAntialiasShapes(style)
         switch brush("fill", style: style, bounds: bounds) {
@@ -1382,7 +1383,7 @@ struct SVGRenderer {
         var path = path
         // Maps user units to the units of the line width.
         var space = CGAffineTransform.identity
-        if style["vector-effect"] == "non-scaling-stroke" {
+        if style.vectorEffectKind == .nonScalingStroke {
             // SVG 2 §8.11. The outline is stroked in the coordinate system of the host.
             let current = context.ctm
             guard current.a * current.d - current.b * current.c != 0 else { return }

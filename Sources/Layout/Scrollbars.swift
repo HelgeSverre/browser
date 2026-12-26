@@ -95,8 +95,7 @@ enum Scrollbar {
     }
 
     static func isVerticalWritingMode(_ value: String) -> Bool {
-        let mode = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return mode.hasPrefix("vertical-") || mode.hasPrefix("sideways-")
+        WritingMode(value).isVertical
     }
 
     /// Computes reserved gutter edges inside the padding box according to CSS Overflow 4 §2.2
@@ -116,31 +115,29 @@ enum Scrollbar {
         let thickness = reservedThickness(for: width)
         guard thickness > 0 else { return Edges() }
 
-        let verticalMode = isVerticalWritingMode(writingMode)
-        let mode = writingMode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let rtl = direction.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "rtl"
+        let mode = WritingMode(writingMode)
+        let verticalMode = mode.isVertical
+        let rtl = TextDirection(direction).isRTL
 
         let yIsGutterAxis =
-            overflow.y == "scroll" || overflow.y == "auto" || overflow.y == "hidden"
-            || (isTextEntryControl && overflow.allowsWheelY)
+            overflow.y.isScrollContainerAxis || (isTextEntryControl && overflow.allowsWheelY)
         let xIsGutterAxis =
-            overflow.x == "scroll" || overflow.x == "auto" || overflow.x == "hidden"
-            || (isTextEntryControl && overflow.allowsWheelX)
+            overflow.x.isScrollContainerAxis || (isTextEntryControl && overflow.allowsWheelX)
 
         let blockAxisIsGutter = verticalMode ? xIsGutterAxis : yIsGutterAxis
         let reserveStable = gutter.stable && blockAxisIsGutter
 
         let reservesVertical =
-            (style == .classic && (overflow.y == "scroll" || (overflow.allowsWheelY && overflowsY)))
+            (style == .classic && (overflow.y == .scroll || (overflow.allowsWheelY && overflowsY)))
             || (!verticalMode && reserveStable)
         let reservesHorizontal =
-            (style == .classic && (overflow.x == "scroll" || (overflow.allowsWheelX && overflowsX)))
+            (style == .classic && (overflow.x == .scroll || (overflow.allowsWheelX && overflowsX)))
             || (verticalMode && reserveStable)
 
         var edges = Edges()
         if verticalMode {
             // In vertical writing modes, the inline axis is vertical.
-            let inlineEndOnTop = (mode == "sideways-lr") != rtl
+            let inlineEndOnTop = mode.isSidewaysLR != rtl
             if reservesHorizontal {
                 if inlineEndOnTop {
                     edges.top = thickness
@@ -156,7 +153,7 @@ enum Scrollbar {
                 }
             }
             if reservesVertical {
-                let blockEndOnLeft = mode == "vertical-rl" || mode == "sideways-rl"
+                let blockEndOnLeft = mode.isBlockRightToLeft
                 if blockEndOnLeft {
                     edges.left = thickness
                 } else {
@@ -230,8 +227,8 @@ enum Scrollbar {
         let overflowsX = overflow.allowsWheelX && extent.width > 0
         let overflowsY = overflow.allowsWheelY && extent.height > 0
 
-        let hasVerticalBar = overflow.y == "scroll" || overflowsY
-        let hasHorizontalBar = overflow.x == "scroll" || overflowsX
+        let hasVerticalBar = overflow.y == .scroll || overflowsY
+        let hasHorizontalBar = overflow.x == .scroll || overflowsX
         guard hasVerticalBar || hasHorizontalBar else {
             return ScrollbarGeometry(
                 gutters: gutters,
@@ -245,15 +242,15 @@ enum Scrollbar {
             )
         }
 
-        let mode = box["writing-mode"].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let verticalMode = isVerticalWritingMode(mode)
-        let rtl = box["direction"].trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "rtl"
+        let mode = box.writingModeKind
+        let verticalMode = mode.isVertical
+        let rtl = box.directionKind.isRTL
 
         let verticalOnLeft: Bool
         let horizontalOnTop: Bool
         if verticalMode {
-            verticalOnLeft = mode == "vertical-rl" || mode == "sideways-rl"
-            horizontalOnTop = (mode == "sideways-lr") != rtl
+            verticalOnLeft = mode.isBlockRightToLeft
+            horizontalOnTop = mode.isSidewaysLR != rtl
         } else {
             verticalOnLeft = rtl
             horizontalOnTop = false
@@ -292,7 +289,7 @@ enum Scrollbar {
             let track = CGRect(x: trackX, y: trackY, width: vThickness, height: trackH)
             verticalTrack = track.isEmpty ? nil : track
             if let track = verticalTrack, overflowsY {
-                let fromBottom = verticalMode && (rtl != (mode == "sideways-lr"))
+                let fromBottom = verticalMode && (rtl != mode.isSidewaysLR)
                 let limitY = fromBottom ? -extent.height : extent.height
                 let progress: Double
                 if limitY != 0 {
@@ -325,7 +322,7 @@ enum Scrollbar {
             let track = CGRect(x: trackX, y: trackY, width: trackW, height: hThickness)
             horizontalTrack = track.isEmpty ? nil : track
             if let track = horizontalTrack, overflowsX {
-                let fromRight = verticalMode ? mode.hasSuffix("-rl") : rtl
+                let fromRight = verticalMode ? mode.isBlockRightToLeft : rtl
                 let limitX = fromRight ? -extent.width : extent.width
                 let progress: Double
                 if limitX != 0 {

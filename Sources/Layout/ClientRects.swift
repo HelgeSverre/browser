@@ -196,7 +196,7 @@ extension Box {
             var offsets = offsets
             if box.isViewportFixed || box.isTopLayer { offsets.scroll = .zero }
             let layout = border.offsetBy(dx: offsets.scroll.x, dy: offsets.scroll.y)
-            if box.node.isElement, box.display != "contents" {
+            if box.node.isElement, !box.displayKind.isContents {
                 let id = ObjectIdentifier(box.node)
                 let fragments = box.isInlineContainer ? lines[id] : nil
                 if let fragments {

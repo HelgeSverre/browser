@@ -1,3 +1,4 @@
+import CSS
 import CoreGraphics
 import CoreText
 import DOM
@@ -366,7 +367,9 @@ package struct ScrollSnapshot: Sendable {
         /// Recording should only retain existing resources. Vector rasterization
         /// and expansion of patterned borders must stay viewport-limited.
         func accepts(_ box: Box, rect: CGRect) -> Bool {
-            if box.style["background-attachment"]?.lowercased().contains("fixed") == true
+            if box.style["background-attachment"].map({
+                splitTopLevel($0, separator: ",").contains { BackgroundAttachment($0) == .fixed }
+            }) == true
                 || (box.embedsDocument && !rect.isEmpty)
             {
                 supported = false

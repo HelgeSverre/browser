@@ -112,7 +112,7 @@ extension Box {
         if let name = style["view-transition-name"], !["none", "auto"].contains(name.lowercased()) {
             return true
         }
-        if style["isolation"]?.lowercased() == "isolate" { return true }
+        if style.isolationKind == .isolate { return true }
         if blendMode != .normal { return true }
         guard let hints = style["will-change"], hints != "auto" else { return false }
         return splitTopLevel(hints.lowercased(), separator: ",").contains { hint in

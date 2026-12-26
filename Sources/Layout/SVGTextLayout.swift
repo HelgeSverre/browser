@@ -58,9 +58,8 @@ package struct SVGTextContent {
             self.start = start
             let space = element.attributeList[QualifiedName("space", namespace: QualifiedName.xml)]
             preservesByAttribute = space.map { $0 == "preserve" } ?? inherited
-            preserves =
-                preservesByAttribute
-                || ["preserve", "break-spaces"].contains(style["white-space-collapse"] ?? "collapse")
+            let collapse = style.whiteSpaceCollapseKind
+            preserves = preservesByAttribute || collapse == .preserve || collapse == .breakSpaces
             children = element.children.makeIterator()
         }
     }
@@ -81,7 +80,7 @@ package struct SVGTextContent {
                 append(child, of: parent.element, style: parent.style, preserving: parent.preserves)
             } else if child.namespace == .svg, ["tspan", "textPath", "textpath", "a"].contains(child.tag) {
                 let style = childStyle(child, parent.style)
-                guard style["display"] != "none" else { continue }
+                guard !style.displayKind.isNone else { continue }
                 open.append(
                     OpenElement(
                         child,
@@ -214,7 +213,8 @@ package struct SVGTextLayout {
                 characters[index].baseline = baseline
             }
         }
-        var base: CTWritingDirection = direction == "rtl" ? .rightToLeft : .leftToRight
+        var base: CTWritingDirection =
+            TextDirection(direction ?? "").isRTL ? .rightToLeft : .leftToRight
         let paragraph = withUnsafeBytes(of: &base) { bytes in
             var setting = CTParagraphStyleSetting(
                 spec: .baseWritingDirection,
@@ -446,7 +446,7 @@ package struct SVGTextLayout {
             let reference = x[start].map { $0 + (dx[start] ?? 0) } ?? naturalEdge + pen
             if let y = y[start] { baseline = y + (dy[start] ?? 0) - first.origin.y }
             let style = content.runs[styles[start]].style
-            let isRightToLeft = style["direction"] == "rtl"
+            let isRightToLeft = style.directionKind.isRTL
             let anchored =
                 switch style["text-anchor"] {
                 case "middle": (left + right) / 2

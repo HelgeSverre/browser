@@ -27,7 +27,7 @@ extension Box {
     }
 
     /// CSSOM View §4. Whether scrolling transitions smoothly when `behavior` is `auto`.
-    package var isSmoothScroll: Bool { self["scroll-behavior"] == "smooth" }
+    package var isSmoothScroll: Bool { scrollBehaviorKind == .smooth }
 
     /// CSS Scroll Anchoring 1 §2.1. Whether this box and its descendants may be selected as
     /// scroll anchors (`overflow-anchor: auto`).
@@ -47,11 +47,7 @@ extension Box {
         let isTextarea = node.tag.lowercased() == "textarea"
         if !isTextarea {
             guard !node.isTextEntryControl else { return .none }
-            let overflowX = self["overflow-x"].lowercased()
-            let overflowY = self["overflow-y"].lowercased()
-            let xNonVisible = !overflowX.isEmpty && overflowX != "visible"
-            let yNonVisible = !overflowY.isEmpty && overflowY != "visible"
-            guard xNonVisible || yNonVisible else { return .none }
+            guard overflowXMode.clips || overflowYMode.clips else { return .none }
         }
         let raw = self["resize"]
         let effective = raw.isEmpty && isTextarea ? "both" : raw
@@ -66,7 +62,7 @@ extension Box {
     }
 
     var resizeCorner: ResizeCorner {
-        self["direction"].lowercased() == "rtl" ? .bottomLeft : .bottomRight
+        directionKind.isRTL ? .bottomLeft : .bottomRight
     }
 
     func resizeHandleRect(in borderRect: CGRect) -> CGRect? {
@@ -344,19 +340,19 @@ extension LayoutEngine {
             absoluteClip: CGRect,
             fixedClip: CGRect,
             isFixed: Bool,
-            visibility: String,
-            pointerEvents: String
+            visibility: Visibility,
+            pointerEvents: PointerEvents
         ) {
-            let ownVisibility = box["visibility"].isEmpty ? visibility : box["visibility"].lowercased()
+            let ownVisibility = box["visibility"].isEmpty ? visibility : box.visibilityKind
             let ownPointerEvents =
-                box["pointer-events"].isEmpty ? pointerEvents : box["pointer-events"].lowercased()
-            if Box.isVisibilityHidden(ownVisibility) && box.isCollapsedTrack || box.isInCollapsedTrack {
+                box["pointer-events"].isEmpty ? pointerEvents : box.pointerEventsKind
+            if ownVisibility.isHidden && box.isCollapsedTrack || box.isInCollapsedTrack {
                 return
             }
             let effectiveFixed = isFixed || box.isViewportFixed || box.isTopLayer
             let frameOrigin = box.isViewportFixed || box.isTopLayer ? CGPoint.zero : origin
             let frame = box.positionedFrame(at: frameOrigin, parentSize: parentSize)
-            if !box.isGenerated, !Box.isVisibilityHidden(ownVisibility), ownPointerEvents != "none",
+            if !box.isGenerated, !ownVisibility.isHidden, !ownPointerEvents.isNone,
                 box.allowsResize,
                 let rawGrip = box.resizeHandleRect(in: frame)
             {
@@ -377,7 +373,7 @@ extension LayoutEngine {
                             cursor: axes.cursor(for: corner),
                             minSize: CGSize(width: wLimits.lowerBound, height: hLimits.lowerBound),
                             maxSize: CGSize(width: wLimits.upperBound, height: hLimits.upperBound),
-                            borderBoxSizing: box["box-sizing"] == "border-box",
+                            borderBoxSizing: box.boxSizingKind.isBorderBox,
                             extras: CGSize(width: box.extras.width, height: box.extras.height),
                             isFixed: effectiveFixed
                         )
@@ -432,8 +428,8 @@ extension LayoutEngine {
             absoluteClip: viewportBounds,
             fixedClip: viewportBounds,
             isFixed: false,
-            visibility: "visible",
-            pointerEvents: "auto"
+            visibility: .visible,
+            pointerEvents: .auto
         )
         return handles
     }

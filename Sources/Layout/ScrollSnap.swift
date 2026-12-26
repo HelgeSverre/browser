@@ -92,8 +92,7 @@ package struct ScrollSnapType: Equatable, Sendable {
     }
 
     fileprivate static func isVerticalWritingMode(_ value: String) -> Bool {
-        let mode = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return mode.hasPrefix("vertical-") || mode.hasPrefix("sideways-")
+        WritingMode(value).isVertical
     }
 }
 
@@ -195,7 +194,7 @@ enum ScrollSnap {
 
         func visit(_ box: Box, frame: CGRect, isRootContainer: Bool) {
             if !isRootContainer {
-                if box.isGenerated || box["display"].lowercased() == "none" { return }
+                if box.isGenerated || box.displayKind.isNone { return }
                 let align = box.scrollSnapAlign
                 let alignX = align.horizontal(writingMode: writingMode)
                 let alignY = align.vertical(writingMode: writingMode)

@@ -104,7 +104,7 @@ extension Engine {
             let siblings = children.count > 1 ? SiblingStyles() : nil
             for child in children where !skippedTags.contains(child.tag) {
                 let childBox = subEngine.build(child, parent: rootBox, siblings: siblings)
-                if childBox.display != "none" {
+                if !childBox.displayKind.isNone {
                     rootBox.children.append(childBox)
                 }
             }

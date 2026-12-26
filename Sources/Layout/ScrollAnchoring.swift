@@ -50,7 +50,7 @@ extension LayoutEngine {
 
     private func isAnchorCandidateExcluded(_ box: Box) -> Bool {
         !box.allowsScrollAnchoring
-            || box.style["display"] == "none"
+            || box.displayKind.isNone
             || box.positioning == .fixed
             || box.positioning == .sticky
             || box.isViewportFixed
