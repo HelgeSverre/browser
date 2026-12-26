@@ -25,6 +25,9 @@ struct JSEnvironmentCache {
     /// Where the global object has the property as writable data, for an assignment.
     fileprivate var globalWritePlace = JSRememberedSlot()
     fileprivate var isGlobal = false
+    /// The payload of the private name for which the places below apply, if the name is one. The shapes
+    /// of these places hold the private name, so its address belongs to no other.
+    fileprivate var privateName = UInt64.max
 
     init(_ name: PackedASCII?) { self.name = name ?? PackedASCII() }
 
@@ -156,6 +159,33 @@ extension UnsafeMutablePointer<JSEnvironmentCache> {
         return true
     }
 
+    // For a private name the places are those of its element on the object that had it last. No private
+    // name is a property of the global object.
+
+    /// Where objects of one shape have the data that belongs to the private name in `binding`. It matches
+    /// no object if other names were in the record before.
+    @_transparent
+    func privatePlace(_ binding: UnsafeMutablePointer<JSScope.Binding>) -> JSRememberedSlot {
+        guard binding.privateName == pointee.privateName else { return JSRememberedSlot() }
+        return pointee.globalPlace
+    }
+
+    /// The same for a private field, which an assignment can change.
+    @_transparent
+    func privateFieldPlace(_ binding: UnsafeMutablePointer<JSScope.Binding>) -> JSRememberedSlot {
+        guard binding.privateName == pointee.privateName else { return JSRememberedSlot() }
+        return pointee.globalWritePlace
+    }
+
+    /// Remembers where an object has the data that belongs to a private name.
+    func remember(_ place: JSRememberedSlot, of name: JSPrivateName, isField: Bool) {
+        withUnsafePointer(to: JSValue.symbol(name.symbol)) {
+            pointee.privateName = $0.words.pointee.payload.bitPattern
+        }
+        pointee.globalPlace = place
+        pointee.globalWritePlace = isField ? place : JSRememberedSlot()
+    }
+
     /// Whether the name refers to an own data property of the global object, after `binding` has returned
     /// nil.
     @inline(__always)
@@ -224,5 +254,11 @@ extension UnsafeMutablePointer<JSScope.Binding> {
     var valueStorage: UnsafeMutablePointer<JSValue> {
         assert(MemoryLayout<JSScope.Binding>.offset(of: \.value) == 0)
         return UnsafeMutableRawPointer(self).assumingMemoryBound(to: JSValue.self)
+    }
+
+    /// The payload of the value, which is a private name once the record has its names.
+    @_transparent
+    fileprivate var privateName: UInt64 {
+        UnsafePointer(valueStorage).words.pointee.payload.bitPattern
     }
 }

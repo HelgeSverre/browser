@@ -41,7 +41,7 @@ extension JSExpression {
     /// Rare syntax that a compiled function leaves to the syntax-tree evaluator.
     var staysEvaluated: Bool {
         switch self {
-        case .class, .superCall: true
+        case .superCall: true
         default: false
         }
     }
@@ -137,12 +137,14 @@ private final class JSNameAnalysis {
         }
     }
 
-    private func visit(_ node: JSClassNode) {
-        if let heritage = node.heritage { visit(heritage, evaluated: true) }
-        visit(nested: node.constructor)
-        for member in node.members {
-            visit(member.key, evaluated: true)
-            if let function = member.function { visit(nested: function) }
+    private func visit(_ node: JSClassNode, evaluated: Bool = false) {
+        within(ObjectIdentifier(node.layout), node.name.map { [JSString($0)] } ?? []) {
+            if let heritage = node.heritage { visit(heritage, evaluated: evaluated) }
+            visit(nested: node.constructor)
+            for member in node.members {
+                visit(member.key, evaluated: evaluated)
+                if let function = member.function { visit(nested: function) }
+            }
         }
     }
 
@@ -331,7 +333,7 @@ private final class JSNameAnalysis {
             visit(consequent, evaluated: evaluated)
             return alternative
         case .function(let node): visit(nested: node)
-        case .class(let node): visit(node)
+        case .class(let node): visit(node, evaluated: evaluated)
         case .superMember(let operand):
             if evaluated {
                 names.capturesThis = true

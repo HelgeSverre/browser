@@ -109,7 +109,7 @@ struct JSBytecodeCompiler {
     private enum Reference {
         case named(object: Int, JSString, PackedASCII?)
         case element(object: Int, key: Int)
-        case privateName(object: Int, String)
+        case privateName(object: Int, JSIdentifier)
         case superNamed(base: Int, receiver: Int, JSString, PackedASCII?)
         case superElement(base: Int, receiver: Int, key: Int)
     }
@@ -518,6 +518,66 @@ struct JSBytecodeCompiler {
         }
     }
 
+    // MARK: Classes
+
+    /// Evaluates the parts of a class that belong to this function: the superclass and the computed keys.
+    private mutating func classDefinition(_ node: JSClassNode, into result: Destination) throws {
+        let firstTemporary = nextRegister
+        defer { nextRegister = firstTemporary }
+        // The members find the private names and the name of the class in a record.
+        let hasRecord =
+            !node.privateNames.isEmpty || names.captured[ObjectIdentifier(node.layout)]?.isEmpty == false
+        var declared: [JSString: Name] = [:]
+        if let name = node.name {
+            // The name has no value before the class is complete, so nothing here can read it.
+            declared[JSString(name)] =
+                hasRecord
+                ? Name(register: nil, record: records.count, isConstant: true)
+                : Name(register: register(), isConstant: true, isInitialized: false)
+        }
+        if hasRecord {
+            for name in node.environment.names.privateNames {
+                declared[JSString(name.identifier.name)] = Name(register: nil, record: records.count)
+            }
+            assembler.emit(.pushScope, .block(node.environment))
+            records.append(node.environment)
+            variablesOfRecords.append([:])
+        }
+        scopes.append(declared)
+        let keys = node.members.compactMap { member -> (key: JSExpression, isStatic: Bool)? in
+            guard case .computed(let key) = member.key else { return nil }
+            return (key, member.isStatic)
+        }
+        let parts = keys.map(\.key) + (node.heritage.map { [$0] } ?? [])
+        let needsStrictCode = !self.node.strict && !parts.allSatisfy(\.onlyReads)
+        if needsStrictCode { assembler.emit(.setStrict, .count(1)) }
+        let window = register()
+        _ = register()
+        if let heritage = node.heritage {
+            try value(heritage, into: Destination(register: window, isScratch: true))
+        }
+        assembler.emit(.beginClass, .register(window), .count(2), .expression(.class(node)))
+        for (key, isStatic) in keys {
+            let register = register()
+            try value(key, into: Destination(register: register, isScratch: true))
+            assembler.emit(.classKey, .register(register), .register(register), .count(isStatic ? 1 : 0))
+        }
+        if needsStrictCode { assembler.emit(.setStrict, .count(0)) }
+        assembler.emit(
+            .finishClass,
+            .register(result.register),
+            .register(window),
+            .count(2 + keys.count),
+            .expression(.class(node))
+        )
+        if hasRecord {
+            assembler.emit(.popScope)
+            records.removeLast()
+            variablesOfRecords.removeLast()
+        }
+        scopes.removeLast()
+    }
+
     // MARK: Statements
 
     /// Compiles statements that not every run of the function or loop reaches, and returns the steps
@@ -614,7 +674,7 @@ struct JSBytecodeCompiler {
         case .classDeclaration(let node):
             guard let name = node.name else { return }
             let register = register()
-            assembler.emit(.evaluate, .register(register), .expression(.class(node)))
+            try classDefinition(node, into: Destination(register: register, isScratch: true))
             initialize(name, register)
         case .forIn(let kind, let target, let object, let body, let iteration, let layout):
             if kind?.isResource == true { throw Failure.unsupported(.resourceDeclaration) }
@@ -1410,6 +1470,9 @@ struct JSBytecodeCompiler {
             case .dynamicImport(let specifier, let options):
                 rest.append(specifier)
                 if let options { rest.append(options) }
+            case .class(let node):
+                if let heritage = node.heritage { rest.append(heritage) }
+                for case .computed(let key) in node.members.map(\.key) { rest.append(key) }
             case .binary(let left, _, let right): rest += [left, right]
             case .conditional(let condition, let consequent, let alternative):
                 rest += [condition, consequent, alternative]
@@ -1481,7 +1544,7 @@ struct JSBytecodeCompiler {
                 .hasPrivate,
                 .register(result.register),
                 .register(try self.operand(operand, scratch: result)),
-                .constant(.string(JSString(name)))
+                variable(name.name)
             )
         case .dynamicImport(let specifier, let options):
             let window = try window([specifier] + (options.map { [$0] } ?? []))
@@ -1515,7 +1578,8 @@ struct JSBytecodeCompiler {
             try destructure(pattern, from: value, .assign)
             move(value, into: result.register)
         case .await, .yield, .yieldStar: throw Failure.unsupported(.suspends)
-        case .class, .superCall, .spread:
+        case .class(let node): try classDefinition(node, into: result)
+        case .superCall, .spread:
             preconditionFailure("the syntax around the expression handles it")
         }
     }
@@ -1886,7 +1950,7 @@ struct JSBytecodeCompiler {
         case .element(let object, let key):
             assembler.emit(.getElement, .register(register), .register(object), .register(key))
         case .privateName(let object, let name):
-            assembler.emit(.getPrivate, .register(register), .register(object), .constant(.string(name)))
+            assembler.emit(.getPrivate, .register(register), .register(object), variable(name.name))
         case .superNamed(let base, let receiver, let name, let packed):
             assembler.emit(
                 .getSuperNamed,
@@ -1914,7 +1978,7 @@ struct JSBytecodeCompiler {
         case .element(let object, let key):
             assembler.emit(.setElement, .register(object), .register(key), .register(register))
         case .privateName(let object, let name):
-            assembler.emit(.setPrivate, .register(object), .constant(.string(name)), .register(register))
+            assembler.emit(.setPrivate, .register(object), variable(name.name), .register(register))
         case .superNamed(let base, let receiver, let name, _):
             let key = self.register()
             load(.string(name), into: key)
@@ -2671,6 +2735,15 @@ struct JSBytecodeCompiler {
 }
 
 extension JSExpression {
+    /// Whether this is a value or a property of one, which strict code evaluates like any other.
+    fileprivate var onlyReads: Bool {
+        switch self {
+        case .literal, .identifier, .this, .function: true
+        case .member(let object, let key, _): object.onlyReads && key.onlyReads
+        default: false
+        }
+    }
+
     /// Whether this reads a property, also as the function of a call that gets the object as its receiver.
     fileprivate var isMember: Bool {
         switch self {

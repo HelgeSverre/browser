@@ -314,8 +314,8 @@ package struct JSReferenceGraph {
         if let value { visit(value) }
     }
 
-    mutating func visit(_ property: JSProperty) {
-        switch property.slot {
+    mutating func visit(_ slot: JSProperty.Slot) {
+        switch slot {
         case .data(let value): visit(value)
         case .accessor(let getter, let setter):
             visit(getter)
@@ -569,7 +569,7 @@ extension JSClassElements: JSReferenceHolder {
     func visitReferences(_ graph: inout JSReferenceGraph) {
         privateMethods.claimStorage()
         fields.claimStorage()
-        for (_, property) in privateMethods { graph.visit(property) }
+        for method in privateMethods { graph.visit(method.slot) }
         for field in fields { graph.visit(field.initializer) }
     }
 }

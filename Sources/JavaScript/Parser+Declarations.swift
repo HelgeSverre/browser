@@ -248,7 +248,7 @@ extension JSParser {
                     members.append(
                         JSClassMember(
                             key: key,
-                            privateName: privateName,
+                            privateName: privateName.map(JSIdentifier.init(privateName:)),
                             kind: .field,
                             isStatic: isStatic,
                             function: initializer
@@ -291,10 +291,13 @@ extension JSParser {
                     else { throw JSSyntaxFailure("wrong number of accessor parameters") }
                 }
                 if let privateName { try privateNames.declare(privateName, kind, isStatic: isStatic) }
+                if let name = privateName.map({ "#" + $0 }) ?? fixedName {
+                    node.memberName = (kind == .getter ? "get " : kind == .setter ? "set " : "") + name
+                }
                 members.append(
                     JSClassMember(
                         key: key,
-                        privateName: privateName,
+                        privateName: privateName.map(JSIdentifier.init(privateName:)),
                         kind: kind,
                         isStatic: isStatic,
                         function: node

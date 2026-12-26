@@ -1,4 +1,5 @@
 import Platform
+import Synchronization
 
 enum JSVariableKind {
     case `var`
@@ -110,6 +111,9 @@ final class JSFunctionNode {
     var declarationName: String { name ?? "*default*" }
     /// A name taken from the binding or property that an anonymous function is assigned to.
     var inferredName: String?
+    /// The name of a class method whose key is not computed, or what the constructor of a class without a
+    /// name takes from the place of the class. Traces do not mention it.
+    var memberName: String?
     /// A class field initializer or static block, where a direct `eval` may not mention `arguments`.
     var forbidsArguments = false
     /// The names bound by the parameter list, in source order.
@@ -244,22 +248,39 @@ struct JSClassMember {
 
     /// Unused when `privateName` is set and for a static block.
     let key: JSPropertyNode.Key
-    let privateName: String?
+    let privateName: JSIdentifier?
     let kind: Kind
     let isStatic: Bool
     /// The method, accessor or static block body, or the initializer of a field. Nil for a bare field.
     let function: JSFunctionNode?
+
+    /// The value that a field has at the start of every object, if its initializer is a literal.
+    var fieldConstant: JSValue? {
+        guard kind == .field else { return nil }
+        guard let function else { return .undefined }
+        guard case .return(.literal(let value)?)? = function.body.first else { return nil }
+        return value
+    }
 }
 
 final class JSClassNode {
     let layout = JSLayoutToken()
     var name: String?
-    var inferredName: String?
+    var inferredName: String? { didSet { constructor.memberName = inferredName } }
     var heritage: JSExpression?
     let constructor: JSFunctionNode
     var members: [JSClassMember] = []
     /// The private names the class body declares.
     var privateNames: [String] = []
+
+    /// The record around the members, which has the private names and the name of the class.
+    private(set) lazy var environment = JSBlockEnvironment(
+        names: JSEnvironmentLayout(
+            lexicals: name.map { [JSLexicalName(name: $0, isConstant: true)] } ?? [],
+            privateNames: privateNames
+        ),
+        layout: layout
+    )
 
     init(constructor: JSFunctionNode) { self.constructor = constructor }
 }
@@ -417,6 +438,30 @@ final class JSIdentifier {
         let packed = name.packedASCII
         self.packed = packed
         self.longKey = packed == nil ? JSString(name) : nil
+    }
+}
+
+extension JSIdentifier {
+    /// Starts the name of every binding that holds a private name. No identifier of a script has it.
+    static let privatePrefix = "#"
+
+    /// Numbers for the private names that are too long for a slot of their own.
+    private static let longPrivateNames = Mutex<[JSString: Int]>([:])
+
+    /// The identifier under which the record of a class body holds the private name `#privateName`. It is
+    /// always short, so that every private name has a slot.
+    convenience init(privateName: String) {
+        let name = Self.privatePrefix + privateName
+        guard name.packedASCII == nil else {
+            self.init(name)
+            return
+        }
+        let number = Self.longPrivateNames.withLock { numbers in
+            let number = numbers[JSString(privateName)] ?? numbers.count
+            numbers[JSString(privateName)] = number
+            return number
+        }
+        self.init("\(Self.privatePrefix):\(number)")
     }
 }
 
@@ -629,10 +674,10 @@ indirect enum JSExpression {
     /// A regular expression literal: its pattern and the program compiled from it.
     case regExp(JSRegExpState)
     /// `object.#name`.
-    case privateMember(JSExpression, String)
-    case optionalPrivateMember(JSExpression, String)
+    case privateMember(JSExpression, JSIdentifier)
+    case optionalPrivateMember(JSExpression, JSIdentifier)
     /// `#name in object`.
-    case privateIn(String, JSExpression)
+    case privateIn(JSIdentifier, JSExpression)
     /// A destructuring assignment.
     case destructure(JSPattern, JSExpression)
 }

@@ -3200,7 +3200,9 @@ final class JSInterpreter {
             }
             var enclosing = callerScope
             while let scope = enclosing {
-                if let names = scope.privateNames { context.privateNames.formUnion(names.keys) }
+                if scope.object == nil {
+                    context.privateNames.formUnion(scope.privateNames.map { JSString($0.name) })
+                }
                 enclosing = scope.parent
             }
             program = try parse(source.text, strict: isDirect && strict, context: context)

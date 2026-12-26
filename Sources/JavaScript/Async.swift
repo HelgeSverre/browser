@@ -1175,7 +1175,7 @@ final class JSAsyncExecution: JSReferenceHolder {
             parent: self
         )
         unowned let frame = child
-        var keys: [Int: JSPropertyKey] = [:]
+        var keys: [JSPropertyKey] = []
         var index = 0
 
         func members(_ resumed: Result<JSValue, Error>?) {
@@ -1191,9 +1191,11 @@ final class JSAsyncExecution: JSReferenceHolder {
                             )
                         }
                         guard let computed = result else { return }
-                        keys[index] = try frame.strictResult {
-                            try frame.interpreter.classKey(computed.get(), isStatic: member.isStatic)
-                        }.get()
+                        keys.append(
+                            try frame.strictResult {
+                                try frame.interpreter.classKey(computed.get(), isStatic: member.isStatic)
+                            }.get()
+                        )
                         result = nil
                     }
                     index += 1
@@ -1210,6 +1212,7 @@ final class JSAsyncExecution: JSReferenceHolder {
                             prototype: prototype,
                             keys: keys
                         )
+                        return .object(constructor)
                     }
                 )
             } catch {
@@ -1318,7 +1321,10 @@ final class JSAsyncExecution: JSReferenceHolder {
         case .privateIn(let name, let object):
             evaluate(object) { [unowned self] result in
                 completion(
-                    Result { try self.interpreter.hasPrivate(name, in: result.get(), scope: self.scope) }
+                    Result {
+                        let name = try self.interpreter.privateName(name, in: self.scope)
+                        return try self.interpreter.hasPrivate(name, in: result.get())
+                    }
                 )
             }
         case .binary(let left, let operation, let right):

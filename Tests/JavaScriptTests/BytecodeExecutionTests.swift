@@ -1086,6 +1086,7 @@ struct BytecodeExecutionTests {
             ("function () { return new.target; }", nil), ("function () { return () => new.target; }", nil),
             ("function (t) { return t`a${1}`; }", nil), ("function () { return import('a'); }", nil),
             ("function () { return delete a; }", nil), ("function () { return class { #a = 1; }; }", nil),
+            ("function (B) { class C extends B { [B.k]() { return C; } } return C; }", nil),
             ("function () { return async () => { await 1; }; }", nil),
             ("function () { return function* () { yield 1; }; }", nil),
             ("class extends Object {}", .derivedConstructor),
@@ -1249,6 +1250,69 @@ struct BytecodeExecutionTests {
             (
                 "let log = ''; const p = import({toString() { log += 'key'; throw 1; }}); p.catch(() => {}); try { import(missing); } catch (e) { log += e.name; } return (p instanceof Promise) + log;",
                 "truekeyReferenceError"
+            ),
+            // Copies of an object leave its private elements out, and only the class sees them.
+            (
+                "class C { #x = 1; p = 2; #m() {} static has(o) { return #x in o; } } const o = new C, copies = [{...o}, Object.assign({}, o)]; return [C.has(o), copies.map(C.has), Reflect.ownKeys(o), JSON.stringify(o), Object.keys(copies[0])].join();",
+                "true,false,false,p,{\"p\":2},p"
+            ),
+            // Freezing keeps private fields writable, and an object that is not extensible can gain them.
+            (
+                "class Same { constructor(o) { return o; } } class C extends Same { #x = 1; static next(o) { return ++o.#x; } } const log = []; for (const o of [Object.freeze({}), Object.freeze([1]), new Proxy({}, {})]) { new C(o); log.push(C.next(o), C.next(o)); try { new C(o); } catch (e) { log.push(e.name); } } class D { #x = 1; next() { return ++this.#x; } } const d = Object.freeze(new D); return [...log, d.next(), d.next(), Object.isFrozen(d)].join();",
+                "2,3,TypeError,2,3,TypeError,2,3,TypeError,2,3,true"
+            ),
+            // A private element of a proxy is not one of its target and runs no trap.
+            (
+                "const log = [], target = {}, p = new Proxy(target, new Proxy({}, {get(t, k) { log.push(k); }})); class C extends (function (o) { return o; }) { #x = 1; static read(o) { return #x in o && o.#x; } } new C(p); return [C.read(p), C.read(target), log.length].join();",
+                "1,false,0"
+            ),
+            // An array with a private field is still an array.
+            (
+                "class L extends Array { #n = 0; add(v) { this.push(v); return this.#n += v; } } const l = new L; let r = 0; for (let i = 0; i < 4; i++) r = l.add(i); const other = l.map(v => v * 2); return [r, l.length, l, other.add(1), other.length, Object.keys(l)].join();",
+                "6,4,0,1,2,3,1,5,0,1,2,3"
+            ),
+            // Each evaluation of a class has private names of its own, also for one object.
+            (
+                "const M = B => class extends B { #x; constructor(v, ...r) { super(...r); this.#x = v; } get() { return this.#x; } set(v) { this.#x = v; } }; const A = M(Object), B = M(A), b = new B(1, 2), g = A.prototype.get, r = []; for (let i = 0; i < 3; i++) { b.set(b.get() + 1); A.prototype.set.call(b, g.call(b) * 2); r.push(b.get(), g.call(b)); } try { b.get.call(new A(1)); } catch (e) { r.push(e.name); } return r.join();",
+                "2,4,3,8,4,16,TypeError"
+            ),
+            // Private names that are long or not ASCII, and one that hides another.
+            (
+                "class C { #aPrivateNameThatIsLong = 1; #aPrivateNameThatIsLonger = 2; #é = 3; #x = 4; read() { const outer = this; return new class { #x = 5; read() { return [++outer.#aPrivateNameThatIsLong, outer.#aPrivateNameThatIsLonger, outer.#é, this.#x, #x in outer].join(); } }().read(); } } return new C().read();",
+                "2,2,3,5,false"
+            ),
+            (
+                "const r = []; class C { #m() {} get #g() { return 1; } set #s(v) {} static #f = 1; run(f) { try { f(this); r.push('ran'); } catch (e) { r.push(e.name); } } go() { this.run(o => o.#m = 1); this.run(o => o.#g = 1); this.run(o => o.#s); this.run(o => o.#g++); this.run(o => o.#f); this.run(() => null.#m); this.run(() => #m in 1); this.run(o => o.#s = o.#g); } } new C().go(); return r.join();",
+                "TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,ran"
+            ),
+            // The parts of a class run in order, with its name without a value until the end.
+            (
+                "const log = [], k = n => (log.push(n), n); let early; class C extends (log.push('h'), Object) { [k('a')]() {} static [k('b')] = log.push('field'); [k('c')] = log.push('own'); static { log.push(typeof C); } static get [(early = () => C, k('d'))]() { return 1; } } log.push(early() === C); new C; for (const f of [() => { class D extends D {} }, () => { class D { [D.a]() {} } }]) try { f(); } catch (e) { log.push(e.name); } return log.join();",
+                "h,a,b,c,d,field,function,true,own,ReferenceError,ReferenceError"
+            ),
+            // A class is strict in a function that is not, and only the class.
+            (
+                "const o = Object.freeze({a: 1}), r = []; for (let i = 0; i < 2; i++) { o.a = 2; try { (class { [(o.a = 3, 'k')]() {} }); } catch (e) { o.a = 4; r.push(e.name); } finally { o.a = 5; } try { (class extends (o.a = 3, Object) {}); } catch (e) { r.push(e.name); } o.a = 6; } return r.join() + o.a;",
+                "TypeError,TypeError,TypeError,TypeError1"
+            ),
+            // A class that fails leaves the names around it as they were.
+            (
+                "let x = 1, r = []; const fail = () => { throw 'e'; }; for (const f of [() => { x = class { [fail()]() {} }; }, () => { x = class extends fail() {}; }, () => { x = class { static a = fail(); }; }, () => { x = class { static { fail(); } }; }, () => { x = class { static #a = 1; static { this.#a = fail(); } }; }]) try { f(); } catch (e) { r.push(e + x); } return r.join();",
+                "e1,e1,e1,e1,e1"
+            ),
+            (
+                "let n = 1; const r = n + (class { static [n = 'z'] = 1; }).z + n; const f = (a, b, c) => a + new b().m() + c; return r + f(1, class { m() { return 2; } }, 3);",
+                "2z6"
+            ),
+            // Fields get their own values, define instead of assign, and stop at the first error.
+            (
+                "let n = 0; class P { set v(x) { n += 100; } } class C extends P { v = 1; a = []; b = -1; c; ['d'] = () => 1; #e = () => 2; e() { return this.#e.name; } } const x = new C, y = new C; class F { a = n++; b = (() => { throw 1; })(); c = n++; } try { new F; } catch {} return [x.v, x.a !== y.a, x.b, 'c' in x, x.d.name, x.e(), n].join();",
+                "1,true,-1,true,d,#e,1"
+            ),
+            // Names of classes and members.
+            (
+                "const A = class { static m() {} get g() { return 1; } static #p() {} static p() { return this.#p.name; } ['c' + 1]() {} static s = class {}; }, d = (o, k) => Object.getOwnPropertyDescriptor(o, k); return [A.name, A.m.name, d(A.prototype, 'g').get.name, A.p(), A.prototype.c1.name, A.s.name, (class {}).name === '', (class { static name = 'own'; }).name, Object.getOwnPropertyNames(class B { static z() {} })].join();",
+                "A,m,get g,#p,c1,s,true,own,length,name,prototype,z"
             ),
             // `call` and `apply` without arguments.
             (

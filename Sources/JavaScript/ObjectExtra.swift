@@ -9,7 +9,6 @@ final class JSObjectExtra {
     /// The values of `JSHostSlot` and the attributes of host exceptions, which scripts cannot reach
     /// through a private name.
     var hostSlots: [JSPrivateName: JSValue] = [:]
-    var privateElements: [JSPrivateName: JSProperty] = [:]
     var parameterScope: JSScope?
     var mappedParameters: [Int: String] = [:]
     var homeObject: JSObject?
@@ -22,7 +21,7 @@ final class JSObjectExtra {
     /// Whether releasing the record can release no script value.
     var holdsNoReferences: Bool {
         if case .object = primitive { return false }
-        return hostProperties == nil && hostState == nil && hostSlots.isEmpty && privateElements.isEmpty
+        return hostProperties == nil && hostState == nil && hostSlots.isEmpty
             && parameterScope == nil && homeObject == nil
     }
 
@@ -42,10 +41,6 @@ final class JSObjectExtra {
         if !hostSlots.isEmpty {
             hostSlots.claimStorage()
             for value in hostSlots.values { graph.visit(value) }
-        }
-        if !privateElements.isEmpty {
-            privateElements.claimStorage()
-            for property in privateElements.values { graph.visit(property) }
         }
         if let hostState, let record = hostState as? any JSReferenceHolder { graph.visit(record: record) }
     }
@@ -99,14 +94,6 @@ extension JSObject {
             if let extra { yield extra.mappedParameters } else { yield Dictionary() }
         }
         _modify { yield &ensureExtra().mappedParameters }
-    }
-
-    /// Private fields, methods and accessors. Methods are data properties that are not writable.
-    var privateElements: [JSPrivateName: JSProperty] {
-        _read {
-            if let extra { yield extra.privateElements } else { yield Dictionary() }
-        }
-        _modify { yield &ensureExtra().privateElements }
     }
 
     /// A value that the embedding application keeps for the object.

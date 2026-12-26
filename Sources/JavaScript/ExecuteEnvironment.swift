@@ -290,7 +290,7 @@ extension JSInterpreter {
 
 extension UnsafeMutablePointer<JSEnvironmentSite> {
     @inline(__always)
-    fileprivate var cache: UnsafeMutablePointer<JSEnvironmentCache> {
+    var cache: UnsafeMutablePointer<JSEnvironmentCache> {
         UnsafeMutableRawPointer(self).assumingMemoryBound(to: JSEnvironmentCache.self)
     }
 }

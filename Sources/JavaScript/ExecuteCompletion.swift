@@ -73,6 +73,8 @@ extension JSInterpreter {
                     if thrown == nil, let error { thrown = catchValue(for: error) }
                     // No handler runs for an error that a script cannot observe.
                     guard let thrown else { return abandon(frame) }
+                    // The error can have left an expression that is stricter than the function.
+                    state.pointee.strict = code.strict
                     // A call that failed can have left arguments above the registers.
                     let end = frame.pointee.registers + code.registerCount
                     let top = state.pointee.frameStack.top

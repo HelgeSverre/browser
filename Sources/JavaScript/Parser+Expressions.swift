@@ -249,7 +249,10 @@ extension JSParser {
             try privateNames.use(name)
             advance()
             advance()
-            return .privateIn(name, try recursing { try binary(minimumPrecedence: 9, allowIn: allowIn) })
+            return .privateIn(
+                JSIdentifier(privateName: name),
+                try recursing { try binary(minimumPrecedence: 9, allowIn: allowIn) }
+            )
         }
         return try unary()
     }
@@ -366,7 +369,8 @@ extension JSParser {
         if case .privateName(let name) = current.kind {
             try privateNames.use(name)
             advance()
-            return optional ? .optionalPrivateMember(object, name) : .privateMember(object, name)
+            let identifier = JSIdentifier(privateName: name)
+            return optional ? .optionalPrivateMember(object, identifier) : .privateMember(object, identifier)
         }
         let name = try propertyName()
         let key = JSExpression.literal(.string(name))

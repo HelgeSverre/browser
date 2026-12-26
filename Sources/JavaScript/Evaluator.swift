@@ -1331,7 +1331,8 @@ extension JSInterpreter {
             if JSInterpreter.isNullish(base) { throw JSOptionalChainExit() }
             return try privateGet(base, try privateName(name, in: scope))
         case .privateIn(let name, let object):
-            return try hasPrivate(name, in: evaluate(object, in: scope), scope: scope)
+            let value = try evaluate(object, in: scope)
+            return try hasPrivate(privateName(name, in: scope), in: value)
         default: preconditionFailure("expression classification changed")
         }
     }

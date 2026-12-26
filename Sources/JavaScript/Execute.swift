@@ -267,12 +267,27 @@ extension JSInterpreter {
         case .setElement:
             try setElement(frame, pc)
             length = 4
-        case .getPrivate, .setPrivate:
-            try accessPrivate(frame, pc)
+        case .getPrivate:
+            try getPrivate(frame, pc)
+            length = 4
+        case .setPrivate:
+            try setPrivate(frame, pc)
             length = 4
         case .hasPrivate:
             try hasPrivate(frame, pc)
             length = 4
+        case .beginClass:
+            try beginClass(frame, pc)
+            length = 4
+        case .classKey:
+            try classKey(frame, pc)
+            length = 4
+        case .finishClass:
+            try finishClass(frame, pc)
+            length = 5
+        case .setStrict:
+            strict = pc[1] != 0
+            length = 2
         case .getSuperBase:
             try getSuperBase(frame, pc)
             length = 2
@@ -503,6 +518,28 @@ private func runFrequentSlowly(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C,
                     return 4
                 }
             })
+    } catch {
+        target = interpreter._withUnsafeGuaranteedRef { $0.recover(from: error, frame(f), pc) }
+        if let target { next = target.pointee.instruction.unsafelyUnwrapped }
+    }
+    guard let target else { return }
+    resume(s, next, target)
+}
+
+/// The same for the instructions that use a private name, which all have the same length.
+@inline(never)
+private func runPrivateSlowly(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let interpreter = state(s).pointee.interpreter.unsafelyUnwrapped
+    var target: JSFramePointer? = frame(f)
+    var next = pc + 4
+    do {
+        try interpreter._withUnsafeGuaranteedRef { interpreter in
+            switch unsafeBitCast(UInt8(truncatingIfNeeded: pc.pointee), to: JSOpcode.self) {
+            case .getPrivate: try interpreter.getPrivate(frame(f), pc)
+            case .setPrivate: try interpreter.setPrivate(frame(f), pc)
+            default: try interpreter.hasPrivate(frame(f), pc)
+            }
+        }
     } catch {
         target = interpreter._withUnsafeGuaranteedRef { $0.recover(from: error, frame(f), pc) }
         if let target { next = target.pointee.instruction.unsafelyUnwrapped }
@@ -1463,6 +1500,50 @@ private func runSetNamed(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: 
     next(s, pc + 5, r, f, k, c, v, t)
 }
 
+/// The storage of the data that belongs to a private name, if the object has the shape of the last one.
+@_transparent
+private func privateStorage(
+    _ object: UnsafeMutablePointer<JSValue>,
+    _ place: JSRememberedSlot
+) -> UnsafeMutablePointer<JSValue>? {
+    object.shapeID == place.shape ? object.cachedStorage(at: place.slot) : nil
+}
+
+@inline(__always)
+private func runGetPrivate(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let object = pc.register(2, r)
+    let cache = pc.environmentCache(3, v)
+    guard object.isObject, let binding = cache.fixedBinding(from: frame(f)),
+        let source = privateStorage(object, cache.privatePlace(binding))
+    else { return runPrivateSlowly(s, pc, r, f, k, c, v, t) }
+    copy(UnsafePointer(source), to: pc.register(1, r), s, pc + 4, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runSetPrivate(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let object = pc.register(1, r)
+    let source = pc.register(3, r)
+    let cache = pc.environmentCache(2, v)
+    // A store of plain data over plain data counts no reference and registers nothing.
+    guard object.isObject, source.isPlain, let binding = cache.fixedBinding(from: frame(f)),
+        let target = privateStorage(object, cache.privateFieldPlace(binding)), target.isPlain
+    else { return runPrivateSlowly(s, pc, r, f, k, c, v, t) }
+    target.words.pointee = source.words.pointee
+    next(s, pc + 4, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runHasPrivate(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let object = pc.register(2, r)
+    let target = pc.register(1, r)
+    let cache = pc.environmentCache(3, v)
+    guard object.isObject, target.isPlain, let binding = cache.fixedBinding(from: frame(f)),
+        privateStorage(object, cache.privatePlace(binding)) != nil
+    else { return runPrivateSlowly(s, pc, r, f, k, c, v, t) }
+    target.setBoolean(true)
+    next(s, pc + 4, r, f, k, c, v, t)
+}
+
 private func runGetElement(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
     let object = pc.register(2, r)
     let key = pc.register(3, r)
@@ -1793,6 +1874,9 @@ private func handler(of opcode: JSOpcode) -> JSHandler {
     case .getNamed: runGetNamed
     case .getLength: runGetLength
     case .setNamed: runSetNamed
+    case .getPrivate: runGetPrivate
+    case .setPrivate: runSetPrivate
+    case .hasPrivate: runHasPrivate
     case .getElement: runGetElement
     case .setElement: runSetElement
     case .call: runCall
@@ -1851,7 +1935,7 @@ private func handler(of opcode: JSOpcode) -> JSHandler {
         .typeOf, .looselyEqual,
         .looselyNotEqual, .typeOfVariable, .decrementVariable, .postDecrementVariable, .hoistFunction,
         .deleteVariable, .getOuterThis, .getOuterNewTarget, .importMeta, .pushScope, .popScope, .copyScope,
-        .getPrivate, .setPrivate, .hasPrivate, .getSuperBase,
+        .beginClass, .classKey, .finishClass, .setStrict, .getSuperBase,
         .getSuperNamed, .getSuper, .setSuper, .deleteMember,
         .toPropertyKey, .newArray, .appendElements, .appendSpread, .appendHoles, .newObject,
         .newObjectFromPlan, .defineProperty, .defineComputedProperty, .newFunction, .newRegExp,

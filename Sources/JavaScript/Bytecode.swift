@@ -165,6 +165,16 @@ enum JSOpcode: UInt8, CaseIterable {
     case setPrivate
     /// `#name in object`.
     case hasPrivate
+    /// Makes the constructor and the prototype of a class, which take the first two registers of the
+    /// window. The first one has the superclass before, if the class extends one.
+    case beginClass
+    /// Converts the computed key of a member of a class. The count is 1 for a static one.
+    case classKey
+    /// Gives the class its members. Behind the constructor and the prototype the window has the computed
+    /// keys. The value is the constructor.
+    case finishClass
+    /// Whether assignments that fail throw, for an expression that is stricter than its function.
+    case setStrict
     /// Where the lookup of a `super` property starts: the prototype of the home object, which can be null.
     case getSuperBase
     // The object with the property and the receiver of a getter or setter are in two registers.
@@ -372,9 +382,13 @@ extension JSOpcode {
         case .setNamed: Format(.source, .name, .source, .writeCache)
         case .getElement, .deleteMember, .toPropertyKey: Format(.destination, .source, .source)
         case .setElement: Format(.source, .source, .source)
-        case .getPrivate: Format(.destination, .source, .constant)
-        case .setPrivate: Format(.source, .constant, .source)
-        case .hasPrivate: Format(.destination, .source, .constant)
+        case .getPrivate: Format(.destination, .source, .variable)
+        case .setPrivate: Format(.source, .variable, .source)
+        case .hasPrivate: Format(.destination, .source, .variable)
+        case .beginClass: Format(.window, .count, .expression)
+        case .classKey: Format(.destination, .source, .count)
+        case .finishClass: Format(.destination, .window, .count, .expression)
+        case .setStrict: Format(.count)
         case .getSuperBase: Format(.destination)
         case .getSuperNamed: Format(.destination, .source, .name, .source, .readCache)
         case .getSuper: Format(.destination, .source, .source, .source)
