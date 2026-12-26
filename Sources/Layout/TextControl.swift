@@ -321,17 +321,24 @@ final class TextControlGeometry {
         }
         wraps = multiline && node["wrap"]?.asciiLowercased != "off" && box["text-wrap-mode"] != "nowrap"
         let firstTop = multiline ? 0 : (size.height - height) / 2
+        let usePlaintext = multiline && !showsPlaceholder && Self.usesAutoDirection(for: box)
+        let direction = Self.resolvedDirection(
+            for: box,
+            rawText: Self.directionSourceText(for: box),
+            fallback: box["direction"]
+        )
         lines = Self.makeLines(
             display,
             cascade: box.fontCascade,
             spacing: box.spacing,
             lineHeight: height,
-            direction: box["direction"],
+            direction: direction,
             alignment: box["text-align"],
             textIndent: TextIndent(box, basis: size.width),
             width: size.width,
             firstTop: firstTop,
-            wraps: wraps
+            wraps: wraps,
+            plaintext: usePlaintext
         )
         // Leave room for the insertion caret after the final glyph.
         let width = lines.lazy.map { $0.indent + $0.advance }.max() ?? 0
@@ -347,17 +354,24 @@ final class TextControlGeometry {
     static func contentWidth(of box: Box) -> Double {
         let display = box.textControlContent.text
         guard !display.isEmpty else { return 0 }
+        let usePlaintext = box.node.tag == "textarea" && usesAutoDirection(for: box)
+        let direction = resolvedDirection(
+            for: box,
+            rawText: directionSourceText(for: box),
+            fallback: box["direction"]
+        )
         let lines = makeLines(
             display,
             cascade: box.fontCascade,
             spacing: box.spacing,
             lineHeight: box.textControlLineHeight,
-            direction: box["direction"],
+            direction: direction,
             alignment: "start",
             textIndent: nil,
             width: 0,
             firstTop: 0,
-            wraps: false
+            wraps: false,
+            plaintext: usePlaintext
         )
         let widest = lines.lazy.map(\.advance).max() ?? 0
         // Leave 1px for the insertion caret after the final glyph (matching TextControlGeometry).
@@ -369,19 +383,95 @@ final class TextControlGeometry {
         guard box.node.tag == "textarea" else { return lineH }
         let display = box.textControlContent.text
         let wraps = box.node["wrap"]?.asciiLowercased != "off" && box["text-wrap-mode"] != "nowrap"
+        let usePlaintext = usesAutoDirection(for: box)
+        let direction = resolvedDirection(
+            for: box,
+            rawText: directionSourceText(for: box),
+            fallback: box["direction"]
+        )
         let lines = makeLines(
             display,
             cascade: box.fontCascade,
             spacing: box.spacing,
             lineHeight: lineH,
-            direction: box["direction"],
+            direction: direction,
             alignment: "start",
             textIndent: TextIndent(box, basis: width),
             width: max(0, width),
             firstTop: 0,
-            wraps: wraps
+            wraps: wraps,
+            plaintext: usePlaintext
         )
         return lineH * Double(max(1, lines.count))
+    }
+
+    /// Returns true when the element has `dir="auto"` without an explicit author
+    /// inline `direction: ltr | rtl` override (HTML §10.3.2).
+    private static func usesAutoDirection(for box: Box) -> Bool {
+        let node = box.node
+        guard node["dir"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "auto" else {
+            return false
+        }
+        return !hasExplicitInlineDirection(node)
+    }
+
+    /// Uses the unmasked live control value so password fields resolve direction
+    /// from the real input rather than replacement bullets, falling back to
+    /// `placeholder` when the value is empty.
+    private static func directionSourceText(for box: Box) -> String {
+        let value = box.node.controlValue
+        if !value.isEmpty { return value }
+        return box.node["placeholder"] ?? ""
+    }
+
+    /// Resolves effective directionality for a text control under `dir="auto"`
+    /// using the first strong bidi character (UAX #9 P2/P3). `input[type=tel]`
+    /// stays `ltr` per HTML §10.3.2.
+    private static func resolvedDirection(for box: Box, rawText: String, fallback: String) -> String {
+        guard usesAutoDirection(for: box) else { return fallback }
+        if box.node.tag == "input",
+            box.node["type"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "tel"
+        {
+            return "ltr"
+        }
+        return firstStrongDirection(in: rawText) ?? "ltr"
+    }
+
+    private static func firstStrongDirection(in text: String) -> String? {
+        var isolateDepth = 0
+        for scalar in text.unicodeScalars {
+            switch Bidi.bidiClass(of: scalar) {
+            case .lri, .rli, .fsi:
+                isolateDepth += 1
+            case .pdi:
+                if isolateDepth > 0 { isolateDepth -= 1 }
+            case .l where isolateDepth == 0:
+                return "ltr"
+            case .r where isolateDepth == 0, .al where isolateDepth == 0:
+                return "rtl"
+            default:
+                continue
+            }
+        }
+        return nil
+    }
+
+    private static func hasExplicitInlineDirection(_ node: Node) -> Bool {
+        guard let style = node["style"], !style.isEmpty else { return false }
+        for declaration in style.split(separator: ";") {
+            guard let colon = declaration.firstIndex(of: ":") else { continue }
+            let name = declaration[..<colon].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard name == "direction" else { continue }
+            let rawValue = declaration[declaration.index(after: colon)...]
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            let value =
+                rawValue.hasSuffix("!important")
+                ? rawValue.dropLast(10).trimmingCharacters(in: .whitespacesAndNewlines)
+                : rawValue
+            if value == "ltr" || value == "rtl" { return true }
+        }
+        return false
     }
 
     private static func makeLines(
@@ -394,15 +484,16 @@ final class TextControlGeometry {
         textIndent: TextIndent?,
         width: Double,
         firstTop: Double,
-        wraps: Bool
+        wraps: Bool,
+        plaintext: Bool = false
     ) -> [Line] {
         var lines: [Line] = []
         var offset = 0
-        let rtl = direction == "rtl"
         let paragraphs = text.split(separator: "\n", omittingEmptySubsequences: false)
         for (paragraphIndex, paragraph) in (paragraphs.isEmpty ? [""] : paragraphs).enumerated() {
             let string = String(paragraph)
             let contents = string as NSString
+            let rtl = plaintext ? (firstStrongDirection(in: string) == "rtl") : (direction == "rtl")
             let attributed = NSMutableAttributedString(string: "")
             cascade.forEachRun(in: string) { text, font in
                 attributed.append(
@@ -746,12 +837,17 @@ final class TextControlGeometry {
         let placeholderLineHeight = placeholder.lineHeight
         let placeholderBaseline = placeholder.fontMetrics.baseline(lineHeight: placeholderLineHeight)
         let firstTop = multiline ? 0 : (contentSize.height - placeholderLineHeight) / 2
+        let placeholderDirection = Self.resolvedDirection(
+            for: box,
+            rawText: rawText,
+            fallback: placeholder.style["direction"] ?? ""
+        )
         let placeholderLines = Self.makeLines(
             transformed,
             cascade: placeholder.fontCascade,
             spacing: placeholder.spacing,
             lineHeight: placeholderLineHeight,
-            direction: placeholder.style["direction"] ?? "",
+            direction: placeholderDirection,
             alignment: placeholder.style["text-align"] ?? "",
             textIndent: TextIndent(box, basis: contentSize.width),
             width: contentSize.width,
