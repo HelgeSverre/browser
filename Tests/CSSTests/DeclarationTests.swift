@@ -1918,4 +1918,122 @@ struct DeclarationTests {
         )
         #expect(mixedDecl.value(for: "border-image") == "")
     }
+
+    @Test(
+        "vendor-prefixed compatibility properties parse, inherit, compute, and keep unknown names unsupported"
+    )
+    func vendorPrefixedCompatibilityProperties() {
+        // Supported WebKit/Blink compatibility properties.
+        #expect(StyleSheet.supports("-webkit-box-decoration-break: clone"))
+        #expect(StyleSheet.supports("-webkit-tap-highlight-color: red"))
+        #expect(StyleSheet.supports("-webkit-tap-highlight-color: transparent"))
+        #expect(StyleSheet.supports("-webkit-tap-highlight-color: currentcolor"))
+        #expect(StyleSheet.supports("-webkit-tap-highlight-color: rgba(10, 20, 30, 0.5)"))
+        #expect(StyleSheet.supports("-webkit-font-smoothing: auto"))
+        #expect(StyleSheet.supports("-webkit-font-smoothing: none"))
+        #expect(StyleSheet.supports("-webkit-font-smoothing: antialiased"))
+        #expect(StyleSheet.supports("-webkit-font-smoothing: subpixel-antialiased"))
+        #expect(CSSParser.normalizedValue("ANTIALIASED", for: "-webkit-font-smoothing") == "antialiased")
+        #expect(CSSParser.normalizedValue("RED", for: "-webkit-tap-highlight-color") == "red")
+
+        // Invalid values are rejected.
+        for invalid in ["", "bogus", "12px", "none", "red blue"] {
+            #expect(!StyleSheet.supports("-webkit-tap-highlight-color: \(invalid)"))
+        }
+        for invalid in ["", "bogus", "grayscale", "auto none"] {
+            #expect(!StyleSheet.supports("-webkit-font-smoothing: \(invalid)"))
+        }
+
+        // Unsupported legacy/Gecko-only prefixed names remain rejected.
+        for unsupported in [
+            "-webkit-text-decoration: underline",
+            "-webkit-hyphens: auto",
+            "-moz-osx-font-smoothing: grayscale",
+            "-webkit-unknown-property: value",
+        ] {
+            #expect(!StyleSheet.supports(unsupported))
+        }
+
+        // Diagnostics only report the unsupported names.
+        let source = """
+            .host {
+                -webkit-box-decoration-break: clone;
+                -webkit-tap-highlight-color: red;
+                -webkit-font-smoothing: antialiased;
+                -webkit-text-decoration: underline;
+                -webkit-hyphens: auto;
+                -moz-osx-font-smoothing: grayscale;
+                -webkit-unknown-property: 1;
+            }
+            """
+        var diagnostics: [String] = []
+        _ = StyleSheet.parseAuthorSheet(
+            source,
+            viewportWidth: 800,
+            unsupported: { name, _, _ in diagnostics.append(name) }
+        )
+        let sheet = StyleSheet(source, viewportWidth: 800)
+        #expect(
+            diagnostics == [
+                "-webkit-text-decoration",
+                "-webkit-hyphens",
+                "-moz-osx-font-smoothing",
+                "-webkit-unknown-property",
+            ]
+        )
+
+        // Computed values, initial values, inheritance, and fallback recovery.
+        let host = Node(tag: "div", attributes: ["class": "host"])
+        let plain = Node(tag: "div")
+        let hostStyle = sheet.style(for: host)
+        #expect(hostStyle["-webkit-tap-highlight-color"] == "red")
+        #expect(hostStyle["-webkit-font-smoothing"] == "antialiased")
+        #expect(hostStyle["-webkit-text-decoration"] == nil)
+        #expect(hostStyle["-webkit-hyphens"] == nil)
+        #expect(hostStyle["-moz-osx-font-smoothing"] == nil)
+
+        let childStyle = sheet.style(for: plain, inheriting: hostStyle)
+        #expect(childStyle["-webkit-tap-highlight-color"] == "red")
+        #expect(childStyle["-webkit-font-smoothing"] == "antialiased")
+
+        func resolved(_ style: ComputedStyle) -> CSSResolvedStyle {
+            CSSResolvedStyle(
+                style: style,
+                viewport: CGSize(width: 800, height: 600),
+                rootFontSize: { 16 },
+                box: nil
+            )
+        }
+        let initial = resolved(sheet.style(for: plain))
+        #expect(initial.value(for: "-webkit-tap-highlight-color") == "rgba(0, 0, 0, 0.18)")
+        #expect(initial.value(for: "-webkit-font-smoothing") == "auto")
+        let computed = resolved(hostStyle)
+        #expect(computed.value(for: "-webkit-tap-highlight-color") == "rgb(255, 0, 0)")
+        #expect(computed.value(for: "-webkit-font-smoothing") == "antialiased")
+
+        // Inline style keeps each property's own name and ignores invalid overrides.
+        let inline = StyleSheet.inlineStyle(
+            "-webkit-tap-highlight-color: blue; -webkit-tap-highlight-color: bogus; "
+                + "-webkit-font-smoothing: ANTIALIASED; -webkit-font-smoothing: grayscale; "
+                + "-webkit-text-decoration: underline; -webkit-hyphens: auto; "
+                + "-moz-osx-font-smoothing: grayscale"
+        )
+        #expect(inline.value(for: "-webkit-tap-highlight-color") == "blue")
+        #expect(inline.value(for: "-webkit-font-smoothing") == "antialiased")
+        #expect(inline.value(for: "-webkit-text-decoration") == "")
+        #expect(inline.value(for: "-webkit-hyphens") == "")
+        #expect(inline.value(for: "-moz-osx-font-smoothing") == "")
+        #expect(
+            inline.cssText
+                == "-webkit-tap-highlight-color: blue; -webkit-font-smoothing: antialiased;"
+        )
+
+        // currentcolor resolves against element color.
+        let currentSheet = StyleSheet(
+            ".ink { color: #008000; -webkit-tap-highlight-color: currentcolor; }",
+            viewportWidth: 800
+        )
+        let inkComputed = resolved(currentSheet.style(for: Node(tag: "div", attributes: ["class": "ink"])))
+        #expect(inkComputed.value(for: "-webkit-tap-highlight-color") == "rgb(0, 128, 0)")
+    }
 }

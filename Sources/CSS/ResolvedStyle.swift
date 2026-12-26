@@ -738,7 +738,7 @@ extension CSSResolvedStyle {
             table-layout text-decoration-skip-ink text-decoration-thickness text-rendering
             text-underline-offset text-underline-position text-wrap-style top touch-action user-select
             width will-change z-index background-size font-kerning font-optical-sizing
-            hyphenate-character hyphenate-limit-chars
+            hyphenate-character hyphenate-limit-chars -webkit-font-smoothing
             """
         )
         add(
@@ -837,7 +837,8 @@ extension CSSResolvedStyle {
             ("text-decoration-style", "solid"), ("text-emphasis-position", "over right"),
             ("-webkit-line-clamp", "none"), ("-webkit-box-orient", "horizontal"),
             ("-webkit-box-pack", "start"), ("-webkit-box-align", "stretch"), ("-webkit-box-flex", "0"),
-            ("-webkit-box-ordinal-group", "1"), ("text-justify", "auto"), ("text-orientation", "mixed"),
+            ("-webkit-box-ordinal-group", "1"), ("-webkit-tap-highlight-color", "rgba(0, 0, 0, 0.18)"),
+            ("text-justify", "auto"), ("text-orientation", "mixed"),
             ("text-overflow", "clip"),
             ("text-wrap-mode", "wrap"), ("transform-box", "view-box"), ("transform-style", "flat"),
             ("transition-property", "all"), ("vertical-align", "baseline"), ("vector-effect", "none"),

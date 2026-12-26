@@ -2233,6 +2233,7 @@ private func presentationDeclarations(_ node: Node) -> [Declaration] {
 
 let inheritedProperties = svgPaintProperties.union([
     "-webkit-text-fill-color", "-webkit-text-stroke-width", "-webkit-text-stroke-color",
+    "-webkit-font-smoothing", "-webkit-tap-highlight-color",
     "accent-color", "border-spacing", "caption-side", "color", "color-scheme", "cursor", "pointer-events",
     "direction",
     "empty-cells",
