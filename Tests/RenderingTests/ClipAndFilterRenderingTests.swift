@@ -1017,6 +1017,12 @@ struct ClipAndFilterRenderingTests {
                 <filter id="TurbNeg" x="0" y="0" width="100%" height="100%">
                   <feTurbulence type="turbulence" baseFrequency="-0.1" numOctaves="2" seed="1"/>
                 </filter>
+                <filter id="TurbFractalNeg" x="0" y="0" width="100%" height="100%">
+                  <feTurbulence type="fractalNoise" baseFrequency="-0.1" numOctaves="2" seed="1"/>
+                </filter>
+                <filter id="TurbExtreme" x="0" y="0" width="100%" height="100%">
+                  <feTurbulence type="turbulence" baseFrequency="1e20" numOctaves="1e30" seed="1"/>
+                </filter>
                 <filter id="TurbZeroOct" x="0" y="0" width="100%" height="100%">
                   <feTurbulence type="fractalNoise" baseFrequency="0.1" numOctaves="0" seed="1"/>
                 </filter>
@@ -1046,6 +1052,8 @@ struct ClipAndFilterRenderingTests {
             <div id="turbb"></div>
             <div id="fractal"></div>
             <div id="turbneg"></div>
+            <div id="turbfractalneg"></div>
+            <div id="turbextreme"></div>
             <div id="turbzero"></div>
             <div id="disppos"></div>
             <div id="dispneg"></div>
@@ -1063,6 +1071,8 @@ struct ClipAndFilterRenderingTests {
             #turbb { left: 28px; top: 28px; width: 20px; height: 20px; filter: url(#TurbB); }
             #fractal { left: 52px; top: 28px; width: 20px; height: 20px; filter: url(#Fractal); }
             #turbneg { left: 76px; top: 28px; width: 20px; height: 20px; filter: url(#TurbNeg); }
+            #turbfractalneg { left: 124px; top: 28px; width: 16px; height: 16px; filter: url(#TurbFractalNeg); }
+            #turbextreme { left: 142px; top: 28px; width: 14px; height: 14px; filter: url(#TurbExtreme); }
             #turbzero { left: 100px; top: 28px; width: 20px; height: 20px; filter: url(#TurbZeroOct); }
             #disppos { left: 16px; top: 60px; width: 10px; height: 10px; background: blue; filter: url(#DispPos); }
             #dispneg { left: 46px; top: 60px; width: 10px; height: 10px; background: blue; filter: url(#DispNeg); }
@@ -1118,8 +1128,11 @@ struct ClipAndFilterRenderingTests {
             }
             #expect(fractalSamples.count > 1)
 
-            // Negative baseFrequency renders safely as transparent (shows white background).
+            // Negative baseFrequency renders safely as transparent (shows white background) for both types.
             #expect(pixel(img, x: 86, y: 38) == white)
+            #expect(pixel(img, x: 132, y: 36) == white)
+            // Extreme baseFrequency and numOctaves do not trap.
+            #expect(pixel(img, x: 149, y: 35) == white)
 
             // fractalNoise with numOctaves=0 produces neutral 0.5 gray composited over white (~191).
             let zeroOct = pixel(img, x: 110, y: 38)

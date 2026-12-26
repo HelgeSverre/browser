@@ -332,21 +332,16 @@ func svgFilterGraph(
             let fy: Double
             if let first = freqs.first {
                 let second = freqs.count > 1 ? freqs[1] : first
-                if first < 0 || second < 0 {
-                    fx = 0
-                    fy = 0
-                } else {
-                    fx = first
-                    fy = second
-                }
+                fx = first
+                fy = second
             } else {
                 fx = 0
                 fy = 0
             }
             let numOctaves: Int
-            if let rawOctaves = parseSVGNumber(svgAttribute(child, "numOctaves")) {
-                // Clamp to avoid overflow; amplitudes decay by 2^-n so higher octaves vanish in float precision.
-                numOctaves = max(0, min(32, Int(rawOctaves.rounded(.towardZero))))
+            if let rawOctaves = parseSVGNumber(svgAttribute(child, "numOctaves")), rawOctaves.isFinite {
+                // Clamp in Double before Int conversion to avoid trapping on huge values; amplitudes decay by 2^-n.
+                numOctaves = Int(max(0, min(32, rawOctaves.rounded(.towardZero))))
             } else {
                 numOctaves = 1
             }

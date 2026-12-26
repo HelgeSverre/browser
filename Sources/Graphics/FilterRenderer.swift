@@ -1823,13 +1823,18 @@ private struct TurbulenceGenerator {
 
     func noise2(x: Double, y: Double, stitch: StitchInfo?) -> SIMD4<Double> {
         let tx = x + Double(Self.perlinN)
+        let ty = y + Double(Self.perlinN)
+        // Guard against Int64 conversion traps for extreme finite coordinates.
+        let maxCoord = Double(1 << 52)
+        guard tx.isFinite, ty.isFinite, abs(tx) < maxCoord, abs(ty) < maxCoord else {
+            return .zero
+        }
         let ix = Int64(floor(tx))
         var bx0 = ix
         var bx1 = bx0 + 1
         let rx0 = tx - Double(ix)
         let rx1 = rx0 - 1.0
 
-        let ty = y + Double(Self.perlinN)
         let iy = Int64(floor(ty))
         var by0 = iy
         var by1 = by0 + 1

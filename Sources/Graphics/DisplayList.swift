@@ -572,6 +572,7 @@ package struct SVGFilterGraph: Equatable, Sendable {
                     return intercept > 0
                 case .gamma(let amplitude, let exponent, let offset):
                     return offset > 0 || (exponent < 0 && amplitude > 0)
+                        || (exponent == 0 && amplitude + offset > 0)
                 case .table(let values), .discrete(let values):
                     return (values.first ?? 0) > 0
                 }
