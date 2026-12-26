@@ -57,7 +57,7 @@ extension Engine {
                     let parentBox = topLayer ? root : box
                     let parentContent = topLayer ? initial : content
 
-                    func place(option: AnchorRegistry.TryOption) -> CGRect {
+                    func place(option: AnchorRegistry.TryOption) -> (rect: CGRect, bounds: CGRect) {
                         let anchorLayout = anchors?.resolve(
                             to: child,
                             in: pageArea,
@@ -76,21 +76,31 @@ extension Engine {
                             content: parentContent,
                             overrides: anchorLayout
                         )
-                        return topLayer || child.isViewportFixed
+                        let rect =
+                            topLayer || child.isViewportFixed
                             ? child.frame
                             : child.positionedFrame(at: content.origin, parentSize: frame.size)
+                        return (rect, effectivePageArea)
                     }
 
                     func fits(_ rect: CGRect, in bounds: CGRect) -> Bool {
                         let epsilon = 0.01
+                        guard rect.minX.isFinite, rect.minY.isFinite, rect.maxX.isFinite, rect.maxY.isFinite,
+                            bounds.minX.isFinite, bounds.minY.isFinite, bounds.maxX.isFinite,
+                            bounds.maxY.isFinite
+                        else { return false }
                         return rect.minX >= bounds.minX - epsilon
                             && rect.minY >= bounds.minY - epsilon
                             && rect.maxX <= bounds.maxX + epsilon
                             && rect.maxY <= bounds.maxY + epsilon
                     }
 
+                    func fitsOption(_ attempt: (rect: CGRect, bounds: CGRect)) -> Bool {
+                        fits(attempt.rect, in: pageArea) && fits(attempt.rect, in: attempt.bounds)
+                    }
+
                     var placed = place(option: AnchorRegistry.TryOption())
-                    if let anchors, !fits(placed, in: pageArea) {
+                    if let anchors, !fitsOption(placed) {
                         let fallbacks = anchors.orderedTryFallbacks(
                             for: child,
                             in: pageArea,
@@ -99,7 +109,7 @@ extension Engine {
                         var matched = false
                         for option in fallbacks {
                             let candidate = place(option: option)
-                            if fits(candidate, in: pageArea) {
+                            if fitsOption(candidate) {
                                 placed = candidate
                                 matched = true
                                 break
@@ -109,7 +119,7 @@ extension Engine {
                             placed = place(option: AnchorRegistry.TryOption())
                         }
                     }
-                    anchors?.updatePositioned(child, borderBox: placed)
+                    anchors?.updatePositioned(child, borderBox: placed.rect)
                 }
                 if topLayer, let backdrop = child.backdrop {
                     position(backdrop, in: initial, parent: root, content: initial)

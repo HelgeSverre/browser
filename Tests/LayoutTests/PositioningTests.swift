@@ -1065,4 +1065,67 @@ struct PositioningTests {
             )
         )
     }
+
+    @Test("position-try-fallbacks and position-try shorthand evaluate <position-area> fallback options")
+    func positionTryAreaFallbacksAndShorthand() throws {
+        let page = Page(
+            """
+            <section style="position:relative;width:300px;height:200px">
+              <div id="a1" style="anchor-name:--a1;position:absolute;left:240px;top:150px;width:40px;height:30px"></div>
+              <div id="area-corner" style="position:absolute;position-anchor:--a1;position-area:bottom right;position-try-fallbacks:top right, bottom left, top left;width:50px;height:40px"></div>
+              <div id="area-mixed" style="position:absolute;position-anchor:--a1;position-area:bottom right;position-try-fallbacks:--missing, top right, --wide-left;width:50px;height:40px"></div>
+              <div id="area-revert" style="position:absolute;position-anchor:--a1;position-area:bottom right;position-try-fallbacks:top right, bottom right;width:50px;height:40px"></div>
+            </section>
+            <section style="position:relative;width:300px;height:200px">
+              <div id="a2" style="anchor-name:--a2;position:absolute;left:200px;top:150px;width:40px;height:30px"></div>
+              <div id="shorthand-authored" style="position:absolute;position-anchor:--a2;position-area:bottom;position-try:right, left;width:30px;height:40px"></div>
+              <div id="shorthand-ordered" style="position:absolute;position-anchor:--a2;position-area:bottom;position-try:most-width right, left;width:30px;height:40px"></div>
+              <div id="narrow-center" style="position:absolute;position-anchor:--a2;position-area:top center;position-try-fallbacks:top;width:80px;height:30px"></div>
+            </section>
+            <section style="position:relative;direction:rtl;width:300px;height:200px">
+              <div id="a3" style="anchor-name:--a3;position:absolute;left:20px;top:80px;width:40px;height:30px"></div>
+              <div id="rtl-area" style="position:absolute;position-anchor:--a3;position-area:inline-end;position-try:inline-start;width:50px;height:30px"></div>
+            </section>
+            """,
+            css: PositioningTests.css + """
+                @position-try --wide-left { position-area: left; width: 35px; }
+                """
+        )
+        let boxes = page.engine.clientBoxes(scroll: 0)
+        func rect(_ id: String) throws -> CGRect {
+            let node = try #require(page.document.descendants.first { $0["id"] == id })
+            return try #require(boxes[ObjectIdentifier(node)]?.rects.first)
+        }
+
+        // Skips overflowing `top right` and `bottom left` and picks `top left`.
+        let a1 = try rect("a1")
+        let corner = try rect("area-corner")
+        #expect(corner.maxX == a1.minX)
+        #expect(corner.maxY == a1.minY)
+
+        // Mixes missing `@position-try`, overflowing `<position-area>`, and valid `@position-try`.
+        let mixed = try rect("area-mixed")
+        #expect(mixed.maxX == a1.minX)
+        #expect(mixed.width == 35)
+
+        // Reverts to base placement when no `<position-area>` fallback fits.
+        let reverted = try rect("area-revert")
+        #expect(reverted.minX == a1.maxX)
+        #expect(reverted.minY == a1.maxY)
+
+        // `position-try` shorthand expands `position-try-order` + `<position-area>` fallbacks.
+        let a2 = try rect("a2")
+        #expect(try rect("shorthand-authored").minX == a2.maxX)
+        #expect(try rect("shorthand-ordered").maxX == a2.minX)
+
+        // Overflowing a narrow `top center` area falls back to full-width `top`.
+        let narrow = try rect("narrow-center")
+        #expect(narrow.maxY == a2.minY)
+        #expect(narrow.width == 80)
+
+        // RTL: `inline-end` (left of anchor, 20px wide) overflows, falling back to `inline-start` (right).
+        let a3 = try rect("a3")
+        let rtl = try rect("rtl-area")
+        #expect(rtl.minX == a3.maxX)
+    }
 }
