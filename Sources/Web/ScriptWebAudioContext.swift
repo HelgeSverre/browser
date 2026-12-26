@@ -532,9 +532,18 @@ final class ScriptOfflineAudioGraph: ScriptAudioGraph, @unchecked Sendable {
         fileprivate let graph: AudioGraph
     }
 
+    enum Outcome: Sendable {
+        case completed(Result)
+        case suspended(frame: Int, ended: [AudioGraph.NodeID], graph: AudioGraph)
+    }
+
     let channelCount: Int
     let length: Int
     private let isCancelled = Atomic(false)
+    private let renderLock = NSLock()
+    private var suspendFrames = Set<Int>()
+    private var savedChannels: [[Float]]?
+    private var lastRenderedFrame = -1
 
     init(channelCount: Int, length: Int, sampleRate: Double) {
         self.channelCount = channelCount
@@ -544,32 +553,62 @@ final class ScriptOfflineAudioGraph: ScriptAudioGraph, @unchecked Sendable {
 
     override func close() { isCancelled.store(true, ordering: .relaxed) }
 
-    /// Renders the graph as it is now. Later edits do not reach the result.
-    /// The completion runs on the rendering thread, and never after `close()`
-    /// was seen between two quanta.
-    func render(_ destination: AudioGraph.NodeID, completion: @escaping @Sendable (Result) -> Void) {
+    /// Schedules a suspension at a render-quantum-aligned frame.
+    /// Returns `false` if that frame is already scheduled or already rendered.
+    func scheduleSuspend(frame: Int) -> Bool {
+        renderLock.withLock {
+            if frame <= lastRenderedFrame || suspendFrames.contains(frame) { return false }
+            suspendFrames.insert(frame)
+            return true
+        }
+    }
+
+    /// Renders the graph from its current frame until completion or the next
+    /// scheduled suspend quantum. Later edits only reach the graph after a resume.
+    func render(_ destination: AudioGraph.NodeID, completion: @escaping @Sendable (Outcome) -> Void) {
         let snapshot = withGraph { $0 }
+        let initialChannels = renderLock.withLock { () -> [[Float]]? in
+            defer { savedChannels = nil }
+            return savedChannels
+        }
         DispatchQueue.global(qos: .userInitiated).async { [self] in
             var graph = snapshot
-            var channels = Array(repeating: [Float](repeating: 0, count: length), count: channelCount)
+            var channels =
+                initialChannels
+                ?? Array(repeating: [Float](repeating: 0, count: length), count: channelCount)
             var ended: [AudioGraph.NodeID] = []
             while graph.frame < length {
                 guard !isCancelled.load(ordering: .relaxed) else { return }
                 let start = graph.frame
+                let shouldSuspend = renderLock.withLock { () -> Bool in
+                    if suspendFrames.remove(start) != nil {
+                        savedChannels = channels
+                        lastRenderedFrame = start
+                        return true
+                    }
+                    return false
+                }
+                if shouldSuspend {
+                    completion(.suspended(frame: start, ended: ended, graph: graph))
+                    return
+                }
                 ended += graph.render()
                 let output = graph.output(of: destination)
-                guard output.isActive else { continue }
-                let count = min(AudioGraph.quantum, length - start)
-                for channel in channels.indices {
-                    channels[channel].replaceSubrange(
-                        start..<start + count,
-                        with: output.channel(channel).prefix(count)
-                    )
+                if output.isActive {
+                    let count = min(AudioGraph.quantum, length - start)
+                    for channel in channels.indices {
+                        channels[channel].replaceSubrange(
+                            start..<start + count,
+                            with: output.channel(channel).prefix(count)
+                        )
+                    }
                 }
+                renderLock.withLock { lastRenderedFrame = start }
             }
-            completion(Result(channels: channels, ended: ended, graph: graph))
+            completion(.completed(Result(channels: channels, ended: ended, graph: graph)))
         }
     }
 
     func adopt(_ result: Result) { withGraph { $0.adoptProgress(of: result.graph) } }
+    func adopt(progressFrom rendered: AudioGraph) { withGraph { $0.adoptProgress(of: rendered) } }
 }

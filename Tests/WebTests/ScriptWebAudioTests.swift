@@ -126,6 +126,74 @@ struct ScriptWebAudioTests {
         #expect(title == "128|true|1|closed|true|ended|true|InvalidStateError|true|true")
     }
 
+    @Test func offlineAudioContextSuspendAndResumeMutatesGraphMidRender() async throws {
+        let title = try await run(
+            """
+            const rate = 48000;
+            const context = new OfflineAudioContext(1, 512, rate);
+            const source = new ConstantSourceNode(context, { offset: 1 });
+            const gain = context.createGain();
+            gain.gain.value = 1;
+            source.connect(gain).connect(context.destination);
+            source.start();
+
+            // Invalid/out-of-range/duplicate suspend calls reject properly.
+            const resumeBeforeStart = await context.resume().catch(e => e.name);
+            const neg = await context.suspend(-0.1).catch(e => e.name);
+            const tooLate = await context.suspend(512 / rate).catch(e => e.name);
+            const nanErr = await context.suspend(NaN).catch(e => e.name);
+            const infErr = await context.suspend(Infinity).catch(e => e.name);
+
+            const s0 = context.suspend(0);
+            const s1 = context.suspend(128 / rate);
+            // 129/rate floors to the same quantum (128) as 128/rate.
+            const dupQuantum = await context.suspend(129 / rate).catch(e => e.name);
+
+            const log = [];
+            s0.then(() => {
+              log.push('s0:' + context.state + ':' + (context.currentTime === 0));
+              gain.gain.value = 0.5;
+              return context.resume();
+            });
+            s1.then(async () => {
+              log.push('s1:' + context.state + ':' + (context.currentTime === 128 / rate));
+              const past = await context.suspend(128 / rate).catch(e => e.name);
+              log.push('past:' + past);
+              // Schedule a second suspend at quantum 256 while paused at 128.
+              context.suspend(256 / rate).then(() => {
+                log.push('s2:' + (context.currentTime === 256 / rate));
+                gain.gain.value = 0.125;
+                return context.resume();
+              });
+              gain.gain.value = 0.25;
+              await context.resume();
+            });
+
+            const buffer = await context.startRendering();
+            const data = buffer.getChannelData(0);
+            const q0 = data.slice(0, 128).every(v => v === 0.5);
+            const q1 = data.slice(128, 256).every(v => v === 0.25);
+            const q2 = data.slice(256, 512).every(v => v === 0.125);
+            const afterClosedSuspend = await context.suspend(128 / rate).catch(e => e.name);
+            const afterClosedResume = await context.resume().catch(e => e.name);
+
+            document.title = [
+              resumeBeforeStart, neg, tooLate, nanErr, infErr, dupQuantum,
+              log.join(','), q0, q1, q2, context.state, afterClosedSuspend, afterClosedResume,
+            ].join('|');
+            """
+        )
+        #expect(
+            title
+                == [
+                    "InvalidStateError", "InvalidStateError", "InvalidStateError",
+                    "TypeError", "TypeError", "InvalidStateError",
+                    "s0:suspended:true,s1:suspended:true,past:InvalidStateError,s2:true",
+                    "true", "true", "true", "closed", "InvalidStateError", "InvalidStateError",
+                ].joined(separator: "|")
+        )
+    }
+
     @Test func mergerPlacesEachInputInItsOwnChannel() async throws {
         let title = try await run(
             """
