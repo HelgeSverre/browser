@@ -2155,6 +2155,46 @@ struct DeclarationTests {
         ).style(for: Node(tag: "div"))
         #expect(gutterStyle["scrollbar-gutter"] == "stable both-edges")
 
+        // scrollbar-color validation, serialization, and inheritance.
+        for (input, expected) in [
+            ("auto", "auto"),
+            ("AUTO", "auto"),
+            ("rebeccapurple green", "rebeccapurple green"),
+            ("#f00 #00ff00", "rgb(255, 0, 0) rgb(0, 255, 0)"),
+            ("rgb(1, 2, 3) rgba(4, 5, 6, 0.5)", "rgb(1, 2, 3) rgba(4, 5, 6, 0.5)"),
+            ("currentColor red", "currentcolor red"),
+            (
+                "light-dark(#111, #eee) light-dark(white, black)",
+                "light-dark(rgb(17, 17, 17), rgb(238, 238, 238)) light-dark(white, black)"
+            ),
+            ("CanvasText Canvas", "canvastext canvas"),
+        ] {
+            #expect(StyleSheet.supports("scrollbar-color: \(input)"), "scrollbar-color: \(input)")
+            #expect(CSSParser.normalizedValue(input, for: "scrollbar-color") == expected)
+        }
+        for invalid in [
+            "", "red", "currentcolor", "red green blue", "auto auto", "auto red", "red auto",
+            "red bogus", "rgb(1, 2) red", ") red blue", "rgb(1, 2, 3)rgb(4, 5, 6)",
+        ] {
+            #expect(!StyleSheet.supports("scrollbar-color: \(invalid)"), "scrollbar-color: \(invalid)")
+        }
+        let scrollbarSheet = StyleSheet(
+            """
+            div { scrollbar-color: #112233 #445566; scrollbar-color: red; }
+            .reset { scrollbar-color: auto; }
+            """,
+            viewportWidth: 800
+        )
+        let scrollbarParent = scrollbarSheet.style(for: Node(tag: "div"))
+        #expect(scrollbarParent["scrollbar-color"] == "#112233 #445566")
+        let scrollbarChild = scrollbarSheet.style(for: Node(tag: "span"), inheriting: scrollbarParent)
+        #expect(scrollbarChild["scrollbar-color"] == "#112233 #445566")
+        let scrollbarReset = scrollbarSheet.style(
+            for: Node(tag: "span", attributes: ["class": "reset"]),
+            inheriting: scrollbarParent
+        )
+        #expect(scrollbarReset["scrollbar-color"] == "auto")
+
         // Positive integer properties: orphans and widows.
         for property in ["orphans", "widows"] {
             for (input, expected) in [("1", "1"), ("2", "2"), ("+3", "3"), ("calc(2)", "calc(2)")] {

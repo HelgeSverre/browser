@@ -190,6 +190,40 @@ enum CSSComponentScanner {
         return values.map(String.init)
     }
 
+    static func splitTopLevelWhitespace(_ text: String) -> [String] {
+        var result: [String] = []
+        let bytes = text[...].utf8
+        var start: String.Index?
+        var index = bytes.startIndex
+        var state = State()
+        while index < bytes.endIndex {
+            let (top, byte) = state.consume(bytes, at: index)
+            if let close = state.commentEnd {
+                if state.blocks.isEmpty, state.quote == nil {
+                    if let s = start {
+                        result.append(String(text[s..<index]))
+                        start = nil
+                    }
+                }
+                if close == bytes.endIndex { break }
+                index = bytes.index(after: close)
+                state.commentEnd = nil
+                continue
+            }
+            if top, isCSSWhitespaceByte(byte) {
+                if let s = start {
+                    result.append(String(text[s..<index]))
+                    start = nil
+                }
+            } else if start == nil {
+                start = index
+            }
+            bytes.formIndex(after: &index)
+        }
+        if let s = start { result.append(String(text[s...])) }
+        return result
+    }
+
     private static func splitSlices(_ text: Substring, separator: UInt8, keepEmptyLast: Bool = false)
         -> [Substring]
     {
