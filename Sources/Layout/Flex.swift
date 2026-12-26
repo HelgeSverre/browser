@@ -152,6 +152,7 @@ extension Engine {
         let wrap = box["flex-wrap"].lowercased()
 
         for index in items.indices {
+            items[index].box.isInCollapsedTrack = false
             prepare(items[index].box, width: width)
             items[index].mainStartMargin = flexMargin(items[index].box, isColumn: isColumn, start: true)
             items[index].mainEndMargin = flexMargin(items[index].box, isColumn: isColumn, start: false)
@@ -246,9 +247,9 @@ extension Engine {
         var lines = makeFlexLines(items, availableMain: availableMain, gap: gap, shouldWrap: shouldWrap)
         // An auto-height column can run out of space at its max-height.
         // Flex within that limit without turning it into a percentage basis.
-        let naturalMain =
+        var naturalMain =
             mainIsDefinite ? availableMain : lines[0].occupiedMain(gap: gap, using: \.outerHypothetical)
-        let usedMain =
+        var usedMain =
             mainIsDefinite
             ? availableMain : max(heightLimits.lowerBound, min(naturalMain, heightLimits.upperBound))
         for lineIndex in lines.indices {
@@ -265,6 +266,66 @@ extension Engine {
                 containerWidth: width,
                 containerHeight: height
             )
+        }
+
+        // CSS Flexbox §4.4: collapsed flex items preserve their line's cross-size strut
+        // and then collapse to zero main size with no gap in a single bounded pass.
+        if items.contains(where: \.isCollapsed) {
+            let struts = lines.map { line in
+                line.items.reduce(0.0) { maximum, item in
+                    guard item.isCollapsed else { return maximum }
+                    return max(maximum, item.crossStartMargin + item.cross + item.crossEndMargin)
+                }
+            }
+            for item in items where item.isCollapsed {
+                item.box.frame = .zero
+                item.box.isInCollapsedTrack = true
+            }
+            let visibleItems = items.filter { !$0.isCollapsed }
+            if visibleItems.isEmpty {
+                lines = struts.compactMap { $0 > 0 ? FlexLine(items: [], cross: $0) : nil }
+                naturalMain = 0
+                usedMain =
+                    mainIsDefinite
+                    ? availableMain : max(heightLimits.lowerBound, min(0, heightLimits.upperBound))
+            } else {
+                var visibleLines = makeFlexLines(
+                    visibleItems,
+                    availableMain: availableMain,
+                    gap: gap,
+                    shouldWrap: shouldWrap
+                )
+                naturalMain =
+                    mainIsDefinite
+                    ? availableMain : visibleLines[0].occupiedMain(gap: gap, using: \.outerHypothetical)
+                usedMain =
+                    mainIsDefinite
+                    ? availableMain : max(heightLimits.lowerBound, min(naturalMain, heightLimits.upperBound))
+                for lineIndex in visibleLines.indices {
+                    if mainIsDefinite || usedMain != naturalMain {
+                        resolveFlexibleLengths(&visibleLines[lineIndex], availableMain: usedMain, gap: gap)
+                    } else {
+                        for itemIndex in visibleLines[lineIndex].items.indices {
+                            visibleLines[lineIndex].items[itemIndex].target =
+                                visibleLines[lineIndex].items[itemIndex].hypothetical
+                        }
+                    }
+                    layoutFlexItems(
+                        &visibleLines[lineIndex],
+                        isColumn: isColumn,
+                        containerWidth: width,
+                        containerHeight: height
+                    )
+                }
+                for (index, strut) in struts.enumerated() where strut > 0 {
+                    if index < visibleLines.count {
+                        visibleLines[index].cross = max(visibleLines[index].cross, strut)
+                    } else {
+                        visibleLines.append(FlexLine(items: [], cross: strut))
+                    }
+                }
+                lines = visibleLines
+            }
         }
 
         let crossGap = box.gap(vertical: !isColumn, basis: availableCross)
@@ -420,6 +481,10 @@ extension Engine {
 
         var outerHypothetical: Double { hypothetical + mainStartMargin + mainEndMargin }
         var outerTarget: Double { target + mainStartMargin + mainEndMargin }
+        var isCollapsed: Bool {
+            box.style["visibility"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                == "collapse"
+        }
     }
 
     fileprivate struct FlexLine {

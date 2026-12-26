@@ -1124,4 +1124,129 @@ struct FlexTests {
         // Column flex falls back `last baseline` to `end`.
         #expect(try frame("c1").maxX == 200)
     }
+
+    @Test("visibility: collapse collapses flex item main size while preserving line cross-size strut")
+    func visibilityCollapsePreservesCrossStrut() throws {
+        // Row: collapsed tall item frees main width & gap while keeping container height at 80px
+        // (unlike display: none which shrinks height, and visibility: hidden which keeps width).
+        let row = flexFixture(
+            container: "display:flex; width:200px; gap:10px; align-items:flex-start",
+            items: [
+                "flex:0 0 80px; height:80px; visibility:collapse; background:rgb(255,0,0)",
+                "flex:1 0 40px; height:20px; background:rgb(0,0,255)",
+            ]
+        )
+        let rowResult = LayoutEngine.render(
+            row.document,
+            css: row.css,
+            viewport: CGSize(width: 300, height: 200)
+        )
+        let rowContainer = frame(of: row.container, in: rowResult)
+        let collapsedItem = frame(of: row.items[0], in: rowResult)
+        let sibling = frame(of: row.items[1], in: rowResult)
+        #expect(collapsedItem.size == .zero)
+        #expect(sibling.minX - rowContainer.minX == 0)
+        #expect(sibling.width == 200)
+        #expect(rowContainer.height == 80)
+
+        // Collapsed item emits no paint commands for its red background.
+        let hasRedFill = rowResult.displayList.commands.contains { command in
+            if case .fill(_, let color, _) = command {
+                return color.x > 0.9 && color.y < 0.1 && color.z < 0.1
+            }
+            return false
+        }
+        #expect(!hasRedFill)
+
+        // A visibility: visible descendant inside a collapsed flex item is also removed from rendering.
+        let nestedDoc = HTMLParser.parse(
+            """
+            <!doctype html><div id="c"><div id="collapsed"><div id="inner"></div></div><div id="sib"></div></div>
+            """
+        )
+        let nestedResult = LayoutEngine.render(
+            nestedDoc,
+            css: """
+                body { margin: 0 }
+                #c { display: flex; width: 200px }
+                #collapsed { flex: 0 0 80px; height: 80px; visibility: collapse }
+                #inner { width: 40px; height: 40px; visibility: visible; background: rgb(255, 0, 0) }
+                #sib { flex: 1 0 40px; height: 20px; background: rgb(0, 0, 255) }
+                """,
+            viewport: CGSize(width: 300, height: 200)
+        )
+        let nestedHasRedFill = nestedResult.displayList.commands.contains { command in
+            if case .fill(_, let color, _) = command {
+                return color.x > 0.9 && color.y < 0.1 && color.z < 0.1
+            }
+            return false
+        }
+        #expect(!nestedHasRedFill)
+        let nestedContainer = try #require(nestedDoc.descendants.first { $0["id"] == "c" })
+        #expect(frame(of: nestedContainer, in: nestedResult).height == 80)
+
+        // Compare against display: none (shrinks height) and visibility: hidden (keeps width).
+        let noneRow = flexFixture(
+            container: "display:flex; width:200px; gap:10px; align-items:flex-start",
+            items: ["flex:0 0 80px; height:80px; display:none", "flex:1 0 40px; height:20px"]
+        )
+        let noneResult = LayoutEngine.render(
+            noneRow.document,
+            css: noneRow.css,
+            viewport: CGSize(width: 300, height: 200)
+        )
+        #expect(frame(of: noneRow.container, in: noneResult).height == 20)
+
+        let hiddenRow = flexFixture(
+            container: "display:flex; width:200px; gap:10px; align-items:flex-start",
+            items: ["flex:0 0 80px; height:80px; visibility:hidden", "flex:1 0 40px; height:20px"]
+        )
+        let hiddenResult = LayoutEngine.render(
+            hiddenRow.document,
+            css: hiddenRow.css,
+            viewport: CGSize(width: 300, height: 200)
+        )
+        let hiddenContainer = frame(of: hiddenRow.container, in: hiddenResult)
+        #expect(frame(of: hiddenRow.items[1], in: hiddenResult).minX - hiddenContainer.minX == 90)
+        #expect(hiddenContainer.height == 80)
+
+        // Column: wide collapsed item keeps cross width strut while collapsing height & gap.
+        let col = flexFixture(
+            container:
+                "display:flex; flex-direction:column; width:fit-content; gap:10px; align-items:flex-start",
+            items: ["width:120px; height:50px; visibility:collapse", "width:40px; height:20px"]
+        )
+        let colResult = LayoutEngine.render(
+            col.document,
+            css: col.css,
+            viewport: CGSize(width: 300, height: 200)
+        )
+        let colContainer = frame(of: col.container, in: colResult)
+        #expect(colContainer.width == 120)
+        #expect(frame(of: col.items[0], in: colResult).size == .zero)
+        #expect(frame(of: col.items[1], in: colResult).minY - colContainer.minY == 0)
+        #expect(colContainer.height == 20)
+
+        // Multi-line wrap + gap: collapsing an item pulls the next line up with no phantom gap
+        // while keeping the collapsed item's line cross-size strut.
+        let wrapped = flexFixture(
+            container: "display:flex; flex-wrap:wrap; width:200px; gap:10px; align-items:flex-start",
+            items: [
+                "flex:0 0 100px; height:60px; visibility:collapse",
+                "flex:0 0 80px; height:20px",
+                "flex:0 0 80px; height:20px",
+            ]
+        )
+        let wrappedResult = LayoutEngine.render(
+            wrapped.document,
+            css: wrapped.css,
+            viewport: CGSize(width: 300, height: 200)
+        )
+        let wrappedContainer = frame(of: wrapped.container, in: wrappedResult)
+        let second = frame(of: wrapped.items[1], in: wrappedResult)
+        let third = frame(of: wrapped.items[2], in: wrappedResult)
+        #expect(second.minX - wrappedContainer.minX == 0 && second.minY - wrappedContainer.minY == 0)
+        #expect(third.minX - wrappedContainer.minX == 90 && third.minY - wrappedContainer.minY == 0)
+        #expect(wrappedContainer.height == 60)
+    }
 }
