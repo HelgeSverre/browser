@@ -13,6 +13,7 @@ package struct NativeStackLimit {
 
     @inlinable @inline(__always) package var hasSpace: Bool {
         var marker: UInt8 = 0
-        return withUnsafePointer(to: &marker) { UInt(bitPattern: $0) > lowerBound }
+        // Nothing writes through the pointer. The protected form costs every caller a check of its frame.
+        return _withUnprotectedUnsafePointer(to: &marker) { UInt(bitPattern: $0) > lowerBound }
     }
 }

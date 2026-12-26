@@ -417,6 +417,24 @@ package struct SVGFilterGraph: Equatable, Sendable {
         case a
     }
 
+    package enum LightSource: Equatable, Sendable {
+        /// Distant light source with angles in degrees (Filter Effects 1 §15.15).
+        case distant(azimuth: Double, elevation: Double)
+        /// Point light source in `primitiveUnits` (Filter Effects 1 §15.19).
+        case point(x: Double, y: Double, z: Double)
+        /// Spot light source in `primitiveUnits`, with cone angle in degrees (Filter Effects 1 §15.20).
+        case spot(
+            x: Double,
+            y: Double,
+            z: Double,
+            pointsAtX: Double,
+            pointsAtY: Double,
+            pointsAtZ: Double,
+            specularExponent: Double,
+            limitingConeAngle: Double?
+        )
+    }
+
     package enum Primitive: Equatable, Sendable {
         case gaussianBlur(
             input: Input,
@@ -499,6 +517,25 @@ package struct SVGFilterGraph: Equatable, Sendable {
             subregion: Subregion?,
             result: String?
         )
+        case diffuseLighting(
+            input: Input,
+            surfaceScale: Double,
+            diffuseConstant: Double,
+            lightingColor: Color,
+            light: LightSource?,
+            subregion: Subregion?,
+            result: String?
+        )
+        case specularLighting(
+            input: Input,
+            surfaceScale: Double,
+            specularConstant: Double,
+            specularExponent: Double,
+            lightingColor: Color,
+            light: LightSource?,
+            subregion: Subregion?,
+            result: String?
+        )
     }
 
     package var regionUnits: Units
@@ -576,6 +613,10 @@ package struct SVGFilterGraph: Equatable, Sendable {
                 case .table(let values), .discrete(let values):
                     return (values.first ?? 0) > 0
                 }
+            case .diffuseLighting(_, _, _, _, let light, _, _):
+                return light != nil
+            case .specularLighting(_, _, let k, _, _, let light, _, _):
+                return light != nil && k > 0
             default:
                 return false
             }
@@ -621,6 +662,9 @@ package struct SVGFilterGraph: Equatable, Sendable {
                     padX += ceil(half * min(unitX, limit)) + 1
                     padY += ceil(half * min(unitY, limit)) + 1
                 }
+            case .diffuseLighting, .specularLighting:
+                padX += 1
+                padY += 1
             case .colorMatrix, .flood, .blend, .composite, .merge, .tile, .componentTransfer, .turbulence:
                 break
             }

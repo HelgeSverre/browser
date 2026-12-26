@@ -522,6 +522,60 @@ struct SVGPaintingTests {
         #expect((70..<76).contains { image.matches(1, $0, Self.blue) })
     }
 
+    @Test("SVG textPath supports side=right, method=stretch, and inline path attribute")
+    func textPathSideMethodAndInlinePath() throws {
+        // 1. Inline path attribute takes precedence over href (SVG 2 §11.8).
+        let inlineVsHref = """
+            <path id="ignored" d="M 0 10 L 100 10"/>
+            <text font-family="Helvetica" font-size="16" fill="red">\
+            <textPath href="#ignored" path="M 0 80 L 100 80" startOffset="10">H</textPath></text>
+            """
+        let inlineLayout = try layout(inlineVsHref)
+        let inlineChar = try #require(inlineLayout.characters.first)
+        #expect(inlineChar.isRendered)
+        #expect(abs(inlineChar.origin.y - 80) < 0.5)
+        #expect(abs(inlineChar.origin.x - 10) < 0.5)
+
+        // 2. side="right" traverses the path in reverse with tangent rotated by 180°.
+        let leftPath = """
+            <text font-family="Helvetica" font-size="16" fill="red">\
+            <textPath path="M 0 50 L 100 50" side="left" startOffset="10">H</textPath></text>
+            """
+        let rightPath = """
+            <text font-family="Helvetica" font-size="16" fill="red">\
+            <textPath path="M 0 50 L 100 50" side="right" startOffset="10">H</textPath></text>
+            """
+        let leftChar = try #require(try layout(leftPath).characters.first)
+        let rightChar = try #require(try layout(rightPath).characters.first)
+        #expect(abs(leftChar.rotation) < 0.1)
+        #expect(abs(rightChar.rotation - 180) < 0.1)
+        #expect(leftChar.origin.x < 20)
+        #expect(rightChar.origin.x > 80)
+
+        // Rendered ink appears on opposite sides of the y=50 baseline.
+        let leftInk = try raster(leftPath, size: CGSize(width: 100, height: 100)).ink
+        let rightInk = try raster(rightPath, size: CGSize(width: 100, height: 100)).ink
+        #expect(leftInk.midY < 50)
+        #expect(rightInk.midY > 50)
+
+        // 3. method="stretch" fits wide glyph endpoints along a curved path, reducing stretch factor on tight curves.
+        let alignCurve = """
+            <text font-family="Helvetica" font-size="30" fill="red">\
+            <textPath path="M 10 80 Q 50 0 90 80" method="align" startOffset="40%">W</textPath></text>
+            """
+        let stretchCurve = """
+            <text font-family="Helvetica" font-size="30" fill="red">\
+            <textPath path="M 10 80 Q 50 0 90 80" method="stretch" startOffset="40%">W</textPath></text>
+            """
+        let alignChar = try #require(try layout(alignCurve).characters.first)
+        let stretchChar = try #require(try layout(stretchCurve).characters.first)
+        #expect(abs(alignChar.stretch - 1.0) < 1e-6)
+        #expect(stretchChar.stretch < 0.99 && stretchChar.stretch > 0.3)
+        let alignRaster = try raster(alignCurve, size: CGSize(width: 100, height: 100))
+        let stretchRaster = try raster(stretchCurve, size: CGSize(width: 100, height: 100))
+        #expect(alignRaster.bytes != stretchRaster.bytes)
+    }
+
     @Test func filesUseTheirOwnStyleSheets() throws {
         let document = HTMLParser.parse(
             """
@@ -1663,6 +1717,86 @@ struct SVGPaintingTests {
         #expect(extremeAt2.matches(5, 15, Self.red))
     }
 
+    @Test("declarative SVG animations support calcMode=spline, keySplines, and repeatDur")
+    func declarativeAnimateSplineAndRepeatDur() throws {
+        // 1. Ease-in cubic-bezier(0.8, 0, 1, 1) moves far less than linear (x=40) at midpoint t=1s.
+        let splineIn = """
+            <rect x="0" y="0" width="10" height="10" fill="rgb(255, 0, 0)">
+              <animate attributeName="x" values="0; 80" keyTimes="0; 1"
+                       calcMode="spline" keySplines="0.8 0 1 1" dur="2s" fill="freeze"/>
+            </rect>
+            """
+        let midIn = try rasterAt(splineIn, time: 1.0)
+        // Cubic bezier(0.8, 0, 1, 1) at x=0.5 has y≈0.147 -> rect x≈11.8 (covers x=16, clear at x=40).
+        #expect(midIn.matches(16, 5, Self.red))
+        #expect(midIn.matches(40, 5, Self.clear))
+
+        // 2. Ease-out cubic-bezier(0, 0, 0.2, 1) moves far ahead of linear at midpoint t=1s.
+        let splineOut = """
+            <rect x="0" y="0" width="10" height="10" fill="rgb(0, 0, 255)">
+              <animate attributeName="x" values="0; 80" keyTimes="0; 1"
+                       calcMode="spline" keySplines="0 0 0.2 1" dur="2s" fill="freeze"/>
+            </rect>
+            """
+        let midOut = try rasterAt(splineOut, time: 1.0)
+        // At x=0.5, y≈0.85 -> rect x≈68 (covers x=72, clear at x=40).
+        #expect(midOut.matches(72, 5, Self.blue))
+        #expect(midOut.matches(40, 5, Self.clear))
+
+        // 3. Invalid keySplines (x outside [0, 1]) falls back safely to linear interpolation (x=40 at t=1s).
+        let badSpline = """
+            <rect x="0" y="0" width="10" height="10" fill="rgb(0, 255, 0)">
+              <animate attributeName="x" values="0; 80" keyTimes="0; 1"
+                       calcMode="spline" keySplines="1.5 0 0.5 1" dur="2s" fill="freeze"/>
+            </rect>
+            """
+        let fallbackMid = try rasterAt(badSpline, time: 1.0)
+        #expect(fallbackMid.matches(45, 5, Self.lime))
+
+        // 4. repeatDur without repeatCount repeats for full repeatDur (dur=2s, repeatDur=5s -> 2.5 cycles).
+        let repeatDurOnly = """
+            <rect x="0" y="0" width="10" height="10" fill="rgb(255, 0, 0)">
+              <animate attributeName="x" from="0" to="80" dur="2s" repeatDur="5s" fill="freeze"/>
+            </rect>
+            """
+        // At t=3s (cycle 1, progress 0.5): x=40. At t=5s (frozen at 2.5 cycles, progress 0.5): x=40.
+        #expect(try rasterAt(repeatDurOnly, time: 3.0).matches(45, 5, Self.red))
+        #expect(try rasterAt(repeatDurOnly, time: 8.0).matches(45, 5, Self.red))
+
+        // 5. repeatDur caps repeatCount and indefinite repeats, and end caps repeatDur.
+        let capped = """
+            <rect x="0" y="0" width="10" height="10" fill="rgb(0, 0, 255)">
+              <animate attributeName="x" from="0" to="80" dur="2s" repeatCount="5" repeatDur="3s" fill="freeze"/>
+            </rect>
+            """
+        #expect(try rasterAt(capped, time: 6.0).matches(45, 5, Self.blue))
+
+        let indefiniteDur = """
+            <rect x="0" y="0" width="10" height="10" fill="rgb(0, 255, 0)">
+              <animate attributeName="x" from="0" to="80" dur="2s" repeatDur="indefinite"/>
+            </rect>
+            """
+        #expect(try rasterAt(indefiniteDur, time: 9.0).matches(45, 5, Self.lime))
+
+        // 6. end attribute caps repeatDur earlier than repeatDur itself.
+        let endCapsRepeatDur = """
+            <rect x="0" y="0" width="10" height="10" fill="rgb(255, 0, 0)">
+              <animate attributeName="x" from="0" to="80" dur="2s" repeatDur="10s" end="1s" fill="freeze"/>
+            </rect>
+            """
+        #expect(try rasterAt(endCapsRepeatDur, time: 5.0).matches(45, 5, Self.red))
+
+        // 7. animateTransform and animateMotion both honor calcMode=spline + keySplines.
+        let splineMotion = """
+            <rect x="0" y="0" width="10" height="10" fill="rgb(0, 0, 255)">
+              <animateMotion path="M 0 0 L 80 0" dur="2s" calcMode="spline" keySplines="0.8 0 1 1" fill="freeze"/>
+            </rect>
+            """
+        let motionMid = try rasterAt(splineMotion, time: 1.0)
+        #expect(motionMid.matches(16, 5, Self.blue))
+        #expect(motionMid.matches(40, 5, Self.clear))
+    }
+
     @Test(
         "SVG animateMotion follows path, mpath, keyPoints, rotate, additive=sum, and ignores malformed paths"
     )
@@ -1870,5 +2004,98 @@ struct SVGPaintingTests {
         )
         #expect(defaultLine.matches(12, 26, Self.red))
         #expect(defaultLine.matches(12, 32, Self.clear))
+    }
+
+    @Test("SVG text honors text-decoration-style values (solid, double, dotted, dashed, wavy)")
+    func svgTextDecorationStyles() throws {
+        let box = CGSize(width: 140, height: 50)
+        func renderStyle(_ style: String, line: String = "underline", tag: String = "text") throws -> Raster {
+            let content =
+                tag == "tspan"
+                ? """
+                <text x="4" y="26" font-size="22" fill="rgb(0,0,255)">\
+                <tspan style="text-decoration: \(line) \(style); text-decoration-color: rgb(255,0,0); \
+                text-decoration-thickness: 2px; text-underline-offset: 4px">HHHHHH</tspan></text>
+                """
+                : """
+                <text x="4" y="26" font-size="22" fill="rgb(0,0,255)"
+                      style="text-decoration: \(line) \(style); text-decoration-color: rgb(255,0,0); \
+                      text-decoration-thickness: 2px; text-underline-offset: 4px">HHHHHH</text>
+                """
+            return try raster(content, size: box)
+        }
+
+        let styles = ["solid", "double", "dotted", "dashed", "wavy"]
+        var rasters: [String: Raster] = [:]
+        for style in styles {
+            rasters[style] = try renderStyle(style)
+        }
+
+        // All 5 styles produce pairwise distinct rendered output.
+        for i in styles.indices {
+            for j in (i + 1)..<styles.count {
+                let lhs = rasters[styles[i]]!.bytes
+                let rhs = rasters[styles[j]]!.bytes
+                #expect(lhs != rhs, "Expected \(styles[i]) and \(styles[j]) to differ")
+            }
+        }
+
+        func redColumns(in r: Raster, y: Int, xRange: Range<Int>) -> [Bool] {
+            xRange.map { x in r[x, y][0] > 180 && r[x, y][2] < 40 }
+        }
+        func transitions(_ flags: [Bool]) -> Int {
+            zip(flags, flags.dropFirst()).filter { $0 != $1 }.count
+        }
+        func redCount(in r: Raster, y: Int, xRange: Range<Int>) -> Int {
+            redColumns(in: r, y: y, xRange: xRange).filter { $0 }.count
+        }
+
+        let xRange = 6..<90
+
+        // Solid: continuous horizontal band at y=31.
+        let solidRow = redColumns(in: rasters["solid"]!, y: 31, xRange: xRange)
+        #expect(solidRow.allSatisfy { $0 })
+
+        // Double: two separate continuous bands (y=31 and y=34) with a clear gap between (y=32).
+        #expect(redColumns(in: rasters["double"]!, y: 31, xRange: xRange).allSatisfy { $0 })
+        #expect(redCount(in: rasters["double"]!, y: 32, xRange: xRange) == 0)
+        #expect(redColumns(in: rasters["double"]!, y: 34, xRange: xRange).allSatisfy { $0 })
+
+        // Dotted & dashed: alternating marks and gaps along y=31, with dotted having more transitions than dashed.
+        let dottedRow = redColumns(in: rasters["dotted"]!, y: 31, xRange: xRange)
+        let dashedRow = redColumns(in: rasters["dashed"]!, y: 31, xRange: xRange)
+        let dottedTrans = transitions(dottedRow)
+        let dashedTrans = transitions(dashedRow)
+        #expect(dottedTrans > dashedTrans)
+        #expect(dashedTrans >= 6)
+
+        // Wavy: spans multiple vertical rows beyond the flat solid band (y=30..31).
+        let wavy = rasters["wavy"]!
+        let wavyYRange = 30..<38
+        let coveredRows = wavyYRange.filter { redCount(in: wavy, y: $0, xRange: xRange) > 0 }
+        #expect(coveredRows.count >= 4)
+
+        // <tspan> also honors text-decoration-style and matches <text>.
+        let tspanDashed = try renderStyle("dashed", tag: "tspan")
+        #expect(tspanDashed.bytes == rasters["dashed"]!.bytes)
+
+        // Overline and line-through also support wavy/double without crashing and differ from solid.
+        #expect(
+            try renderStyle("double", line: "overline").bytes != renderStyle("solid", line: "overline").bytes
+        )
+        #expect(
+            try renderStyle("wavy", line: "line-through").bytes
+                != renderStyle("solid", line: "line-through").bytes
+        )
+
+        // Large coordinates where x + step == x in IEEE-754 Double must terminate cleanly.
+        let farText = try raster(
+            """
+            <text x="4e16" y="26" font-size="22"
+                  style="text-decoration: underline dotted; text-decoration-thickness: 2px">AAAA</text>
+            """,
+            size: box
+        )
+        #expect(farText.bytes.count == Int(box.width) * Int(box.height) * 4)
     }
 }

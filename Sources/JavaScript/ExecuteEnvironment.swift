@@ -1,0 +1,280 @@
+/// The instructions for names in environment records, as far as `JSInterpreter.execute` leaves them to
+/// other functions, and for the records themselves.
+extension JSInterpreter {
+    // MARK: Variables
+
+    @inline(__always)
+    private func variable(_ index: Int, _ frame: JSFramePointer, _ pc: UnsafePointer<Int32>)
+        -> UnsafeMutablePointer<JSEnvironmentSite>
+    {
+        bytecode(of: frame).variables.element(at: pc[index])
+    }
+
+    @inline(never)
+    func getVariable(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        _ = begin(frame, pc)
+        let variable = variable(2, frame, pc)
+        if let binding = variable.cache.binding(from: frame.pointee.scope, self) {
+            return register(1, frame, pc).store(binding.pointee.value)
+        }
+        if let value = variable.cache.globalValue(from: frame.pointee.scope, self) {
+            return register(1, frame, pc).store(value)
+        }
+        let value = try readIdentifier(variable.pointee.identifier, in: frame.pointee.environment)
+        register(1, frame, pc).store(value)
+    }
+
+    @inline(never)
+    func typeOfVariable(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        _ = begin(frame, pc)
+        let variable = variable(2, frame, pc)
+        let identifier = variable.pointee.identifier
+        let value: JSValue
+        if let binding = variable.cache.binding(from: frame.pointee.scope, self) {
+            value = binding.pointee.value
+        } else if let holder = try lookup(identifier, in: frame.pointee.environment) {
+            value = try readBinding(identifier, in: holder)
+        } else {
+            value = .undefined
+        }
+        register(1, frame, pc).store(.string(JSInterpreter.typeName(of: value)))
+    }
+
+    @inline(never)
+    func setVariable(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        _ = begin(frame, pc)
+        let variable = variable(1, frame, pc)
+        let holder = try resolve(variable, frame)
+        try write(register(2, frame, pc).pointee, to: variable, holder, frame)
+    }
+
+    /// Where an assignment found a name: null if the cache of the variable knows it, true if it is a data
+    /// property of the global object itself, the number of links to the record that has it, or undefined
+    /// without one. It holds no reference to the record.
+    ///
+    /// No record comes or goes between the instructions of one assignment.
+    private func resolve(_ variable: UnsafeMutablePointer<JSEnvironmentSite>, _ frame: JSFramePointer) throws
+        -> JSValue
+    {
+        if variable.cache.binding(from: frame.pointee.scope, self) != nil { return .null }
+        if variable.cache.refersToGlobalData(from: frame.pointee.scope, self) { return .boolean(true) }
+        guard let holder = try lookupRaw(variable.pointee.identifier, in: frame.pointee.environment) else {
+            return .undefined
+        }
+        var distance = 0
+        var current = frame.pointee.scope
+        while current != holder {
+            guard let parent = JSScope.record(of: current).parentRaw else { return .undefined }
+            current = parent
+            distance += 1
+        }
+        return .number(Double(distance))
+    }
+
+    /// The record of a result of `resolve`, or nil.
+    private func holder(
+        _ reference: JSValue,
+        _ variable: UnsafeMutablePointer<JSEnvironmentSite>,
+        _ frame: JSFramePointer
+    ) throws -> UnsafeMutableRawPointer? {
+        switch reference {
+        case .number(let distance):
+            var current = Optional(frame.pointee.scope)
+            for _ in 0..<Int(distance) { current = current.flatMap { JSScope.record(of: $0).parentRaw } }
+            return current
+        case .null: return try lookupRaw(variable.pointee.identifier, in: frame.pointee.environment)
+        case .boolean: return globalObjectScope.reference
+        default: return nil
+        }
+    }
+
+    private func read(
+        _ variable: UnsafeMutablePointer<JSEnvironmentSite>,
+        _ reference: JSValue,
+        _ frame: JSFramePointer
+    ) throws -> JSValue {
+        let identifier = variable.pointee.identifier
+        if case .null = reference, let binding = variable.cache.binding(from: frame.pointee.scope, self) {
+            return binding.pointee.value
+        }
+        // The property can be gone since the name was found, and then the record of the global object
+        // decides.
+        if case .boolean = reference, let value = variable.cache.globalValue(from: frame.pointee.scope, self)
+        {
+            return value
+        }
+        guard let holder = try holder(reference, variable, frame) else {
+            throw JSError.reference("'\(identifier.name)' is not defined")
+        }
+        return try readBindingForAssignment(identifier, in: JSScope.record(of: holder))
+    }
+
+    private func write(
+        _ value: JSValue,
+        to variable: UnsafeMutablePointer<JSEnvironmentSite>,
+        _ reference: JSValue,
+        _ frame: JSFramePointer
+    ) throws {
+        if case .null = reference, let binding = variable.cache.binding(from: frame.pointee.scope, self),
+            binding.pointee.mutable
+        {
+            binding.pointee.value = value
+            return
+        }
+        if case .boolean = reference, variable.cache.storeGlobal(value, from: frame.pointee.scope, self) {
+            return
+        }
+        let holder = try holder(reference, variable, frame)
+        try writeBinding(variable.pointee.identifier, value, inRaw: holder)
+    }
+
+    @inline(never)
+    func resolveVariable(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        _ = begin(frame, pc)
+        register(1, frame, pc).store(try resolve(variable(2, frame, pc), frame))
+    }
+
+    @inline(never)
+    func resolveAndGetVariable(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        _ = begin(frame, pc)
+        let variable = variable(3, frame, pc)
+        let reference = try resolve(variable, frame)
+        register(2, frame, pc).store(reference)
+        register(1, frame, pc).store(try read(variable, reference, frame))
+    }
+
+    @inline(never)
+    func setResolvedVariable(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        _ = begin(frame, pc)
+        let reference = register(2, frame, pc).pointee
+        try write(register(3, frame, pc).pointee, to: variable(1, frame, pc), reference, frame)
+    }
+
+    /// An instruction that adds or subtracts one.
+    @inline(never)
+    func updateVariable(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        let opcode = begin(frame, pc)
+        let variable = variable(2, frame, pc)
+        let keepsOld = opcode == .postIncrementVariable || opcode == .postDecrementVariable
+        let delta: Double = opcode == .incrementVariable || opcode == .postIncrementVariable ? 1 : -1
+        if let binding = variable.cache.binding(from: frame.pointee.scope, self), binding.pointee.mutable,
+            case .number(let old) = binding.pointee.value
+        {
+            binding.pointee.value = .number(old + delta)
+            return register(1, frame, pc).store(.number(keepsOld ? old : old + delta))
+        }
+        let reference = try resolve(variable, frame)
+        let (old, new) = try updated(try read(variable, reference, frame), by: delta)
+        try write(new, to: variable, reference, frame)
+        register(1, frame, pc).store(keepsOld ? old : new)
+    }
+
+    @inline(never)
+    func initializeVariable(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        let value = register(2, frame, pc).pointee
+        _ = frame.pointee.environment.withBinding(named: variable(1, frame, pc).pointee.identifier) {
+            $0.value = value
+            $0.flags = JSScope.Binding.Flags(
+                rawValue: $0.flags.rawValue | JSScope.Binding.Flags.initialized.rawValue
+            )
+        }
+    }
+
+    @inline(never)
+    func hoistFunction(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        let name = bytecode(of: frame).names[pc[1]].pointee.text.text
+        varScope(of: frame.pointee.environment).declare(name, register(2, frame, pc).pointee)
+    }
+
+    @inline(never)
+    func getOuterThis(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        _ = begin(frame, pc)
+        register(1, frame, pc).store(try thisValue(in: frame.pointee.environment))
+    }
+
+    @inline(never)
+    func evaluate(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        _ = begin(frame, pc)
+        let expression = bytecode(of: frame).expressions[pc[2]].pointee
+        register(1, frame, pc).store(try evaluate(expression, in: frame.pointee.environment))
+    }
+
+    // MARK: Records
+
+    // A frame holds one reference to its innermost record while `scopeDepth` is not zero. The record
+    // around the function belongs to the function.
+
+    /// Enters the record of a function that needs one.
+    @inline(never)
+    func enterEnvironment(_ frame: JSFramePointer, newTarget: JSObject?) {
+        guard let environment = bytecode(of: frame).environment else { return }
+        let scope = makeScope(environment.pointee.block, parent: frame.pointee.environment)
+        scope.isVarScope = true
+        scope.varScopeRaw = scope.reference
+        if environment.pointee.holdsReceiver {
+            scope.thisValue = frame.pointee.registers[JSBytecode.thisRegister]
+        }
+        if environment.pointee.holdsFunction {
+            if case .object(let function) = frame.pointee.registers[JSBytecode.functionRegister] {
+                scope.function = function
+            }
+            scope.newTarget = newTarget
+        }
+        enter(scope, frame)
+    }
+
+    @inline(__always)
+    private func enter(_ scope: JSScope, _ frame: JSFramePointer) {
+        // The new record holds the one around it.
+        if frame.pointee.scopeDepth > 0 { Unmanaged<JSScope>.fromOpaque(frame.pointee.scope).release() }
+        frame.pointee.scope = Unmanaged.passRetained(scope).toOpaque()
+        frame.pointee.scopeDepth += 1
+    }
+
+    @inline(never)
+    func pushScope(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        let block = bytecode(of: frame).blocks[pc[1]]
+        enter(makeScope(block.pointee, parent: frame.pointee.environment), frame)
+    }
+
+    @inline(never)
+    func popScope(_ frame: JSFramePointer) throws { leaveScope(frame) }
+
+    @inline(__always)
+    private func leaveScope(_ frame: JSFramePointer) {
+        let scope = Unmanaged<JSScope>.fromOpaque(frame.pointee.scope).takeRetainedValue()
+        frame.pointee.scopeDepth -= 1
+        // Closing the context empties the records of functions that still run.
+        let parent = scope.parent ?? globalObjectScope
+        frame.pointee.scope = parent.reference
+        if frame.pointee.scopeDepth > 0 { _ = Unmanaged.passRetained(parent) }
+        recycleScopeIfUnregistered(scope)
+    }
+
+    @inline(never)
+    func copyScope(_ frame: JSFramePointer) throws {
+        let scope = frame.pointee.environment
+        // Nothing else can reach a record that is not registered.
+        guard scope.registeredInRealm else { return }
+        frame.pointee.scope = Unmanaged.passRetained(copyBindings(of: scope)).toOpaque()
+        Unmanaged.passUnretained(scope).release()
+    }
+
+    /// Leaves the records of a function that ends, wherever it does.
+    @inline(never)
+    func leaveScopes(_ frame: JSFramePointer) {
+        while frame.pointee.scopeDepth > 0 { leaveScope(frame) }
+    }
+
+    /// Leaves the records that a function has entered since it had `depth` of them.
+    func leaveScopes(_ frame: JSFramePointer, downTo depth: Int32) {
+        while frame.pointee.scopeDepth > depth { leaveScope(frame) }
+    }
+}
+
+extension UnsafeMutablePointer<JSEnvironmentSite> {
+    @inline(__always)
+    fileprivate var cache: UnsafeMutablePointer<JSEnvironmentCache> {
+        UnsafeMutableRawPointer(self).assumingMemoryBound(to: JSEnvironmentCache.self)
+    }
+}

@@ -176,6 +176,26 @@ package struct FilePlace: Codable, Equatable, Sendable {
         }
     }
 
+    /// Resolves a user-typed absolute directory path against this place without exposing protocol URLs.
+    package func directoryURL(atPath rawPath: String) -> URL? {
+        switch location {
+        case .local:
+            let expanded = (rawPath as NSString).expandingTildeInPath
+            return URL(fileURLWithPath: expanded, isDirectory: true)
+        case .server(let address, _):
+            let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            var pathData = Data(trimmed.utf8)
+            if address.service != .sftp, pathData.first == UInt8(ascii: "/") {
+                // Keep leading slash as an absolute path on FTP when explicitly typed with `/`.
+            }
+            if !pathData.isEmpty, pathData.last != UInt8(ascii: "/") {
+                pathData.append(UInt8(ascii: "/"))
+            }
+            return address.url(of: pathData)
+        }
+    }
+
     /// Breadcrumb segments from root to `directoryURL`, each paired with its navigable directory URL.
     package func breadcrumbs(for directoryURL: URL) -> [(label: String, url: URL)] {
         switch location {

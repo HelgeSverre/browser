@@ -469,7 +469,10 @@ extension ScriptBridge {
                 return .boolean(canExecuteClipboardCommand())
             case "selectall":
                 return .boolean(true)
-            case "bold", "italic", "underline", "strikethrough", "undo", "redo":
+            case "bold", "italic", "underline", "strikethrough",
+                "subscript", "superscript", "removeformat",
+                "createlink", "unlink", "insertparagraph", "inserthtml",
+                "undo", "redo":
                 if case .host = activeEditingTarget() { return .boolean(true) }
                 return .boolean(false)
             case "insertlinebreak":
@@ -534,9 +537,12 @@ extension ScriptBridge {
 
     private static let supportedEditingCommands: Set<String> = [
         "copy", "cut", "selectall",
-        "inserttext", "insertlinebreak", "delete", "forwarddelete",
+        "inserttext", "insertlinebreak", "insertparagraph", "inserthtml",
+        "delete", "forwarddelete",
         "undo", "redo",
         "bold", "italic", "underline", "strikethrough",
+        "subscript", "superscript", "removeformat",
+        "createlink", "unlink",
     ]
 
     private enum ActiveEditingTarget {
@@ -591,12 +597,18 @@ extension ScriptBridge {
 
     private func executeEditingCommand(_ command: String, value: String) throws -> Bool {
         switch command {
-        case "inserttext", "insertlinebreak", "delete", "forwarddelete",
-            "undo", "redo", "bold", "italic", "underline", "strikethrough":
+        case "inserttext", "insertlinebreak", "insertparagraph", "inserthtml",
+            "delete", "forwarddelete",
+            "undo", "redo",
+            "bold", "italic", "underline", "strikethrough",
+            "subscript", "superscript", "removeformat",
+            "createlink", "unlink":
             let hostCommand: TextEditing.HostCommand
             switch command {
             case "inserttext": hostCommand = .insertText(value)
             case "insertlinebreak": hostCommand = .insertLineBreak
+            case "insertparagraph": hostCommand = .insertParagraph
+            case "inserthtml": hostCommand = .insertHTML(value)
             case "delete": hostCommand = .delete(backward: true)
             case "forwarddelete": hostCommand = .delete(backward: false)
             case "undo": hostCommand = .undo
@@ -605,6 +617,11 @@ extension ScriptBridge {
             case "italic": hostCommand = .format(.italic)
             case "underline": hostCommand = .format(.underline)
             case "strikethrough": hostCommand = .format(.strikethrough)
+            case "subscript": hostCommand = .format(.subscript)
+            case "superscript": hostCommand = .format(.superscript)
+            case "removeformat": hostCommand = .removeFormat
+            case "createlink": hostCommand = .createLink(value)
+            case "unlink": hostCommand = .unlink
             default: return false
             }
             guard let target = activeEditingTarget() else { return false }

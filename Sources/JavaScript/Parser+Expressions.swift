@@ -543,8 +543,10 @@ extension JSParser {
         }
         if name == "arguments" || name == "eval" {
             state.usesArguments = true
+        }
+        if name == "eval" {
+            state.usesDirectEval = true
             state.usesFunctionObject = true
-            if name == "eval" { state.usesDirectEval = true }
         }
         return identifierExpression(name)
     }

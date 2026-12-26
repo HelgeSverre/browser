@@ -56,6 +56,75 @@ import Web
         )
     }
 
+    @Test func counterStyleRuleExposesDescriptorsCSSOMTextAndMutation() async throws {
+        let results = try await run(
+            """
+            <style>
+              @counter-style boxed {
+                system: cyclic;
+                symbols: "A" "B";
+                negative: "(" ")";
+                prefix: "[";
+                suffix: "] ";
+                range: 1 10;
+                pad: 2 "0";
+                speak-as: numbers;
+                fallback: lower-alpha;
+              }
+            </style>
+            <script>
+              const sheet = document.styleSheets[0];
+              const rule = sheet.cssRules[0];
+              const initial = [
+                rule instanceof CSSCounterStyleRule,
+                rule.constructor.name,
+                rule.type,
+                rule.name,
+                rule.system,
+                rule.symbols,
+                rule.additiveSymbols,
+                rule.negative,
+                rule.prefix,
+                rule.suffix,
+                rule.range,
+                rule.pad,
+                rule.speakAs,
+                rule.fallback,
+                rule.cssText,
+              ].join(",");
+
+              // Valid setters update descriptors and cssText; invalid setters are ignored.
+              rule.name = "renamed";
+              rule.name = "none";
+              rule.prefix = '"<"';
+              rule.suffix = '"> "';
+              rule.pad = "invalid";
+              rule.range = "10 1";
+              rule.speakAs = "words";
+              const updated = [rule.name, rule.prefix, rule.suffix, rule.pad, rule.range, rule.speakAs].join(",");
+
+              // insertRule and deleteRule work with @counter-style.
+              const idx = sheet.insertRule('@counter-style add { system: additive; additive-symbols: 10 X, 1 I; }', 1);
+              const inserted = sheet.cssRules[idx];
+              const insertedInfo = [inserted instanceof CSSCounterStyleRule, inserted.name, inserted.additiveSymbols].join("~");
+              const countBefore = sheet.cssRules.length;
+              sheet.deleteRule(idx);
+              const countAfter = sheet.cssRules.length;
+
+              document.title = [initial, updated, insertedInfo, countBefore + "->" + countAfter].join(" | ");
+            </script>
+            """
+        )
+        #expect(
+            results == [
+                #"true,CSSCounterStyleRule,0,boxed,cyclic,"A" "B",,"(" ")","[","] ",1 10,2 "0",numbers,lower-alpha,@counter-style boxed { system: cyclic; symbols: "A" "B"; negative: "(" ")"; prefix: "["; suffix: "] "; range: 1 10; pad: 2 "0"; speak-as: numbers; fallback: lower-alpha; }"#,
+                #"renamed,"<","> ",2 "0",1 10,words"#,
+                "true~add~10 X, 1 I",
+                "2->1",
+            ]
+        )
+    }
+
     @Test func editingAGroupRuleReachesTheCascade() async throws {
         let results = try await run(
             """

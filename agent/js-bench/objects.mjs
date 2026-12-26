@@ -20,6 +20,7 @@ const values = {
     "`{a, b, c}`": "({a: i, b: i, c: i})",
     "`[i, i + 1]`": "[i, i + 1]",
     "closure": "() => outer",
+    "closure with its own scope": "make(i)",
     "literal with one method": "({m() { return 1; }})",
 };
 const engines = process.argv.slice(2).map((argument) => {
@@ -41,6 +42,7 @@ function script(source) {
 
 function instructions(engine, value) {
     const file = script(`(function (outer) {
+        const make = (value) => () => value;
         let last;
         for (let i = 0; i < ${created}; i++) last = ${value};
         return last;
@@ -57,6 +59,7 @@ function instructions(engine, value) {
 function bytes(engine, value) {
     const file = script(`globalThis.kept = (function (outer) {
         const list = [];
+        const make = (value) => () => value;
         for (let i = 0; i < ${kept}; i++) list.push(${value});
         return list;
     })(1);

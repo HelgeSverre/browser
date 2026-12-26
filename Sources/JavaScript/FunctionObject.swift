@@ -10,7 +10,9 @@ class JSFunction: JSObject {
     /// one reference, which a call need not count again because the function stays alive.
     private(set) final var nodeRef: Unmanaged<JSFunctionNode>?
     private(set) final var closureRef: Unmanaged<JSScope>?
-    fileprivate final let isNative: Bool
+    /// The code of `nodeRef`, once a call has found that nothing but the code decides how to run it.
+    final var code: Unmanaged<JSBytecode>?
+    final let isNative: Bool
     /// Only a native function has another value.
     final var forwarding = Forwarding.none
     /// The value of a lazy `length` property of a native function.
@@ -64,11 +66,21 @@ class JSFunction: JSObject {
     /// False once the function has given up its references.
     final var holdsTarget: Bool { nodeRef != nil || native?.callee.isReleased == false }
 
+    /// Releases the syntax and takes the closure, for the destruction of a function that a script
+    /// defines. The caller owns the reference to the closure.
+    final func takeClosure() -> Unmanaged<JSScope>? {
+        nodeRef?.release()
+        code = nil
+        defer { (nodeRef, closureRef) = (nil, nil) }
+        return closureRef
+    }
+
     /// What a function held. The references go away with this value.
     struct Target {
         fileprivate(set) var node: JSFunctionNode?
         fileprivate(set) var closure: JSScope?
         fileprivate(set) var callee = JSNativeFunction.Callee.released
+        fileprivate(set) var body: JSBuiltinBody?
         fileprivate(set) var boundArguments: [JSValue] = []
         fileprivate(set) var captures: (any JSReferenceHolder)?
     }
@@ -80,6 +92,7 @@ class JSFunction: JSObject {
         var target = Target(node: nodeRef?.takeRetainedValue(), closure: closureRef?.takeRetainedValue())
         nodeRef = nil
         closureRef = nil
+        code = nil
         native?.moveCallee(to: &target)
         return target
     }
@@ -88,8 +101,8 @@ class JSFunction: JSObject {
 /// A function that no script defines.
 final class JSNativeFunction: JSFunction {
     enum Callee {
-        /// An intrinsic. The last closure argument is the constructor that `new` was applied to.
-        case builtin(JSBuiltinBody, constructs: Bool, initialName: String)
+        /// An intrinsic, which has a `body`.
+        case builtin(constructs: Bool, initialName: String)
         /// The name of a function that the embedding application has installed.
         case host(String)
         case bound(JSObject, this: JSValue)
@@ -104,13 +117,17 @@ final class JSNativeFunction: JSFunction {
         /// The name in the source text of the function. Bound functions do not expose their target.
         var initialName: String {
             switch self {
-            case .builtin(_, _, let name), .host(let name): name
+            case .builtin(_, let name), .host(let name): name
             case .bound, .released: ""
             }
         }
     }
 
     private(set) var callee: Callee
+    /// What an intrinsic runs. The last closure argument is the constructor that `new` was applied to.
+    private(set) var body: JSBuiltinBody?
+    /// What an intrinsic runs in place of `body` for the calls that this takes.
+    var direct: JSDirectBody?
     /// The arguments that `bind` received after the receiver.
     private(set) var boundArguments: [JSValue]
     /// The script values a builtin function works with. Its closure reaches them through this
@@ -123,6 +140,7 @@ final class JSNativeFunction: JSFunction {
     /// - Parameter shapes: Those of the realm that the caller registers the function with.
     init(
         _ callee: Callee,
+        body: JSBuiltinBody? = nil,
         boundArguments: [JSValue] = [],
         captures: (any JSReferenceHolder)? = nil,
         length: Int?,
@@ -131,6 +149,7 @@ final class JSNativeFunction: JSFunction {
     ) {
         let lazyLength = length.flatMap(UInt16.init(exactly:))
         self.callee = callee
+        self.body = body
         self.boundArguments = boundArguments
         self.captures = captures
         let shape =
@@ -154,12 +173,12 @@ final class JSNativeFunction: JSFunction {
 
     /// A function defined through the public host API. It receives no `this` value.
     convenience init(hostFunction name: String, length: Int, body: @escaping ([JSValue]) throws -> JSValue) {
-        let callee = Callee.builtin(
-            { interpreter, _, arguments, _ in try interpreter.callHost(body, arguments: arguments) },
-            constructs: false,
-            initialName: name
+        self.init(
+            .builtin(constructs: false, initialName: name),
+            body: { interpreter, _, arguments, _ in try interpreter.callHost(body, arguments: arguments) },
+            length: length,
+            prototype: nil
         )
-        self.init(callee, length: length, prototype: nil)
         usesIntrinsicPrototype = true
     }
 
@@ -177,6 +196,10 @@ final class JSNativeFunction: JSFunction {
 
     fileprivate func moveCallee(to target: inout Target) {
         swap(&target.callee, &callee)
+        // `swap` would wrap the closures.
+        target.body = body
+        body = nil
+        direct = nil
         swap(&target.boundArguments, &boundArguments)
         swap(&target.captures, &captures)
     }
@@ -198,10 +221,31 @@ extension JSObject {
         return (node, closure)
     }
 
+    /// The code that a call or construction of a function enters at once, or nil if that takes a look at
+    /// the function.
+    @inline(__always)
+    var enteredCode: Unmanaged<JSBytecode>? { asFunction?.code }
+
+    /// The same, for `JSInterpreter.execute`.
+    @_transparent
+    var codeToEnter: Unmanaged<JSBytecode>? {
+        kind == .function ? unsafeDowncast(self, to: JSFunction.self).code : nil
+    }
+
+    /// The scope that a function with code was created in.
+    @_transparent
+    var closureToEnter: UnsafeMutableRawPointer {
+        unsafeDowncast(self, to: JSFunction.self).closureRef.unsafelyUnwrapped.toOpaque()
+    }
+
+    /// The body of an intrinsic for a call with its arguments in registers, for `JSInterpreter.execute`.
+    @_transparent
+    var directBody: JSDirectBody? {
+        guard kind == .function, unsafeDowncast(self, to: JSFunction.self).isNative else { return nil }
+        return unsafeDowncast(self, to: JSNativeFunction.self).direct
+    }
+
     /// The body of an intrinsic.
     @inline(__always)
-    var builtinBody: JSBuiltinBody? {
-        guard case .builtin(let body, _, _)? = asFunction?.native?.callee else { return nil }
-        return body
-    }
+    var builtinBody: JSBuiltinBody? { asFunction?.native?.body }
 }

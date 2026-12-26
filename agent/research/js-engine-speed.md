@@ -288,6 +288,31 @@ struct JSLiteralPlan {                                // fixed, distinct, non-in
 
 ## 2. #1657 Objects, functions, scopes, reference counting
 
+### 2.0 Finished code
+
+Steps 1 to 12 are done. Sections 2.1 to 2.3 keep the plan; where the code differs, this table is right.
+
+| Topic | Finished code | Reason |
+|---|---|---|
+| Native functions | `JSNativeFunction` is a final subclass of `JSFunction` with `callee`, `boundArguments` and `captures` in the object. `JSCallable` is gone | A record for each built-in made opening and closing a context slower. |
+| Function that a script defines | `nodeRef` and `closureRef` are unmanaged, with one count each | A call reads them without counting. |
+| Array length | In `JSDenseElements`, not in the object | Only arrays need it. |
+| Flags | `Flags` has its own `contains` and `set` | The generic calls of `OptionSet` made debug builds slow, and all test bundles are debug builds. |
+| Dates | `JSDate`, a subclass of `JSObject` with the time in it | A date needs no record and no registration. |
+| Registered objects | The flag `registered` is separate from the realm, which comes from the shape | An object has a realm before it is registered, and may never be registered. |
+| Lazy registration | It does not depend on the kind. An object registers when it first holds another one, gets an extra or builtin record, or is a native function. This only appends to the registry | Code that stores a value may hold computed positions, so storing must release nothing. Dead entries are dropped when an object is created. |
+| When a pass is due | One counter in quarters: 1 for each object, 4 for each registration | Equals registrations plus a quarter of allocations. |
+| Registry | `JSRegistry` in `Registry.swift`, raw storage with a recent window for objects and scopes. While it drops an entry it records which positions are empty | The end of a host object can start a pass or close the context at that point. |
+| Cycle graph | A holder is a reference, a region and a kind. The registries hand over their references for the pass and get back those of the survivors | No entry is counted twice. |
+| Closing a context | A closed realm registers nothing. A context that is closed during a pass is emptied after the pass | Nothing would empty its registry again, and an object keeps its realm. |
+| Values of a closed context | Arrays, patterns, dates and errors keep their length, pattern, time and class. An object that never held another one can keep its primitive properties. A script function that was never registered can still be called by another context that got it from the host; its scopes are empty, so it finds no outer or global name | Finding these objects would need the registry that step 9 saves. `JSContext` refuses calls into a closed context. |
+| Free lists | Buffers of up to 12 slots, at most 4,096 for each size and thread | More would pin the memory of a large graph. |
+| Scopes | `JSScope` (`Scope.swift`) is one object and one slot buffer from the free lists. `JSBindings` and the shared `JSBindingNames` are in `ScopeBindings.swift`. `Activation` holds the receiver, function and `new.target`, `Extra` what few scopes have | A slot buffer that is used again costs less than a second kind of variable-size object. |
+| Names in a scope | A name has a dense position in the shared list. A list with room for 8 names is searched from the start, a longer one has a hash index. The evaluator remembers the lists of functions and blocks | Most scopes are small, and comparing a few packed names costs less than a hash. |
+| Own name of a function expression | Decided when the first function of the expression is made, from `JSFunctionNames`, and final for that expression | The code remembers how far away a name is. Compiling needs the analysis anyway, so the parser does no extra work. |
+| Names in a parameter list | `JSNameAnalysis` visits them without the declarations of the body. If one names something that the body declares again, the function gets separate scopes | Otherwise the own name or an outer variable counts as unused. |
+| Kept objects of `WeakRef` | Cleared when no job is queued: at the end of the outermost call or of the microtask checkpoint | An object without references is no longer kept alive by the registry. |
+
 ### 2.1 Data structures
 
 ```swift
@@ -404,7 +429,8 @@ final class JSActivation { var thisValue: JSValue?; var function, newTarget: JSO
 
 ### 2.3 Invariants
 - `holdsObjects` is sticky and set before the first object is stored.
-- An object with a builtin or extra record is registered.
+- An object with a builtin or extra record is registered, unless its realm is closed.
+- Dropping a registry entry can run code of the host, which can register objects, start a pass or close the context. A loop over a registry must expect all three.
 - `extra`, `native` and `activation` are reported by their owner, not as shared holders.
 - Retain counts are read after all enrollment. No registry, window or local array still holds a holder then, except the one +1 of the graph.
 - Free lists are reached only through the current thread's heap. Registries change only on the script thread.
@@ -426,9 +452,300 @@ final class JSActivation { var thisValue: JSValue?; var function, newTarget: JSO
 | closure | 3,049 | 362 |
 | literal with one method | 9,618 | 773 |
 
+**Finished code**, same method and Mac:
+
+| Value | Instructions to create and drop one | Bytes that one keeps allocated |
+|---|---:|---:|
+| `{}` | 1,363 | 80 |
+| `{x: 1}` | 1,601 | 128 |
+| `{a, b, c}` | 1,758 | 160 |
+| `[i, i + 1]` | 2,962 | 160 |
+| closure | 1,739 | 112 |
+| closure with its own scope (10,672 and 1,013 before) | 4,666 | 267 |
+| literal with one method | 4,680 | 250 |
+
+Memory on a page with many host wrappers has not been measured.
+
 ---
 
 ## 3. #1658 Flat bytecode
+
+### 3.0 Finished code
+
+Steps 1 to 10 are done. Where the code differs from the sections below, this table is right. The tables of steps 4 to 8 describe those steps as they ended, when the tree compiler still ran beside the bytecode. The table of step 9 says what went with it, and the table of step 10 what was tuned after it. The table "After the review" says what a review of steps 5 to 10 changed, and the rows above it already say what the code does now.
+
+| Topic | Finished code | Reason |
+|---|---|---|
+| Shared parts | `ValueStorage.swift`, `Arithmetic.swift`, `ElementAccess.swift`, `EnvironmentCache.swift`. They take registers, objects, scopes and cache pointers, never a node or a frame | The tree compiler used them too, until step 9. |
+| `JSEnvironmentCache` | Holds the packed name itself, so a hit and a slot check read the cache only. The general lookup needs the `JSIdentifier` of the site, which stands behind the cache in `JSEnvironmentSite` | The name index of the plan would need a second table on every check. |
+| Instruction table | `JSOpcode.format` in `Bytecode.swift`: the operand kinds of each opcode and whether the next instruction can run. `JSBytecodeAssembler.emit` checks its arguments against it, and `defect` and `disassembly` walk it | A new opcode is one enum case and one line. A new operand kind is one case that the disassembler and verifier must handle to compile. |
+| Opcodes so far | Those of steps 4 to 8 | Others come with the step that runs them. |
+| Fixed length | Every opcode has a fixed number of words. Anything of variable length is a register window (first register, count) or an index into a pool of the code | The loop and the code generator advance by a constant. |
+| Flags in word 0 | Unused, and the verifier requires zero. A negated branch is an opcode of its own | The loop reads no second field to decide a branch. |
+| Back edges | Only `loop` jumps back, and it charges at least one step. All other jumps go forward | No code can run for ever without charging. |
+| `JSCode` | Superclass of `JSCompiledFunction` and `JSBytecode` with name, strictness and referrer. `JSFrame.code` has this type | `activeReferrer` and traces walk frames of both engines. |
+| Frame region | `enter` puts its `JSFrame` there too, so all frames are in one place. `JSFrame` has only the fields that the tree uses. Step 4 adds the others | Unused fields would cost the tree path stores on every call. |
+| Slots -2 and -1 | Bytecode always has both: they are the start of the call window. The tree has neither | The caller fills them anyway, so they cost a call nothing. |
+| Region growth | `JSStackRegion` opens its address space in steps (1 MiB for registers, 256 KiB for frames). `endActivation` gives back all but the first step, with `MADV_FREE_REUSABLE` | The one limit check of a call also finds out how much memory was used. |
+| Stack check | `enter` checks `NativeStackLimit.hasSpace`, which no longer makes its caller carry a stack protector | Calls execute no more instructions than before. |
+
+Step 4:
+
+| Topic | Finished code | Reason |
+|---|---|---|
+| Which engine runs a function | `node.compiled` is a `JSCode`. `compile` tries `JSBytecodeCompiler` first, and the tree compiler takes the function if that throws `unsupportedSyntax`. If the native stack is too short to compile, the call throws a RangeError and a later call tries again. `JS_BYTECODE=0` in the environment turns the bytecode compiler off | |
+| Supported so far | Every function except async functions, generators, derived constructors and functions with a direct `eval`, `with`, `using`, `for await` or a parameter list that needs records of its own (step 8). Expressions of steps 4 to 8 | #1659 removes the rest. |
+| Constant operands | A distance in bytes, as for registers | The loop adds it without a multiplication. |
+| `JSFrame.instruction` | The loop stores it only in the functions of `ExecuteSlowPaths.swift`, before anything that can throw, call or take a trace. `JSBytecode.sites` maps it to a source position | Number instructions store nothing in the frame. |
+| `JSValueWords` in `ValueStorage.swift` | The payload and tag of a `JSValue`, which the loop reads and writes directly. A tag that is not exactly the one of a number goes to the slow path, which looks at the value itself. A test checks the layout | Reading the enum costs one instruction more for each operand, and storing it became a call. |
+| `@_transparent` helpers | The helpers of the loop, `JSNumericOperation.apply` and `compare`, and `JSNumber.toInt32` | The optimizer stops inlining ordinary functions into one as long as `execute`, even with `@inline(__always)`. |
+| Out-of-line helpers that `throw` without need | The functions that release or copy a value | The loop would save the error register around the call in the common path. |
+| `toInt32` | The `fjcvtzs` instruction on arm64 | It does the whole conversion of the specification. |
+| Conditions of loops | Compiled twice, in front of the loop and at its end | One jump for each iteration. |
+| `++` and `--` with a result | `postIncrement` and `postDecrement` are opcodes | Three instructions otherwise. |
+| Plain values | A register that holds a number, a Boolean, null or undefined is overwritten in the loop. `JSValueWords.isPlain` tests all four with one addition | Names and temporaries start as undefined, so the first store into each one was a call. |
+| Chains | `||`, `&&`, `??`, `?:`, unary operators, assignments of names and conditions compile in loops, as `+` does, and so does the walk that finds the names. Members, calls and assignments of members followed after the review (below). Settled operands of equal operators in a row jump straight to the end of the row | Generated code has chains of thousands, and one native frame per link ran out of stack. |
+| Charges | The charge of a call and of a loop clear the frames of an older error when they leave the loop, as every other slow path does | The error of a step limit named functions that had returned. |
+
+The release assembly of `execute` has one jump table without a range check, no `swift_retain` or `swift_release`, and a native frame of 128 bytes. The debug build needs 10.7 KB, which matters where built-ins and getters call back. Common opcodes take 15 to 31 machine instructions on numbers, 6 of them for the dispatch: `add` 28, `addNumber` 24, `bitwiseAnd` 31, `move` 22, `increment` 16, `jumpIfNotLessNumber` 18, `loop` 15.
+
+Decision point: `js.sum` takes 0.53 of its earlier time. Scripts with nested loops, floats, remainders and bit operations take 0.50 to 0.56 of the cycles of the tree, and fewer than qjs and node without its compilers. A call of a function with one operator takes about 9% more cycles than in the tree.
+
+The benchmark `objects/property-writes` depends on where the native stack starts: one and the same binary took 909 or 1356 thousand cycles for a different length of its path. Compare shells with paths of equal length.
+
+Step 5:
+
+| Topic | Finished code | Reason |
+|---|---|---|
+| Slow paths | `ExecuteMembers.swift`. Each function stores the instruction, takes its operands from it and calls the function that the tree uses | |
+| Tables of the code | `JSCodeTables` collects names, properties, literal plans, functions and regular expressions while compiling, and `JSBytecode` owns them as plain memory (`JSCodeTable`). The operand is an index | The loop reads none of them. |
+| Caches | One read or write cache for each site, in two arrays of the code. The operand is a distance in bytes | The loop adds it without a multiplication. |
+| Hits in the loop | `getNamed` and `setNamed` compare the shape with the first entry of the cache, for properties of the object itself. `getLength` reads the length of an array. `getElement` and `setElement` handle a number key of a dense array. A store in the loop replaces plain data with plain data. Everything else is a call, properties of prototypes included | |
+| Canonical numbers | A fixed key such as `o['1']` compiles as an element with a constant key | Exotic objects answer it without a property, so no cache may hold it. |
+| Array literals | Up to 32 values at a time move from a window of registers into the array. Spreads and holes have instructions of their own | A long literal needs few registers. |
+| Object literals | With a `JSLiteralPlan`, all values move from a window into the slots at once. Otherwise each property is one instruction | |
+| Operands of members | Used in place, as for operators. The object and key are copied if a later part can assign their name | |
+| Key conversion | `toPropertyKey` runs once for `o[k] += 1` and for a computed key of a literal. It leaves numbers and strings alone | |
+| Function literals | `newFunction` closes over the environment of the frame. | |
+
+Step 6:
+
+| Topic | Finished code | Reason |
+|---|---|---|
+| Instructions | `getVariable`, `setVariable`, `initializeVariable`, `typeOfVariable`, four updates, `resolveVariable`, `resolveAndGetVariable` and `setResolvedVariable` for names. `pushScope`, `popScope` and `copyScope` for records. `hoistFunction`, `getOuterThis` and `evaluate`. The slow paths are in `ExecuteEnvironment.swift` | |
+| Sites | All uses of a name from the same innermost record share one `JSEnvironmentSite`, whose operand is a distance in bytes | They find the same binding, so one lookup serves all of them. |
+| Names of the function itself | The compiler fills the cache with the distance and slot, because it lays out these records | The first use needs no lookup, and an `initializeVariable` can find a binding without a value. |
+| Hits in the loop | A binding in a fixed slot, whatever the distance. Global names and all others are a call | |
+| Resolved references | A register holds null (the cache finds the name), the number of links to the record, or undefined (no such name) | It needs no reference count and stays right if the frame is suspended. |
+| When a reference is resolved first | Only for a name from outside of the function, and only if the value can run code | No code can add or remove a name of the function's own records. |
+| `scopeDepth` | Counts the record of the function too. `enter` leaves all remaining records, after a return and after an error | One place releases them. |
+| Record of a function | `JSBytecode.environment`. It holds `this` only if a closure or evaluated syntax reads it, and the function object only if the function uses `super` or `new.target` | A record without them needs no second object. |
+| Leaving blocks | `break` and `continue` pop the records entered since their target. The verifier checks that all ways to an instruction have entered equally many | |
+| `copyScope` | Does nothing if no closure holds the record | Nothing can tell the copy from the original. |
+| Evaluated syntax | `evaluate` runs the expressions that `staysEvaluated` lists, and class declarations, in the current record | Their names are all in records. |
+
+The release build of `execute` still has a native frame of 128 bytes and calls no reference counting. The debug build needs 12.5 KB. Reads and writes of captured names in loops take 0.35 to 0.6 of the instructions of the tree, and a loop whose names a closure can capture takes a quarter if none is created. Calls of small functions still took about 10% more instructions than in the tree, until step 7.
+
+Step 7:
+
+| Topic | Finished code | Reason |
+|---|---|---|
+| Where | `ExecuteCalls.swift` has how a function is entered and left, the call instructions and `run`, which is `runCode` of the plan | |
+| Window | `[function][this][arguments]`, and register 0 of the callee is the first argument. All registers below `frameStack.top` are initialized. A frame notes where its caller's registers ended (`callerTop`) | Arguments never move. A callee may overlap registers that its caller has used, which it sets to undefined. |
+| Outer catch | `run` pushes a frame marked `isEntry`, calls `execute` and catches around it. On an error it notes the trace, unwinds to the frame of its caller and throws again | Step 8 finds the handlers of functions before the error gets here. |
+| `execute` | Takes a frame and returns nothing: the result is in the register that the frame names. After every call and return it reads the frame, the registers and the tables again | The native frame of the release build is still 128 bytes. |
+| Instructions | `call`, `callMethod`, `callWithSpread`, `applyElements`, `applyElementsTo` (for `Reflect.apply`), `construct`, `constructWithSpread`, `matchPattern`, `evaluateCallee`. Every instruction that can enter a function has four words (`JSBytecode.callLength`) | `leave` moves the caller to the next instruction without reading its opcode. |
+| Plain entry | A `JSBytecode` knows when a call has only to fill registers: no record, no `arguments`, and strict or without `this`. `pushFrame` does that, and `prepareFrame` does the rest out of line | The common call has one test for all of it. |
+| Function to code | `JSFunction.code` holds the bytecode after the first call | A call reads one field instead of function, syntax and compiled code. |
+| Steps | The charge of the call and that of the function are one | Totals are the same as in the tree, except that `o.f?.()` and `match` with a literal pattern take one or two steps less. |
+| Forwarded calls | A bound function, `call`, `apply` and `Reflect.apply` turn their window into that of the function they call. `f.apply(this, [a, b])` and `Reflect.apply(f, this, [a, b])` with the intrinsic functions make no array, and the elements of any other dense array go straight into the window. The window moves up by one register for `call` and `apply`, whose first argument becomes the receiver. Without an argument the function moves down by one instead | No native frame, and no list where the window can move. A receiver above the registers of the caller would stay there after the call, where nothing ends it. |
+| Built-ins | Get their arguments in a pooled list, as before. `JSNativeFunction.body` is a field of its own, because reading it out of `Callee` copied the whole case. `array.push` of one value and `Math.max` of numbers need no list | |
+| Callbacks | `callBack` calls a function from native code through a window, without a list. The iteration methods of arrays, `reduce` and `sort` use it, and read elements of dense arrays directly | These calls took most of their time to build lists. |
+| `arguments` | The object is made from the window before the parameters are cleared. The shape for each small count is remembered, so all properties are stored at once | Defining each property took over 80% of such a call. |
+| Derived constructors | Still run in the evaluator, and `super()` with them. A bytecode function constructs them through `construct` | They belong to #1659 (4.3). |
+| `super.m()` and tagged templates | `evaluateCallee` asks the evaluator for the function and its receiver, and the call itself is an instruction | |
+| Traces | A `JSTrace` holds one `JSCodeSites` and one instruction index for each function. The `stack` of an error is a lazy property (`JSErrorStack`), and its text is made on the first read | With a trace, runaway recursion took 180 ms and made a text of 12.5 MB. Now it takes 36 ms. `new Error()` below 100 calls takes 10 µs instead of 146 µs. |
+| `ExecutionState.sourceDepth` | Not next to `frame` | A frame stores both next to each other. The compiler read them with one load, which had to wait for the store of `frame` before it. |
+| Private names | Looked up by the string of the code, without a conversion to `String` | |
+| Typed arrays | `getElement` and `setElement` read and write numbers without taking a reference to the object | The general way copied each operand, which made these loops slower than in the tree. |
+| Calls from the tree | A small function that the tree calls cost about 225 instructions more than when it ran in the tree itself, and costs about 170 now | Functions with `switch` or `try` that call small functions in a loop are slower than before until step 8 compiles them. |
+
+Step 7, the loop after a check of why calls were slower than in the tree. It replaces what the rows above and the steps before say about `execute`, its jump table and its native frame:
+
+| Topic | Finished code | Reason |
+|---|---|---|
+| Cause, part 1 | The call and the return were long: a call of a function with one operator took 420 machine instructions, 129 of them in `call`, 135 in `leave` and its release, and 54 to copy the function into the window with counted references | Instruction counts were below the tree, so only cycles showed it. |
+| Cause, part 2 | The `switch` loop had one indirect jump for all instructions, which the processor predicts badly as soon as different instructions follow each other. Kernels with the same count of machine instructions: 16 moves of one kind 239 M cycles, two kinds in turn 316 M, four 379 M, eight 414 M, sixteen 447 M. A toy interpreter in Swift takes 1.8 cycles for each instruction with one or two kinds, 4.0 with four and 4.8 with sixteen, and 1.75 for any mix when every instruction ends in its own jump | The compiler keeps one jump for a `switch` on arm64, whatever the options for duplicating the tail (`-tail-dup-pred-size`, `-tail-dup-succ-size`, `-tail-dup-indirect-size`). |
+| Cause, part 3 | A return in a recursion is mispredicted, about 13 cycles each | Inherent while one loop runs all functions. It stays. |
+| Dispatch | One function for each instruction (`run…` in `Execute.swift`). It ends by calling the function of the next instruction through `jsHandlers`, which the optimizer turns into a jump. `execute` only starts the chain | Each instruction has its own indirect jump. |
+| Signature | `JSHandler` is `@convention(c)` and takes eight pointers: state, instruction, registers, frame, constants, read caches, variable caches, table | They stay in registers from one instruction to the next. Swift 6 rejects references to thin Swift functions. |
+| No calls in a handler | A handler that makes a call that returns gets a native frame on every path. Everything that needs a call is in a function of its own that the handler jumps to: `runSlowly` (any instruction, through `perform`, which holds the old `switch` with the general functions), `runFrequentSlowly`, `runCallSlowly`, `runCopy`, `runClearingTarget`, `runClearingWindow`, `runGetLengthOver`, `runLeaving`. They read the frame again and jump on (`resume`) | The common handlers have no prologue: `add` 27 machine instructions, `addNumber` 23, `move` 23, `increment` 14, `jumpIfNotLessNumber` 19, `loop` 14, `return` 57, `call` 122. |
+| No `throws` in a handler | An error goes to `ExecutionState.failure` and the chain ends. `execute` throws it | A throwing function cannot be left with a jump. |
+| Handlers that convert to an integer | Not inlined into the C entry point | There the compiler calls the conversion instead of using its instruction, which makes a frame. |
+| Merged functions | The slow functions that differ only in the function they call are one function with a `switch` | The linker merged them into one with a pointer parameter, and the call through it was no jump: a loop of built-in calls ended in a RangeError. |
+| Check | `agent/js-tail-calls [<binary>]` lists every call from a handler that is no jump in a release build, and fails if there is one. If one is missed, the periodic check of the native stack in the loop charge ends the script with a RangeError | |
+| Debug builds | No jumps there: a handler stores where to go on in `ExecutionState.resume` and returns, and `execute` loops. Debug frames: `execute` 640 bytes, `perform` 1.7 KB, `runSlowly` 256 bytes | The frame of the old `execute` was 13.8 KB. |
+| Entering | `runCall` and `runCallMethod` enter a function with a plain entry themselves: one test of the code, the depth and the region, then stores into the frame in place (`JSFrame.start`), with no reference counted. The register for the value of the call is not touched before the function returns | It can be the register of a name, which keeps its value if the function throws. |
+| Leaving | `runReturn` moves the value as plain memory when no register of the function holds a string or an object. `runLeaving` ends the others, also for a function that the tree or a built-in has started | |
+| Function and receiver | Stay in the window after a call, also after a call of a built-in. A copy of a value onto itself does nothing (`JSValueWords.isSame`) | A loop that calls the same function or method counts no reference for it. |
+| Verifier | The register for the value of a call lies below the arguments | The function may use the registers of the arguments. |
+| A register that changes kind | An instruction that computes a number or a Boolean into a register with a string or an object jumps to `runClearingTarget` and runs again. `getLength` into the register of its array has `runGetLengthOver` | The general path for these was up to 340 machine instructions for each such instruction. |
+| `ExecutionState` | New fields `interpreter`, `maximumCallDepth`, `handlers`, `failure`, `resume` | Handlers reach everything through the state. |
+
+Step 8:
+
+| Topic | Finished code | Reason |
+|---|---|---|
+| Where | `ExecuteCompletion.swift` has how an error finds its handler and how a `finally` block ends. `ExecuteIteration.swift` has the instructions for iteration, `for…in` and patterns, and the search in the table of a `switch`. The compiler has them under "Jumps out of statements", "Iteration", "Try", "Switch" and "Patterns" | |
+| Instructions | `switchInteger`, `switchNumber`, `jumpIfNotUndefined`, `getIterator`, `iteratorNext`, `iteratorValue`, `iteratorRest`, `iteratorClose`, `forInStart`, `forInNext`, `requireObject`, `restObject`, `endFinally`. There is no `rethrow` and no `setCompletion`: a constant sets the completion, and comparisons with numbers read it behind `endFinally` | The loop has these instructions already. |
+| Operand kinds | `pair`, two registers that follow each other, and `table`, a word of `JSBytecode.jumpTables` | The verifier checks both registers, and every distance of a table. |
+| Handlers | `JSBytecode.handlers` is plain memory: the words of a range, a target, a register as an operand has it, the number of records at the target and a kind (`catch`, `finally`, `close`). It has no `strict`, which the code of the frame knows. The compiler adds a handler when its statement ends, so one inside of another one comes first, and the assembler leaves out a range without an instruction | |
+| Where an error is caught | Not in a function around `execute` that enters the loop again. The general functions of the loop (`runSlowly`, `runFrequentSlowly`, `runCallSlowly`) caught the error of their instruction before, to end the chain. Now they ask `recover` for the frame that has a handler and go on there with a jump, as they go on after a call. A `throw` asks `raise` and throws no Swift error. `execute` ends only for an error that none of its functions handles, and `run` passes that on | No instruction has a handler either way, and `agent/js-tail-calls` checks the jump. Leaving and entering `execute` cost: a value that is thrown and caught one call up took 680 cycles and takes 220, which is what qjs takes. |
+| Which frames | From the innermost one to the first one marked `isEntry`. A function that failed while a call entered it is marked `hasNotStarted`, and its handlers do not apply | The charge of a call belongs to no `try` block of the function that it enters. |
+| Where the error happened | `recover` stores the instruction in the frame | The search does not rely on `begin` in every helper. |
+| An error that no script observes | Runs no handler and closes no iterator, as before. If closing an iterator fails in that way, that error replaces the first one | |
+| `finally` | Compiled once, with the two registers of the plan. 0 is the end of the `try` block and 1 an error. Every `return` or jump that passes through gets a number of that block from 2 on (`Detour.exits`). Behind `endFinally`, one comparison for each sends it on, which can be into the next `finally` block further out | |
+| Errors in `finally` | `JSInterpreter.pendingErrors` has the error and its trace for each block that an error has entered, by frame and registers. `endFinally` throws it again with its type, so the host gets what it would get without the block. A value that a script threw has an entry without an error and comes from the register. The entries are in the order of their frames, with at most one for each block of a frame: an error that enters a block first drops the entries of frames above and the one of an earlier run of the same block. An entry also goes when its error is thrown again, with those behind it, and all go when the outermost call returns | A frame has no extras, and a block that a jump leaves says nothing. A loop that leaves blocks with `continue` or `break` would otherwise add entries for as long as it runs. The change that suspends frames has to move the entries of a frame with it. |
+| Jumps out of statements | `enclosures` lists the targets, `finally` blocks and iterations around the code. `leave` walks outward. At the first `finally` block or iteration it jumps there, and the rest of the way is compiled behind that block or loop | Closing an iterator can throw. Behind the loop, no handler of the loop or of a statement in it covers the close, which is the rule of the plan for close handlers. |
+| Iteration | Two registers: the iterator and its `next`. The first one is `undefined` once the iteration has ended or failed, and then nothing closes it. For an array that `pristineArray` accepts they hold the array and the index of the next element, in the bits of a number, and no iterator exists. `iteratorNext` and `iteratorValue` read a dense element in the loop. A `next` that is a number is stored as `undefined`, which fails in the same way when it is called | A loop over an array of numbers took 36 times as long in the tree. |
+| Closing | A handler of the kind `close` covers the body of a `for…of` loop and the elements of an array pattern. The search for a handler closes the iteration and goes on, with the frames of the error put back behind a `return` of a script, which runs statements of its own. An iterator of an array has no `return` unless a script has added one to the three objects that it inherits from, whose shapes are remembered. Then a real iterator is made at the position and closed | |
+| Steps | Each value of an iteration charges one step, as `iteratorStep` does. An array pattern over an unchanged array charged none in the tree and charges one for each element now | One rule for all iterations. |
+| `return` of array iterators | A pattern over an unchanged array calls a `return` that a script has given the iterators of arrays. The tree and the evaluator skip it there | It is what the specification says, and one path. |
+| `for…in` | `forInStart` stores an object without a prototype that holds the `JSPropertyEnumeration` (`JSObject.enumeration`). No script sees it | A register holds a value, and a frame that is suspended keeps it. |
+| `JSPropertyEnumeration` | An object whose properties are all plain data lists its names from its shape, and needs no lookup for a name while it keeps that shape. A prototype without an enumerable name is not walked, and charges no steps. An array is listed in the general way, because its `length` is no name of its shape and still hides a `length` behind it. The set of names seen is only built if a later holder has enumerable names. The results are those of before, also where a loop deletes, adds or hides names | A loop over an object with four properties took 13,500 cycles and takes 2,500. Both engines and the evaluator share it. |
+| Patterns | The target of an element is found before its value is read (`PatternTarget`), and a member target of `null` or `undefined` fails there, as in the evaluator. A default follows `jumpIfNotUndefined`. A value goes straight into the register of a name if nothing can read the name in between. The object for `...rest` gets the keys to leave out in a window. A register with a name that the pattern itself assigns is copied first | |
+| `switch` | Tests that are all numbers make a table: `switchInteger` with an entry for each integer if the range is at most four times the tests plus 16, as in the tree, and else `switchNumber`, which searches sorted numbers. Other tests are compared in order with the branch instructions. The names of a `switch` live in a record, as in the tree | A jump can skip a declaration, so only the record knows whether it has run. |
+| `catch` | The value arrives in the register of the parameter if that is a name in a register, and else in a temporary that the pattern takes apart | |
+| Parameter lists | Not in the plan for this step: defaults, patterns and a rest parameter compile with the code for patterns. Each parameter has its argument in a register, a name has no value before its turn, and `JSBytecodeEntry.takesRest` makes the call collect the other arguments in an array. A list whose expressions could see that the body has names of its own (a closure, `arguments`, or a name that the body declares again) stays with the tree, which gives those functions records for everything | Functions with a default parameter that call small functions were slower than before, as those with `switch` and `try`. |
+| Results of iterators | `iteratorStepValue` remembers where the results of an iterator have `done` and `value` (`ExecutionState.iteratorDone`, `iteratorValue`) | Two lookups by name for each value otherwise. |
+| `catchValue` | Compares the type of the error with the two usual ones, a value that a script has thrown and an error of the engine, before it casts | A cast that fails is slow. An error of an instruction that is caught took 7% longer. |
+| Strict equality | The branches on `===` and `!==` have a function of their own for values that are not two numbers (`runEqualSlowly`) | Strings are compared in most code, and the general function took 12% longer for them. |
+| A copy of an object over itself | Goes on without the general copy | The function of a call in a loop is loaded again each time. |
+| Tree compiler | The register for the value of a `return` is given out before the body is compiled. It used to be the one behind the names of the function, which is also the first name of a block, so a `finally` block read the value of the `return` in place of that name | Tests of this step compare the two engines. |
+| Verifier | The range of a handler holds whole instructions, its target is one, its register or registers exist, and the records at the target agree with every other way there. A table is complete and jumps forward to instructions | |
+
+After this step a function that the tree accepted and bytecode refused was one with a parameter list of the kind above. Step 9 compiles those.
+
+Step 9:
+
+| Topic | Finished code | Reason |
+|---|---|---|
+| The list of refused functions | A debug build wrote down every function that the tree compiler took after the bytecode compiler had refused it, over JavaScriptTests, WebTests and all sections of `agent/js-bench`. All 656 were in JavaScriptTests and had one cause, the parameter lists that step 8 had left out. The `js.*` workloads have no such list. After the change the same run lists nothing | |
+| The arguments object with parameter expressions | Its register lies behind the parameters and behind the array of a rest parameter. It never mirrors parameters, and it exists before the first expression of the list runs | The array and the object had the same register. |
+| Functions that the list makes | Need nothing of their own: a name that one of them holds lives in the record of the function, without a value until its turn. That also holds for a parameter that the body declares again with `var`, which is one binding | |
+| A body with a scope of its own | `JSFunctionNames.separatesBody`: the list uses a name from outside that the body declares again, a function of the list holds a name that the body declares again, or the body declares `arguments` with `let`, `const` or `class` beside the object. The analysis then gives the names of the body the identity `bodyScopeLayout()`. The compiler opens that scope behind the list (`enterBody`), with a record if a closure holds one of its names, and copies each parameter that the body declares again with `var` into the variable. Every other variable in a register starts as `undefined` there, because the list has used the register for temporary values. In every other function the list and the body share one scope, as before | Nothing but these three cases can tell the two scopes apart, and a second record for each call would slow the common function with a default value down. This is 4.3 step 5 without mapped arguments and `using`. |
+| Variables of the function | `JSBlockEnvironment.holdsVariables` marks the record of such a body, so that a function declared in a block finds the variable it also assigns | `hoistFunction` looks for the record of the variables. |
+| Deleted | `FunctionCompiler.swift`, `CompiledFunction.swift`, `CompiledExpressions.swift`, `CompiledStatements.swift`, `CompiledPatterns.swift`, `CompiledVariables.swift`, `CompiledCalls.swift`, `JSPropertyCaches` with its arena, `JSSourceSite`, `JSCode`, `ExecutionState.operand`, `JSFunctionNode.directCodeRaw`, `JS_BYTECODE` and `JSBytecodeCompiler.isEnabled` | |
+| `JSCode` | Gone. `JSBytecode` has its fields, and `JSFrame.code` and `JSFunctionNode.compiled` have that type | One kind of compiled code is left. |
+| `JSFrame` | Without `site`, `label` and `arguments`, 72 bytes instead of 96 | The tree alone used them. Recursion of plain functions now ends after 233,016 calls instead of 174,762. |
+| What stays | `JSEnvironmentLayout` and `JSBlockEnvironment` (`EnvironmentLayout.swift`), `receiver`, `compiledCode(for:)` and `JSArgumentLists` (`ExecuteCalls.swift`) | Bytecode uses them. |
+| A function that bytecode refuses | Runs in the evaluator of the syntax tree: async functions, generators, derived constructors, and functions with a direct `eval`, `with`, `using` or `for await` | #1659 compiles them. |
+| Position of evaluated syntax in a trace | The instruction that runs the syntax (`evaluate`, `evaluateCallee`) gives the position of a function that runs as bytecode | A frame has no site any more. This is what traces showed before, because they never read the site of a bytecode frame. |
+
+Step 10:
+
+| Topic | Finished code | Reason |
+|---|---|---|
+| Superinstructions | None. No pair of instructions was the cost of a section or workload that was slower than the tree. What was slow were general functions behind single instructions, which the rows below replace | The plan asks for a measured gain for each. |
+| Reads of global variables | `getVariable` reads a data property of the global object itself in its function: the cache knows that the lookup from the record of the frame ends at the global object (`isGlobal`, the layout and the binding epoch), and `globalPlace` has the shape and the slot. `ExecutionState.globalObject` holds the object for it | A read took about 170 machine instructions in `getVariable` of `ExecuteEnvironment.swift`. |
+| Assignments of global variables | `JSEnvironmentCache.globalWritePlace` has the shape and slot of the property as writable data (`locateWritableData`). `setVariable`, `setResolvedVariable` and the two increments store plain data over plain data in their function. Any other value goes through `storeGlobal` | An assignment searched the records and then the property by name each time, about 1,140 instructions against 210 in qjs. |
+| References | A fourth kind beside null, a number of links and undefined: `true` is the global object, for a name that is a data property of the global object itself when it is resolved. `read` and `write` then use the places above, and fall back to the record of the global object if the property has changed in between | The reference stays plain data, and an assignment whose value deletes or redefines the property behaves as before. |
+| Direct bodies of built-ins | `JSNativeFunction.direct` (`DirectBuiltins.swift`) is a C function that gets the arguments where they are, the register for the value and the interpreter. It returns false with nothing done for every call that it does not take. `runCallSlowly` tries it before the general call, charges the two steps of a call and makes no frame and no list. `Math.abs`, `floor`, `ceil`, `trunc`, `sqrt`, `round`, `sin`, `cos`, `log`, `exp`, `pow`, `atan2`, `imul`, `max` and `min` of two numbers, and `charCodeAt` have one | A built-in got a list of arguments and a result through a closure, about 900 instructions for `Math.imul`. |
+| What a direct body may do | It runs no script, cannot fail, keeps no argument and stores plain data only. The call takes it only if the charge reaches no poll and the registers for the value and for a missing receiver hold plain data | The general call stays the one place for everything else. |
+| Strings that are not ASCII | `charCodeAt` in its direct body and `getLength` ask `JSCodeUnitCache` for the string that it holds (`heldCodeUnit`, `heldCount`), which changes nothing in the cache. A string that is not held takes the general body, which decides when to hold it | `length` walked the text, and each `charCodeAt` took the general call. |
+| Copies of objects | `copy` has two functions beside `runCopy`: `runCopyObject` for an object over plain data and `runCopyOverObject` for plain data over an object | These are the copies of a function that reads an object of the code around it: the read counts a reference, and the value computed from the object ends it. Each took about 75 instructions in `runCopy`. The kernel of `js.bytecode-switch` takes 11% fewer cycles with them. |
+| Not done | A register between the arguments of a call and the temporary values of an argument, so that the function of a call inside an argument stays where it is: 3% slower on the kernel of `js.bytecode-switch`. An instruction that reads an element or a property of a variable without a copy of the object was not tried: it is sound only where the key cannot run code or fail | |
+
+After the review of steps 5 to 10:
+
+| Topic | Finished code | Reason |
+|---|---|---|
+| Chains of members and calls | `JSBytecodeCompiler.chain` lists the links of `a.b(c).d(e)` from the last to the first and compiles them in a loop, with the registers and source positions that nesting gave them. `callee` evaluates what a call starts from and `method` reads its function. A member or call that starts from anything else is compiled at once, and the links of longer chains share one list of the compiler. The walk that finds the names goes on in the object and in the function instead of nesting | One native frame for each link took about 3.6 KB in a release build, so a chain of 2,300 calls ended in a RangeError on 8 MB. The tree before #1658 ran 15,000. |
+| Chains of assignments to members | `o.a = o.b = … = v` finds its targets in a loop and stores into them backwards. Whether the chain assigns the name of a register is found once for each register (`kept`), not once for each target | The nesting went from `operand` to `assign` without a check of the native stack and ended the process. Each target walked the rest of the chain, which made 2,000 targets take 270 ms. |
+| `operand` | Checks the native stack. `operand(_:ahead:)` takes the one expression that runs before the operand is used | An assignment goes on from there without passing `value`. The list of `operand(_:before:)` was an array on the heap for each member where the optimizer could not keep it on the stack: 6,000 functions that run once took 5% more instructions, and take 1% more now. |
+| Chains that still nest | `x += x += …`, `x ||= x ||= …`, `delete delete …`, assignments that take turns between names and members, and operators nested on the right such as `x + (x + (…))` | Generated code does not have them by the thousand. They end in a RangeError, 2,000 to 2,900 deep on 8 MB in a release build, where the tree before #1658 ran 9,000 to 20,000. |
+| A name that an expression can assign | `assigns` walks the expressions that run before a register is used. Beyond 64 parts it goes on only for a name that the function assigns somewhere (`JSFunctionNames.assigned`) | Each level of `x + (x + (…))` or `o[o[…]]` walked all levels inside it: 2,000 levels took 129 ms to compile. |
+| `delete` of an optional chain | `delete o?.a` and `delete o?.a?.b` delete, and give `true` without an object. The evaluator does the same | Both engines evaluated the chain and gave `true`. |
+| A member of `null` or `undefined` | The TypeError does not convert a key that is an object to name it | The conversion ran `toString` of a script before the error. |
+| A function in a block | Declares no variable of the function if a `let`, `const` or `class` of a block around it has its name, also where that declaration follows. The parser takes the variable back (`BlockState.hoistedFunctions`). It does declare one beside a catch parameter that is a plain name | The variable took the place of the later declaration in the record, as a binding with a value that can be assigned. |
+| A function in a clause of a `switch` | The variable of the function with its name gets the function when the declaration is reached (`hoistIfDeclaration`, and `executeHoisting` in the evaluator). A block still does this at its start | The variable stayed `undefined` in both engines, and in the tree before #1658. |
+
+Kernels of step 10, best of five runs, million cycles (million instructions):
+
+| Kernel | Now | Step 9 | Tree | qjs | node --jitless |
+|---|---:|---:|---:|---:|---:|
+| Read of a global variable | 76 (374) | 110 (662) | 179 (1146) | 221 (515) | 166 (921) |
+| Assignment of a number to a global variable | 64 (299) | 656 (3671) | 654 (3748) | 215 (468) | 140 (713) |
+| `g++` and `h += i` on global variables | 69 (355) | 899 (5216) | 872 (4963) | 180 (419) | 195 (792) |
+| Assignment of objects to a global variable | 359 (1754) | 927 (4880) | 720 (3962) | 147 (388) | 116 (548) |
+| `Math.imul` | 238 (1470) | 604 (3166) | 685 (3742) | 473 (1629) | 275 (1648) |
+| `charCodeAt` of an ASCII string | 483 (2635) | 789 (3841) | 804 (4163) | 503 (1895) | 295 (1680) |
+| `charCodeAt` and `length` of a string that is not ASCII | 1277 (7055) | 2252 (10984) | 2121 (10990) | 1217 (4616) | 646 (4138) |
+| The machine of `js.bytecode-switch` | 3908 (21231) | 4391 (22444) | 4155 (20998) | 3819 (14019) | 3354 (16775) |
+
+What limits the rest:
+
+- **Objects in registers.** A register owns what it holds, so each read of an object from a variable into a register counts a reference and each overwrite ends one. The machine of `js.bytecode-switch` does that for the array in `code[pc++]` and `regs[i]` and for the functions that take turns in one window, about a quarter of its instructions.
+- **An object assigned to a global variable** takes the general function for the reference count and the registration of the global object.
+- **Methods of strings.** `s.charCodeAt` finds the method through the prototype of strings in the general function for each call.
+
+Kernels of step 8, best of five runs, million cycles (million instructions):
+
+| Kernel | Step 8 | Step 7 | Tree | qjs | node --jitless |
+|---|---:|---:|---:|---:|---:|
+| `for…of` over an array of numbers | 103 (529) | 3442 (17766) | 3738 (18609) | 457 (2186) | 511 (2744) |
+| `for…of` over an array of objects | 214 (1189) | 4715 (24299) | 5085 (25027) | 513 (2467) | 566 (2989) |
+| `for…of` over `entries()` with a pattern | 970 (4782) | 1080 (5372) | 1131 (5595) | 312 (1824) | 321 (1448) |
+| `for…of` over an iterator of a script | 538 (2555) | 605 (3040) | 581 (2949) | 328 (1782) | 220 (1110) |
+| `for…in` over an object with four properties | 735 (3746) | 4048 (19213) | 4044 (19081) | 313 (1544) | 159 (766) |
+| `switch` on integers | 249 (671) | 503 (2266) | 586 (2652) | 1400 (2768) | 620 (2877) |
+| `switch` on strings | 289 (1682) | 434 (2568) | 467 (2692) | 750 (2163) | 303 (1738) |
+| `===` on strings, `null` and `undefined` | 560 (2916) | 621 (3130) | 954 (4935) | 952 (2437) | 288 (1471) |
+| `try` in a loop that throws nothing | 442 (2531) | 695 (4231) | 719 (4042) | 794 (2261) | 533 (2549) |
+| A value thrown and caught one call up | 66 (323) | 203 (952) | 178 (837) | 67 (215) | 412 (1802) |
+| An `Error` thrown and caught | 137 (630) | 172 (765) | 165 (751) | 132 (604) | 228 (1022) |
+| A `TypeError` of an instruction, caught two calls up | 453 (2109) | 490 (2306) | 477 (2253) | 416 (2076) | 993 (5029) |
+| Object and array patterns | 675 (3648) | 1902 (8423) | 1882 (8505) | 1926 (8506) | 1188 (6046) |
+| `[a, b] = [b, a]` | 1775 (8784) | 4460 (21824) | 4625 (22370) | 1007 (5301) | 836 (4071) |
+| Default parameters | 1777 (8589) | 5372 (25285) | 5391 (25181) | 1273 (5532) | 696 (3181) |
+| A rest parameter and a call with spread | 2034 (9741) | 2275 (10798) | 8891 (39816) | 1144 (5342) | 414 (2112) |
+| `{a, ...rest}` and `{...rest}` | 1808 (8555) | 1865 (8822) | 1895 (8950) | 477 (2674) | 165 (760) |
+
+What limits the rest:
+
+- **Iterators of scripts and of built-ins.** Each value is a call of `next` from native code and an object for the result. The loop does not enter `next` as it enters the function of a call instruction. `entries()` makes an array for each value on top.
+- **`for…in`.** Each loop makes the object that enumerates and a list of the names.
+- **Object rest and spread.** The time is in the copy of the properties, which both engines share.
+- **An error of an instruction.** The time is in making the `Error` object with its message and trace, which both engines share.
+- **Calls as arguments of calls.** `set(1, get(1) ^ get(2))` takes 7% more cycles than in the tree. The function of a call stays in its window (step 7), and the window of the next call or the registers of the function that is entered next lie over it. Each such call then ends the function it finds there in `runClearingWindow` and counts a reference again. Functions that call small closures in this way gain little from this step.
+- **A parameter list that needs records of its own** still runs in the tree with its whole function.
+
+Step 7 was measured on an M2 Max, best of five runs, million cycles (million instructions), tree before #1658 / step 7 as it was / step 7 at its end / qjs:
+
+| Kernel | Tree | Step 7 before | Step 7 | qjs |
+|---|---:|---:|---:|---:|
+| Empty loop | 127 (808) | 89 (286) | 57 (246) | 293 (708) |
+| Call of a function that adds | 281 (1856) | 329 (1548) | 189 (1057) | 460 (1551) |
+| `fib` | 173 (915) | 213 (894) | 163 (851) | 181 (650) |
+| Method call | 543 (3173) | 531 (2518) | 238 (1319) | 547 (1969) |
+| Mixed arithmetic | 1126 (6891) | 450 (1819) | 271 (1549) | 1501 (3450) |
+| Built-in method of a string | 723 (3915) | 882 (3830) | 734 (3607) | 556 (2076) |
+| `Math.imul` | 685 (3743) | 707 (2997) | 607 (3140) | 536 (1783) |
+| Function called from the tree | 281 (1856) | 403 (2431) | 377 (2363) | 459 (1551) |
+| Closure made in a loop | 916 (4345) | 907 (4190) | 926 (4334) | 395 (2288) |
+
+All 81 sections of `agent/js-bench`: 1.21 times the speed of the tree by cycles and 1.25 by instructions (step 7 before: 1.12 and 1.21). 33 sections take more than 5% fewer cycles and six take more: `numbers/number-text` 1.15, `strings/char-codes` 1.14, `strings/concatenate` 1.11, `classes/construct-derived` 1.08, `meta/indirect-eval-and-function` 1.08, `strings/json` 1.06. `calls/recursion` 0.92, `calls/plain-calls` 0.59, `calls/closures` 0.89, `classes/method-calls` 0.95, `classes/super-methods` 0.99. Against qjs: `plain-calls` 0.40, `recursion` 0.87, `call-apply-bind` 0.68, `closures` 1.03, `method-calls` 5.2.
+
+What limits the rest:
+
+- The six sections spend their time in calls of built-ins, string concatenation and comparisons of strings, which are the general functions in both engines. They take 3 to 7% more machine instructions than the tree: a built-in still gets a list, a read of a global name takes about 170 instructions, and a comparison of strings goes through `runSlowly`. `construct-derived` runs in the evaluator.
+- `classes/method-calls` (5.2 times the cycles of qjs) iterates with `for…of`, which runs in the tree until step 8 and takes about 1,450 cycles for each element there, before and after. The same calls in a counted loop take 331 M cycles against 685 M in qjs. A closure made in every iteration of a loop takes as long as in the tree, in `makeFunction` and the environment record.
+- A function that the tree calls costs about 30 cycles and 170 instructions more for each call than in the tree (`run`, `execute`, an entry frame). `js.bytecode-switch` 1.24, `js.bytecode-table` 1.18, `js.bytecode-traced` 1.26 and `js.tree-visitor` 1.10 of the tree are this case: their outer function has `switch`, `try` or a default parameter and runs in the tree until step 8. They were 1.68, 1.61, 1.65 and 1.12.
+- The position of the native stack changes cycle counts of the same binary by up to 15% (the length of the environment moves it). Compare the best of runs with different lengths, as `agent/output/js-speed/best.py` does for several result files.
+
+Recursion of plain functions ends after 174,762 calls on any native stack, including one of 512 KB, because the region for frames is full. Recursion through `map`, getters, proxies and `toString` still uses the native stack and ends in a RangeError at about the depth of the tree (249, 330, 167 and 267 on 512 KB).
+
+An operand kind that the remaining groups need, one word: a small immediate for a resume point.
 
 ### 3.1 Data structures
 
@@ -503,7 +820,7 @@ extension JSInterpreter {
 ```
 
 **Region sizes.** `maximumCallDepth` defaults to `.max`, and today only the native stack ends runaway recursion. Heap frames remove that end, so the regions raise the RangeError. State this at the constants.
-- Reserve address space only: 512 MiB for registers and 16 MiB for frames (about 161,000 calls). Untouched pages cost no memory.
+- Reserve address space only: 512 MiB for registers and 16 MiB for frames (about 174,000 calls). Untouched pages cost no memory.
 - Today a frame that does not fit the 32,768-value stack gets its own allocation, so only the native stack limits depth: 14,335 calls whatever the register count. A 1,000-register function needs 344 MB at that depth, which 512 MiB covers.
 - Give pages back with `madvise` when idle after heavy use.
 
@@ -685,7 +1002,6 @@ Only a measurement can settle these:
 | Do slot free lists, one-allocation scopes and the missing own-name scope pay? | The benchmarks named in 2.2 steps 10 to 12 | Keep or drop each step |
 | Does the opcode switch compile without range checks? | Release assembly in 3.4 step 4 | If not, fill the enum to 256 cases and compare again |
 | Are 512 MiB and 16 MiB right? | Depth, resident memory and time of runaway recursion with 10 and 1,000 locals | Region sizes |
-| Is a trace per frame affordable at 161,000 frames? | Time of a RangeError with source tracking on | `(code, word)` pairs in 3.4 step 7 |
 | Is a 16-byte `JSValue` worth it? | Copy and memory share in a profile after change 3 | A separate issue |
 
 One decision for the integrator: #1659 says only `with` and direct eval stay evaluated. This plan keeps that for synchronous code and compiles suspendable bodies that contain them. Record it in the issue.

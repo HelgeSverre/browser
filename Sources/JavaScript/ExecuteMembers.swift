@@ -1,0 +1,309 @@
+/// The instructions for properties and literals, as far as `JSInterpreter.execute` leaves them to other
+/// functions. The registers of a frame belong to its function alone, so an object in one stays alive
+/// while a getter or setter runs.
+extension JSInterpreter {
+    // MARK: Named properties
+
+    @inline(__always)
+    private func name(_ index: Int, _ frame: JSFramePointer, _ pc: UnsafePointer<Int32>)
+        -> UnsafeMutablePointer<JSPropertyName>
+    {
+        bytecode(of: frame).names[pc[index]]
+    }
+
+    @inline(never)
+    func getNamed(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        _ = begin(frame, pc)
+        let cache = bytecode(of: frame).readCaches.element(at: pc[4])
+        let value = try readNamed(register(2, frame, pc), name(3, frame, pc), cache)
+        register(1, frame, pc).store(value)
+    }
+
+    @inline(never)
+    func getLength(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        if case .string(let text) = register(2, frame, pc).pointee {
+            return register(1, frame, pc).store(.number(Double(text.length(in: codeUnits))))
+        }
+        try getNamed(frame, pc)
+    }
+
+    @inline(__always)
+    private func readNamed(
+        _ base: UnsafeMutablePointer<JSValue>,
+        _ name: UnsafeMutablePointer<JSPropertyName>,
+        _ cache: UnsafeMutablePointer<JSReadCache>
+    ) throws -> JSValue {
+        if let object = base.unretainedObject {
+            return try object._withUnsafeGuaranteedRef { object in
+                if object.shapeID == cache.pointee.ownShape {
+                    return object.cachedValue(at: cache.pointee.ownSlot, of: name.pointee.text)
+                }
+                return try readNamed(object, name.pointee.text, name.pointee.packed, cache)
+            }
+        }
+        let base = base.pointee
+        if let prototype = primitivePrototype(of: base) {
+            return try readNamed(of: base, from: prototype, name.pointee.text, name.pointee.packed, cache)
+        }
+        let key = try propertyKey(.string(name.pointee.text), of: base)
+        return try getValue(base, key, packed: name.pointee.packed)
+    }
+
+    @inline(never)
+    func setNamed(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        _ = begin(frame, pc)
+        let base = register(1, frame, pc)
+        let name = name(2, frame, pc)
+        let value = register(3, frame, pc)
+        guard let object = base.unretainedObject else {
+            let key = try propertyKey(.string(name.pointee.text), of: base.pointee)
+            return try put(base.pointee, key, value.pointee)
+        }
+        let cache = bytecode(of: frame).writeCaches.element(at: pc[4])
+        try object._withUnsafeGuaranteedRef { object in
+            if object.shapeID == cache.pointee.ownShape {
+                object.replaceCachedData(at: cache.pointee.ownSlot, of: name.pointee.text, value.pointee)
+            } else {
+                try writeNamed(object, name.pointee.text, name.pointee.packed, value.pointee, cache)
+            }
+        }
+    }
+
+    // MARK: Elements
+
+    @inline(never)
+    func getElement(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        _ = begin(frame, pc)
+        if let value = try typedElement(register(2, frame, pc), register(3, frame, pc)) {
+            return register(1, frame, pc).store(value)
+        }
+        let value = try readElement(register(2, frame, pc).pointee, register(3, frame, pc).pointee)
+        register(1, frame, pc).store(value)
+    }
+
+    @inline(never)
+    func setElement(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        _ = begin(frame, pc)
+        if try storeTypedElement(register(1, frame, pc), register(2, frame, pc), register(3, frame, pc)) {
+            return
+        }
+        try writeElement(
+            register(1, frame, pc).pointee,
+            register(2, frame, pc).pointee,
+            register(3, frame, pc).pointee
+        )
+    }
+
+    /// The element of a typed array, or nil if there is none or the object is another one. The registers keep
+    /// their values, so nothing has to count a reference.
+    @inline(__always)
+    private func typedElement(
+        _ object: UnsafeMutablePointer<JSValue>,
+        _ key: UnsafeMutablePointer<JSValue>
+    ) throws -> JSValue? {
+        guard object.isObject, key.isNumber else { return nil }
+        return try object.knownObject._withUnsafeGuaranteedRef { object in
+            guard object.kind == .typedArray, let view = object.typedArray,
+                let offset = view.offset(of: key.number)
+            else { return nil }
+            return try view.elementKind.read(from: view.buffer, at: offset)
+        }
+    }
+
+    /// Replaces an element of a typed array by a number. Returns false if that takes the general function.
+    @inline(__always)
+    private func storeTypedElement(
+        _ object: UnsafeMutablePointer<JSValue>,
+        _ key: UnsafeMutablePointer<JSValue>,
+        _ value: UnsafeMutablePointer<JSValue>
+    ) throws -> Bool {
+        guard object.isObject, key.isNumber, value.isNumber else { return false }
+        return try object.knownObject._withUnsafeGuaranteedRef { object in
+            guard object.kind == .typedArray, let view = object.typedArray, !view.elementKind.isBigInt,
+                let offset = view.offset(of: key.number)
+            else { return false }
+            try view.elementKind.write(.number(value.number), to: view.buffer, at: offset)
+            return true
+        }
+    }
+
+    @inline(never)
+    func convertPropertyKey(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        _ = begin(frame, pc)
+        let key = register(3, frame, pc).pointee
+        switch key {
+        // Using these as a key runs no code.
+        case .number, .string, .symbol: register(1, frame, pc).store(key)
+        default:
+            let key = try propertyKey(key, of: register(2, frame, pc).pointee)
+            register(1, frame, pc).store(key.value)
+        }
+    }
+
+    @inline(never)
+    func deleteMember(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        _ = begin(frame, pc)
+        let deleted = try deleteMember(register(2, frame, pc).pointee, register(3, frame, pc).pointee)
+        register(1, frame, pc).store(.boolean(deleted))
+    }
+
+    // MARK: Private names
+
+    @inline(never)
+    func accessPrivate(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        if begin(frame, pc) == .getPrivate {
+            let name = try privateName(text(3, frame, pc), in: frame.pointee.environment)
+            let value = try privateGet(register(2, frame, pc).pointee, name)
+            register(1, frame, pc).store(value)
+        } else {
+            let name = try privateName(text(2, frame, pc), in: frame.pointee.environment)
+            try privateSet(register(1, frame, pc).pointee, name, register(3, frame, pc).pointee)
+        }
+    }
+
+    // MARK: Arrays
+
+    /// The values of a window, which holds `undefined` afterwards.
+    @inline(__always)
+    func takeWindow(_ window: UnsafeMutablePointer<JSValue>, _ count: Int) -> [JSValue] {
+        let values: [JSValue]
+        // An array expression allocates its exact size, which is much faster for short lists.
+        switch count {
+        case 0: values = []
+        case 1: values = [window.move()]
+        case 2: values = [window.move(), (window + 1).move()]
+        case 3: values = [window.move(), (window + 1).move(), (window + 2).move()]
+        case 4:
+            values = [
+                window.move(), (window + 1).move(), (window + 2).move(), (window + 3).move(),
+            ]
+        default:
+            values = [JSValue](unsafeUninitializedCapacity: count) { buffer, initialized in
+                guard let start = buffer.baseAddress else { return }
+                start.moveInitialize(from: window, count: count)
+                initialized = count
+            }
+        }
+        window.initialize(repeating: .undefined, count: count)
+        return values
+    }
+
+    @inline(never)
+    func newArray(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        _ = begin(frame, pc)
+        let array = makeArray(takeWindow(register(2, frame, pc), Int(pc[3])))
+        register(1, frame, pc).store(.object(array))
+    }
+
+    /// The array of a literal that is being filled.
+    @inline(__always)
+    private func literal(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) -> JSObject {
+        guard case .object(let object) = register(1, frame, pc).pointee else {
+            preconditionFailure("a literal is an object")
+        }
+        return object
+    }
+
+    @inline(never)
+    func appendElements(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        _ = begin(frame, pc)
+        append(takeWindow(register(2, frame, pc), Int(pc[3])), to: literal(frame, pc))
+    }
+
+    @inline(never)
+    func appendSpread(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        _ = begin(frame, pc)
+        append(try iterate(register(2, frame, pc).pointee), to: literal(frame, pc))
+    }
+
+    @inline(never)
+    func appendHoles(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        _ = begin(frame, pc)
+        literal(frame, pc).arrayLength += Int(pc[2])
+    }
+
+    private func append(_ values: [JSValue], to array: JSObject) {
+        if array.elements.isComplete { return array.appendElements(values) }
+        for value in values {
+            array.defineOwn(String(array.arrayLength), JSProperty(slot: .data(value)))
+        }
+    }
+
+    // MARK: Objects
+
+    @inline(never)
+    func newObject(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        _ = begin(frame, pc)
+        let object = makeObject()
+        object.reserveSlots(Int(pc[2]))
+        register(1, frame, pc).store(.object(object))
+    }
+
+    @inline(never)
+    func newObjectFromPlan(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        _ = begin(frame, pc)
+        let plan = bytecode(of: frame).plans[pc[4]]
+        let window = register(2, frame, pc)
+        let count = plan.pointee.count
+        let slots = JSSlotBuffer.allocate(plan.pointee.slotClass)
+        slots.moveInitialize(from: window, count: count)
+        window.initialize(repeating: .undefined, count: count)
+        let object: JSObject
+        // The values can have freed the shape.
+        if let shape = plan.pointee.shape.shape(in: realm.shapes) {
+            object = makeObject(shape: shape, slots, plan.pointee.slotClass)
+        } else {
+            object = makeObject()
+            plan.pointee.shape.define(slots, on: object)
+            JSSlotBuffer.free(slots, plan.pointee.slotClass)
+        }
+        for index in plan.pointee.methods {
+            if case .object(let method) = object.storedValues[index] { method.homeObject = object }
+        }
+        register(1, frame, pc).store(.object(object))
+    }
+
+    @inline(never)
+    func defineProperty(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        let isComputed = begin(frame, pc) == .defineComputedProperty
+        let property = bytecode(of: frame).properties[pc[2]].pointee
+        let key: JSPropertyKey
+        switch property.key {
+        case .fixed(let name): key = .string(name)
+        case .computed where isComputed: key = try toPropertyKey(register(3, frame, pc).pointee)
+        // A spread copies the keys of its value.
+        case .computed: key = .string("")
+        }
+        let value = register(isComputed ? 4 : 3, frame, pc).pointee
+        try define(property, on: literal(frame, pc), key: key, value: value)
+    }
+
+    @inline(never)
+    func newFunction(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        _ = begin(frame, pc)
+        let node = bytecode(of: frame).functions[pc[2]].pointee
+        register(1, frame, pc).store(.object(makeFunction(node, scope: frame.pointee.environment)))
+    }
+
+    @inline(never)
+    func newRegExp(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        _ = begin(frame, pc)
+        let pattern = bytecode(of: frame).patterns[pc[2]].pointee
+        register(1, frame, pc).store(.object(makeRegExp(pattern)))
+    }
+
+    // MARK: Templates
+
+    @inline(never)
+    func appendSubstitution(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        _ = begin(frame, pc)
+        let result = register(1, frame, pc)
+        guard case .string(var text) = result.pointee else {
+            preconditionFailure("a template starts with a string")
+        }
+        // With one reference the text can grow in place.
+        result.store(.undefined)
+        try appendSubstitution(register(2, frame, pc).pointee, suffix: self.text(3, frame, pc), to: &text)
+        result.store(.string(text))
+    }
+}

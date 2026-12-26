@@ -463,12 +463,17 @@ private final class CapabilityRowView: NSView {
         let noteText: String =
             switch row.verdict {
             case .unknown: "Try"
+            case .refused: row.detail ?? ""
             default: ""
             }
         noteLabel = NSTextField(labelWithString: noteText)
         noteLabel.font = TextStyle.label.font
         noteLabel.alignment = .right
+        noteLabel.lineBreakMode = .byTruncatingTail
         noteLabel.setAccessibilityElement(false)
+        if let detail = row.detail, !detail.isEmpty {
+            noteLabel.toolTip = detail
+        }
 
         super.init(frame: .zero)
         addSubview(iconView)
@@ -499,12 +504,19 @@ private final class CapabilityRowView: NSView {
     override func layout() {
         super.layout()
         iconView.frame = CGRect(x: 0, y: ((bounds.height - 14) / 2).rounded(), width: 14, height: 14)
-        let noteWidth: CGFloat = noteLabel.stringValue.isEmpty ? 0 : 30
+        let titleNatural = ceil(titleLabel.intrinsicContentSize.width)
+        let noteWidth: CGFloat =
+            noteLabel.stringValue.isEmpty
+            ? 0
+            : min(
+                max(34, ceil(noteLabel.intrinsicContentSize.width) + 6),
+                max(34, bounds.width - 22 - min(titleNatural, bounds.width * 0.48) - 8)
+            )
         noteLabel.frame = CGRect(x: bounds.width - noteWidth, y: 1, width: noteWidth, height: 16)
         titleLabel.frame = CGRect(
             x: 22,
             y: 1,
-            width: max(0, bounds.width - 22 - noteWidth - 4),
+            width: max(0, bounds.width - 22 - (noteWidth > 0 ? noteWidth + 8 : 0)),
             height: 16
         )
     }

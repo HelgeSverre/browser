@@ -132,6 +132,21 @@ package struct CSSClipPath: Equatable, Sendable {
         referenceToken = token == "border-box" ? nil : token
     }
 
+    /// Parses CSS Images 4 `object-view-box` (`inset() | rect() | xywh()` without `round`).
+    package static func objectViewBox(_ value: String) -> Inset? {
+        let trimmed = value.trimmingCharacters(in: .cssWhitespace)
+        guard !trimmed.isEmpty, trimmed.asciiLowercased != "none" else { return nil }
+        guard let open = trimmed.firstIndex(of: "("),
+            matchingParen(in: trimmed, from: open) == trimmed.index(before: trimmed.endIndex)
+        else { return nil }
+        let name = String(trimmed[..<open]).asciiLowercased
+        guard name == "inset" || name == "rect" || name == "xywh" else { return nil }
+        guard let parsed = shape(trimmed), case .inset(let inset) = parsed, inset.radii == nil else {
+            return nil
+        }
+        return inset
+    }
+
     // MARK: - Parsing
 
     private static func shape(_ function: String) -> Shape? {

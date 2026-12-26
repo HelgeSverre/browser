@@ -279,4 +279,214 @@ struct FileMutationUITests {
         moveView.mountOverlay(moveSheet)
         try render(moveView, scheme: .light, name: "files-move-light.png")
     }
+
+    @Test func remoteURLsResolveWithoutFileURLAssumptionsAndRefusalsShowServerWords() async throws {
+        let folderURL = try #require(URL(string: "ftpes://files.example.test/clients/"))
+        let addr = try #require(FileServerAddress(folderURL))
+        let place = FilePlace.server(
+            addr,
+            account: "studio",
+            offers: [.list, .open, .download, .upload, .newFolder, .rename, .move, .delete, .reportAccess],
+            isEncrypted: true
+        )
+        let entry = FileListing.Entry(
+            name: Data("brief.pdf".utf8),
+            kind: .file,
+            size: 820_000,
+            access: FileAccess(allowed: [.open, .rename], refused: [.replace, .delete], refusedBy: .account)
+        )
+        let subfolder = FileListing.Entry(name: Data("archive".utf8), kind: .directory)
+
+        // itemURL & childURL keep remote scheme/host instead of converting to file://.
+        let resolved = FileMutationController.itemURL(for: entry, in: folderURL, place: place)
+        #expect(resolved.scheme == "ftpes")
+        #expect(resolved.host == "files.example.test")
+        #expect(resolved.path == "/clients/brief.pdf")
+
+        let stubBackend = StubRemoteBackend(subfolders: [
+            try #require(place.entryURL(for: subfolder, in: folderURL))
+        ])
+        let controller = FileMutationController(backend: stubBackend, place: place)
+        let rows = await controller.destinationRows(
+            around: folderURL,
+            searchQuery: "",
+            disablingSources: []
+        )
+        #expect(rows.contains { $0.name == "clients" && $0.badge == "Here now" && $0.isDisabled })
+        #expect(rows.contains { $0.name == "archive" && $0.url.scheme == "ftpes" })
+        #expect(rows.allSatisfy { $0.url.scheme == "ftpes" })
+
+        // Live server refusal overrides perm and shows the server's exact words in menu & Details.
+        let view = FileBrowserView(
+            state: .loaded(
+                url: folderURL,
+                listing: FileListing(
+                    [entry],
+                    access: FileAccess(allowed: [.open, .list, .addFiles], refused: [.addFolders]),
+                    place: place
+                )
+            )
+        )
+        view.attachMutationController(controller)
+        view.applySessionRefusals([.rename: "550 Rename disabled here"])
+
+        let menuItems = view.itemMenuElements(for: [view.model.record(at: 0)]).compactMap { el -> MenuItem? in
+            if case .item(let item) = el { return item }
+            return nil
+        }
+        #expect(
+            menuItems.contains {
+                $0.title == "Rename" && !$0.isEnabled && $0.trailing == "550 Rename disabled here"
+            }
+        )
+        #expect(
+            menuItems.contains { $0.title == "Delete…" && !$0.isEnabled && $0.trailing == "Not allowed" }
+        )
+        let caps = view.model.capabilityRows(for: entry)
+        #expect(
+            caps.contains {
+                $0.label == "Rename" && $0.verdict == .refused("550 Rename disabled here")
+                    && $0.detail == "550 Rename disabled here"
+            }
+        )
+        let bar = view.model.bottomBarActions(
+            for: [view.model.record(at: 0)],
+            detailsOpen: false,
+            hooks: view.hooks
+        )
+        #expect(!bar.contains { $0.id == .rename })
+        #expect(!bar.contains { $0.id == .delete })
+
+        // Server delete confirmation sheet reports no Trash.
+        let sheet = FileDeleteConfirmOverlayView(
+            items: [subfolder, entry],
+            host: place.serverHost
+        )
+        #expect(sheet.accessibilityIdentifier() == "file-delete-confirm")
+    }
+
+    @Test func captureRemoteFileOpsScreenshotsIfRequested() async throws {
+        guard let outputDir = ProcessInfo.processInfo.environment["BROWSER_CAPTURE_FILES_2079"],
+            !outputDir.isEmpty
+        else { return }
+        let outURL = URL(fileURLWithPath: outputDir, isDirectory: true)
+        try FileManager.default.createDirectory(at: outURL, withIntermediateDirectories: true)
+
+        func render(_ view: FileBrowserView, scheme: Scheme, name: String) throws {
+            let size = NSSize(width: 1120, height: 680)
+            let window = NSWindow(
+                contentRect: NSRect(origin: .zero, size: size),
+                styleMask: [.borderless],
+                backing: .buffered,
+                defer: false
+            )
+            let theme = Theme.resolve(scheme: scheme, accent: .blue)
+            window.appearance = scheme.appearance
+            let rootView = ThemeRoot(accent: .blue, frame: NSRect(origin: .zero, size: size))
+            view.frame = rootView.bounds
+            rootView.addSubview(view)
+            window.contentView = rootView
+            rootView.adopt(theme)
+            rootView.layoutSubtreeIfNeeded()
+            rootView.displayIfNeeded()
+            let rep = try #require(rootView.bitmapImageRepForCachingDisplay(in: rootView.bounds))
+            rootView.cacheDisplay(in: rootView.bounds, to: rep)
+            let png = try #require(rep.representation(using: .png, properties: [:]))
+            try png.write(to: outURL.appending(path: name))
+            window.orderOut(nil)
+        }
+
+        let sftpURL = try #require(URL(string: "sftp://files.example.org/srv/www/releases/"))
+        let sftpAddr = try #require(FileServerAddress(sftpURL))
+        let sftpPlace = FilePlace.server(
+            sftpAddr,
+            account: "deploy",
+            offers: [
+                .list, .open, .download, .upload, .newFolder, .rename, .move, .delete, .changePermissions,
+            ],
+            isEncrypted: true
+        )
+        let dirEntry = FileListing.Entry(
+            name: Data("2.3".utf8),
+            kind: .directory,
+            mode: 0o755,
+            owner: "deploy"
+        )
+        let zipEntry = FileListing.Entry(
+            name: Data("release-2.4.0.zip".utf8),
+            kind: .file,
+            size: 41_000_000,
+            mode: 0o644,
+            owner: "deploy"
+        )
+        let deleteView = FileBrowserView(
+            state: .loaded(
+                url: sftpURL,
+                listing: FileListing(
+                    [
+                        dirEntry,
+                        FileListing.Entry(
+                            name: Data("2.4".utf8),
+                            kind: .directory,
+                            mode: 0o755,
+                            owner: "deploy"
+                        ),
+                        zipEntry,
+                    ],
+                    place: sftpPlace,
+                    freeSpace: 212_000_000_000
+                )
+            )
+        )
+        deleteView.mountOverlay(
+            FileDeleteConfirmOverlayView(items: [dirEntry, zipEntry], host: sftpPlace.serverHost)
+        )
+        try render(deleteView, scheme: .light, name: "files-delete-light.png")
+
+        let ftpURL = try #require(URL(string: "ftpes://ftp.example.com/clients/"))
+        let ftpAddr = try #require(FileServerAddress(ftpURL))
+        let ftpPlace = FilePlace.server(
+            ftpAddr,
+            account: "studio",
+            offers: [.list, .open, .download, .upload, .newFolder, .rename, .move, .delete, .reportAccess],
+            isEncrypted: true
+        )
+        let refusedFile = FileListing.Entry(
+            name: Data("brief.pdf".utf8),
+            kind: .file,
+            size: 820_000,
+            mode: 0o644,
+            owner: "studio",
+            access: FileAccess(allowed: [.open, .rename], refused: [.replace, .delete], refusedBy: .account)
+        )
+        let detailsView = FileBrowserView(
+            state: .loaded(
+                url: ftpURL,
+                listing: FileListing(
+                    [refusedFile],
+                    access: FileAccess(allowed: [.open, .list, .addFiles], refused: [.addFolders]),
+                    place: ftpPlace
+                )
+            )
+        )
+        detailsView.attachMutationController(
+            FileMutationController(backend: StubRemoteBackend(), place: ftpPlace)
+        )
+        detailsView.applySessionRefusals([.rename: "Rename refused"])
+        detailsView.table.tableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        detailsView.toggleDetails()
+        try render(detailsView, scheme: .light, name: "files-details-refusal-light.png")
+    }
+}
+
+private struct StubRemoteBackend: FileMutationBackend {
+    var subfolders: [URL] = []
+
+    func perform(_ change: FileChange) async -> FileChangeResult {
+        .done(undo: nil)
+    }
+
+    func listSubfolders(in url: URL) async -> [URL] {
+        subfolders
+    }
 }

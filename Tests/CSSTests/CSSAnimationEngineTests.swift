@@ -1649,4 +1649,121 @@ struct CSSAnimationEngineTests {
                 .resolve(maxScroll: 100, lengths: lengths, isEnd: true) == 100
         )
     }
+
+    @Test func motionPathAndStrokeDashoffsetInterpolateContinuouslyWithDiscreteFallbacks() {
+        // offset-distance: lengths, percentages, and negative values.
+        #expect(CSSInterpolation.kind(for: "offset-distance") == .continuous)
+        #expect(
+            CSSInterpolation.interpolate(property: "offset-distance", from: "0%", to: "100%", progress: 0.5)
+                == "50%"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "offset-distance",
+                from: "-20px",
+                to: "60px",
+                progress: 0.25
+            )
+                == "0px"
+        )
+        #expect(CSSInterpolation.initialValue(for: "offset-distance") == "0px")
+
+        // offset-rotate: matching auto/reverse or fixed angles interpolate; mismatched forms fall back discretely.
+        #expect(CSSInterpolation.kind(for: "offset-rotate") == .continuous)
+        #expect(
+            CSSInterpolation.canSmoothlyInterpolate(
+                property: "offset-rotate",
+                from: "auto",
+                to: "reverse"
+            )
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "offset-rotate",
+                from: "auto",
+                to: "reverse",
+                progress: 0.5
+            )
+                == "auto 90deg"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "offset-rotate",
+                from: "auto 30deg",
+                to: "reverse 30deg",
+                progress: 0.5
+            ) == "auto 120deg"
+        )
+        #expect(
+            CSSInterpolation.interpolate(property: "offset-rotate", from: "0deg", to: "180deg", progress: 0.5)
+                == "90deg"
+        )
+        #expect(
+            !CSSInterpolation.canSmoothlyInterpolate(property: "offset-rotate", from: "auto", to: "90deg")
+        )
+        #expect(
+            CSSInterpolation.interpolate(property: "offset-rotate", from: "auto", to: "90deg", progress: 0.25)
+                == "auto"
+        )
+        #expect(
+            CSSInterpolation.interpolate(property: "offset-rotate", from: "auto", to: "90deg", progress: 0.75)
+                == "90deg"
+        )
+        #expect(CSSInterpolation.valuesEqual(property: "offset-rotate", "reverse", "auto 180deg"))
+
+        // offset-anchor & offset-position: position pairs interpolate; auto/normal fall back discretely.
+        #expect(CSSInterpolation.kind(for: "offset-anchor") == .continuous)
+        #expect(CSSInterpolation.kind(for: "offset-position") == .continuous)
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "offset-anchor",
+                from: "left top",
+                to: "right bottom",
+                progress: 0.5
+            ) == "50% 50%"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "offset-position",
+                from: "10px 20%",
+                to: "50px 60%",
+                progress: 0.5
+            ) == "30px 40%"
+        )
+        #expect(
+            !CSSInterpolation.canSmoothlyInterpolate(property: "offset-anchor", from: "auto", to: "50% 50%")
+        )
+        #expect(
+            !CSSInterpolation.canSmoothlyInterpolate(
+                property: "offset-position",
+                from: "normal",
+                to: "50% 50%"
+            )
+        )
+
+        // stroke-dashoffset: supports unitless numbers, lengths, and percentages.
+        #expect(CSSInterpolation.kind(for: "stroke-dashoffset") == .continuous)
+        #expect(
+            CSSInterpolation.interpolate(property: "stroke-dashoffset", from: "10", to: "30", progress: 0.5)
+                == "20px"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "stroke-dashoffset",
+                from: "10",
+                to: "30px",
+                progress: 0.25
+            )
+                == "15px"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "stroke-dashoffset",
+                from: "0%",
+                to: "100%",
+                progress: 0.5
+            ) == "50%"
+        )
+        #expect(CSSInterpolation.valuesEqual(property: "stroke-dashoffset", "12", "12px"))
+    }
 }

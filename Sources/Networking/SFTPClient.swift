@@ -10,10 +10,16 @@ final class SFTPClient: FileServerClient, @unchecked Sendable {
         case open = 3
         case close = 4
         case read = 5
+        case lstat = 7
+        case setStat = 9
         case openDirectory = 11
         case readDirectory = 12
+        case remove = 13
+        case makeDirectory = 14
+        case removeDirectory = 15
         case realPath = 16
         case stat = 17
+        case rename = 18
         case readLink = 19
         case status = 101
         case handle = 102
@@ -25,9 +31,12 @@ final class SFTPClient: FileServerClient, @unchecked Sendable {
     }
 
     private enum Status {
+        static let ok: UInt32 = 0
         static let end: UInt32 = 1
         static let noSuchFile: UInt32 = 2
         static let permissionDenied: UInt32 = 3
+        static let failure: UInt32 = 4
+        static let opUnsupported: UInt32 = 8
     }
 
     private struct Attributes {
@@ -224,6 +233,141 @@ final class SFTPClient: FileServerClient, @unchecked Sendable {
         return try body.string()
     }
 
+    func listDirectory(at path: Data) async throws -> (path: Data, listing: FileListing) {
+        var resolved = path
+        if resolved.isEmpty {
+            var names = try await reply(to: request(.realPath) { $0.string(".") }, as: .name)
+            _ = try names.uint32()
+            resolved = try names.string()
+        }
+        return (resolved.asDirectory, try await list(resolved))
+    }
+
+    func entryInfo(at path: Data, followLinks: Bool) async throws -> FileListing.Entry? {
+        let target = path.isEmpty ? Data(".".utf8) : path
+        let packet: Packet = followLinks ? .stat : .lstat
+        let id = try await request(packet) { $0.string(target) }
+        var (kind, body) = try await reply(to: id)
+        if kind == .status {
+            var statusCopy = body
+            if try Self.status(&statusCopy).code == Status.noSuchFile { return nil }
+            throw try Self.error(kind, body)
+        }
+        guard kind == .attributes else { throw URLError(.badServerResponse) }
+        let attributes = try Self.attributes(&body)
+        let slash = UInt8(ascii: "/")
+        let trimmed = target.last == slash && target.count > 1 ? Data(target.dropLast()) : target
+        let baseName =
+            trimmed.lastIndex(of: slash).map { Data(trimmed[trimmed.index(after: $0)...]) } ?? trimmed
+        return FileListing.Entry(
+            name: baseName,
+            kind: attributes.kind,
+            size: attributes.kind == .file ? attributes.size : nil,
+            modified: attributes.modified.map(FileTime.instant),
+            mode: attributes.permissions.map { UInt16($0 & 0o7777) },
+            owner: attributes.user.map(String.init),
+            group: attributes.group.map(String.init)
+        )
+    }
+
+    func makeDirectory(at path: Data) async throws {
+        let id = try await request(.makeDirectory) {
+            $0.string(path)
+            $0.uint32(0)  // Default server attributes.
+        }
+        try await expectOK(to: id)
+    }
+
+    func rename(from source: Data, to destination: Data, replaceExisting: Bool) async throws {
+        let id: UInt32
+        if replaceExisting && capabilities.supportsPosixRename {
+            id = try await request(.extended) {
+                $0.string("posix-rename@openssh.com")
+                $0.string(source)
+                $0.string(destination)
+            }
+        } else {
+            id = try await request(.rename) {
+                $0.string(source)
+                $0.string(destination)
+            }
+        }
+        try await expectOK(to: id)
+    }
+
+    func removeFile(at path: Data) async throws {
+        let id = try await request(.remove) { $0.string(path) }
+        try await expectOK(to: id)
+    }
+
+    func removeDirectory(at path: Data) async throws {
+        let id = try await request(.removeDirectory) { $0.string(path) }
+        try await expectOK(to: id)
+    }
+
+    func setMode(_ mode: UInt16, at path: Data) async throws {
+        let id = try await request(.setStat) {
+            $0.string(path)
+            $0.uint32(0x4)  // SSH_FILEXFER_ATTR_PERMISSIONS
+            $0.uint32(UInt32(mode & 0o7777))
+        }
+        try await expectOK(to: id)
+    }
+
+    func copyData(from source: Data, to destination: Data, replaceExisting: Bool) async throws {
+        guard capabilities.supportsCopyData else {
+            throw URLError(.unsupportedURL, saying: "This server does not offer copy-data.")
+        }
+        var readOpened = try await reply(
+            to: request(.open) {
+                $0.string(source)
+                $0.uint32(0x1)  // SSH_FXF_READ
+                $0.uint32(0)
+            },
+            as: .handle
+        )
+        let readHandle = try readOpened.string()
+        let writeFlags: UInt32 = replaceExisting ? (0x2 | 0x8 | 0x10) : (0x2 | 0x8 | 0x20)
+        var writeHandle: Data?
+        do {
+            var writeOpened = try await reply(
+                to: request(.open) {
+                    $0.string(destination)
+                    $0.uint32(writeFlags)
+                    $0.uint32(0)
+                },
+                as: .handle
+            )
+            let handle = try writeOpened.string()
+            writeHandle = handle
+            let copyID = try await request(.extended) {
+                $0.string("copy-data")
+                $0.string(readHandle)
+                $0.uint64(0)  // read-offset
+                $0.uint64(0)  // data-length: 0 copies until EOF
+                $0.string(handle)
+                $0.uint64(0)  // write-offset
+            }
+            try await expectOK(to: copyID)
+            await closeHandle(handle)
+            writeHandle = nil
+            await closeHandle(readHandle)
+        } catch {
+            if let writeHandle { await closeHandle(writeHandle) }
+            await closeHandle(readHandle)
+            throw error
+        }
+    }
+
+    private func expectOK(to requestID: UInt32) async throws {
+        var (kind, body) = try await reply(to: requestID)
+        guard kind == .status else { throw URLError(.badServerResponse) }
+        let (code, message) = try Self.status(&body)
+        guard code == Status.ok else {
+            throw Self.statusError(code: code, message: message)
+        }
+    }
+
     private func closeHandle(_ handle: Data) async {
         guard isUsable else { return }
         do {
@@ -370,10 +514,15 @@ final class SFTPClient: FileServerClient, @unchecked Sendable {
         var body = body
         guard kind == .status else { return URLError(.badServerResponse) }
         let (code, message) = try status(&body)
+        return statusError(code: code, message: message)
+    }
+
+    private static func statusError(code: UInt32, message: String) -> URLError {
         let reason: URLError.Code =
             switch code {
             case Status.noSuchFile: .fileDoesNotExist
             case Status.permissionDenied: .noPermissionsToReadFile
+            case Status.opUnsupported: .unsupportedURL
             default: .badServerResponse
             }
         return URLError(reason, saying: message)

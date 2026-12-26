@@ -269,9 +269,29 @@ extension PaintPass {
                 clippedTo: clip
             )
         } else if let image = box.image {
-            let fitted = box.objectRect(image.naturalSize, in: content)
-            let destination = space.snapped(fitted)
-            let clip = space.snapped(content)
+            let viewBox = box.objectViewBox(for: image.naturalSize)
+            if let viewBox, viewBox.isEmpty { return }
+            let fitted = box.objectRect(viewBox?.size ?? image.naturalSize, in: content)
+            let destinationRect: CGRect
+            let clipRect: CGRect
+            if let viewBox {
+                let scaleX = fitted.width / viewBox.width
+                let scaleY = fitted.height / viewBox.height
+                guard scaleX.isFinite, scaleY.isFinite else { return }
+                destinationRect = CGRect(
+                    x: fitted.minX - viewBox.minX * scaleX,
+                    y: fitted.minY - viewBox.minY * scaleY,
+                    width: image.naturalSize.width * scaleX,
+                    height: image.naturalSize.height * scaleY
+                )
+                clipRect = fitted.intersection(content)
+            } else {
+                destinationRect = fitted
+                clipRect = content
+            }
+            let destination = space.snapped(destinationRect)
+            let clip = space.snapped(clipRect)
+            guard !clip.isEmpty else { return }
             let sampling: BitmapSampling
             if let videoFrame = image.videoFrame {
                 sampling = .video(videoFrame)
@@ -283,7 +303,7 @@ extension PaintPass {
             if image.rasterize == nil, image.videoFrame == nil, case .auto = sampling,
                 !clip.contains(destination),
                 let command = image.cropped(
-                    in: space.map(fitted.snapped(to: 1)),
+                    in: space.map(destinationRect.snapped(to: 1)),
                     visible: destination.intersection(clip),
                     scale: scale
                 )

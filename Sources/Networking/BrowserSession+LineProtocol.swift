@@ -149,8 +149,9 @@ extension BrowserSession {
     }
 
     /// Uses the login for the server that asked for it, until the browser quits.
-    package func signIn(_ login: ServerLogin, for question: LoginRequired) {
+    package func signIn(_ login: ServerLogin, for question: LoginRequired) async {
         logins[question.server] = login
+        await fileServerPool.clearRefusals(forServer: question.server)
     }
 
     /// Resolves the account credentials for a file server URL and returns the capabilities advertised
@@ -214,9 +215,29 @@ extension BrowserSession {
         guard let address = FileServerAddress(url), let place = address.url else { return nil }
         if let login = login(for: address) {
             await fileServerPool.close(for: address, login: login)
+            await fileServerPool.clearRefusals(for: address, login: login)
         }
+        await fileServerPool.clearRefusals(forServer: address.server)
         logins[address.server] = nil
         return LoginRequired(url: place, server: address.server, user: nil, message: nil)
+    }
+
+    /// Returns cached server refusal messages for `url`'s folder under the current login.
+    package func fileServerRefusals(for url: URL) async -> [FileAction: String] {
+        guard let address = FileServerAddress(url), let login = login(for: address) else { return [:] }
+        return await fileServerPool.refusals(at: address.path, address: address, login: login)
+    }
+
+    /// Creates a `FileServerMutations` backend wired to this session's pool and active logins.
+    package nonisolated func makeFileServerMutations() -> FileServerMutations {
+        let pool = fileServerPool
+        return FileServerMutations(pool: pool) { [weak self] address in
+            await self?.resolvedLogin(for: address)
+        }
+    }
+
+    private func resolvedLogin(for address: FileServerAddress) -> ServerLogin? {
+        login(for: address)
     }
 
     /// Returns a `FilePlace` describing the server and currently active account for `url`, useful

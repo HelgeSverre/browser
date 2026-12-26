@@ -1968,4 +1968,74 @@ import Testing
             """
         )
     }
+
+    @Test func xpathCoreFunctionsAndFollowingPrecedingAxes() async throws {
+        try await check(
+            """
+            <article id="top">
+              <div id="a"><span id="a1">10</span></div>
+              <div id="b"><span id="target">20</span><em id="b2">bad</em></div>
+              <div id="c"><p id="c1">30</p></div>
+              <svg id="graphic" width="1" height="1"></svg>
+            </article>
+            """,
+            """
+            const evalStr = (expr, ctx = root) =>
+              document.evaluate(expr, ctx, null, XPathResult.STRING_TYPE, null).stringValue;
+            const evalNum = (expr, ctx = root) =>
+              document.evaluate(expr, ctx, null, XPathResult.NUMBER_TYPE, null).numberValue;
+            const evalIDs = (expr, ctx = root) => {
+              const snap = document.evaluate(expr, ctx, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+              const out = [];
+              for (let i = 0; i < snap.snapshotLength; i++) {
+                if (snap.snapshotItem(i).id) out.push(snap.snapshotItem(i).id);
+              }
+              return out.join(",");
+            };
+
+            const target = document.getElementById("target");
+            // following & preceding exclude descendants/ancestors and keep document/reverse order.
+            check(evalIDs("following::*", target) === "b2,c,c1,graphic", "following axis");
+            check(evalIDs("preceding::*", target) === "a1,a", "preceding axis reverse order");
+            check(evalIDs("preceding::*[1]", target) === "a1", "preceding positional predicate");
+            check(evalIDs("following::*[1]", target) === "b2", "following positional predicate");
+
+            // String functions.
+            check(evalStr("concat('a', '-', 2, '-', true())") === "a-2-true", "concat");
+            check(evalStr("substring('abcdef', 2, 3)") === "bcd", "substring normal");
+            check(evalStr("substring('abcdef', 4)") === "def", "substring no length");
+            check(evalStr("substring('abcdef', 1.5, 2.6)") === "bcd", "substring rounding");
+            check(evalStr("substring('abcdef', 0, 3)") === "ab", "substring zero start");
+            check(evalStr("substring('abcdef', 0 div 0, 2)") === "", "substring NaN start");
+            check(evalStr("substring('abcdef', -1 div 0, 1 div 0)") === "", "substring -Inf + Inf");
+            check(evalStr("substring-before('a:b:c', ':')") === "a", "substring-before");
+            check(evalStr("substring-before('abc', ':')") === "", "substring-before miss");
+            check(evalStr("substring-before('abc', '')") === "", "substring-before empty needle");
+            check(evalStr("substring-after('a:b:c', ':')") === "b:c", "substring-after");
+            check(evalStr("substring-after('abc', ':')") === "", "substring-after miss");
+            check(evalStr("substring-after('abc', '')") === "abc", "substring-after empty needle");
+            check(evalStr("translate('barabc', 'ab', 'XZ')") === "ZXrXZc", "translate basic");
+            check(evalStr("translate('hello', 'el', 'E')") === "hEo", "translate deletion");
+            check(evalStr("translate('aaa', 'aa', 'XY')") === "XXX", "translate first wins");
+
+            // Math functions including NaN, negative zero, and half-to-+Infinity rounding.
+            check(evalNum("sum(.//span | .//p)") === 60, "sum numeric nodes");
+            check(Number.isNaN(evalNum("sum(.//em)")), "sum NaN node");
+            check(evalNum("sum(.//nonexistent)") === 0, "sum empty nodeset");
+            check(evalNum("floor(3.9)") === 3 && evalNum("floor(-3.1)") === -4, "floor");
+            check(evalNum("ceiling(3.1)") === 4 && evalNum("ceiling(-3.9)") === -3, "ceiling");
+            check(Object.is(evalNum("ceiling(-0.5)"), -0), "ceiling -0.5 preserves -0");
+            check(evalNum("round(1.5)") === 2 && evalNum("round(-1.5)") === -1 && evalNum("round(2.5)") === 3, "round half to +Inf");
+            check(Object.is(evalNum("round(-0.5)"), -0) && Number.isNaN(evalNum("round(0 div 0)")), "round -0.5 and NaN");
+
+            // id() and namespace-uri().
+            check(evalIDs("id('c1 a1 missing')") === "a1,c1", "id() document order");
+            check(evalIDs("id('missing')") === "", "id() empty");
+            check(evalStr("namespace-uri(id('a'))") === "http://www.w3.org/1999/xhtml", "namespace-uri html");
+            check(evalStr("namespace-uri(id('graphic'))") === "http://www.w3.org/2000/svg", "namespace-uri svg");
+            check(evalStr("namespace-uri(.//nonexistent)") === "", "namespace-uri empty nodeset");
+            check(evalStr("namespace-uri()", document.getElementById("graphic")) === "http://www.w3.org/2000/svg", "namespace-uri context");
+            """
+        )
+    }
 }

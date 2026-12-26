@@ -1,0 +1,1569 @@
+import Testing
+
+@testable import JavaScript
+
+@Suite("Bytecode execution")
+struct BytecodeExecutionTests {
+    private func function(_ source: String, in context: JSContext) throws -> JSObject {
+        guard case .object(let function) = try context.evaluate("(\(source))") else {
+            throw JSError.type("not a function")
+        }
+        return function
+    }
+
+    private func code(of function: JSObject) -> JSBytecode? {
+        function.scriptFunction?.node.takeUnretainedValue().compiled
+    }
+
+    @Test(
+        "Functions with expressions, branches and loops run as bytecode",
+        arguments: [
+            // The left operand keeps the value it had before the right one ran.
+            ("let x = a; x = x + (x = b); return x * 10 + x;", "55"),
+            ("return a++ + a + (b -= a) + b--;", "5"),
+            ("a = a++; b = -b % 5; return a + b;", "-1"),
+            (
+                "let r = ''; for (let i = 0; i < 4; i++) { if (i == 1) continue; r += i > 2 ? 'x' : i; } return r;",
+                "02x"
+            ),
+            (
+                "let n = 0; o: for (;;) { do { if (++n > 5) break o; if (n % 2) continue o; } while (n < 9); } return n;",
+                "6"
+            ),
+            (
+                "return (a && b) + ':' + (0 || b) + ':' + (null ?? a) + ':' + !(a > b || b != 3);",
+                "3:3:2:true"
+            ),
+            ("return (0 || a && null || b) + (null ?? (0 || b)) + (a || (a = 9)) + (a = 0 || a || b);", "10"),
+            ("let c = 1; c = c && (c = 0, b) && a; return c + ':' + (c && 0 || b);", "2:3"),
+            (
+                "let r = ''; if (!(a > 9 || !(b && a) || b < 1) && !!b) r += 1; if (a && !b || !a || a > 1 && b) r += 2; if (!!!a) r += 3; return r;",
+                "12"
+            ),
+            (
+                "return (a < 0 ? 1 : a < 1 ? 2 : a < 3 ? 'x' : 4) + !!!b + - -a + ~~2.5 + typeof typeof a;",
+                "xfalse22string"
+            ),
+            ("let c, d; c = d = a = b = 7; return c + d + a + b;", "28"),
+            ("let c; const d = 1; c = d = a = 5;", "TypeError"),
+            ("a &&= b; b ||= 9; let c = null; c ??= a = 7; return a + ',' + b + ',' + c;", "7,3,7"),
+            (
+                "return (a << 33) + (-1 >>> 28) + (-9 >> 1) + (2 ** 5 ^ 3) + (~a | 4) + (4294967297.5 & 3);",
+                "47"
+            ),
+            (
+                "return typeof a + typeof (a < b) + typeof void 0 + typeof -'2' + delete 1;",
+                "numberbooleanundefinednumbertrue"
+            ),
+            (
+                "let n = 0 / 0, r = ''; if (n < 1) r += 1; if (!(n < 1)) r += 2; if (n >= n) r += 3; if (n !== n) r += 4; if (1 > n) r += 5; return r;",
+                "24"
+            ),
+            ("return 1 / ((a - a) * -1 % 5);", "-Infinity"),
+            ("const c = 10n; let d = c; d++; return c * 2n + d-- - d + -c;", "11"),
+            ("{ let a = 5; b += a; } return b * a;", "16"),
+            ("var a, c; let d; return a + '' + c + d;", "2undefinedundefined"),
+            ("return typeof this + (this === b);", "objectfalse"),
+            ("c = a; let c;", "ReferenceError"),
+            ("const c = a; c += b;", "TypeError"),
+            ("throw a + b;", "5"),
+            ("1 in a;", "TypeError"),
+            // Members. The object and key keep the values they had before the rest ran.
+            (
+                "let o = {n: a, m: {n: b}}; o.m.n += o.n; o['m'].k = 1; return o.m.n + ':' + o.m.k + o.q;",
+                "5:1undefined"
+            ),
+            ("let o = {n: 1}, p = o; o.n = (o = {n: 7}, o.n + a); return p.n + ':' + o.n;", "9:7"),
+            ("let o = [1, 2, 3], i = 0; o[i] = o[i = 2] + i; o[i++] *= 2; return o + ':' + i;", "5,2,6:3"),
+            ("let o = {n: 1}; return o.n++ + ++o.n + o.n-- + --o['n'] + ':' + o.n;", "8:1"),
+            ("let o = {n: 5}; o = o.n++; return o;", "5"),
+            (
+                "let o = {a: 0, b: null, c: 1}; o.a ||= a; o.b ??= b; o.c &&= 9; o.c ||= 1; return o.a + o.b + o.c;",
+                "14"
+            ),
+            (
+                "let n = 0, o = {5: 1, k: 1}, k = {toString() { return 'k' + (this.n = 1) * 0 + 0 && (this.c = (this.c || 0) + 1, 'k'); }}; o[k] += a; o[k]++; return o.k + ':' + k.c;",
+                "4:2"
+            ),
+            ("let o = {'1': a, '-0': b}; o['2'] = 5; return o['1'] + o['-0'] + o[2] + [7, 8]['1'];", "18"),
+            (
+                "return 'abc'.length + 'abc'[1] + [a, b].length + ({length: 4}).length + (5).length;",
+                "3b24undefined"
+            ),
+            (
+                "let o = [a]; o[1] = b; o.length = 1; o[2] = 1; return o.length + ':' + (1 in o) + o[1] + o[-1];",
+                "3:falseundefinedundefined"
+            ),
+            ("let o = {n: 1}; return delete o.n && delete o['q'] && !('n' in o);", "true"),
+            ("null.x;", "TypeError"),
+            ("let o; o.x = a = 7;", "TypeError"),
+            ("let o = null; o[a] = b;", "TypeError"),
+            ("'use strict'; ('s').x = 1;", "TypeError"),
+            // Optional chains.
+            (
+                "let o = {p: null, q: {r: a}}; return o.p?.x.y.z + ':' + o?.q?.r + (o.p?.[o = null] === void 0) + o.q['r'];",
+                "undefined:2true2"
+            ),
+            // Literals.
+            (
+                "let x = b; x = [x, a, , ...[x, 1], , x]; return x.length + ':' + x + (2 in x) + (5 in x);",
+                "7:3,2,,3,1,,3falsefalse"
+            ),
+            ("return [].length + [,].length + ([...'ab', a] + '') + [, a].length;", "1a,b,22"),
+            (
+                "let x = a; x = {x, y: x + 1, ['z' + x]: x, ...{x: 9, w: 1}}; return x.x + ':' + x.y + x.z2 + x.w;",
+                "9:321"
+            ),
+            (
+                "let o = {n: a, get g() { return this.n; }, set g(v) { this.n = v; }, __proto__: {p: b}}; o.g = 6; return o.g + o.p;",
+                "9"
+            ),
+            (
+                "let o = {__proto__: {m() { return 4; }}, m() { return super.m; }}; return o.m === o.__proto__.m;",
+                "false"
+            ),
+            (
+                "let x = a; x = `<${x}|${x + 1}>${``}`; return x + typeof /a/g + /b/g.flags + (() => 1).length;",
+                "<2|3>objectg0"
+            ),
+            ("return `${{toString() { throw 2; }}}`;", "2"),
+            // Names that closures share with the function. A conversion calls the closure.
+            ("let x = a, f = {valueOf: () => x}; x += b; x++; return f + ':' + x-- + f;", "6:65"),
+            ("const f = {valueOf: () => a++ + b}; b = 1; return f + f + a;", "11"),
+            ("let x, y, f = {valueOf: () => x}; x = y = a = b; return f + y + a;", "9"),
+            ("let x = null, f = {valueOf: () => x}; x &&= a; x ??= b; x ||= a; return f * 1;", "3"),
+            ("let r = x => x; const f = {valueOf: () => c}; const c = a; c = 1;", "TypeError"),
+            ("const f = {valueOf: () => c}; +f; const c = a;", "ReferenceError"),
+            ("{ typeof c; let c = () => c; }", "ReferenceError"),
+            (
+                "let aNameThatIsLongerThanUsual = a; return +{valueOf: () => ++aNameThatIsLongerThanUsual};",
+                "3"
+            ),
+            // Each iteration has its own names, and so has the initializer.
+            (
+                "const o = {}; for (let i = 0; i < 3; i++) o[i] = {toString: () => i++ + ''}; return o[0] + o[1] + o[2] + o[0];",
+                "0121"
+            ),
+            (
+                "let o; for (let i = 0, f = {valueOf: () => i}; i < 3; i++) o = f; return o + 1;",
+                "1"
+            ),
+            (
+                "let r = ''; o: for (let i = 0; i < 4; i++) { for (const k = {}; ; ) { let j = i, f = {toString: () => i + '' + j}; if (i == 1) continue o; if (i == 3) break o; r += f; break; } } return r;",
+                "0022"
+            ),
+            (
+                "let o = {}, i = 0; while (i < 3) { const k = i++; if (k == 1) continue; o[k] = {valueOf: () => k}; } return o[0] + ':' + o[2];",
+                "0:2"
+            ),
+            (
+                "let x = a; l: { let x = b, f = {valueOf: () => x}; if (x) break l; x = f; } return +{valueOf: () => x};",
+                "2"
+            ),
+            // Function declarations, also in blocks.
+            ("return typeof f + f.length; function f(x) { return g; } var g;", "function1"),
+            (
+                "let r = typeof f; { r += typeof f; function f() {} } return r + typeof f;",
+                "undefinedfunctionfunction"
+            ),
+            (
+                "const o = {toString: () => typeof f}; let r = o + ''; { function f() {} } return r + o;",
+                "undefinedfunction"
+            ),
+            // Global names, and those of enclosing functions.
+            ("globalThis.u = a; u += b; u++; return u + typeof u + typeof missing;", "6numberundefined"),
+            ("return missing;", "ReferenceError"),
+            ("missing++;", "ReferenceError"),
+            ("implied = a; return delete implied && typeof implied;", "undefined"),
+            // An assignment finds its target before the value is computed.
+            (
+                "'use strict'; globalThis.u = 1; u = +{valueOf() { delete globalThis.u; return 2; }};",
+                "ReferenceError"
+            ),
+            ("'use strict'; missing = +{valueOf() { return globalThis.missing = 1; }};", "ReferenceError"),
+            // The function object, its receiver and syntax that uses them from inside.
+            ("this.u = b; return {valueOf: () => this.u} * a + typeof new.target;", "6undefined"),
+            ("class C { static s = a; t = b; } let x = class extends C {}; return x.s + x.name;", "2x"),
+            // Calls. The arguments that a function does not take, or does not get.
+            (
+                "const f = (x, y) => x + ':' + y; return f(a) + f(a, b) + f(a, b, 4, 5, 6, 7, 8, 9);",
+                "2:undefined2:32:3"
+            ),
+            ("const f = (x, y) => x + y; return f(a, a = 5) + f(f(a, b), f(1, f(1, 1)));", "18"),
+            (
+                "function f(n) { let x, y = n, z; return n ? f(n - 1) + (x === z && y) : 0; } return f(9);",
+                "45"
+            ),
+            (
+                "let o = {n: a, f(x) { return this.n + x; }}; return o.f(b) + o['f'](1) + (0, o.f)?.call(o, 4);",
+                "14"
+            ),
+            (
+                "function f() { return typeof this; } return f() + f.call(1) + f.call() + (() => this === 1)();",
+                "objectobjectobjectfalse"
+            ),
+            (
+                "const o = {f() { return this === o; }, n: null}; return [o?.f(), o.n?.f(x), o.g?.(x), o.f?.(), (o?.f)(), o?.n?.f.g(x)] + '';",
+                "true,,,true,true,"
+            ),
+            ("let o = null; (o?.f)();", "TypeError"),
+            ("a();", "TypeError"),
+            ("({}).f(a);", "TypeError"),
+            ("const f = (...r) => r.length; return f(...[a, b], 1, ...'xy') + Math.max(...[a, 9], b);", "14"),
+            (
+                "class C { #p(x) { return x + a; } f(o) { return this.#p(1) + (o?.#p(1) ?? 5); } } return new C().f(null);",
+                "8"
+            ),
+            (
+                "return 'xay'.match(/a/).index + ':' + 'aXa'.match(/a/g).length + ({match: r => r.source}).match(/q/);",
+                "1:2q"
+            ),
+            // Functions that only call another one.
+            (
+                "function f(x, y) { return [this?.n, x, y, arguments.length] + ''; } return [f.call({n: 1}, a), f.call(), f.apply({n: 2}, [a, b, 4]), f.apply(), f.apply({n: 3}, {length: 2, 1: b}), Reflect.apply(f, {n: 4}, [b])].join('|');",
+                "1,2,,1|,,,0|2,2,3,3|,,,0|3,,3,2|4,3,,1"
+            ),
+            (
+                "function f() { return [this.n, ...arguments] + ''; } const g = f.bind({n: 1}, a), h = g.bind(null, b); return g() + '|' + h(4) + '|' + h.call({n: 9}, 5) + '|' + Math.max.bind(null, 7).apply(null, [a, 8]);",
+                "1,2|1,2,3,4|1,2,3,5|8"
+            ),
+            (
+                "const f = x => x; return f.call.call.call(f, null, b) + ({apply: (x, y) => y.length}).apply(1, [a, b, 1]);",
+                "6"
+            ),
+            ("Function.prototype.call.call(a);", "TypeError"),
+            // Constructors.
+            (
+                "function P(x) { this.x = x; } P.prototype.f = function () { return this.x; }; const p = new P(a); return p.f() + ':' + (p instanceof P) + new P(...[b]).x;",
+                "2:true3"
+            ),
+            (
+                "function P(r) { this.x = 1; return r; } return typeof new P(a) + new P({x: 5}).x + new P(null).x + typeof new (function () { return {t: new.target}; })().t;",
+                "object51function"
+            ),
+            (
+                "class A { y = b; constructor(x) { this.x = x; this.t = new.target.name; } } class B extends A { constructor(x) { super(x + 1); } f() { return super.g?.() ?? this.x; } } const o = new B(a); return o.f() + o.y + o.t + new A(1).t;",
+                "6BA"
+            ),
+            ("class A {} A();", "TypeError"),
+            ("new (() => 1)();", "TypeError"),
+            ("new a();", "TypeError"),
+            // Arguments objects.
+            (
+                "return (function (x, y) { arguments[0] = 9; y = 7; arguments[2] = 1; return [x, arguments[1], arguments.length, arguments.callee.length, ...arguments] + ''; })(a, b, 4);",
+                "9,7,3,2,9,7,1"
+            ),
+            (
+                "return (function (x, y) { 'use strict'; arguments[0] = 9; y = 7; return [x, ...arguments] + ''; })(a, b, 4);",
+                "2,9,3,4"
+            ),
+            (
+                "return (function (x, y) { y = 7; const f = () => arguments[1] + arguments.length; return f(); })(a) + '' + (function (x) { var arguments; return arguments[0]; })(b);",
+                "NaN3"
+            ),
+            (
+                "const f = function (x) { let arguments = 5; return arguments + x; }, g = arguments => arguments, h = function () { return typeof arguments; function arguments() {} }; return f(a) + g(b) + h();",
+                "10function"
+            ),
+            (
+                "function f(x, y) { return [this?.n, x, y, arguments.length] + ''; } const l = [a, b]; l.length = 3; return Reflect.apply(f, {n: 1}, [a, b, 4]) + '|' + Reflect.apply(f, null, l) + '|' + f.apply(null, l) + '|' + ({apply: (...x) => x.length}).apply(1, 2, [a]);",
+                "1,2,3,3|,2,3,3|,2,3,3|3"
+            ),
+            (
+                "const v = new Uint8Array(2); v[1] = 255 + a; v[2] = 1; v[-0] = b; return [v[1], v[2], v[0], v[0.5]] + '';",
+                "1,,3,"
+            ),
+            // A loop calls the function and the receiver that the call before it has left in place, or others.
+            (
+                "function P() {} P.prototype.m = function () { return this.n; }; const o = new P(), p = new P(); o.n = 1; p.n = 5; let s = 0; for (let i = 0; i < 8; i++) { if (i == 2) P.prototype.m = function () { return this.n * 10; }; if (i == 4) o.m = () => 100; if (i == 6) delete P.prototype.m; s += (i & 1 ? p : o).m?.() ?? 1000; } return s;",
+                "1316"
+            ),
+            (
+                "const f = x => x + 1, g = x => x * 2; let h = f, s = 0; for (let i = 0; i < 4; i++) { s += h(g(i), h = i & 1 ? f : g); s += [f, g][i & 1](s); } return s;",
+                "195"
+            ),
+            (
+                "class A { get x() { return a; } static y = b; } const o = new A(), e = Object.create(Object.create(null)); let s = ''; for (let i = 0; i < 3; i++) s += o.x + '' + o.none + A.y + e.x; return s;",
+                "2undefined3undefined2undefined3undefined2undefined3undefined"
+            ),
+            // The register for the value of a call holds an object or a string before the call.
+            (
+                "let o = {n: 0}; for (let i = 0; i < 5; i++) o = (x => ({n: x.n + i}))(o); let s = ''; const f = (x, y) => x + y; for (let i = 0; i < 4; i++) s = f(s, i); return o.n + s;",
+                "100123"
+            ),
+            // A call without a receiver follows a call of a method in the same registers.
+            (
+                "'use strict'; const o = {m(x) { return this === o ? x : -100; }}, f = function (x) { return this === undefined ? x : -100; }; let s = 0; for (let i = 0; i < 4; i++) { s += o.m(i); s += f(i); s += o.m(f(i)); } return s;",
+                "18"
+            ),
+            // A register that holds a string or an object takes a number or a Boolean next.
+            (
+                "let s = 0, k; const keys = ['x', 'yy', 'zzz']; for (let i = 0; i < 6; i++) { k = keys[i % 3]; s += k.length; k = i & 3; s += k; k = {v: i}; k = -i; k = 't' + i; k = !i; s += k ? 10 : 1; k = [i]; k = i < 3; } return s + String(k);",
+                "34false"
+            ),
+            // The length of an array and a property of an object replace the array and the object.
+            (
+                "const lists = [[1, 2, 3], [], [4]]; let s = ''; for (let i = 0; i < 6; i++) { let x = lists[i % 3]; x = x.length; s += x; let y = {next: {next: null, v: i}, v: 0}; y = y.next; y = y.v; s += y; } return s;",
+                "300112330415"
+            ),
+            // A loop calls built-in methods of the same string, array and object again.
+            (
+                "const t = 'abcdef', list = [3, 1, 2]; let s = ''; for (let i = 0; i < 4; i++) { s += t.charCodeAt(i) + t.charAt(i) + list.indexOf(i) + Math.max(i, 2); } return s;",
+                "97a-1298b1299c22100d03"
+            ),
+            // Runaway recursion ends in an error that a script can catch, and leaves nothing behind.
+            (
+                "let n = 0; function f() { n++; return f() + 1; } const g = {get x() { return this.x; }}, t = f => { try { f(); } catch (e) { return e.name; } }; return t(f) + (n > 10) + t(() => g.x) + t(function m() { return [1].map(m); }) + a;",
+                "RangeErrortrueRangeErrorRangeError2"
+            ),
+            // A switch jumps to the first clause that equals its value, and goes on into the clauses behind it.
+            (
+                "let r = ''; for (let i = -1; i < 7; i++) { switch (i) { case 0: r += 'a'; break; case 1: r += 'b'; case a: r += 'c'; break; case 5: continue; default: r += '-'; case 4: r += 'e'; } r += '.'; } return r;",
+                "-e.a.bc.c.-e.e.-e."
+            ),
+            (
+                "let r = ''; for (let i = -2; i < 9; i += 0.5) switch (i) { case 0: r += 'a'; break; case 1: r += 'b'; case 2: r += 'c'; break; case 7: r += 'h'; break; case -1: r += 'm'; } return r;",
+                "mabcch"
+            ),
+            (
+                "let r = ''; for (const v of [1, 1000, -7, 0.5, -0, NaN, '1', null, 1e21, 2 ** 32 + 1]) switch (v) { case 1: r += 'a'; break; case 1000: r += 'b'; break; case -7: r += 'c'; break; case 0.5: r += 'd'; break; case 0: r += 'z'; break; case 1e21: r += 'B'; break; default: r += '?'; } return r;",
+                "abcdz???B?"
+            ),
+            (
+                "let n = 0, x = b; switch (x) { case n++: return 'a' + n; case x = 3: return 'b' + n + x; case n++: return 'c'; } return n;",
+                "b13"
+            ),
+            (
+                "let x = 1, r = ''; switch (x) { case (x = a, 5): r += 'a'; break; case 1: r += 'b'; break; case 2: r += 'c'; } return r + x;",
+                "b2"
+            ),
+            (
+                "let r = ''; for (const v of ['a', 'ab', 1, 1n, null]) switch (v) { case 'a': r += 1; break; case 'a' + 'b': r += 2; break; case 1n: r += 3; default: r += 4; } return r;",
+                "124344"
+            ),
+            (
+                "let n = 0; switch (n++) {} switch (n++) { default: } switch (2) { case 2: n += 10; case 2: n += 100; } return n;",
+                "112"
+            ),
+            (
+                "let r = ''; for (let i = 0; i < 3; i++) switch (i) { case 0: let c = 'x'; r += c; break; case 1: try { r += c; } catch (e) { r += e.name; } break; default: function g() { return 'g'; } r += g() + typeof c; } return r;",
+                "ReferenceError"
+            ),
+            (
+                "const f = []; for (let i = 0; i < 2; i++) switch (i) { default: let k = i * a; f.push(() => k); } o: switch (1) { case 1: for (;;) break o; } return f[0]() + '' + f[1]();",
+                "02"
+            ),
+            // An error goes to the innermost `catch` and runs the `finally` blocks on its way.
+            ("try { throw new TypeError('x'); } catch (e) { return e.name + e.message; }", "TypeErrorx"),
+            ("try { null.x; } catch { return a; } finally { b = 9; }", "2"),
+            (
+                "try { throw {x: a, y: [b, 4]}; } catch ({x, y: [c, d], z = 5}) { return x + c + d + z; }",
+                "14"
+            ),
+            (
+                "const f = []; for (let i = 0; i < 2; i++) try { throw i; } catch (e) { f.push(() => e + a); } return f[0]() + '' + f[1]();",
+                "23"
+            ),
+            ("var e = 'outer'; try { throw 'inner'; } catch (e) { var e = 'assigned'; } return e;", "outer"),
+            (
+                "const r = []; try { try { throw 1; } catch (e) { throw e + a; } finally { r.push('f'); } } catch (e) { r.push(e); } return r + '';",
+                "f,3"
+            ),
+            ("try { try { throw 1; } finally { throw a; } } catch (e) { return e; }", "2"),
+            (
+                "const r = []; function f(n) { if (!n) throw 'deep'; try { return f(n - 1); } finally { r.push(n); } } try { f(3); } catch (e) { r.push(e); } return r + '';",
+                "1,2,3,deep"
+            ),
+            (
+                "const r = [1, a].map(x => { try { if (x == 1) null.x; return 'ok'; } catch (e) { return e.name; } finally { b += x; } }); return r + ':' + b;",
+                "TypeError,ok:6"
+            ),
+            ("const g = {get x() { throw 'g'; }}; try { return g.x; } catch (e) { return 'c' + e; }", "cg"),
+            (
+                "function f(x, y) { throw x + y; } try { f(a, b, a + b); } catch (e) { return e + a + b; }",
+                "10"
+            ),
+            (
+                "const r = []; for (let i = 0; i < 2; i++) { let k = i * a; try { let z = k + 1; r.push(() => z); if (i) throw z; } catch (e) { r.push(() => e + k); } finally { let w = k; r.push(() => w); } } return r.map(f => f()) + '';",
+                "1,0,3,5,2"
+            ),
+            ("try { c; let c; } catch (e) { return e.name; }", "ReferenceError"),
+            (
+                "let r = ''; try { r += 'a'; } catch (e) { r += 'b'; } r += 'c'; try { throw 1; } catch (e) { r += 'd'; } finally { r += 'e'; } return r;",
+                "acde"
+            ),
+            // A jump out of a `try` statement runs its `finally` block, which can replace the jump.
+            ("let x = 1; function f() { try { return x; } finally { x = a; } } return f() + ',' + x;", "1,2"),
+            (
+                "function f() { try { throw 1; } catch (e) { return 'c'; } finally { return 'f'; } } return f();",
+                "f"
+            ),
+            ("l: try { return 'try'; } finally { break l; } return 'after';", "after"),
+            (
+                "let r = ''; for (let i = 0; i < 4; i++) { try { if (i == 1) continue; if (i == 3) break; r += i; } finally { r += 'f'; } } return r;",
+                "0ff2ff"
+            ),
+            (
+                "let r = ''; o: for (let i = 0; i < 3; i++) { for (let j = 0; j < 3; j++) { try { try { if (j == 1) continue o; if (i == 2) break o; r += j; } finally { r += 'x'; } } finally { r += 'y'; } } } return r;",
+                "0xyxy0xyxyxy"
+            ),
+            (
+                "let r = ''; function f() { for (let i = 0; i < 3; i++) { try { try { if (i == 1) return 'v' + i; } finally { r += 'p' + i; } } finally { r += 'q' + i; } } } return f() + r;",
+                "v1p0q0p1q1"
+            ),
+            ("let r = ''; l: { try { break l; } finally { r += 'f'; } r += 'no'; } return r;", "f"),
+            (
+                "function f() { try { return 1; } finally { try { throw 2; } catch (e) { b = e; } } } return f() + ':' + b;",
+                "1:2"
+            ),
+            (
+                "function f() { for (;;) { try { return 1; } finally { continue; } } } function g() { let n = 0; while (n++ < 3) { try { return n; } finally { if (n < 3) continue; } } } return g();",
+                "3"
+            ),
+            // Loops over the values of an iterator, which a jump out of the loop closes.
+            (
+                "let s = 0; for (var x of [1, a, b]) s += x; for (const y of new Set([4, 4, 5])) s += y; for (const [k, v] of new Map([[1, 2]])) s += k * v; return s + ':' + x;",
+                "17:3"
+            ),
+            (
+                "Array.prototype[1] = 'p'; const r = []; try { for (const x of [1, , 3]) r.push(x); } finally { delete Array.prototype[1]; } return r + '';",
+                "1,p,3"
+            ),
+            (
+                "const l = [1, 2], r = []; for (const x of l) { r.push(x); if (l.length < 5) l.push(x * 10); else l.length = 4; } return r + '';",
+                "1,2,10,20"
+            ),
+            (
+                "const r = []; for (const c of 'a\\ud83d\\ude00b') r.push(c.length); for (const x of new Uint8Array([a, b])) r.push(x); return r + '';",
+                "1,2,1,2,3"
+            ),
+            (
+                "const f = []; for (const x of [1, 2, 3]) f.push(() => x); for (let x of [5]) f.push(() => x++, () => x); return f.map(g => g()) + '';",
+                "1,2,3,5,6"
+            ),
+            (
+                "try { for (let x of [x]) {} } catch (e) { b = e.name; } try { for (const x of [1]) x = 2; } catch (e) { b += e.name; } return b;",
+                "ReferenceErrorTypeError"
+            ),
+            (
+                "const o = {}, l = []; for (o.p of [1, a]) ; for (l[l.length] of [5, 6]) ; for (const {x, y = 7} of [{x: 1}, {x: 2, y: 3}]) l.push(x + y); return o.p + ':' + l;",
+                "2:5,6,8,5"
+            ),
+            (
+                "const r = []; for (const v of [5, null, {}]) try { for (const x of v) ; } catch (e) { r.push(e.name); } return r + '';",
+                "TypeError,TypeError,TypeError"
+            ),
+            (
+                "const l = [1, 2]; l[Symbol.iterator] = function* () { yield 9; }; const r = []; for (const x of l) r.push(x); const old = Array.prototype[Symbol.iterator]; Array.prototype[Symbol.iterator] = function* () { yield 'p'; }; try { for (const x of [1, 2]) r.push(x); } finally { Array.prototype[Symbol.iterator] = old; } return r + '';",
+                "9,p"
+            ),
+            (
+                "let l = [1, 2], r = []; for (const x of l) { l = [9]; r.push(x); } return r + '|' + l + (function () { let s = ''; for (const x of arguments) s += x; return s; })(a, b);",
+                "1,2|923"
+            ),
+            (
+                "const p = Object.getPrototypeOf([][Symbol.iterator]()), r = []; p.return = function () { r.push(typeof this.next); return {}; }; try { for (const x of [1, 2]) break; for (const x of [1]) ; } finally { delete p.return; } return r + '';",
+                "function"
+            ),
+            (
+                "try { for (const x of {[Symbol.iterator]() { return {next: 5}; }}) ; } catch (e) { b = e.name; } const l = [7]; l.next = () => ({done: true}); for (var x of {[Symbol.iterator]: () => l}) ; return b + x;",
+                "TypeErrorundefined"
+            ),
+            (
+                "const r = [], it = l => { let i = 0; return {[Symbol.iterator]() { return this; }, next: () => l[i++]}; }; for (const x of it([{done: false, value: 1}, {value: 2, done: false}, {value: 3}, {done: 0, value: 4, more: 1}, Object.create({done: false, value: 5}), {get done() { r.push('d'); return false; }, get value() { r.push('v'); return 6; }}, {done: 1, get value() { r.push('unread'); }}])) r.push(x); const [x, y, z] = it([{value: 7, done: false}, {done: false, value: 8}, {done: true, value: 9}]); return r + '|' + [x, y, z];",
+                "1,2,3,4,5,d,v,6|7,8,"
+            ),
+            (
+                "const r = [], l = [1, 2], first = Object.getPrototypeOf(l[Symbol.iterator]()); for (const p of [Object.getPrototypeOf(first), Object.prototype]) { p.return = function () { r.push('closed'); return {}; }; try { for (const x of l) { r.push(x); break; } } finally { delete p.return; } for (const x of l) { r.push(x); break; } } return r + '';",
+                "1,closed,1,1,closed,1"
+            ),
+            (
+                "const r = [], l = [1, , 3]; for (const [i, x] of l.entries()) { if (i == 0) l.push(4); r.push(i + ':' + x); } for (const x of Array.prototype.values.call({length: 2, 0: 'a', get 1() { return 'g'; }})) r.push(x); return r + '';",
+                "0:1,1:undefined,2:3,3:4,a,g"
+            ),
+            // Loops over the names of the properties of an object.
+            (
+                "const r = []; for (var k in {y: 1, x: 2, 1: 3}) r.push(k); function P() { this.own = 1; } P.prototype.inh = 2; for (const k in new P()) r.push(k); return r + ':' + k;",
+                "1,y,x,own,inh:x"
+            ),
+            (
+                "const o = {x: 1, y: 2, z: 3}, r = []; for (const k in o) { r.push(k); delete o.y; } let n = 0; for (const k in null) n++; for (k in undefined) n++; return r + ':' + n;",
+                "x,z:0"
+            ),
+            (
+                "const r = []; for (const k in 'ab') r.push(k); for (const k in [5, , 6]) r.push(k); const f = []; for (let k in {x: 1, y: 2}) f.push(() => k); return r + ':' + f.map(g => g());",
+                "0,1,0,2:x,y"
+            ),
+            (
+                "let r = ''; for (const k in {w: 1, x: 2, y: 3, z: 4}) { if (k == 'x') continue; if (k == 'z') break; r += k; } const o = {}; for (o.k in {q: 1}) ; for (const [c, d] in {xy: 1}) r += d + c; return r + o.k;",
+                "wyyxq"
+            ),
+            (
+                "const o = Object.create({x: 1, y: 2}); Object.defineProperty(o, 'x', {value: 1, enumerable: false}); const r = []; for (const k in o) r.push(k); return r + '';",
+                "y"
+            ),
+            (
+                "const r = [], names = (o, f) => { const l = []; for (const k in o) { l.push(k); f(o, k); } r.push(l.join('')); }; names({x: 1, y: 2, z: 3}, o => delete o.z); names({x: 1, y: 2, z: 3}, (o, k) => delete o[k]); names({w: 1, x: 2, y: 3, z: 4}, (o, k) => { if (k == 'w') o.late = 1; if (k == 'x') delete o.y; }); names({x: 1, y: 2}, (o, k) => { o.y = k; }); return r + '';",
+                "xy,xyz,wxz,xy"
+            ),
+            (
+                "const p = {x: 'p', z: 1}, top = {x: 1, y: 2}, mid = Object.create(top); Object.defineProperty(mid, 'x', {value: 1, enumerable: false}); const r = []; let o = Object.create(p); o.x = 1; o.w = 2; for (const k in o) { r.push(k); if (k == 'x') delete o.x; } o = Object.create(mid); o.v = 1; for (const k in o) r.push(k); class C { constructor() { this.q = 1; } m() {} } C.prototype.e = 1; for (const k in new C()) r.push(k); return r + '';",
+                "x,w,z,v,y,q,e"
+            ),
+            (
+                "const r = [], o = {}; for (let i = 0; i < 20; i++) o['k' + i] = i; const q = Object.create(o); q.k3 = 1; q.own = 1; for (const k in q) r.push(k); Object.prototype.zz = 1; try { for (const k in [5]) r.push(k); for (const k in function () {}) r.push(k); } finally { delete Object.prototype.zz; } return r.length + ':' + r.slice(0, 3) + r.slice(-4);",
+                "24:k3,own,k0k19,0,zz,zz"
+            ),
+            // Patterns take objects and iterators apart.
+            (
+                "const {x, y: {c = 5, ...d}, ['e' + 1]: e = 9, ...rest} = {x: 1, y: {p: 1, q: a}, e1: undefined, z: b}; return [x, c, Object.keys(d), e, Object.keys(rest)].join('|');",
+                "1|5|p,q|9|z"
+            ),
+            (
+                "const [x, , y = 5, [c, d] = [7, 8], ...e] = [1, a, undefined, undefined, 9, b]; return [x, y, c, d, e].join('|');",
+                "1|5|7|8|9,3"
+            ),
+            (
+                "[a, b] = [b, a]; let r; r = ({a, b} = {a: b, b: a, c: 0}); return a + ',' + b + Object.keys(r);",
+                "2,3a,b,c"
+            ),
+            (
+                "var o = {a: 1, b: 2}; ({a: o, b} = o); var p = {p: 4, q: 5}; var {p, q} = p; return o + ',' + b + p + q;",
+                "1,245"
+            ),
+            (
+                "const r = []; for (const f of [() => { const {x} = null; }, () => { const [x] = undefined; }, () => { let {x = y, y} = {}; }, () => { let [x = x] = []; }, () => { const [x] = [1]; [x] = [2]; }]) try { f(); } catch (e) { r.push(e.name); } return r + '';",
+                "TypeError,TypeError,ReferenceError,ReferenceError,TypeError"
+            ),
+            (
+                "const {length, toFixed} = 'abc', {valueOf} = 1, [x, y, ...z] = 'h\\ud83d\\ude00lo'; return length + typeof toFixed + typeof valueOf + x + y.length + z;",
+                "3undefinedfunctionh2l,o"
+            ),
+            (
+                "const r = [], o = {get x() { r.push('get x'); }, get y() { r.push('get y'); return 2; }}; const {x = (r.push('default'), 1), y = r.push('no')} = o; return r + ':' + (x + y);",
+                "get x,default,get y:3"
+            ),
+            (
+                "const o = {}, l = []; ({x: o.x, y: l[0], z: o['y']} = {x: 1, y: a, z: b}); [o.z, l[1]] = [4, 5]; return [o.x, o.y, o.z, l].join('|');",
+                "1|3|4|2,5"
+            ),
+            (
+                "const r = [], o = {set x(v) { r.push('set' + v); }}; ({x: (r.push('target'), o).x} = (r.push('source'), {get x() { r.push('get'); return 1; }})); return r + '';",
+                "source,target,get,set1"
+            ),
+            (
+                "const k = 'y', s = Symbol(), {x, [k]: q, [s]: t, ...u} = {x: 1, y: a, z: b, 5: 4, [s]: 7}; return Object.keys(u) + '|' + q + t + Object.getOwnPropertySymbols(u).length;",
+                "5,z|270"
+            ),
+            (
+                "const {f = function () {}, g = () => {}, h = class {}} = {}, [k = function () {}] = []; let x = 5, y; [x = x + 1, y = x] = []; return [f.name, g.name, h.name, k.name, x, y] + '';",
+                "f,g,h,k,6,6"
+            ),
+            (
+                "let {x, y} = {x: 1, y: a}; const f = () => x + y; x = 10; [globalThis.u8, u9] = [1, 2]; ({u7 = b} = {}); return f() + u8 + u9 + u7;",
+                "18"
+            ),
+            (
+                "const l = [1, 2, 3], [x, y = (l.length = 2, 9), z] = l; let c, d, e; [c] = [d, e] = [4, 5]; let s = ''; for (var [p, q] = [1, a]; p < 3; p++) s += p + q; return [x, y, z, c, d, e, s] + '';",
+                "1,2,3,4,4,5,34"
+            ),
+            (
+                "function f(...r) { return r.length; } return f(...[1, a], ...'xy', ...new Set([b])) + ':' + [...'ab', 0, ...[a]] + JSON.stringify({...{x: 1}, ...null, ...'hi'});",
+                "5:a,b,0,2{\"0\":\"h\",\"1\":\"i\",\"x\":1}"
+            ),
+            // An iterator that a pattern has not used up is closed, also after an error.
+            (
+                "const r = []; function it(n) { let i = 0; return {[Symbol.iterator]() { return this; }, next() { r.push('n'); return i < n ? {value: i++, done: false} : {done: true}; }, return() { r.push('r'); return {}; }}; } const [x] = it(3); r.push('|'); const [y, z, w] = it(2); r.push('|'); const [p, ...q] = it(2); r.push('|'); const [] = it(3); r.push('|'); const [, , v] = it(5); return r.join('') + [x, y, z, w, p, q, v];",
+                "nr|nnn|nnn|r|nnnr0,0,1,,0,1,2"
+            ),
+            (
+                "const r = []; function it(n) { let i = 0; return {[Symbol.iterator]() { return this; }, next() { r.push('n'); return i < n ? {value: i++, done: false} : {done: true}; }, return() { r.push('r'); return {}; }}; } const o = {set x(v) { throw 't'; }}, fail = () => { throw 'd'; }; try { const [x = fail()] = it(0); } catch (e) { r.push(e); } try { const [x, y = fail()] = it(5); } catch (e) { r.push(e); } try { [o.x] = it(3); } catch (e) { r.push(e); } return r.join('');",
+                "ndnnrnrt"
+            ),
+            (
+                "const r = []; function it(fail, close) { let i = 0; return {[Symbol.iterator]() { return this; }, next() { if (i == fail) throw 'next'; return {value: i++, done: false}; }, return: close}; } for (const f of [() => { const [x, y] = it(1, () => r.push('no')); }, () => { for (const x of it(1, () => r.push('no'))) ; }, () => { for (const x of it(9, () => { throw 'close'; })) break; }, () => { for (const x of it(9, () => { throw 'close'; })) throw 'body'; }, () => { for (const x of it(9, () => 1)) break; }, () => { for (const x of it(9, () => 1)) throw 'body'; }, () => { for (const x of it(9, null)) break; r.push('ok'); }, () => { for (const x of it(9, 5)) break; }, () => { const [x] = it(9, () => { throw 'close'; }); }]) try { f(); } catch (e) { r.push(e.name || e); } return r + '';",
+                "next,next,close,body,TypeError,body,ok,TypeError,close"
+            ),
+            (
+                "const r = []; function it(name) { let i = 0; return {[Symbol.iterator]() { return this; }, next: () => ({value: i++, done: i > 3}), return() { r.push(name); return {}; }}; } function f() { o: for (const x of it('o')) { for (const y of it('i')) { try { if (x == 0) continue o; if (y == 0) continue; if (x == 1) break o; } finally { r.push('f' + x + y); } } } for (const x of it('p')) { try { for (const y of it('q')) return 'v'; } finally { r.push('g'); } } } return f() + ':' + r;",
+                "v:f00,i,f10,f11,i,o,q,g,p"
+            ),
+            (
+                "const r = []; function it(close) { return {[Symbol.iterator]() { return this; }, next: () => ({value: 1, done: false}), return: close}; } try { for (const x of it(() => { throw 'close'; })) { try { break; } catch (e) { r.push('inner'); } finally { r.push('f'); } } } catch (e) { r.push('outer' + e); } function* g() { try { yield 1; yield 2; } finally { r.push('gen'); } } for (const x of g()) break; return r + '';",
+                "f,outerclose,gen"
+            ),
+        ]
+    )
+    func results(body: String, expected: String) throws {
+        let context = JSContext()
+        let function = try function("function (a, b) { \(body) }", in: context)
+        let report = try self.function(
+            "f => { try { return String(f(2, 3)); } catch (e) { return e instanceof Error ? e.name : String(e); } }",
+            in: context
+        )
+        #expect(
+            try context.interpreter.invoke(report, this: .undefined, [.object(function)]).description
+                == expected
+        )
+        #expect(code(of: function) != nil)
+    }
+
+    @Test(
+        "Parameter lists with defaults, patterns and a rest run as bytecode",
+        arguments: [
+            (
+                "function (a, b = a + 1, c = b * 2) { return [a, b, c] + ''; }",
+                "[f(1), f(1, 5), f(1, undefined, 7), f(1, null), f.length].join('|')",
+                "1,2,4|1,5,10|1,2,7|1,,0|1"
+            ),
+            (
+                "function (a, ...r) { return a + ':' + r.length + ':' + r; }",
+                "[f(), f(1), f(1, 2, 3), f.length, f.call(null, 1, 2), f.apply(null, [1, 2, 3, 4]), [5, 6].map(f), f.bind(null, 1, 2)(3), new f(7, 8) instanceof f].join('|')",
+                "undefined:0:|1:0:|1:2:2,3|1|1:1:2|1:3:2,3,4|5:2:0,5,6,6:2:1,5,6|1:2:2,3|true"
+            ),
+            (
+                "(...r) => r.length",
+                "'' + f() + f(1, 2, 3) + [1].map(f)[0] + f(...[1, 2], ...'ab') + [3].reduce(f, 0) + f(...Array(300))",
+                "03344300"
+            ),
+            (
+                "function ({a, b = 2}, [c, d] = [3, 4], ...[e, g]) { return [a, b, c, d, e, g] + ''; }",
+                "f({a: 1}) + '|' + f({a: 1, b: 9}, [7, 8], 5, 6)",
+                "1,2,3,4,,|1,9,7,8,5,6"
+            ),
+            (
+                "function (a = b, b = 1) { return a + b; }",
+                "(() => { try { f(); } catch (e) { return e.name + f(1) + f(2, 3); } })()",
+                "ReferenceError25"
+            ),
+            (
+                "function (a = a) { return a; }",
+                "(() => { try { f(); } catch (e) { return e.name + f(4); } })()",
+                "ReferenceError4"
+            ),
+            (
+                "function (a, b = 2, ...r) { return () => a + b + r.length; }",
+                "'' + f(1)() + f(1, 2, 3, 4)()",
+                "35"
+            ),
+            (
+                "function ({x}, y = x) { return [() => x, () => y].map(g => g()) + ''; }",
+                "f({x: 5}) + f({x: 1}, 2)",
+                "5,51,2"
+            ),
+            (
+                "function (a = this.n, ...r) { return a + r.length + this.n; }",
+                "'' + f.call({n: 2}) + f.call({n: 2}, 1, 2) + new (function (a = 1, ...r) { this.v = a + r.length; })(5, 6, 7).v",
+                "447"
+            ),
+            (
+                "function (a = 1) { var a; function b() {} return a + typeof b; }",
+                "f() + f(5) + f(undefined)",
+                "1function5function1function"
+            ),
+            ("function (n, sum = 0) { return n ? f(n - 1, sum + n) : sum; }", "f(20)", "210"),
+            // A variable of a body with a scope of its own starts without a value.
+            (
+                "function (name = 'x', load = () => typeof item + name) { var item; [0].forEach(() => load()); if (!item) item = 'set'; return item; }",
+                "f() + f()",
+                "setset"
+            ),
+            (
+                "function (a = [1, 2], b = a.map(x => x), {c} = {c: 3}) { var count, other; if (count === undefined) count = 0; return count + ':' + other + ':' + c; var c; }",
+                "f()",
+                "0:undefined:3"
+            ),
+            // A parameter that a closure holds and the body declares again has no value before its turn.
+            (
+                "function (width = height, height = 10) { var height; return [1].map(() => width + ':' + height) + ''; }",
+                "(() => { try { return f(); } catch (e) { return e.name + f(1) + f(2, 3); } })()",
+                "ReferenceError1:102:3"
+            ),
+            (
+                "function (b = b) { var b; (() => b); return b; }",
+                "(() => { try { return f(); } catch (e) { return e.name + f(4); } })()",
+                "ReferenceError4"
+            ),
+            (
+                "function (a, b) { return ((x, y = x) => x + y)(a) + (({z}) => z)({z: b}) + (([p, q] = [1, 2]) => p + q)(); }",
+                "f(1, 5)",
+                "10"
+            ),
+            // The arguments object, and functions that the list makes.
+            (
+                "function (a, b = arguments) { return b[0] + ':' + b.length + ':' + arguments.length; }",
+                "f(4) + '|' + f(1, 2, 3)",
+                "4:1:1|undefined:undefined:3"
+            ),
+            (
+                "function (a = 1, ...r) { return arguments.length + ':' + r + ':' + a + ':' + (arguments[0] === a); }",
+                "f() + '|' + f(5, 6, 7)",
+                "0::1:false|3:6,7:5:true"
+            ),
+            (
+                "function (a, b = 2) { a = 9; arguments[1] = 8; return arguments[0] + ':' + b + ':' + arguments.length; }",
+                "f(1) + '|' + f(1, 3)",
+                "1:2:1|1:3:2"
+            ),
+            (
+                "function (a, b = () => a, c = () => a = 7) { var before = b(); c(); return before + ':' + a + ':' + b(); }",
+                "f(4)",
+                "4:7:7"
+            ),
+            (
+                "function (g = () => this.n, ...r) { return g() + r.length + arguments.length; }",
+                "f.call({n: 1}, undefined, 2, 3)",
+                "6"
+            ),
+            (
+                "function ({cb = () => k} = {}, k = 4) { return cb(); }",
+                "f()",
+                "4"
+            ),
+            // The names of the body are apart from those that the list sees.
+            (
+                "function (p, g = () => p, s = v => p = v) { var p; var first = p; p = 2; s(3); return first + ':' + p + ':' + g(); }",
+                "f(1)",
+                "1:2:3"
+            ),
+            (
+                "function (a = x, g = () => x) { var x = 5; let y = () => x; return a + ':' + g() + ':' + y() + ':' + x; }",
+                "(globalThis.x = 'out', f())",
+                "out:out:5:5"
+            ),
+            (
+                "function (p, g = () => p) { function p() { return 'fn'; } return typeof p + ':' + g(); }",
+                "f(1)",
+                "function:1"
+            ),
+            (
+                "function (a = arguments.length, g = () => arguments[2]) { let arguments = 'own'; return a + ':' + g() + ':' + arguments; }",
+                "f(undefined, undefined, 7)",
+                "3:7:own"
+            ),
+            (
+                "function (a = () => typeof b) { var b = 1; let c = 2; const h = () => b + c; function k() { return b * 10; } b = 3; return a() + ':' + h() + ':' + k(); }",
+                "f()",
+                "undefined:5:30"
+            ),
+            (
+                "function (g = () => arguments.length) { var arguments; var t = typeof arguments; arguments = 0; return t + ':' + g() + ':' + arguments; }",
+                "f(undefined, 2)",
+                "object:2:0"
+            ),
+            (
+                "function (a = () => typeof inner) { { function inner() {} } return a() + ':' + typeof inner; }",
+                "f()",
+                "undefined:function"
+            ),
+            (
+                "function (a = () => typeof inner) { { function inner() { return 1; } } const g = () => inner(); return a() + ':' + g(); }",
+                "f()",
+                "undefined:1"
+            ),
+            (
+                "function (a = () => q, q = 1) { var q = 2; try { return a() + ':' + q; } finally { q = 3; } }",
+                "f() + '|' + f(undefined, 8)",
+                "1:2|8:2"
+            ),
+            (
+                "function (n, g = () => n) { var n; return n > 0 ? f(n - 1) + g() : 0; }",
+                "f(4)",
+                "10"
+            ),
+            (
+                "function (a = () => v) { for (var v = 0; v < 3; v++) {} var w = [() => v]; return w[0]() + ':' + (() => { try { return a(); } catch (e) { return e.name; } })(); }",
+                "f()",
+                "3:ReferenceError"
+            ),
+        ]
+    )
+    func parameterLists(source: String, use: String, expected: String) throws {
+        let context = JSContext()
+        let function = try function(source, in: context)
+        context.setGlobal("f", value: .object(function))
+        #expect(try context.evaluate(use).description == expected)
+        #expect(code(of: function) != nil)
+    }
+
+    /// A statement that leaves a block in one of the ways that there are.
+    private static func completion(_ kind: String, _ mark: String) -> String {
+        switch kind {
+        case "normal": "log.push('\(mark)');"
+        case "throw": "throw '\(mark)';"
+        case "return": "return '\(mark)';"
+        case "break": "break;"
+        case "continue": "continue;"
+        case "break outer": "break outer;"
+        default: "continue outer;"
+        }
+    }
+
+    private static let completions = [
+        "normal", "throw", "return", "break", "continue", "break outer", "continue outer",
+    ]
+
+    // The bodies of functions with two loops and the two blocks `T` and `F` in them. `it` makes an iterator
+    // that notes when it is closed.
+    private static let nestings = [
+        "outer: for (let o = 0; o < 2; o++) { for (let i = 0; i < 2; i++) { try { T } finally { F } log.push('after'); } log.push('done'); }",
+        "outer: for (let o = 0; o < 2; o++) { for (let i = 0; i < 2; i++) { try { T } catch (e) { log.push('c' + e); F } finally { log.push('f'); } log.push('after'); } }",
+        "outer: for (let o = 0; o < 2; o++) { for (let i = 0; i < 2; i++) { try { try { T } finally { log.push('in'); F } } catch (e) { log.push('c' + e); } finally { log.push('out'); } } }",
+        "outer: for (const o of it('o')) { for (const i of it('i')) { try { T } finally { F } log.push('after'); } }",
+        "outer: for (let o = 0; o < 2; o++) { for (let i = 0; i < 2; i++) { const c = () => i; try { T } finally { try { F } finally { log.push('ff' + c()); } } } }",
+        "outer: for (let o = 0; o < 2; o++) { for (let i = 0; i < 2; i++) { switch (i) { case 0: try { T } finally { log.push('s'); } case 1: try { log.push('one'); } finally { F } } log.push('after'); } }",
+    ]
+
+    @Test(
+        "Each way out of a try block meets each way out of its finally block",
+        arguments: nestings.indices,
+        completions
+    )
+    func finallyBlocks(nesting: Int, first: String) throws {
+        let context = JSContext()
+        let report = try function(
+            """
+            f => {
+                const log = [];
+                const it = name => {
+                    let i = 0;
+                    return {
+                        [Symbol.iterator]() { return this; },
+                        next: () => ({value: i++, done: i > 2}),
+                        return() { log.push('close ' + name); return {}; }
+                    };
+                };
+                try { log.push('returned ' + f(log, it)); } catch (e) { log.push('threw ' + e); }
+                return log.join();
+            }
+            """,
+            in: context
+        )
+        for second in Self.completions {
+            let body = Self.nestings[nesting]
+                .split(separator: "T", omittingEmptySubsequences: false)
+                .joined(separator: Self.completion(first, "t"))
+                .split(separator: "F", omittingEmptySubsequences: false)
+                .joined(separator: Self.completion(second, "f"))
+            let compiled = try function("function (log, it) { \(body) }", in: context)
+            // The evaluator of the syntax tree runs a function with a direct eval, and shares no code with
+            // the compiler.
+            let evaluated = try function("function (log, it) { eval(''); \(body) }", in: context)
+            let result = try context.interpreter.invoke(report, this: .undefined, [.object(compiled)])
+            let expected = try context.interpreter.invoke(report, this: .undefined, [.object(evaluated)])
+            #expect(result.description == expected.description, "\(first), then \(second)")
+            #expect(code(of: evaluated) == nil)
+            #expect(code(of: compiled) != nil)
+        }
+    }
+
+    @Test("A budget that runs out and an interruption run no catch or finally block and close no iterator")
+    func uncatchable() throws {
+        let source = """
+            var log = [];
+            function spin() { for (;;) ; }
+            function guarded() {
+                const closing = {[Symbol.iterator]() { return this; }, next: () => ({value: 1}), return() { log.push('close'); }};
+                for (const x of closing) {
+                    try { try { spin(); } catch (e) { log.push('catch'); } finally { log.push('inner'); } } finally { log.push('outer'); }
+                    break;
+                }
+            }
+            """
+        let limited = JSContext(limits: .init(maximumSteps: 2000))
+        try limited.evaluate(source)
+        #expect(throws: JSError.budgetExceeded("maximumSteps reached")) { try limited.evaluate("guarded()") }
+        #expect(try limited.evaluate("log.length").description == "0")
+        // The blocks of the function run again when a call of it throws an error that a script can see.
+        #expect(
+            try limited.evaluate("spin = () => { throw 1; }; try { guarded(); } catch {} log.join()")
+                .description
+                == "catch,inner,outer,close"
+        )
+
+        let interrupted = JSContext()
+        try interrupted.evaluate(source)
+        let stop: @Sendable () -> Bool = { true }
+        interrupted.withInterruptionCheck(stop) {
+            #expect(throws: JSError.budgetExceeded("execution interrupted")) {
+                try interrupted.evaluate("guarded()")
+            }
+        }
+        #expect(try interrupted.evaluate("log.length").description == "0")
+        #expect(interrupted.interpreter.executionState.pointee.frame == nil)
+        #expect(interrupted.interpreter.executionState.pointee.callDepth == 0)
+    }
+
+    @Test("An error passes through finally blocks to the host as what it was", arguments: [false, true])
+    func errorsBehindFinally(redacted: Bool) throws {
+        let context = JSContext(limits: .init(), redactThrownValues: redacted)
+        let deny = context.interpreter.makeBuiltin("deny", 0) { _, _, _, _ in
+            throw JSHostException("SecurityError", "Access denied")
+        }
+        context.setGlobal("deny", value: .object(deny))
+        try context.evaluate(
+            """
+            var log = [];
+            function guarded(f) {
+                for (let i = 0; ; i++) {
+                    try { try { return f(); } finally { log.push('inner'); } } finally { log.push('outer'); }
+                }
+            }
+            function nothing(f) { return f(); }
+            """
+        )
+        func failure(_ source: String) -> String {
+            do {
+                return try context.evaluate(source).description
+            } catch {
+                return "\(type(of: error)): \(error)"
+            }
+        }
+        for thrower in ["deny", "() => null.x", "() => { throw new RangeError('r'); }", "() => { throw 5; }"]
+        {
+            let direct = failure("nothing(\(thrower))")
+            #expect(failure("guarded(\(thrower))") == direct, "\(thrower)")
+        }
+        let log = Array(repeating: "inner,outer", count: 4).joined(separator: ",")
+        #expect(try context.evaluate("log.join()").description == log)
+        #expect(failure("guarded(deny)").hasPrefix("JSHostException"))
+        #expect(failure("guarded(() => null.x)").hasPrefix("JSError: TypeError"))
+        // A script that catches the error behind the blocks gets one value for it.
+        #expect(
+            try context.evaluate("try { guarded(deny); } catch (e) { e.name + ':' + e.message }").description
+                == "SecurityError:Access denied"
+        )
+    }
+
+    @Test("A finally block that a jump leaves gives up the error that entered it")
+    func abandonedErrors() throws {
+        let context = JSContext()
+        let result = try context.evaluate(
+            """
+            function f(n) {
+                const log = [];
+                for (let i = 0; i < n; i++) {
+                    try { if (i % 2) throw new TypeError('t' + i); log.push(i); } finally { if (i % 2) continue; log.push('f' + i); }
+                }
+                try { try { null.x; } finally { log.push('last'); } } catch (e) { log.push(e.name); }
+                return log.join();
+            }
+            f(4) + '|' + f(2)
+            """
+        )
+        #expect(result.description == "0,f0,2,f2,last,TypeError|0,f0,last,TypeError")
+        #expect(context.interpreter.pendingErrors.isEmpty)
+    }
+
+    @Test("An error that a finally block throws again keeps the frames of where it began")
+    func traceBehindFinally() throws {
+        let context = JSContext()
+        context.enableSourceTracking()
+        #expect(throws: JSError.self) {
+            try context.evaluate(
+                """
+                function thrower() { null.x; }
+                function quiet() { try { throw 1; } catch {} }
+                function guarded() { try { thrower(); } finally { quiet(); } }
+                guarded();
+                """,
+                sourceName: "finally.js"
+            )
+        }
+        #expect(context.takeExceptionDetails()?.frames.compactMap(\.functionName) == ["thrower", "guarded"])
+    }
+
+    @Test("Traces name the statement in functions of both kinds")
+    func traces() throws {
+        let context = JSContext()
+        context.enableSourceTracking()
+        let trace = try context.evaluate(
+            """
+            const thrower = { valueOf() { return new Error('e').stack; } };
+            function plain(value) {
+              let sum = 0;
+              for (let i = 0; i < 2; i++) {
+                if (i)
+                  sum = value + sum;
+              }
+              return sum;
+            }
+            function caller() {
+              return plain(thrower);
+            }
+            caller()
+            """,
+            sourceName: "trace.js"
+        ).description
+        let lines = trace.split(separator: "\n").dropFirst().map(String.init)
+        try #require(lines.count >= 3)
+        #expect(lines[0].contains("valueOf") && lines[0].contains("trace.js:1:"))
+        #expect(lines[1].contains("plain") && lines[1].contains("trace.js:6:"))
+        #expect(lines[2].contains("caller") && lines[2].contains("trace.js:11:"))
+    }
+
+    @Test("A trace has the calls of a function that runs again")
+    func traceOfCalls() throws {
+        let context = JSContext()
+        context.enableSourceTracking()
+        let trace = try context.evaluate(
+            """
+            function fail(n) {
+              if (n) return fail.call(null,
+                n - 1);
+              new Thing(n);
+            }
+            function Thing(value) {
+              throw new Error(value);
+            }
+            function outer() {
+              return [0].map(
+                () => fail(1));
+            }
+            let text; try { outer(); } catch (e) { text = e.stack; }
+            text
+            """,
+            sourceName: "calls.js"
+        ).description
+        let positions = trace.split(separator: "\n").dropFirst().compactMap { line in
+            line.split(separator: "calls.js:").last?.split(separator: ":").first
+        }
+        #expect(positions.prefix(4) == ["7", "4", "2", "11"])
+        #expect(positions.contains("10") && positions.last == "13")
+    }
+
+    @Test("A function of code that is not strict is entered from strict code, and the other way around")
+    func strictness() throws {
+        let context = JSContext()
+        let result = try context.evaluate(
+            """
+            var frozen = Object.freeze({});
+            function loose() { frozen.x = 1; return 1; }
+            function strict() { 'use strict'; let n = loose(); try { frozen.x = 1; } catch { n += 2; } return n; }
+            function both() { const n = strict(); frozen.x = 1; try { bad(); } catch { frozen.x = 1; } return n; }
+            function bad() { 'use strict'; frozen.x = 1; }
+            both()
+            """
+        )
+        #expect(result.description == "3")
+    }
+
+    @Test("A loop without an end stops at the step limit")
+    func limit() throws {
+        let context = JSContext(limits: .init(maximumSteps: 500))
+        #expect(throws: JSError.budgetExceeded("maximumSteps reached")) {
+            try context.evaluate("(function () { for (;;) ; })()")
+        }
+    }
+
+    @Test("The error of the step limit does not have the frames of an error that a script caught")
+    func limitAfterCaughtError() throws {
+        let context = JSContext(limits: .init(maximumSteps: 1000))
+        context.enableSourceTracking()
+        #expect(throws: JSError.budgetExceeded("maximumSteps reached")) {
+            try context.evaluate(
+                """
+                function quiet() { try { throw new Error('old'); } catch {} }
+                const value = { valueOf() { quiet(); return 0; } };
+                function spin(value) { let sum = +value; for (;;) sum = sum + 1; }
+                spin(value);
+                """
+            )
+        }
+        #expect(context.takeExceptionDetails()?.frames.compactMap(\.functionName) == ["spin"])
+    }
+
+    @Test(
+        "A name keeps its value when the call that would give it another one throws",
+        arguments: [
+            ("x = fails();", "[1]"), ("x = o.fails();", "'text'"), ("x ||= fails();", "''"),
+            ("x &&= fails();", "{}"), ("x = 0 || fails();", "[1]"), ("x = (0, fails());", "'t'"),
+            ("x = start ? fails() : 0;", "[1]"), ("try { x = fails(); } finally { seen = x; }", "[1]"),
+        ]
+    )
+    func failedAssignments(statement: String, start: String) throws {
+        let context = JSContext()
+        // A function that has run before is entered in another way than at its first call.
+        let result = try context.evaluate(
+            """
+            (function () {
+                const start = \(start), o = {fails() { throw 1; }};
+                function fails() { throw 1; }
+                function run() { let x = start, seen = start; try { \(statement) } catch {} return x === start && seen === start; }
+                return run() + ',' + run();
+            })()
+            """
+        )
+        #expect(result.description == "true,true")
+    }
+
+    @Test(
+        "Declarations, for-in, delete and keys follow the rules of the language in both engines",
+        arguments: [
+            // A function in a block declares no variable where a later declaration has its name.
+            (
+                "{ function f() {} } const f = 1; try { (() => { f = 2; })(); } catch (e) { return e.name; } return f;",
+                "TypeError"
+            ),
+            ("try { f; } catch (e) { return e.name; } { function f() {} } let f = 1;", "ReferenceError"),
+            ("{ function f() { return 1; } } { { function f() { return 2; } } let f = 3; } return f();", "1"),
+            ("var v; { { function v() {} } let v = 1; } return typeof v;", "undefined"),
+            ("var r = typeof g; { function g() {} } return r + typeof g;", "undefinedfunction"),
+            ("if (true) { function h() {} } class h {} return typeof h + (() => h)().name;", "functionh"),
+            // It does declare one beside a catch parameter that is a plain name.
+            ("try { throw 1; } catch (e) { { function e() {} } } return typeof e;", "function"),
+            ("try { throw 1; } catch ({e}) { { function e() {} } } return typeof e;", "undefined"),
+            // A function in a clause of a switch gives the variable its value where it is declared.
+            (
+                "var r = typeof f; switch (1) { case 0: function f() {} case 1: r += typeof f; break; } return r + typeof f;",
+                "undefinedfunctionundefined"
+            ),
+            (
+                "const k = []; for (var i = 0; i < 2; i++) { k.push(typeof b); switch (2) { default: function b() {} } } return k + typeof b;",
+                "undefined,functionfunction"
+            ),
+            (
+                "switch (0) { case 0: break; function f() {} } switch (0) { case 0: function g() {} } return typeof f + typeof g;",
+                "undefinedfunction"
+            ),
+            // The length of an array hides the same name of the objects behind it.
+            (
+                "const k = []; for (const n in Object.setPrototypeOf([], {length: 1, d: 1})) k.push(n); for (const n in Object.setPrototypeOf({e: 1}, Object.setPrototypeOf([], {length: 1, d: 1}))) k.push(n); return k.join();",
+                "d,e,d"
+            ),
+            // `delete` of an optional chain deletes, or does nothing without an object.
+            (
+                "const o = {a: {b: 1}, c: 1}, n = null; return [delete o?.a?.b, delete n?.a, delete n?.a.b, delete o?.c, JSON.stringify(o)].join();",
+                "true,true,true,true,{\"a\":{}}"
+            ),
+            // A member of null or undefined fails before its key is converted.
+            (
+                "let log = ''; const k = {toString() { log += 'called'; return 'k'; }}; for (const f of [() => null[k], () => { undefined[k] = 1; }, () => { null[k]++; }, () => delete null[k]]) try { f(); } catch (e) { log += e.name; } return log;",
+                "TypeErrorTypeErrorTypeErrorTypeError"
+            ),
+            // The targets of a chain of assignments are found in order, before the value.
+            (
+                "let o = {}, first = o; o.a = o.b = (o = {c: 1}); return JSON.stringify([first, o]);",
+                "[{\"b\":{\"c\":1},\"a\":{\"c\":1}},{\"c\":1}]"
+            ),
+            (
+                "let o = {}, k = 'x'; o[k] = o[k = 'y'] = o.z = k; return JSON.stringify(o);",
+                "{\"z\":\"y\",\"y\":\"y\",\"x\":\"y\"}"
+            ),
+            (
+                "const log = [], o = new Proxy({}, {set(t, k, v) { log.push(k + '=' + v); return true; }}); let n = 0; const key = () => 'k' + n++; o[key()] = o.m = o[key()] = key(); return log.join();",
+                "k1=k2,m=k2,k0=k2"
+            ),
+            (
+                "class C { #p = 0; q; r; set(v) { return this.#p = this.q = this.r = v; } get() { return [this.#p, this.q, this.r].join(); } } const c = new C; return c.set(4) + ':' + c.get();",
+                "4:4,4,4"
+            ),
+            // `call` and `apply` without arguments.
+            (
+                "function target() { return typeof this; } const via = [b => b.call(), b => b.apply()], b = target.bind({}); return [via[0](b), via[1](b), via[0](target), via[1](target), via[0](Math.max), via[1](Math.min)].join();",
+                "object,object,object,object,-Infinity,Infinity"
+            ),
+        ]
+    )
+    func languageRules(body: String, expected: String) throws {
+        let context = JSContext()
+        let compiled = try function("function () { \(body) }", in: context)
+        // The evaluator of the syntax tree runs a function with a direct eval.
+        let evaluated = try function("function () { eval(''); \(body) }", in: context)
+        #expect(try context.interpreter.invoke(compiled, this: .undefined, []).description == expected)
+        #expect(try context.interpreter.invoke(evaluated, this: .undefined, []).description == expected)
+        #expect(code(of: compiled) != nil)
+        #expect(code(of: evaluated) == nil)
+    }
+
+    @Test("Long chains of members, calls and assignments compile without nesting")
+    func longChains() throws {
+        let context = JSContext()
+        try context.evaluate(
+            "var o = {n: 0, a() { this.n++; return this; }}; o.self = o; var same = () => same;"
+        )
+        func links(_ count: Int, _ link: (Int) -> String) -> String { (0..<count).map(link).joined() }
+        let members = "function f(o) { return o\(links(4000) { _ in ".self" }).n; } f(o)"
+        #expect(try context.evaluate(members).description == "0")
+        let calls = "function g(o) { return o\(links(2000) { $0 % 2 == 0 ? ".a()" : "?.a()" }).n; } g(o)"
+        #expect(try context.evaluate(calls).description == "2000")
+        let curried = "function h(f) { return f\(links(2000) { _ in "()" }) === f; } h(same)"
+        #expect(try context.evaluate(curried).description == "true")
+        let assigned =
+            "function k(o) { \(links(60) { "o.p\($0) = o[\($0)] = " }) 7; return Object.keys(o).length; } k({})"
+        #expect(try context.evaluate(assigned).description == "120")
+    }
+
+    @Test("Finally blocks that jumps leave again and again keep one error each")
+    func errorsOfLeftBlocks() throws {
+        let context = JSContext()
+        let pending = context.interpreter.makeBuiltin("pending", 0) { interpreter, _, _, _ in
+            .number(Double(interpreter.pendingErrors.count))
+        }
+        let deny = context.interpreter.makeBuiltin("deny", 0) { _, _, _, _ in
+            throw JSHostException("SecurityError", "Access denied")
+        }
+        context.setGlobal("pending", value: .object(pending))
+        context.setGlobal("deny", value: .object(deny))
+        let counts = try context.evaluate(
+            """
+            function nested(n) {
+                for (let i = 0; i < n; i++) { try { null.a; } finally { try { null.b; } finally { continue; } } }
+                return pending();
+            }
+            function beside(n) {
+                for (let i = 0; i < n; i++) { l: { try { null.a; } finally { break l; } } try { throw i; } finally { continue; } }
+                return pending();
+            }
+            function around(f) {
+                for (let i = 0; i < 2; i++) {
+                    try { if (i) f(); } finally { for (let j = 0; j < 3; j++) { try { null.a; } finally { continue; } } }
+                }
+            }
+            [nested(1), nested(50) - nested(1), beside(50) - beside(1)].join()
+            """
+        )
+        #expect(counts.description == "2,0,0")
+        // A block inside the one that waits for its end leaves the error of that one alone.
+        #expect(throws: JSHostException.self) { try context.evaluate("around(deny)") }
+        #expect(context.interpreter.pendingErrors.isEmpty)
+    }
+
+    @Test("An error keeps its frames when an iterator of a script is closed on its way out")
+    func traceBehindClose() throws {
+        let context = JSContext()
+        context.enableSourceTracking()
+        try context.evaluate(
+            """
+            const it = {[Symbol.iterator]() { return {next() { return {}; }, return() { return {}; }}; }};
+            function looped() { for (const x of it) null.x; }
+            function taken() { const [a, b = null.x] = it; }
+            """
+        )
+        for name in ["looped", "taken"] {
+            #expect(throws: JSError.self) { try context.evaluate("\(name)()", sourceName: "close.js") }
+            #expect(context.takeExceptionDetails()?.frames.compactMap(\.functionName) == [name])
+        }
+    }
+
+    @Test("Registers release what a call stored in them")
+    func references() throws {
+        let context = JSContext()
+        let function = try function(
+            "function (a, b) { let c = a; a = 1; b = c; c = b; return c === b; }",
+            in: context
+        )
+        weak var weakObject: JSObject?
+        do {
+            let object = JSObject()
+            weakObject = object
+            #expect(
+                try context.interpreter.invoke(function, this: .undefined, [.object(object)]).description
+                    == "true"
+            )
+        }
+        #expect(weakObject == nil)
+    }
+
+    @Test(
+        "Environment records release their values however the function leaves them",
+        arguments: ["", "continue;", "break;", "break o;", "return;", "throw 1;"]
+    )
+    func records(exit: String) throws {
+        let context = JSContext()
+        let function = try function(
+            """
+            function (a) {
+              o: for (let i = 0, first = a; i < 2; i++) {
+                const held = a;
+                if (i > 5) () => [held, first, i];
+                \(exit)
+              }
+            }
+            """,
+            in: context
+        )
+        weak var weakObject: JSObject?
+        do {
+            let object = JSObject()
+            weakObject = object
+            _ = try? context.interpreter.invoke(function, this: .undefined, [.object(object)])
+        }
+        #expect(weakObject == nil)
+        #expect(context.interpreter.executionState.pointee.frame == nil)
+    }
+
+    @Test(
+        "Calls release their arguments however they end",
+        arguments: [
+            "f(a);", "f(1, 2, 3, a);", "f.call(a, a);", "f.apply(a, [a, a, a]);", "f.bind(a, a)(a);",
+            "Object.is(a, a);", "new f(a);", "f(a, missing);", "a.missing(a);", "a(a);", "new a(a);", "g(a);",
+            "new g(a);", "[a].map(g);", "h(a);", "f(...[a], a);",
+            "for (let i = 0; i < 3; i++) { f(a); ({m: f}).m(a); f(f(a), f(a)); }",
+            "a.f = f; for (let i = 0; i < 3; i++) a.f(a); (x => x)(a.f(a));",
+            "a.f = f; for (let i = 0; i < 3; i++) a.f(i ? a.f(a) : g);",
+            "let x = a; x = f(x); x = Object.is(x, x); x = [a].map(f); x = f(a);",
+            "a.f = f; let x = a.f(a); x = f(a); x = a.f(x); f(x);",
+            "for (let i = 0; i < 3; i++) { [a].indexOf(a); a.hasOwnProperty('x'); Object.keys(a); }",
+            "let x; for (let i = 0; i < 3; i++) { x = a; x = i + 1; x = [a]; x = i < 2; x = {a}; x = -i; }",
+            "let x; for (let i = 0; i < 3; i++) { x = [a, a]; x = x.length; x = {a}; x = x.a; x = {a}; }",
+            // A call without arguments that another function carries out, in the last registers.
+            "const b = f.bind(a); (c => c.call())(b); (c => c.apply())(b); (c => c.call())(b);",
+            "const b = f.bind(a, a); (c => c.apply())(b); (c => Reflect.apply(c, a, []))(b);",
+        ]
+    )
+    func arguments(call: String) throws {
+        let context = JSContext()
+        let function = try function(
+            """
+            function (a) {
+              function f(x) { const y = x; return y; }
+              function g(x) { const y = [x]; f(y, x); throw 1; }
+              function h(x, y) { arguments[1] = x; y = arguments; return h.name; }
+              \(call)
+            }
+            """,
+            in: context
+        )
+        weak var weakObject: JSObject?
+        do {
+            let object = JSObject()
+            weakObject = object
+            _ = try? context.interpreter.invoke(function, this: .undefined, [.object(object)])
+        }
+        _ = context.collectCycles()
+        #expect(weakObject == nil)
+        #expect(context.interpreter.executionState.pointee.frame == nil)
+        #expect(context.interpreter.executionState.pointee.callDepth == 0)
+    }
+
+    @Test(
+        "Variables of the global object keep their meaning where a function reads and assigns them again",
+        arguments: [
+            // Reads and assignments that repeat, with plain data and with objects.
+            (
+                #"""
+                var g = 0, o = null, a = {x: 1}, b = {x: 2};
+                function f() { for (var i = 0; i < 5; i++) { g = i; g = g + 1; o = i & 1 ? a : b; } return g + ':' + o.x; }
+                f() + ',' + f()
+                """#,
+                "5:2,5:2"
+            ),
+            // Updates and compound assignments.
+            (
+                #"""
+                var g = 1, h = 2, s = 'a';
+                function f() { g++; ++g; h--; --h; h += g; s += g; g *= 2; return g++ + ':' + h-- + ':' + s; }
+                f() + ',' + f() + ',' + g + ':' + h
+                """#,
+                "6:3:a3,18:9:a39,19:8"
+            ),
+            // The value of an assignment can run code that changes the variable.
+            (
+                #"""
+                var g = 1;
+                function v() { return g * 10; }
+                function f() { g = v(); g += v(); return g; }
+                f() + ',' + f()
+                """#,
+                "110,12100"
+            ),
+            // A variable that is deleted while its new value is computed.
+            (
+                #"""
+                globalThis.g = 1;
+                function gone() { delete globalThis.g; return 5; }
+                function f() { g = gone(); return typeof g + ':' + g; }
+                function strict() { 'use strict'; try { g = gone(); } catch (e) { return e.name; } return 'stored'; }
+                f() + ',' + f() + ',' + strict() + ',' + strict()
+                """#,
+                "number:5,number:5,ReferenceError,ReferenceError"
+            ),
+            // A property that stops being writable.
+            (
+                #"""
+                var g = 1;
+                function f() { g = g + 1; return g; }
+                function strict() { 'use strict'; try { g = g + 1; g++; } catch (e) { return e.name; } return g; }
+                var r = f() + ',' + f() + ',' + strict();
+                Object.defineProperty(globalThis, 'g', {writable: false});
+                r + ',' + f() + ',' + f() + ',' + strict() + ',' + strict()
+                """#,
+                "2,3,5,5,5,TypeError,TypeError"
+            ),
+            // A property that becomes an accessor, and data again.
+            (
+                #"""
+                globalThis.g = 1; var log = '';
+                function f() { g = g + 1; g++; return g; }
+                var r = f() + ',' + f();
+                Object.defineProperty(globalThis, 'g', {get() { log += 'r'; return 7; }, set(v) { log += 'w' + v; }, configurable: true});
+                r += ',' + f() + ',' + f();
+                Object.defineProperty(globalThis, 'g', {value: 3, writable: true});
+                r + ',' + f() + ',' + log
+                """#,
+                "3,5,7,7,5,rw8rw8rrw8rw8r"
+            ),
+            // A property that is deleted and comes back, and one that is only inherited.
+            (
+                #"""
+                globalThis.g = 1;
+                function f() { try { return g; } catch (e) { return e.name; } }
+                function w() { g = 4; return Object.hasOwn(globalThis, 'g'); }
+                var r = f() + ',' + f();
+                delete globalThis.g; r += ',' + f() + ',' + f();
+                Object.prototype.g = 9; r += ',' + f() + ',' + w() + ',' + f();
+                delete Object.prototype.g; delete globalThis.g; globalThis.g = 2;
+                r + ',' + f()
+                """#,
+                "1,1,ReferenceError,ReferenceError,9,true,4,2"
+            ),
+            // Many more properties arrive in between.
+            (
+                #"""
+                var g = 1;
+                function f() { g = g + 1; return g; }
+                var r = f() + ',' + f();
+                for (var i = 0; i < 40; i++) globalThis['p' + i] = i;
+                r += ',' + f(); delete globalThis.p3; r + ',' + f() + ',' + f()
+                """#,
+                "2,3,4,5,6"
+            ),
+            // typeof, and a name that does not exist.
+            (
+                #"""
+                var g = 1;
+                function f() { return typeof g + typeof missing; }
+                function w() { missing2 = 3; missing2++; return missing2; }
+                f() + ',' + f() + ',' + w() + ',' + w()
+                """#,
+                "numberundefined,numberundefined,4,4"
+            ),
+        ]
+    )
+    func globalVariables(source: String, expected: String) throws {
+        #expect(try JSContext().evaluate(source).description == expected)
+    }
+
+    @Test("A declaration of a later script takes the place of a property of the global object")
+    func globalDeclarations() throws {
+        let context = JSContext()
+        #expect(
+            try context.evaluate(
+                "globalThis.h = 1; function k() { h = h + 1; h++; return h; } k() + ',' + k()"
+            ).description == "3,5"
+        )
+        #expect(
+            try context.evaluate("let h = 10; k() + ',' + k() + ',' + globalThis.h").description == "12,14,5"
+        )
+    }
+
+    @Test("A variable of the global object releases the object that an assignment replaces")
+    func globalReferences() throws {
+        let context = JSContext()
+        _ = try context.evaluate("var held = null, other = {};")
+        let function = try function(
+            "function (a) { for (let i = 0; i < 3; i++) { held = a; held = other; held = a; held = i; } }",
+            in: context
+        )
+        weak var weakObject: JSObject?
+        do {
+            let object = JSObject()
+            weakObject = object
+            _ = try context.interpreter.invoke(function, this: .undefined, [.object(object)])
+        }
+        #expect(weakObject == nil)
+    }
+
+    @Test("Built-ins that take numbers and strings from registers give what their general bodies give")
+    func directBuiltins() throws {
+        // `Reflect.apply` reaches the general body of each function.
+        let result = try JSContext().evaluate(
+            #"""
+            var numbers = [0, -0, 1, -1, 2.5, -2.5, 0.5, -0.5, 3e9, -3e9, 2 ** 53, NaN, Infinity, -Infinity, undefined, null, true, '7', 'x', {valueOf() { return 4; }}];
+            var text = ['', 'abc', 'h\u00e9llo \u65e5\u672c \ud83d\ude00 na\u00efve and more than fifteen bytes', '\ud800x'];
+            var places = [0, 1, 2, -1, 1.5, 40, 1e10, NaN, undefined, '1', null, true];
+            function same(a, b) { return Object.is(a, b); }
+            var bad = [], count = 0;
+            function check(label, direct, general) { count++; if (!same(direct, general)) bad.push(label); }
+            for (var round = 0; round < 3; round++) {
+              for (var i = 0; i < numbers.length; i++) {
+                var x = numbers[i];
+                check('abs' + i, Math.abs(x), Reflect.apply(Math.abs, Math, [x]));
+                check('floor' + i, Math.floor(x), Reflect.apply(Math.floor, Math, [x]));
+                check('ceil' + i, Math.ceil(x), Reflect.apply(Math.ceil, Math, [x]));
+                check('trunc' + i, Math.trunc(x), Reflect.apply(Math.trunc, Math, [x]));
+                check('sqrt' + i, Math.sqrt(x), Reflect.apply(Math.sqrt, Math, [x]));
+                check('round' + i, Math.round(x), Reflect.apply(Math.round, Math, [x]));
+                check('sin' + i, Math.sin(x), Reflect.apply(Math.sin, Math, [x]));
+                check('cos' + i, Math.cos(x), Reflect.apply(Math.cos, Math, [x]));
+                check('log' + i, Math.log(x), Reflect.apply(Math.log, Math, [x]));
+                check('exp' + i, Math.exp(x), Reflect.apply(Math.exp, Math, [x]));
+                check('max1' + i, Math.max(x), Reflect.apply(Math.max, Math, [x]));
+                for (var j = 0; j < numbers.length; j++) {
+                  var y = numbers[j];
+                  check('pow' + i + ',' + j, Math.pow(x, y), Reflect.apply(Math.pow, Math, [x, y]));
+                  check('atan2' + i + ',' + j, Math.atan2(x, y), Reflect.apply(Math.atan2, Math, [x, y]));
+                  check('imul' + i + ',' + j, Math.imul(x, y), Reflect.apply(Math.imul, Math, [x, y]));
+                  check('max' + i + ',' + j, Math.max(x, y), Reflect.apply(Math.max, Math, [x, y]));
+                  check('min' + i + ',' + j, Math.min(x, y), Reflect.apply(Math.min, Math, [x, y]));
+                  check('max3' + i + ',' + j, Math.max(x, y, 3), Reflect.apply(Math.max, Math, [x, y, 3]));
+                  check('min3' + i + ',' + j, Math.min(1, x, y), Reflect.apply(Math.min, Math, [1, x, y]));
+                }
+              }
+              for (var i = 0; i < text.length; i++) {
+                var s = text[i];
+                // A string that is indexed often has its code units at hand.
+                for (var k = -2; k < s.length + 2; k++) check('unit' + i + ',' + k, s.charCodeAt(k), Reflect.apply(''.charCodeAt, s, [k]));
+                for (var j = 0; j < places.length; j++) check('at' + i + ',' + j, s.charCodeAt(places[j]), Reflect.apply(''.charCodeAt, s, [places[j]]));
+                check('none' + i, s.charCodeAt(), Reflect.apply(''.charCodeAt, s, []));
+              }
+            }
+            var free = ''.charCodeAt, floor = Math.floor, failed = '';
+            try { free(0); } catch (e) { failed = e.name; }
+            var long = 'a\u00e9\u65e5\u672cx-'.repeat(30), sum = 0;
+            for (var n = 0; n < 4; n++) for (var i = 0; i < long.length; i++) sum = (sum + long.charCodeAt(i)) & 65535;
+            [bad.join(' '), count > 4000, failed, floor(2.5), Math.max(1, 2, 3), Math.min(3, 2, 1), Math.max(), Math.imul(3, 4, 5), Math.round(-0.4) === 0 && 1 / Math.round(-0.4), 'abc'.charCodeAt(1), sum, long.length].join('|')
+            """#
+        )
+        #expect(result.description == "|true|TypeError|2|3|1|-Infinity|12|-Infinity|98|2048|180")
+    }
+
+    @Test("Numbers and Booleans have the parts in memory that the interpreter loop reads and writes")
+    func layout() throws {
+        #expect(MemoryLayout<JSValueWords>.size == MemoryLayout<JSValue>.size)
+        func words(_ value: JSValue) -> JSValueWords {
+            withUnsafeBytes(of: value) { $0.loadUnaligned(as: JSValueWords.self) }
+        }
+        for number in [0, -0.0, 1.5, -.infinity, .nan] {
+            #expect(words(.number(number)).payload.bitPattern == number.bitPattern)
+            #expect(words(.number(number)).tag == JSValueWords.numberTag)
+        }
+        #expect(words(.boolean(true)).payload.bitPattern & 0xFF == 1)
+        #expect(words(.boolean(false)).payload.bitPattern & 0xFF == 0)
+        #expect(words(.boolean(true)).tag == JSValueWords.booleanTag)
+        for value: JSValue in [.undefined, .null, .string("a"), .object(JSObject())] {
+            #expect(words(value).tag >= JSValueWords.otherTags)
+        }
+        for (value, payload): (JSValue, UInt64) in [(.undefined, 0), (.null, 1)] {
+            #expect(words(value).payload.bitPattern == payload)
+            #expect(words(value).second == 0)
+            #expect(words(value).tag == JSValueWords.undefinedTag)
+        }
+        let object = JSObject()
+        #expect(words(.object(object)).tag == JSValueWords.objectTag)
+        #expect(
+            UInt(words(.object(object)).payload.bitPattern)
+                == UInt(bitPattern: Unmanaged.passUnretained(object).toOpaque())
+        )
+        for value: JSValue in [.undefined, .null, .number(2), .boolean(true)] {
+            #expect(words(value).isPlain)
+        }
+        for value: JSValue in [
+            .string("a"), .string("a longer text that has its own storage"), .object(JSObject()),
+            .symbol(JSSymbol(nil)), .bigInt(try JSBigInt(1)),
+        ] {
+            #expect(!words(value).isPlain)
+        }
+    }
+}

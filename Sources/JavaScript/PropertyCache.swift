@@ -135,41 +135,22 @@ struct JSSiteCache<Entry: JSCacheEntry> {
 /// goes through `JSLookupCache`.
 typealias JSReadCache = JSSiteCache<JSReadEntry>
 
-/// The caches of one compiled function, at addresses that its nodes keep.
-final class JSPropertyCaches {
-    private var reads = JSCacheArena<JSReadEntry>()
-    private var writes = JSCacheArena<JSWriteEntry>()
-
-    func makeReadCache() -> UnsafeMutablePointer<JSReadCache> { reads.make() }
-    func makeWriteCache() -> UnsafeMutablePointer<JSWriteCache> { writes.make() }
-
-    deinit {
-        reads.deallocate()
-        writes.deallocate()
-    }
-}
-
-/// Caches that stay where they were made until all of them go.
-private struct JSCacheArena<Entry: JSCacheEntry> {
-    private var chunks: [(start: UnsafeMutablePointer<JSSiteCache<Entry>>, count: Int)] = []
-    private var capacity = 0
-
-    mutating func make() -> UnsafeMutablePointer<JSSiteCache<Entry>> {
-        if chunks.isEmpty || chunks[chunks.count - 1].count == capacity {
-            capacity = capacity == 0 ? 4 : capacity * 2
-            chunks.append((.allocate(capacity: capacity), 0))
-        }
-        let last = chunks.count - 1
-        let cache = chunks[last].start + chunks[last].count
-        cache.initialize(to: JSSiteCache())
-        chunks[last].count += 1
-        return cache
-    }
-
-    func deallocate() {
-        for (start, count) in chunks {
-            for index in 0..<count { start[index].removeAll() }
-            start.deallocate()
+extension JSSiteCache<JSReadEntry> {
+    /// The storage of the data property that the first entry of a cache finds for an object, on the
+    /// object or on one of its prototypes, for a use that ends before any other code runs. Nil if the
+    /// entry is for other objects or for another kind of property.
+    @inline(__always)
+    static func inheritedData(_ cache: UnsafeMutablePointer<Self>, of object: Unmanaged<JSObject>)
+        -> UnsafeMutablePointer<JSValue>?
+    {
+        object._withUnsafeGuaranteedRef { object in
+            guard cache.pointee.first.receiver == object.shapeID, cache.pointee.first.kind == .data else {
+                return nil
+            }
+            return withUnsafePointer(to: &cache.pointee.first) { entry in
+                object.end(of: JSReadEntry.hops(of: entry), depth: entry.pointee.depth)?
+                    ._withUnsafeGuaranteedRef { $0.cachedStorage(at: entry.pointee.slot) }
+            }
         }
     }
 }

@@ -160,6 +160,114 @@ struct SFTPClientTests {
         let recovered = try await poolA.list(address, login: alice)
         #expect(recovered.path == Data("/home/".utf8))
     }
+
+    @Test func sftpMutationsSupportPosixRenameCopyDataSetStatAndRefusalCaching() async throws {
+        let server = SSHServer(
+            login: Self.login,
+            file: Data("payload".utf8),
+            extensions: [
+                "posix-rename@openssh.com": "1",
+                "copy-data": "1",
+            ],
+            initialFiles: [
+                "/home/src.txt": Data("NEW".utf8),
+                "/home/dst.txt": Data("OLD".utf8),
+                "/home/tree/a.txt": Data("a".utf8),
+                "/home/tree/sub/b.txt": Data("b".utf8),
+                "/home/safe/keep.txt": Data("keep".utf8),
+            ],
+            initialSymlinks: [
+                "/home/tree/link-to-safe": "/home/safe"
+            ]
+        )
+        let pool = FileServerPool(connect: { _, _, _ in server })
+        let mutations = FileServerMutations(pool: pool) { _ in Self.login }
+        let baseURL = try #require(URL(string: "sftp://example.test/home/"))
+        let baseAddress = try #require(FileServerAddress(baseURL))
+
+        // Capabilities expose duplicate when copy-data is advertised.
+        let caps = try await pool.capabilities(for: baseAddress, login: Self.login)
+        #expect(caps.fileActions.contains(.duplicate))
+        #expect(caps.supportsPosixRename)
+
+        // MKDIR
+        let mkd = await mutations.perform(.makeFolder(parent: baseURL, name: Data("newdir".utf8)))
+        guard case .done = mkd else {
+            Issue.record("Expected MKDIR .done, got \(mkd)")
+            return
+        }
+        #expect(server.directories.contains("/home/newdir"))
+
+        // Pre-rename existence check catches collision BEFORE rename.
+        let srcURL = try #require(URL(string: "sftp://example.test/home/src.txt"))
+        let askResult = await mutations.perform(
+            .rename(item: srcURL, to: Data("dst.txt".utf8), onConflict: .ask)
+        )
+        guard case .exists(let existing) = askResult else {
+            Issue.record("Expected .exists, got \(askResult)")
+            return
+        }
+        #expect(existing.name == Data("dst.txt".utf8))
+        #expect(server.posixRenameCount == 0)
+        #expect(server.standardRenameCount == 0)
+
+        // Explicit Replace uses posix-rename@openssh.com when advertised.
+        let replaceResult = await mutations.perform(
+            .rename(item: srcURL, to: Data("dst.txt".utf8), onConflict: .replace)
+        )
+        guard case .done = replaceResult else {
+            Issue.record("Expected replace .done, got \(replaceResult)")
+            return
+        }
+        #expect(server.posixRenameCount == 1)
+        #expect(server.standardRenameCount == 0)
+        #expect(server.files["/home/dst.txt"] == Data("NEW".utf8))
+        #expect(server.files["/home/src.txt"] == nil)
+
+        // Copy uses copy-data when offered.
+        let dstURL = try #require(URL(string: "sftp://example.test/home/dst.txt"))
+        let copyResult = await mutations.perform(
+            .copy(item: dstURL, toFolder: baseURL, name: Data("dst-copy.txt".utf8), onConflict: .ask)
+        )
+        guard case .done = copyResult else {
+            Issue.record("Expected copy-data .done, got \(copyResult)")
+            return
+        }
+        #expect(server.copyDataCount == 1)
+        #expect(server.files["/home/dst-copy.txt"] == Data("NEW".utf8))
+
+        // SETSTAT updates permissions.
+        let chmod = await mutations.perform(.changePermissions(item: dstURL, mode: 0o600))
+        guard case .done = chmod else {
+            Issue.record("Expected SETSTAT .done, got \(chmod)")
+            return
+        }
+        #expect(server.modes["/home/dst.txt"] == 0o600)
+
+        // Refusal returns server's exact words and caches per (login, folder, action).
+        server.refuseRenameMessage = "Permission denied by policy"
+        let refused = await mutations.perform(.rename(item: dstURL, to: Data("nope.txt".utf8)))
+        #expect(refused == .refused(reason: "Permission denied by policy"))
+        let cached = await pool.refusals(at: Data("/home".utf8), address: baseAddress, login: Self.login)
+        #expect(cached[.rename] == "Permission denied by policy")
+
+        // Clearing refusals on forget/next login re-enables the action.
+        await pool.clearRefusals(for: baseAddress, login: Self.login)
+        let afterClear = await pool.refusals(
+            at: Data("/home".utf8),
+            address: baseAddress,
+            login: Self.login
+        )
+        #expect(afterClear.isEmpty)
+
+        // Recursive delete walks inside-out and never follows symlinks.
+        let treeURL = try #require(URL(string: "sftp://example.test/home/tree/"))
+        let report = await mutations.deleteRecursively(items: [treeURL])
+        #expect(report.succeeded)
+        #expect(server.symlinks["/home/tree/link-to-safe"] == nil)
+        #expect(server.files["/home/safe/keep.txt"] == Data("keep".utf8))
+        #expect(!server.directories.contains("/home/tree"))
+    }
 }
 
 private final class Counter: @unchecked Sendable {
@@ -200,6 +308,14 @@ private final class SSHServer: ByteStream, @unchecked Sendable {
 
     private(set) var keyExchanges = 0
     private(set) var closedHandles: [Data] = []
+    private(set) var files: [String: Data] = [:]
+    private(set) var directories: Set<String> = ["/home"]
+    private(set) var symlinks: [String: String] = [:]
+    private(set) var modes: [String: UInt16] = [:]
+    private(set) var posixRenameCount = 0
+    private(set) var standardRenameCount = 0
+    private(set) var copyDataCount = 0
+    var refuseRenameMessage: String?
     var failNextReadDir: (UInt32, String)?
     private let login: ServerLogin
     private let method: String
@@ -210,6 +326,8 @@ private final class SSHServer: ByteStream, @unchecked Sendable {
     private var dropOnNextStat: Bool
     private var closed = false
     private var handleSequence = 0
+    private var openFileHandles: [Data: (path: String, isWrite: Bool)] = [:]
+    private var openDirPaths: [Data: String] = [:]
 
     private var input = Data()
     private var output = Data("A line before the version\r\n\(version)\r\n".utf8)
@@ -232,7 +350,9 @@ private final class SSHServer: ByteStream, @unchecked Sendable {
         extensions: [String: String] = [:],
         availableSpace: (fragmentSize: UInt64, availableBlocks: UInt64)? = nil,
         acceptAnyLogin: Bool = false,
-        dropOnNextStat: Bool = false
+        dropOnNextStat: Bool = false,
+        initialFiles: [String: Data]? = nil,
+        initialSymlinks: [String: String] = [:]
     ) {
         self.login = login
         self.method = method
@@ -241,6 +361,26 @@ private final class SSHServer: ByteStream, @unchecked Sendable {
         self.availableSpace = availableSpace
         self.acceptAnyLogin = acceptAnyLogin
         self.dropOnNextStat = dropOnNextStat
+        if let initialFiles {
+            self.files = initialFiles
+            for path in initialFiles.keys {
+                let parts = path.split(separator: "/")
+                var prefix = ""
+                for part in parts.dropLast() {
+                    prefix += "/\(part)"
+                    directories.insert(prefix)
+                }
+            }
+        }
+        self.symlinks = initialSymlinks
+        for path in initialSymlinks.keys {
+            let parts = path.split(separator: "/")
+            var prefix = ""
+            for part in parts.dropLast() {
+                prefix += "/\(part)"
+                directories.insert(prefix)
+            }
+        }
     }
 
     func close() {
@@ -436,15 +576,32 @@ private final class SSHServer: ByteStream, @unchecked Sendable {
                 $0.string("")
             }
         }
-        func attributes(_ writer: inout SSHWriter, isDirectory: Bool) {
+        func attributes(
+            _ writer: inout SSHWriter,
+            kind: FileListing.Entry.Kind,
+            size: Int64,
+            mode: UInt16? = nil
+        ) {
+            let perms: UInt32 =
+                switch kind {
+                case .directory: 0o040000 | UInt32(mode ?? 0o755)
+                case .link: 0o120000 | UInt32(mode ?? 0o777)
+                default: 0o100000 | UInt32(mode ?? 0o644)
+                }
             writer.uint32(1 | 2 | 4 | 8)
-            writer.uint64(isDirectory ? 0 : UInt64(file.count))
+            writer.uint64(kind == .directory ? 0 : UInt64(max(0, size)))
             writer.uint32(501)
             writer.uint32(20)
-            writer.uint32(isDirectory ? 0o040755 : 0o100644)
+            writer.uint32(perms)
             writer.uint32(60)
             writer.uint32(60)
         }
+        func trim(_ raw: String) -> String {
+            var s = raw
+            while s.count > 1 && s.hasSuffix("/") { s.removeLast() }
+            return s
+        }
+        func hasCustomTree() -> Bool { !files.isEmpty || !symlinks.isEmpty || directories.count > 1 }
         switch kind {
         case 1:
             // The number is the version, followed by optional extension name/data pairs.
@@ -458,6 +615,72 @@ private final class SSHServer: ByteStream, @unchecked Sendable {
             let handle = try request.string()
             closedHandles.append(handle)
             listedHandles.remove(handle)
+            openFileHandles.removeValue(forKey: handle)
+            openDirPaths.removeValue(forKey: handle)
+            try fail(0, "OK")
+        case 7, 17:
+            if dropOnNextStat {
+                dropOnNextStat = false
+                close()
+                throw URLError(.networkConnectionLost)
+            }
+            let path = trim(try request.text())
+            if hasCustomTree() {
+                if kind == 7, symlinks[path] != nil {
+                    return try reply(105) { attributes(&$0, kind: .link, size: 0, mode: modes[path]) }
+                }
+                if let data = files[path] {
+                    return try reply(105) {
+                        attributes(&$0, kind: .file, size: Int64(data.count), mode: modes[path])
+                    }
+                }
+                if directories.contains(path) {
+                    return try reply(105) { attributes(&$0, kind: .directory, size: 0, mode: modes[path]) }
+                }
+                return try fail(2, "Not here")
+            }
+            guard path == "/file" || path == "/home" else { return try fail(2, "Not here") }
+            try reply(105) {
+                attributes(
+                    &$0,
+                    kind: path == "/home" ? .directory : .file,
+                    size: path == "/home" ? 0 : Int64(file.count)
+                )
+            }
+        case 9:  // SSH_FXP_SETSTAT
+            let path = trim(try request.text())
+            let flags = try request.uint32()
+            if flags & 0x4 != 0 {
+                let perms = try request.uint32()
+                modes[path] = UInt16(perms & 0o7777)
+            }
+            try fail(0, "OK")
+        case 13:  // SSH_FXP_REMOVE
+            let path = trim(try request.text())
+            if files.removeValue(forKey: path) != nil || symlinks.removeValue(forKey: path) != nil {
+                try fail(0, "OK")
+            } else {
+                try fail(2, "No such file")
+            }
+        case 14:  // SSH_FXP_MKDIR
+            let path = trim(try request.text())
+            _ = try? request.uint32()
+            if directories.contains(path) || files[path] != nil {
+                try fail(4, "Already exists")
+            } else {
+                directories.insert(path)
+                try fail(0, "OK")
+            }
+        case 15:  // SSH_FXP_RMDIR
+            let path = trim(try request.text())
+            guard directories.contains(path) else { return try fail(2, "No such directory") }
+            let prefix = path + "/"
+            let nonEmpty =
+                files.keys.contains { $0.hasPrefix(prefix) }
+                || directories.contains { $0.hasPrefix(prefix) }
+                || symlinks.keys.contains { $0.hasPrefix(prefix) }
+            if nonEmpty { return try fail(4, "Directory not empty") }
+            directories.remove(path)
             try fail(0, "OK")
         case 16:
             try reply(104) {
@@ -466,23 +689,43 @@ private final class SSHServer: ByteStream, @unchecked Sendable {
                 $0.string("")
                 $0.uint32(0)
             }
-        case 17:
-            if dropOnNextStat {
-                dropOnNextStat = false
-                close()
-                throw URLError(.networkConnectionLost)
+        case 18:  // SSH_FXP_RENAME
+            let source = trim(try request.text())
+            let dest = trim(try request.text())
+            standardRenameCount += 1
+            if let message = refuseRenameMessage { return try fail(3, message) }
+            if files[dest] != nil || directories.contains(dest) { return try fail(4, "Exists") }
+            if let data = files.removeValue(forKey: source) {
+                files[dest] = data
+                try fail(0, "OK")
+            } else {
+                try fail(2, "No such file")
             }
-            let path = try request.text()
-            guard path == "/file" || path == "/home" else { return try fail(2, "Not here") }
-            try reply(105) { attributes(&$0, isDirectory: path == "/home") }
+        case 19:  // SSH_FXP_READLINK
+            let path = trim(try request.text())
+            guard let target = symlinks[path] else { return try fail(2, "Not a link") }
+            try reply(104) {
+                $0.uint32(1)
+                $0.string(target)
+                $0.string("")
+                $0.uint32(0)
+            }
         case 3:
+            let path = trim(try request.text())
+            let flags = try request.uint32()
+            _ = try? request.uint32()
             handleSequence += 1
             let handle = Data("file-\(handleSequence)".utf8)
+            let isWrite = (flags & 0x2) != 0
+            openFileHandles[handle] = (path: path, isWrite: isWrite)
+            if isWrite, files[path] == nil { files[path] = Data() }
             try reply(102) { $0.string(handle) }
-            offerKeys()
+            if !hasCustomTree() { offerKeys() }
         case 11:
+            let path = trim(try request.text())
             handleSequence += 1
             let handle = Data("dir-\(handleSequence)".utf8)
+            openDirPaths[handle] = path
             try reply(102) { $0.string(handle) }
         case 12:
             let handle = try request.string()
@@ -491,12 +734,57 @@ private final class SSHServer: ByteStream, @unchecked Sendable {
                 return try fail(failure.0, failure.1)
             }
             guard listedHandles.insert(handle).inserted else { return try fail(1, "End") }
-            try reply(104) {
-                $0.uint32(2)
-                for name in ["file", "sub"] {
-                    $0.string(name)
-                    $0.string(name == "file" ? "-rw-r--r-- 1 owner group 0 Jan 1 1970 file" : "")
-                    attributes(&$0, isDirectory: name == "sub")
+            if hasCustomTree(), let dirPath = openDirPaths[handle] {
+                let prefix = dirPath == "/" ? "/" : dirPath + "/"
+                var listed: [(String, FileListing.Entry.Kind, Int64, UInt16?)] = []
+                var seen: Set<String> = []
+                for (fp, data) in files where fp.hasPrefix(prefix) {
+                    let rest = fp.dropFirst(prefix.count)
+                    let name = String(rest.split(separator: "/")[0])
+                    if seen.insert(name).inserted {
+                        let isSub = rest.contains("/")
+                        listed.append(
+                            (name, isSub ? .directory : .file, isSub ? 0 : Int64(data.count), modes[fp])
+                        )
+                    }
+                }
+                for dp in directories where dp.hasPrefix(prefix) {
+                    let rest = dp.dropFirst(prefix.count)
+                    guard let first = rest.split(separator: "/").first else { continue }
+                    let name = String(first)
+                    if seen.insert(name).inserted {
+                        listed.append((name, .directory, 0, modes[prefix + name]))
+                    }
+                }
+                for (lp, _) in symlinks where lp.hasPrefix(prefix) {
+                    let rest = lp.dropFirst(prefix.count)
+                    guard let first = rest.split(separator: "/").first else { continue }
+                    let name = String(first)
+                    if seen.insert(name).inserted {
+                        listed.append((name, rest.contains("/") ? .directory : .link, 0, modes[lp]))
+                    }
+                }
+                listed.sort { $0.0 < $1.0 }
+                try reply(104) { writer in
+                    writer.uint32(UInt32(listed.count))
+                    for item in listed {
+                        writer.string(item.0)
+                        writer.string("")
+                        attributes(&writer, kind: item.1, size: item.2, mode: item.3)
+                    }
+                }
+            } else {
+                try reply(104) {
+                    $0.uint32(2)
+                    for name in ["file", "sub"] {
+                        $0.string(name)
+                        $0.string(name == "file" ? "-rw-r--r-- 1 owner group 0 Jan 1 1970 file" : "")
+                        attributes(
+                            &$0,
+                            kind: name == "sub" ? .directory : .file,
+                            size: name == "sub" ? 0 : Int64(file.count)
+                        )
+                    }
                 }
             }
         case 5:
@@ -509,16 +797,43 @@ private final class SSHServer: ByteStream, @unchecked Sendable {
             try reply(103) { $0.string(part) }
         case 200:
             let name = try request.text()
-            guard name == "statvfs@openssh.com", let space = availableSpace else {
-                return try fail(8, "Unsupported")
-            }
-            try reply(201) { writer in
-                writer.uint64(4096)  // f_bsize
-                writer.uint64(space.fragmentSize)  // f_frsize
-                writer.uint64(10_000)  // f_blocks
-                writer.uint64(space.availableBlocks)  // f_bfree
-                writer.uint64(space.availableBlocks)  // f_bavail
-                for _ in 0..<6 { writer.uint64(0) }
+            switch name {
+            case "statvfs@openssh.com":
+                guard let space = availableSpace else { return try fail(8, "Unsupported") }
+                try reply(201) { writer in
+                    writer.uint64(4096)  // f_bsize
+                    writer.uint64(space.fragmentSize)  // f_frsize
+                    writer.uint64(10_000)  // f_blocks
+                    writer.uint64(space.availableBlocks)  // f_bfree
+                    writer.uint64(space.availableBlocks)  // f_bavail
+                    for _ in 0..<6 { writer.uint64(0) }
+                }
+            case "posix-rename@openssh.com":
+                let source = trim(try request.text())
+                let dest = trim(try request.text())
+                posixRenameCount += 1
+                if let message = refuseRenameMessage { return try fail(3, message) }
+                if let data = files.removeValue(forKey: source) {
+                    files[dest] = data
+                    try fail(0, "OK")
+                } else {
+                    try fail(2, "No such file")
+                }
+            case "copy-data":
+                let readHandle = try request.string()
+                _ = try request.uint64()
+                _ = try request.uint64()
+                let writeHandle = try request.string()
+                _ = try request.uint64()
+                copyDataCount += 1
+                guard let readInfo = openFileHandles[readHandle],
+                    let writeInfo = openFileHandles[writeHandle],
+                    let data = files[readInfo.path]
+                else { return try fail(2, "No such file") }
+                files[writeInfo.path] = data
+                try fail(0, "OK")
+            default:
+                try fail(8, "Unsupported")
             }
         default: try fail(0, "")
         }

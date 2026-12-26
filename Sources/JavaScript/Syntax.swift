@@ -1,3 +1,5 @@
+import Platform
+
 enum JSVariableKind {
     case `var`
     case `let`
@@ -10,7 +12,28 @@ enum JSVariableKind {
 }
 
 /// A stable identity for the lexical layout created at one source position.
-final class JSLayoutToken {}
+final class JSLayoutToken {
+    private var names = JSRepeatedNames()
+
+    /// Runs `body`, which declares the names of this layout in an empty scope.
+    func declareNames(in scope: JSScope, _ body: () -> Void) {
+        names.begin(scope)
+        body()
+        names.finish(scope)
+    }
+}
+
+/// The names that every scope of one origin declares. The first scope collects them, and the others
+/// start with the same list.
+struct JSRepeatedNames {
+    private var names: JSBindingNames?
+
+    /// Declares the names in an empty scope as variables without a value.
+    func begin(_ scope: JSScope) { if let names { scope.bindings.declare(names) } }
+
+    /// Remembers the names that a scope has got since `begin`.
+    mutating func finish(_ scope: JSScope) { if names == nil { names = scope.bindings.names } }
+}
 
 struct JSLexicalName {
     let name: String
@@ -93,7 +116,9 @@ final class JSFunctionNode {
     /// The script or module that supplied this function's source text.
     var dynamicImportReferrer: JSDynamicImportReferrer?
     /// A named function expression binds its own name in a scope around its closure.
-    var bindsOwnName = false
+    var bindsOwnName = false { didSet { checksOwnName = bindsOwnName } }
+    /// Whether it is still open that code of the function can use the bound name.
+    private var checksOwnName = false
     /// Methods and accessors cannot be constructed and own no `prototype` property.
     var isMethod = false
     /// The body, or an arrow function inside it, refers to `arguments` or calls `eval`.
@@ -101,7 +126,7 @@ final class JSFunctionNode {
     /// The body, or an arrow function inside it, reads `this`.
     var usesThis = false
     /// The body, or an arrow function inside it, observes the function object
-    /// (`new.target`, `super`, direct `eval` or `arguments`).
+    /// (`new.target`, `super` or direct `eval`).
     var usesFunctionObject = false
     /// Whether code in this function can look up a `super` property. The home object of any other
     /// method would only form a cycle between the method and the object that has it.
@@ -114,18 +139,16 @@ final class JSFunctionNode {
     /// One scope whose bindings layout matches this function and whose call has
     /// completed without escaping. Reusing it avoids rebuilding the table.
     var reusableScope: JSScope?
+    /// The names of the scope of a call that the syntax-tree evaluator runs.
+    var scopeNames = JSRepeatedNames()
     /// How the names of this function relate to the code around and inside it, once analyzed.
     var names: JSFunctionNames?
-    var compiled: JSCompiledFunction? {
-        didSet {
-            compiledRaw = compiled.map { Unmanaged.passUnretained($0).toOpaque() }
-            directCodeRaw = kind == .normal && compiled?.needsArguments == false ? compiledRaw : nil
-        }
+    /// The bytecode of the function, once a call has compiled it.
+    var compiled: JSBytecode? {
+        didSet { compiledRaw = compiled.map { Unmanaged.passUnretained($0).toOpaque() } }
     }
     /// Raw, non-owning pointer mirroring `compiled` so calls do not retain/release.
     private(set) var compiledRaw: UnsafeMutableRawPointer?
-    /// The compiled code when a call can evaluate its arguments into the registers of the function.
-    private(set) var directCodeRaw: UnsafeMutableRawPointer?
     /// Cleared when the syntax-tree evaluator has to run this function.
     var canCompile = true
     /// The slots that the last object of this constructor used, to make room for the next one at once.
@@ -163,6 +186,16 @@ final class JSFunctionNode {
         let token = JSLayoutToken()
         bodyScopeLayoutStorage = token
         return token
+    }
+
+    /// Decides for the first function of this node whether its code can reach its own name. Every
+    /// function of the node needs the same scopes around it, because its code remembers how far away
+    /// a name is.
+    func dropUnusedOwnName(stackLimit: NativeStackLimit) {
+        guard checksOwnName, let name else { return }
+        checksOwnName = false
+        guard let names = JSFunctionNames.names(of: self, stackLimit: stackLimit) else { return }
+        if !names.isOpen, !names.free.contains(JSString(name)) { bindsOwnName = false }
     }
 
     func ownNameScopeLayout() -> JSLayoutToken {

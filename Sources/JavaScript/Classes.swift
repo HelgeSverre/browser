@@ -68,12 +68,16 @@ extension JSInterpreter {
     // MARK: Private names and fields
 
     func privateName(_ name: String, in scope: JSScope) throws -> JSPrivateName {
+        try privateName(JSString(name), in: scope)
+    }
+
+    func privateName(_ name: JSString, in scope: JSScope) throws -> JSPrivateName {
         var current: JSScope? = scope
         while let candidate = current {
             if let found = candidate.privateNames?[name] { return found }
             current = candidate.parent
         }
-        throw JSError.syntax("private name '#\(name)' is not defined")
+        throw JSError.syntax("private name '#\(name.text)' is not defined")
     }
 
     func hasPrivate(_ name: String, in value: JSValue, scope: JSScope) throws -> JSValue {

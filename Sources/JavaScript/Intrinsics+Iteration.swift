@@ -148,10 +148,13 @@ extension JSInterpreter {
             switch state.kind {
             case .keys: return interpreter.iteratorResult(.number(Double(index)), done: false)
             case .values:
-                return interpreter.iteratorResult(try interpreter.get(target, String(index)), done: false)
+                return interpreter.iteratorResult(
+                    try interpreter.readElement(of: target, Double(index)),
+                    done: false
+                )
             case .entries:
                 let entry = interpreter.makeArray([
-                    .number(Double(index)), try interpreter.get(target, String(index)),
+                    .number(Double(index)), try interpreter.readElement(of: target, Double(index)),
                 ])
                 return interpreter.iteratorResult(.object(entry), done: false)
             }

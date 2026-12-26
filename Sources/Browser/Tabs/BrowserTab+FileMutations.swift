@@ -2,9 +2,9 @@ import Foundation
 import Networking
 
 extension BrowserTab {
-    /// Returns the mutation backend for `place`. Remote backends arrive in #2079.
+    /// Returns the mutation backend for `place`: local filesystem or pooled FTP/FTPS/SFTP server.
     func makeFileMutationBackend(for place: FilePlace?) -> (any FileMutationBackend)? {
-        guard let place, place.isLocal else { return nil }
-        return LocalFileMutations()
+        guard let place else { return nil }
+        return place.isLocal ? LocalFileMutations() : makeFileServerMutationBackend()
     }
 }

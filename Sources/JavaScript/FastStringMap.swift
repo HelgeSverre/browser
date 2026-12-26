@@ -168,9 +168,6 @@ struct FastStringMap<Key: FastStringKey, Value: FastMapStoredValue>: Expressible
         let capacity: Int
         var count = 0
         var tombstones = 0
-        /// The layout whose names this table holds in the buckets every table of that layout
-        /// gives them. Nil once a name has been added or removed since.
-        var fixedLayout: UnsafeMutableRawPointer?
         private let buffer: UnsafeMutableRawPointer
         let slots: UnsafeMutablePointer<PackedASCII>
         let values: UnsafeMutablePointer<Value>
@@ -277,7 +274,6 @@ struct FastStringMap<Key: FastStringKey, Value: FastMapStoredValue>: Expressible
             let clone = ShortTable(capacity: capacity)
             clone.count = count
             clone.tombstones = tombstones
-            clone.fixedLayout = fixedLayout
             for index in 0..<capacity {
                 let slot = slots[index]
                 clone.slots[index] = slot
@@ -302,11 +298,6 @@ struct FastStringMap<Key: FastStringKey, Value: FastMapStoredValue>: Expressible
     var isEmpty: Bool { (table?.count ?? 0) == 0 && long.isEmpty }
 
     @inline(__always)
-    private func find(_ packed: PackedASCII) -> Int? {
-        table?.find(packed)
-    }
-
-    @inline(__always)
     private mutating func ensureUniqueTable() {
         if table != nil && !isKnownUniquelyReferenced(&table) {
             table = table!.copy()
@@ -317,11 +308,6 @@ struct FastStringMap<Key: FastStringKey, Value: FastMapStoredValue>: Expressible
     func lookupPacked(_ packed: PackedASCII) -> Value? {
         guard let table, let index = table.find(packed) else { return nil }
         return table.values[index]
-    }
-
-    @inline(__always)
-    func slotIndex(for packed: PackedASCII) -> Int? {
-        table?.find(packed)
     }
 
     private mutating func rehash(to capacity: Int) {
@@ -345,7 +331,6 @@ struct FastStringMap<Key: FastStringKey, Value: FastMapStoredValue>: Expressible
         guard let value else {
             guard table != nil, let index = table!.find(packed) else { return }
             ensureUniqueTable()
-            table!.fixedLayout = nil
             table!.slots[index].state = 2
             table!.values[index] = .fastMapEmpty
             table!.count -= 1
@@ -357,23 +342,8 @@ struct FastStringMap<Key: FastStringKey, Value: FastMapStoredValue>: Expressible
             table!.values[index] = value
             return
         }
-        insertAbsent(packed, value)
-    }
-
-    /// Inserts a key that the caller has established is absent.
-    mutating func insertAbsent(_ packed: PackedASCII, _ value: Value) {
         let index = reserveAbsentSlot(packed)
         table!.values[index] = value
-    }
-
-    /// Finds `packed` or inserts a new entry initialized to `.fastMapEmpty`.
-    @inline(__always)
-    private mutating func ensurePackedSlot(_ packed: PackedASCII) -> Int {
-        if table != nil, let index = table!.find(packed) {
-            ensureUniqueTable()
-            return index
-        }
-        return reserveAbsentSlot(packed)
     }
 
     /// Occupies a slot for an absent key, growing or rehashing first when needed.
@@ -397,7 +367,6 @@ struct FastStringMap<Key: FastStringKey, Value: FastMapStoredValue>: Expressible
         } else {
             ensureUniqueTable()
         }
-        table!.fixedLayout = nil
         return table!.reserveSlot(for: packed).index
     }
 
@@ -417,427 +386,12 @@ struct FastStringMap<Key: FastStringKey, Value: FastMapStoredValue>: Expressible
         }
     }
 
-    /// Mutates an existing value in place. Returns false when the key is absent.
-    @inline(__always)
-    mutating func withValue(_ key: Key, _ body: (inout Value) throws -> Void) rethrows -> Bool {
-        if let packed = key.packedASCII {
-            guard table != nil, let index = table!.find(packed) else { return false }
-            ensureUniqueTable()
-            try body(&table!.values[index])
-            return true
-        }
-        guard var value = long[key] else { return false }
-        try body(&value)
-        long[key] = value
-        return true
-    }
-
-    @inline(__always)
-    func containsPacked(_ packed: PackedASCII) -> Bool { table?.find(packed) != nil }
-
-    mutating func removeAll(keepingCapacity: Bool) {
-        if keepingCapacity, table != nil {
-            ensureUniqueTable()
-            let t = table!
-            t.fixedLayout = nil
-            for index in 0..<t.capacity {
-                t.slots[index].state = 0
-                t.values[index] = .fastMapEmpty
-            }
-            t.count = 0
-            t.tombstones = 0
-            long.removeAll(keepingCapacity: true)
-        } else {
-            table = nil
-            long = [:]
-        }
-    }
-
     mutating func reserveCapacity(_ minimum: Int) {
         guard minimum > 1 else { return }
         var capacity = max(table?.capacity ?? 0, 4)
         while capacity * 3 < minimum * 4 { capacity <<= 1 }
         if table == nil || capacity > table!.capacity {
             rehash(to: capacity)
-        }
-    }
-
-    mutating func claimStorage() {
-        ensureUniqueTable()
-        long.claimStorage()
-    }
-
-    var keys: [Key] {
-        var result: [Key] = []
-        result.reserveCapacity(count)
-        if let table {
-            for index in 0..<table.capacity where table.slots[index].state == 1 {
-                result.append(Key.unpackPackedASCII(table.slots[index]))
-            }
-        }
-        result.append(contentsOf: long.keys)
-        return result
-    }
-
-    var values: [Value] {
-        var result: [Value] = []
-        result.reserveCapacity(count)
-        if let table {
-            for index in 0..<table.capacity where table.slots[index].state == 1 {
-                result.append(table.values[index])
-            }
-        }
-        result.append(contentsOf: long.values)
-        return result
-    }
-
-    var entries: [(key: Key, value: Value)] {
-        var result: [(key: Key, value: Value)] = []
-        result.reserveCapacity(count)
-        if let table {
-            for index in 0..<table.capacity where table.slots[index].state == 1 {
-                result.append((Key.unpackPackedASCII(table.slots[index]), table.values[index]))
-            }
-        }
-        result.append(contentsOf: long)
-        return result
-    }
-
-    func forEachValue(_ body: (Value) -> Void) {
-        if let table {
-            for index in 0..<table.capacity where table.slots[index].state == 1 {
-                body(table.values[index])
-            }
-        }
-        for value in long.values { body(value) }
-    }
-}
-
-extension FastStringMap where Key == JSString, Value == JSScope.Binding {
-    @inline(__always)
-    private static func key(for identifier: JSIdentifier) -> JSString {
-        identifier.longKey ?? JSString(identifier.name)
-    }
-
-    /// Moves a value into an existing or new binding slot without copying the
-    /// value, leaving the slot's previous value in `value` for the caller to release.
-    @inline(__always)
-    mutating func bindValue(named identifier: JSIdentifier, _ value: inout JSValue) {
-        if let packed = identifier.packed {
-            let index = ensurePackedSlot(packed)
-            swap(&table!.values[index].value, &value)
-            return
-        }
-        let key = Self.key(for: identifier)
-        var binding = long[key] ?? .fastMapEmpty
-        swap(&binding.value, &value)
-        long[key] = binding
-    }
-
-    @inline(__always)
-    mutating func bindValue(packed: PackedASCII?, name: String, _ value: inout JSValue) {
-        if let packed {
-            let index = ensurePackedSlot(packed)
-            swap(&table!.values[index].value, &value)
-            return
-        }
-        bindValue(named: name, &value)
-    }
-
-    @inline(__always)
-    mutating func bindValue(named name: String, _ value: inout JSValue) {
-        var binding = self[name] ?? .fastMapEmpty
-        swap(&binding.value, &value)
-        self[name] = binding
-    }
-
-    @inline(__always)
-    mutating func bindLexical(
-        packed: PackedASCII?,
-        name: String,
-        mutable: Bool,
-        _ value: inout JSValue
-    ) {
-        let flags: JSScope.Binding.Flags =
-            mutable
-            ? [.initialized, .mutable, .throwsOnAssignment, .lexical]
-            : [.initialized, .throwsOnAssignment, .lexical]
-        if let packed {
-            let index = ensurePackedSlot(packed)
-            let slot = table!.values.advanced(by: index)
-            swap(&slot.pointee.value, &value)
-            slot.pointee.flags = flags
-            return
-        }
-        var binding = self[name] ?? .fastMapEmpty
-        swap(&binding.value, &value)
-        binding.flags = flags
-        self[name] = binding
-    }
-
-    @inline(__always)
-    func lookupBinding(named name: String) -> JSBindingLookup {
-        if let packed = name.packedASCII {
-            guard let table, let index = table.find(packed) else { return .missing }
-            return Self.inspectBindingLookup(table.values.advanced(by: index))
-        }
-        guard var binding = long[JSString(name)] else { return .missing }
-        return Self.inspectBindingLookup(&binding)
-    }
-
-    @inline(__always)
-    private static func inspectBindingLookup(_ binding: UnsafePointer<JSScope.Binding>) -> JSBindingLookup {
-        if binding.pointee.isReadable { return .value(binding.pointee.value) }
-        return binding.pointee.flags.contains(.imported) ? .imported : .uninitialized
-    }
-
-    @inline(__always)
-    func lookupBinding(named identifier: JSIdentifier) -> JSBindingLookup {
-        if let packed = identifier.packed {
-            guard let table, let index = table.find(packed) else { return .missing }
-            return Self.inspectBindingLookup(table.values.advanced(by: index))
-        }
-        guard var binding = long[Self.key(for: identifier)] else { return .missing }
-        return Self.inspectBindingLookup(&binding)
-    }
-
-    @inline(__always)
-    func cachedValue(slot: Int, expecting packed: PackedASCII) -> JSValue? {
-        guard let table, slot >= 0, slot < table.capacity else { return nil }
-        let entry = table.slots[slot]
-        guard entry.state == 1, entry.length == packed.length, entry.word0 == packed.word0,
-            entry.word1 == packed.word1
-        else { return nil }
-        return Self.readCachedBinding(table.values.advanced(by: slot))
-    }
-
-    @inline(__always)
-    private static func readCachedBinding(_ binding: UnsafePointer<JSScope.Binding>) -> JSValue? {
-        guard binding.pointee.isReadable else { return nil }
-        return binding.pointee.value
-    }
-
-    @inline(__always)
-    func withCachedBinding<T>(
-        slot: Int,
-        expecting packed: PackedASCII,
-        _ body: (UnsafePointer<JSScope.Binding>) -> T
-    ) -> T? {
-        guard let table, slot >= 0, slot < table.capacity else { return nil }
-        let entry = table.slots[slot]
-        guard entry.state == 1, entry.length == packed.length, entry.word0 == packed.word0,
-            entry.word1 == packed.word1
-        else { return nil }
-        let binding = table.values.advanced(by: slot)
-        guard binding.pointee.isReadable else { return nil }
-        return body(binding)
-    }
-
-    /// The number of buckets for `count` names, as `reserveCapacity` chooses it for a new map.
-    static func capacity(forNames count: Int) -> Int {
-        var capacity = 4
-        while capacity * 3 < count * 4 { capacity <<= 1 }
-        return capacity
-    }
-
-    /// Fills an empty map with the bindings of `layout`, whose names are distinct and packed.
-    ///
-    /// The table has `capacity` buckets whatever the map held before, so every map of one
-    /// layout stores a name in the same bucket.
-    mutating func install(
-        _ names: [JSEnvironmentLayout.Name],
-        capacity: Int,
-        layout: UnsafeMutableRawPointer
-    ) {
-        let target: ShortTable
-        if let existing = table, existing.capacity == capacity, existing.count == 0,
-            existing.tombstones == 0, isKnownUniquelyReferenced(&table)
-        {
-            target = existing
-        } else {
-            target = ShortTable(capacity: capacity)
-            table = target
-        }
-        for index in 0..<names.count {
-            let slot = target.insertFreshSlot(names[index].packed)
-            target.values[slot] = names[index].initial
-        }
-        target.fixedLayout = layout
-    }
-
-    /// The layout whose names the table holds in fixed buckets, with the values of the table.
-    var fixedStorage: (layout: UnsafeMutableRawPointer?, values: UnsafeMutablePointer<JSScope.Binding>?) {
-        guard let table, let layout = table.fixedLayout else { return (nil, nil) }
-        return (layout, table.values)
-    }
-
-    /// The initialized binding at a resolved slot, or nil when the slot holds something else.
-    /// Writing through the pointer requires a table that no other map shares.
-    @inline(__always)
-    func bindingPointer(slot: Int, expecting packed: PackedASCII) -> UnsafeMutablePointer<
-        JSScope.Binding
-    >? {
-        guard let table = table.map(Unmanaged.passUnretained) else { return nil }
-        return table._withUnsafeGuaranteedRef { table in
-            guard slot >= 0, slot < table.capacity else { return nil }
-            let entry = table.slots + slot
-            guard entry.pointee.state == 1, entry.pointee.length == packed.length,
-                entry.pointee.word0 == packed.word0, entry.pointee.word1 == packed.word1
-            else { return nil }
-            let binding = table.values + slot
-            guard binding.pointee.isReadable else { return nil }
-            return binding
-        }
-    }
-
-    @inline(__always)
-    mutating func writeCachedValue(slot: Int, expecting packed: PackedASCII, _ value: JSValue) -> Bool {
-        guard table != nil, slot >= 0, slot < table!.capacity else { return false }
-        let entry = table!.slots[slot]
-        guard entry.state == 1, entry.length == packed.length, entry.word0 == packed.word0,
-            entry.word1 == packed.word1
-        else { return false }
-        guard table!.values[slot].isWritable else { return false }
-        ensureUniqueTable()
-        table!.values[slot].value = value
-        return true
-    }
-
-    @inline(__always)
-    mutating func incrementCachedValue(
-        slot: Int,
-        expecting packed: PackedASCII,
-        delta: Double,
-        prefix: Bool
-    ) -> JSValue? {
-        guard table != nil, slot >= 0, slot < table!.capacity else { return nil }
-        let entry = table!.slots[slot]
-        guard entry.state == 1, entry.length == packed.length, entry.word0 == packed.word0,
-            entry.word1 == packed.word1
-        else { return nil }
-        guard table!.values[slot].isWritable, case .number(let old) = table!.values[slot].value
-        else { return nil }
-        ensureUniqueTable()
-        let newValue = JSValue.number(old + delta)
-        table!.values[slot].value = newValue
-        return prefix ? newValue : .number(old)
-    }
-
-    @inline(__always)
-    func lookupBinding(named identifier: JSIdentifier, slot: Int) -> JSBindingLookup {
-        guard let table, let packed = identifier.packed, slot >= 0, slot < table.capacity else {
-            return .missing
-        }
-        let entry = table.slots[slot]
-        guard entry.state == 1, entry.length == packed.length, entry.word0 == packed.word0,
-            entry.word1 == packed.word1
-        else { return .missing }
-        return Self.inspectBindingLookup(table.values.advanced(by: slot))
-    }
-
-    @inline(__always)
-    func hasBinding(named identifier: JSIdentifier, slot: Int) -> Bool {
-        guard let table, let packed = identifier.packed, slot >= 0, slot < table.capacity else {
-            return false
-        }
-        let entry = table.slots[slot]
-        return entry.state == 1 && entry.length == packed.length && entry.word0 == packed.word0
-            && entry.word1 == packed.word1
-    }
-
-    @inline(__always)
-    func lookupBindingAndSlot(named identifier: JSIdentifier) -> (JSBindingLookup, Int) {
-        if let packed = identifier.packed {
-            guard let table, let index = table.find(packed) else { return (.missing, -1) }
-            return (Self.inspectBindingLookup(table.values.advanced(by: index)), index)
-        }
-        return (lookupBinding(named: identifier), -1)
-    }
-
-    @inline(__always)
-    func containsBindingAndSlot(named identifier: JSIdentifier) -> (Bool, Int) {
-        if let packed = identifier.packed {
-            guard let table, let index = table.find(packed) else { return (false, -1) }
-            return (true, index)
-        }
-        return (containsBinding(named: identifier), -1)
-    }
-
-    @inline(__always)
-    func containsBinding(named name: String) -> Bool {
-        if let packed = name.packedASCII { return table?.find(packed) != nil }
-        return long.index(forKey: JSString(name)) != nil
-    }
-
-    @inline(__always)
-    mutating func withValue(packed: PackedASCII, _ body: (inout JSScope.Binding) throws -> Void) rethrows
-        -> Bool
-    {
-        guard table != nil, let index = table!.find(packed) else { return false }
-        ensureUniqueTable()
-        try body(&table!.values[index])
-        return true
-    }
-
-    @inline(__always)
-    mutating func setBinding(packed: PackedASCII?, name: String, _ binding: JSScope.Binding?) {
-        if let packed {
-            setPacked(packed, binding)
-        } else {
-            self[name] = binding
-        }
-    }
-
-    @inline(__always)
-    subscript(_ identifier: JSIdentifier) -> JSScope.Binding? {
-        get {
-            if let packed = identifier.packed { return lookupPacked(packed) }
-            return long[Self.key(for: identifier)]
-        }
-        set {
-            if let packed = identifier.packed {
-                setPacked(packed, newValue)
-            } else {
-                long[Self.key(for: identifier)] = newValue
-            }
-        }
-    }
-
-    @inline(__always)
-    func containsBinding(named identifier: JSIdentifier) -> Bool {
-        if let packed = identifier.packed { return table?.find(packed) != nil }
-        return long.index(forKey: Self.key(for: identifier)) != nil
-    }
-
-    @inline(__always)
-    mutating func withValue(named identifier: JSIdentifier, _ body: (inout JSScope.Binding) throws -> Void)
-        rethrows -> Bool
-    {
-        if let packed = identifier.packed {
-            guard table != nil, let index = table!.find(packed) else { return false }
-            ensureUniqueTable()
-            try body(&table!.values[index])
-            return true
-        }
-        let key = Self.key(for: identifier)
-        guard var value = long[key] else { return false }
-        try body(&value)
-        long[key] = value
-        return true
-    }
-
-    /// Resets existing bindings to the default var state while preserving the
-    /// table's keys and capacity for the next call.
-    mutating func resetBindingValues() {
-        if table != nil {
-            ensureUniqueTable()
-            let t = table!
-            for index in 0..<t.capacity where t.slots[index].state == 1 {
-                t.values[index] = .fastMapEmpty
-            }
-        }
-        for key in long.keys {
-            long[key] = .fastMapEmpty
         }
     }
 }

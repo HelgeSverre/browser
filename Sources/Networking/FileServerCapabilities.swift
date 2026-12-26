@@ -131,13 +131,14 @@ package struct FileServerCapabilities: Equatable, Sendable {
         var actions: Set<FileAction> = [
             .list, .open, .searchSubfolders,
             .download, .upload,
-            .newFolder, .rename, .move, .duplicate, .delete,
+            .newFolder, .rename, .move, .delete,
         ]
         if listsFacts && sftpVersion == nil { actions.insert(.reportAccess) }
         if supportsAvailableSpace { actions.insert(.freeSpace) }
         if supportsResume { actions.insert(.resume) }
         if supportsSetModifiedTime { actions.insert(.preserveDate) }
         if supportsChangePermissions { actions.insert(.changePermissions) }
+        if supportsCopyData { actions.insert(.duplicate) }
         return actions
     }
 }

@@ -16,6 +16,9 @@ final class ScriptAudioContextState: ScriptEventTarget {
     fileprivate var state = "suspended"
     /// Promises that settle once the context reaches the given state.
     fileprivate var transitions: [(state: String, promise: JSHostPromise)] = []
+    /// Pending `OfflineAudioContext.suspend(time)` promises keyed by quantized frame.
+    fileprivate var suspends: [Int: JSHostPromise] = [:]
+    fileprivate var hasStartedRendering = false
     fileprivate var onStart: (() -> Void)?
 
     fileprivate init(graph: ScriptAudioGraph, object: JSObject, events: EventInterfaces) {
@@ -32,6 +35,7 @@ final class ScriptAudioContextState: ScriptEventTarget {
         for (_, node) in playing { graph.visit(.object(node)) }
         transitions.claimStorage()
         for (_, promise) in transitions { graph.visit(promise) }
+        for promise in suspends.values { graph.visit(promise) }
     }
 
     func releaseReferences() {
@@ -40,6 +44,7 @@ final class ScriptAudioContextState: ScriptEventTarget {
         listener = nil
         playing = []
         transitions = []
+        suspends = [:]
     }
 }
 
@@ -47,7 +52,7 @@ final class ScriptAudioContextState: ScriptEventTarget {
 final class ScriptWebAudioTasks: ScriptMediaRequestQueue {
     fileprivate enum Message: Sendable {
         case change(ScriptWebAudioContext.Change)
-        case rendered(ScriptOfflineAudioGraph.Result)
+        case offline(ScriptOfflineAudioGraph.Outcome)
         /// A context waiting to start may now be allowed to.
         case permission
     }
@@ -79,7 +84,7 @@ final class ScriptWebAudioTasks: ScriptMediaRequestQueue {
         guard let state = contexts[context]?.state else { return }
         // Finishing gives up the only reference to a context that script dropped.
         withExtendedLifetime(state.object) {
-            if case .rendered = message {
+            if case .offline(.completed) = message {
                 rendering.remove(context)
                 active[context] = nil
             }
@@ -124,7 +129,7 @@ final class ScriptWebAudioTasks: ScriptMediaRequestQueue {
         let context = graph.identifier
         rendering.insert(context)
         setActive(true, state)
-        graph.render(destination.node.id) { [inbox] in inbox.post((context, .rendered($0)), at: .now) }
+        graph.render(destination.node.id) { [inbox] in inbox.post((context, .offline($0)), at: .now) }
     }
 
     func cancelAll() {
@@ -496,13 +501,70 @@ final class ScriptWebAudio {
         interface.method("startRendering", length: 0) { [self] receiver, _ in
             try promise { _, promise in
                 let (state, graph) = try Self.requireOffline(receiver)
-                guard state.state == "suspended", state.transitions.isEmpty else {
+                guard !state.hasStartedRendering, state.state == "suspended", state.transitions.isEmpty else {
                     throw JSHostException("InvalidStateError", "Rendering has already started")
                 }
                 try ScriptAudioBuffer.requireMemory(channelCount: graph.channelCount, length: graph.length)
+                state.hasStartedRendering = true
                 state.transitions.append(("closed", promise))
                 setState("running", of: state)
                 tasks.render(graph, for: state)
+            }
+        }
+        interface.method("suspend", length: 1) { [self] receiver, arguments in
+            try promise { context, promise in
+                let (state, graph) = try Self.requireOffline(receiver)
+                let suspendTime = try context.audioDouble(try arguments.required(0))
+                guard state.state != "closed" else {
+                    throw JSHostException("InvalidStateError", "The OfflineAudioContext is closed")
+                }
+                guard suspendTime >= 0 else {
+                    throw JSHostException("InvalidStateError", "suspendTime must be non-negative")
+                }
+                let quantum = Double(AudioGraph.quantum)
+                let quantized = (suspendTime * graph.sampleRate / quantum).rounded(.down) * quantum
+                guard quantized >= 0, quantized < Double(graph.length) else {
+                    throw JSHostException(
+                        "InvalidStateError",
+                        "suspendTime must be less than the context duration"
+                    )
+                }
+                let frame = Int(quantized)
+                let currentFrame = graph.withGraph { $0.frame }
+                if state.hasStartedRendering && frame <= currentFrame {
+                    throw JSHostException(
+                        "InvalidStateError",
+                        "suspendTime must be greater than currentTime"
+                    )
+                }
+                guard graph.scheduleSuspend(frame: frame) else {
+                    throw JSHostException(
+                        "InvalidStateError",
+                        "A suspend is already scheduled at this render quantum"
+                    )
+                }
+                state.suspends[frame] = promise
+            }
+        }
+        interface.method("resume", length: 0) { [self] receiver, _ in
+            try promise { context, promise in
+                let (state, graph) = try Self.requireOffline(receiver)
+                guard state.state != "closed" else {
+                    throw JSHostException("InvalidStateError", "The OfflineAudioContext is closed")
+                }
+                guard state.hasStartedRendering else {
+                    throw JSHostException(
+                        "InvalidStateError",
+                        "Cannot resume an OfflineAudioContext before startRendering()"
+                    )
+                }
+                if state.state == "running" {
+                    try context.resolve(promise, with: .undefined)
+                    return
+                }
+                setState("running", of: state)
+                tasks.render(graph, for: state)
+                try context.resolve(promise, with: .undefined)
             }
         }
     }
@@ -540,7 +602,9 @@ final class ScriptWebAudio {
                 if let live = state.graph as? ScriptWebAudioContext {
                     try settle(state, as: live.currentState)
                 }
-            case .rendered(let result): try finish(result, for: state)
+            case .offline(.completed(let result)): try finish(result, for: state)
+            case .offline(.suspended(let frame, let ended, let rendered)):
+                try pause(at: frame, ended: ended, graph: rendered, for: state)
             }
         } catch {
             bridge?.reportException(error)
@@ -584,12 +648,52 @@ final class ScriptWebAudio {
         }
     }
 
+    private func pause(
+        at frame: Int,
+        ended: [AudioGraph.NodeID],
+        graph rendered: AudioGraph,
+        for state: ScriptAudioContextState
+    ) throws {
+        guard let graph = state.graph as? ScriptOfflineAudioGraph else { return }
+        let context = try context()
+        graph.adopt(progressFrom: rendered)
+        try end(ended, in: state)
+        setState("suspended", of: state)
+        // Reject any scheduled suspends that the render loop already passed.
+        let missed = state.suspends.keys.filter { $0 < frame }
+        for key in missed {
+            if let promise = state.suspends.removeValue(forKey: key) {
+                try context.reject(
+                    promise,
+                    because: JSHostException(
+                        "InvalidStateError",
+                        "suspendTime was already passed during rendering"
+                    )
+                )
+            }
+        }
+        if let promise = state.suspends.removeValue(forKey: frame) {
+            try context.resolve(promise, with: .undefined)
+        }
+    }
+
     private func finish(_ result: ScriptOfflineAudioGraph.Result, for state: ScriptAudioContextState) throws {
         guard let object = state.object, let graph = state.graph as? ScriptOfflineAudioGraph else { return }
         let context = try context()
         graph.adopt(result)
         try end(result.ended, in: state)
         state.playing = []
+        let leftover = Array(state.suspends.values)
+        state.suspends = [:]
+        for promise in leftover {
+            try context.reject(
+                promise,
+                because: JSHostException(
+                    "InvalidStateError",
+                    "The OfflineAudioContext finished rendering before this suspend"
+                )
+            )
+        }
         let buffer = ScriptAudioBuffer(channels: result.channels, sampleRate: Float(graph.sampleRate))
         let rendered = JSValue.object(wrap(buffer, in: context))
         for (_, promise) in state.transitions { try context.resolve(promise, with: rendered) }

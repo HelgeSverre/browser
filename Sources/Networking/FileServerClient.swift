@@ -16,6 +16,23 @@ package protocol FileServerClient: AnyObject, Sendable {
     func availableSpace(at path: Data?) async throws -> Int64?
     /// Reads the target of a symbolic link at `path` when the server supports link resolution.
     func readLink(at path: Data) async throws -> Data?
+    /// Lists the directory named by `path` (with or without a trailing slash) without opening a file transfer.
+    func listDirectory(at path: Data) async throws -> (path: Data, listing: FileListing)
+    /// Queries metadata for a single path. Returns `nil` if the path does not exist.
+    func entryInfo(at path: Data, followLinks: Bool) async throws -> FileListing.Entry?
+    /// Creates a new directory at `path`.
+    func makeDirectory(at path: Data) async throws
+    /// Renames or moves `source` to `destination`. When `replaceExisting` is true, servers that
+    /// advertise an atomic replace extension (such as `posix-rename@openssh.com`) use it.
+    func rename(from source: Data, to destination: Data, replaceExisting: Bool) async throws
+    /// Removes a regular file or symbolic link (never recurses into directories).
+    func removeFile(at path: Data) async throws
+    /// Removes an empty directory.
+    func removeDirectory(at path: Data) async throws
+    /// Changes the POSIX permission mode bits at `path`.
+    func setMode(_ mode: UInt16, at path: Data) async throws
+    /// Copies a file server-side when supported (e.g. SFTP `copy-data`).
+    func copyData(from source: Data, to destination: Data, replaceExisting: Bool) async throws
     /// Immediately closes underlying streams and marks the client unusable. Safe to call from cancellation handlers.
     func close()
     /// Gracefully ends the session when closing an idle connection.
@@ -24,6 +41,33 @@ package protocol FileServerClient: AnyObject, Sendable {
 
 extension FileServerClient {
     func readLink(at path: Data) async throws -> Data? { nil }
+    func listDirectory(at path: Data) async throws -> (path: Data, listing: FileListing) {
+        switch try await open(path.isEmpty ? path : path.asDirectory) {
+        case .directory(let resolved, let listing): return (resolved, listing)
+        case .file:
+            close()
+            throw URLError(.fileIsDirectory)
+        }
+    }
+    func entryInfo(at path: Data, followLinks: Bool) async throws -> FileListing.Entry? { nil }
+    func makeDirectory(at path: Data) async throws {
+        throw URLError(.unsupportedURL, saying: "Creating folders is not supported here.")
+    }
+    func rename(from source: Data, to destination: Data, replaceExisting: Bool) async throws {
+        throw URLError(.unsupportedURL, saying: "Renaming is not supported here.")
+    }
+    func removeFile(at path: Data) async throws {
+        throw URLError(.unsupportedURL, saying: "Deleting is not supported here.")
+    }
+    func removeDirectory(at path: Data) async throws {
+        throw URLError(.unsupportedURL, saying: "Deleting folders is not supported here.")
+    }
+    func setMode(_ mode: UInt16, at path: Data) async throws {
+        throw URLError(.unsupportedURL, saying: "Changing permissions is not supported here.")
+    }
+    func copyData(from source: Data, to destination: Data, replaceExisting: Bool) async throws {
+        throw URLError(.unsupportedURL, saying: "Server-side copying is not supported here.")
+    }
     func quit() async { close() }
 }
 

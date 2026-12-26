@@ -184,6 +184,9 @@ final class FileBrowserView: KitView {
         noticeBar.onUndo = { [weak self] in
             self?.hooks.onUndo?()
         }
+        noticeBar.onStop = { [weak self] in
+            self?.mutationController?.stopDelete()
+        }
         noticeBar.onDismiss = { [weak self] in
             self?.showNotice(nil)
         }
@@ -391,6 +394,7 @@ final class FileBrowserView: KitView {
     /// Attaches a protocol-agnostic `FileMutationController` and wires mutation hooks cleanly.
     func attachMutationController(_ controller: FileMutationController) {
         mutationController = controller
+        controller.place = model.place
         controller.onConflict = { [weak self] prompt in
             guard let self else { return .cancel }
             return await self.presentConflictSheet(prompt)
@@ -401,6 +405,12 @@ final class FileBrowserView: KitView {
         }
         controller.onNotice = { [weak self] notice in
             self?.showNotice(notice)
+        }
+        controller.onDeleteProgress = { [weak self] deletedCount, currentName in
+            self?.showDeleteProgress(deletedCount: deletedCount, currentName: currentName)
+        }
+        controller.onDeleteFinished = { [weak self] in
+            self?.noticeBar.setStopEnabled(false)
         }
         controller.onDidCreateOrRename = { [weak self] name, startRename in
             guard let self, startRename else { return }
@@ -414,6 +424,10 @@ final class FileBrowserView: KitView {
         controller.onRefreshNeeded = { [weak self] url in
             guard let self, self.model.state.url == url else { return }
             self.handleLiveDirectoryChange()
+        }
+        controller.onRefusalSyncNeeded = { [weak self] url in
+            guard let self, self.model.state.url == url else { return }
+            self.syncRefusals(for: url)
         }
 
         hooks.onNewFolder = { [weak self, weak controller] url in
@@ -554,6 +568,39 @@ final class FileBrowserView: KitView {
         }
     }
 
+    func showDeleteProgress(deletedCount: Int, currentName: String) {
+        noticeDismissTask?.cancel()
+        noticeDismissTask = nil
+        let label =
+            deletedCount == 0
+            ? "Deleting \(currentName)…"
+            : "Deleting \(currentName)… (\(deletedCount) removed)"
+        noticeBar.configureProgress(message: label, style: FileBrowserStyle(interfaceTheme))
+        noticeBar.isHidden = false
+        needsLayout = true
+    }
+
+    /// Updates session-scoped server refusals for the current folder and refreshes menus, bar, and Details.
+    func applySessionRefusals(_ map: [FileAction: String]) {
+        let folderURL = model.state.url
+        model.refusals.clear(for: folderURL)
+        for (action, message) in map {
+            model.refusals.recordRefusal(action: action, in: folderURL, message: message)
+        }
+        syncDetailsPanel()
+        rebuildFooterActions()
+        needsLayout = true
+    }
+
+    private func syncRefusals(for url: URL) {
+        guard let onLoadRefusals = hooks.onLoadRefusals else { return }
+        Task { @MainActor [weak self] in
+            let map = await onLoadRefusals(url)
+            guard let self, self.model.state.url == url else { return }
+            self.applySessionRefusals(map)
+        }
+    }
+
     func dismissActiveOverlay() {
         activeOverlay?.removeFromSuperview()
         activeOverlay = nil
@@ -583,8 +630,7 @@ final class FileBrowserView: KitView {
 
     func presentDeleteConfirmSheet(_ items: [FileListing.Entry]) async -> Bool {
         await withCheckedContinuation { continuation in
-            let firstName = items.count == 1 ? FileBrowserModel.decodeName(items[0].name) : nil
-            let sheet = FileDeleteConfirmOverlayView(itemCount: items.count, itemName: firstName)
+            let sheet = FileDeleteConfirmOverlayView(items: items, host: model.place?.serverHost)
             var resumed = false
             sheet.onDecision = { [weak self] confirmed in
                 guard !resumed else { return }
@@ -736,6 +782,7 @@ final class FileBrowserView: KitView {
         }
 
         model.update(state: state)
+        mutationController?.place = model.place
         setAccessibilityLabel(state.folderName)
 
         rebuildBreadcrumbs()
@@ -1133,7 +1180,12 @@ final class FileBrowserView: KitView {
         if newFolderVerdict.isShownInMenu {
             if case .refused = newFolderVerdict {
                 elements.append(
-                    makeItem("New folder", trailing: "Not allowed", enabled: false, id: "new-folder")
+                    makeItem(
+                        "New folder",
+                        trailing: model.refusedTrailingText(for: .newFolder, on: nil),
+                        enabled: false,
+                        id: "new-folder"
+                    )
                 )
             } else if let onNewFolder = hooks.onNewFolder {
                 elements.append(
@@ -1149,7 +1201,12 @@ final class FileBrowserView: KitView {
             if uploadVerdict.isShownInMenu {
                 if case .refused = uploadVerdict {
                     elements.append(
-                        makeItem("Upload files…", trailing: "Not allowed", enabled: false, id: "upload")
+                        makeItem(
+                            "Upload files…",
+                            trailing: model.refusedTrailingText(for: .upload, on: nil),
+                            enabled: false,
+                            id: "upload"
+                        )
                     )
                 } else if let onUpload = hooks.onUploadFiles {
                     elements.append(
@@ -1310,13 +1367,18 @@ final class FileBrowserView: KitView {
             }
         }
 
-        // Mutation section (shows refused actions greyed out with "Not allowed", and enabled actions when hooked)
+        // Mutation section (shows refused actions greyed out with server words or "Not allowed")
         var mutationItems: [MenuElement] = []
         if let single, single.entry.kind != .directory, !place.isLocal {
             let replaceVerdict = model.verdict(for: .upload, on: single.entry)
             if case .refused = replaceVerdict {
                 mutationItems.append(
-                    makeItem("Replace…", trailing: "Not allowed", enabled: false, id: "replace")
+                    makeItem(
+                        "Replace…",
+                        trailing: model.refusedTrailingText(for: .upload, on: single.entry),
+                        enabled: false,
+                        id: "replace"
+                    )
                 )
             } else if replaceVerdict.isUsable, let onReplace = hooks.onReplace {
                 mutationItems.append(
@@ -1328,7 +1390,12 @@ final class FileBrowserView: KitView {
             let renameVerdict = model.verdict(for: .rename, on: single.entry)
             if case .refused = renameVerdict {
                 mutationItems.append(
-                    makeItem("Rename", trailing: "Not allowed", enabled: false, id: "rename")
+                    makeItem(
+                        "Rename",
+                        trailing: model.refusedTrailingText(for: .rename, on: single.entry),
+                        enabled: false,
+                        id: "rename"
+                    )
                 )
             } else if renameVerdict.isUsable, let onRename = hooks.onRename {
                 mutationItems.append(
@@ -1338,7 +1405,14 @@ final class FileBrowserView: KitView {
         }
         let moveVerdict = single.map { model.verdict(for: .move, on: $0.entry) } ?? model.verdict(for: .move)
         if case .refused = moveVerdict {
-            mutationItems.append(makeItem("Move to…", trailing: "Not allowed", enabled: false, id: "move"))
+            mutationItems.append(
+                makeItem(
+                    "Move to…",
+                    trailing: model.refusedTrailingText(for: .move, on: single?.entry),
+                    enabled: false,
+                    id: "move"
+                )
+            )
         } else if moveVerdict.isUsable, let onMove = hooks.onMove {
             mutationItems.append(
                 makeItem("Move to…", id: "move") { onMove(targetDir, selected.map(\.entry)) }
@@ -1351,7 +1425,8 @@ final class FileBrowserView: KitView {
                 }
             )
         }
-        let dupVerdict = single.map { model.verdict(for: .duplicate, on: $0.entry) } ?? .unknown
+        let dupVerdict =
+            single.map { model.verdict(for: .duplicate, on: $0.entry) } ?? model.verdict(for: .duplicate)
         if dupVerdict.isUsable, let onDup = hooks.onDuplicate {
             mutationItems.append(
                 makeItem("Duplicate", id: "duplicate") { onDup(targetDir, selected.map(\.entry)) }
@@ -1365,10 +1440,16 @@ final class FileBrowserView: KitView {
             )
         }
         if place.offers.contains(.trash) {
-            let trashVerdict = single.map { model.verdict(for: .trash, on: $0.entry) } ?? .unknown
+            let trashVerdict =
+                single.map { model.verdict(for: .trash, on: $0.entry) } ?? model.verdict(for: .trash)
             if case .refused = trashVerdict {
                 mutationItems.append(
-                    makeItem("Move to Trash", trailing: "Not allowed", enabled: false, id: "trash")
+                    makeItem(
+                        "Move to Trash",
+                        trailing: model.refusedTrailingText(for: .trash, on: single?.entry),
+                        enabled: false,
+                        id: "trash"
+                    )
                 )
             } else if trashVerdict.isUsable, let onTrash = hooks.onTrash {
                 mutationItems.append(
@@ -1378,10 +1459,16 @@ final class FileBrowserView: KitView {
                 )
             }
         } else if place.offers.contains(.delete) {
-            let delVerdict = single.map { model.verdict(for: .delete, on: $0.entry) } ?? .unknown
+            let delVerdict =
+                single.map { model.verdict(for: .delete, on: $0.entry) } ?? model.verdict(for: .delete)
             if case .refused = delVerdict {
                 mutationItems.append(
-                    makeItem("Delete…", trailing: "Not allowed", enabled: false, id: "delete")
+                    makeItem(
+                        "Delete…",
+                        trailing: model.refusedTrailingText(for: .delete, on: single?.entry),
+                        enabled: false,
+                        id: "delete"
+                    )
                 )
             } else if delVerdict.isUsable, let onDelete = hooks.onDelete {
                 mutationItems.append(
@@ -1414,7 +1501,12 @@ final class FileBrowserView: KitView {
             let permVerdict = model.verdict(for: .changePermissions, on: single.entry)
             if case .refused = permVerdict {
                 elements.append(
-                    makeItem("Permissions…", trailing: "Not allowed", enabled: false, id: "permissions")
+                    makeItem(
+                        "Permissions…",
+                        trailing: model.refusedTrailingText(for: .changePermissions, on: single.entry),
+                        enabled: false,
+                        id: "permissions"
+                    )
                 )
             } else if permVerdict.isUsable, let onPerm = hooks.onChangePermissions {
                 elements.append(
@@ -1721,10 +1813,13 @@ private final class FileMutationNoticeBar: NSView {
     private let iconView = IconView(.infoMark, side: 14)
     private let messageLabel = NSTextField(labelWithString: "")
     private let undoButton = Button("Undo", kind: .secondary, size: .small)
+    private let stopButton = Button("Stop", kind: .secondary, size: .small)
     private let closeButton = IconButton(.close, label: "Dismiss", size: .strip)
     private var currentNotice: FileMutationNotice?
+    private var isProgress = false
 
     var onUndo: (() -> Void)?
+    var onStop: (() -> Void)?
     var onDismiss: (() -> Void)?
 
     override var isFlipped: Bool { true }
@@ -1749,6 +1844,11 @@ private final class FileMutationNoticeBar: NSView {
         undoButton.onPress = { [weak self] in self?.onUndo?() }
         addSubview(undoButton)
 
+        stopButton.setAccessibilityIdentifier("file-mutation-notice-stop")
+        stopButton.onPress = { [weak self] in self?.onStop?() }
+        stopButton.isHidden = true
+        addSubview(stopButton)
+
         closeButton.setAccessibilityIdentifier("file-mutation-notice-close")
         closeButton.onPress = { [weak self] in self?.onDismiss?() }
         addSubview(closeButton)
@@ -1758,28 +1858,52 @@ private final class FileMutationNoticeBar: NSView {
 
     func configure(notice: FileMutationNotice, style: FileBrowserStyle) {
         currentNotice = notice
+        isProgress = false
         iconView.icon = notice.isError ? .warningMark : .check
         messageLabel.stringValue = notice.message
         undoButton.isHidden = !notice.offersUndo
+        stopButton.isHidden = true
+        closeButton.isHidden = false
         setAccessibilityLabel(notice.message)
         refreshStyle(style)
         invalidateIntrinsicContentSize()
         needsLayout = true
     }
 
+    func configureProgress(message: String, style: FileBrowserStyle) {
+        currentNotice = nil
+        isProgress = true
+        iconView.icon = .trash
+        messageLabel.stringValue = message
+        undoButton.isHidden = true
+        stopButton.isHidden = false
+        stopButton.isEnabled = true
+        closeButton.isHidden = true
+        setAccessibilityLabel(message)
+        refreshStyle(style)
+        invalidateIntrinsicContentSize()
+        needsLayout = true
+    }
+
+    func setStopEnabled(_ enabled: Bool) {
+        stopButton.isEnabled = enabled
+    }
+
     func refreshStyle(_ style: FileBrowserStyle) {
         let isError = currentNotice?.isError == true
         layer?.backgroundColor = (isError ? style.warnBg : style.surface).cgColor
         layer?.borderColor = (isError ? style.warnRing : style.border).cgColor
-        iconView.ink = isError ? style.warn : style.green
+        iconView.ink = isProgress ? style.text2 : (isError ? style.warn : style.green)
         messageLabel.textColor = (isError ? style.warnInk : style.text).nsColor
         undoButton.isOnPanel = true
+        stopButton.isOnPanel = true
     }
 
     override var intrinsicContentSize: NSSize {
         let msgW = ceil(messageLabel.intrinsicContentSize.width)
         let undoW: CGFloat = undoButton.isHidden ? 0 : undoButton.intrinsicContentSize.width + 8
-        return NSSize(width: 12 + 14 + 8 + msgW + undoW + 6 + 24 + 6, height: 34)
+        let stopW: CGFloat = stopButton.isHidden ? 0 : stopButton.intrinsicContentSize.width + 8
+        return NSSize(width: 12 + 14 + 8 + msgW + undoW + stopW + 6 + 24 + 6, height: 34)
     }
 
     override func layout() {
@@ -1791,7 +1915,17 @@ private final class FileMutationNoticeBar: NSView {
             width: 24,
             height: 24
         )
-        var rightEdge = closeButton.frame.minX - 4
+        var rightEdge = closeButton.isHidden ? bounds.width - 8 : closeButton.frame.minX - 4
+        if !stopButton.isHidden {
+            let sw = stopButton.intrinsicContentSize.width
+            stopButton.frame = CGRect(
+                x: rightEdge - sw,
+                y: ((bounds.height - 22) / 2).rounded(),
+                width: sw,
+                height: 22
+            )
+            rightEdge = stopButton.frame.minX - 8
+        }
         if !undoButton.isHidden {
             let uw = undoButton.intrinsicContentSize.width
             undoButton.frame = CGRect(

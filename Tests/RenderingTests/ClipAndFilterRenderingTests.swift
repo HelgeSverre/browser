@@ -1317,4 +1317,150 @@ struct ClipAndFilterRenderingTests {
         #expect(pixel(ignored, x: 80, y: 20) == [255, 0, 0, 255])
         #expect(pixel(ignored, x: 65, y: 20) == [255, 255, 255, 255])
     }
+
+    @Test(
+        "SVG feDiffuseLighting and feSpecularLighting support distant, point, and spot lights with Software and Metal parity"
+    )
+    func svgFilterLightingPrimitives() throws {
+        let size = CGSize(width: 180, height: 100)
+        let html = """
+            <svg width="0" height="0" style="position:absolute">
+              <defs>
+                <filter id="DiffTop" x="0" y="0" width="100%" height="100%">
+                  <feDiffuseLighting diffuseConstant="1" surfaceScale="1" lighting-color="rgb(200, 100, 50)">
+                    <feDistantLight azimuth="0" elevation="90"/>
+                  </feDiffuseLighting>
+                </filter>
+                <filter id="DiffAngle" x="0" y="0" width="100%" height="100%">
+                  <feDiffuseLighting diffuseConstant="1" surfaceScale="1" lighting-color="white">
+                    <feDistantLight azimuth="0" elevation="30"/>
+                  </feDiffuseLighting>
+                </filter>
+                <filter id="DiffBump" x="-20%" y="-20%" width="140%" height="140%">
+                  <feGaussianBlur in="SourceAlpha" stdDeviation="2" result="blur"/>
+                  <feDiffuseLighting in="blur" surfaceScale="6" diffuseConstant="1" lighting-color="white">
+                    <feDistantLight azimuth="0" elevation="45"/>
+                  </feDiffuseLighting>
+                </filter>
+                <filter id="DiffPoint" x="0" y="0" width="100%" height="100%">
+                  <feDiffuseLighting surfaceScale="1" diffuseConstant="1" lighting-color="white">
+                    <fePointLight x="5" y="10" z="5"/>
+                  </feDiffuseLighting>
+                </filter>
+                <filter id="DiffSpot" x="0" y="0" width="100%" height="100%">
+                  <feDiffuseLighting surfaceScale="1" diffuseConstant="1" lighting-color="white">
+                    <feSpotLight x="10" y="10" z="10" pointsAtX="10" pointsAtY="10" pointsAtZ="0"
+                                 specularExponent="1" limitingConeAngle="30"/>
+                  </feDiffuseLighting>
+                </filter>
+                <filter id="SpecDistant" x="0" y="0" width="100%" height="100%">
+                  <feSpecularLighting surfaceScale="1" specularConstant="1" specularExponent="8" lighting-color="rgb(0, 128, 255)">
+                    <feDistantLight azimuth="0" elevation="90"/>
+                  </feSpecularLighting>
+                </filter>
+                <filter id="SpecPoint" x="0" y="0" width="100%" height="100%">
+                  <feSpecularLighting surfaceScale="1" specularConstant="1" specularExponent="20" lighting-color="white">
+                    <fePointLight x="10" y="10" z="10"/>
+                  </feSpecularLighting>
+                </filter>
+                <filter id="SpecSpot" x="0" y="0" width="100%" height="100%">
+                  <feSpecularLighting surfaceScale="1" specularConstant="1" specularExponent="10" lighting-color="red">
+                    <feSpotLight x="10" y="10" z="10" pointsAtX="10" pointsAtY="10" pointsAtZ="0"
+                                 specularExponent="2" limitingConeAngle="25"/>
+                  </feSpecularLighting>
+                </filter>
+                <filter id="DiffNoLight" x="0" y="0" width="100%" height="100%">
+                  <feDiffuseLighting diffuseConstant="1"/>
+                </filter>
+                <filter id="DiffExtreme" x="0" y="0" width="100%" height="100%">
+                  <feDiffuseLighting surfaceScale="1e200" diffuseConstant="1e200" lighting-color="white">
+                    <feSpotLight x="10" y="10" z="10" pointsAtX="10" pointsAtY="10" pointsAtZ="10"
+                                 specularExponent="1e200" limitingConeAngle="1e200"/>
+                  </feDiffuseLighting>
+                </filter>
+              </defs>
+            </svg>
+            <div id="difftop"></div>
+            <div id="diffangle"></div>
+            <div id="diffbump"></div>
+            <div id="diffpoint"></div>
+            <div id="diffspot"></div>
+            <div id="specdist"></div>
+            <div id="specpoint"></div>
+            <div id="specspot"></div>
+            <div id="diffnolight"></div>
+            <div id="diffextreme"></div>
+            """
+        let css = """
+            body { margin: 0; background: rgb(20, 20, 20); }
+            div { position: absolute; width: 20px; height: 20px; background: black; }
+            #difftop { left: 10px; top: 10px; filter: url(#DiffTop); }
+            #diffangle { left: 40px; top: 10px; filter: url(#DiffAngle); }
+            #diffbump { left: 70px; top: 10px; filter: url(#DiffBump); }
+            #diffpoint { left: 100px; top: 10px; filter: url(#DiffPoint); }
+            #diffspot { left: 130px; top: 10px; filter: url(#DiffSpot); }
+            #specdist { left: 10px; top: 50px; filter: url(#SpecDistant); }
+            #specpoint { left: 40px; top: 50px; filter: url(#SpecPoint); }
+            #specspot { left: 70px; top: 50px; filter: url(#SpecSpot); }
+            #diffnolight { left: 100px; top: 50px; filter: url(#DiffNoLight); }
+            #diffextreme { left: 130px; top: 50px; filter: url(#DiffExtreme); }
+            """
+
+        let bg: [UInt8] = [20, 20, 20, 255]
+
+        func verify(_ img: CGImage) {
+            // Distant light straight overhead (elevation=90°) on flat surface: N·L = 1 -> lighting-color verbatim.
+            let top = pixel(img, x: 20, y: 20)
+            #expect(abs(Int(top[0]) - 200) <= 1 && abs(Int(top[1]) - 100) <= 1 && abs(Int(top[2]) - 50) <= 1)
+
+            // Distant light at elevation=30° on flat surface: N·L = sin(30°) = 0.5 -> mid gray (~128).
+            let angle = pixel(img, x: 50, y: 20)
+            #expect(abs(Int(angle[0]) - 128) <= 2 && angle[0] == angle[1] && angle[1] == angle[2])
+
+            // Blurred alpha bump with light from +X (azimuth=0°): right edge faces light (brighter than left edge).
+            let bumpLeft = pixel(img, x: 70, y: 20)[0]
+            let bumpRight = pixel(img, x: 89, y: 20)[0]
+            #expect(bumpRight > bumpLeft + 40)
+
+            // Point light near (5, 10, 5) relative to element origin: brighter under light than far right edge.
+            let ptNear = pixel(img, x: 105, y: 20)[0]
+            let ptFar = pixel(img, x: 118, y: 20)[0]
+            #expect(ptNear > ptFar + 40)
+
+            // Spot light centered at (10, 10) pointing down with 30° cone: center bright, far corner culled to black.
+            let spotCenter = pixel(img, x: 140, y: 20)
+            let spotOutside = pixel(img, x: 131, y: 11)
+            #expect(spotCenter[0] > 230)
+            #expect(spotOutside == [0, 0, 0, 255])
+
+            // Specular distant light straight overhead: H = (0,0,1), N·H = 1 -> full lighting-color (0, 128, 255).
+            let specDist = pixel(img, x: 20, y: 60)
+            #expect(specDist[0] == 0 && abs(Int(specDist[1]) - 128) <= 1 && specDist[2] == 255)
+
+            // Specular point light centered at (10, 10, 10): sharp highlight at center, dim at corners.
+            let specPtCenter = pixel(img, x: 50, y: 60)[0]
+            let specPtCorner = pixel(img, x: 41, y: 51)[0]
+            #expect(specPtCenter > specPtCorner + 100)
+
+            // Specular spot light in red: bright red center over dark gray bg, unlit corner shows bg (20,20,20).
+            let specSpCenter = pixel(img, x: 80, y: 60)
+            let specSpOutside = pixel(img, x: 71, y: 51)
+            #expect(specSpCenter[0] > 230 && specSpCenter[1] < 5 && specSpCenter[2] < 5)
+            #expect(specSpOutside == bg)
+
+            // Missing light source child yields transparent output (shows page background).
+            #expect(pixel(img, x: 110, y: 60) == bg)
+
+            // Extreme finite inputs with degenerate spotlight axis do not trap and produce black.
+            #expect(pixel(img, x: 140, y: 60) == [0, 0, 0, 255])
+        }
+
+        let software = try render(html, css: css, size: size, metal: false)
+        verify(software)
+        if MTLCreateSystemDefaultDevice() != nil {
+            let metal = try render(html, css: css, size: size, metal: true)
+            verify(metal)
+            #expect(maxChannelDifference(software, metal) == 0)
+        }
+    }
 }
