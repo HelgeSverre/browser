@@ -91,15 +91,27 @@ final class ScriptScreen {
         hasChanges = true
     }
 
+    private var isInstalled = false
+
     func dispatchChanges() throws {
         hasChanges = false
         let rotated = orientationChanged
         orientationChanged = false
+        guard isInstalled else { return }
         try screen.dispatchEvent(DOMEvent(type: "change"))
         if rotated { try orientation.dispatchEvent(DOMEvent(type: "change")) }
     }
 
+    func installLazy(in bridge: ScriptBridge) {
+        bridge.context.defineLazyGlobals(schema: LazyWebAPIs.screen) { [weak self, weak bridge] _ in
+            guard let self, let bridge else { return }
+            self.install(in: bridge)
+        }
+    }
+
     func install(in bridge: ScriptBridge) {
+        guard !isInstalled else { return }
+        isInstalled = true
         func object(
             _ name: String,
             target: DOMEventTarget,

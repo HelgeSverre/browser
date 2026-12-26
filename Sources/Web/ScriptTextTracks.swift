@@ -553,6 +553,7 @@ final class ScriptTextTracks {
     private var retainedCueObjects: [ObjectIdentifier: JSObject] = [:]
     private var retainedListObjects: [ObjectIdentifier: JSObject] = [:]
     private var registeredDocuments = false
+    private var isInstalled = false
 
     private(set) var textTrackCuePrototype: JSObject?
     private(set) var vttCuePrototype: JSObject?
@@ -568,7 +569,16 @@ final class ScriptTextTracks {
         return trackElements.values.contains { $0.loadTask != nil }
     }
 
+    func installLazy(in bridge: ScriptBridge) {
+        bridge.context.defineLazyGlobals(schema: LazyWebAPIs.textTracks) { [weak self, weak bridge] _ in
+            guard let self, let bridge else { return }
+            self.install(in: bridge)
+        }
+    }
+
     func install(in bridge: ScriptBridge) {
+        guard !isInstalled else { return }
+        isInstalled = true
         let context = bridge.context
         let events = bridge.events
 
@@ -1304,6 +1314,7 @@ final class ScriptTextTracks {
     // MARK: - Helpers
 
     private func trackList(for mediaNode: Node, in bridge: ScriptBridge) -> ScriptTextTrackList {
+        install(in: bridge)
         let key = ObjectIdentifier(mediaNode)
         if let existing = trackLists[key] { return existing }
         let list = ScriptTextTrackList(mediaNode: mediaNode, events: bridge.events)
@@ -1332,6 +1343,7 @@ final class ScriptTextTracks {
     }
 
     private func ensureTrackElement(_ node: Node, in bridge: ScriptBridge) -> TrackElementState {
+        install(in: bridge)
         let key = ObjectIdentifier(node)
         if let existing = trackElements[key] { return existing }
         let rawKind = node["kind"]?.asciiLowercased ?? "subtitles"

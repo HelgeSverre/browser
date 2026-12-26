@@ -8,10 +8,19 @@ private final class DOMParser {}
 
 extension ScriptBridge {
     func installDOMParser() {
-        installXMLSerializer()
         fetches.parseDocument = { [weak self] bytes, mimeType, url in
             self?.parseResponseDocument(bytes, mimeType: mimeType, address: url.absoluteString) ?? .null
         }
+        var installed = false
+        context.defineLazyGlobals(schema: LazyWebAPIs.domParser) { [weak self] _ in
+            guard let self, !installed else { return }
+            installed = true
+            self.installDOMParserInterfaces()
+        }
+    }
+
+    private func installDOMParserInterfaces() {
+        installXMLSerializer()
         let parser = context.installHostInterface(WebInterface.webDOMParser.rawValue, length: 0) {
             object,
             _ in
