@@ -15,92 +15,10 @@ final class JSRegExpState {
         self.recordsLegacyMatch = recordsLegacyMatch
         self.flagText = JSString(program.flags.text)
     }
-}
 
-/// A call can omit a temporary literal only while the entire lookup
-/// path is intrinsic. Weak identities must not keep replaced methods alive.
-final class JSRegExpIntrinsics {
-    /// The flags accessor owns this table. Share it while the accessor
-    /// is live instead of loading a separate weak reference for each flag.
-    final class FlagGetters {
-        struct Entry {
-            let name: String
-            let key: JSPropertyKey
-            let letter: Character
-            let function: JSObject
-        }
-
-        let entries: [Entry]
-
-        init(_ entries: [Entry]) {
-            self.entries = entries
-        }
-
-        func unchanged(on prototype: JSObject) -> Bool {
-            entries.allSatisfy { entry in
-                guard case .accessor(let getter, _) = prototype.storedProperty(entry.key)?.slot else {
-                    return false
-                }
-                return getter === entry.function
-            }
-        }
-    }
-
-    weak var stringMatch: JSObject?
-    weak var match: JSObject?
-    weak var exec: JSObject?
-    weak var flags: JSObject?
-    weak var flagGetters: FlagGetters?
-
-    /// The slots of the properties that a match uses, on prototypes of one shape.
-    private struct Places {
-        var shape: UInt32 = .max
-        var match: UInt32 = 0
-        var exec: UInt32 = 0
-        var flags: UInt32 = 0
-        /// In the order of the entries of the table.
-        var getters: [UInt32] = []
-    }
-
-    private var places = Places()
-
-    func canMatch(_ prototype: JSObject, symbol: JSSymbol) -> Bool {
-        guard let flagGetters else { return false }
-        if prototype.shapeID != places.shape {
-            guard let found = findPlaces(on: prototype, symbol, flagGetters) else { return false }
-            places = found
-        }
-        func holds(_ slot: UInt32, _ function: JSObject?) -> Bool {
-            guard case .object(let object) = prototype.cachedValue(at: slot) else { return false }
-            return object === function
-        }
-        guard holds(places.match, match), holds(places.exec, exec), holds(places.flags, flags) else {
-            return false
-        }
-        let entries = flagGetters.entries
-        return entries.indices.allSatisfy { holds(places.getters[$0], entries[$0].function) }
-    }
-
-    /// Nil if a property is missing or changed between data and accessor.
-    private func findPlaces(on prototype: JSObject, _ symbol: JSSymbol, _ getters: FlagGetters) -> Places? {
-        func slot(_ key: JSPropertyKey, isAccessor: Bool) -> UInt32? {
-            guard let property = prototype.exposedProperty(JSShapeKey(key)),
-                isAccessor ? property.attributes.contains(.accessor) : property.attributes.isData
-            else { return nil }
-            return property.slot
-        }
-        guard let match = slot(.symbol(symbol), isAccessor: false),
-            let exec = slot("exec", isAccessor: false), let flags = slot("flags", isAccessor: true)
-        else { return nil }
-        let slots = getters.entries.compactMap { slot($0.key, isAccessor: true) }
-        guard slots.count == getters.entries.count else { return nil }
-        return Places(
-            shape: prototype.observedShapeID(absence: false) ?? .max,
-            match: match,
-            exec: exec,
-            flags: flags,
-            getters: slots
-        )
+    /// The pattern as the constructor of the realm copies it.
+    var recordingLegacyMatch: JSRegExpState {
+        recordsLegacyMatch ? self : JSRegExpState(source: source, program: program)
     }
 }
 
@@ -212,11 +130,6 @@ extension JSInterpreter {
         return index + 2
     }
 
-    /// `ToLength` of a `lastIndex` value, as a position that may lie past the end of any string.
-    private func lastIndex(of object: JSObject) throws -> Int {
-        Int(min(try toLength(try get(object, "lastIndex")), Double(Int32.max)))
-    }
-
     /// Moves `lastIndex` past an empty match. The index may lie beyond the string.
     private func advanceLastIndex(of object: JSObject, in units: [UInt16], unicode: Bool) throws {
         let index = try toLength(try get(object, "lastIndex"))
@@ -227,120 +140,11 @@ extension JSInterpreter {
         try setOrThrow(object, "lastIndex", .number(next))
     }
 
-    /// `RegExpBuiltinExec`.
-    private func builtinExec(_ object: JSObject, _ state: JSRegExpState, _ text: JSString) throws -> JSValue {
-        try search(state.program, text, from: lastIndex(of: object), updating: object)
-    }
-
-    /// The receiver is already a primitive and the literal cannot escape
-    /// through any user code. Its initial lastIndex is zero.
-    func matchLiteral(_ function: JSValue, _ receiver: JSValue, _ argument: JSExpression) throws -> JSValue? {
-        guard case .regExp(let pattern) = argument, case .string(let text) = receiver,
-            case .object(let method) = function, method === regExpIntrinsics.stringMatch,
-            !pattern.program.flags.contains(.global),
-            regExpIntrinsics.canMatch(regExpPrototype, symbol: symbols.match)
-        else { return nil }
-        try step()  // evaluation of the literal
-        try checkStack()
-        return try search(pattern.program, text, from: 0, updating: nil)
-    }
-
-    private func search(
-        _ program: JSRegExpProgram,
-        _ text: JSString,
-        from index: Int,
-        updating object: JSObject?
-    ) throws -> JSValue {
-        if var ascii = text.asciiText {
-            return try ascii.withUTF8 { bytes in
-                try executePattern(object, program, text, .ascii(bytes), index)
-            }
-        }
-        return try executePattern(object, program, text, .utf16(text.utf16), index)
-    }
-
-    private func executePattern(
-        _ object: JSObject?,
-        _ program: JSRegExpProgram,
-        _ text: JSString,
-        _ units: JSRegExpProgram.Input,
-        _ lastIndex: Int
-    ) throws -> JSValue {
-        let flags = program.flags
-        let isGlobal = flags.contains(.global)
-        let isSticky = flags.contains(.sticky)
-        let index = isGlobal || isSticky ? lastIndex : 0
-        let captures = try program.firstMatch(in: units, from: index) { try self.step() }
-        guard let captures else {
-            if let object, isGlobal || isSticky { try setOrThrow(object, "lastIndex", .number(0)) }
-            return .null
-        }
-        if let object, isGlobal || isSticky {
-            try setOrThrow(object, "lastIndex", .number(Double(captures[1])))
-        }
-        if object == nil || object?.realm === realm {
-            legacyMatch = JSRegExpLegacyMatch(
-                input: text,
-                text: text,
-                captures: captures,
-                isAvailable: object?.regExp?.recordsLegacyMatch ?? true
-            )
-        }
-
-        func range(_ group: Int) -> Range<Int>? {
-            captures[group * 2] >= 0 && captures[group * 2 + 1] >= 0
-                ? captures[group * 2]..<captures[group * 2 + 1] : nil
-        }
-        var values: [JSValue] = []
-        values.reserveCapacity(program.groupCount + 1)
-        var pairs: [JSValue] = []
-        for group in 0...program.groupCount {
-            if let range = range(group) {
-                values.append(.string(units.substring(range)))
-                if flags.contains(.hasIndices) {
-                    pairs.append(
-                        .object(
-                            makeArray([.number(Double(range.lowerBound)), .number(Double(range.upperBound))])
-                        )
-                    )
-                }
-            } else {
-                values.append(.undefined)
-                if flags.contains(.hasIndices) { pairs.append(.undefined) }
-            }
-        }
-        // A name that several groups share stands for the one that took part in the match.
-        func namedGroups(_ source: [JSValue]) throws -> JSValue {
-            var groups: JSObject?
-            var defined: Set<String> = []
-            for (index, name) in program.groupNames.enumerated() {
-                guard let name else { continue }
-                if case .undefined = source[index], defined.contains(name) { continue }
-                let object = groups ?? makeObject(prototype: nil)
-                try createDataProperty(object, name, source[index])
-                groups = object
-                defined.insert(name)
-            }
-            return groups.map(JSValue.object) ?? .undefined
-        }
-        let result = makeArray(values)
-        result.initializeStored(
-            realm.shapes.matchResult,
-            [
-                .number(Double(captures[0])), .string(text),
-                program.groupCount > 0 ? try namedGroups(values) : .undefined,
-            ]
-        )
-        if flags.contains(.hasIndices) {
-            let indices = makeArray(pairs)
-            try createDataProperty(indices, "groups", try namedGroups(pairs))
-            try createDataProperty(result, "indices", .object(indices))
-        }
-        return .object(result)
-    }
-
     /// `RegExpExec`.
     func regExpExec(_ object: JSObject, _ text: JSString) throws -> JSValue {
+        if let state = plainPattern(object), regExpIntrinsics.execIsIntact {
+            return try builtinExec(object, state, text)
+        }
         let exec = try get(object, "exec")
         if case .object(let function) = exec, function === regExpIntrinsics.exec, let state = object.regExp {
             try checkStack()
@@ -482,8 +286,7 @@ extension JSInterpreter {
             }
             return object
         }
-        @discardableResult
-        func accessor(_ name: String, _ body: @escaping JSBuiltinBody) -> JSObject {
+        func accessor(_ name: String, _ body: @escaping JSBuiltinBody) {
             let function = getter(prototype, name, body)
             prototype.defineOwn(
                 name,
@@ -493,28 +296,28 @@ extension JSInterpreter {
                     enumerable: false
                 )
             )
-            return function
         }
-        @discardableResult
-        func symbolMethod(_ symbol: JSSymbol, _ name: String, _ length: Int, _ body: @escaping JSBuiltinBody)
-            -> JSObject
-        {
+        func symbolMethod(
+            _ symbol: JSSymbol,
+            _ name: String,
+            _ length: Int,
+            _ body: @escaping JSBuiltinBody
+        ) {
             let function = makeBuiltin("[Symbol.\(name)]", length, body)
             prototype.defineOwn(.symbol(symbol), .hidden(.object(function)))
-            return function
         }
 
-        let exec = makeBuiltin("exec", 1) { interpreter, this, arguments, _ in
+        method(prototype, "exec", 1) { interpreter, this, arguments, _ in
             guard case .object(let object) = this, let state = object.regExp else {
                 throw JSError.type("RegExp.prototype.exec requires a regular expression")
             }
             return try interpreter.builtinExec(object, state, try interpreter.toJSString(arguments.at(0)))
         }
-        prototype.defineOwn("exec", .hidden(.object(exec)))
-        regExpIntrinsics.exec = exec
         method(prototype, "test", 1) { interpreter, this, arguments, _ in
             let object = try regExp(this, "test")
-            let result = try interpreter.regExpExec(object, try interpreter.toJSString(arguments.at(0)))
+            let text = try interpreter.toJSString(arguments.at(0))
+            if let isMatch = try interpreter.builtinTest(object, text) { return .boolean(isMatch) }
+            let result = try interpreter.regExpExec(object, text)
             if case .null = result { return .boolean(false) }
             return .boolean(true)
         }
@@ -549,44 +352,23 @@ extension JSInterpreter {
         let flagNames = [
             "hasIndices", "global", "ignoreCase", "multiline", "dotAll", "unicode", "unicodeSets", "sticky",
         ]
-        let getters = JSRegExpIntrinsics.FlagGetters(
-            zip(flagNames, JSRegExpFlags.letters).map { name, entry in
-                let (letter, flag) = entry
-                let function = getter(prototype, name) { _, this, _, _ in
-                    let object = try regExp(this, name)
-                    if let state = object.regExp { return .boolean(state.program.flags.contains(flag)) }
-                    if object === prototype { return .undefined }
-                    throw JSError.type("RegExp.prototype.\(name) requires a regular expression")
-                }
-                return .init(name: name, key: .string(name), letter: letter, function: function)
+        for (name, (_, flag)) in zip(flagNames, JSRegExpFlags.letters) {
+            accessor(name) { _, this, _, _ in
+                let object = try regExp(this, name)
+                if let state = object.regExp { return .boolean(state.program.flags.contains(flag)) }
+                if object === prototype { return .undefined }
+                throw JSError.type("RegExp.prototype.\(name) requires a regular expression")
             }
-        )
-        regExpIntrinsics.flagGetters = getters
-        regExpIntrinsics.flags = accessor("flags") { interpreter, this, _, _ in
+        }
+        accessor("flags") { interpreter, this, _, _ in
+            if let state = interpreter.intactPattern(this) { return .string(state.flagText) }
             let object = try regExp(this, "flags")
-            // Without another own property, unchanged intrinsic getters can read the flags together.
-            if let state = object.regExp, object.prototype === prototype,
-                object.shape === interpreter.realm.shapes.regExp,
-                getters.unchanged(on: prototype)
-            {
-                return .string(state.flagText)
-            }
             var text = ""
-            for entry in getters.entries
-            where JSInterpreter.toBoolean(try interpreter.get(object, entry.name)) {
-                text.append(entry.letter)
+            for (name, (letter, _)) in zip(flagNames, JSRegExpFlags.letters)
+            where JSInterpreter.toBoolean(try interpreter.get(object, name)) {
+                text.append(letter)
             }
             return .string(text)
-        }
-        for entry in getters.entries {
-            prototype.defineOwn(
-                entry.name,
-                JSProperty(
-                    slot: .accessor(getter: entry.function, setter: nil),
-                    writable: false,
-                    enumerable: false
-                )
-            )
         }
         accessor("source") { _, this, _, _ in
             let object = try regExp(this, "source")
@@ -595,9 +377,12 @@ extension JSInterpreter {
             throw JSError.type("RegExp.prototype.source requires a regular expression")
         }
 
-        regExpIntrinsics.match = symbolMethod(symbols.match, "match", 1) { interpreter, this, arguments, _ in
+        symbolMethod(symbols.match, "match", 1) { interpreter, this, arguments, _ in
             let object = try regExp(this, "[Symbol.match]")
             let text = try interpreter.toJSString(arguments.at(0))
+            if let state = interpreter.intactPattern(this) {
+                return try interpreter.match(object, state, text)
+            }
             let flags = try interpreter.toString(try interpreter.get(object, "flags"))
             guard flags.contains("g") else { return try interpreter.regExpExec(object, text) }
             let isUnicode = flags.contains("u") || flags.contains("v")
@@ -623,6 +408,16 @@ extension JSInterpreter {
                 throw JSError.type("next requires a RegExp String Iterator")
             }
             if state.isDone { return interpreter.iteratorResult(.undefined, done: true) }
+            if let pattern = interpreter.plainPattern(state.matcher),
+                interpreter.regExpIntrinsics.execIsIntact
+            {
+                let result = try interpreter.nextMatch(state, pattern)
+                state.isDone = result == nil || !state.isGlobal
+                return interpreter.iteratorResult(
+                    result.map(JSValue.object) ?? .undefined,
+                    done: result == nil
+                )
+            }
             guard case .object(let result) = try interpreter.regExpExec(state.matcher, state.text) else {
                 state.isDone = true
                 return interpreter.iteratorResult(.undefined, done: true)
@@ -645,6 +440,9 @@ extension JSInterpreter {
         symbolMethod(symbols.matchAll, "matchAll", 1) { interpreter, this, arguments, _ in
             let object = try regExp(this, "[Symbol.matchAll]")
             let text = try interpreter.toJSString(arguments.at(0))
+            if let state = interpreter.intactPattern(this, needsSpecies: true) {
+                return .object(interpreter.matchAll(object, state, text, iteratorPrototype))
+            }
             let species = try interpreter.speciesConstructor(object, default: constructor)
             let flags = try interpreter.toString(try interpreter.get(object, "flags"))
             guard case .object(let matcher) = try interpreter.construct(species, [this, .string(flags)])
@@ -666,10 +464,13 @@ extension JSInterpreter {
         symbolMethod(symbols.replace, "replace", 2) { interpreter, this, arguments, _ in
             let object = try regExp(this, "[Symbol.replace]")
             let text = try interpreter.toJSString(arguments.at(0))
-            let units = text.utf16
             var replaceValue = arguments.at(1)
             let isFunctional = JSInterpreter.isCallable(replaceValue)
             if !isFunctional { replaceValue = .string(try interpreter.toJSString(replaceValue)) }
+            if let state = interpreter.intactPattern(this) {
+                return try interpreter.replace(object, state, text, with: replaceValue)
+            }
+            let units = text.utf16
             let flags = try interpreter.toString(try interpreter.get(object, "flags"))
             let isGlobal = flags.contains("g")
             let isUnicode = flags.contains("u") || flags.contains("v")
@@ -736,6 +537,7 @@ extension JSInterpreter {
         symbolMethod(symbols.search, "search", 1) { interpreter, this, arguments, _ in
             let object = try regExp(this, "[Symbol.search]")
             let text = try interpreter.toJSString(arguments.at(0))
+            if let state = interpreter.intactPattern(this) { return try interpreter.search(state, text) }
             let previous = try interpreter.get(object, "lastIndex")
             if !JSInterpreter.sameValue(previous, .number(0)) {
                 try interpreter.setOrThrow(object, "lastIndex", .number(0))
@@ -752,6 +554,10 @@ extension JSInterpreter {
         symbolMethod(symbols.split, "split", 2) { interpreter, this, arguments, _ in
             let object = try regExp(this, "[Symbol.split]")
             let text = try interpreter.toJSString(arguments.at(0))
+            if let state = interpreter.intactPattern(this, needsSpecies: true) {
+                let limit = try interpreter.splitLimit(arguments.at(1))
+                return try interpreter.split(state, text, limit: limit)
+            }
             let units = text.utf16
             let species = try interpreter.speciesConstructor(object, default: constructor)
             let flags = try interpreter.toString(try interpreter.get(object, "flags"))
@@ -759,11 +565,7 @@ extension JSInterpreter {
             let newFlags = flags.contains("y") ? flags : flags + "y"
             guard case .object(let splitter) = try interpreter.construct(species, [this, .string(newFlags)])
             else { throw JSError.type("the species constructor did not return an object") }
-            var limit = 4_294_967_295.0
-            if case .undefined = arguments.at(1) {
-            } else {
-                limit = Double(try interpreter.toUint32(arguments.at(1)))
-            }
+            let limit = Double(try interpreter.splitLimit(arguments.at(1)))
             if limit == 0 { return .object(interpreter.makeArray()) }
             if units.isEmpty {
                 if case .null = try interpreter.regExpExec(splitter, text) {
@@ -800,7 +602,24 @@ extension JSInterpreter {
             return .object(interpreter.makeArray(parts))
         }
 
-        installStringPatternMethods()
+        let stringMatch = installStringPatternMethods()
+        regExpIntrinsics.install(
+            prototype: prototype,
+            constructor: constructor,
+            stringMatch: stringMatch,
+            realm
+        )
+    }
+
+    private static func isStringOrCallable(_ value: JSValue) -> Bool {
+        if case .string = value { return true }
+        return isCallable(value)
+    }
+
+    /// The limit of `split`, which is as large as it can be without the argument.
+    private func splitLimit(_ value: JSValue) throws -> UInt32 {
+        if case .undefined = value { return .max }
+        return try toUint32(value)
     }
 
     /// `RegExp.escape` / `EncodeForRegExpEscape`.
@@ -890,7 +709,8 @@ extension JSInterpreter {
 
     // MARK: String methods that take a pattern
 
-    private func installStringPatternMethods() {
+    /// Returns the function of `match`.
+    private func installStringPatternMethods() -> JSObject {
         let stringPrototype = stringPrototype
 
         func coercible(_ this: JSValue, _ name: String) throws {
@@ -924,6 +744,11 @@ extension JSInterpreter {
         }
 
         let match = makeBuiltin("match", 1) { interpreter, this, arguments, _ in
+            if case .string(let text) = this, let state = interpreter.intactPattern(arguments.at(0)),
+                case .object(let object) = arguments.at(0)
+            {
+                return try interpreter.match(object, state, text)
+            }
             try coercible(this, "match")
             if let matcher = try patternMethod(arguments.at(0), interpreter.symbols.match) {
                 return try interpreter.call(matcher, this: arguments.at(0), [this])
@@ -933,7 +758,6 @@ extension JSInterpreter {
             return try invoke(pattern, interpreter.symbols.match, [.string(text)])
         }
         stringPrototype.defineOwn("match", .hidden(.object(match)))
-        regExpIntrinsics.stringMatch = match
         method(stringPrototype, "matchAll", 1) { interpreter, this, arguments, _ in
             try coercible(this, "matchAll")
             if !JSInterpreter.isNullish(arguments.at(0)) {
@@ -947,6 +771,9 @@ extension JSInterpreter {
             return try invoke(pattern, interpreter.symbols.matchAll, [.string(text)])
         }
         method(stringPrototype, "search", 1) { interpreter, this, arguments, _ in
+            if case .string(let text) = this, let state = interpreter.intactPattern(arguments.at(0)) {
+                return try interpreter.search(state, text)
+            }
             try coercible(this, "search")
             if let searcher = try patternMethod(arguments.at(0), interpreter.symbols.search) {
                 return try interpreter.call(searcher, this: arguments.at(0), [this])
@@ -958,9 +785,16 @@ extension JSInterpreter {
 
         func replace(_ name: String, all: Bool) {
             method(stringPrototype, name, 2) { interpreter, this, arguments, _ in
-                try coercible(this, name)
                 let searchValue = arguments.at(0)
                 var replaceValue = arguments.at(1)
+                if case .string(let text) = this, let state = interpreter.intactPattern(searchValue),
+                    case .object(let object) = searchValue,
+                    !all || state.program.flags.contains(.global),
+                    JSInterpreter.isStringOrCallable(replaceValue)
+                {
+                    return try interpreter.replace(object, state, text, with: replaceValue)
+                }
+                try coercible(this, name)
                 if !JSInterpreter.isNullish(searchValue) {
                     if all { try requireGlobal(searchValue, name) }
                     if let replacer = try patternMethod(searchValue, interpreter.symbols.replace) {
@@ -1017,16 +851,18 @@ extension JSInterpreter {
         replace("replaceAll", all: true)
 
         method(stringPrototype, "split", 2) { interpreter, this, arguments, _ in
+            if case .string(let text) = this,
+                let state = interpreter.intactPattern(arguments.at(0), needsSpecies: true)
+            {
+                let limit = try interpreter.splitLimit(arguments.at(1))
+                return try interpreter.split(state, text, limit: limit)
+            }
             try coercible(this, "split")
             if let splitter = try patternMethod(arguments.at(0), interpreter.symbols.split) {
                 return try interpreter.call(splitter, this: arguments.at(0), [this, arguments.at(1)])
             }
             let text = try interpreter.toJSString(this)
-            var limit = 4_294_967_295.0
-            if case .undefined = arguments.at(1) {
-            } else {
-                limit = Double(try interpreter.toUint32(arguments.at(1)))
-            }
+            let limit = Double(try interpreter.splitLimit(arguments.at(1)))
             let separator = try interpreter.toJSString(arguments.at(0)).utf16
             if limit == 0 { return .object(interpreter.makeArray()) }
             if case .undefined = arguments.at(0) { return .object(interpreter.makeArray([.string(text)])) }
@@ -1049,5 +885,6 @@ extension JSInterpreter {
             parts.append(.string(JSString(utf16: units[start...])))
             return .object(interpreter.makeArray(parts))
         }
+        return match
     }
 }

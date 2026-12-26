@@ -1,5 +1,3 @@
-import Foundation
-
 /// A whole-string Unicode Sets match for host APIs. Anchoring the compiled
 /// program preserves the original pattern's syntax and capture numbering.
 package struct JSWholePattern: Sendable {
@@ -10,54 +8,114 @@ package struct JSWholePattern: Sendable {
     }
 
     package func matches(_ input: JSString) throws -> Bool {
-        try program.firstMatch(in: .utf16(input.utf16), from: 0, tick: Task.checkCancellation) != nil
+        let workspace = JSRegExpWorkspace()
+        return try withExtendedLifetime(input) {
+            try program.search(workspace.input(for: input), from: 0, sticky: true, workspace) { _ in
+                try Task.checkCancellation()
+            }
+        }
     }
 }
 
-/// A compiled regular expression: a program for a backtracking machine that keeps its choice points
-/// on an explicit stack, so the depth of the match does not depend on the length of the input.
-struct JSRegExpProgram: Sendable {
-    enum Instruction: Sendable {
-        case character(UInt32, ignoreCase: Bool, backward: Bool)
-        case any(dotAll: Bool, backward: Bool)
-        case set(Int, negated: Bool, ignoreCase: Bool, backward: Bool)
-        case strings(Int, ignoreCase: Bool, backward: Bool)
-        case lineStart(multiline: Bool)
-        case lineEnd(multiline: Bool)
-        case wordBoundary(negated: Bool, ignoreCase: Bool)
-        /// Continues at the first target and keeps the second as a choice point.
-        case split(Int, Int)
-        case jump(Int)
-        case save(Int)
-        /// Clears the captures of the groups in the range.
-        case clear(Range<Int>)
-        case counterStart(Int)
-        /// The head of a repetition. The body follows it. `exit` is the instruction after the loop.
-        case loop(counter: Int, min: Int, max: Int?, greedy: Bool, exit: Int)
-        /// Records where an iteration began.
-        case mark(Int)
-        /// The end of an iteration: rejects an empty optional iteration, counts and returns to `head`.
-        case next(counter: Int, min: Int, mark: Int, head: Int)
-        case backreference([Int], ignoreCase: Bool, backward: Bool)
-        /// The body follows and ends in `accept`. Matching continues at `end`.
-        case look(negated: Bool, end: Int)
-        case accept
-    }
+/// The instructions of a compiled pattern. Each is one word, and the words behind it are its operands.
+///
+/// A register is a capture offset, a counter or a remembered position. Targets are word offsets in the
+/// code. An instruction ending in `Back` moves towards the start of the input, inside of a lookbehind.
+enum JSRegExpOpcode: UInt8 {
+    case accept
+    /// `unit`: one code unit.
+    case unit
+    case unitBack
+    /// `unit`, `unit`: a code unit that is one of the two.
+    case either
+    /// `count`, the code units.
+    case text
+    /// `set`.
+    case set
+    case setBack
+    /// `node` of the trie, `folds`: the longest member first.
+    case strings
+    case stringsBack
+    case lineStart
+    case lineStartMultiline
+    case lineEnd
+    case lineEndMultiline
+    /// `negated`, `folds`.
+    case wordBoundary
+    /// `first`, `second`, two unused words. Continues at the first target and keeps the second.
+    case split
+    /// `first`, `second`, `firstSet`, `secondSet`: a split that leaves out a target whose set does not
+    /// have the next character.
+    case choose
+    /// `target`, further on in the code.
+    case jump
+    /// `target`, further back in the code.
+    case `repeat`
+    /// `register`.
+    case save
+    /// `register`, `end`: the captures from the first register up to `end` have no value.
+    case clear
+    /// `register`.
+    case counterStart
+    /// `counter`, `min`, `max` or -1, `greedy`, `exit`: the head of a counted loop. Its body follows.
+    case loop
+    /// `counter`, `min`, `mark` or -1, `head`: the end of an iteration of a counted loop.
+    case next
+    /// `register`: where an iteration began.
+    case mark
+    /// `register`: refuses an iteration that ends where it began.
+    case progress
+    /// `set`, `min`, `max` or -1. A repeated set, followed by a `runBack` that it skips. Nothing behind
+    /// it can match earlier, so it keeps no choice.
+    case runPossessive
+    /// The same, with a choice for every number of repetitions that `runBack` gives back one by one.
+    case runGreedy
+    /// `followingSet` or -1.
+    case runBack
+    /// `set`, `min`, `max` or -1, followed by a `runMore` that takes one more.
+    case runLazy
+    /// `followingSet` or -1.
+    case runMore
+    /// `count`, `folds`, `isBackward`, the numbers of the groups.
+    case backreference
+    /// `negated`, `register`, `end`. The body follows and ends in `lookEnd`. The register keeps the
+    /// height of the stack, and the next one the position.
+    case look
+    /// `negated`, `register`.
+    case lookEnd
+}
 
-    /// String members share prefixes so a failed match need not try every emoji in a property.
-    private struct Prefix: Sendable {
-        var next: [UInt32: Int] = [:]
-        var accepts = false
-    }
+/// A compiled regular expression: a program for a backtracking machine that keeps its choices on an
+/// explicit stack, so the depth of a match does not depend on the length of the input.
+final class JSRegExpProgram: @unchecked Sendable {
+    /// Nothing changes the memory while the program lives.
+    let code: UnsafePointer<Int32>
+    let sets: UnsafePointer<JSRegExpSet>
+    /// The members of class strings. A node has the words `accepts` and `count`, then a character and
+    /// the offset of a node for each child, sorted by character.
+    let trie: UnsafePointer<Int32>
+    private let codeCount: Int
+    private let setCount: Int
+    private let trieCount: Int
 
-    private var prefixes: [Prefix] = []
-    var instructions: [Instruction] = []
-    var sets: [JSRegExpClass] = []
-    var counters = 0
-    var marks = 0
+    let registerCount: Int
+    /// The number of capturing groups, not counting the whole match.
     let groupCount: Int
     let groupNames: [String?]
+    /// Every name once, with the groups that have it, in the order of the first one.
+    let namedGroups: [(name: JSString, groups: [Int])]
     let flags: JSRegExpFlags
+    let isUnicode: Bool
+
+    /// What the first character of a match can be. Nil if a match can start anywhere.
+    let startSet: JSRegExpSet?
+    /// The only character that a match can start with.
+    let startByte: UInt8?
+    /// Whether a match can only start where the input does.
+    let isAnchored: Bool
+    /// The set of a run at the start that takes all it can. If the rest of the pattern does not match
+    /// behind it, no start inside of the run can match either.
+    let startRun: JSRegExpSet?
 
     init(
         source: JSString,
@@ -71,55 +129,170 @@ struct JSRegExpProgram: Sendable {
             maximumSourceLength: limits.maximumSourceLength,
             maximumGroups: limits.maximumTokens
         )
-        self.flags = flags
+        var compiler = JSRegExpCompiler(pattern, flags)
+        do {
+            try compiler.compile(requireEnd: requireEnd)
+        } catch {
+            compiler.releaseTables()
+            throw error
+        }
+        func copy<Element>(_ values: [Element]) -> UnsafePointer<Element> {
+            let memory = UnsafeMutableBufferPointer<Element>.allocate(capacity: max(values.count, 1))
+            _ = memory.initialize(from: values)
+            return UnsafePointer(memory.baseAddress!)
+        }
+        code = copy(compiler.code)
+        sets = copy(compiler.sets)
+        trie = copy(compiler.trie)
+        codeCount = compiler.code.count
+        setCount = compiler.sets.count
+        trieCount = compiler.trie.count
+        registerCount = compiler.registerCount
         groupCount = pattern.groupCount
         groupNames = pattern.groupNames
-        instructions.append(.save(0))
-        try compile(pattern)
-        if requireEnd { instructions.append(.lineEnd(multiline: false)) }
-        instructions.append(.save(1))
-        instructions.append(.accept)
+        self.flags = flags
+        isUnicode = flags.isUnicode
+        let start = compiler.analysis
+        startSet = start.first.isEverything ? nil : start.first
+        startByte = start.first.onlyMember
+        isAnchored = start.isAnchored
+        startRun = start.run.map { compiler.sets[$0] }
+
+        var named: [(name: JSString, groups: [Int])] = []
+        if !pattern.groupsByName.isEmpty {
+            for (index, name) in pattern.groupNames.enumerated() {
+                guard let name, let groups = pattern.groupsByName[name], groups.first == index else {
+                    continue
+                }
+                named.append((JSString(name), groups))
+            }
+        }
+        namedGroups = named
     }
 
-    // MARK: Compilation
+    deinit {
+        for index in 0..<setCount { sets[index].table?.release() }
+        code.deallocate()
+        sets.deallocate()
+        trie.deallocate()
+    }
+}
 
-    private mutating func appendPrefix() -> Int {
-        prefixes.append(Prefix())
-        return prefixes.count - 1
+/// Turns the tree of a pattern into instructions.
+struct JSRegExpCompiler {
+    private(set) var code: [Int32] = []
+    private(set) var sets: [JSRegExpSet] = []
+    private(set) var trie: [Int32] = []
+    private(set) var registerCount: Int
+    private(set) var analysis = Analysis()
+    /// The offset of every instruction.
+    private var starts: [Int] = []
+    private var hasBackreference = false
+    /// What each group consumes, by its body.
+    private var bodyWidths: [Width] = []
+    /// The class that matches the same as each group, by its body.
+    private var bodyClasses: [JSRegExpClass?] = []
+    private let pattern: JSRegExpPattern
+    private let flags: JSRegExpFlags
+
+    /// What is known about a match before it is tried.
+    struct Analysis {
+        var first = JSRegExpSet.everything
+        var isAnchored = false
+        /// The index of a set.
+        var run: Int?
+    }
+
+    init(_ pattern: JSRegExpPattern, _ flags: JSRegExpFlags) {
+        self.pattern = pattern
+        self.flags = flags
+        registerCount = (pattern.groupCount + 1) * 2
+    }
+
+    func releaseTables() {
+        for set in sets { set.table?.release() }
+    }
+
+    mutating func compile(requireEnd: Bool) throws {
+        // The body of an inner group comes before those around it.
+        for body in pattern.bodies {
+            bodyWidths.append(width(of: body))
+            bodyClasses.append(characters(of: body))
+        }
+        emit(.save, 0)
+        try compileTree()
+        if requireEnd { emit(.lineEnd) }
+        emit(.save, 1)
+        emit(.accept)
+        optimize()
+    }
+
+    // MARK: Emitting
+
+    private mutating func emit(_ opcode: JSRegExpOpcode, _ operands: Int...) {
+        starts.append(code.count)
+        code.append(Int32(opcode.rawValue))
+        for operand in operands { code.append(Int32(truncatingIfNeeded: operand)) }
+    }
+
+    private mutating func patch(_ word: Int, _ value: Int) { code[word] = Int32(value) }
+
+    private mutating func add(_ set: JSRegExpSet) -> Int {
+        sets.append(set)
+        return sets.count - 1
+    }
+
+    private mutating func addRegisters(_ count: Int) -> Int {
+        registerCount += count
+        return registerCount - count
     }
 
     /// Each task either emits an atom or finishes the instructions surrounding a child.
-    private enum Compilation {
+    private enum Task {
         case node(JSRegExpNode, JSRegExpFlags, backward: Bool)
         case sequence(ArraySlice<JSRegExpNode>, JSRegExpFlags, backward: Bool)
         case alternatives(ArraySlice<JSRegExpNode>, JSRegExpFlags, backward: Bool, previousSplit: Int?)
         case finishJump(Int)
         case save(Int)
-        case finishLook(Int, negated: Bool)
-        case finishLoop(head: Int, counter: Int, mark: Int, min: Int, max: Int?, greedy: Bool)
+        case finishLook(Int, negated: Bool, register: Int)
+        case finishLoop(Loop)
     }
 
-    private mutating func compile(_ pattern: JSRegExpPattern) throws {
-        var pending: [Compilation] = [.node(pattern.node, flags, backward: false)]
+    private struct Loop {
+        enum Form {
+            /// The body runs at most once.
+            case optional
+            /// `split`, the body and a jump back.
+            case star
+            /// The body and a split back. The body always consumes a character.
+            case plus
+            case counted
+        }
+
+        let form: Form
+        let head: Int
+        let isGreedy: Bool
+        let minimum: Int
+        /// -1 without one.
+        let counter: Int
+        let mark: Int
+    }
+
+    private mutating func compileTree() throws {
+        var pending: [Task] = [.node(pattern.node, flags, backward: false)]
         while let task = pending.popLast() {
             switch task {
-            case .save(let slot):
-                instructions.append(.save(slot))
-            case .finishLook(let start, let negated):
-                instructions.append(.accept)
-                instructions[start] = .look(negated: negated, end: instructions.count)
-            case .finishLoop(let head, let counter, let mark, let min, let max, let greedy):
-                instructions.append(.next(counter: counter, min: min, mark: mark, head: head))
-                instructions[head] = .loop(
-                    counter: counter,
-                    min: min,
-                    max: max,
-                    greedy: greedy,
-                    exit: instructions.count
-                )
-            case .finishJump(let exit):
-                instructions[exit] = .jump(instructions.count)
+            case .save(let register): emit(.save, register)
+            case .finishLook(let start, let negated, let register):
+                emit(.lookEnd, negated ? 1 : 0, register)
+                patch(start + 3, code.count)
+            case .finishLoop(let loop): finish(loop)
+            case .finishJump(let jump): patch(jump + 1, code.count)
             case .sequence(var nodes, let flags, let backward):
+                if !backward, !flags.contains(.ignoreCase), emitText(&nodes) {
+                    if !nodes.isEmpty { pending.append(.sequence(nodes, flags, backward: false)) }
+                    continue
+                }
                 // Keep only the unvisited slice on the work list, even for long literals.
                 guard let next = backward ? nodes.popLast() : nodes.popFirst() else { continue }
                 if !nodes.isEmpty { pending.append(.sequence(nodes, flags, backward: backward)) }
@@ -128,579 +301,449 @@ struct JSRegExpProgram: Sendable {
                 // A successful alternative skips the rest. A failed one resumes
                 // immediately after that jump, at the next alternative.
                 if let split = previousSplit {
-                    pending.append(.finishJump(instructions.count))
-                    instructions.append(.jump(0))
-                    instructions[split] = .split(split + 1, instructions.count)
+                    pending.append(.finishJump(code.count))
+                    emit(.jump, 0)
+                    patch(split + 2, code.count)
                 }
                 guard let first = branches.first else { continue }
                 if branches.count > 1 {
-                    let split = instructions.count
-                    instructions.append(.split(split + 1, 0))
+                    let split = emitSplit()
+                    patch(split + 1, code.count)
                     pending.append(
                         .alternatives(branches.dropFirst(), flags, backward: backward, previousSplit: split)
                     )
                 }
                 pending.append(.node(first, flags, backward: backward))
             case .node(let node, let flags, let backward):
-                try emit(node, in: pattern, flags: flags, backward: backward, pending: &pending)
+                try emit(node, flags: flags, backward: backward, pending: &pending)
             }
+        }
+    }
+
+    /// Returns the offset of a split whose targets the caller sets.
+    private mutating func emitSplit() -> Int {
+        emit(.split, 0, 0, -1, -1)
+        return code.count - 5
+    }
+
+    /// Whether a character is compared as code units, so that it needs no look at what surrounds it.
+    private func isPlain(_ value: UInt32) -> Bool {
+        !flags.isUnicode || !(0xD800...0xDFFF).contains(value)
+    }
+
+    /// Emits the characters at the start of a sequence as one instruction, if there are at least two.
+    private mutating func emitText(_ nodes: inout ArraySlice<JSRegExpNode>) -> Bool {
+        var end = nodes.startIndex
+        while end < nodes.endIndex, case .character(let value) = nodes[end], isPlain(value) { end += 1 }
+        guard end - nodes.startIndex > 1 else { return false }
+        emit(.text, 0)
+        let start = code.count
+        for node in nodes[..<end] {
+            guard case .character(let value) = node else { continue }
+            if value > 0xFFFF {
+                code.append(Int32(0xD800 + (value - 0x10000) >> 10))
+                code.append(Int32(0xDC00 + (value - 0x10000) & 0x3FF))
+            } else {
+                code.append(Int32(value))
+            }
+        }
+        patch(start - 1, code.count - start)
+        nodes = nodes[end...]
+        return true
+    }
+
+    /// The set of a node that matches one character. Nil for any other node.
+    private func set(of node: JSRegExpNode, _ flags: JSRegExpFlags) -> JSRegExpSet? {
+        let ignoreCase = flags.contains(.ignoreCase)
+        switch node {
+        case .character(let value):
+            if ignoreCase {
+                return JSRegExpSet(
+                    canonical: JSRegExpProgram.canonicalize(value, unicode: flags.isUnicode),
+                    flags: self.flags
+                )
+            }
+            return JSRegExpSet(.ranges([value...value]), negated: false, ignoreCase: false, flags: self.flags)
+        case .any:
+            if flags.contains(.dotAll) { return JSRegExpSet(low: .max, high: .max, rest: .all) }
+            return JSRegExpSet(low: ~(1 << 10 | 1 << 13), high: .max, rest: .notLineEnd)
+        case .set(let members, let negated):
+            return JSRegExpSet(members, negated: negated, ignoreCase: ignoreCase, flags: self.flags)
+        case .alternation, .group(.noncapturing, _):
+            return characters(of: node).map {
+                JSRegExpSet($0, negated: false, ignoreCase: ignoreCase, flags: self.flags)
+            }
+        default: return nil
+        }
+    }
+
+    /// The class for a choice between single characters. The answers for the groups in a node are known.
+    private func characters(of node: JSRegExpNode) -> JSRegExpClass? {
+        switch node {
+        case .character(let value): return .ranges([value...value])
+        case .set(let members, negated: false): return members
+        case .alternation(let branches):
+            var members: [JSRegExpClass] = []
+            for branch in branches {
+                guard let characters = characters(of: branch) else { return nil }
+                if case .union(let inner) = characters {
+                    members += inner
+                } else {
+                    members.append(characters)
+                }
+            }
+            return .union(members)
+        case .group(.noncapturing, let body): return bodyClasses[body]
+        default: return nil
         }
     }
 
     private mutating func emit(
         _ node: JSRegExpNode,
-        in pattern: JSRegExpPattern,
         flags: JSRegExpFlags,
         backward: Bool,
-        pending: inout [Compilation]
+        pending: inout [Task]
     ) throws {
         let ignoreCase = flags.contains(.ignoreCase)
         switch node {
         case .empty: break
         case .character(let value):
-            let stored = ignoreCase ? JSRegExpProgram.canonicalize(value, unicode: flags.isUnicode) : value
-            instructions.append(.character(stored, ignoreCase: ignoreCase, backward: backward))
-        case .any: instructions.append(.any(dotAll: flags.contains(.dotAll), backward: backward))
-        case .set(let members, let negated):
-            let index = sets.count
-            sets.append(members)
-            instructions.append(.set(index, negated: negated, ignoreCase: ignoreCase, backward: backward))
-        case .strings(let strings):
-            let root = appendPrefix()
-            for string in strings where !string.isEmpty {
-                var prefix = root
-                for value in backward ? string.reversed() : string {
-                    if let next = prefixes[prefix].next[value] {
-                        prefix = next
-                    } else {
-                        let next = appendPrefix()
-                        prefixes[prefix].next[value] = next
-                        prefix = next
-                    }
-                }
-                prefixes[prefix].accepts = true
+            let canonical = ignoreCase ? JSRegExpProgram.canonicalize(value, unicode: flags.isUnicode) : value
+            let isLetter = (65...90).contains(canonical) || (97...122).contains(canonical)
+            if !ignoreCase && value <= 0xFFFF && isPlain(value) || ignoreCase && canonical < 128 && !isLetter
+            {
+                emit(backward ? .unitBack : .unit, Int(canonical))
+            } else if ignoreCase, isLetter, !flags.isUnicode, !backward {
+                emit(.either, Int(canonical), Int(canonical ^ 32))
+            } else if let set = set(of: node, flags) {
+                emit(backward ? .setBack : .set, add(set))
             }
-            instructions.append(.strings(root, ignoreCase: ignoreCase, backward: backward))
-        case .sequence(let nodes):
-            pending.append(.sequence(nodes[...], flags, backward: backward))
+        case .any, .set:
+            if let set = set(of: node, flags) { emit(backward ? .setBack : .set, add(set)) }
+        case .strings(let strings):
+            let root = addTrie(strings, backward: backward)
+            emit(backward ? .stringsBack : .strings, root, ignoreCase ? 1 : 0)
+        case .sequence(let nodes): pending.append(.sequence(nodes[...], flags, backward: backward))
         case .alternation(let branches):
+            if let set = set(of: node, flags) {
+                emit(backward ? .setBack : .set, add(set))
+                return
+            }
             pending.append(.alternatives(branches[...], flags, backward: backward, previousSplit: nil))
         case .group(let group, let body):
             let inner = pattern.bodies[body]
             switch group {
-            case .noncapturing:
-                pending.append(.node(inner, flags, backward: backward))
+            case .noncapturing: pending.append(.node(inner, flags, backward: backward))
             case .capture(let index):
-                instructions.append(.save(backward ? index * 2 + 1 : index * 2))
+                emit(.save, backward ? index * 2 + 1 : index * 2)
                 pending.append(.save(backward ? index * 2 : index * 2 + 1))
                 pending.append(.node(inner, flags, backward: backward))
             case .modifiers(let add, let remove):
                 pending.append(.node(inner, flags.union(add).subtracting(remove), backward: backward))
             case .look(let behind, let negated):
-                pending.append(.finishLook(instructions.count, negated: negated))
-                instructions.append(.look(negated: negated, end: 0))
+                let register = addRegisters(2)
+                pending.append(.finishLook(code.count, negated: negated, register: register))
+                emit(.look, negated ? 1 : 0, register, 0)
                 pending.append(.node(inner, flags, backward: behind))
             }
         case .quantified(let inner, let min, let max, let greedy, let groups):
-            let counter = counters
-            let mark = marks
-            counters += 1
-            marks += 1
-            instructions.append(.counterStart(counter))
-            let head = instructions.count
-            instructions.append(.loop(counter: counter, min: min, max: max, greedy: greedy, exit: 0))
-            instructions.append(.mark(mark))
-            if !groups.isEmpty { instructions.append(.clear(groups)) }
-            pending.append(
-                .finishLoop(head: head, counter: counter, mark: mark, min: min, max: max, greedy: greedy)
-            )
+            if !backward, max != 0, let set = set(of: inner, flags) {
+                emit(greedy ? .runGreedy : .runLazy, add(set), min, max ?? -1)
+                emit(greedy ? .runBack : .runMore, -1)
+                return
+            }
+            begin(inner, min: min, max: max, greedy: greedy, groups: groups, pending: &pending)
             pending.append(.node(inner, flags, backward: backward))
-        case .lineStart: instructions.append(.lineStart(multiline: flags.contains(.multiline)))
-        case .lineEnd: instructions.append(.lineEnd(multiline: flags.contains(.multiline)))
+        case .lineStart: emit(flags.contains(.multiline) ? .lineStartMultiline : .lineStart)
+        case .lineEnd: emit(flags.contains(.multiline) ? .lineEndMultiline : .lineEnd)
         case .wordBoundary(let negated):
-            instructions.append(.wordBoundary(negated: negated, ignoreCase: ignoreCase && flags.isUnicode))
-        case .backreference(let groups):
-            instructions.append(.backreference(groups, ignoreCase: ignoreCase, backward: backward))
+            emit(.wordBoundary, negated ? 1 : 0, ignoreCase && flags.isUnicode ? 1 : 0)
+        case .backreference(let groups): emitBackreference(groups, ignoreCase, backward)
         case .namedBackreference(let name):
             guard let groups = pattern.groupsByName[name] else {
                 throw JSSyntaxFailure("invalid regular expression: reference to a group that does not exist")
             }
-            instructions.append(.backreference(groups, ignoreCase: ignoreCase, backward: backward))
+            emitBackreference(groups, ignoreCase, backward)
         }
     }
 
-    // MARK: Case folding
-
-    /// Members of a case orbit that the upper and lower mappings of one another do not reach.
-    private static let extraOrbits: [[UInt32]] = [
-        [0x73, 0x53, 0x17F], [0x6B, 0x4B, 0x212A], [0xE5, 0xC5, 0x212B], [0x3B8, 0x398, 0x3D1, 0x3F4],
-        [0xB5, 0x3BC, 0x39C], [0x3B9, 0x399, 0x345, 0x1FBE], [0x3B2, 0x392, 0x3D0], [0x3B5, 0x395, 0x3F5],
-        [0x3BA, 0x39A, 0x3F0], [0x3C0, 0x3A0, 0x3D6], [0x3C1, 0x3A1, 0x3F1], [0x3C3, 0x3A3, 0x3C2],
-        [0x3C6, 0x3A6, 0x3D5], [0x3C9, 0x3A9, 0x2126], [0x1E61, 0x1E60, 0x1E9B], [0x1C4, 0x1C5, 0x1C6],
-        [0x1C7, 0x1C8, 0x1C9], [0x1CA, 0x1CB, 0x1CC], [0x1F1, 0x1F2, 0x1F3], [0xDF, 0x1E9E],
-        [0x432, 0x412, 0x1C80], [0x434, 0x414, 0x1C81], [0x43E, 0x41E, 0x1C82], [0x441, 0x421, 0x1C83],
-        [0x442, 0x422, 0x1C84, 0x1C85], [0x44A, 0x42A, 0x1C86], [0x463, 0x462, 0x1C87],
-        [0xA64B, 0xA64A, 0x1C88], [0x390, 0x1FD3], [0x3B0, 0x1FE3], [0xFB05, 0xFB06],
-    ]
-
-    private static func single(_ mapping: String) -> UInt32? {
-        let scalars = mapping.unicodeScalars
-        return scalars.count == 1 ? scalars.first?.value : nil
+    private mutating func emitBackreference(_ groups: [Int], _ ignoreCase: Bool, _ backward: Bool) {
+        hasBackreference = true
+        emit(.backreference, groups.count, ignoreCase ? 1 : 0, backward ? 1 : 0)
+        code.append(contentsOf: groups.map(Int32.init))
     }
 
-    /// `Canonicalize`. Without the `u` flag this is the upper case of a code unit when that is one code
-    /// unit. With it, this approximates simple case folding with the single-scalar case mappings.
-    static func canonicalize(_ value: UInt32, unicode: Bool) -> UInt32 {
-        if value < 128 {
-            if unicode { return (65...90).contains(value) ? value + 32 : value }
-            return (97...122).contains(value) ? value - 32 : value
-        }
-        guard let scalar = Unicode.Scalar(value) else { return value }
-        if unicode {
-            for orbit in extraOrbits where orbit.contains(value) { return orbit[0] }
-            guard let upper = single(scalar.properties.uppercaseMapping),
-                let upperScalar = Unicode.Scalar(upper)
-            else { return single(scalar.properties.lowercaseMapping) ?? value }
-            return single(upperScalar.properties.lowercaseMapping) ?? value
-        }
-        guard value <= 0xFFFF, let upper = single(scalar.properties.uppercaseMapping), upper <= 0xFFFF,
-            upper >= 128
-        else { return value }
-        return upper
-    }
+    // MARK: Loops
 
-    /// The code points that canonicalize to the same value as `value`, including itself.
-    private static func orbit(of value: UInt32, unicode: Bool) -> [UInt32] {
-        let target = canonicalize(value, unicode: unicode)
-        var candidates = [value, target]
-        for start in [value, target] {
-            guard let scalar = Unicode.Scalar(start) else { continue }
-            candidates += [
-                single(scalar.properties.uppercaseMapping), single(scalar.properties.lowercaseMapping),
-            ]
-            .compactMap { $0 }
+    private mutating func begin(
+        _ inner: JSRegExpNode,
+        min: Int,
+        max: Int?,
+        greedy: Bool,
+        groups: Range<Int>,
+        pending: inout [Task]
+    ) {
+        if max == 0 {
+            pending.append(.finishJump(code.count))
+            emit(.jump, 0)
+            return
         }
-        for orbit in extraOrbits where orbit.contains(value) || orbit.contains(target) { candidates += orbit }
-        return candidates.filter { $0 == value || canonicalize($0, unicode: unicode) == target }
-    }
-
-    /// Whether a class matches `value` when case is ignored.
-    ///
-    /// The general rule is that some member of the class canonicalizes like `value`. With the `v` flag
-    /// the operands of a set operation are folded first, so a complement excludes every case variant.
-    /// With the `u` flag that also holds for `\W`, whose word characters include the variants.
-    private static func isFoldedMember(
-        _ variants: [UInt32],
-        of members: JSRegExpClass,
-        sets: Bool,
-        unicode: Bool
-    ) -> Bool {
-        switch members {
-        case .union(let parts):
-            return parts.contains { isFoldedMember(variants, of: $0, sets: sets, unicode: unicode) }
-        case .intersection(let left, let right):
-            return isFoldedMember(variants, of: left, sets: sets, unicode: unicode)
-                && isFoldedMember(variants, of: right, sets: sets, unicode: unicode)
-        case .subtraction(let left, let right):
-            return isFoldedMember(variants, of: left, sets: sets, unicode: unicode)
-                && !isFoldedMember(variants, of: right, sets: sets, unicode: unicode)
-        case .negated(let inner):
-            if case .property = inner, !sets { return variants.contains { !inner.contains($0) } }
-            guard unicode else { return variants.contains { !inner.contains($0) } }
-            return !isFoldedMember(variants, of: inner, sets: sets, unicode: unicode)
-        case .ranges, .property: return variants.contains { members.contains($0) }
+        let width = width(of: inner)
+        let canBeEmpty = width != .always
+        // Each repetition of something that never moves on gives the same result.
+        let (min, max) = width == .never && min > 0 ? (1, 1) : (min, max)
+        let form: Loop.Form
+        switch (min, max) {
+        case (0, 1?): form = .optional
+        case (0, nil): form = .star
+        case (1, nil) where !canBeEmpty: form = .plus
+        default: form = .counted
         }
-    }
-
-    private static func isMember(
-        _ value: UInt32,
-        of members: JSRegExpClass,
-        ignoreCase: Bool,
-        flags: JSRegExpFlags
-    )
-        -> Bool
-    {
-        guard ignoreCase else { return members.contains(value) }
-        if value < 128, !flags.isUnicode {
-            // Non-Unicode Canonicalize never maps a non-ASCII character to
-            // ASCII. Test the complete orbit without building case mappings.
-            let other: UInt32
-            switch value {
-            case 65...90: other = value + 32
-            case 97...122: other = value - 32
-            default: return members.contains(value)
-            }
-            // Intersections and subtractions require Unicode Sets mode.
-            // In legacy mode even a complemented escape is tested per variant.
-            return members.contains(value) || members.contains(other)
+        let counter = form == .counted ? addRegisters(1) : -1
+        let mark = canBeEmpty ? addRegisters(1) : -1
+        if form == .counted { emit(.counterStart, counter) }
+        let head = code.count
+        switch form {
+        case .optional, .star: patch(emitSplit() + (greedy ? 1 : 2), code.count)
+        case .plus: break
+        case .counted: emit(.loop, counter, min, max ?? -1, greedy ? 1 : 0, 0)
         }
-        return isFoldedMember(
-            orbit(of: value, unicode: flags.isUnicode),
-            of: members,
-            sets: flags.contains(.unicodeSets),
-            unicode: flags.isUnicode
+        if canBeEmpty { emit(.mark, mark) }
+        if !groups.isEmpty { emit(.clear, groups.lowerBound * 2, groups.upperBound * 2) }
+        pending.append(
+            .finishLoop(
+                Loop(form: form, head: head, isGreedy: greedy, minimum: min, counter: counter, mark: mark)
+            )
         )
     }
 
-    // MARK: Matching
-
-    private enum Choice {
-        case branch(pc: Int, position: Int)
-        case capture(Int, Int)
-        case counter(Int, Int)
-        case mark(Int, Int)
-    }
-
-    /// ASCII byte offsets are also UTF-16 offsets. The caller keeps the
-    /// contiguous bytes alive for the synchronous search and capture copies.
-    enum Input {
-        case ascii(UnsafeBufferPointer<UInt8>)
-        case utf16([UInt16])
-
-        var count: Int {
-            switch self {
-            case .ascii(let bytes): bytes.count
-            case .utf16(let units): units.count
-            }
-        }
-
-        subscript(_ index: Int) -> UInt16 {
-            switch self {
-            case .ascii(let bytes): UInt16(bytes[index])
-            case .utf16(let units): units[index]
-            }
-        }
-
-        func substring(_ range: Range<Int>) -> JSString {
-            switch self {
-            case .ascii(let bytes): JSString(String(decoding: bytes[range], as: UTF8.self))
-            case .utf16(let units): JSString(utf16: units[range])
-            }
+    private mutating func finish(_ loop: Loop) {
+        switch loop.form {
+        case .optional, .star:
+            if loop.mark >= 0 { emit(.progress, loop.mark) }
+            if loop.form == .star { emit(.repeat, loop.head) }
+            patch(loop.head + (loop.isGreedy ? 2 : 1), code.count)
+        case .plus:
+            let split = emitSplit()
+            patch(split + (loop.isGreedy ? 1 : 2), loop.head)
+            patch(split + (loop.isGreedy ? 2 : 1), code.count)
+        case .counted:
+            emit(.next, loop.counter, loop.minimum, loop.mark, loop.head)
+            patch(loop.head + 5, code.count)
         }
     }
 
-    /// The working storage for one search. Failed attempts unwind to the initial state.
-    private struct Machine {
-        let program: JSRegExpProgram
-        let input: Input
-        let unicode: Bool
-        var captures: [Int]
-        var counters: [Int]
-        var marks: [Int]
-        var stack: [Choice] = []
-        var executed = 0
-        let tick: () throws -> Void
+    /// Whether a match consumes characters.
+    private enum Width {
+        case never
+        case sometimes
+        case always
+    }
 
-        func forward(at position: Int) -> (value: UInt32, length: Int)? {
-            guard position < input.count else { return nil }
-            let unit = input[position]
-            if unicode, UTF16.isLeadSurrogate(unit), position + 1 < input.count,
-                UTF16.isTrailSurrogate(input[position + 1])
-            {
-                return (0x10000 + ((UInt32(unit) - 0xD800) << 10) + (UInt32(input[position + 1]) - 0xDC00), 2)
-            }
-            return (UInt32(unit), 1)
-        }
-
-        func backward(at position: Int) -> (value: UInt32, length: Int)? {
-            guard position > 0 else { return nil }
-            let unit = input[position - 1]
-            if unicode, UTF16.isTrailSurrogate(unit), position > 1, UTF16.isLeadSurrogate(input[position - 2])
-            {
-                return (0x10000 + ((UInt32(input[position - 2]) - 0xD800) << 10) + (UInt32(unit) - 0xDC00), 2)
-            }
-            return (UInt32(unit), 1)
-        }
-
-        func read(_ position: Int, backward isBackward: Bool) -> (value: UInt32, length: Int)? {
-            isBackward ? backward(at: position) : forward(at: position)
-        }
-
-        static func isLineTerminator(_ unit: UInt16) -> Bool {
-            unit == 10 || unit == 13 || unit == 0x2028 || unit == 0x2029
-        }
-
-        func isWord(at position: Int, ignoreCase: Bool) -> Bool {
-            guard position >= 0, position < input.count else { return false }
-            let unit = UInt32(input[position])
-            if JSRegExpClass.word.contains(unit) { return true }
-            return ignoreCase && (unit == 0x17F || unit == 0x212A)
-        }
-
-        mutating func setCapture(_ slot: Int, _ value: Int) {
-            stack.append(.capture(slot, captures[slot]))
-            captures[slot] = value
-        }
-
-        mutating func accountForWork() throws {
-            executed += 1
-            if executed & 15 == 0 { try tick() }
-        }
-
-        mutating func foldedBackreference(
-            _ range: Range<Int>,
-            at position: Int,
-            backward isBackward: Bool
-        ) throws -> Int? {
-            var capturePosition = isBackward ? range.upperBound : range.lowerBound
-            var inputPosition = position
-            while isBackward ? capturePosition > range.lowerBound : capturePosition < range.upperBound {
-                try accountForWork()
-                guard let captured = read(capturePosition, backward: isBackward),
-                    let candidate = read(inputPosition, backward: isBackward),
-                    JSRegExpProgram.canonicalize(captured.value, unicode: true)
-                        == JSRegExpProgram.canonicalize(candidate.value, unicode: true)
-                else { return nil }
-                capturePosition += isBackward ? -captured.length : captured.length
-                inputPosition += isBackward ? -candidate.length : candidate.length
-            }
-            return inputPosition
-        }
-
-        /// Undoes work down to the nearest choice point above `base`. Returns where to resume.
-        mutating func backtrack(to base: Int) -> (pc: Int, position: Int)? {
-            while stack.count > base {
-                switch stack.removeLast() {
-                case .branch(let pc, let position): return (pc, position)
-                case .capture(let slot, let value): captures[slot] = value
-                case .counter(let index, let value): counters[index] = value
-                case .mark(let index, let value): marks[index] = value
+    /// The answers for the groups in a node are known.
+    private func width(of node: JSRegExpNode) -> Width {
+        switch node {
+        case .character, .any, .set, .strings: return .always
+        case .empty, .lineStart, .lineEnd, .wordBoundary, .group(.look, _): return .never
+        case .backreference, .namedBackreference: return .sometimes
+        case .sequence(let nodes):
+            var result = Width.never
+            for node in nodes {
+                switch width(of: node) {
+                case .never: break
+                case .sometimes: result = .sometimes
+                case .always: return .always
                 }
             }
-            return nil
-        }
-
-        /// Runs from `start` until `accept`. Choice points below `base` belong to an enclosing run.
-        mutating func run(from start: Int, at origin: Int) throws -> Int? {
-            let base = stack.count
-            var pc = start
-            var position = origin
-            while true {
-                try accountForWork()
-                var matched = true
-                switch program.instructions[pc] {
-                case .character(let expected, let ignoreCase, let isBackward):
-                    if let (value, length) = read(position, backward: isBackward),
-                        (ignoreCase ? JSRegExpProgram.canonicalize(value, unicode: unicode) : value)
-                            == expected
-                    {
-                        position += isBackward ? -length : length
-                        pc += 1
-                    } else {
-                        matched = false
-                    }
-                case .any(let dotAll, let isBackward):
-                    if let (value, length) = read(position, backward: isBackward),
-                        dotAll || value > 0xFFFF || !Machine.isLineTerminator(UInt16(value))
-                    {
-                        position += isBackward ? -length : length
-                        pc += 1
-                    } else {
-                        matched = false
-                    }
-                case .set(let index, let negated, let ignoreCase, let isBackward):
-                    if let (value, length) = read(position, backward: isBackward),
-                        JSRegExpProgram.isMember(
-                            value,
-                            of: program.sets[index],
-                            ignoreCase: ignoreCase,
-                            flags: program.flags
-                        )
-                            != negated
-                    {
-                        position += isBackward ? -length : length
-                        pc += 1
-                    } else {
-                        matched = false
-                    }
-                case .strings(let root, let ignoreCase, let isBackward):
-                    var prefix = root
-                    var cursor = position
-                    matched = false
-                    while let (value, length) = read(cursor, backward: isBackward) {
-                        try accountForWork()
-                        let key = ignoreCase ? JSRegExpProgram.canonicalize(value, unicode: true) : value
-                        guard let next = program.prefixes[prefix].next[key] else { break }
-                        prefix = next
-                        cursor += isBackward ? -length : length
-                        if program.prefixes[prefix].accepts {
-                            // Prefer the longest match and retain shorter matches for backtracking.
-                            if matched { stack.append(.branch(pc: pc + 1, position: position)) }
-                            matched = true
-                            position = cursor
-                        }
-                    }
-                    pc += 1
-                case .lineStart(let multiline):
-                    matched = position == 0 || (multiline && Machine.isLineTerminator(input[position - 1]))
-                    pc += 1
-                case .lineEnd(let multiline):
-                    matched =
-                        position == input.count || (multiline && Machine.isLineTerminator(input[position]))
-                    pc += 1
-                case .wordBoundary(let negated, let ignoreCase):
-                    let isBoundary =
-                        isWord(at: position - 1, ignoreCase: ignoreCase)
-                        != isWord(at: position, ignoreCase: ignoreCase)
-                    matched = isBoundary != negated
-                    pc += 1
-                case .split(let first, let second):
-                    stack.append(.branch(pc: second, position: position))
-                    pc = first
-                case .jump(let target): pc = target
-                case .save(let slot):
-                    // The outer match starts before all choice points and
-                    // ends immediately before accept. No alternative can
-                    // read either slot, so neither needs an undo record.
-                    if slot < 2 {
-                        captures[slot] = position
-                    } else {
-                        setCapture(slot, position)
-                    }
-                    pc += 1
-                case .clear(let groups):
-                    for slot in (groups.lowerBound * 2)..<(groups.upperBound * 2) {
-                        try accountForWork()
-                        if captures[slot] != -1 { setCapture(slot, -1) }
-                    }
-                    pc += 1
-                case .counterStart(let counter):
-                    stack.append(.counter(counter, counters[counter]))
-                    counters[counter] = 0
-                    pc += 1
-                case .loop(let counter, let min, let max, let greedy, let exit):
-                    let count = counters[counter]
-                    if count < min {
-                        pc += 1
-                    } else if let max, count >= max {
-                        pc = exit
-                    } else if greedy {
-                        stack.append(.branch(pc: exit, position: position))
-                        pc += 1
-                    } else {
-                        stack.append(.branch(pc: pc + 1, position: position))
-                        pc = exit
-                    }
-                case .mark(let mark):
-                    stack.append(.mark(mark, marks[mark]))
-                    marks[mark] = position
-                    pc += 1
-                case .next(let counter, let min, let mark, let head):
-                    if counters[counter] >= min, marks[mark] == position {
-                        matched = false
-                    } else {
-                        stack.append(.counter(counter, counters[counter]))
-                        counters[counter] += 1
-                        pc = head
-                    }
-                case .backreference(let groups, let ignoreCase, let isBackward):
-                    var range: Range<Int>?
-                    for group in groups where captures[group * 2] >= 0 && captures[group * 2 + 1] >= 0 {
-                        range = captures[group * 2]..<captures[group * 2 + 1]
-                        break
-                    }
-                    pc += 1
-                    guard let range, !range.isEmpty else { break }
-                    if unicode, ignoreCase {
-                        guard let end = try foldedBackreference(range, at: position, backward: isBackward)
-                        else {
-                            matched = false
-                            break
-                        }
-                        position = end
-                    } else {
-                        let start = isBackward ? position - range.count : position
-                        guard start >= 0, start + range.count <= input.count else {
-                            matched = false
-                            break
-                        }
-                        for offset in 0..<range.count {
-                            try accountForWork()
-                            let left = UInt32(input[range.lowerBound + offset])
-                            let right = UInt32(input[start + offset])
-                            guard
-                                left == right
-                                    || (ignoreCase
-                                        && JSRegExpProgram.canonicalize(left, unicode: unicode)
-                                            == JSRegExpProgram.canonicalize(right, unicode: unicode))
-                            else {
-                                matched = false
-                                break
-                            }
-                        }
-                        if matched { position = isBackward ? start : start + range.count }
-                    }
-                case .look(let negated, let end):
-                    let height = stack.count
-                    let found = try run(from: pc + 1, at: position) != nil
-                    if found, !negated {
-                        // Keep the captures the assertion set, and drop its choice points.
-                        var kept: [Choice] = []
-                        for choice in stack[height...] {
-                            if case .branch = choice { continue }
-                            kept.append(choice)
-                        }
-                        stack.removeSubrange(height...)
-                        stack.append(contentsOf: kept)
-                    } else {
-                        drain(to: height)
-                    }
-                    matched = found != negated
-                    pc = end
-                case .accept:
-                    return position
-                }
-                if !matched {
-                    guard let resume = backtrack(to: base) else { return nil }
-                    (pc, position) = resume
-                }
-            }
-        }
-
-        /// Undoes everything above `height`, including choice points.
-        mutating func drain(to height: Int) {
-            while backtrack(to: height) != nil {}
+            return result
+        case .alternation(let branches):
+            let widths = branches.map(width)
+            return widths.dropFirst().allSatisfy { $0 == widths[0] } ? widths[0] : .sometimes
+        case .group(_, let body): return bodyWidths[body]
+        case .quantified(let inner, let min, let max, _, _):
+            let inner = width(of: inner)
+            if max == 0 || inner == .never { return .never }
+            return min == 0 ? .sometimes : inner
         }
     }
 
-    /// Each failed attempt has already popped its undo records. Reuse the working
-    /// storage without clearing every capture for each possible start position.
-    func firstMatch(in input: Input, from start: Int, tick: @escaping () throws -> Void) throws -> [Int]? {
-        guard start <= input.count else { return nil }
-        var machine = Machine(
-            program: self,
-            input: input,
-            unicode: flags.isUnicode,
-            captures: Array(repeating: -1, count: (groupCount + 1) * 2),
-            counters: Array(repeating: 0, count: counters),
-            marks: Array(repeating: -1, count: marks),
-            tick: tick
-        )
-        var index = start
-        // Every program starts by saving capture zero. If the next instruction
-        // requires a literal, reject impossible starting positions before
-        // pushing capture undo records. Keep the same work accounting.
-        let literal: (value: UInt32, ignoreCase: Bool)?
-        if case .character(let expected, let ignoreCase, false) = instructions[1] {
-            literal = (expected, ignoreCase)
-        } else {
-            literal = nil
-        }
-        while true {
-            // Short attempts can finish before the first periodic budget check.
-            try tick()
-            let next = machine.forward(at: index)
-            if let literal, let next,
-                (literal.ignoreCase ? Self.canonicalize(next.value, unicode: machine.unicode) : next.value)
-                    != literal.value
-            {
-                try machine.accountForWork()  // save
-                try machine.accountForWork()  // character
-            } else if try machine.run(from: 0, at: index) != nil {
-                return machine.captures
+    // MARK: Class strings
+
+    /// Adds the nodes for a set of strings and returns the offset of the first. Strings share prefixes, so
+    /// a failed match need not try every emoji of a property.
+    private mutating func addTrie(_ strings: Set<[UInt32]>, backward: Bool) -> Int {
+        var members = strings.filter { !$0.isEmpty }.map { backward ? $0.reversed() : $0 }
+        members.sort { $0.lexicographicallyPrecedes($1) }
+        let root = trie.count
+        /// The members of a node, and the word that has to name it.
+        var nodes: [(members: Range<Int>, depth: Int, reference: Int?)] = [(members.indices, 0, nil)]
+        var next = 0
+        while next < nodes.count {
+            var (range, depth, reference) = nodes[next]
+            next += 1
+            if let reference { trie[reference] = Int32(trie.count) }
+            // Only the first string can end here, because the others are longer.
+            var accepts = false
+            if let first = range.first, members[first].count == depth {
+                accepts = true
+                range.removeFirst()
             }
-            guard !flags.contains(.sticky), let next else { return nil }
-            index += next.length
+            let count = trie.count + 1
+            trie += [accepts ? 1 : 0, 0]
+            while let first = range.first {
+                let value = members[first][depth]
+                var end = first + 1
+                while end < range.upperBound, members[end][depth] == value { end += 1 }
+                trie[count] += 1
+                trie += [Int32(value), 0]
+                nodes.append((first..<end, depth + 1, trie.count - 1))
+                range = end..<range.upperBound
+            }
         }
+        return root
+    }
+
+    // MARK: Optimizing
+
+    /// What can come next at an instruction.
+    private struct Continuation {
+        /// The characters that let the program get past the instructions before the next character. More
+        /// than those can be in the set, never fewer.
+        var first = JSRegExpSet.everything
+        /// Whether the program can only fail before it accepts, or before a look around ends.
+        var succeeds = false
+        var isAnchored = false
+    }
+
+    /// Finds out what can come next everywhere, and leaves out the choices that cannot succeed.
+    private mutating func optimize() {
+        // An empty entry, as one that is not known yet, allows everything.
+        var known = [Continuation](repeating: Continuation(), count: code.count)
+        // A jump back leads to instructions that the first pass has not seen.
+        for _ in 0..<2 {
+            for start in starts.reversed() { known[start] = continuation(at: start, known) }
+        }
+        analysis.first = known[0].first
+        analysis.isAnchored = known[0].isAnchored
+        for start in starts {
+            switch opcode(at: start) {
+            case .split:
+                let first = known[target(start + 1)].first
+                let second = known[target(start + 2)].first
+                guard !first.isEverything || !second.isEverything else { continue }
+                code[start] = Int32(JSRegExpOpcode.choose.rawValue)
+                patch(start + 3, add(first.withoutTable))
+                patch(start + 4, add(second.withoutTable))
+            case .runGreedy, .runLazy:
+                let next = known[start + 6]
+                let isLazy = opcode(at: start) == .runLazy
+                let isFixed = code[start + 2] == code[start + 3]
+                if isFixed || !next.first.intersects(sets[target(start + 1)]) || !isLazy && next.succeeds {
+                    code[start] = Int32(JSRegExpOpcode.runPossessive.rawValue)
+                } else if !next.first.isEverything {
+                    patch(start + 5, add(next.first.withoutTable))
+                }
+            default: break
+            }
+        }
+        findStartRun()
+    }
+
+    private mutating func findStartRun() {
+        guard !hasBackreference else { return }
+        var start = 0
+        while opcode(at: start) == .save { start += 2 }
+        if opcode(at: start) == .runPossessive, code[start + 3] < 0 { analysis.run = target(start + 1) }
+    }
+
+    private func opcode(at start: Int) -> JSRegExpOpcode {
+        JSRegExpOpcode(rawValue: UInt8(code[start])).unsafelyUnwrapped
+    }
+
+    private func target(_ word: Int) -> Int { Int(code[word]) }
+
+    /// What can come next at `start`, from what can come next at the instructions that follow it.
+    private func continuation(at start: Int, _ known: [Continuation]) -> Continuation {
+        func one(_ values: Int32...) -> Continuation {
+            var set = JSRegExpSet()
+            for value in values {
+                if value < 128 { set.insert(UInt32(value)) } else { set.rest = .all }
+            }
+            return Continuation(first: set)
+        }
+        /// The instruction reads no character itself.
+        func through(_ next: Int) -> Continuation { known[next] }
+        func union(_ left: Int, _ right: Int) -> Continuation {
+            Continuation(
+                first: known[left].first.union(known[right].first),
+                succeeds: known[left].succeeds && known[right].succeeds,
+                isAnchored: known[left].isAnchored && known[right].isAnchored
+            )
+        }
+        switch opcode(at: start) {
+        case .accept: return Continuation(succeeds: true)
+        case .lookEnd: return Continuation(succeeds: true)
+        case .unit: return one(code[start + 1])
+        case .either: return one(code[start + 1], code[start + 2])
+        case .text: return one(code[start + 2])
+        case .set: return Continuation(first: sets[target(start + 1)].withoutTable)
+        case .unitBack, .setBack, .strings, .stringsBack, .backreference: return Continuation()
+        case .lineStart:
+            var next = through(start + 1)
+            next.succeeds = false
+            next.isAnchored = true
+            return next
+        case .lineStartMultiline:
+            var next = through(start + 1)
+            next.succeeds = false
+            return next
+        case .lineEnd, .lineEndMultiline:
+            let next = known[start + 1].first
+            var set = JSRegExpSet(atEnd: next.atEnd)
+            if opcode(at: start) == .lineEndMultiline {
+                set.low = next.low & (1 << 10 | 1 << 13)
+                set.rest = next.rest == .none ? .none : .all
+            }
+            return Continuation(first: set)
+        case .wordBoundary:
+            var next = through(start + 3)
+            next.succeeds = false
+            return next
+        case .split, .choose: return union(target(start + 1), target(start + 2))
+        case .jump, .repeat: return through(target(start + 1))
+        case .save, .counterStart, .mark: return through(start + 2)
+        case .clear: return through(start + 3)
+        case .progress:
+            var next = through(start + 2)
+            next.succeeds = false
+            return next
+        case .loop:
+            var next = union(start + 6, target(start + 5))
+            next.succeeds = false
+            return next
+        case .next:
+            var next = through(target(start + 4))
+            next.succeeds = false
+            return next
+        case .runGreedy, .runLazy, .runPossessive:
+            var next = Continuation(first: sets[target(start + 1)].withoutTable)
+            if code[start + 2] == 0 {
+                next.first = next.first.union(known[start + 6].first)
+                next.succeeds = known[start + 6].succeeds
+            }
+            return next
+        case .runBack, .runMore: return through(start + 2)
+        case .look:
+            var next = through(target(start + 3))
+            next.succeeds = false
+            return next
+        }
+    }
+}
+
+extension JSRegExpSet {
+    /// A set with at least the same characters that asks no table.
+    fileprivate var withoutTable: JSRegExpSet {
+        JSRegExpSet(low: low, high: high, rest: rest == .none ? .none : .all, atEnd: atEnd)
     }
 }

@@ -162,6 +162,127 @@ public struct JSString: Hashable, Sendable, ExpressibleByStringLiteral, CustomSt
         }
     }
 
+    /// A string of ASCII bytes.
+    init(ascii bytes: UnsafeBufferPointer<UInt8>) {
+        let count = bytes.count
+        guard count > 0, let start = bytes.baseAddress.map({ UnsafeRawPointer($0) }) else {
+            storage = .ascii("")
+            return
+        }
+        guard count <= 16 else {
+            storage = .ascii(String(decoding: bytes, as: UTF8.self))
+            return
+        }
+        // Two loads that can overlap cover every length.
+        if count >= 8 {
+            let last = UInt64(littleEndian: start.loadUnaligned(fromByteOffset: count - 8, as: UInt64.self))
+            storage = .packed(
+                UInt64(littleEndian: start.loadUnaligned(as: UInt64.self)),
+                count == 8 ? 0 : last &>> UInt64((16 - count) * 8),
+                UInt8(count)
+            )
+        } else if count >= 4 {
+            let first = UInt32(littleEndian: start.loadUnaligned(as: UInt32.self))
+            let last = UInt32(littleEndian: start.loadUnaligned(fromByteOffset: count - 4, as: UInt32.self))
+            storage = .packed(UInt64(first) | UInt64(last) &<< UInt64((count - 4) * 8), 0, UInt8(count))
+        } else {
+            var word = UInt64(bytes[0])
+            if count > 1 { word |= UInt64(bytes[1]) << 8 }
+            if count > 2 { word |= UInt64(bytes[2]) << 16 }
+            storage = .packed(word, 0, UInt8(count))
+        }
+    }
+
+    /// A string of code units.
+    init(units: UnsafeBufferPointer<UInt16>) {
+        // The size as UTF-8. A pair of surrogates takes four bytes.
+        var size = 0
+        var index = 0
+        while index < units.count {
+            let unit = units[index]
+            index += 1
+            if unit < 0x80 {
+                size += 1
+            } else if unit < 0x800 {
+                size += 2
+            } else if unit & 0xF800 != 0xD800 {
+                size += 3
+            } else if unit & 0xFC00 == 0xD800, index < units.count, units[index] & 0xFC00 == 0xDC00 {
+                size += 4
+                index += 1
+            } else {
+                storage = .unpaired(Array(units))
+                return
+            }
+        }
+        if size == units.count, size <= 16 {
+            var words: (UInt64, UInt64) = (0, 0)
+            for index in 0..<min(size, 8) { words.0 |= UInt64(units[index]) << UInt64(index * 8) }
+            for index in min(size, 8)..<size { words.1 |= UInt64(units[index]) << UInt64((index - 8) * 8) }
+            storage = size == 0 ? .ascii("") : .packed(words.0, words.1, UInt8(size))
+            return
+        }
+        let text = String(unsafeUninitializedCapacity: size) { bytes in
+            var written = 0
+            var index = 0
+            func write(_ value: UInt32) {
+                bytes[written] = UInt8(truncatingIfNeeded: value)
+                written += 1
+            }
+            while index < units.count {
+                var value = UInt32(units[index])
+                index += 1
+                if value < 0x80 {
+                    write(value)
+                    continue
+                }
+                if value & 0xF800 == 0xD800 {
+                    value = 0x10000 + ((value & 0x3FF) << 10 | UInt32(units[index]) & 0x3FF)
+                    index += 1
+                    write(0xF0 | value >> 18)
+                    write(0x80 | value >> 12 & 0x3F)
+                } else if value >= 0x800 {
+                    write(0xE0 | value >> 12)
+                }
+                write(value < 0x800 ? 0xC0 | value >> 6 : 0x80 | value >> 6 & 0x3F)
+                write(0x80 | value & 0x3F)
+            }
+            return written
+        }
+        storage = size == units.count ? .ascii(text) : .unicode(text)
+    }
+
+    /// Writes the code units of well-formed UTF-8, which are at most as many as its bytes. Returns how many.
+    static func transcode(_ bytes: UnsafeBufferPointer<UInt8>, to units: UnsafeMutablePointer<UInt16>) -> Int
+    {
+        var count = 0
+        var index = 0
+        while index < bytes.count {
+            let first = UInt32(bytes[index])
+            if first < 0x80 {
+                units[count] = UInt16(first)
+                index += 1
+            } else if first < 0xE0 {
+                units[count] = UInt16((first & 0x1F) << 6 | UInt32(bytes[index + 1]) & 0x3F)
+                index += 2
+            } else {
+                let low = (UInt32(bytes[index + 1]) & 0x3F) << 6 | UInt32(bytes[index + 2]) & 0x3F
+                if first < 0xF0 {
+                    units[count] = UInt16((first & 0x0F) << 12 | low)
+                    index += 3
+                } else {
+                    let value = ((first & 0x07) << 18 | low << 6 | UInt32(bytes[index + 3]) & 0x3F) - 0x10000
+                    units[count] = UInt16(0xD800 + value >> 10)
+                    units[count + 1] = UInt16(0xDC00 + value & 0x3FF)
+                    count += 1
+                    index += 4
+                }
+            }
+            count += 1
+        }
+        return count
+    }
+
     /// Use at a scalar-string boundary. Each unpaired surrogate becomes U+FFFD.
     public var text: String {
         switch storage {
@@ -184,6 +305,38 @@ public struct JSString: Hashable, Sendable, ExpressibleByStringLiteral, CustomSt
         }
         var text = text
         return try text.withUTF8(body)
+    }
+
+    @inline(__always)
+    var isASCII: Bool {
+        switch storage {
+        case .packed, .ascii: true
+        case .unicode, .unpaired: false
+        }
+    }
+
+    /// The bytes of an ASCII string that is not stored inside of the value. They keep their address as long
+    /// as a copy of the string lives.
+    @inline(__always)
+    var stableASCII: UnsafeBufferPointer<UInt8>? {
+        guard case .ascii(let text) = storage, text.utf8.count > 15 else { return nil }
+        return text.utf8.withContiguousStorageIfAvailable { $0 }
+    }
+
+    /// Whether the strings are copies of the same one. False for some that are.
+    @inline(__always)
+    func isCopy(of other: JSString) -> Bool {
+        switch (storage, other.storage) {
+        case (.ascii(let left), .ascii(let right)), (.unicode(let left), .unicode(let right)):
+            unsafeBitCast(left, to: (UInt64, UInt64).self) == unsafeBitCast(right, to: (UInt64, UInt64).self)
+        default: false
+        }
+    }
+
+    /// The code units of a string with unpaired surrogates.
+    var unpairedUnits: [UInt16]? {
+        if case .unpaired(let units) = storage { return units }
+        return nil
     }
 
     var asciiText: String? {
@@ -390,66 +543,7 @@ public struct JSString: Hashable, Sendable, ExpressibleByStringLiteral, CustomSt
         if start < i { try unicode(String(decoding: units[start..<i], as: UTF16.self)) }
     }
 
-    /// Keep appending scalars until an unpaired surrogate requires raw units.
-    /// The complete sequence can pair surrogates across append boundaries.
-    struct Builder {
-        private var scalars = String.UnicodeScalarView()
-        private var units: [UInt16]?
-
-        mutating func append(_ scalar: Unicode.Scalar) {
-            if units == nil {
-                scalars.append(scalar)
-            } else {
-                units?.append(contentsOf: scalar.utf16)
-            }
-        }
-
-        mutating func appendEscape(_ value: UInt32) {
-            if let scalar = Unicode.Scalar(value) {
-                append(scalar)
-            } else {
-                useCodeUnits()
-                units?.append(UInt16(value))
-            }
-        }
-
-        mutating func append(contentsOf string: JSString) {
-            if units == nil {
-                switch string.storage {
-                case .packed(let w0, let w1, let len):
-                    for index in 0..<Int(len) {
-                        let word = index < 8 ? w0 : w1
-                        let byte = UInt8(truncatingIfNeeded: word >> UInt64((index & 7) &* 8))
-                        scalars.append(Unicode.Scalar(byte))
-                    }
-                    return
-                case .ascii(let text), .unicode(let text):
-                    scalars.append(contentsOf: text.unicodeScalars)
-                    return
-                case .unpaired:
-                    break
-                }
-            }
-            useCodeUnits()
-            units?.append(contentsOf: string.utf16)
-        }
-
-        private mutating func useCodeUnits() {
-            guard units == nil else { return }
-            units = Array(String(scalars).utf16)
-            scalars = String.UnicodeScalarView()
-        }
-
-        var byteCount: Int {
-            if let units { return units.count * MemoryLayout<UInt16>.stride }
-            return String(scalars).utf8.count
-        }
-
-        var string: JSString {
-            if let units { return JSString(utf16: units) }
-            return JSString(String(scalars))
-        }
-    }
+    typealias Builder = JSTextBuffer
 
     static func + (left: Self, right: Self) -> Self {
         switch (left.storage, right.storage) {

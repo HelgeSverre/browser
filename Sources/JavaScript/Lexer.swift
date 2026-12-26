@@ -437,7 +437,7 @@ final class JSLexer {
             if index < scalars.count, scalars[index] == "\n" { index += 1 }
         case "\n", "\u{2028}", "\u{2029}": break
         case "x": value.append(Unicode.Scalar(try readHexDigits(2)) ?? "\u{FFFD}")
-        case "u": value.appendEscape(try readUnicodeEscapeValue())
+        case "u": value.appendCodePoint(try readUnicodeEscapeValue())
         case "0"..."7":
             let next = index < scalars.count ? scalars[index] : " "
             if escaped == "0", !JSLexer.isDecimalDigit(next) {

@@ -422,6 +422,7 @@ final class JSInterpreter {
         iteratorConstructor = nil
         regExpConstructor = nil
         legacyMatch = JSRegExpLegacyMatch()
+        regExpIntrinsics.release()
         realm.shapes.close()
     }
 
