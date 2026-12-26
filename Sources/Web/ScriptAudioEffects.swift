@@ -129,7 +129,8 @@ extension ScriptAudioNodes {
             // The position is the origin, and the orientation points along the x axis.
             params = [0, 0, 0, 1, 0, 0].map { .init(default: $0) }
         case .convolver: effect = AudioConvolver()
-        case .destination, .stream, .gain, .merger, .splitter, .constant, .oscillator, .bufferSource:
+        case .destination, .stream, .mediaElementSource, .mediaStreamSource,
+            .gain, .merger, .splitter, .constant, .oscillator, .bufferSource:
             preconditionFailure("These nodes have processors of their own")
         }
         return ScriptAudioNode(.effect(effect), in: graph, inputs: 1, channels: channels, params: params)

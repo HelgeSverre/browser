@@ -8,6 +8,8 @@ final class ScriptAudioNodeState: ScriptEventTarget {
         /// An offline destination cannot change its channel configuration.
         case destination(limit: Int, isFixed: Bool)
         case stream
+        case mediaElementSource
+        case mediaStreamSource
         case gain
         case merger
         case constant
@@ -30,6 +32,10 @@ final class ScriptAudioNodeState: ScriptEventTarget {
         }
 
         var isSource: Bool { self == .constant || self == .oscillator || self == .bufferSource }
+
+        var isLiveOnly: Bool {
+            self == .stream || self == .mediaElementSource || self == .mediaStreamSource
+        }
     }
 
     let kind: Kind
@@ -79,6 +85,7 @@ final class ScriptAudioNodeState: ScriptEventTarget {
         listeners.removeAll()
         params = []
         attachment = nil
+        (node as? ScriptWebAudioMediaSource)?.detach()
     }
 
     static func require(
@@ -225,6 +232,7 @@ final class ScriptAudioNodes {
         var outputs: Int?
         var maximumDelay: Double?
         var transfer: AudioTransferFunction?
+        var attachment: JSValue?
     }
 
     private(set) weak var bridge: ScriptBridge?
@@ -252,6 +260,26 @@ final class ScriptAudioNodes {
             let state = try ScriptAudioNodeState.require(receiver, where: { $0 == .stream }).state
             return state.attachment.map(JSValue.object) ?? .undefined
         }
+        let mediaElementSource = install(
+            "MediaElementAudioSourceNode",
+            .mediaElementSource,
+            in: context,
+            inheriting: node
+        )
+        mediaElementSource.getter("mediaElement") { receiver in
+            let state = try ScriptAudioNodeState.require(receiver, where: { $0 == .mediaElementSource }).state
+            return state.attachment.map(JSValue.object) ?? .undefined
+        }
+        let mediaStreamSource = install(
+            "MediaStreamAudioSourceNode",
+            .mediaStreamSource,
+            in: context,
+            inheriting: node
+        )
+        mediaStreamSource.getter("mediaStream") { receiver in
+            let state = try ScriptAudioNodeState.require(receiver, where: { $0 == .mediaStreamSource }).state
+            return state.attachment.map(JSValue.object) ?? .undefined
+        }
         let gain = install("GainNode", .gain, in: context, inheriting: node)
         Self.installParams(of: .gain, on: gain)
         _ = install("ChannelMergerNode", .merger, in: context, inheriting: node)
@@ -274,16 +302,28 @@ final class ScriptAudioNodes {
         in context: JSContext,
         inheriting parent: JSObject
     ) -> JSHostInterface {
-        let length = kind == .iir ? 2 : 1
+        let length =
+            kind == .iir || kind == .mediaElementSource || kind == .mediaStreamSource ? 2 : 1
         let interface = context.installHostInterface(name, length: length, inheriting: parent) {
             [weak self] object, arguments in
             guard let self, let bridge else { throw JSError.host("\(name) realm closed") }
             guard case .object(let owner) = try arguments.required(0),
                 let audio = owner.hostState as? ScriptAudioContextState,
-                kind != .stream || audio.graph is ScriptWebAudioContext
+                !kind.isLiveOnly || audio.graph is ScriptWebAudioContext
             else { throw JSError.type("\(name) requires an audio context") }
             let options = try ScriptAudioOptions(arguments.optional(1), in: bridge.context)
-            let structure = try Self.structure(of: kind, options: options)
+            var structure = try Self.structure(of: kind, options: options)
+            if kind == .mediaElementSource {
+                guard let mediaElement = try options.member("mediaElement") else {
+                    throw JSError.type("MediaElementAudioSourceOptions.mediaElement is required")
+                }
+                structure.attachment = mediaElement
+            } else if kind == .mediaStreamSource {
+                guard let mediaStream = try options.member("mediaStream") else {
+                    throw JSError.type("MediaStreamAudioSourceOptions.mediaStream is required")
+                }
+                structure.attachment = mediaStream
+            }
             try initialize(object, kind, in: owner, audio, options: options, structure, bridge)
         }
         prototypes.append((kind, interface.prototype))
@@ -296,7 +336,10 @@ final class ScriptAudioNodes {
             let prototype = prototypes.first(where: { $0.kind == kind })?.prototype
         else { throw JSError.host("AudioContext realm closed") }
         let object = bridge.context.makeHostObject(prototype: prototype)
-        let structure = try Self.structure(of: kind, arguments: arguments, in: bridge.context)
+        var structure = try Self.structure(of: kind, arguments: arguments, in: bridge.context)
+        if kind == .mediaElementSource || kind == .mediaStreamSource {
+            structure.attachment = try arguments.required(0)
+        }
         let options = try ScriptAudioOptions(nil, in: bridge.context)
         try initialize(object, kind, in: owner, audio, options: options, structure, bridge)
         return object
@@ -312,8 +355,11 @@ final class ScriptAudioNodes {
         _ bridge: ScriptBridge
     ) throws {
         let graph = audio.graph
-        var inputCount = kind.isSource ? 0 : 1
+        var inputCount =
+            kind.isSource || kind == .mediaElementSource || kind == .mediaStreamSource ? 0 : 1
         var outputCount = kind == .stream ? 0 : 1
+        var attachmentObject: JSObject?
+        var claimedElement: (live: ScriptWebAudioContext, node: Node)?
         let node: ScriptAudioNode
         switch kind {
         case .destination: throw JSError.type("An AudioDestinationNode cannot be created")
@@ -322,6 +368,43 @@ final class ScriptAudioNodes {
                 throw JSError.type("Expected an AudioContext")
             }
             node = live.makeDestination()
+        case .mediaElementSource:
+            guard let live = graph as? ScriptWebAudioContext else {
+                throw JSError.type("Expected an AudioContext")
+            }
+            guard let value = structure.attachment, case .object(let elementObject) = value else {
+                throw JSError.type("Expected an HTMLMediaElement")
+            }
+            let element = try bridge.wrappedElement(value, as: .webHTMLMediaElement)
+            guard !live.hasMediaElement(element) else {
+                throw JSHostException(
+                    "InvalidStateError",
+                    "The HTMLMediaElement is already associated with a MediaElementAudioSourceNode"
+                )
+            }
+            attachmentObject = elementObject
+            claimedElement = (live, element)
+            // With zero inputs, a gain node outputs silence cleanly until decoded media taps exist.
+            node = ScriptAudioNode(.gain, in: graph, inputs: 0)
+        case .mediaStreamSource:
+            guard let live = graph as? ScriptWebAudioContext else {
+                throw JSError.type("Expected an AudioContext")
+            }
+            guard let value = structure.attachment else {
+                throw JSError.type("Expected a MediaStream")
+            }
+            let (streamObject, stream) = try ScriptMediaStream.require(value)
+            let audioTracks = stream.tracks.compactMap { $0.hostState as? ScriptMediaTrack }
+                .filter { $0.kind == .audio }
+            guard
+                let selected = audioTracks.min(by: {
+                    Array($0.id.utf16).lexicographicallyPrecedes($1.id.utf16)
+                })
+            else {
+                throw JSHostException("InvalidStateError", "MediaStream has no audio track")
+            }
+            attachmentObject = streamObject
+            node = ScriptWebAudioMediaSource(track: selected, in: live)
         case .gain: node = ScriptAudioNode(.gain, in: graph, inputs: 1, params: [.init(default: 1)])
         case .merger:
             inputCount = structure.inputs ?? 6
@@ -370,6 +453,13 @@ final class ScriptAudioNodes {
             events: bridge.events
         )
         try apply(options, to: state, in: bridge.context)
+        if let (live, element) = claimedElement, !live.claimMediaElement(element) {
+            throw JSHostException(
+                "InvalidStateError",
+                "The HTMLMediaElement is already associated with a MediaElementAudioSourceNode"
+            )
+        }
+        if let attachmentObject { state.attachment = attachmentObject }
         if let source = node as? ScriptWebAudioDestinationSource {
             state.attachment = try ScriptMedia.makeLocalStream(kind: .audio, source: source, in: bridge)
         }
@@ -424,7 +514,9 @@ final class ScriptAudioNodes {
         case .stereoPanner: ["pan"]
         case .panner:
             ["positionX", "positionY", "positionZ", "orientationX", "orientationY", "orientationZ"]
-        case .destination, .stream, .merger, .splitter, .iir, .analyser, .shaper, .convolver: []
+        case .destination, .stream, .mediaElementSource, .mediaStreamSource,
+            .merger, .splitter, .iir, .analyser, .shaper, .convolver:
+            []
         }
     }
 

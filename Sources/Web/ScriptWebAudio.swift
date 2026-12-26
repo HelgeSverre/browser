@@ -387,6 +387,24 @@ final class ScriptWebAudio {
         interface.method("createMediaStreamDestination", length: 0) { [nodes] receiver, arguments in
             .object(try nodes.make(.stream, in: Self.requireLive(receiver).object, arguments: arguments))
         }
+        interface.method("createMediaElementSource", length: 1) { [nodes] receiver, arguments in
+            .object(
+                try nodes.make(
+                    .mediaElementSource,
+                    in: Self.requireLive(receiver).object,
+                    arguments: arguments
+                )
+            )
+        }
+        interface.method("createMediaStreamSource", length: 1) { [nodes] receiver, arguments in
+            .object(
+                try nodes.make(
+                    .mediaStreamSource,
+                    in: Self.requireLive(receiver).object,
+                    arguments: arguments
+                )
+            )
+        }
         for (name, state) in [("resume", "running"), ("suspend", "suspended"), ("close", "closed")] {
             interface.method(name, length: 0) { [self] receiver, _ in
                 try promise { context, promise in

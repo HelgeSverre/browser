@@ -801,6 +801,218 @@ struct ScriptWebAudioTests {
             }
         }
     }
+
+    @Test func mediaElementAudioSourceNodeValidation() async throws {
+        let title = try await run(
+            """
+            const context = new AudioContext();
+            const otherContext = new AudioContext();
+            const offline = new OfflineAudioContext(1, 128, 48000);
+            const audio = document.createElement('audio');
+            const video = document.createElement('video');
+            const div = document.createElement('div');
+
+            const fromFactory = context.createMediaElementSource(audio);
+            const fromCtor = new MediaElementAudioSourceNode(context, { mediaElement: video });
+            const fromOther = otherContext.createMediaElementSource(audio);
+            fromFactory.connect(context.destination);
+
+            const errors = [
+              () => context.createMediaElementSource(audio),
+              () => new MediaElementAudioSourceNode(context, { mediaElement: video }),
+              () => context.createMediaElementSource(div),
+              () => new MediaElementAudioSourceNode(context, { mediaElement: div }),
+              () => new MediaElementAudioSourceNode(context, {}),
+              () => new MediaElementAudioSourceNode(context),
+              () => new MediaElementAudioSourceNode(offline, { mediaElement: document.createElement('audio') }),
+              () => AudioContext.prototype.createMediaElementSource.call(offline, document.createElement('audio')),
+              () => context.createMediaElementSource(),
+            ].map(fn => { try { fn(); return 'none'; } catch (error) { return error.name; } });
+
+            document.title = [
+              MediaElementAudioSourceNode.length,
+              fromFactory instanceof MediaElementAudioSourceNode,
+              fromFactory instanceof AudioNode,
+              fromFactory instanceof AudioScheduledSourceNode,
+              fromFactory.mediaElement === audio,
+              fromCtor.mediaElement === video,
+              fromOther.mediaElement === audio,
+              fromFactory.numberOfInputs,
+              fromFactory.numberOfOutputs,
+              fromFactory.context === context,
+              typeof offline.createMediaElementSource,
+              ...errors,
+            ].join('|');
+            """
+        )
+        #expect(
+            title
+                == [
+                    "2", "true", "true", "false", "true", "true", "true", "0", "1", "true", "undefined",
+                    "InvalidStateError", "InvalidStateError",
+                    "TypeError", "TypeError", "TypeError", "TypeError", "TypeError", "TypeError", "TypeError",
+                ].joined(separator: "|")
+        )
+    }
+
+    @Test func mediaStreamAudioSourceNodeValidationSelectionAndPCMPull() async throws {
+        let page = livePage(
+            """
+            context = new AudioContext({ sampleRate: 48000 });
+            """
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        let scripts = try #require(page.scripts)
+
+        let source1 = TestAudioFrameSource()
+        let source2 = TestAudioFrameSource()
+        let videoSource = TestAudioFrameSource()
+        let stream1Obj = try ScriptMedia.makeLocalStream(kind: .audio, source: source1, in: scripts)
+        let stream2Obj = try ScriptMedia.makeLocalStream(kind: .audio, source: source2, in: scripts)
+        let videoStreamObj = try ScriptMedia.makeLocalStream(kind: .video, source: videoSource, in: scripts)
+        let track1Obj = try #require((stream1Obj.hostState as? ScriptMediaStream)?.tracks.first)
+        let track2Obj = try #require((stream2Obj.hostState as? ScriptMediaStream)?.tracks.first)
+        let track1 = try #require(track1Obj.hostState as? ScriptMediaTrack)
+        let track2 = try #require(track2Obj.hostState as? ScriptMediaTrack)
+
+        let track1IsSmaller = Array(track1.id.utf16).lexicographicallyPrecedes(track2.id.utf16)
+        let (smallerSource, largerSource) = track1IsSmaller ? (source1, source2) : (source2, source1)
+
+        scripts.context.globalObject["track1"] = .object(track1Obj)
+        scripts.context.globalObject["track2"] = .object(track2Obj)
+        scripts.context.globalObject["videoOnlyStream"] = .object(videoStreamObj)
+
+        let check = try scripts.context.evaluate(
+            """
+            (() => {
+              const offline = new OfflineAudioContext(1, 128, 48000);
+              const emptyStream = new MediaStream();
+              const combined = new MediaStream([track2, track1]);
+              const fromFactory = context.createMediaStreamSource(combined);
+              const fromCtor = new MediaStreamAudioSourceNode(context, { mediaStream: combined });
+              globalThis.destNode = context.createMediaStreamDestination();
+              fromFactory.connect(destNode);
+              globalThis.streamSourceNode = fromFactory;
+              globalThis.streamSourceCtorNode = fromCtor;
+              globalThis.combinedStream = combined;
+
+              const errors = [
+                () => context.createMediaStreamSource(emptyStream),
+                () => new MediaStreamAudioSourceNode(context, { mediaStream: emptyStream }),
+                () => context.createMediaStreamSource(videoOnlyStream),
+                () => new MediaStreamAudioSourceNode(offline, { mediaStream: combined }),
+                () => AudioContext.prototype.createMediaStreamSource.call(offline, combined),
+                () => new MediaStreamAudioSourceNode(context, {}),
+                () => new MediaStreamAudioSourceNode(context),
+                () => context.createMediaStreamSource({}),
+                () => context.createMediaStreamSource(),
+              ].map(fn => { try { fn(); return 'none'; } catch (error) { return error.name; } });
+
+              return [
+                MediaStreamAudioSourceNode.length,
+                fromFactory instanceof MediaStreamAudioSourceNode,
+                fromFactory instanceof AudioNode,
+                fromFactory instanceof AudioScheduledSourceNode,
+                fromFactory.mediaStream === combined,
+                fromCtor.mediaStream === combined,
+                fromFactory.numberOfInputs,
+                fromFactory.numberOfOutputs,
+                fromFactory.context === context,
+                typeof offline.createMediaStreamSource,
+                ...errors,
+              ].join('|');
+            })()
+            """
+        ).description
+        #expect(
+            check
+                == [
+                    "2", "true", "true", "false", "true", "true", "0", "1", "true", "undefined",
+                    "InvalidStateError", "InvalidStateError", "InvalidStateError",
+                    "TypeError", "TypeError", "TypeError", "TypeError", "TypeError", "TypeError",
+                ].joined(separator: "|")
+        )
+        #expect(smallerSource.handlerCount == 2)
+        #expect(largerSource.handlerCount == 0)
+
+        guard case .object(let destObj) = try scripts.context.evaluate("destNode") else {
+            Issue.record("Expected destNode object")
+            return
+        }
+        let destNode = try #require(
+            (destObj.hostState as? ScriptAudioNodeState)?.node as? ScriptWebAudioDestinationSource
+        )
+        let live = try liveGraph(of: page)
+        let outputFrames = FrameStore()
+        let subscription = destNode.addRawFrameHandler { outputFrames.append($0) }
+        defer { destNode.removeRawFrameHandler(subscription) }
+
+        let positiveFrame = try RTCPCMFrame(
+            samples: [Int16](repeating: 16_384, count: ScriptWebAudioContext.framesPerRender),
+            sampleRate: ScriptWebAudioContext.sampleRate,
+            channelCount: 1
+        )
+        let negativeFrame = try RTCPCMFrame(
+            samples: [Int16](repeating: -16_384, count: ScriptWebAudioContext.framesPerRender),
+            sampleRate: ScriptWebAudioContext.sampleRate,
+            channelCount: 1
+        )
+        smallerSource.deliver(.audio(positiveFrame, timestamp: 0))
+        largerSource.deliver(.audio(negativeFrame, timestamp: 0))
+
+        live.render()
+        let captured = try #require(outputFrames.frames.first)
+        guard case .audio(let pcm, _) = captured else {
+            Issue.record("Expected audio PCM frame from destination")
+            return
+        }
+        #expect(pcm.frameCount == ScriptWebAudioContext.framesPerRender)
+        #expect(pcm.samples.allSatisfy { $0 > 10_000 })
+
+        // Releasing node references detaches raw frame handlers cleanly.
+        if case .object(let nodeObj) = try scripts.context.evaluate("streamSourceNode"),
+            let state = nodeObj.hostState as? ScriptAudioNodeState
+        {
+            state.releaseReferences()
+        }
+        if case .object(let nodeObj) = try scripts.context.evaluate("streamSourceCtorNode"),
+            let state = nodeObj.hostState as? ScriptAudioNodeState
+        {
+            state.releaseReferences()
+        }
+        #expect(smallerSource.handlerCount == 0)
+        #expect(largerSource.handlerCount == 0)
+    }
+}
+
+private final class TestAudioFrameSource: ScriptMediaRawFrameSource, @unchecked Sendable {
+    private let lock = NSLock()
+    private var handlers: [UUID: (RTCTrackRawFrame) -> Void] = [:]
+
+    var audioSettings: ScriptAudioSettings? {
+        .init(sampleRate: 48_000, sampleSize: 16, channelCount: 1, latency: 0.01)
+    }
+
+    var handlerCount: Int { lock.withLock { handlers.count } }
+
+    func addRawFrameHandler(_ handler: @escaping (RTCTrackRawFrame) -> Void) -> UUID {
+        let id = UUID()
+        lock.withLock { handlers[id] = handler }
+        return id
+    }
+
+    func removeRawFrameHandler(_ identifier: UUID) {
+        _ = lock.withLock { handlers.removeValue(forKey: identifier) }
+    }
+
+    func deliver(_ frame: RTCTrackRawFrame) {
+        let current = lock.withLock { Array(handlers.values) }
+        for handler in current { handler(frame) }
+    }
+
+    func stop() { lock.withLock { handlers.removeAll() } }
 }
 
 private final class FrameStore: @unchecked Sendable {
