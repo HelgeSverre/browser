@@ -531,4 +531,103 @@ struct PositioningTests {
         #expect(try rect("rtl-start") == CGRect(x: 140, y: 120, width: 40, height: 20))
         #expect(try rect("rtl-left") == CGRect(x: 10, y: 120, width: 40, height: 20))
     }
+
+    @Test("Anchor positioning resolves default, explicit, keyword, percentage, and fallback insets")
+    func anchorPositioningInsets() throws {
+        let page = Page(
+            """
+            <section id="s" style="position:relative;width:400px;height:300px">
+              <div id="a" style="anchor-name:--a;margin-left:40px;margin-top:20px;width:80px;height:30px"></div>
+              <div id="b" style="anchor-name:--b;margin-left:200px;margin-top:30px;width:60px;height:40px"></div>
+              <div id="below-a" style="position:absolute;position-anchor:--a;top:anchor(bottom);left:anchor(left);width:50px;height:20px"></div>
+              <div id="explicit-b" style="position:absolute;position-anchor:--a;top:anchor(--b bottom);right:anchor(--b left);width:30px;height:20px"></div>
+              <div id="center-pct" style="position:absolute;position-anchor:--a;top:anchor(center);left:anchor(50%);width:10px;height:10px"></div>
+              <div id="in-out" style="position:absolute;position-anchor:--a;top:anchor(inside);left:anchor(outside);width:15px;height:12px"></div>
+              <div id="fallback-missing" style="position:absolute;top:anchor(--missing bottom, 24px);left:anchor(--missing right, 16px);width:10px;height:10px"></div>
+              <div id="fallback-axis" style="position:absolute;position-anchor:--a;top:anchor(left, 33px);left:anchor(top, 44px);width:10px;height:10px"></div>
+              <div id="no-fallback" style="position:absolute;top:anchor(--missing bottom);left:anchor(--missing left);width:10px;height:10px"></div>
+            </section>
+            """
+        )
+        let boxes = page.engine.clientBoxes(scroll: 0)
+        func rect(_ id: String) throws -> CGRect {
+            let node = try #require(page.document.descendants.first { $0["id"] == id })
+            return try #require(boxes[ObjectIdentifier(node)]?.rects.first)
+        }
+
+        let s = try rect("s")
+        let a = try rect("a")
+        let b = try rect("b")
+        // Default position-anchor places popover directly below --a, left-aligned.
+        let belowA = try rect("below-a")
+        #expect(belowA.minY == a.maxY)
+        #expect(belowA.minX == a.minX)
+
+        // Explicit anchor name overrides position-anchor.
+        let explicitB = try rect("explicit-b")
+        #expect(explicitB.minY == b.maxY)
+        #expect(explicitB.maxX == b.minX)
+
+        // center / 50% resolve to midpoint of anchor border box.
+        let centerPct = try rect("center-pct")
+        #expect(centerPct.minY == a.midY)
+        #expect(centerPct.minX == a.midX)
+
+        // inside matches the same edge; outside matches the opposite edge.
+        let inOut = try rect("in-out")
+        #expect(inOut.minY == a.minY)
+        #expect(inOut.minX == a.maxX)
+
+        // Missing anchor falls back to provided length (relative to containing block origin).
+        let fallbackMissing = try rect("fallback-missing")
+        #expect(fallbackMissing.minY - s.minY == 24)
+        #expect(fallbackMissing.minX - s.minX == 16)
+
+        // Axis mismatch falls back to provided length (relative to containing block origin).
+        let fallbackAxis = try rect("fallback-axis")
+        #expect(fallbackAxis.minY - s.minY == 33)
+        #expect(fallbackAxis.minX - s.minX == 44)
+
+        // Missing anchor without fallback behaves like auto (static position, does not crash).
+        let noFallback = try rect("no-fallback")
+        #expect(noFallback.width == 10)
+        #expect(noFallback.height == 10)
+    }
+
+    @Test("Anchor positioning uses last matching name in tree order and ignores self-anchoring")
+    func anchorPrecedenceAndSelfExclusion() throws {
+        let page = Page(
+            """
+            <section style="position:relative;width:300px;height:200px">
+              <div id="first" style="anchor-name:--dup;width:40px;height:20px"></div>
+              <div id="second" style="anchor-name:--dup;margin-left:90px;margin-top:10px;width:50px;height:25px"></div>
+              <div id="target" style="position:absolute;top:anchor(--dup bottom);left:anchor(--dup left);width:20px;height:10px"></div>
+              <div id="self" style="position:absolute;anchor-name:--self;top:anchor(--self bottom, 55px);left:anchor(--self left, 66px);width:20px;height:10px"></div>
+              <div id="parent-self" style="position:absolute;top:anchor(--desc bottom, 77px);left:anchor(--desc left, 88px);width:20px;height:10px">
+                <div style="anchor-name:--desc;width:10px;height:10px"></div>
+              </div>
+            </section>
+            """
+        )
+        let boxes = page.engine.clientBoxes(scroll: 0)
+        func rect(_ id: String) throws -> CGRect {
+            let node = try #require(page.document.descendants.first { $0["id"] == id })
+            return try #require(boxes[ObjectIdentifier(node)]?.rects.first)
+        }
+
+        let second = try rect("second")
+        let target = try rect("target")
+        #expect(target.minY == second.maxY)
+        #expect(target.minX == second.minX)
+
+        // Self-anchoring falls back cleanly.
+        let selfBox = try rect("self")
+        #expect(selfBox.minY == 55)
+        #expect(selfBox.minX == 66)
+
+        // Anchoring to a descendant falls back cleanly.
+        let parentSelf = try rect("parent-self")
+        #expect(parentSelf.minY == 77)
+        #expect(parentSelf.minX == 88)
+    }
 }

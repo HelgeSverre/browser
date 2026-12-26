@@ -732,7 +732,7 @@ extension CSSResolvedStyle {
             clip column-count column-width cursor flex-basis grid-auto-columns grid-auto-rows
             grid-column-end grid-column-start grid-row-end grid-row-start height image-rendering
             isolation justify-self left mask-size min-height min-width overflow-anchor
-            overscroll-behavior-x overscroll-behavior-y page pointer-events
+            overscroll-behavior-x overscroll-behavior-y page pointer-events position-anchor
             quotes right rx ry scroll-behavior scrollbar-color scrollbar-gutter scrollbar-width
             scroll-padding-bottom scroll-padding-left scroll-padding-right scroll-padding-top
             table-layout text-decoration-skip-ink text-decoration-thickness text-rendering
@@ -744,7 +744,7 @@ extension CSSResolvedStyle {
         add(
             "none",
             """
-            animation-name appearance backdrop-filter background-image border-bottom-style
+            animation-name anchor-name appearance backdrop-filter background-image border-bottom-style
             border-image-source border-left-style border-right-style border-top-style box-shadow clear
             clip-path column-rule-style column-span contain container-name counter-increment
             counter-reset counter-set d filter float font-size-adjust grid-template-areas

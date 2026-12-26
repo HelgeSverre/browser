@@ -7,6 +7,7 @@ extension Engine {
     private struct ContainingBlock {
         let area: CGRect
         var isViewport = false
+        var direction = "ltr"
         /// The scroll containers inside this block that enclose the current box.
         var scrollers: [ScrollerReference] = []
 
@@ -29,6 +30,7 @@ extension Engine {
         let initial = CGRect(origin: .zero, size: viewport)
         let page = ContainingBlock(area: initial)
         let screen = ContainingBlock(area: initial, isViewport: true)
+        let anchors = AnchorRegistry.collect(from: root)
         var pending = [(root, root.frame, page, screen)]
         while let (box, frame, outerAbsolute, outerFixed) = pending.popLast() {
             let content = box.formattingContent(in: frame)
@@ -38,7 +40,10 @@ extension Engine {
             fixed.enter(box)
             let establishesFixed = box.establishesFixedContainingBlock
             if box.positioning != .static || establishesFixed {
-                absolute = ContainingBlock(area: box.containingPaddingBox(in: frame))
+                absolute = ContainingBlock(
+                    area: box.containingPaddingBox(in: frame),
+                    direction: box["direction"]
+                )
             }
             if establishesFixed { fixed = absolute }
             for child in box.children {
@@ -47,6 +52,14 @@ extension Engine {
                 if child.outOfFlow, !child.isOutsideMarker {
                     child.isCapturedFixed = child.positioning == .fixed && !block.isViewport
                     child.bypassedScrollers = block.scrollers
+                    let pageArea = block.isViewport ? initial : block.area
+                    let restore =
+                        anchors?.apply(
+                            to: child,
+                            in: pageArea,
+                            containerDirection: block.isViewport ? root["direction"] : block.direction
+                        ) ?? {}
+                    defer { restore() }
                     // Painting and hit testing still walk the original parent chain,
                     // except top-layer elements which use the initial containing block.
                     position(
@@ -56,6 +69,13 @@ extension Engine {
                         parent: topLayer ? root : box,
                         content: topLayer ? initial : content
                     )
+                    if let anchors {
+                        let placed =
+                            topLayer || child.isViewportFixed
+                            ? child.frame
+                            : child.positionedFrame(at: content.origin, parentSize: frame.size)
+                        anchors.updatePositioned(child, borderBox: placed)
+                    }
                 }
                 if topLayer, let backdrop = child.backdrop {
                     position(backdrop, in: initial, parent: root, content: initial)
