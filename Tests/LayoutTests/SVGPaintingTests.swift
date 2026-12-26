@@ -1503,4 +1503,25 @@ struct SVGPaintingTests {
         // Nested non-cyclic SVG inside foreignObject renders properly.
         #expect(img.matches(30, 10, Self.lime))
     }
+
+    @Test("foreignObject normalizes CSS pixel-offset linear and radial gradients")
+    func foreignObjectGradients() throws {
+        let img = try rasterInline(
+            """
+            <foreignObject x="0" y="0" width="100" height="40">
+              <div style="width:100px;height:20px;background:linear-gradient(to right, red, blue)"></div>
+              <div style="width:100px;height:20px;background:radial-gradient(circle, red, blue)"></div>
+            </foreignObject>
+            """,
+            size: CGSize(width: 100, height: 40)
+        )
+        // Linear gradient spans [0..100]: left red, center purple blend, right blue.
+        #expect(img[2, 10][0] > 230 && img[2, 10][2] < 25)
+        #expect(img[50, 10][0] > 90 && img[50, 10][2] > 90)
+        #expect(img[98, 10][2] > 230 && img[98, 10][0] < 25)
+
+        // Radial gradient centered at (50, 30): center red, far edge blue.
+        #expect(img[50, 30][0] > 220 && img[50, 30][2] < 35)
+        #expect(img[2, 30][2] > 220 && img[2, 30][0] < 35)
+    }
 }

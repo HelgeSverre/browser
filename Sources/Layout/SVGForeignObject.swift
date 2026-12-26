@@ -338,18 +338,34 @@ private enum SVGDisplayListPlayer {
 
     private static func drawGradient(_ gradient: Gradient, in rect: CGRect, in context: CGContext) {
         guard gradient.stops.count >= 2,
+            let first = gradient.stops.first?.offset,
+            let last = gradient.stops.last?.offset,
             let space = CGColorSpace(name: CGColorSpace.sRGB)
         else { return }
-        let colors = gradient.stops.map { $0.color.cgColor } as CFArray
-        var locations = gradient.stops.map { CGFloat($0.offset) }
+        let span = last - first
+        let colors =
+            gradient.stops.map { stop -> CGColor in
+                let c = stop.color
+                // Gradient stops are stored premultiplied; CGGradient expects straight alpha.
+                let straight = c.w > 0 && c.w < 1 ? Color(c.x / c.w, c.y / c.w, c.z / c.w, c.w) : c
+                return straight.cgColor
+            } as CFArray
+        var locations = gradient.stops.map { span > 0 ? CGFloat(($0.offset - first) / span) : 0 }
         guard let cgGradient = CGGradient(colorsSpace: space, colors: colors, locations: &locations) else {
             return
         }
         context.saveGState()
         context.clip(to: rect)
-        let start = CGPoint(x: rect.minX + gradient.origin.x, y: rect.minY + gradient.origin.y)
+        let origin = CGPoint(x: rect.minX + gradient.origin.x, y: rect.minY + gradient.origin.y)
         if let direction = gradient.direction {
-            let end = CGPoint(x: start.x + direction.x, y: start.y + direction.y)
+            let start =
+                span > 0
+                ? CGPoint(x: origin.x + direction.x * first, y: origin.y + direction.y * first)
+                : origin
+            let end =
+                span > 0
+                ? CGPoint(x: origin.x + direction.x * last, y: origin.y + direction.y * last)
+                : CGPoint(x: origin.x + direction.x, y: origin.y + direction.y)
             context.drawLinearGradient(
                 cgGradient,
                 start: start,
@@ -357,15 +373,29 @@ private enum SVGDisplayListPlayer {
                 options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
             )
         } else if gradient.conicStartAngle == nil {
-            let radius = max(rect.width, rect.height) * 0.5
-            context.drawRadialGradient(
-                cgGradient,
-                startCenter: start,
-                startRadius: 0,
-                endCenter: start,
-                endRadius: radius,
-                options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
-            )
+            let startRadius = max(0, first)
+            let endRadius = max(startRadius, last)
+            if gradient.aspectRatio != 1 {
+                context.translateBy(x: origin.x, y: origin.y)
+                context.scaleBy(x: gradient.aspectRatio, y: 1)
+                context.drawRadialGradient(
+                    cgGradient,
+                    startCenter: .zero,
+                    startRadius: startRadius,
+                    endCenter: .zero,
+                    endRadius: endRadius,
+                    options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
+                )
+            } else {
+                context.drawRadialGradient(
+                    cgGradient,
+                    startCenter: origin,
+                    startRadius: startRadius,
+                    endCenter: origin,
+                    endRadius: endRadius,
+                    options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
+                )
+            }
         }
         context.restoreGState()
     }
