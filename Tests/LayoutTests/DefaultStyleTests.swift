@@ -639,4 +639,85 @@ struct DefaultStyleTests {
             Issue.record("Expected indicator images for select control")
         }
     }
+
+    @Test(
+        "Color input paints native inset swatch with fallback, scheme border, disabled opacity, and appearance none"
+    )
+    func colorInputNativeSwatch() throws {
+        func findBoxes(_ html: String, css: String = "") -> [String: Box] {
+            let document = HTMLParser.parse("<!doctype html>" + html)
+            let layout = LayoutEngine(
+                document,
+                css: css,
+                viewport: CGSize(width: 400, height: 300),
+                images: [:],
+                fonts: [:]
+            )
+            var found: [String: Box] = [:]
+            func visit(_ box: Box) {
+                if let id = box.node["id"] { found[id] = box }
+                box.children.forEach(visit)
+            }
+            visit(layout.root)
+            return found
+        }
+
+        let html = """
+            <input id="valid" type="color" value="#3366cc">
+            <input id="invalid" type="color" value="not-a-color">
+            <input id="short" type="color" value="#f00">
+            <input id="dark" type="color" value="#112233" style="color-scheme: dark">
+            <input id="disabled" type="color" value="#ff0000" disabled>
+            <input id="none" type="color" value="#00ff00" style="appearance: none">
+            """
+        let boxes = findBoxes(html)
+        let bounds = CGRect(x: 0, y: 0, width: 38, height: 19)
+
+        func swatchColors(for id: String) throws -> (fill: Color, border: Color, rect: CGRect)? {
+            let box = try #require(boxes[id])
+            var commands: [DrawCommand] = []
+            box.paintColorInput(in: bounds, commands: &commands)
+            if commands.isEmpty { return nil }
+            let fill = commands.compactMap {
+                if case .fill(let r, let c, _) = $0 { return (r, c) }
+                return nil
+            }.first
+            let border = commands.compactMap {
+                if case .stroke(_, let c, _, _) = $0 { return c }
+                return nil
+            }.first
+            return (try #require(fill).1, try #require(border), try #require(fill).0)
+        }
+
+        // Valid #rrggbb paints an inset swatch with exact RGB.
+        let valid = try #require(try swatchColors(for: "valid"))
+        #expect(valid.rect.minX > bounds.minX && valid.rect.maxX < bounds.maxX)
+        #expect(valid.fill == Color(0x33 / 255.0, 0x66 / 255.0, 0xCC / 255.0, 1))
+        #expect(valid.border.w == 1)
+
+        // Invalid and shorthand values fall back to #000000 per HTML §4.10.5.1.14.
+        let invalid = try #require(try swatchColors(for: "invalid"))
+        #expect(invalid.fill == Color(0, 0, 0, 1))
+        let short = try #require(try swatchColors(for: "short"))
+        #expect(short.fill == Color(0, 0, 0, 1))
+
+        // Direct parser helper also rejects malformed inputs and accepts uppercase hex.
+        #expect(Box.parseSimpleColor("#AbCdEf") == Color(0xAB / 255.0, 0xCD / 255.0, 0xEF / 255.0, 1))
+        #expect(Box.parseSimpleColor("red") == Color(0, 0, 0, 1))
+        #expect(Box.parseSimpleColor("#12345g") == Color(0, 0, 0, 1))
+
+        // Dark color-scheme uses a lighter border than light color-scheme.
+        let dark = try #require(try swatchColors(for: "dark"))
+        #expect(dark.border.relativeLuminance > valid.border.relativeLuminance)
+
+        // Disabled input reduces swatch and border opacity.
+        let disabled = try #require(try swatchColors(for: "disabled"))
+        #expect(disabled.fill.x == 1 && disabled.fill.y == 0 && disabled.fill.z == 0)
+        #expect(disabled.fill.w == 0.5)
+        #expect(disabled.border.w == 0.5)
+
+        // appearance: none skips painting the native swatch.
+        #expect(try swatchColors(for: "none") == nil)
+        #expect(try #require(boxes["none"]).usesNativeColor == false)
+    }
 }
