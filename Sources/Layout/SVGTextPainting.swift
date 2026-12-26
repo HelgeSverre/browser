@@ -319,9 +319,11 @@ private func decorationPath(
             path.addRect(rect)
             return path
         }
-        var x = rect.minX
-        while x < rect.maxX {
-            let length = min(dash, rect.maxX - x)
+        var offset = 0.0
+        while offset < rect.width {
+            let length = min(dash, rect.width - offset)
+            let x = rect.minX + offset
+            guard x.isFinite, length > 0 else { break }
             let mark = CGRect(x: x, y: top, width: length, height: size)
             if isRound {
                 if length >= size * 0.99 {
@@ -332,7 +334,9 @@ private func decorationPath(
             } else {
                 path.addRect(mark)
             }
-            x += step
+            let next = offset + step
+            guard next > offset else { break }
+            offset = next
         }
 
     case .wavy:

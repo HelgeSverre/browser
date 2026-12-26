@@ -1953,5 +1953,15 @@ struct SVGPaintingTests {
             try renderStyle("wavy", line: "line-through").bytes
                 != renderStyle("solid", line: "line-through").bytes
         )
+
+        // Large coordinates where x + step == x in IEEE-754 Double must terminate cleanly.
+        let farText = try raster(
+            """
+            <text x="4e16" y="26" font-size="22"
+                  style="text-decoration: underline dotted; text-decoration-thickness: 2px">AAAA</text>
+            """,
+            size: box
+        )
+        #expect(farText.bytes.count == Int(box.width) * Int(box.height) * 4)
     }
 }
