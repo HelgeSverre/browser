@@ -2488,6 +2488,89 @@ struct GridTests {
         )
     }
 
+    @Test("margin-trim trims margins of grid items adjacent to container edges")
+    func marginTrimGrid() throws {
+        func render(_ html: String, css: String, width: CGFloat = 300) -> (Node, LayoutResult) {
+            let document = HTMLParser.parse(html)
+            let result = LayoutEngine.render(
+                document,
+                css: "body{margin:0}\(css)",
+                viewport: CGSize(width: width, height: 300)
+            )
+            return (document, result)
+        }
+        func frame(_ id: String, in doc: Node, res: LayoutResult) throws -> CGRect {
+            let node = try #require(doc.descendants.first { $0["id"] == id })
+            return try #require(res.frames[ObjectIdentifier(node)])
+        }
+
+        // 1. 3x3 grid with block + inline trimming: edge items trim only container-adjacent margins;
+        // the interior cell keeps all four margins; intrinsic width reflects trimmed inline margins.
+        let (gridDoc, gridRes) = render(
+            """
+            <main id=g>
+              <div id=tl></div><div id=tc></div><div id=tr></div>
+              <div id=ml></div><div id=mc></div><div id=mr></div>
+              <div id=bl></div><div id=bc></div><div id=br></div>
+            </main>
+            """,
+            css: """
+                #g{display:inline-grid;grid-template-columns:auto auto auto;margin-trim:block inline}
+                div{width:20px;height:10px;margin:4px 6px 8px 10px}
+                """
+        )
+        let gBox = try frame("g", in: gridDoc, res: gridRes)
+        let tl = try frame("tl", in: gridDoc, res: gridRes)
+        let mc = try frame("mc", in: gridDoc, res: gridRes)
+        let br = try frame("br", in: gridDoc, res: gridRes)
+        // Col 0 loses left(10) -> width 20+6=26; Col 1 keeps both -> 10+20+6=36; Col 2 loses right(6) -> 10+20=30.
+        // Row 0 loses top(4) -> 10+8=18; Row 1 keeps both -> 4+10+8=22; Row 2 loses bottom(8) -> 4+10=14.
+        #expect(gBox.width == 92)
+        #expect(gBox.height == 54)
+        #expect(tl.minX - gBox.minX == 0 && tl.minY - gBox.minY == 0)
+        #expect(mc.minX - gBox.minX == 36 && mc.minY - gBox.minY == 22)
+        #expect(br.maxX == gBox.maxX)
+        #expect(br.maxY == gBox.maxY)
+
+        // 2. Explicit placement & spans: spanning item touching start+end trims both; non-edge span trims neither.
+        let (spanDoc, spanRes) = render(
+            "<main id=g><div id=full></div><div id=mid></div><div id=tail></div></main>",
+            css: """
+                #g{display:grid;width:150px;grid-template-columns:50px 50px 50px;margin-trim:block inline}
+                div{height:20px;margin:5px 10px;justify-self:stretch}
+                #full{grid-column:1 / 4;grid-row:1}
+                #mid{grid-column:2 / 3;grid-row:2}
+                #tail{grid-column:2 / 4;grid-row:3}
+                """
+        )
+        #expect(try frame("full", in: spanDoc, res: spanRes) == CGRect(x: 0, y: 0, width: 150, height: 20))
+        #expect(try frame("mid", in: spanDoc, res: spanRes) == CGRect(x: 60, y: 30, width: 30, height: 20))
+        #expect(try frame("tail", in: spanDoc, res: spanRes) == CGRect(x: 60, y: 60, width: 90, height: 20))
+
+        // 3. RTL grid: inline-start trims right of track 0 (rightmost); inline-end trims left of last track.
+        let (rtlDoc, rtlRes) = render(
+            "<main id=g><div id=a></div><div id=b></div></main>",
+            css: """
+                #g{display:grid;direction:rtl;width:100px;grid-template-columns:50px 50px;margin-trim:inline-start}
+                div{width:20px;height:10px;margin:0 12px 0 8px}
+                """
+        )
+        // Track 0 is [50..100] (rightmost): #a loses margin-right(12), starts at right edge -> x = 80.
+        // Track 1 is [0..50] (leftmost): #b keeps margin-right(12) -> x = 50 - 12 - 20 = 18.
+        #expect(try frame("a", in: rtlDoc, res: rtlRes).minX == 80)
+        #expect(try frame("b", in: rtlDoc, res: rtlRes).minX == 18)
+
+        // 4. Auto margins are preserved while non-auto edge margins are trimmed.
+        let (autoDoc, autoRes) = render(
+            "<main id=g><div id=a></div></main>",
+            css: """
+                #g{display:grid;width:100px;height:60px;grid-template-columns:100px;grid-template-rows:60px;margin-trim:block inline}
+                #a{width:30px;height:20px;margin:auto 12px 10px auto}
+                """
+        )
+        #expect(try frame("a", in: autoDoc, res: autoRes) == CGRect(x: 70, y: 40, width: 30, height: 20))
+    }
+
     private func makeEngine() -> Engine {
         Engine(
             viewport: CGSize(width: 400, height: 300),

@@ -72,7 +72,80 @@ extension Engine {
         )
         columnAxis.collapseEmptyTracks(placements, span: \.columns)
         rowAxis.collapseEmptyTracks(placements, span: \.rows)
+        if !isEmpty {
+            trimGridItemMargins(
+                of: box,
+                items: items,
+                placements: placements,
+                columns: columnAxis.tracks,
+                rows: rowAxis.tracks
+            )
+        }
         return (items, placements, columnAxis, rowAxis, columnGap, rowGap)
+    }
+
+    /// CSS Box 4 §3.1 `margin-trim` on a grid container: items whose grid area touches a trimmed
+    /// container edge lose their non-auto margin on that edge. Horizontal writing modes only.
+    private func trimGridItemMargins(
+        of box: Box,
+        items: [Box],
+        placements: [GridPlacement],
+        columns: [GridTrack],
+        rows: [GridTrack]
+    ) {
+        var trim = box.style.marginTrimKind
+        if box.style.writingModeKind.isVertical { trim = [] }
+        guard !trim.isEmpty || box.trimsChildMargins else { return }
+        box.trimsChildMargins = !trim.isEmpty
+        if trim.isEmpty {
+            for child in box.children where !child.trimmedMargins.isEmpty {
+                child.trimmedMargins = []
+                child.preparedState = nil
+            }
+            return
+        }
+        let isRTL = box.directionKind.isRTL
+        let inlineStart: TrimmedEdges = isRTL ? .right : .left
+        let inlineEnd: TrimmedEdges = isRTL ? .left : .right
+        let firstColumn = columns.firstIndex { $0 != .collapsed }
+        let lastColumn = columns.lastIndex { $0 != .collapsed }
+        let firstRow = rows.firstIndex { $0 != .collapsed }
+        let lastRow = rows.lastIndex { $0 != .collapsed }
+
+        var itemEdges: [ObjectIdentifier: TrimmedEdges] = Dictionary(minimumCapacity: items.count)
+        for (item, placement) in zip(items, placements) {
+            var edges: TrimmedEdges = []
+            if let firstColumn, let lastColumn {
+                let colRange = placement.columns.clamped(to: columns.indices)
+                if !colRange.isEmpty {
+                    if trim.contains(.inlineStart), colRange.lowerBound <= firstColumn {
+                        edges.insert(inlineStart)
+                    }
+                    if trim.contains(.inlineEnd), colRange.upperBound - 1 >= lastColumn {
+                        edges.insert(inlineEnd)
+                    }
+                }
+            }
+            if let firstRow, let lastRow {
+                let rowRange = placement.rows.clamped(to: rows.indices)
+                if !rowRange.isEmpty {
+                    if trim.contains(.blockStart), rowRange.lowerBound <= firstRow {
+                        edges.insert(.top)
+                    }
+                    if trim.contains(.blockEnd), rowRange.upperBound - 1 >= lastRow {
+                        edges.insert(.bottom)
+                    }
+                }
+            }
+            itemEdges[ObjectIdentifier(item)] = edges
+        }
+        for child in box.children {
+            let edges = itemEdges[ObjectIdentifier(child)] ?? []
+            if child.trimmedMargins != edges {
+                child.trimmedMargins = edges
+                child.preparedState = nil
+            }
+        }
     }
 
     /// CSS Grid §12.6–7. With indefinite space, flexible columns share the

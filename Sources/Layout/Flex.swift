@@ -17,9 +17,11 @@ extension Engine {
         // A percentage item width depends on the container width we measure
         // under an intrinsic constraint (CSS Sizing §5.2.1).
         let cyclic = percentagesAreAuto || constraint != .available
-        let isColumn = flexDirection(of: box).isColumn
+        let (isColumn, isReverse) = flexDirection(of: box)
         let wrap = box.flexWrapKind
         let wrapsColumn = isColumn && wrap.wraps
+        let containerTrim = flexPhysicalTrimmedEdges(of: box)
+        let hasTrim = !containerTrim.isEmpty
         if wrapsColumn, box.usesPercentageHeight || definiteHeight.value != nil {
             definiteHeight.isUsed = true
         }
@@ -27,14 +29,20 @@ extension Engine {
         // Flexbox §9.9.1.3: a wrapping row can put each item on its own
         // line at min-content, so no inter-item gaps contribute to its width.
         let takeLargest = isColumn || (constraint == .minContent && wrap.wraps)
-        let items = wrapsColumn ? box.flow.sorted { $0.order < $1.order } : box.flow
+        let items =
+            (wrapsColumn || (!isColumn && hasTrim)) ? box.flow.sorted { $0.order < $1.order } : box.flow
+        let mainRunsReversed = isReverse != (!isColumn && box.directionKind.isRTL)
         let stretches = !isColumn && !wrap.wraps
         let alignment = box["align-items"].lowercased()
         let gap = takeLargest ? 0 : box.gap(vertical: false, basis: width)
         var preferred = gap * Double(max(0, items.count - 1))
-        var columns: [(width: Double, mainUsed: Double)] = []
+        var columns: [(items: [(width: Double, left: Double, right: Double)], mainUsed: Double)] = []
         let mainGap = wrapHeight.map { box.gap(vertical: true, basis: $0) } ?? 0
-        for item in items {
+        for (index, item) in items.enumerated() {
+            if !item.trimmedMargins.isEmpty {
+                item.trimmedMargins = []
+                item.preparedState = nil
+            }
             prepare(item, width: width)
             let flex = isColumn ? (grow: 0.0, shrink: 1.0, basis: "") : flexProperties(of: item)
             let intrinsic = isColumn ? nil : intrinsicFlexBasis(flex.basis)
@@ -113,28 +121,62 @@ extension Engine {
                     itemWidth = max(minimum, min(itemWidth, limits.upperBound))
                 }
             }
-            let contribution = itemWidth + item.margin.horizontal
+            let leftMargin = flexMargin(item, isColumn: false, start: true)
+            let rightMargin = flexMargin(item, isColumn: false, start: false)
             if let wrapHeight, wrapHeight > 0 {
                 let mainSize = wrappedColumnItemMainSize(
                     item,
                     width: itemWidth,
                     availableMain: wrapHeight
                 )
-                if let last = columns.last, last.mainUsed + mainGap + mainSize <= wrapHeight {
-                    columns[columns.count - 1] = (
-                        width: max(last.width, contribution),
-                        mainUsed: last.mainUsed + mainGap + mainSize
-                    )
+                let topMargin = flexMargin(item, isColumn: true, start: true)
+                let bottomMargin = flexMargin(item, isColumn: true, start: false)
+                let firstTrim =
+                    isReverse
+                    ? (containerTrim.contains(.bottom) ? bottomMargin : 0)
+                    : (containerTrim.contains(.top) ? topMargin : 0)
+                let lastTrim =
+                    isReverse
+                    ? (containerTrim.contains(.top) ? topMargin : 0)
+                    : (containerTrim.contains(.bottom) ? bottomMargin : 0)
+                if let last = columns.last, last.mainUsed + mainGap + mainSize - lastTrim <= wrapHeight {
+                    columns[columns.count - 1].items.append((itemWidth, leftMargin, rightMargin))
+                    columns[columns.count - 1].mainUsed = last.mainUsed + mainGap + mainSize
                 } else {
-                    columns.append((width: contribution, mainUsed: mainSize))
+                    columns.append(
+                        (items: [(itemWidth, leftMargin, rightMargin)], mainUsed: mainSize - firstTrim)
+                    )
                 }
             } else {
+                let trimLeft: Bool
+                let trimRight: Bool
+                if takeLargest {
+                    trimLeft = containerTrim.contains(.left)
+                    trimRight = containerTrim.contains(.right)
+                } else {
+                    let firstMainIndex = mainRunsReversed ? items.count - 1 : 0
+                    let lastMainIndex = mainRunsReversed ? 0 : items.count - 1
+                    trimLeft = index == firstMainIndex && containerTrim.contains(.left)
+                    trimRight = index == lastMainIndex && containerTrim.contains(.right)
+                }
+                let contribution = itemWidth + (trimLeft ? 0 : leftMargin) + (trimRight ? 0 : rightMargin)
                 preferred = takeLargest ? max(preferred, contribution) : preferred + contribution
             }
         }
         if let wrapHeight, wrapHeight > 0 {
             let columnGap = box.gap(vertical: false, basis: width)
-            return columns.reduce(0) { $0 + $1.width } + columnGap * Double(max(0, columns.count - 1))
+            let firstCross = wrap.isReversed ? columns.count - 1 : 0
+            let lastCross = wrap.isReversed ? 0 : columns.count - 1
+            var total = 0.0
+            for (colIndex, column) in columns.enumerated() {
+                let trimLeft = colIndex == firstCross && containerTrim.contains(.left)
+                let trimRight = colIndex == lastCross && containerTrim.contains(.right)
+                let colWidth = column.items.reduce(0.0) { maximum, entry in
+                    max(maximum, entry.width + (trimLeft ? 0 : entry.left) + (trimRight ? 0 : entry.right))
+                }
+                total += colWidth
+            }
+            return total + columnGap * Double(max(0, columns.count - 1))
         }
         return preferred
     }
@@ -150,6 +192,42 @@ extension Engine {
         let defaultAlignment = box["align-items"].lowercased()
         var items = box.flow.sorted { $0.order < $1.order }.map { FlexItem(box: $0) }
         let wrap = box.flexWrapKind
+        let shouldWrap = mainIsDefinite && wrap.wraps
+        let containerTrim = flexPhysicalTrimmedEdges(of: box)
+        let isRightToLeftRow = !isColumn && box.directionKind.isRTL
+        let mainRunsReversed = isReverse != isRightToLeftRow
+        let mainStartEdge: TrimmedEdges = isColumn ? .top : .left
+        let mainEndEdge: TrimmedEdges = isColumn ? .bottom : .right
+        let crossStartEdge: TrimmedEdges = isColumn ? .left : .top
+        let crossEndEdge: TrimmedEdges = isColumn ? .right : .bottom
+        let preTrimSingleLine = !shouldWrap && !containerTrim.isEmpty && !items.contains(where: \.isCollapsed)
+
+        if !containerTrim.isEmpty || box.trimsChildMargins {
+            box.trimsChildMargins = !containerTrim.isEmpty
+            for child in box.children where !child.trimmedMargins.isEmpty {
+                child.trimmedMargins = []
+                child.preparedState = nil
+            }
+        }
+        if preTrimSingleLine {
+            let firstMainIndex = mainRunsReversed ? items.count - 1 : 0
+            let lastMainIndex = mainRunsReversed ? 0 : items.count - 1
+            for index in items.indices {
+                var edges: TrimmedEdges = []
+                if index == firstMainIndex, containerTrim.contains(mainStartEdge) {
+                    edges.insert(mainStartEdge)
+                }
+                if index == lastMainIndex, containerTrim.contains(mainEndEdge) {
+                    edges.insert(mainEndEdge)
+                }
+                if containerTrim.contains(crossStartEdge) { edges.insert(crossStartEdge) }
+                if containerTrim.contains(crossEndEdge) { edges.insert(crossEndEdge) }
+                if items[index].box.trimmedMargins != edges {
+                    items[index].box.trimmedMargins = edges
+                    items[index].box.preparedState = nil
+                }
+            }
+        }
 
         for index in items.indices {
             items[index].box.isInCollapsedTrack = false
@@ -243,8 +321,25 @@ extension Engine {
             )
         }
 
-        let shouldWrap = mainIsDefinite && wrap.wraps
-        var lines = makeFlexLines(items, availableMain: availableMain, gap: gap, shouldWrap: shouldWrap)
+        var lines = makeFlexLines(
+            items,
+            availableMain: availableMain,
+            gap: gap,
+            shouldWrap: shouldWrap,
+            trimMainStart: !preTrimSingleLine && containerTrim.contains(mainStartEdge),
+            trimMainEnd: !preTrimSingleLine && containerTrim.contains(mainEndEdge),
+            mainRunsReversed: mainRunsReversed
+        )
+        if !preTrimSingleLine, !containerTrim.isEmpty {
+            applyFlexMarginTrim(
+                &lines,
+                containerTrim: containerTrim,
+                isColumn: isColumn,
+                mainRunsReversed: mainRunsReversed,
+                crossReversed: wrap.isReversed,
+                containerWidth: width
+            )
+        }
         // An auto-height column can run out of space at its max-height.
         // Flex within that limit without turning it into a percentage basis.
         var naturalMain =
@@ -289,12 +384,29 @@ extension Engine {
                     mainIsDefinite
                     ? availableMain : max(heightLimits.lowerBound, min(0, heightLimits.upperBound))
             } else {
+                for item in visibleItems where !item.box.trimmedMargins.isEmpty {
+                    item.box.trimmedMargins = []
+                    item.box.preparedState = nil
+                }
                 var visibleLines = makeFlexLines(
                     visibleItems,
                     availableMain: availableMain,
                     gap: gap,
-                    shouldWrap: shouldWrap
+                    shouldWrap: shouldWrap,
+                    trimMainStart: containerTrim.contains(mainStartEdge),
+                    trimMainEnd: containerTrim.contains(mainEndEdge),
+                    mainRunsReversed: mainRunsReversed
                 )
+                if !containerTrim.isEmpty {
+                    applyFlexMarginTrim(
+                        &visibleLines,
+                        containerTrim: containerTrim,
+                        isColumn: isColumn,
+                        mainRunsReversed: mainRunsReversed,
+                        crossReversed: wrap.isReversed,
+                        containerWidth: width
+                    )
+                }
                 naturalMain =
                     mainIsDefinite
                     ? availableMain : visibleLines[0].occupiedMain(gap: gap, using: \.outerHypothetical)
@@ -849,22 +961,106 @@ extension Engine {
         return (max(0, grow), shrink, tokens.dropFirst(2).joined(separator: " "))
     }
 
-    fileprivate func makeFlexLines(_ items: [FlexItem], availableMain: Double, gap: Double, shouldWrap: Bool)
-        -> [FlexLine]
-    {
+    private func flexPhysicalTrimmedEdges(of box: Box) -> TrimmedEdges {
+        guard !box.style.writingModeKind.isVertical else { return [] }
+        let trim = box.style.marginTrimKind
+        guard !trim.isEmpty else { return [] }
+        let rtl = box.style.directionKind.isRTL
+        var edges: TrimmedEdges = []
+        if trim.contains(.blockStart) { edges.insert(.top) }
+        if trim.contains(.blockEnd) { edges.insert(.bottom) }
+        if trim.contains(.inlineStart) { edges.insert(rtl ? .right : .left) }
+        if trim.contains(.inlineEnd) { edges.insert(rtl ? .left : .right) }
+        return edges
+    }
+
+    private func applyFlexMarginTrim(
+        _ lines: inout [FlexLine],
+        containerTrim: TrimmedEdges,
+        isColumn: Bool,
+        mainRunsReversed: Bool,
+        crossReversed: Bool,
+        containerWidth: Double
+    ) {
+        guard !containerTrim.isEmpty, !lines.isEmpty else { return }
+        let mainStartEdge: TrimmedEdges = isColumn ? .top : .left
+        let mainEndEdge: TrimmedEdges = isColumn ? .bottom : .right
+        let crossStartEdge: TrimmedEdges = isColumn ? .left : .top
+        let crossEndEdge: TrimmedEdges = isColumn ? .right : .bottom
+        let firstCrossLine = crossReversed ? lines.count - 1 : 0
+        let lastCrossLine = crossReversed ? 0 : lines.count - 1
+
+        for lineIndex in lines.indices {
+            let count = lines[lineIndex].items.count
+            guard count > 0 else { continue }
+            let trimCrossStart = lineIndex == firstCrossLine && containerTrim.contains(crossStartEdge)
+            let trimCrossEnd = lineIndex == lastCrossLine && containerTrim.contains(crossEndEdge)
+            let firstMainIndex = mainRunsReversed ? count - 1 : 0
+            let lastMainIndex = mainRunsReversed ? 0 : count - 1
+
+            for itemIndex in 0..<count {
+                var item = lines[lineIndex].items[itemIndex]
+                var edges: TrimmedEdges = []
+                if itemIndex == firstMainIndex, containerTrim.contains(mainStartEdge) {
+                    edges.insert(mainStartEdge)
+                    if !item.mainStartAutoMargin { item.mainStartMargin = 0 }
+                }
+                if itemIndex == lastMainIndex, containerTrim.contains(mainEndEdge) {
+                    edges.insert(mainEndEdge)
+                    if !item.mainEndAutoMargin { item.mainEndMargin = 0 }
+                }
+                if trimCrossStart {
+                    edges.insert(crossStartEdge)
+                    if !item.crossStartAutoMargin { item.crossStartMargin = 0 }
+                }
+                if trimCrossEnd {
+                    edges.insert(crossEndEdge)
+                    if !item.crossEndAutoMargin { item.crossEndMargin = 0 }
+                }
+                if item.box.trimmedMargins != edges {
+                    item.box.trimmedMargins = edges
+                    item.box.preparedState = nil
+                    prepare(item.box, width: containerWidth)
+                }
+                lines[lineIndex].items[itemIndex] = item
+            }
+        }
+    }
+
+    fileprivate func makeFlexLines(
+        _ items: [FlexItem],
+        availableMain: Double,
+        gap: Double,
+        shouldWrap: Bool,
+        trimMainStart: Bool = false,
+        trimMainEnd: Bool = false,
+        mainRunsReversed: Bool = false
+    ) -> [FlexLine] {
         guard shouldWrap, availableMain > 0 else { return [FlexLine(items: items)] }
+        func firstTrim(of item: FlexItem) -> Double {
+            if mainRunsReversed { return trimMainEnd ? item.mainEndMargin : 0 }
+            return trimMainStart ? item.mainStartMargin : 0
+        }
+        func lastTrim(of item: FlexItem) -> Double {
+            if mainRunsReversed { return trimMainStart ? item.mainStartMargin : 0 }
+            return trimMainEnd ? item.mainEndMargin : 0
+        }
         var result: [FlexLine] = []
         var current: [FlexItem] = []
         var used = 0.0
         for item in items {
             let required = item.outerHypothetical + (current.isEmpty ? 0 : gap)
-            if !current.isEmpty, used + required > availableMain {
+            if !current.isEmpty, used + required - lastTrim(of: item) > availableMain {
                 result.append(FlexLine(items: current))
                 current = [item]
-                used = item.outerHypothetical
+                used = item.outerHypothetical - firstTrim(of: item)
             } else {
+                if current.isEmpty {
+                    used = item.outerHypothetical - firstTrim(of: item)
+                } else {
+                    used += required
+                }
                 current.append(item)
-                used += required
             }
         }
         if !current.isEmpty || result.isEmpty { result.append(FlexLine(items: current)) }
