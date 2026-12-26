@@ -20,6 +20,7 @@ extension ScriptBridge {
         installBars()
         installExternal()
         installWindowActions()
+        installCloseWatcher()
     }
 
     private func installWindowActions() {
