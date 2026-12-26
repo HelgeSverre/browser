@@ -611,6 +611,9 @@ public final class Page {
         interaction.notifyActivation = { [weak self] input in
             guard let self else { return }
             windowDocument.notifyActivation(input, at: frameClock())
+            if input.triggersActivation {
+                scripts?.notifyCloseWatcherActivation()
+            }
         }
         interaction.requestCloseDialog = { [weak self] dialog in
             try self?.requestCloseDialog(dialog)
@@ -2776,6 +2779,15 @@ public final class Page {
             result = try clientGeometry.withPresentedScroll(scroll) { try interaction.handle(input) }
         } else {
             result = try interaction.handle(input)
+        }
+        if case .key(let key, true) = input.action,
+            key.key == "Escape", !key.isComposing, !key.isRepeat,
+            !key.modifiers.metaKey, !key.modifiers.ctrlKey, !key.modifiers.altKey,
+            !result.canceled, !result.handledKeyboardActivation,
+            let bridge = scripts,
+            try bridge.processCloseWatcherRequest()
+        {
+            result.handledKeyboardActivation = true
         }
         if let direction = input.tabTraversal, !result.canceled, !result.handledKeyboardActivation,
             let layout = clientGeometry?.interactionLayout()
