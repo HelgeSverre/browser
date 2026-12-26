@@ -423,8 +423,7 @@ final class SoftwarePass {
                     let layer = try rasterizeFiltered(commands, in: source, effects: effects)
                     let image = try layer.makeImage()
                     let coverage = try effects.mask.map {
-                        try rasterize($0.clippedCommands, in: source)
-                            .makeImage()
+                        try rasterizeMask($0, in: source)
                     }
                     context.concatenate(affine)
                     context.clip(to: effects.clipShape)
@@ -548,11 +547,33 @@ final class SoftwarePass {
         }
     }
 
+    private func rasterizeMask(_ mask: GroupMask, in bounds: CGRect) throws -> CGImage {
+        guard let layers = mask.layers, !layers.isEmpty else {
+            return try rasterize(mask.clippedCommands, in: bounds).makeImage()
+        }
+        var accumulated = try rasterizeMaskLayer(layers[0], in: bounds)
+        for layer in layers.dropFirst() {
+            let source = try rasterizeMaskLayer(layer, in: bounds)
+            accumulated.compositeMask(source, using: layer.composite)
+        }
+        return try accumulated.makeImage()
+    }
+
+    private func rasterizeMaskLayer(_ layer: GroupMask.Layer, in bounds: CGRect) throws -> Raster {
+        let commands = layer.clippedCommands
+        guard !commands.isEmpty else {
+            return try SoftwareRenderer.bitmap(in: bounds, scale: scale) { _ in }
+        }
+        var raster = try rasterize(commands, in: bounds)
+        if layer.isLuminance { raster.convertToLuminanceMask() }
+        return raster
+    }
+
     /// Applies the mask and the clipping shape before a projective transform resamples the layer.
     private func applyCoverage(of effects: GroupEffects, to layer: inout Raster, in bounds: CGRect) throws {
         guard effects.mask != nil || effects.clipShape != nil else { return }
         let image = try layer.makeImage()
-        let coverage = try effects.mask.map { try rasterize($0.clippedCommands, in: bounds).makeImage() }
+        let coverage = try effects.mask.map { try rasterizeMask($0, in: bounds) }
         layer = try SoftwareRenderer.bitmap(in: bounds, scale: scale) { context in
             context.clip(to: effects.clipShape)
             let area = pixelRect(bounds, scale: 1 / scale)
@@ -617,8 +638,7 @@ final class SoftwarePass {
             let layer = try rasterizeFiltered(plane.commands, in: local, effects: plane.effects)
             let image = try layer.makeImage()
             let coverage = try plane.effects.mask.map {
-                try rasterize($0.clippedCommands, in: local)
-                    .makeImage()
+                try rasterizeMask($0, in: local)
             }
             context.saveGState()
             defer { context.restoreGState() }

@@ -278,6 +278,101 @@ struct CompositingRenderingTests {
         )
     }
 
+    @Test("mask-composite operators combine mask layers bottom-to-top", arguments: renderers)
+    func maskCompositeOperators(metal: Bool) throws {
+        // Two 40x40 masks overlapping in the middle band (x: 10..30):
+        //   Top layer (index 0, S): x in [0, 30]
+        //   Bottom layer (index 1, D): x in [10, 40]
+        // Regions: left (x=5: S=1, D=0), middle (x=20: S=1, D=1), right (x=35: S=0, D=1).
+        func expectCoverage(_ op: String, left: Double, middle: Double, right: Double) throws {
+            let maskCSS = """
+                mask-image: linear-gradient(black, black), linear-gradient(black, black);
+                mask-size: 30px 40px, 30px 40px;
+                mask-position: 0 0, 10px 0;
+                mask-repeat: no-repeat;
+                mask-composite: \(op);
+                """
+            let result = try colors(
+                "<div></div>",
+                css: "div { width:40px; height:40px; background:red; \(maskCSS) }",
+                at: [(5, 20), (20, 20), (35, 20)],
+                metal: metal
+            )
+            for (color, coverage) in zip(result, [left, middle, right]) {
+                let rest = Int((255 * (1 - coverage)).rounded())
+                #expect(isClose(color, [255, rest, rest], within: 3), "\(op): \(color) expected \(coverage)")
+            }
+        }
+        try expectCoverage("add", left: 1, middle: 1, right: 1)
+        // CSS Masking 1 §7.10: subtract is source-out (S * (1 - D)).
+        try expectCoverage("subtract", left: 1, middle: 0, right: 0)
+        try expectCoverage("intersect", left: 0, middle: 1, right: 0)
+        try expectCoverage("exclude", left: 1, middle: 0, right: 1)
+    }
+
+    @Test("mask-mode switches gradient masks between alpha and luminance", arguments: renderers)
+    func maskModeLuminanceAndAlpha(metal: Bool) throws {
+        // An opaque gradient from black (left) to white (right):
+        //   alpha / match-source: full coverage everywhere (alpha = 1).
+        //   luminance: 0 on the left (black), 1 on the right (white), ~0.214 at mid-gray (128).
+        // At pixel centers (0.5/40, 20.5/40, 39.5/40) along linear-gradient(to right, black, white):
+        // sRGB values linearize to (~0.001, ~0.226, ~0.970), so white remainder is (~255, ~197, ~7).
+        func sample(_ mode: String) throws -> [[Int]] {
+            try colors(
+                "<div></div>",
+                css: """
+                    div {
+                      width: 40px; height: 40px; background: red;
+                      mask-image: linear-gradient(to right, black, white);
+                      mask-mode: \(mode);
+                    }
+                    """,
+                at: [(0, 20), (20, 20), (39, 20)],
+                metal: metal
+            )
+        }
+        let alphaColors = try sample("alpha")
+        for color in alphaColors { #expect(isClose(color, [255, 0, 0], within: 3)) }
+        let matchColors = try sample("match-source")
+        for color in matchColors { #expect(isClose(color, [255, 0, 0], within: 3)) }
+        let lumColors = try sample("luminance")
+        #expect(isClose(lumColors[0], [255, 255, 255], within: 3))
+        #expect(isClose(lumColors[1], [255, 197, 197], within: 4))
+        #expect(isClose(lumColors[2], [255, 7, 7], within: 3))
+
+        // Per-layer mask-mode cycled independently with mask-composite:
+        // black top layer (luminance = 0) intersected with opaque white bottom layer (alpha = 1) -> hidden.
+        let combined = try colors(
+            "<div></div>",
+            css: """
+                div {
+                  width: 40px; height: 40px; background: red;
+                  mask-image: linear-gradient(black, black), linear-gradient(white, white);
+                  mask-mode: luminance, alpha;
+                  mask-composite: intersect;
+                }
+                """,
+            at: [(20, 20)],
+            metal: metal
+        )
+        #expect(isClose(combined[0], [255, 255, 255], within: 3))
+
+        // Intersecting `none` (transparent) over an opaque mask yields zero coverage.
+        let noneIntersect = try colors(
+            "<div></div>",
+            css: """
+                div {
+                  width: 40px; height: 40px; background: red;
+                  mask-image: none, linear-gradient(black, black);
+                  mask-composite: intersect;
+                }
+                """,
+            at: [(20, 20)],
+            metal: metal
+        )
+        #expect(isClose(noneIntersect[0], [255, 255, 255], within: 3))
+    }
+
     @Test(
         "Basic shapes clip to their reference box",
         arguments: renderers,

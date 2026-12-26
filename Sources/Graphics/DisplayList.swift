@@ -80,7 +80,10 @@ public struct DisplayList: Sendable {
                     // An animated opacity can rise later without another paint.
                     guard effects.opacity > 0 || effects.opacityEffect != nil else { continue }
                     if let mask = effects.mask {
-                        guard !mask.commands.isEmpty else { continue }
+                        let hasCommands =
+                            !mask.commands.isEmpty
+                            || (mask.layers?.contains { !$0.commands.isEmpty } ?? false)
+                        guard hasCommands else { continue }
                         // A background clipped to text shows the text.
                         visit(
                             mask.commands.filter {
@@ -706,6 +709,13 @@ public struct GroupEffects: Sendable {
             moved.mask?.bounds = mask.bounds.offsetBy(dx: point.x, dy: point.y)
             moved.mask?.clip = mask.clip.offsetBy(dx: point.x, dy: point.y)
             moved.mask?.commands = mask.commands.map { $0.offset(point, snappingFillYTo: scale) }
+            moved.mask?.layers = mask.layers?.map { layer in
+                var shifted = layer
+                shifted.bounds = layer.bounds.offsetBy(dx: point.x, dy: point.y)
+                shifted.clip = layer.clip.offsetBy(dx: point.x, dy: point.y)
+                shifted.commands = layer.commands.map { $0.offset(point, snappingFillYTo: scale) }
+                return shifted
+            }
         }
         moved.clipShape = clipShape?.offset(point)
         moved.backdrop?.area = (backdrop?.area ?? .null).offsetBy(dx: point.x, dy: point.y)
@@ -755,19 +765,66 @@ package struct BackdropFilter: Sendable {
     }
 }
 
+/// Compositing operator between mask layers (CSS Masking 1 §7.10).
+package enum MaskComposite: Sendable, Equatable {
+    case add
+    case subtract
+    case intersect
+    case exclude
+}
+
 /// Alpha coverage painted by commands in the group's local CSS coordinates.
 package struct GroupMask: Sendable {
+    package struct Layer: Sendable {
+        package var commands: [DrawCommand]
+        package var bounds: CGRect
+        package var clip: CGRect
+        package var isLuminance: Bool
+        package var composite: MaskComposite
+
+        package init(
+            commands: [DrawCommand],
+            bounds: CGRect,
+            clip: CGRect,
+            isLuminance: Bool = false,
+            composite: MaskComposite = .add
+        ) {
+            self.commands = commands
+            self.bounds = bounds
+            self.clip = clip
+            self.isLuminance = isLuminance
+            self.composite = composite
+        }
+
+        package var clippedCommands: [DrawCommand] {
+            clip.isNull || clip.isEmpty || commands.isEmpty
+                ? []
+                : [.clip(clip, radii: .zero)] + commands + [.restore]
+        }
+    }
+
     package var commands: [DrawCommand]
     package var bounds: CGRect
     package var clip: CGRect
     /// The inline fragment whose text supplies the commands once its lines are complete.
     package var fragment: Int?
+    /// Per-layer mask entries in bottom-to-top compositing order. When non-nil,
+    /// rendering rasterizes each layer separately, applies luminance conversion
+    /// when requested, and composites them using each layer's operator.
+    package var layers: [Layer]?
 
-    package init(commands: [DrawCommand], bounds: CGRect, clip: CGRect, fragment: Int? = nil) {
+    package init(
+        commands: [DrawCommand],
+        bounds: CGRect,
+        clip: CGRect,
+        fragment: Int? = nil,
+        layers: [Layer]? = nil
+    ) {
         self.commands = commands
         self.bounds = bounds
         self.clip = clip
         self.fragment = fragment
+        self.layers = layers
     }
 
     package var clippedCommands: [DrawCommand] { [.clip(clip, radii: .zero)] + commands + [.restore] }

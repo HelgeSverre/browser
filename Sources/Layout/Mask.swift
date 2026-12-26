@@ -40,6 +40,15 @@ private func maskFragmentReference(in layer: String) -> String? {
     return body.hasPrefix("#") && body.count > 1 ? body : nil
 }
 
+private func maskComposite(in value: String) -> MaskComposite {
+    switch value.lowercased() {
+    case "subtract": return .subtract
+    case "intersect": return .intersect
+    case "exclude": return .exclude
+    default: return .add
+    }
+}
+
 extension Engine {
     /// Adds the mask layers of the box to the effects of its group. Returns nil if the mask hides the
     /// entire group.
@@ -57,98 +66,174 @@ extension Engine {
         let positionsX = BackgroundValues(box["-webkit-mask-position-x"], initial: "0%")
         let positionsY = BackgroundValues(box["-webkit-mask-position-y"], initial: "0%")
         let repeats = BackgroundValues(box["mask-repeat"], initial: "repeat")
+        let composites = BackgroundValues(box["mask-composite"], initial: "add")
+        let modes = BackgroundValues(box["mask-mode"], initial: "match-source")
         let areas = box.maskAreas(in: rect)
         guard !areas.isEmpty else { return effects }
 
-        var painted: [(command: DrawCommand, bounds: CGRect, clip: CGRect)] = []
-        for (index, area) in layers.indices.reversed().flatMap({ index in areas.map { (index, $0) } }) {
+        let usesNonAdditiveComposite =
+            layers.count > 1
+            && layers.indices.dropFirst().contains { maskComposite(in: composites[$0 - 1]) != .add }
+
+        var layerEntries: [GroupMask.Layer] = []
+        for index in layers.indices.reversed() {
             let layer = layers[index]
-            let clip = space.snapped(box.backgroundBox(clips[index], in: area.whole))
-                .intersection(space.snapped(area.fragment))
-            let origin = space.snapped(box.backgroundBox(origins[index], in: area.whole))
-            if let ref = maskFragmentReference(in: layer) {
-                guard let maskElement = svgFragmentElement(ref, tag: "mask", from: box.node) else {
+            let composite = maskComposite(in: composites[index])
+            let mode = modes[index].lowercased()
+            let isSVGMask = maskFragmentReference(in: layer) != nil
+            // SVGRenderer.rasterizeMask already converts SVG <mask> bitmaps to luminance
+            // alpha when needed, so do not apply luminance conversion a second time.
+            let isLuminance = !isSVGMask && mode == "luminance"
+
+            var fragments: [(command: DrawCommand, bounds: CGRect, clip: CGRect)] = []
+            for area in areas {
+                let clip = space.snapped(box.backgroundBox(clips[index], in: area.whole))
+                    .intersection(space.snapped(area.fragment))
+                let origin = space.snapped(box.backgroundBox(origins[index], in: area.whole))
+                if let ref = maskFragmentReference(in: layer) {
+                    guard let maskElement = svgFragmentElement(ref, tag: "mask", from: box.node) else {
+                        continue
+                    }
+                    let usesAlphaMode: Bool? =
+                        mode == "alpha" ? true : (mode == "luminance" ? false : nil)
+                    guard
+                        let raster = SVGRenderer.rasterizeMask(
+                            maskElement,
+                            box: box,
+                            area: origin,
+                            clip: clip,
+                            engine: self,
+                            scale: scale,
+                            usesAlphaMode: usesAlphaMode
+                        )
+                    else { continue }
+                    fragments.append((.image(raster.bitmap, raster.rect), raster.rect, clip))
                     continue
                 }
-                let maskModes = BackgroundValues(box["mask-mode"], initial: "match-source")
-                let mode = maskModes[index].lowercased()
-                let usesAlphaMode: Bool? = mode == "alpha" ? true : (mode == "luminance" ? false : nil)
+                let resolved = resolveImageLayer(layer, box: box, images: images, scale: scale)
+                if case .empty? = resolved { continue }
+                let source: DecodedImage? =
+                    if case .image(let image)? = resolved { image } else { nil }
+                let gradientLayer: String =
+                    if case .gradient(let gradient)? = resolved { gradient } else { layer }
+                // A layer without an image, such as one that failed to load, is transparent black.
                 guard
-                    let raster = SVGRenderer.rasterizeMask(
-                        maskElement,
+                    let geometry = BackgroundGeometry(
                         box: box,
                         area: origin,
-                        clip: clip,
-                        engine: self,
+                        visible: clip,
+                        intrinsic: source?.tileSize(in: origin.size),
                         scale: scale,
-                        usesAlphaMode: usesAlphaMode
+                        size: sizes[index],
+                        positionX: positionsX[index],
+                        positionY: positionsY[index],
+                        repeatValue: repeats[index]
                     )
                 else { continue }
-                painted.append((.image(raster.bitmap, raster.rect), raster.rect, clip))
+                let command: DrawCommand
+                if let source {
+                    if let recording, source.rasterize != nil {
+                        if effects.transformEffect != nil {
+                            recording.supported = false
+                        } else if recording.shouldDeferImage(
+                            in: effects.transform.projectedBounds(of: clip) ?? clip
+                        ) {
+                            // The mask clips the entire group, including overflowing children.
+                            return nil
+                        }
+                    }
+                    let image = source.bitmap(for: geometry.pattern.size, scale: scale)
+                    command =
+                        repeats[index] == "no-repeat"
+                        ? .image(image, geometry.bounds)
+                        : .tile(image, geometry.bounds, pattern: geometry.pattern)
+                } else if let gradient = Gradient(gradientLayer, box: box, geometry: geometry) {
+                    command = .gradient(gradient, geometry.bounds)
+                } else if layer == "none" || !cssImageResourceURLs(in: layer).isEmpty {
+                    continue
+                } else {
+                    // A gradient with unsupported syntax must not hide the box.
+                    return effects
+                }
+                fragments.append((command, geometry.bounds, clip))
+            }
+
+            if fragments.isEmpty {
+                if usesNonAdditiveComposite {
+                    layerEntries.append(
+                        GroupMask.Layer(
+                            commands: [],
+                            bounds: .null,
+                            clip: .null,
+                            isLuminance: false,
+                            composite: composite
+                        )
+                    )
+                }
                 continue
             }
-            let resolved = resolveImageLayer(layer, box: box, images: images, scale: scale)
-            if case .empty? = resolved { continue }
-            let source: DecodedImage? =
-                if case .image(let image)? = resolved { image } else { nil }
-            let gradientLayer: String =
-                if case .gradient(let gradient)? = resolved { gradient } else { layer }
-            // A layer without an image, such as one that failed to load, is transparent black.
-            guard
-                let geometry = BackgroundGeometry(
-                    box: box,
-                    area: origin,
-                    visible: clip,
-                    intrinsic: source?.tileSize(in: origin.size),
-                    scale: scale,
-                    size: sizes[index],
-                    positionX: positionsX[index],
-                    positionY: positionsY[index],
-                    repeatValue: repeats[index]
+
+            if fragments.count == 1 {
+                let single = fragments[0]
+                layerEntries.append(
+                    GroupMask.Layer(
+                        commands: [single.command],
+                        bounds: single.bounds,
+                        clip: single.clip,
+                        isLuminance: isLuminance,
+                        composite: composite
+                    )
                 )
-            else { continue }
-            let command: DrawCommand
-            if let source {
-                if let recording, source.rasterize != nil {
-                    if effects.transformEffect != nil {
-                        recording.supported = false
-                    } else if recording.shouldDeferImage(
-                        in: effects.transform.projectedBounds(of: clip) ?? clip
-                    ) {
-                        // The mask clips the entire group, including overflowing children.
-                        return nil
-                    }
-                }
-                let image = source.bitmap(for: geometry.pattern.size, scale: scale)
-                command =
-                    repeats[index] == "no-repeat"
-                    ? .image(image, geometry.bounds)
-                    : .tile(image, geometry.bounds, pattern: geometry.pattern)
-            } else if let gradient = Gradient(gradientLayer, box: box, geometry: geometry) {
-                command = .gradient(gradient, geometry.bounds)
-            } else if layer == "none" || !cssImageResourceURLs(in: layer).isEmpty {
-                continue
             } else {
-                // A gradient with unsupported syntax must not hide the box.
+                var commands: [DrawCommand] = []
+                var bounds = CGRect.null
+                for fragment in fragments {
+                    commands.append(fragment.command, bounds: fragment.bounds, clippedTo: fragment.clip)
+                    bounds = bounds.union(fragment.bounds.intersection(fragment.clip))
+                }
+                layerEntries.append(
+                    GroupMask.Layer(
+                        commands: commands,
+                        bounds: bounds,
+                        clip: bounds,
+                        isLuminance: isLuminance,
+                        composite: composite
+                    )
+                )
+            }
+        }
+
+        let hasAnyNonEmpty = layerEntries.contains { !$0.commands.isEmpty }
+        guard hasAnyNonEmpty else { return nil }
+        var effects = effects
+        let needsPerLayerCompositing =
+            layerEntries.contains(where: \.isLuminance)
+            || layerEntries.dropFirst().contains { $0.composite != .add }
+        if !needsPerLayerCompositing {
+            if layerEntries.count == 1, let single = layerEntries.first {
+                effects.mask = GroupMask(commands: single.commands, bounds: single.bounds, clip: single.clip)
                 return effects
             }
-            painted.append((command, geometry.bounds, clip))
-        }
-        guard let first = painted.first else { return nil }
-        var effects = effects
-        if painted.count == 1 {
-            effects.mask = GroupMask(commands: [first.command], bounds: first.bounds, clip: first.clip)
+            // CSS Masking 1 §7.9. Additive alpha layers share one command list.
+            var commands: [DrawCommand] = []
+            var bounds = CGRect.null
+            for entry in layerEntries {
+                for command in entry.commands {
+                    commands.append(command, bounds: entry.bounds, clippedTo: entry.clip)
+                }
+                bounds = bounds.union(entry.bounds.intersection(entry.clip))
+            }
+            guard !bounds.isEmpty else { return nil }
+            effects.mask = GroupMask(commands: commands, bounds: bounds, clip: bounds)
             return effects
         }
-        // CSS Masking 1 §7.9. The layers add up, each within its own clipping area.
-        var commands: [DrawCommand] = []
+
         var bounds = CGRect.null
-        for layer in painted {
-            commands.append(layer.command, bounds: layer.bounds, clippedTo: layer.clip)
-            bounds = bounds.union(layer.bounds.intersection(layer.clip))
+        for entry in layerEntries where !entry.commands.isEmpty {
+            bounds = bounds.union(entry.bounds.intersection(entry.clip))
         }
         guard !bounds.isEmpty else { return nil }
-        effects.mask = GroupMask(commands: commands, bounds: bounds, clip: bounds)
+        effects.mask = GroupMask(commands: [], bounds: bounds, clip: bounds, layers: layerEntries)
         return effects
     }
 }
