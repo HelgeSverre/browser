@@ -133,6 +133,11 @@ extension CSSParser {
             if expandPendingOrWide(longhands: listStyleLonghands) { return }
             guard let values = listStyleValues(value) else { return }
             output.append(contentsOf: zip(listStyleLonghands, values).map(declaration))
+        case "marker":
+            let longhands = ["marker-start", "marker-mid", "marker-end"]
+            if expandPendingOrWide(longhands: longhands) { return }
+            guard let normalized = CSSPropertyValue.normalizedSVG(value, for: "marker") else { return }
+            for longhand in longhands { output.append(declaration(longhand, normalized)) }
         case "outline":
             if expandPendingOrWide(longhands: ["outline-width", "outline-style", "outline-color"]) { return }
             output.append(contentsOf: outline(values: splitWhitespace(value), make: declaration))

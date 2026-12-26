@@ -16,8 +16,12 @@ struct SVGRenderer {
         fileprivate var servers: [ObjectIdentifier: SVGPaintServer?] = [:]
         /// The patterns whose contents are being painted.
         fileprivate var patterns: [Node] = []
+        /// The markers whose contents are being painted, preventing reference cycles.
+        fileprivate var markers: [Node] = []
         /// The masks whose contents are being rasterized, preventing reference cycles.
         fileprivate var masks: Set<ObjectIdentifier> = []
+        /// The resolved fill and stroke brushes of the element currently painting a marker.
+        fileprivate var contextPaint: (fill: SVGBrush, stroke: SVGBrush)?
 
         init(currentColor: Color) { self.currentColor = currentColor }
     }
@@ -320,10 +324,11 @@ struct SVGRenderer {
         guard isVisible(style) else { return }
         // Only a dash pattern depends on where the outline starts.
         let isDashed = (style["stroke-dasharray"] ?? "none") != "none"
+        let lengths = lengths(style)
         let path =
             isDashed
-            ? SVGImage.measurablePath(for: node, style: style, lengths: lengths(style))
-            : SVGImage.path(for: node, style: style, lengths: lengths(style))
+            ? SVGImage.measurablePath(for: node, style: style, lengths: lengths)
+            : SVGImage.path(for: node, style: style, lengths: lengths)
         guard let path, !path.isEmpty else { return }
         let bounds = path.boundingBoxOfPath
         // SVG 2 §10. A zero dimension disables the rendering of these shapes, including a stroke.
@@ -334,19 +339,101 @@ struct SVGRenderer {
             fill(path, style: style, bounds: bounds)
         } stroke: {
             stroke(path, of: node, style: style, bounds: bounds)
+        } markers: {
+            drawMarkers(on: path, of: node, style: style, bounds: bounds, lengths: lengths)
         }
     }
 
-    /// SVG 2 §13.8. The stroke covers the fill unless `paint-order` puts it first.
-    func paint(_ style: ComputedStyle, fill: () -> Void, stroke: () -> Void) {
-        let order = splitWhitespace(style["paint-order"] ?? "")
-        let strokesFirst = order.firstIndex(of: "stroke").map { $0 < order.firstIndex(of: "fill") ?? .max }
-        if strokesFirst == true {
-            stroke()
-            fill()
-        } else {
-            fill()
-            stroke()
+    /// SVG 2 §13.8. Layers paint in `fill stroke markers` order unless `paint-order` reorders them.
+    func paint(
+        _ style: ComputedStyle,
+        fill: () -> Void,
+        stroke: () -> Void,
+        markers: () -> Void = {}
+    ) {
+        let defaults = ["fill", "stroke", "markers"]
+        let specified = splitWhitespace(style["paint-order"] ?? "").filter(defaults.contains)
+        let order = specified + defaults.filter { !specified.contains($0) }
+        for layer in order {
+            switch layer {
+            case "fill": fill()
+            case "stroke": stroke()
+            case "markers": markers()
+            default: break
+            }
+        }
+    }
+
+    private func marker(for property: String, style: ComputedStyle) -> SVGMarker? {
+        guard let reference = SVGMarker.reference(from: style[property]),
+            let element = fragment.element(reference)
+        else { return nil }
+        return SVGMarker(element, in: fragment)
+    }
+
+    private func drawMarkers(
+        on path: CGPath,
+        of node: Node,
+        style: ComputedStyle,
+        bounds: CGRect,
+        lengths: SVGLengthContext
+    ) {
+        guard stack.hasSpace, SVGMarker.markableShapes.contains(node.tag) else { return }
+        let startMarker = marker(for: "marker-start", style: style)
+        let midMarker = marker(for: "marker-mid", style: style)
+        let endMarker = marker(for: "marker-end", style: style)
+        guard startMarker != nil || midMarker != nil || endMarker != nil else { return }
+        let vertices = SVGMarker.vertices(of: path)
+        guard !vertices.isEmpty else { return }
+
+        let strokeWidth = style["stroke-width"].flatMap { svgUserUnits($0) ?? lengths.value($0, .other) } ?? 1
+        let hostFill = brush("fill", style: style, bounds: bounds)
+        let hostStroke = brush("stroke", style: style, bounds: bounds)
+        let previousContextPaint = resources.contextPaint
+        resources.contextPaint = (fill: hostFill, stroke: hostStroke)
+        defer { resources.contextPaint = previousContextPaint }
+
+        for vertex in vertices {
+            let marker: SVGMarker?
+            switch vertex.position {
+            case .start: marker = startMarker
+            case .mid: marker = midMarker
+            case .end: marker = endMarker
+            }
+            guard let marker,
+                !resources.markers.contains(where: { $0 === marker.element }),
+                let placement = marker.placement(at: vertex, strokeWidth: strokeWidth)
+            else { continue }
+            draw(marker, placement: placement)
+        }
+    }
+
+    private func draw(_ marker: SVGMarker, placement: CGAffineTransform) {
+        context.saveGState()
+        defer { context.restoreGState() }
+        context.concatenate(placement)
+        if marker.clipsOverflow {
+            context.clip(to: CGRect(origin: .zero, size: marker.size))
+        }
+        if !marker.contentsTransform.isIdentity {
+            context.concatenate(marker.contentsTransform)
+        }
+        resources.markers.append(marker.element)
+        defer { resources.markers.removeLast() }
+        let renderer = SVGRenderer(
+            context: context,
+            resources: resources,
+            host: host,
+            fragment: SVGBounds(
+                marker.element,
+                style: marker.style,
+                size: marker.contentViewport,
+                in: fragment
+            ),
+            viewport: marker.contentViewport
+        )
+        renderer.composite(svgOpacity(marker.style["opacity"])) {
+            renderer.drawChildren(of: marker.element, style: marker.style)
         }
     }
 
@@ -424,6 +511,8 @@ struct SVGRenderer {
         case .dependentColor(let text):
             let ink = style["color"].flatMap(parseColor) ?? resources.currentColor
             return .color(parseColor(text, currentColor: ink) ?? ink)
+        case .contextFill: return resources.contextPaint?.fill ?? .none
+        case .contextStroke: return resources.contextPaint?.stroke ?? .none
         default: return .none
         }
     }
