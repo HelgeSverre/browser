@@ -6,7 +6,8 @@ import Graphics
 
 /// Resolved styling for a form control internal pseudo-element such as
 /// `::-webkit-slider-thumb`, `::-webkit-slider-runnable-track`,
-/// `::-webkit-progress-bar`, `::-webkit-progress-value`, or `::file-selector-button`.
+/// `::-webkit-progress-bar`, `::-webkit-progress-value`, `::-webkit-meter-bar`,
+/// `::-webkit-meter-*-value`, or `::file-selector-button`.
 struct FormPartStyle {
     let style: ComputedStyle
     let lengths: CSSLength
@@ -384,8 +385,8 @@ extension Box {
         node.namespace == .html && node.tag == "input" && node.inputType == "file"
     }
 
-    var usesNativeMeter: Bool {
-        node.namespace == .html && node.tag == "meter" && usesNativeAppearance
+    var isMeterElement: Bool {
+        node.namespace == .html && node.tag == "meter"
     }
 
     var nativeControlSize: CGSize? {
@@ -476,6 +477,59 @@ extension Box {
         let native = usesNativeAppearance
         guard native || barStyle != nil || valueStyle != nil else { return }
         guard let track = barTrack(in: bounds) else { return }
+        let bar: CGRect?
+        if let rawValue = node["value"] {
+            // HTML §4.10.13: max defaults to 1 (when missing/invalid/<=0); value defaults to 0.
+            let parsedMax = htmlFloat(node["max"])
+            let maximum = parsedMax.flatMap { $0 > 0 ? $0 : nil } ?? 1
+            let value = min(maximum, max(0, htmlFloat(rawValue) ?? 0))
+            bar = valueBar(in: track, fraction: value / maximum)
+        } else {
+            // Indeterminate <progress>: deterministic accent segment inside the track.
+            let width = track.width * 0.3
+            bar = CGRect(
+                x: track.minX + (track.width - width) / 2,
+                y: track.minY,
+                width: width,
+                height: track.height
+            )
+        }
+        paintBarParts(
+            track: track,
+            bar: bar,
+            valueFill: controlAccent,
+            barStyle: barStyle,
+            valueStyle: valueStyle,
+            viewport: viewport,
+            scale: scale,
+            commands: &commands
+        )
+    }
+
+    /// The part of a `<progress>` or `<meter>` track that its value covers, from the inline start.
+    private func valueBar(in track: CGRect, fraction: Double) -> CGRect? {
+        guard fraction > 0 else { return nil }
+        let width = track.width * fraction
+        return CGRect(
+            x: directionKind.isRTL ? track.maxX - width : track.minX,
+            y: track.minY,
+            width: width,
+            height: track.height
+        )
+    }
+
+    /// Paints the `::-webkit-progress-bar` or `::-webkit-meter-bar` track and the value part over it.
+    private func paintBarParts(
+        track: CGRect,
+        bar: CGRect?,
+        valueFill: Color,
+        barStyle: FormPartStyle?,
+        valueStyle: FormPartStyle?,
+        viewport: CGRect,
+        scale: Double,
+        commands: inout [DrawCommand]
+    ) {
+        let native = usesNativeAppearance
         let radius = track.height / 2
         let defaultTrackRadii = CornerRadii(radius).fitted(to: track.size)
         let barStart = commands.count
@@ -496,43 +550,13 @@ extension Box {
             commands.append(.fill(track, trackColor, radius: radius))
         }
 
-        let accent = controlAccent
-        let bar: CGRect?
-        if let rawValue = node["value"] {
-            // HTML §4.10.13: max defaults to 1 (when missing/invalid/<=0); value defaults to 0.
-            let parsedMax = htmlFloat(node["max"])
-            let maximum = parsedMax.flatMap { $0 > 0 ? $0 : nil } ?? 1
-            let value = min(maximum, max(0, htmlFloat(rawValue) ?? 0))
-            let fraction = value / maximum
-            if fraction > 0 {
-                let width = track.width * fraction
-                let rightToLeft = directionKind.isRTL
-                bar = CGRect(
-                    x: rightToLeft ? track.maxX - width : track.minX,
-                    y: track.minY,
-                    width: width,
-                    height: track.height
-                )
-            } else {
-                bar = nil
-            }
-        } else {
-            // Indeterminate <progress>: deterministic accent segment inside the track.
-            let width = track.width * 0.3
-            bar = CGRect(
-                x: track.minX + (track.width - width) / 2,
-                y: track.minY,
-                width: width,
-                height: track.height
-            )
-        }
         guard let bar else { return }
         let valueStart = commands.count
         if let valueStyle {
             let defaultValueRadii = CornerRadii(min(radius, bar.width / 2)).fitted(to: bar.size)
             _ = valueStyle.paintBox(
                 in: bar,
-                defaultFill: native ? accent : nil,
+                defaultFill: native ? valueFill : nil,
                 defaultRadii: defaultValueRadii,
                 viewport: viewport,
                 scale: scale,
@@ -542,7 +566,7 @@ extension Box {
                 commands.isolate(GroupEffects(opacity: valueStyle.opacity), from: valueStart)
             }
         } else if native {
-            commands.append(.fill(bar, accent, radius: min(radius, bar.width / 2)))
+            commands.append(.fill(bar, valueFill, radius: min(radius, bar.width / 2)))
         }
     }
 
@@ -696,13 +720,26 @@ extension Box {
         return max(0, width + extra)
     }
 
-    func paintMeter(in bounds: CGRect, commands: inout [DrawCommand]) {
+    /// The pseudo-element that styles the value part, which depends on where the value lies.
+    var meterValuePseudoElement: String {
+        switch MeterState(node: node).region {
+        case .optimum: "-webkit-meter-optimum-value"
+        case .suboptimum: "-webkit-meter-suboptimum-value"
+        case .evenLessGood: "-webkit-meter-even-less-good-value"
+        }
+    }
+
+    func paintMeter(
+        in bounds: CGRect,
+        barStyle: FormPartStyle? = nil,
+        valueStyle: FormPartStyle? = nil,
+        viewport: CGRect = .null,
+        scale: Double = 1,
+        commands: inout [DrawCommand]
+    ) {
+        guard usesNativeAppearance || barStyle != nil || valueStyle != nil else { return }
         guard let track = barTrack(in: bounds) else { return }
-        let radius = track.height / 2
-        let trackColor = usesDarkControlScheme ? Color(0.28, 0.28, 0.28, 1) : Color(0.87, 0.87, 0.87, 1)
-        commands.append(.fill(track, trackColor, radius: radius))
         let meter = MeterState(node: node)
-        guard meter.fraction > 0 else { return }
         let ink =
             explicitControlAccent
             ?? {
@@ -712,15 +749,16 @@ extension Box {
                 case .evenLessGood: Color(0.88, 0.24, 0.22, 1)
                 }
             }()
-        let width = track.width * meter.fraction
-        let rightToLeft = directionKind.isRTL
-        let bar = CGRect(
-            x: rightToLeft ? track.maxX - width : track.minX,
-            y: track.minY,
-            width: width,
-            height: track.height
+        paintBarParts(
+            track: track,
+            bar: valueBar(in: track, fraction: meter.fraction),
+            valueFill: ink,
+            barStyle: barStyle,
+            valueStyle: valueStyle,
+            viewport: viewport,
+            scale: scale,
+            commands: &commands
         )
-        commands.append(.fill(bar, ink, radius: min(radius, width / 2)))
     }
 
     private func barTrack(in bounds: CGRect) -> CGRect? {

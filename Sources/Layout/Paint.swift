@@ -1573,8 +1573,31 @@ final class PaintPass {
                 commands: &result.displayList.commands
             )
         }
-        if box.usesNativeMeter, !target.isHidden, target.bounds.intersects(target.viewport) {
-            box.paintMeter(in: target.space.snapped(target.content), commands: &result.displayList.commands)
+        if box.isMeterElement, !target.isHidden, target.bounds.intersects(target.viewport) {
+            let barStyle = FormPartStyle(
+                box: box,
+                pseudoElement: "-webkit-meter-bar",
+                sheet: engine.sheet,
+                viewport: engine.viewport,
+                fonts: engine.fonts,
+                scale: scale
+            )
+            let valueStyle = FormPartStyle(
+                box: box,
+                pseudoElement: box.meterValuePseudoElement,
+                sheet: engine.sheet,
+                viewport: engine.viewport,
+                fonts: engine.fonts,
+                scale: scale
+            )
+            box.paintMeter(
+                in: target.space.snapped(target.content),
+                barStyle: barStyle,
+                valueStyle: valueStyle,
+                viewport: target.viewport,
+                scale: scale,
+                commands: &result.displayList.commands
+            )
         }
         if box.usesNativeColor, !target.isHidden, target.bounds.intersects(target.viewport) {
             box.paintColorInput(
