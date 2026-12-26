@@ -39,6 +39,41 @@ extension Box {
     var scrollSnapAlign: ScrollSnapAlign { ScrollSnapAlign(self["scroll-snap-align"]) }
     var scrollSnapStop: ScrollSnapStop { ScrollSnapStop(self["scroll-snap-stop"]) }
 
+    /// CSS UI 4 §3.1. Resolved physical resize axes for eligible boxes.
+    /// `<textarea>` defaults to `both` when `resize` is unset and remains eligible
+    /// even with `overflow: visible`; other elements require non-visible overflow.
+    var resizeAxes: ResizeAxes {
+        guard !isGenerated else { return .none }
+        let isTextarea = node.tag.lowercased() == "textarea"
+        if !isTextarea {
+            guard !node.isTextEntryControl else { return .none }
+            let overflowX = self["overflow-x"].lowercased()
+            let overflowY = self["overflow-y"].lowercased()
+            let xNonVisible = !overflowX.isEmpty && overflowX != "visible"
+            let yNonVisible = !overflowY.isEmpty && overflowY != "visible"
+            guard xNonVisible || yNonVisible else { return .none }
+        }
+        let raw = self["resize"]
+        let effective = raw.isEmpty && isTextarea ? "both" : raw
+        return ResizeAxes.parse(effective, writingMode: self["writing-mode"])
+    }
+
+    var allowsResize: Bool { !resizeAxes.isEmpty }
+
+    func allowsResize(horizontal: Bool, vertical: Bool) -> Bool {
+        let axes = resizeAxes
+        return (!horizontal || axes.horizontal) && (!vertical || axes.vertical)
+    }
+
+    var resizeCorner: ResizeCorner {
+        self["direction"].lowercased() == "rtl" ? .bottomLeft : .bottomRight
+    }
+
+    func resizeHandleRect(in borderRect: CGRect) -> CGRect? {
+        guard allowsResize else { return nil }
+        return ResizeHandle.gripRect(in: borderRect, border: border, corner: resizeCorner)
+    }
+
     /// The box of an element, and whether scrolling the viewport leaves it in place.
     fileprivate func descendant(for id: ObjectIdentifier) -> (box: Box, isFixed: Bool)? {
         var pending = [(box: self, isFixed: false)]
@@ -63,6 +98,19 @@ extension ClientBox {
         guard let scrollContainer, let border = layoutRects.first else { return nil }
         let origin = CGPoint(x: border.minX + borderOffset.x, y: border.minY + borderOffset.y)
         return CGRect(origin: origin, size: size).inset(by: scrollContainer.scrollPadding(in: size))
+    }
+
+    package var allowsResize: Bool {
+        (scrollContainer ?? control)?.allowsResize ?? false
+    }
+
+    package func allowsResize(horizontal: Bool, vertical: Bool) -> Bool {
+        (scrollContainer ?? control)?.allowsResize(horizontal: horizontal, vertical: vertical) ?? false
+    }
+
+    package var resizeHandleRect: CGRect? {
+        guard let box = scrollContainer ?? control, let border = layoutRects.first else { return nil }
+        return box.resizeHandleRect(in: border)
     }
 }
 
@@ -272,6 +320,114 @@ extension LayoutEngine {
             portSize: viewportSize.height,
             strictness: snapType.strictness
         )
+    }
+
+    package func node(for id: ObjectIdentifier) -> Node? {
+        root.descendant(for: id)?.box.node
+    }
+
+    /// Collect all visible, interactive CSS `resize` handles in viewport CSS coordinates,
+    /// in paint order (last entry is topmost).
+    package func resizeHandles(
+        in viewportSize: CGSize? = nil,
+        scroll: Double = 0
+    ) -> [ResizeHandleTarget] {
+        var handles: [ResizeHandleTarget] = []
+        let activeViewport = viewportSize ?? engine.viewport
+        let viewportBounds = CGRect(origin: .zero, size: activeViewport)
+        func visit(
+            _ box: Box,
+            origin: CGPoint,
+            parentSize: CGSize,
+            parentHasDefiniteHeight: Bool,
+            clip: CGRect,
+            isFixed: Bool,
+            visibility: String,
+            pointerEvents: String
+        ) {
+            let ownVisibility = box["visibility"].isEmpty ? visibility : box["visibility"].lowercased()
+            let ownPointerEvents =
+                box["pointer-events"].isEmpty ? pointerEvents : box["pointer-events"].lowercased()
+            if Box.isVisibilityHidden(ownVisibility) && box.isCollapsedTrack || box.isInCollapsedTrack {
+                return
+            }
+            let effectiveFixed = isFixed || box.isViewportFixed || box.isTopLayer
+            let frameOrigin = box.isViewportFixed ? CGPoint.zero : origin
+            let frame = box.positionedFrame(at: frameOrigin, parentSize: parentSize)
+            if !box.isGenerated, !Box.isVisibilityHidden(ownVisibility), ownPointerEvents != "none",
+                box.allowsResize,
+                let rawGrip = box.resizeHandleRect(in: frame)
+            {
+                let clippedGrip = rawGrip.intersection(clip)
+                if !clippedGrip.isNull && !clippedGrip.isEmpty {
+                    let axes = box.resizeAxes
+                    let corner = box.resizeCorner
+                    let wLimits = box.widthLimits(in: parentSize.width)
+                    let hLimits = box.heightLimits(in: parentHasDefiniteHeight ? parentSize.height : nil)
+                    handles.append(
+                        ResizeHandleTarget(
+                            nodeID: ObjectIdentifier(box.node),
+                            rect: clippedGrip,
+                            borderSize: frame.size,
+                            horizontal: axes.horizontal,
+                            vertical: axes.vertical,
+                            isRTL: corner == .bottomLeft,
+                            cursor: axes.cursor(for: corner),
+                            minSize: CGSize(width: wLimits.lowerBound, height: hLimits.lowerBound),
+                            maxSize: CGSize(width: wLimits.upperBound, height: hLimits.upperBound),
+                            borderBoxSizing: box["box-sizing"] == "border-box",
+                            extras: CGSize(width: box.extras.width, height: box.extras.height),
+                            isFixed: effectiveFixed
+                        )
+                    )
+                }
+            }
+            let childClip =
+                box.clipsContents && !box.propagatesOverflowToViewport
+                ? clip.intersection(box.overflowClip(in: frame))
+                : clip
+            guard !childClip.isNull && !childClip.isEmpty else { return }
+            let childOrigin =
+                box.isScrollContainer
+                ? box.scrolledContent(in: frame).origin
+                : box.formattingContent(in: frame).origin
+            let ownHeightDefinite =
+                box.isViewportFixed
+                || box.value("height", parentHasDefiniteHeight ? parentSize.height : 0) != nil
+            let contentSize = box.contentBox(in: frame).size
+            for child in box.children {
+                visit(
+                    child,
+                    origin: child.isViewportFixed ? .zero : childOrigin,
+                    parentSize: child.isViewportFixed ? activeViewport : contentSize,
+                    parentHasDefiniteHeight: child.isViewportFixed ? true : ownHeightDefinite,
+                    clip: child.isViewportFixed ? viewportBounds : childClip,
+                    isFixed: effectiveFixed,
+                    visibility: ownVisibility,
+                    pointerEvents: ownPointerEvents
+                )
+            }
+        }
+        visit(
+            root,
+            origin: CGPoint(x: 0, y: -scroll),
+            parentSize: activeViewport,
+            parentHasDefiniteHeight: true,
+            clip: viewportBounds,
+            isFixed: false,
+            visibility: "visible",
+            pointerEvents: "auto"
+        )
+        return handles
+    }
+
+    /// Hit-test a viewport CSS point against active CSS `resize` handles, returning the topmost match.
+    package func resizeHandleTarget(
+        at point: CGPoint,
+        in viewport: CGSize,
+        scroll: Double = 0
+    ) -> ResizeHandleTarget? {
+        resizeHandles(in: viewport, scroll: scroll).last { $0.rect.contains(point) }
     }
 
     private var rootElement: Box? {

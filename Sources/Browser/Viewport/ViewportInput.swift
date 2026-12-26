@@ -4,6 +4,12 @@ import DOM
 import Layout
 import Web
 
+struct ResizeDrag {
+    let documentID: ObjectIdentifier
+    let handle: ResizeHandleTarget
+    let startPointer: CGPoint
+}
+
 /// The native event stays on the main actor while the document decides
 /// whether its default action should run.
 @MainActor
@@ -13,6 +19,7 @@ struct ViewportInput {
         case key(NSEvent)
         case document(DocumentInput, ViewportSelection.Pointer?)
         case selection(ViewportSelection.Command, documentID: ObjectIdentifier)
+        case resize(nodeID: ObjectIdentifier, documentID: ObjectIdentifier, width: Double?, height: Double?)
     }
 
     let action: Action
@@ -24,6 +31,18 @@ struct ViewportInput {
             return true
         }
         return false
+    }
+
+    var isResize: Bool {
+        if case .resize = action { return true }
+        return false
+    }
+
+    func canReplaceResize(_ earlier: ViewportInput) -> Bool {
+        guard case .resize(let nodeID, let documentID, _, _) = action,
+            case .resize(let earlierNodeID, let earlierDocumentID, _, _) = earlier.action
+        else { return false }
+        return nodeID == earlierNodeID && documentID == earlierDocumentID
     }
 
     /// This move, holding the waiting move that it replaces as an earlier sample.
@@ -67,6 +86,11 @@ extension Frame {
     func hit(at point: CGPoint) -> DocumentHitRegion? {
         let cssPoint = request.zoom.cssPoint(for: point)
         return inputRegions.last { $0.contains(cssPoint) }
+    }
+
+    func resizeHandle(at point: CGPoint) -> ResizeHandleTarget? {
+        let cssPoint = request.zoom.cssPoint(for: point)
+        return resizeHandles.last { $0.rect.contains(cssPoint) }
     }
 
     func documentID(forFocusTarget id: ObjectIdentifier) -> ObjectIdentifier? {

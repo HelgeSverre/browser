@@ -248,6 +248,147 @@ struct ObservedGeometryTests {
         #expect(snapshotDiagnostics.isEmpty)
     }
 
+    @Test func cssResizeEligibilityLogicalAxesAndGripGeometry() throws {
+        let document = HTMLParser.parse(
+            """
+            <textarea id="ta"></textarea>
+            <textarea id="ta-none"></textarea>
+            <div id="visible"></div>
+            <div id="auto"></div>
+            <div id="hidden"></div>
+            <div id="scroll"></div>
+            <div id="block-h"></div>
+            <div id="inline-h"></div>
+            <div id="block-v"></div>
+            <div id="inline-v"></div>
+            <div id="rtl"></div>
+            <div id="content-box"></div>
+            """
+        )
+        let css = """
+            body { margin: 0 }
+            #ta { width: 80px; height: 40px; border: 0; padding: 0; overflow: visible }
+            #ta-none { width: 80px; height: 40px; resize: none }
+            #visible { width: 80px; height: 40px; overflow: visible; resize: both }
+            #auto { width: 80px; height: 40px; overflow: auto; resize: both;
+                    min-width: 50px; max-width: 120px; min-height: 20px; max-height: 70px }
+            #hidden { width: 80px; height: 40px; overflow: hidden; resize: horizontal }
+            #scroll { width: 80px; height: 40px; overflow: scroll; resize: vertical }
+            #block-h { width: 80px; height: 40px; overflow: auto; resize: block }
+            #inline-h { width: 80px; height: 40px; overflow: auto; resize: inline }
+            #block-v { width: 80px; height: 40px; overflow: auto; writing-mode: vertical-rl; resize: block }
+            #inline-v { width: 80px; height: 40px; overflow: auto; writing-mode: vertical-rl; resize: inline }
+            #rtl { width: 80px; height: 40px; overflow: auto; direction: rtl; resize: both }
+            #content-box { width: 80px; height: 40px; padding: 5px; border: 2px solid black;
+                           box-sizing: content-box; overflow: auto; resize: both }
+            """
+        let viewport = CGSize(width: 240, height: 800)
+        let engine = layout(document, css: css, viewport: viewport)
+        let handles = engine.resizeHandles(in: viewport)
+        let byID = Dictionary(
+            uniqueKeysWithValues: document.descendants.compactMap { node in
+                node["id"].map { (ObjectIdentifier(node), $0) }
+            }
+        )
+        let handleByName = Dictionary(
+            uniqueKeysWithValues: handles.compactMap { handle in
+                byID[handle.nodeID].map { ($0, handle) }
+            }
+        )
+
+        #expect(handleByName["ta"] != nil)
+        #expect(handleByName["ta"]?.horizontal == true)
+        #expect(handleByName["ta"]?.vertical == true)
+        #expect(handleByName["ta"]?.cursor == "nwse-resize")
+        #expect(handleByName["ta-none"] == nil)
+        #expect(handleByName["visible"] == nil)
+
+        let auto = try #require(handleByName["auto"])
+        #expect(auto.horizontal && auto.vertical)
+        #expect(auto.cursor == "nwse-resize")
+        #expect(auto.rect.width == ResizeHandle.gripSize && auto.rect.height == ResizeHandle.gripSize)
+        #expect(handleByName["hidden"]?.horizontal == true && handleByName["hidden"]?.vertical == false)
+        #expect(handleByName["hidden"]?.cursor == "ew-resize")
+        #expect(handleByName["scroll"]?.horizontal == false && handleByName["scroll"]?.vertical == true)
+        #expect(handleByName["scroll"]?.cursor == "ns-resize")
+
+        // Logical block/inline axes flip in vertical writing modes.
+        #expect(handleByName["block-h"]?.horizontal == false && handleByName["block-h"]?.vertical == true)
+        #expect(handleByName["inline-h"]?.horizontal == true && handleByName["inline-h"]?.vertical == false)
+        #expect(handleByName["block-v"]?.horizontal == true && handleByName["block-v"]?.vertical == false)
+        #expect(handleByName["inline-v"]?.horizontal == false && handleByName["inline-v"]?.vertical == true)
+
+        // RTL places the grip at bottom-left with nesw-resize cursor and inverted horizontal drag delta.
+        let rtl = try #require(handleByName["rtl"])
+        #expect(rtl.isRTL)
+        #expect(rtl.cursor == "nesw-resize")
+        #expect(rtl.rect.minX == 0)
+        let rtlGrown = rtl.resizedBorderSize(from: rtl.borderSize, delta: CGSize(width: -20, height: 15))
+        #expect(rtlGrown == CGSize(width: 100, height: 55))
+
+        // Min/max clamping and axis locking.
+        #expect(
+            auto.resizedBorderSize(from: auto.borderSize, delta: CGSize(width: 100, height: 100))
+                == CGSize(width: 120, height: 70)
+        )
+        #expect(
+            auto.resizedBorderSize(from: auto.borderSize, delta: CGSize(width: -100, height: -100))
+                == CGSize(width: 50, height: 20)
+        )
+
+        // Content-box converts dragged border size back to content px and clamps non-negative.
+        let contentBox = try #require(handleByName["content-box"])
+        let contentInline = contentBox.inlineStyleSize(for: CGSize(width: 104, height: 64))
+        #expect(contentInline.width == 90 && contentInline.height == 50)
+        let contentClamped = contentBox.resizedBorderSize(
+            from: contentBox.borderSize,
+            delta: CGSize(width: -500, height: -500)
+        )
+        #expect(contentClamped == contentBox.extras)
+
+        // Hit-testing matches corner grip, misses interior, and tracks scroll offset.
+        let gripCenter = CGPoint(x: auto.rect.midX, y: auto.rect.midY)
+        #expect(engine.resizeHandleTarget(at: gripCenter, in: viewport)?.nodeID == auto.nodeID)
+        #expect(
+            engine.resizeHandleTarget(
+                at: CGPoint(x: auto.rect.minX - 20, y: auto.rect.minY - 10),
+                in: viewport
+            ) == nil
+        )
+        let scrolled = CGPoint(x: auto.rect.midX, y: auto.rect.midY - 30)
+        #expect(engine.resizeHandleTarget(at: scrolled, in: viewport, scroll: 30)?.nodeID == auto.nodeID)
+
+        // Paint emits diagonal grip images only for eligible boxes.
+        let painted = engine.paint(scroll: 0)
+        let gripImages = painted.displayList.commands.filter {
+            if case .image = $0 { return true }
+            return false
+        }
+        #expect(gripImages.count == handles.count)
+
+        let noneDoc = HTMLParser.parse(
+            "<div style='width:80px;height:40px;overflow:visible;resize:both'></div>"
+        )
+        let noneEngine = layout(noneDoc, css: "body { margin:0 }", viewport: viewport)
+        let nonePainted = noneEngine.paint(scroll: 0)
+        let noneImages = nonePainted.displayList.commands.filter {
+            if case .image = $0 { return true }
+            return false
+        }
+        #expect(noneImages.isEmpty)
+
+        // Inline style updater preserves unrelated declarations (including semicolons in url()).
+        let updated = ResizeHandle.updatingInlineStyle(
+            "color: red; background: url(data:image/svg+xml;utf8,<svg/>); width: 50px; height: 25px",
+            width: 120,
+            height: nil
+        )
+        #expect(
+            updated
+                == "color: red; background: url(data:image/svg+xml;utf8,<svg/>); height: 25px; width: 120px"
+        )
+    }
+
     private func layout(
         _ document: Node,
         css: String,
