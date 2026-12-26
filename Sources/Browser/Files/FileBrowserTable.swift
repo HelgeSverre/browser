@@ -108,8 +108,9 @@ final class FileBrowserTable: NSView, NSTableViewDataSource, NSTableViewDelegate
     }
 
     func update(model newModel: FileBrowserModel, preservingSelection: Bool) {
-        let selectedNames: Set<Data> =
-            preservingSelection ? Set(selectedRecords.map(\.entry.name)) : []
+        // Key selection by full URL so identical filenames in different subfolders stay distinct.
+        let selectedURLs: Set<URL> =
+            preservingSelection ? Set(selectedRecords.map(\.url)) : []
         let savedScrollOrigin = scrollView.contentView.bounds.origin
 
         let columnsChanged = model.columns != newModel.columns
@@ -127,10 +128,10 @@ final class FileBrowserTable: NSView, NSTableViewDataSource, NSTableViewDelegate
         suppressSelectionCallback = true
         tableView.reloadData()
 
-        if !selectedNames.isEmpty {
+        if !selectedURLs.isEmpty {
             var newSelection = IndexSet()
             for row in 0..<model.visibleCount {
-                if selectedNames.contains(model.record(at: row).entry.name) {
+                if selectedURLs.contains(model.record(at: row).url) {
                     newSelection.insert(row)
                 }
             }
@@ -145,9 +146,19 @@ final class FileBrowserTable: NSView, NSTableViewDataSource, NSTableViewDelegate
             tableView.scrollRowToVisible(0)
         }
 
-        let showNoMatch =
-            model.visibleCount == 0 && !model.filterQuery.trimmingCharacters(in: .whitespaces).isEmpty
-        noMatchLabel.isHidden = !showNoMatch
+        if model.isRecursiveSearchActive && model.visibleCount == 0 {
+            noMatchLabel.stringValue =
+                model.searchState.isRunning
+                ? "Searching folders below…"
+                : "Nothing in this folder or the folders below matches."
+            noMatchLabel.isHidden = false
+        } else {
+            let showNoMatch =
+                model.visibleCount == 0 && !model.filterQuery.trimmingCharacters(in: .whitespaces).isEmpty
+            noMatchLabel.stringValue =
+                "Nothing in this folder matches. Press Return to search the folders below."
+            noMatchLabel.isHidden = !showNoMatch
+        }
         alphaValue = model.isTableDimmed ? 0.55 : 1.0
         layoutColumns()
         onSelectionChange?(selectedRecords)
@@ -355,6 +366,7 @@ final class FileBrowserTable: NSView, NSTableViewDataSource, NSTableViewDelegate
             case .name: record.displayName
             case .size: record.entry.size.map(FileBrowserModel.formatSize) ?? ""
             case .kind: FileBrowserModel.kindLabel(for: record.entry, displayName: record.displayName)
+            case .folder: record.relativeFolderLabel ?? ""
             case .changed: FileTimeFormatter.string(for: record.entry.modified, now: dateReference)
             case .permissions: FileBrowserModel.permissionsAndOwnerText(for: record.entry)
             case .access: FileBrowserModel.accessSummaryText(for: record.entry)
