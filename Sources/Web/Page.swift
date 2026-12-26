@@ -1051,6 +1051,12 @@ public final class Page {
         public let download: Download
     }
 
+    /// The response is a directory listing to present in the shell's native folder view.
+    package struct FolderLoaded: Error, Sendable {
+        package let url: URL
+        package let listing: FileListing
+    }
+
     /// Interactive callers can present early. Capture tools can wait for the load event
     /// and optionally supply a deadline, while remaining cancellable in both modes.
     public enum LoadCompletion: Sendable {
@@ -1329,6 +1335,9 @@ public final class Page {
                 clientHints: hints
             )
             if let download = response.download { throw DownloadStarted(download: download) }
+        }
+        if response.mimeType == FileListing.mediaType, let listing = FileListing(body: response.data) {
+            throw FolderLoaded(url: response.url, listing: listing)
         }
         try Task.checkCancellation()
         network.timing = NavigationTiming(

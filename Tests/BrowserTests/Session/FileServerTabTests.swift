@@ -26,7 +26,7 @@ extension ViewportTests {
                 await settle(tab)
                 await eventually { tab.load == .loading }
                 await settle(tab)
-                #expect(tab.title == "Index of 127.0.0.1/")
+                #expect(tab.title == "127.0.0.1")
                 #expect(questions.map(\.url) == [server])
                 #expect(tab.current == server)
                 #expect(profile.credentials.value.logins.map(\.password) == (isSaved ? ["secret"] : []))
@@ -37,7 +37,7 @@ extension ViewportTests {
             window.serverPrompts.logIn = { _, _, _ in Issue.record("The saved login should be used") }
             tab.open(server)
             await settle(tab)
-            #expect(tab.title == "Index of 127.0.0.1/")
+            #expect(tab.title == "127.0.0.1")
         }
     }
 

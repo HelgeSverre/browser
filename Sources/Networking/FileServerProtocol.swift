@@ -5,6 +5,7 @@ import Synchronization
 /// downloads, cancellation and the network log with HTTP. The login is part of the request's address.
 final class FileServerProtocol: URLProtocol, @unchecked Sendable {
     private static let poolHeader = "File-Server-Pool"
+    static let forceDownloadHeader = "File-Server-Force-Download"
     private static let pools = Mutex<[String: FileServerPool]>([:])
 
     private let loading = Mutex<Task<Void, Never>?>(nil)
@@ -61,6 +62,7 @@ final class FileServerProtocol: URLProtocol, @unchecked Sendable {
             let serve: @Sendable (any FileServerClient) async throws -> Void = { client in
                 try await self.serve(
                     address: address,
+                    login: login,
                     using: client,
                     markDelivered: {
                         delivered.withLock { $0 = true }
@@ -86,25 +88,48 @@ final class FileServerProtocol: URLProtocol, @unchecked Sendable {
             ? try await SFTPClient.logIn(to: address, as: login, over: connect)
             : try await FTPClient.logIn(to: address, as: login, over: connect)
         defer { client.close() }
-        try await serve(address: address, using: client, markDelivered: {})
+        try await serve(address: address, login: login, using: client, markDelivered: {})
     }
 
     private func serve(
         address: FileServerAddress,
+        login: ServerLogin,
         using client: any FileServerClient,
         markDelivered: () -> Void
     ) async throws {
         switch try await client.open(address.path) {
         case .directory(let path, let listing):
+            let place = FilePlace.server(
+                address,
+                account: login.user,
+                offers: client.capabilities.fileActions,
+                isEncrypted: address.service != .ftp
+            )
+            let freeSpace: Int64?
+            if client.capabilities.supportsAvailableSpace, client.isUsable {
+                freeSpace = (try? await client.availableSpace(at: path)) ?? nil
+            } else {
+                freeSpace = nil
+            }
+            let enriched = listing.enriched(
+                place: place,
+                path: path,
+                freeSpace: freeSpace,
+                readAt: Date()
+            )
             var fields = ["Content-Type": FileListing.mediaType]
             fields["Content-Location"] = address.url(of: path)?.absoluteString
             markDelivered()
             respond(fields)
-            send(listing.body)
+            send(enriched.body)
         case .file(let size):
             var responded = false
             func describe(_ head: Data) {
                 var fields = FileType.fields(for: address.path, startingWith: head)
+                if request.value(forHTTPHeaderField: Self.forceDownloadHeader) == "1" {
+                    let name = LineReply.filename(in: address.path)
+                    fields["Content-Disposition"] = LineReply.attachment(named: name)
+                }
                 fields["Content-Length"] = size.map(String.init)
                 markDelivered()
                 respond(fields)

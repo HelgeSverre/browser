@@ -11,6 +11,7 @@ final class TabStripView: NSView {
         var isLoading = false
         var progress: Double?
         var icon: NSImage?
+        var leadingIcon: Icon?
         var audio: TabAudio = .silent
         var indicator: TabIndicator = .none
     }
@@ -250,7 +251,10 @@ final class TabStripView: NSView {
             item.setAccessibilityHelp(strip.isPinned(id) ? "Pinned" : nil)
             item.moreActions = moreActions(for: id, closes: item.isPinned)
             item.title = title
-            item.leading = content[id]?.icon.map(Leading.image) ?? .letter(title, Self.hue(for: title))
+            item.leading =
+                content[id]?.icon.map(Leading.image)
+                ?? content[id]?.leadingIcon.map(Leading.icon)
+                ?? .letter(title, Self.hue(for: title))
             item.isLoading = content[id]?.isLoading ?? false
             item.progress = content[id]?.progress
             item.isAudible = content[id]?.audio == .playing

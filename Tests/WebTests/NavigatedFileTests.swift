@@ -5,56 +5,30 @@ import Testing
 
 @testable import Web
 
-struct FileServerDocumentTests {
-    @Test func aDirectoryLinksEveryNameAsText() throws {
-        let listing = FileListing([
-            .init(
-                name: Data("<b>.txt".utf8),
-                kind: .file,
-                size: 2,
-                modified: .instant(Date(timeIntervalSince1970: 60))
-            ),
-            .init(name: Data([0x63, 0xE9, 0x3F]), kind: .file),
-            .init(name: Data("a:b".utf8), kind: .directory),
-        ])
-        let url = try #require(URL(string: "ftp://example.test/docs/"))
-        let response = Response(
-            data: try JSONEncoder().encode(listing),
-            url: url,
+struct NavigatedFileTests {
+    @Test func fileServerTextAndImagesRenderSafelyWithoutHTMLInjection() throws {
+        let textURL = try #require(URL(string: "ftp://example.test/docs/notes.txt"))
+        let textResponse = Response(
+            data: Data("<b>hello</b> ".utf8) + Data([0xE9]),
+            url: textURL,
             status: 200,
-            mimeType: FileListing.mediaType
+            mimeType: "text/plain"
         )
-        let document = try #require(NavigatedDocument.nonHTML(for: response))
-        #expect(!document.descendants.contains { $0.tag == "b" })
-        #expect(
-            document.descendants.first { $0.tag == "title" }?.textContent == "Index of example.test/docs/"
-        )
-        let links = document.descendants.filter { $0.tag == "a" }
-        #expect(links.map(\.textContent) == ["Parent directory", "a:b/", "<b>.txt", "c\u{E9}?"])
-        #expect(
-            document.descendants.filter { $0.tag == "td" }.map(\.textContent).contains("1970-01-01 00:01")
-        )
-        // The links must survive the URL parser that follows them.
-        #expect(
-            links.map { URLRecord.resolve($0["href"] ?? "", relativeTo: url)?.absoluteString } == [
-                "ftp://example.test/", "ftp://example.test/docs/a:b/", "ftp://example.test/docs/%3Cb%3E.txt",
-                "ftp://example.test/docs/c%E9%3F",
-            ]
-        )
-    }
+        let textDoc = try #require(NavigatedDocument.nonHTML(for: textResponse))
+        #expect(!textDoc.descendants.contains { $0.tag == "b" })
+        #expect(textDoc.descendants.first { $0.tag == "pre" }?.textContent == "<b>hello</b> \u{E9}")
 
-    @Test func anImageIsShownFromTheBytesReceived() throws {
-        let response = Response(
+        let imageResponse = Response(
             data: Data("GIF89a".utf8),
             url: try #require(URL(string: "sftp://example.test/a.gif")),
             status: 200,
             mimeType: "image/gif"
         )
-        let document = try #require(NavigatedDocument.nonHTML(for: response))
-        #expect(document.descendants.first { $0.tag == "img" }?["src"] == "data:image/gif;base64,R0lGODlh")
+        let imageDoc = try #require(NavigatedDocument.nonHTML(for: imageResponse))
+        #expect(imageDoc.descendants.first { $0.tag == "img" }?["src"] == "data:image/gif;base64,R0lGODlh")
     }
 
-    @Test func localFolderAndFilesOpenAccordingToType() async throws {
+    @Test func localFolderThrowsFolderLoadedAndLocalFilesOpenByType() async throws {
         let root = FileManager.default.temporaryDirectory
             .appending(path: "local-page-types-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -79,16 +53,18 @@ struct FileServerDocumentTests {
         let binaryURL = root.appending(path: "archive.bin")
         try Data([0x00, 0x01, 0x02, 0x3C, 0x62, 0x3E]).write(to: binaryURL)
 
-        // Opening a folder without a trailing slash commits the trailing-slash URL and lists entries safely.
+        // Opening a folder hands the canonical trailing-slash URL and FileListing to the native view.
         let noSlash = URL(fileURLWithPath: root.path(percentEncoded: false), isDirectory: false)
-        let folderPage = try await Page.load(noSlash)
-        #expect(folderPage.url.absoluteString.hasSuffix("/"))
-        let links = folderPage.document.descendants.filter { $0.tag == "a" }
-        #expect(links.map(\.textContent).contains("a#b?c%d e.txt"))
-        let specialLink = try #require(links.first { $0.textContent == "a#b?c%d e.txt" })
-        let resolvedSpecial = try #require(
-            URLRecord.resolve(specialLink["href"] ?? "", relativeTo: folderPage.url)
-        )
+        var loadedFolder: Page.FolderLoaded?
+        do {
+            _ = try await Page.load(noSlash)
+        } catch let folder as Page.FolderLoaded {
+            loadedFolder = folder
+        }
+        let folder = try #require(loadedFolder)
+        #expect(folder.url.absoluteString.hasSuffix("/"))
+        let entry = try #require(folder.listing.entries.first { $0.name == Data("a#b?c%d e.txt".utf8) })
+        let resolvedSpecial = try #require(folder.listing.place?.entryURL(for: entry, in: folder.url))
         #expect(resolvedSpecial.path(percentEncoded: false) == specialFile.path(percentEncoded: false))
 
         // Plain text opens in <pre> without creating HTML elements.
@@ -158,7 +134,6 @@ struct FileServerDocumentTests {
         let folderURL = LocalFileListing.canonicalDirectoryURL(for: root)
         let webOrigin = try #require(URL(string: "https://example.test/page.html"))
 
-        // 1. Web-initiated navigation to a local folder is refused.
         var rejected = false
         do {
             _ = try await Page.load(folderURL, source: .initiatedBy(webOrigin))
@@ -167,7 +142,6 @@ struct FileServerDocumentTests {
         }
         #expect(rejected)
 
-        // 2. Embedding via <iframe> and reading via fetch() are both refused.
         let page = Page(
             html: """
                 <title>start</title>

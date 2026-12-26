@@ -81,9 +81,15 @@ struct FTPReply: Equatable, Sendable {
 
     /// The refusal as an error that shows the server's words.
     var error: URLError {
+        let lower = text.lowercased()
+        let isPermissionRefusal =
+            (code == 550 || code == 553)
+            && (lower.contains("permission") || lower.contains("denied")
+                || lower.contains("not allowed") || lower.contains("forbidden"))
         let reason: URLError.Code =
             switch code {
             case 421: .networkConnectionLost
+            case _ where isPermissionRefusal: .noPermissionsToReadFile
             case 450, 550, 553: .fileDoesNotExist
             default: .badServerResponse
             }
