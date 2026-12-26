@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import JavaScript
 import Networking
@@ -258,5 +259,33 @@ private final class MockSpeechBackend: SpeechSynthesisBackend {
         try await page.prepare(session: BrowserSession())
         #expect(page.title == "object|true|function|function|function|function|true|false|false|false")
         #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func boundaryClampsLargeIndicesAndBackendIgnoresStaleUtterances() throws {
+        let (context, timers, backend) = makeRealm()
+        _ = try context.evaluate(
+            """
+            const bounds = [];
+            const u = new SpeechSynthesisUtterance("hello");
+            u.onboundary = e => bounds.push(e.charIndex + ":" + e.charLength);
+            speechSynthesis.speak(u);
+            """
+        )
+        backend.emit(.boundary(charIndex: Int.max, charLength: Int.max, name: "word"))
+        try drain(timers, in: context)
+        let bounds = try context.string(try context.evaluate("bounds.join('|')"))
+        #expect(bounds == "\(UInt32.max):\(UInt32.max)")
+
+        // Stale AVSpeechUtterance delegate callbacks are ignored without active match.
+        let avBackend = AVSpeechSynthesisBackend()
+        let synth = AVSpeechSynthesizer()
+        let stale = AVSpeechUtterance(string: "old")
+        avBackend.speechSynthesizer(synth, didCancel: stale)
+        avBackend.speechSynthesizer(
+            synth,
+            willSpeakRangeOfSpeechString: NSRange(location: NSNotFound, length: 0),
+            utterance: stale
+        )
+        #expect(avBackend.drainEvents().isEmpty)
     }
 }

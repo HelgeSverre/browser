@@ -55,6 +55,7 @@ final class AVSpeechSynthesisBackend: NSObject, SpeechSynthesisBackend, AVSpeech
     @unchecked Sendable
 {
     private var synthesizer: AVSpeechSynthesizer?
+    private let activeUtteranceID = Mutex<ObjectIdentifier?>(nil)
     private let pendingEvents = Mutex<[SpeechSynthesisBackendEvent]>([])
     private let startTime = Mutex<ContinuousClock.Instant?>(nil)
 
@@ -110,6 +111,7 @@ final class AVSpeechSynthesisBackend: NSObject, SpeechSynthesisBackend, AVSpeech
             min(AVSpeechUtteranceMaximumSpeechRate, mappedRate)
         )
         utterance.pitchMultiplier = max(0.5, min(2, request.pitch))
+        activeUtteranceID.withLock { $0 = ObjectIdentifier(utterance) }
         pendingEvents.withLock { $0.removeAll() }
         startTime.withLock { $0 = .now }
         synthesizer.speak(utterance)
@@ -132,32 +134,41 @@ final class AVSpeechSynthesisBackend: NSObject, SpeechSynthesisBackend, AVSpeech
     }
 
     func cancel() {
+        activeUtteranceID.withLock { $0 = nil }
         pendingEvents.withLock { $0.removeAll() }
         synthesizer?.stopSpeaking(at: .immediate)
     }
 
-    private func emit(_ event: SpeechSynthesisBackendEvent) {
+    private func emit(_ event: SpeechSynthesisBackendEvent, for utterance: AVSpeechUtterance) {
+        let id = ObjectIdentifier(utterance)
+        let matches = activeUtteranceID.withLock { current -> Bool in
+            guard current == id else { return false }
+            if case .end = event { current = nil }
+            if case .error = event { current = nil }
+            return true
+        }
+        guard matches else { return }
         pendingEvents.withLock { $0.append(event) }
     }
 
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didStart utterance: AVSpeechUtterance) {
-        emit(.start)
+        emit(.start, for: utterance)
     }
 
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didPause utterance: AVSpeechUtterance) {
-        emit(.pause)
+        emit(.pause, for: utterance)
     }
 
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didContinue utterance: AVSpeechUtterance) {
-        emit(.resume)
+        emit(.resume, for: utterance)
     }
 
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
-        emit(.end)
+        emit(.end, for: utterance)
     }
 
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
-        emit(.error("canceled"))
+        emit(.error("canceled"), for: utterance)
     }
 
     func speechSynthesizer(
@@ -165,12 +176,15 @@ final class AVSpeechSynthesisBackend: NSObject, SpeechSynthesisBackend, AVSpeech
         willSpeakRangeOfSpeechString characterRange: NSRange,
         utterance: AVSpeechUtterance
     ) {
+        guard characterRange.location != NSNotFound else { return }
+        let length = characterRange.length == NSNotFound ? 0 : max(0, characterRange.length)
         emit(
             .boundary(
                 charIndex: max(0, characterRange.location),
-                charLength: max(0, characterRange.length),
+                charLength: length,
                 name: "word"
-            )
+            ),
+            for: utterance
         )
     }
 }
@@ -410,8 +424,8 @@ enum ScriptSpeechSynthesis {
                 try dispatchSpeechEvent(
                     "boundary",
                     on: current.object,
-                    charIndex: UInt32(max(0, charIndex)),
-                    charLength: UInt32(max(0, charLength)),
+                    charIndex: UInt32(clamping: max(0, charIndex)),
+                    charLength: UInt32(clamping: max(0, charLength)),
                     elapsedTime: elapsed,
                     name: name
                 )
@@ -419,7 +433,7 @@ enum ScriptSpeechSynthesis {
                 try dispatchSpeechEvent(
                     "mark",
                     on: current.object,
-                    charIndex: UInt32(max(0, charIndex)),
+                    charIndex: UInt32(clamping: max(0, charIndex)),
                     elapsedTime: elapsed,
                     name: name
                 )
@@ -491,6 +505,7 @@ enum ScriptSpeechSynthesis {
         func visitReferences(_ graph: inout JSReferenceGraph) {
             listeners.visitReferences(&graph)
             if let active { graph.visit(.object(active.object)) }
+            queue.claimStorage()
             for (object, _) in queue { graph.visit(.object(object)) }
             cachedVoices.claimStorage()
             for (_, voice) in cachedVoices { graph.visit(.object(voice)) }
