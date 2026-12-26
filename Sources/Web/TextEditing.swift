@@ -1,6 +1,7 @@
 import CSS
 import DOM
 import Foundation
+import HTML
 import Layout
 
 /// The value at the first user edit is the comparison point for a commit.
@@ -434,6 +435,7 @@ final class TextEditing {
 
     enum FormatCommand: String {
         case bold, italic, underline, strikethrough
+        case `subscript`, superscript
 
         var tag: String {
             switch self {
@@ -441,6 +443,8 @@ final class TextEditing {
             case .italic: "i"
             case .underline: "u"
             case .strikethrough: "s"
+            case .subscript: "sub"
+            case .superscript: "sup"
             }
         }
 
@@ -450,6 +454,16 @@ final class TextEditing {
             case .italic: "formatItalic"
             case .underline: "formatUnderline"
             case .strikethrough: "formatStrikeThrough"
+            case .subscript: "formatSubscript"
+            case .superscript: "formatSuperscript"
+            }
+        }
+
+        var opposite: FormatCommand? {
+            switch self {
+            case .subscript: .superscript
+            case .superscript: .subscript
+            default: nil
             }
         }
 
@@ -464,6 +478,10 @@ final class TextEditing {
                 if node.tag == "u" { return true }
             case .strikethrough:
                 if node.tag == "s" || node.tag == "strike" || node.tag == "del" { return true }
+            case .subscript:
+                if node.tag == "sub" { return true }
+            case .superscript:
+                if node.tag == "sup" { return true }
             }
             guard let raw = node["style"], !raw.isEmpty else { return false }
             let inline = StyleSheet.inlineStyle(raw)
@@ -480,6 +498,10 @@ final class TextEditing {
             case .strikethrough:
                 return inline.value(for: "text-decoration-line").lowercased().contains("line-through")
                     || inline.value(for: "text-decoration").lowercased().contains("line-through")
+            case .subscript:
+                return inline.value(for: "vertical-align").lowercased() == "sub"
+            case .superscript:
+                return inline.value(for: "vertical-align").lowercased() == "super"
             }
         }
     }
@@ -487,11 +509,28 @@ final class TextEditing {
     enum HostCommand {
         case insertText(String)
         case insertLineBreak
+        case insertParagraph
+        case insertHTML(String)
         case delete(backward: Bool)
         case undo
         case redo
         case format(FormatCommand)
+        case removeFormat
+        case createLink(String)
+        case unlink
     }
+
+    private static let removableFormatTags: Set<String> = [
+        "abbr", "acronym", "b", "bdi", "bdo", "big", "cite", "code", "del", "dfn", "em", "font",
+        "i", "ins", "kbd", "mark", "nobr", "q", "s", "samp", "small", "span", "strike", "strong",
+        "sub", "sup", "tt", "u", "var",
+    ]
+
+    private static let blockContainerTags: Set<String> = [
+        "address", "blockquote", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "p", "pre",
+    ]
+
+    private static let headingTags: Set<String> = ["h1", "h2", "h3", "h4", "h5", "h6"]
 
     func queryFormatState(_ format: FormatCommand, in host: Node, selection: DOMRange?) -> Bool {
         let start = selection.flatMap { Self.isInside($0.startContainer, of: host) ? $0.startContainer : nil }
@@ -514,7 +553,8 @@ final class TextEditing {
             return try apply(.lineBreak, to: field, focused: { true })
         case .delete(let backward):
             return try apply(.delete(.character, backward: backward), to: field, focused: { true })
-        case .undo, .redo, .format:
+        case .undo, .redo, .format, .removeFormat, .createLink, .unlink,
+            .insertParagraph, .insertHTML:
             return false
         }
     }
@@ -588,6 +628,37 @@ final class TextEditing {
             try host.dispatchInput(details)
             return true
 
+        case .insertParagraph:
+            let details = InputEventDetails(data: nil, inputType: "insertParagraph")
+            guard try host.dispatchBeforeInput(details), host.isEditable else { return false }
+            let before = HostSnapshot.capture(host)
+            let changed = Self.insertParagraphInHost(
+                in: host,
+                range: activeRange,
+                updateSelection: updateSelection
+            )
+            guard changed else { return false }
+            recordHostMutation(for: host, before: before)
+            onHostEdit?()
+            try host.dispatchInput(details)
+            return true
+
+        case .insertHTML(let html):
+            let details = InputEventDetails(data: nil, inputType: "insertHTML")
+            guard try host.dispatchBeforeInput(details), host.isEditable else { return false }
+            let before = HostSnapshot.capture(host)
+            let changed = Self.insertHTMLInHost(
+                html,
+                in: host,
+                range: activeRange,
+                updateSelection: updateSelection
+            )
+            guard changed, HostSnapshot.capture(host) != before else { return false }
+            recordHostMutation(for: host, before: before)
+            onHostEdit?()
+            try host.dispatchInput(details)
+            return true
+
         case .delete(let backward):
             let details = InputEventDetails(
                 data: nil,
@@ -616,94 +687,113 @@ final class TextEditing {
             let existing = Self.matchingFormatAncestor(format, from: range.startContainer, within: host)
             var changed = false
             if let existing, existing !== host, let parent = existing.parent {
-                if range.collapsed || (range.startContainer === existing && range.endContainer === existing) {
-                    changed = Self.unwrap(
+                changed =
+                    Self.unwrapOrSplit(
                         existing,
                         in: parent,
+                        range: range,
+                        document: document,
+                        updateSelection: updateSelection
+                    ) != nil
+            } else if !range.collapsed {
+                var currentRange = range
+                if let opposite = format.opposite,
+                    let opposing = Self.matchingFormatAncestor(
+                        opposite,
+                        from: currentRange.startContainer,
+                        within: host
+                    ),
+                    opposing !== host,
+                    let parent = opposing.parent,
+                    Self.isInside(currentRange.endContainer, of: opposing),
+                    let splitRange = Self.unwrapOrSplit(
+                        opposing,
+                        in: parent,
+                        range: currentRange,
                         document: document,
                         updateSelection: updateSelection
                     )
-                } else if Self.isInside(range.endContainer, of: existing) {
-                    // Check whether the selected range covers all text content of `existing`.
-                    let beforeRange = DOMRange(document: document)
-                    try? beforeRange.setStart(existing, 0)
-                    try? beforeRange.setEnd(range.startContainer, range.startOffset)
-                    let afterRange = DOMRange(document: document)
-                    try? afterRange.setStart(range.endContainer, range.endOffset)
-                    try? afterRange.setEnd(existing, existing.children.count)
-                    let beforeFrag = try? beforeRange.cloneContents()
-                    let afterFrag = try? afterRange.cloneContents()
-                    let hasBefore =
-                        beforeFrag?.textContent.isEmpty == false
-                        || (beforeFrag?.children.contains { !$0.isText } ?? false)
-                    let hasAfter =
-                        afterFrag?.textContent.isEmpty == false
-                        || (afterFrag?.children.contains { !$0.isText } ?? false)
-                    if !hasBefore && !hasAfter {
-                        changed = Self.unwrap(
-                            existing,
-                            in: parent,
-                            document: document,
-                            updateSelection: updateSelection
-                        )
-                    } else if let index = parent.children.firstIndex(where: { $0 === existing }) {
-                        // Extract from back to front so earlier offsets stay valid.
-                        let tailRange = DOMRange(document: document)
-                        try? tailRange.setStart(range.endContainer, range.endOffset)
-                        try? tailRange.setEnd(existing, existing.children.count)
-                        let tailFrag = try? tailRange.extractContents()
-
-                        guard let selectedFrag = try? range.extractContents() else { return false }
-
-                        var insertAt = index
-                        let hadBefore =
-                            existing.textContent.isEmpty == false
-                            || existing.children.contains(where: { !$0.isText })
-                        if hadBefore {
-                            insertAt += 1
-                        } else {
-                            _ = parent.remove(existing)
-                        }
-                        let movedNodes = Array(selectedFrag.children)
-                        let ref = insertAt < parent.children.count ? parent.children[insertAt] : nil
-                        try? parent.insertChildren(movedNodes, at: .before(ref))
-                        let currentPos = insertAt + movedNodes.count
-                        if let tailFrag,
-                            tailFrag.textContent.isEmpty == false
-                                || tailFrag.children.contains(where: { !$0.isText })
-                        {
-                            let tailWrapper = Node(
-                                tag: existing.tag,
-                                namespace: existing.namespace,
-                                attributes: existing.attributeList
-                            )
-                            for child in Array(tailFrag.children) { _ = tailWrapper.append(child) }
-                            let tailRef =
-                                currentPos < parent.children.count ? parent.children[currentPos] : nil
-                            try? parent.insertChildren([tailWrapper], at: .before(tailRef))
-                        }
-                        if let first = movedNodes.first, let last = movedNodes.last,
-                            let firstIdx = parent.children.firstIndex(where: { $0 === first }),
-                            let lastIdx = parent.children.firstIndex(where: { $0 === last })
-                        {
-                            let updated = DOMRange(document: document)
-                            try? updated.setStart(parent, firstIdx)
-                            try? updated.setEnd(parent, lastIdx + 1)
-                            updateSelection(updated)
-                        }
-                        changed = true
-                    }
+                {
+                    currentRange = splitRange
                 }
-            } else if !range.collapsed, let fragment = try? range.extractContents() {
-                let wrapper = Node(tag: format.tag, namespace: .html)
-                for child in Array(fragment.children) { _ = wrapper.append(child) }
-                try? range.insertNode(wrapper)
-                let updated = DOMRange(document: document)
-                try? updated.selectNodeContents(wrapper)
-                updateSelection(updated)
-                changed = true
+                if let fragment = try? currentRange.extractContents() {
+                    if let opposite = format.opposite {
+                        Self.unwrapMatchingDescendants(in: fragment) { opposite.matches($0) }
+                    }
+                    let wrapper = Node(tag: format.tag, namespace: .html)
+                    for child in Array(fragment.children) { _ = wrapper.append(child) }
+                    try? currentRange.insertNode(wrapper)
+                    let updated = DOMRange(document: document)
+                    try? updated.selectNodeContents(wrapper)
+                    updateSelection(updated)
+                    changed = true
+                }
             }
             guard changed else { return false }
+            recordHostMutation(for: host, before: before)
+            onHostEdit?()
+            try host.dispatchInput(details)
+            return true
+
+        case .removeFormat:
+            guard let range = activeRange, !range.collapsed, let document = host.nodeDocument else {
+                return false
+            }
+            let details = InputEventDetails(data: nil, inputType: "formatRemove")
+            guard try host.dispatchBeforeInput(details), host.isEditable else { return false }
+            let before = HostSnapshot.capture(host)
+            let changed = Self.removeFormatting(
+                in: host,
+                range: range,
+                document: document,
+                updateSelection: updateSelection
+            )
+            guard changed, HostSnapshot.capture(host) != before else { return false }
+            recordHostMutation(for: host, before: before)
+            onHostEdit?()
+            try host.dispatchInput(details)
+            return true
+
+        case .createLink(let url):
+            guard !url.isEmpty, let range = activeRange, let document = host.nodeDocument else {
+                return false
+            }
+            let startAnchor = Self.matchingAnchorAncestor(from: range.startContainer, within: host)
+            if range.collapsed {
+                guard let anchor = startAnchor, anchor !== host, anchor["href"] != url else { return false }
+            }
+            let details = InputEventDetails(data: url, inputType: "insertLink")
+            guard try host.dispatchBeforeInput(details), host.isEditable else { return false }
+            let before = HostSnapshot.capture(host)
+            let changed = Self.createLink(
+                url: url,
+                in: host,
+                range: range,
+                document: document,
+                updateSelection: updateSelection
+            )
+            guard changed, HostSnapshot.capture(host) != before else { return false }
+            recordHostMutation(for: host, before: before)
+            onHostEdit?()
+            try host.dispatchInput(details)
+            return true
+
+        case .unlink:
+            guard let range = activeRange, let document = host.nodeDocument else { return false }
+            let links = Self.linksIntersecting(range, within: host)
+            guard !links.isEmpty else { return false }
+            let details = InputEventDetails(data: nil, inputType: "formatRemove")
+            guard try host.dispatchBeforeInput(details), host.isEditable else { return false }
+            let before = HostSnapshot.capture(host)
+            let currentLinks = Self.linksIntersecting(range, within: host)
+            guard !currentLinks.isEmpty else { return false }
+            Self.unlinkElements(
+                currentLinks,
+                range: range,
+                document: document,
+                updateSelection: updateSelection
+            )
+            guard HostSnapshot.capture(host) != before else { return false }
             recordHostMutation(for: host, before: before)
             onHostEdit?()
             try host.dispatchInput(details)
@@ -732,13 +822,127 @@ final class TextEditing {
         return nil
     }
 
+    private static func matchingAnchorAncestor(from node: Node, within host: Node) -> Node? {
+        var current: Node? = node
+        while let candidate = current {
+            if candidate.isElement, candidate.namespace == .html, candidate.tag == "a" {
+                return candidate
+            }
+            if candidate === host { break }
+            current = candidate.parent
+        }
+        return nil
+    }
+
+    private static func nearestBlockAncestor(from node: Node, within host: Node) -> Node? {
+        var current: Node? = node
+        while let candidate = current {
+            if candidate === host { break }
+            if candidate.isElement, candidate.namespace == .html,
+                blockContainerTags.contains(candidate.tag)
+            {
+                return candidate
+            }
+            current = candidate.parent
+        }
+        return nil
+    }
+
+    private static func isRemovableFormatElement(_ node: Node) -> Bool {
+        node.isElement && node.namespace == .html && removableFormatTags.contains(node.tag)
+    }
+
+    private static func hasVisibleContent(_ node: Node) -> Bool {
+        node.textContent.isEmpty == false || node.children.contains { !$0.isText }
+    }
+
+    private static func unwrapOrSplit(
+        _ element: Node,
+        in parent: Node,
+        range: DOMRange,
+        document: Node,
+        updateSelection: (DOMRange) -> Void
+    ) -> DOMRange? {
+        if range.collapsed
+            || (range.startContainer === element && range.endContainer === element
+                && range.startOffset == 0 && range.endOffset == element.children.count)
+        {
+            return unwrap(
+                element,
+                in: parent,
+                document: document,
+                updateSelection: updateSelection
+            )
+        }
+        guard isInside(range.endContainer, of: element) else { return nil }
+        let beforeRange = DOMRange(document: document)
+        try? beforeRange.setStart(element, 0)
+        try? beforeRange.setEnd(range.startContainer, range.startOffset)
+        let afterRange = DOMRange(document: document)
+        try? afterRange.setStart(range.endContainer, range.endOffset)
+        try? afterRange.setEnd(element, element.children.count)
+        let beforeFrag = try? beforeRange.cloneContents()
+        let afterFrag = try? afterRange.cloneContents()
+        let hasBefore = beforeFrag.map(hasVisibleContent) ?? false
+        let hasAfter = afterFrag.map(hasVisibleContent) ?? false
+        if !hasBefore && !hasAfter {
+            return unwrap(
+                element,
+                in: parent,
+                document: document,
+                updateSelection: updateSelection
+            )
+        }
+        guard let index = parent.children.firstIndex(where: { $0 === element }) else { return nil }
+        // Extract from back to front so earlier offsets stay valid.
+        let tailRange = DOMRange(document: document)
+        try? tailRange.setStart(range.endContainer, range.endOffset)
+        try? tailRange.setEnd(element, element.children.count)
+        let tailFrag = try? tailRange.extractContents()
+
+        guard let selectedFrag = try? range.extractContents() else { return nil }
+
+        var insertAt = index
+        if hasVisibleContent(element) {
+            insertAt += 1
+        } else {
+            _ = parent.remove(element)
+        }
+        let movedNodes = Array(selectedFrag.children)
+        let ref = insertAt < parent.children.count ? parent.children[insertAt] : nil
+        try? parent.insertChildren(movedNodes, at: .before(ref))
+        let currentPos = insertAt + movedNodes.count
+        if let tailFrag, hasVisibleContent(tailFrag) {
+            let tailWrapper = Node(
+                tag: element.tag,
+                namespace: element.namespace,
+                attributes: element.attributeList
+            )
+            for child in Array(tailFrag.children) { _ = tailWrapper.append(child) }
+            let tailRef = currentPos < parent.children.count ? parent.children[currentPos] : nil
+            try? parent.insertChildren([tailWrapper], at: .before(tailRef))
+        }
+        guard let first = movedNodes.first, let last = movedNodes.last,
+            let firstIdx = parent.children.firstIndex(where: { $0 === first }),
+            let lastIdx = parent.children.firstIndex(where: { $0 === last })
+        else {
+            return nil
+        }
+        let updated = DOMRange(document: document)
+        try? updated.setStart(parent, firstIdx)
+        try? updated.setEnd(parent, lastIdx + 1)
+        updateSelection(updated)
+        return updated
+    }
+
+    @discardableResult
     private static func unwrap(
         _ element: Node,
         in parent: Node,
         document: Node,
         updateSelection: (DOMRange) -> Void
-    ) -> Bool {
-        guard let startIndex = parent.children.firstIndex(where: { $0 === element }) else { return false }
+    ) -> DOMRange? {
+        guard let startIndex = parent.children.firstIndex(where: { $0 === element }) else { return nil }
         let moved = Array(element.children)
         try? parent.insertChildren(moved, at: .before(element))
         _ = parent.remove(element)
@@ -751,6 +955,339 @@ final class TextEditing {
             try? updated.setEnd(parent, startIndex)
         }
         updateSelection(updated)
+        return updated
+    }
+
+    private static func unwrapMatchingDescendants(
+        in root: Node,
+        stripInlineStyles: Bool = false,
+        matching predicate: (Node) -> Bool
+    ) {
+        for child in Array(root.children) {
+            unwrapMatchingDescendants(in: child, stripInlineStyles: stripInlineStyles, matching: predicate)
+            if predicate(child), let parent = child.parent {
+                try? parent.insertChildren(Array(child.children), at: .before(child))
+                _ = parent.remove(child)
+            } else if stripInlineStyles, child.isElement, child.namespace == .html, child["style"] != nil {
+                _ = child.removeAttribute("style")
+            }
+        }
+    }
+
+    private static func removeFormatting(
+        in host: Node,
+        range: DOMRange,
+        document: Node,
+        updateSelection: (DOMRange) -> Void
+    ) -> Bool {
+        var currentRange = range
+        // Split any removable inline format ancestors enclosing the entire selection.
+        while true {
+            var ancestor: Node? = currentRange.startContainer
+            var splitTarget: Node?
+            while let candidate = ancestor {
+                if candidate === host { break }
+                if isRemovableFormatElement(candidate),
+                    isInside(currentRange.endContainer, of: candidate)
+                {
+                    splitTarget = candidate
+                    break
+                }
+                ancestor = candidate.parent
+            }
+            guard let target = splitTarget, let parent = target.parent,
+                let nextRange = unwrapOrSplit(
+                    target,
+                    in: parent,
+                    range: currentRange,
+                    document: document,
+                    updateSelection: updateSelection
+                )
+            else { break }
+            currentRange = nextRange
+        }
+        guard let fragment = try? currentRange.extractContents() else { return false }
+        unwrapMatchingDescendants(in: fragment, stripInlineStyles: true) { isRemovableFormatElement($0) }
+        let inserted = Array(fragment.children)
+        if !inserted.isEmpty {
+            try? currentRange.insertNode(fragment)
+            if let first = inserted.first, let last = inserted.last,
+                let parent = first.parent, last.parent === parent,
+                let firstIdx = parent.children.firstIndex(where: { $0 === first }),
+                let lastIdx = parent.children.firstIndex(where: { $0 === last })
+            {
+                let updated = DOMRange(document: document)
+                try? updated.setStart(parent, firstIdx)
+                try? updated.setEnd(parent, lastIdx + 1)
+                updateSelection(updated)
+            }
+        }
+        return true
+    }
+
+    private static func createLink(
+        url: String,
+        in host: Node,
+        range: DOMRange,
+        document: Node,
+        updateSelection: (DOMRange) -> Void
+    ) -> Bool {
+        let startAnchor = matchingAnchorAncestor(from: range.startContainer, within: host)
+        if range.collapsed {
+            guard let anchor = startAnchor, anchor !== host else { return false }
+            if anchor["href"] == url { return false }
+            _ = anchor.setAttribute("href", value: url)
+            return true
+        }
+        let endAnchor = matchingAnchorAncestor(from: range.endContainer, within: host)
+        var currentRange = range
+        if let anchor = startAnchor, anchor !== host, anchor === endAnchor, let parent = anchor.parent {
+            let beforeRange = DOMRange(document: document)
+            try? beforeRange.setStart(anchor, 0)
+            try? beforeRange.setEnd(range.startContainer, range.startOffset)
+            let afterRange = DOMRange(document: document)
+            try? afterRange.setStart(range.endContainer, range.endOffset)
+            try? afterRange.setEnd(anchor, anchor.children.count)
+            let hasBefore = (try? beforeRange.cloneContents()).map(hasVisibleContent) ?? false
+            let hasAfter = (try? afterRange.cloneContents()).map(hasVisibleContent) ?? false
+            if !hasBefore && !hasAfter {
+                if anchor["href"] == url { return false }
+                _ = anchor.setAttribute("href", value: url)
+                return true
+            }
+            guard
+                let splitRange = unwrapOrSplit(
+                    anchor,
+                    in: parent,
+                    range: currentRange,
+                    document: document,
+                    updateSelection: updateSelection
+                )
+            else { return false }
+            currentRange = splitRange
+        }
+        guard let fragment = try? currentRange.extractContents() else { return false }
+        unwrapMatchingDescendants(in: fragment) { $0.isElement && $0.namespace == .html && $0.tag == "a" }
+        let link = Node(tag: "a", namespace: .html)
+        _ = link.setAttribute("href", value: url)
+        for child in Array(fragment.children) { _ = link.append(child) }
+        try? currentRange.insertNode(link)
+        let updated = DOMRange(document: document)
+        try? updated.selectNodeContents(link)
+        updateSelection(updated)
+        return true
+    }
+
+    private static func linksIntersecting(_ range: DOMRange, within host: Node) -> [Node] {
+        var found: [Node] = []
+        func visit(_ node: Node) {
+            for child in node.children {
+                visit(child)
+                guard child !== host, child.isElement, child.namespace == .html, child.tag == "a" else {
+                    continue
+                }
+                if isInside(range.startContainer, of: child)
+                    || isInside(range.endContainer, of: child)
+                    || (!range.collapsed && range.intersectsNode(child))
+                {
+                    found.append(child)
+                }
+            }
+        }
+        visit(host)
+        return found
+    }
+
+    private static func unlinkElements(
+        _ links: [Node],
+        range: DOMRange,
+        document: Node,
+        updateSelection: (DOMRange) -> Void
+    ) {
+        var startNode = range.startContainer
+        var startOffset = range.startOffset
+        var endNode = range.endContainer
+        var endOffset = range.endOffset
+
+        for link in links {
+            guard let parent = link.parent,
+                let anchorIndex = parent.children.firstIndex(where: { $0 === link })
+            else { continue }
+            let movedCount = link.children.count
+            if startNode === link {
+                startNode = parent
+                startOffset = anchorIndex + startOffset
+            } else if startNode === parent && startOffset > anchorIndex {
+                startOffset += movedCount - 1
+            }
+            if endNode === link {
+                endNode = parent
+                endOffset = anchorIndex + endOffset
+            } else if endNode === parent && endOffset > anchorIndex {
+                endOffset += movedCount - 1
+            }
+            let moved = Array(link.children)
+            try? parent.insertChildren(moved, at: .before(link))
+            _ = parent.remove(link)
+        }
+
+        let updated = DOMRange(document: document)
+        if (try? updated.setStart(startNode, startOffset)) != nil,
+            (try? updated.setEnd(endNode, endOffset)) != nil
+        {
+            updateSelection(updated)
+        }
+    }
+
+    private static func isNonEmptyFragmentChild(_ node: Node) -> Bool {
+        !(node.isText && node.data.isEmpty)
+    }
+
+    private static func collapseCaretToStart(
+        of block: Node,
+        in document: Node,
+        updateSelection: (DOMRange) -> Void
+    ) {
+        if let first = block.children.first, first.isText {
+            collapseCaret(to: first, offset: 0, in: document, updateSelection: updateSelection)
+        } else {
+            collapseCaret(to: block, offset: 0, in: document, updateSelection: updateSelection)
+        }
+    }
+
+    private static func insertParagraphInHost(
+        in host: Node,
+        range: DOMRange?,
+        updateSelection: (DOMRange) -> Void
+    ) -> Bool {
+        guard let document = host.nodeDocument else { return false }
+        guard let range else {
+            let paragraph = Node(tag: "p", namespace: .html)
+            _ = host.append(paragraph)
+            return true
+        }
+        if !range.collapsed {
+            range.deleteContents()
+            collapseCaret(
+                to: range.startContainer,
+                offset: range.startOffset,
+                in: document,
+                updateSelection: updateSelection
+            )
+        }
+        if let block = nearestBlockAncestor(from: range.startContainer, within: host),
+            let parent = block.parent,
+            let blockIndex = parent.children.firstIndex(where: { $0 === block })
+        {
+            let tailRange = DOMRange(document: document)
+            try? tailRange.setStart(range.startContainer, range.startOffset)
+            try? tailRange.setEnd(block, block.children.count)
+            let tailFrag = try? tailRange.extractContents()
+            let tailChildren = tailFrag.map { $0.children.filter(isNonEmptyFragmentChild) } ?? []
+            let newTag =
+                headingTags.contains(block.tag) && tailChildren.isEmpty ? "p" : block.tag
+            let newBlock = Node(tag: newTag, namespace: .html)
+            for child in tailChildren { _ = newBlock.append(child) }
+            let ref = blockIndex + 1 < parent.children.count ? parent.children[blockIndex + 1] : nil
+            try? parent.insertChildren([newBlock], at: .before(ref))
+            collapseCaretToStart(of: newBlock, in: document, updateSelection: updateSelection)
+            return true
+        }
+
+        // Caret is directly inside host (not within a block element).
+        let caretChildIndex: Int
+        if range.startContainer === host {
+            caretChildIndex = max(0, min(range.startOffset, host.children.count))
+        } else {
+            var direct = range.startContainer
+            while let parent = direct.parent, parent !== host { direct = parent }
+            guard let idx = host.children.firstIndex(where: { $0 === direct }) else { return false }
+            caretChildIndex = idx
+        }
+        func isBlock(_ node: Node) -> Bool {
+            node.isElement && node.namespace == .html && blockContainerTags.contains(node.tag)
+        }
+        var runStart = caretChildIndex
+        while runStart > 0 && !isBlock(host.children[runStart - 1]) { runStart -= 1 }
+        var runEnd = caretChildIndex
+        while runEnd < host.children.count && !isBlock(host.children[runEnd]) { runEnd += 1 }
+        if runStart == runEnd {
+            let paragraph = Node(tag: "p", namespace: .html)
+            let ref = runEnd < host.children.count ? host.children[runEnd] : nil
+            try? host.insertChildren([paragraph], at: .before(ref))
+            collapseCaretToStart(of: paragraph, in: document, updateSelection: updateSelection)
+            return true
+        }
+        let refAfter = runEnd < host.children.count ? host.children[runEnd] : nil
+        let tailRange = DOMRange(document: document)
+        try? tailRange.setStart(range.startContainer, range.startOffset)
+        try? tailRange.setEnd(host, runEnd)
+        let tailFrag = try? tailRange.extractContents()
+        let insertEnd =
+            refAfter.flatMap { r in host.children.firstIndex(where: { $0 === r }) } ?? host.children.count
+        let headNodes = Array(host.children[runStart..<insertEnd])
+        let headParagraph = Node(tag: "p", namespace: .html)
+        for node in headNodes where isNonEmptyFragmentChild(node) {
+            _ = headParagraph.append(node)
+        }
+        // Remove any remaining empty head text nodes before inserting the wrapped paragraphs.
+        for node in headNodes where node.parent === host { _ = host.remove(node) }
+        let newParagraph = Node(tag: "p", namespace: .html)
+        if let tailFrag {
+            for child in Array(tailFrag.children) where isNonEmptyFragmentChild(child) {
+                _ = newParagraph.append(child)
+            }
+        }
+        try? host.insertChildren([headParagraph, newParagraph], at: .before(refAfter))
+        collapseCaretToStart(of: newParagraph, in: document, updateSelection: updateSelection)
+        return true
+    }
+
+    private static func insertHTMLInHost(
+        _ html: String,
+        in host: Node,
+        range: DOMRange?,
+        updateSelection: (DOMRange) -> Void
+    ) -> Bool {
+        let contextElement: Node
+        if let range {
+            if range.startContainer.isElement, isInside(range.startContainer, of: host) {
+                contextElement = range.startContainer
+            } else if let parent = range.startContainer.parent, parent.isElement,
+                isInside(parent, of: host)
+            {
+                contextElement = parent
+            } else {
+                contextElement = host
+            }
+        } else {
+            contextElement = host
+        }
+        let fragment = HTMLParser.parseInert(html, fragmentContext: contextElement)
+        let inserted = Array(fragment.children)
+        if let range, let document = host.nodeDocument {
+            var deleted = false
+            if !range.collapsed {
+                range.deleteContents()
+                deleted = true
+                collapseCaret(
+                    to: range.startContainer,
+                    offset: range.startOffset,
+                    in: document,
+                    updateSelection: updateSelection
+                )
+            }
+            guard !inserted.isEmpty else { return deleted }
+            try? range.insertNode(fragment)
+            if let last = inserted.last, let parent = last.parent,
+                let idx = parent.children.firstIndex(where: { $0 === last })
+            {
+                collapseCaret(to: parent, offset: idx + 1, in: document, updateSelection: updateSelection)
+            }
+            return true
+        }
+        guard !inserted.isEmpty else { return false }
+        for node in inserted { _ = host.append(node) }
         return true
     }
 

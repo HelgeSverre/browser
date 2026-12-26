@@ -1197,6 +1197,462 @@ import Testing
         #expect(page.diagnostics.isEmpty)
     }
 
+    @Test func execCommandRichFormattingLinksParagraphsAndHTML() async throws {
+        let page = Page(
+            html: """
+                <div id="host" contenteditable="true"></div>
+                <textarea id="area">ab</textarea>
+                <a id="anchorHost" contenteditable="true" href="https://example.org/keep">anchor</a>
+                <script></script>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        let scripts = try #require(page.scripts)
+
+        // Support/enabled queries and safe no-ops outside editing hosts and inside textarea.
+        let outside = try scripts.context.evaluate(
+            """
+            (() => {
+              const supported = [
+                'removeFormat', 'SUBSCRIPT', 'superscript',
+                'createLink', 'unlink', 'insertParagraph', 'insertHTML',
+              ].map(c => document.queryCommandSupported(c));
+              const enabledNone = [
+                'removeFormat', 'subscript', 'superscript',
+                'createLink', 'unlink', 'insertParagraph', 'insertHTML',
+              ].map(c => document.queryCommandEnabled(c));
+              const execNone = [
+                document.execCommand('removeFormat'),
+                document.execCommand('subscript'),
+                document.execCommand('superscript'),
+                document.execCommand('createLink', false, 'https://example.org/a'),
+                document.execCommand('unlink'),
+                document.execCommand('insertParagraph'),
+                document.execCommand('insertHTML', false, '<b>x</b>'),
+              ];
+              const area = document.getElementById('area');
+              area.focus();
+              const enabledArea = [
+                document.queryCommandEnabled('removeFormat'),
+                document.queryCommandEnabled('subscript'),
+                document.queryCommandEnabled('createLink'),
+                document.queryCommandEnabled('insertParagraph'),
+                document.queryCommandEnabled('insertHTML'),
+              ];
+              const execArea = [
+                document.execCommand('removeFormat'),
+                document.execCommand('subscript'),
+                document.execCommand('superscript'),
+                document.execCommand('createLink', false, 'https://example.org/a'),
+                document.execCommand('unlink'),
+                document.execCommand('insertParagraph'),
+                document.execCommand('insertHTML', false, '<b>x</b>'),
+              ];
+              return [
+                supported.every(Boolean),
+                enabledNone.some(Boolean),
+                execNone.some(Boolean),
+                enabledArea.some(Boolean),
+                execArea.some(Boolean),
+                area.value,
+              ].join('|');
+            })()
+            """
+        ).description
+        #expect(outside == "true|false|false|false|false|ab")
+
+        // Subscript & superscript: wrap, queryCommandState, mutual exclusion (incl. partial), inline style, undo/redo.
+        let subSup = try scripts.context.evaluate(
+            """
+            (() => {
+              const host = document.getElementById('host');
+              host.focus();
+              const events = [];
+              host.addEventListener('beforeinput', e => events.push('b:' + e.inputType));
+              host.addEventListener('input', e => events.push('i:' + e.inputType));
+              const sel = getSelection();
+
+              host.innerHTML = 'H2O';
+              const r = document.createRange();
+              r.setStart(host.firstChild, 1);
+              r.setEnd(host.firstChild, 2);
+              sel.removeAllRanges();
+              sel.addRange(r);
+
+              const subOn = document.execCommand('subscript');
+              const htmlSub = host.innerHTML;
+              const sSub = document.queryCommandState('subscript') + ',' + document.queryCommandState('superscript');
+
+              // Switching to superscript unwraps subscript cleanly.
+              const supSwitch = document.execCommand('superscript');
+              const htmlSup = host.innerHTML;
+              const sSup = document.queryCommandState('subscript') + ',' + document.queryCommandState('superscript');
+
+              // Toggle superscript off.
+              const supOff = document.execCommand('superscript');
+              const htmlPlain = host.innerHTML;
+              const sPlain = document.queryCommandState('superscript');
+
+              // Undo/redo restores and re-applies.
+              document.execCommand('undo');
+              const afterUndo = host.innerHTML;
+              document.execCommand('redo');
+              const afterRedo = host.innerHTML;
+
+              // Inline style detection for vertical-align.
+              host.innerHTML = '<span style="vertical-align: sub">a</span><span style="vertical-align: super">b</span>';
+              const sr1 = document.createRange();
+              sr1.setStart(host.childNodes[0].firstChild, 0);
+              sr1.setEnd(host.childNodes[0].firstChild, 1);
+              sel.removeAllRanges();
+              sel.addRange(sr1);
+              const styleSub = document.queryCommandState('subscript') + ',' + document.queryCommandState('superscript');
+              const sr2 = document.createRange();
+              sr2.setStart(host.childNodes[1].firstChild, 0);
+              sr2.setEnd(host.childNodes[1].firstChild, 1);
+              sel.removeAllRanges();
+              sel.addRange(sr2);
+              const styleSup = document.queryCommandState('subscript') + ',' + document.queryCommandState('superscript');
+
+              // Partial mutual exclusion inside <sup>abc</sup>.
+              host.innerHTML = '<sup>abc</sup>';
+              const pr = document.createRange();
+              pr.setStart(host.firstChild.firstChild, 1);
+              pr.setEnd(host.firstChild.firstChild, 2);
+              sel.removeAllRanges();
+              sel.addRange(pr);
+              document.execCommand('subscript');
+              const partialSub = host.innerHTML;
+
+              return [
+                subOn, htmlSub, sSub, supSwitch, htmlSup, sSup,
+                supOff, htmlPlain, sPlain, afterUndo, afterRedo,
+                styleSub, styleSup, partialSub, events.slice(0, 6).join(','),
+              ].join('|');
+            })()
+            """
+        ).description
+        #expect(
+            subSup
+                == [
+                    "true", "H<sub>2</sub>O", "true,false",
+                    "true", "H<sup>2</sup>O", "false,true",
+                    "true", "H2O", "false",
+                    "H<sup>2</sup>O", "H2O",
+                    "true,false", "false,true",
+                    "<sup>a</sup><sub>b</sub><sup>c</sup>",
+                    "b:formatSubscript,i:formatSubscript,b:formatSuperscript,i:formatSuperscript,b:formatSuperscript,i:formatSuperscript",
+                ].joined(separator: "|")
+        )
+
+        // removeFormat: nested tags, partial split, inline styles, keeps <a> and <p>, undo/redo.
+        let removeFmt = try scripts.context.evaluate(
+            """
+            (() => {
+              const host = document.getElementById('host');
+              host.focus();
+              const sel = getSelection();
+
+              host.innerHTML = '<b><i>hello</i></b>';
+              const full = document.createRange();
+              full.selectNodeContents(host);
+              sel.removeAllRanges();
+              sel.addRange(full);
+              const r1 = document.execCommand('removeFormat');
+              const html1 = host.innerHTML;
+              document.execCommand('undo');
+              const htmlUndo = host.innerHTML;
+
+              // Partial removal splits nested inline formatting.
+              host.innerHTML = '<b><i>hello</i></b>';
+              const txt = host.firstChild.firstChild.firstChild;
+              const part = document.createRange();
+              part.setStart(txt, 1);
+              part.setEnd(txt, 4);
+              sel.removeAllRanges();
+              sel.addRange(part);
+              const r2 = document.execCommand('removeFormat');
+              const html2 = host.innerHTML;
+              const selText = sel.toString();
+
+              // Strips inline style on span and keeps <a> intact.
+              host.innerHTML = '<span style="color:red">one</span> <a href="https://example.org"><b>two</b></a>';
+              const all = document.createRange();
+              all.selectNodeContents(host);
+              sel.removeAllRanges();
+              sel.addRange(all);
+              const r3 = document.execCommand('removeFormat');
+              const html3 = host.innerHTML;
+
+              // No-op on plain text returns false.
+              host.innerHTML = 'plain';
+              const pr = document.createRange();
+              pr.selectNodeContents(host);
+              sel.removeAllRanges();
+              sel.addRange(pr);
+              const r4 = document.execCommand('removeFormat');
+
+              return [r1, html1, htmlUndo, r2, html2, selText, r3, html3, r4].join('|');
+            })()
+            """
+        ).description
+        #expect(
+            removeFmt
+                == [
+                    "true", "hello", "<b><i>hello</i></b>",
+                    "true", "<b><i>h</i></b>ell<b><i>o</i></b>", "ell",
+                    "true", #"one <a href="https://example.org">two</a>"#,
+                    "false",
+                ].joined(separator: "|")
+        )
+
+        // createLink & unlink: empty URL, collapsed, wrap, update, partial split, multi-link unlink, host-guard, undo/redo.
+        let links = try scripts.context.evaluate(
+            """
+            (() => {
+              const host = document.getElementById('host');
+              host.focus();
+              const sel = getSelection();
+              const events = [];
+              const listener = e => events.push(e.type + ':' + e.inputType);
+              host.addEventListener('beforeinput', listener);
+              host.addEventListener('input', listener);
+
+              host.innerHTML = 'click here';
+              const emptyUrl = document.execCommand('createLink', false, '');
+              const collapsed = document.createRange();
+              collapsed.setStart(host.firstChild, 2);
+              collapsed.setEnd(host.firstChild, 2);
+              sel.removeAllRanges();
+              sel.addRange(collapsed);
+              const collapsedNoLink = document.execCommand('createLink', false, 'https://example.org/x');
+
+              const r = document.createRange();
+              r.setStart(host.firstChild, 6);
+              r.setEnd(host.firstChild, 10);
+              sel.removeAllRanges();
+              sel.addRange(r);
+              const created = document.execCommand('createLink', false, 'https://example.org/1');
+              const htmlCreated = host.innerHTML;
+              const selectedLink = sel.toString();
+
+              // Updating existing link keeps single <a>.
+              const updated = document.execCommand('createLink', false, 'https://example.org/2');
+              const htmlUpdated = host.innerHTML;
+
+              // Collapsed caret inside link updates href.
+              const cr = document.createRange();
+              cr.setStart(host.querySelector('a').firstChild, 1);
+              cr.setEnd(host.querySelector('a').firstChild, 1);
+              sel.removeAllRanges();
+              sel.addRange(cr);
+              const collapsedUpdate = document.execCommand('createLink', false, 'https://example.org/3');
+              const htmlCollapsedUpdate = host.innerHTML;
+
+              // Partial createLink inside existing <a> splits cleanly.
+              const pr = document.createRange();
+              const aTxt = host.querySelector('a').firstChild;
+              pr.setStart(aTxt, 1);
+              pr.setEnd(aTxt, 3);
+              sel.removeAllRanges();
+              sel.addRange(pr);
+              const partialLink = document.execCommand('createLink', false, 'https://example.org/mid');
+              const htmlPartial = host.innerHTML;
+
+              // Unlink collapsed inside one link unwraps it.
+              const ur = document.createRange();
+              ur.setStart(host.querySelector('a').firstChild, 0);
+              ur.setEnd(host.querySelector('a').firstChild, 0);
+              sel.removeAllRanges();
+              sel.addRange(ur);
+              const unlinkedOne = document.execCommand('unlink');
+              const htmlUnlinkedOne = host.innerHTML;
+
+              // Undo restores the unlinked <a>.
+              document.execCommand('undo');
+              const htmlUndoUnlink = host.innerHTML;
+
+              // Unlink across multiple links removes all intersecting links.
+              const all = document.createRange();
+              all.selectNodeContents(host);
+              sel.removeAllRanges();
+              sel.addRange(all);
+              const unlinkedAll = document.execCommand('unlink');
+              const htmlUnlinkedAll = host.innerHTML;
+              const unlinkAgain = document.execCommand('unlink');
+
+              host.removeEventListener('beforeinput', listener);
+              host.removeEventListener('input', listener);
+
+              // Guard: host itself being <a> must never be unwrapped.
+              const aHost = document.getElementById('anchorHost');
+              aHost.focus();
+              const hr = document.createRange();
+              hr.selectNodeContents(aHost);
+              sel.removeAllRanges();
+              sel.addRange(hr);
+              const hostUnlink = document.execCommand('unlink');
+
+              return [
+                emptyUrl, collapsedNoLink, created, htmlCreated, selectedLink,
+                updated, htmlUpdated, collapsedUpdate, htmlCollapsedUpdate,
+                partialLink, htmlPartial, unlinkedOne, htmlUnlinkedOne,
+                htmlUndoUnlink, unlinkedAll, htmlUnlinkedAll, unlinkAgain,
+                hostUnlink, aHost.isConnected, events.slice(0, 4).join(','),
+              ].join('|');
+            })()
+            """
+        ).description
+        #expect(
+            links
+                == [
+                    "false", "false", "true",
+                    #"click <a href="https://example.org/1">here</a>"#, "here",
+                    "true", #"click <a href="https://example.org/2">here</a>"#,
+                    "true", #"click <a href="https://example.org/3">here</a>"#,
+                    "true",
+                    #"click <a href="https://example.org/3">h</a><a href="https://example.org/mid">er</a><a href="https://example.org/3">e</a>"#,
+                    "true",
+                    #"click h<a href="https://example.org/mid">er</a><a href="https://example.org/3">e</a>"#,
+                    #"click <a href="https://example.org/3">h</a><a href="https://example.org/mid">er</a><a href="https://example.org/3">e</a>"#,
+                    "true", "click here", "false",
+                    "false", "true",
+                    "beforeinput:insertLink,input:insertLink,beforeinput:insertLink,input:insertLink",
+                ].joined(separator: "|")
+        )
+
+        // insertParagraph: split <p>, heading -> <p> at end, bare inline run, empty host, cancelable, undo/redo.
+        let paragraphs = try scripts.context.evaluate(
+            """
+            (() => {
+              const host = document.getElementById('host');
+              host.focus();
+              const sel = getSelection();
+
+              // Empty host.
+              host.innerHTML = '';
+              sel.removeAllRanges();
+              const r0 = document.execCommand('insertParagraph');
+              const htmlEmpty = host.innerHTML;
+
+              // Split <p>.
+              host.innerHTML = '<p>hello world</p>';
+              const p1 = document.createRange();
+              p1.setStart(host.firstChild.firstChild, 5);
+              p1.setEnd(host.firstChild.firstChild, 5);
+              sel.removeAllRanges();
+              sel.addRange(p1);
+              const r1 = document.execCommand('insertParagraph');
+              const htmlSplit = host.innerHTML;
+              document.execCommand('insertText', false, '!');
+              const htmlAfterType = host.innerHTML;
+              document.execCommand('undo');
+              document.execCommand('undo');
+              const htmlUndone = host.innerHTML;
+              document.execCommand('redo');
+              const htmlRedone = host.innerHTML;
+
+              // Heading end produces <p>.
+              host.innerHTML = '<h1>Title</h1>';
+              const h1 = document.createRange();
+              h1.setStart(host.firstChild.firstChild, 5);
+              h1.setEnd(host.firstChild.firstChild, 5);
+              sel.removeAllRanges();
+              sel.addRange(h1);
+              document.execCommand('insertParagraph');
+              const htmlHeading = host.innerHTML;
+
+              // Bare inline run wrapped into paragraphs.
+              host.innerHTML = 'alpha beta';
+              const b1 = document.createRange();
+              b1.setStart(host.firstChild, 5);
+              b1.setEnd(host.firstChild, 5);
+              sel.removeAllRanges();
+              sel.addRange(b1);
+              document.execCommand('insertParagraph');
+              const htmlBare = host.innerHTML;
+
+              // Cancelable beforeinput prevents paragraph split.
+              const blocker = e => { if (e.inputType === 'insertParagraph') e.preventDefault(); };
+              host.addEventListener('beforeinput', blocker);
+              const blocked = document.execCommand('insertParagraph');
+              host.removeEventListener('beforeinput', blocker);
+
+              return [
+                r0, htmlEmpty, r1, htmlSplit, htmlAfterType, htmlUndone, htmlRedone,
+                htmlHeading, htmlBare, blocked,
+              ].join('|');
+            })()
+            """
+        ).description
+        #expect(
+            paragraphs
+                == [
+                    "true", "<p></p>",
+                    "true", "<p>hello</p><p> world</p>",
+                    "<p>hello</p><p>! world</p>",
+                    "<p>hello world</p>",
+                    "<p>hello</p><p> world</p>",
+                    "<h1>Title</h1><p></p>",
+                    "<p>alpha</p><p> beta</p>",
+                    "false",
+                ].joined(separator: "|")
+        )
+
+        // insertHTML: replace selection, insert inert <script>, no-range append, undo/redo, cancelable.
+        let htmlInsert = try scripts.context.evaluate(
+            """
+            (() => {
+              window.__ranInert = false;
+              const host = document.getElementById('host');
+              host.focus();
+              const sel = getSelection();
+
+              host.innerHTML = 'start end';
+              const r = document.createRange();
+              r.setStart(host.firstChild, 6);
+              r.setEnd(host.firstChild, 9);
+              sel.removeAllRanges();
+              sel.addRange(r);
+              const ok1 = document.execCommand('insertHTML', false, '<b>bold</b><script>window.__ranInert=true;</' + 'script>');
+              const html1 = host.innerHTML;
+              const ranScript = window.__ranInert;
+              document.execCommand('undo');
+              const htmlUndo = host.innerHTML;
+              document.execCommand('redo');
+              const htmlRedo = host.innerHTML;
+
+              // Without selection range, appends to focused host.
+              host.innerHTML = 'a';
+              sel.removeAllRanges();
+              const ok2 = document.execCommand('insertHTML', false, '<i>b</i>');
+              const html2 = host.innerHTML;
+
+              // Empty HTML on collapsed caret returns false.
+              const cr = document.createRange();
+              cr.setStart(host.firstChild, 0);
+              cr.setEnd(host.firstChild, 0);
+              sel.removeAllRanges();
+              sel.addRange(cr);
+              const okEmpty = document.execCommand('insertHTML', false, '');
+
+              // Cancelable beforeinput prevents insertion.
+              const blocker = e => { if (e.inputType === 'insertHTML') e.preventDefault(); };
+              host.addEventListener('beforeinput', blocker);
+              const blocked = document.execCommand('insertHTML', false, '<em>no</em>');
+              host.removeEventListener('beforeinput', blocker);
+
+              return [ok1, ranScript, html1.includes('<b>bold</b>'), htmlUndo, htmlRedo.includes('<b>bold</b>'), ok2, html2, okEmpty, blocked].join('|');
+            })()
+            """
+        ).description
+        #expect(htmlInsert == "true|false|true|start end|true|true|a<i>b</i>|false|false")
+        #expect(page.diagnostics.isEmpty)
+    }
+
     @Test func editingHostHonorsLiveDOMSelectionAcrossNestedNodes() async throws {
         let page = Page(
             html: """
