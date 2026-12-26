@@ -338,9 +338,11 @@ import Web
               srHTML.includes('<template shadowrootmode="open" shadowrootserializable=""><i>nested</i></template>'),
               "ShadowRoot.getHTML nested");
 
-            // Calling getHTML on host itself omits its own shadow root.
-            check(ser.getHTML({ serializableShadowRoots: true }).trim() === "<em>light</em>",
-              "host getHTML omits own shadow root");
+            // Calling getHTML on host itself serializes its own serializable shadow root first (HTML §13.3 step 4).
+            const hostHTML = ser.getHTML({ serializableShadowRoots: true });
+            check(hostHTML.startsWith('<template shadowrootmode="open" shadowrootdelegatesfocus="" shadowrootserializable="" shadowrootclonable="">') &&
+              hostHTML.includes("<p>outer</p>") && hostHTML.includes("<em>light</em>"),
+              "host getHTML includes own shadow root");
 
             // Explicit shadowRoots includes closed shadow root and non-serializable open root.
             const dyn = document.getElementById("dyn");

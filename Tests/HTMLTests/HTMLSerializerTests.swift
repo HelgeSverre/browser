@@ -55,7 +55,7 @@ import Testing
         )
         #expect(
             serializableHTML
-                == #"<section><template shadowrootmode="open" shadowrootdelegatesfocus="" shadowrootserializable="" shadowrootclonable="" shadowrootslotassignment="manual"><aside></aside></template><span>light</span></section>"#
+                == #"<section><template shadowrootmode="open" shadowrootdelegatesfocus="" shadowrootserializable="" shadowrootslotassignment="manual" shadowrootclonable=""><aside></aside></template><span>light</span></section>"#
         )
 
         // Explicit shadowRoots includes closed nested root alongside serializable outer root.
@@ -67,13 +67,13 @@ import Testing
         )
         #expect(
             explicitHTML
-                == #"<section><template shadowrootmode="open" shadowrootdelegatesfocus="" shadowrootserializable="" shadowrootclonable="" shadowrootslotassignment="manual"><aside><template shadowrootmode="closed">secret</template></aside></template><span>light</span></section>"#
+                == #"<section><template shadowrootmode="open" shadowrootdelegatesfocus="" shadowrootserializable="" shadowrootslotassignment="manual" shadowrootclonable=""><aside><template shadowrootmode="closed">secret</template></aside></template><span>light</span></section>"#
         )
 
-        // Calling on the host itself with includingElement: false omits the host's own shadow root.
+        // Calling on the host itself with includingElement: false still serializes its shadow root (HTML §13.3 step 4).
         #expect(
             try HTMLSerializer.serialize(host, includingElement: false, serializableShadowRoots: true)
-                == "<span>light</span>"
+                == #"<template shadowrootmode="open" shadowrootdelegatesfocus="" shadowrootserializable="" shadowrootslotassignment="manual" shadowrootclonable=""><aside></aside></template><span>light</span>"#
         )
     }
 }

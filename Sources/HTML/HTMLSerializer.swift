@@ -57,7 +57,7 @@ package struct HTMLSerializer {
             }
         }
 
-        if includeTags, element.isElement, let shadow = element.shadowRoot,
+        if element.isElement, let shadow = element.shadowRoot,
             let options = shadow.shadowOptions,
             (serializableShadowRoots && options.serializable)
                 || shadowRoots.contains(ObjectIdentifier(shadow))
@@ -67,10 +67,10 @@ package struct HTMLSerializer {
             try append("\"")
             if options.delegatesFocus { try append(" shadowrootdelegatesfocus=\"\"") }
             if options.serializable { try append(" shadowrootserializable=\"\"") }
-            if options.clonable { try append(" shadowrootclonable=\"\"") }
             if options.slotAssignment == .manual {
                 try append(" shadowrootslotassignment=\"manual\"")
             }
+            if options.clonable { try append(" shadowrootclonable=\"\"") }
             try append(">")
             try writeChildren(of: shadow, rawTextParent: shadow)
             try append("</template>")
