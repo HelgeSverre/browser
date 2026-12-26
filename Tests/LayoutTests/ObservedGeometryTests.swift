@@ -461,6 +461,7 @@ struct ObservedGeometryTests {
             <div id="neg"><div class="child"></div></div>
             <div id="hidden"><div class="child"></div></div>
             <div id="xaxis"><div class="child"></div></div>
+            <div id="calc"><div class="child"></div></div>
             """
         )
         let css = """
@@ -473,6 +474,7 @@ struct ObservedGeometryTests {
             #neg { overflow: clip; overflow-clip-margin: -10px }
             #hidden { overflow: hidden; overflow-clip-margin: 15px }
             #xaxis { overflow-x: clip; overflow-y: visible; overflow-clip-margin: 8px }
+            #calc { overflow: clip; overflow-clip-margin: calc(10vw - 5px) }
             .child { position: static; width: 10px; height: 10px }
             """
         let engine = layout(document, css: css, viewport: CGSize(width: 200, height: 200))
@@ -497,5 +499,7 @@ struct ObservedGeometryTests {
         #expect(try clip(for: "hidden") == CGRect(x: 25, y: 25, width: 50, height: 30))
         let xAxis = try clip(for: "xaxis")
         #expect(xAxis.minX == 17 && xAxis.maxX == 83 && xAxis.minY == CGRect.infinite.minY)
+        // Viewport width is 200px, so calc(10vw - 5px) resolves to 15px (must not be rejected against .zero).
+        #expect(try clip(for: "calc") == CGRect(x: 10, y: 10, width: 80, height: 60))
     }
 }

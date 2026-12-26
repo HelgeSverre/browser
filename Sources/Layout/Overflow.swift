@@ -113,35 +113,27 @@ struct OverflowClipMargin: Sendable, Equatable {
     }
 
     let box: VisualBox
-    let length: String?
+    let margin: Double
 
-    static let initial = OverflowClipMargin(box: .paddingBox, length: nil)
+    static let initial = OverflowClipMargin(box: .paddingBox, margin: 0)
 
-    static func parse(_ raw: String) -> OverflowClipMargin? {
+    static func parse(_ raw: String, using lengths: CSSLength) -> OverflowClipMargin? {
         let tokens = splitWhitespace(raw)
         guard !tokens.isEmpty, tokens.count <= 2 else { return nil }
         var box: VisualBox?
-        var length: String?
-        let probe = CSSLength(fontSize: 16, viewport: .zero)
+        var margin: Double?
         for token in tokens {
             if let parsedBox = VisualBox(cssKeyword: token) {
                 guard box == nil else { return nil }
                 box = parsedBox
-            } else if !token.contains("%"), let resolved = probe.resolve(token, basis: 0) {
-                guard length == nil, resolved.isFinite, resolved >= 0 else { return nil }
-                length = token
+            } else if !token.contains("%"), let resolved = lengths.resolve(token, basis: 0) {
+                guard margin == nil, resolved.isFinite, resolved >= 0 else { return nil }
+                margin = resolved
             } else {
                 return nil
             }
         }
-        return OverflowClipMargin(box: box ?? .paddingBox, length: length)
-    }
-
-    func resolveMargin(using lengths: CSSLength) -> Double {
-        guard let length, let value = lengths.resolve(length, basis: 0), value.isFinite else {
-            return 0
-        }
-        return max(0, value)
+        return OverflowClipMargin(box: box ?? .paddingBox, margin: margin ?? 0)
     }
 }
 
@@ -167,13 +159,15 @@ extension Box {
         guard !hasCollapsedBorders,
             overflow.x == .clip || overflow.y == .clip,
             !overflow.scrollable,
-            let raw = style["overflow-clip-margin"],
-            let clipMargin = OverflowClipMargin.parse(raw)
+            let raw = style["overflow-clip-margin"]
         else {
             return overflow.clip(baseClip)
         }
         let lengths = CSSLength(fontSize: fontSize, viewport: viewport, rootFontSize: rootFontSize)
-        let margin = clipMargin.resolveMargin(using: lengths)
+        guard let clipMargin = OverflowClipMargin.parse(raw, using: lengths) else {
+            return overflow.clip(baseClip)
+        }
+        let margin = clipMargin.margin
         let reference: CGRect =
             switch clipMargin.box {
             case .contentBox: padding.inset(by: self.padding)
