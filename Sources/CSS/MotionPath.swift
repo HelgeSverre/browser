@@ -19,13 +19,27 @@ package enum CSSMotionPath {
         case none
         case path(SVGPathSegments)
         case ray(degrees: Double, size: RaySize, contain: Bool, position: CSSPosition?)
+        case shape(CSSClipPath)
 
         package static func parse(_ raw: String) -> Path? {
             let trimmed = raw.trimmingCSSWhitespace()
             let lower = trimmed.asciiLowercased
             if lower == "none" { return Path.none }
-            guard let open = trimmed.firstIndex(of: "("), trimmed.last == ")" else { return nil }
+            guard let open = trimmed.firstIndex(of: "(") else { return nil }
             let fn = String(trimmed[..<open]).asciiLowercased
+            switch fn {
+            case "circle", "ellipse", "inset", "polygon", "rect", "xywh":
+                guard let clip = CSSClipPath(trimmed) else { return nil }
+                switch clip.shape {
+                case .inset, .ellipse, .polygon:
+                    return .shape(clip)
+                case .box, .path, .commands, .url:
+                    return nil
+                }
+            default:
+                break
+            }
+            guard trimmed.last == ")" else { return nil }
             let body = String(
                 trimmed[trimmed.index(after: open)..<trimmed.index(before: trimmed.endIndex)]
             ).trimmingCSSWhitespace()
@@ -96,6 +110,8 @@ package enum CSSMotionPath {
                 if contain { parts.append("contain") }
                 if let position { parts.append("at \(position.text)") }
                 return "ray(\(parts.joined(separator: " ")))"
+            case .shape(let clip):
+                return clip.text
             }
         }
     }
@@ -192,6 +208,9 @@ package enum CSSMotionPath {
         let pathIndex = tokens.firstIndex { token in
             let lower = token.asciiLowercased
             return lower == "none" || lower.hasPrefix("path(") || lower.hasPrefix("ray(")
+                || lower.hasPrefix("circle(") || lower.hasPrefix("ellipse(")
+                || lower.hasPrefix("inset(") || lower.hasPrefix("polygon(")
+                || lower.hasPrefix("rect(") || lower.hasPrefix("xywh(")
         }
 
         if let pathIndex {

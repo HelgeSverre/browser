@@ -676,4 +676,118 @@ struct TransformAnimationTests {
         let nonePath = transform(css: "offset-path: none; offset-position: 20px 40px;")
         #expect(nonePath == nil)
     }
+
+    @Test(
+        "offset-path basic shapes follow CSS Motion Path 1 §2.1.3 start points, clockwise direction, and wrapping"
+    )
+    func motionPathBasicShapes() throws {
+        func transform(css: String, viewport: CGSize = CGSize(width: 200, height: 200)) throws -> Transform3D
+        {
+            let document = HTMLParser.parse("<div class='target'></div>")
+            let result = LayoutEngine.render(
+                document,
+                css: """
+                    body { margin: 0; }
+                    .target { width: 20px; height: 20px; background: red; \(css) }
+                    """,
+                viewport: viewport
+            )
+            let group = result.displayList.commands.compactMap { command -> Transform3D? in
+                if case .group(_, let effects, _) = command { return effects.transform }
+                return nil
+            }.first
+            return try #require(group)
+        }
+        func mapped(_ t: Transform3D, _ x: Double, _ y: Double) -> CGPoint {
+            t.project(CGPoint(x: x, y: y)) ?? .zero
+        }
+        func approx(_ a: CGPoint, _ b: CGPoint, tol: Double = 0.2) -> Bool {
+            abs(a.x - b.x) <= tol && abs(a.y - b.y) <= tol
+        }
+
+        // 1. circle(): starts at 3 o'clock (cx + r, cy), proceeds clockwise (down at 0%, left at 25%).
+        let circleStart = try transform(
+            css: "offset-path: circle(50px at 100px 100px); offset-distance: 0%; offset-rotate: auto;"
+        )
+        #expect(approx(mapped(circleStart, 10, 10), CGPoint(x: 150, y: 100)))
+        // Tangent at 3 o'clock clockwise points down (+Y = +90deg): (20, 10) -> (150, 110).
+        #expect(approx(mapped(circleStart, 20, 10), CGPoint(x: 150, y: 110)))
+
+        let circleQuarter = try transform(
+            css: "offset-path: circle(50px at 100px 100px); offset-distance: 25%; offset-rotate: 0deg;"
+        )
+        #expect(approx(mapped(circleQuarter, 10, 10), CGPoint(x: 100, y: 150)))
+
+        // Closed-path wrapping: 125% -> 25%, -25% -> 75% (12 o'clock).
+        let circleOver = try transform(
+            css: "offset-path: circle(50px at 100px 100px); offset-distance: 125%; offset-rotate: 0deg;"
+        )
+        #expect(approx(mapped(circleOver, 10, 10), CGPoint(x: 100, y: 150)))
+        let circleNeg = try transform(
+            css: "offset-path: circle(50px at 100px 100px); offset-distance: -25%; offset-rotate: 0deg;"
+        )
+        #expect(approx(mapped(circleNeg, 10, 10), CGPoint(x: 100, y: 50)))
+
+        // 2. ellipse() with percentage center/radii against 200x200 viewport.
+        let ellipseStart = try transform(
+            css: "offset-path: ellipse(25% 15% at 50% 50%); offset-distance: 0%; offset-rotate: 0deg;"
+        )
+        #expect(approx(mapped(ellipseStart, 10, 10), CGPoint(x: 150, y: 100)))
+        let ellipseHalf = try transform(
+            css: "offset-path: ellipse(25% 15% at 50% 50%); offset-distance: 50%; offset-rotate: 0deg;"
+        )
+        #expect(approx(mapped(ellipseHalf, 10, 10), CGPoint(x: 50, y: 100)))
+
+        // 3. inset() / rect() / xywh(): start at top-left, proceed clockwise.
+        let insetStart = try transform(
+            css: "offset-path: inset(20px 40px); offset-distance: 0%; offset-rotate: auto;"
+        )
+        #expect(approx(mapped(insetStart, 10, 10), CGPoint(x: 40, y: 20)))
+        #expect(approx(mapped(insetStart, 20, 10), CGPoint(x: 50, y: 20)))
+
+        let rectQuarter = try transform(
+            css: "offset-path: rect(20px 120px 120px 20px); offset-distance: 25%; offset-rotate: 0deg;"
+        )
+        #expect(approx(mapped(rectQuarter, 10, 10), CGPoint(x: 120, y: 20)))
+
+        let xywhHalf = try transform(
+            css: "offset-path: xywh(20px 20px 100px 100px); offset-distance: 50%; offset-rotate: 0deg;"
+        )
+        #expect(approx(mapped(xywhHalf, 10, 10), CGPoint(x: 120, y: 120)))
+
+        // 4. polygon(): starts at vertex 0, follows vertex order, closes back to vertex 0.
+        let polyStart = try transform(
+            css:
+                "offset-path: polygon(10px 20px, 110px 20px, 110px 120px, 10px 120px); offset-distance: 0%; offset-rotate: 0deg;"
+        )
+        #expect(approx(mapped(polyStart, 10, 10), CGPoint(x: 10, y: 20)))
+        let polyWrap = try transform(
+            css:
+                "offset-path: polygon(10px 20px, 110px 20px, 110px 120px, 10px 120px); offset-distance: -25%; offset-rotate: 0deg;"
+        )
+        #expect(approx(mapped(polyWrap, 10, 10), CGPoint(x: 10, y: 120)))
+
+        // 5. Rounded inset(20px round 10px) starts at (bounds.minX + 10, bounds.minY) and has no phantom close chord.
+        let roundedStart = try transform(
+            css: "offset-path: inset(20px round 10px); offset-distance: 0%; offset-rotate: 0deg;"
+        )
+        #expect(approx(mapped(roundedStart, 10, 10), CGPoint(x: 30, y: 20)))
+        let roundedHalf = try transform(
+            css: "offset-path: inset(20px round 10px); offset-distance: 50%; offset-rotate: 0deg;"
+        )
+        #expect(approx(mapped(roundedHalf, 10, 10), CGPoint(x: 170, y: 180)))
+        let roundedEnd = try transform(
+            css: "offset-path: inset(20px round 10px); offset-distance: 99%; offset-rotate: 0deg;"
+        )
+        let roundedEndPt = mapped(roundedEnd, 10, 10)
+        #expect(roundedEndPt.x >= 20 && roundedEndPt.x <= 30 && roundedEndPt.y >= 20 && roundedEndPt.y <= 30)
+
+        // 6. Degenerate zero-radius circle places element at center without NaN.
+        let zeroCircle = try transform(
+            css: "offset-path: circle(0px at 80px 60px); offset-distance: 50%; offset-rotate: 0deg;"
+        )
+        let zeroPoint = mapped(zeroCircle, 10, 10)
+        #expect(zeroPoint.x.isFinite && zeroPoint.y.isFinite)
+        #expect(approx(zeroPoint, CGPoint(x: 80, y: 60)))
+    }
 }
