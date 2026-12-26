@@ -452,15 +452,81 @@ extension Engine {
         firstLine: FirstLineStyle? = nil,
         lines: inout InlineLines?
     ) -> Double {
+        let firstLetter = startsBlock ? FirstLetterStyle.resolve(for: container, sheet: sheet) : nil
+        var firstLetterMatch:
+            (
+                index: Int, box: Box, context: InlineContext?, prefix: String, remainder: String
+            )?
+        if firstLetter != nil {
+            findFirstLetter: for (index, child) in children.enumerated() {
+                switch child {
+                case .float, .outOfFlow, .edge, .wordBreak:
+                    continue
+                case .box(let item, let context):
+                    if item.node.tag != "#text" { break findFirstLetter }
+                    let mode = whitespaceMode(of: item)
+                    switch FirstLetterStyle.slice(item.node.data, collapsesWhitespace: mode.collapses) {
+                    case .skip:
+                        continue
+                    case .stop:
+                        break findFirstLetter
+                    case .split(let prefix, let remainder):
+                        firstLetterMatch = (index, item, context, prefix, remainder)
+                        break findFirstLetter
+                    }
+                }
+            }
+        }
+        let activeFloats: FloatContext?
+        var localDropCapBottom: Double?
+        var initialSeparator: TextSource.Separator = .block
+        var firstLetterBox: Box?
+        var firstLetterContext: InlineContext?
+        var firstLetterInlineID: ObjectIdentifier?
+        if let firstLetter, let match = firstLetterMatch {
+            let parentBox = match.context?.box ?? container
+            let styled = firstLetter.styledBox(
+                for: match.box,
+                parent: parentBox,
+                container: container,
+                firstLine: firstLine,
+                engine: self
+            )
+            prepare(styled, width: width)
+            firstLetterBox = styled
+            firstLetterInlineID = ObjectIdentifier(styled)
+            if firstLetter.isFloat {
+                let floatContext = floats ?? FloatContext(width: width)
+                activeFloats = floatContext
+                let owner = InlineLineAccumulator.interactionOwner(for: match.box.node) ?? container.node
+                let bottom = paintFloatedFirstLetter(
+                    styled,
+                    text: match.prefix,
+                    in: container,
+                    at: y,
+                    floats: floatContext,
+                    owner: owner,
+                    separator: &initialSeparator
+                )
+                if floats == nil { localDropCapBottom = bottom }
+            } else {
+                activeFloats = floats
+                firstLetterContext = InlineContext(styled, parent: match.context)
+            }
+        } else {
+            activeFloats = floats
+        }
         var output = InlineLineAccumulator(
             engine: self,
             container: container,
             y: y,
             width: max(0, width),
-            floats: floats,
+            floats: activeFloats,
             start: startsBlock ? .first : .soft,
             clamp: clamp,
-            firstLine: firstLine
+            firstLine: firstLine,
+            initialSeparator: initialSeparator,
+            firstLetterBoxID: firstLetterInlineID
         )
         output.lines = lines
         var collapsingSpace = true
@@ -499,7 +565,14 @@ extension Engine {
             return true
         }
 
-        func addText(_ box: Box, context: InlineContext?, before following: ArraySlice<InlineContent>) {
+        func addText(
+            _ box: Box,
+            context: InlineContext?,
+            before following: ArraySlice<InlineContent>,
+            textOverride: String? = nil,
+            continuesWord: Bool? = nil,
+            preventLeadingBreak: Bool = false
+        ) {
             let mode = whitespaceMode(of: box)
             let styledBox = output.styledForFirstLine(box, context: context)
             let usesFirstLine = styledBox !== box
@@ -534,16 +607,33 @@ extension Engine {
                 )
             }
             let activeBox = styledBox
-            let pieces = inlinePieces(activeBox, mode: mode)
+            let pieces = inlinePieces(
+                activeBox,
+                mode: mode,
+                textOverride: textOverride,
+                continuesWord: continuesWord
+            )
             var originalPieces: [InlinePiece]? =
                 usesFirstLine && activeBox.textTransform != box.textTransform
-                ? inlinePieces(box, mode: mode)
+                ? inlinePieces(
+                    box,
+                    mode: mode,
+                    textOverride: textOverride,
+                    continuesWord: continuesWord
+                )
                 : nil
             for (index, rawPiece) in pieces.enumerated() {
                 let pieceBox = output.firstLineActive ? activeBox : box
                 let piece: InlinePiece
                 if !output.firstLineActive && usesFirstLine {
-                    if originalPieces == nil { originalPieces = inlinePieces(box, mode: mode) }
+                    if originalPieces == nil {
+                        originalPieces = inlinePieces(
+                            box,
+                            mode: mode,
+                            textOverride: textOverride,
+                            continuesWord: continuesWord
+                        )
+                    }
                     piece =
                         originalPieces.flatMap { $0.indices.contains(index) ? $0[index] : nil } ?? rawPiece
                 } else {
@@ -561,8 +651,12 @@ extension Engine {
                     // The text before it can still end with an opportunity of its own.
                     let followsWordBreak = output.takeWordBreak()
                     let breakBefore =
-                        mode.wraps || followsWordBreak
-                        || index == 0 && output.allowsBreak(before: " ", in: context)
+                        if preventLeadingBreak && index == 0 {
+                            false
+                        } else {
+                            mode.wraps || followsWordBreak
+                                || index == 0 && output.allowsBreak(before: " ", in: context)
+                        }
                     let run = InlineTextRun(
                         text: " ",
                         kind: .space,
@@ -594,7 +688,9 @@ extension Engine {
                     output.add(.text(run), precedesPreservedSpace: false, endsParagraph: false)
                     collapsingSpace = false
                 case .word(let value, let advanceWidth, let breaks, let hyphenBreaks):
-                    let breakBefore = output.allowsBreak(before: value, in: context)
+                    let breakBefore =
+                        (preventLeadingBreak && index == 0)
+                        ? false : output.allowsBreak(before: value, in: context)
                     let fallbackWord: String? =
                         if output.firstLineActive, let originalPieces, originalPieces.indices.contains(index),
                             case .word(let original, _, _, _) = originalPieces[index]
@@ -632,7 +728,53 @@ extension Engine {
                 output.followsWordBreak = true
             case .box(let item, let context):
                 if item.node.tag == "#text" {
-                    addText(item, context: context, before: children[(index + 1)...])
+                    if let match = firstLetterMatch, index == match.index, let firstLetterBox {
+                        if let firstLetterContext {
+                            if firstLetterContext.decorated {
+                                output.add(.edge(.start, context: firstLetterContext))
+                            }
+                            addText(
+                                firstLetterBox,
+                                context: firstLetterContext,
+                                before: children[(index + 1)...],
+                                textOverride: match.prefix,
+                                continuesWord: false
+                            )
+                            if firstLetterContext.decorated {
+                                output.add(.edge(.end, context: firstLetterContext))
+                            }
+                            if !match.remainder.isEmpty {
+                                let mode = whitespaceMode(of: item)
+                                let remainderStartsWithSpace =
+                                    match.remainder.first.map {
+                                        $0 == " " || $0 == "\t" || $0 == "\n" || $0 == "\r"
+                                            || $0 == "\u{000C}"
+                                    } ?? false
+                                let continues =
+                                    match.remainder.first.map { $0.isLetter || $0.isNumber } ?? false
+                                if mode.collapses && !remainderStartsWithSpace { collapsingSpace = false }
+                                addText(
+                                    item,
+                                    context: context,
+                                    before: children[(index + 1)...],
+                                    textOverride: match.remainder,
+                                    continuesWord: continues,
+                                    preventLeadingBreak: !remainderStartsWithSpace
+                                )
+                            }
+                        } else if !match.remainder.isEmpty {
+                            let continues = match.remainder.first.map { $0.isLetter || $0.isNumber } ?? false
+                            addText(
+                                item,
+                                context: context,
+                                before: children[(index + 1)...],
+                                textOverride: match.remainder,
+                                continuesWord: continues
+                            )
+                        }
+                    } else {
+                        addText(item, context: context, before: children[(index + 1)...])
+                    }
                     if item.isMarkerPart, item.node.data.last == " " { collapsingSpace = true }
                 } else if item.node.tag == "br" {
                     output.forceBreak(in: context, clear: clearMode(of: item))
@@ -658,7 +800,112 @@ extension Engine {
         } else if output.maxLineEnd - width > output.tolerance {
             container.overflowExtent.width = max(container.overflowExtent.width, output.maxLineEnd - width)
         }
-        return output.cursor - y
+        return max(output.cursor, localDropCapBottom ?? output.cursor) - y
+    }
+
+    private func paintFloatedFirstLetter(
+        _ box: Box,
+        text: String,
+        in container: Box,
+        at y: Double,
+        floats: FloatContext,
+        owner: DOM.Node,
+        separator: inout TextSource.Separator
+    ) -> Double {
+        let displayText = box.textTransform.apply(to: text, continuesWord: false)
+        let spacing = box.spacing
+        let textW = textWidth(displayText, box: box, spacing: spacing)
+        let lineH = box.lineHeight
+        box.frame.size = CGSize(
+            width: textW + box.extras.width,
+            height: lineH + box.extras.height
+        )
+        placeFloat(box, in: floats, at: y)
+        let marginBoxBottom = box.frame.maxY + box.margin.bottom
+        guard !box.isHidden else { return marginBoxBottom }
+
+        let space = PaintSpace(scale: scale)
+        let radii = box.cornerRadii(in: box.frame.size)
+        let bounds = space.snapped(box.frame)
+        let shadows = box.shadows(in: bounds, radii: radii, border: box.border)
+        for shadow in shadows where !shadow.inset {
+            container.lines.append(.shadow(shadow))
+        }
+        paintBackground(box, rect: box.frame, in: space, radii: radii, commands: &container.lines)
+        for shadow in shadows where shadow.inset {
+            container.lines.append(.shadow(shadow))
+        }
+        box.paintBorder(in: bounds, radii: radii, viewport: bounds, scale: scale, commands: &container.lines)
+
+        let baseline =
+            box.frame.minY + box.border.top + box.padding.top + box.fontMetrics.baseline(lineHeight: lineH)
+        let textX = box.frame.minX + box.border.left + box.padding.left
+        let shadowStart = container.lines.count
+        let sourceStart = container.textSources.count
+        let textShadows = box.textShadows
+        let decoration = TextDecoration(origin: box, isInline: true, root: container, scale: scale)
+        let textSpan = (textX, textX + textW)
+        if let decoration {
+            let below = decoration.commands(
+                aboveText: false,
+                from: textSpan.0,
+                to: textSpan.1,
+                baseline: baseline,
+                span: textSpan,
+                runs: []
+            )
+            container.lines.append(contentsOf: below.commands)
+        }
+        let textStart = container.lines.count
+        _ = textWidth(displayText, box: box, spacing: spacing) { run, font, offset, runW in
+            let origin = CGPoint(x: textX + offset, y: baseline)
+            let command: DrawCommand =
+                if let stroke = box.textStroke {
+                    .strokedText(run, font, box.textInk, origin: origin, spacing: spacing, stroke: stroke)
+                } else {
+                    .text(run, font, box.textInk, origin: origin, spacing: spacing)
+                }
+            let (ascent, descent) = lineExtent(of: font)
+            container.textSources.append(
+                TextSource(
+                    node: ObjectIdentifier(box.node),
+                    owner: owner,
+                    command: command,
+                    bounds: CGRect(
+                        x: origin.x,
+                        y: origin.y - ascent,
+                        width: runW,
+                        height: ascent + descent
+                    ),
+                    separator: separator,
+                    selectable: box.usedUserSelect != .none,
+                    isVisible: true,
+                    isHyphen: false,
+                    underlay: container.lines.count - shadowStart,
+                    styleSource: box
+                )
+            )
+            separator = .none
+            container.lines.append(command)
+        }
+        container.finishText(baseline: baseline, offset: .zero, lines: textStart, sources: sourceStart)
+        if let decoration {
+            let above = decoration.commands(
+                aboveText: true,
+                from: textSpan.0,
+                to: textSpan.1,
+                baseline: baseline,
+                span: textSpan,
+                runs: []
+            )
+            container.lines.append(contentsOf: above.commands)
+        }
+        if let textShadows {
+            var group = container.lines[shadowStart...].map(\.opaqueSilhouette)
+            group.isolate(GroupEffects(opacity: 1, filters: [.shadows(textShadows)]), from: 0)
+            container.lines.insert(contentsOf: group, at: shadowStart)
+        }
+        return marginBoxBottom
     }
 
     fileprivate func whitespaceMode(of box: Box) -> InlineWhitespace {
@@ -673,19 +920,26 @@ extension Engine {
         return runWidth(text, font: font, spacing: spacing)
     }
 
-    private func inlinePieces(_ box: Box, mode: InlineWhitespace) -> [InlinePiece] {
-        let source = box.node.data
+    private func inlinePieces(
+        _ box: Box,
+        mode: InlineWhitespace,
+        textOverride: String? = nil,
+        continuesWord: Bool? = nil
+    ) -> [InlinePiece] {
+        let source = textOverride ?? box.node.data
+        let continues = continuesWord ?? box.continuesWord
         let transform = box.textTransform
         let rules = LineBreakRules(box, wraps: mode.wraps, breaksSpaces: mode.breaksSpaces)
-        if let cached = box.inlineTextCache, cached.cascade === box.fontCascade,
+        let useCache = textOverride == nil && continuesWord == nil
+        if useCache, let cached = box.inlineTextCache, cached.cascade === box.fontCascade,
             cached.spacing == box.spacing, cached.transform == transform,
-            cached.continuesWord == box.continuesWord, cached.mode == mode,
+            cached.continuesWord == continues, cached.mode == mode,
             cached.rules == rules,
             cached.source.utf8.elementsEqual(source.utf8)
         {
             return cached.pieces
         }
-        let input = transform.apply(to: source, continuesWord: box.continuesWord)
+        let input = transform.apply(to: source, continuesWord: continues)
         var result: [InlinePiece] = []
         var word = ""
         var space = ""
@@ -745,13 +999,15 @@ extension Engine {
         }
         finishWord()
         finishSpace()
-        box.inlineTextCache = InlineTextCache(
-            box: box,
-            transform: transform,
-            mode: mode,
-            rules: rules,
-            pieces: result
-        )
+        if useCache {
+            box.inlineTextCache = InlineTextCache(
+                box: box,
+                transform: transform,
+                mode: mode,
+                rules: rules,
+                pieces: result
+            )
+        }
         return result
     }
 }
@@ -1303,6 +1559,7 @@ private struct InlineLineAccumulator {
     private var isFirstLine: Bool
     private let firstLine: FirstLineStyle?
     private let firstLineContainer: Box?
+    private let firstLetterBoxID: ObjectIdentifier?
     var firstLineActive: Bool
     private var firstLineBoxes: [ObjectIdentifier: Box] = [:]
     private var originalByFirstLineBox: [ObjectIdentifier: Box] = [:]
@@ -1379,7 +1636,9 @@ private struct InlineLineAccumulator {
         floats: Engine.FloatContext?,
         start: TextIndent.LineStart,
         clamp: LineClamp?,
-        firstLine: FirstLineStyle? = nil
+        firstLine: FirstLineStyle? = nil,
+        initialSeparator: TextSource.Separator = .block,
+        firstLetterBoxID: ObjectIdentifier? = nil
     ) {
         self.engine = engine
         self.clamp = clamp
@@ -1390,7 +1649,9 @@ private struct InlineLineAccumulator {
         self.textBoxTrim = TextBoxTrim(container: container, scale: engine.scale)
         self.isFirstLine = start == .first
         self.firstLine = firstLine
+        self.firstLetterBoxID = firstLetterBoxID
         self.firstLineActive = firstLine != nil && start == .first
+        self.separator = initialSeparator
         if let firstLine, start == .first {
             var cache: [ObjectIdentifier: Set<String>] = [:]
             self.firstLineContainer = firstLine.styledBox(
@@ -1410,7 +1671,9 @@ private struct InlineLineAccumulator {
         alignment = LineAlignment(container)
         indent = TextIndent(container, basis: width)
         self.start = start
-        if firstLine == nil, floats == nil, engine.whitespaceMode(of: container).wraps {
+        if firstLine == nil, floats == nil, firstLetterBoxID == nil,
+            engine.whitespaceMode(of: container).wraps
+        {
             wrapStyle = WrapStyle(rawValue: container["text-wrap-style"].lowercased()) ?? .auto
         } else {
             wrapStyle = .auto
@@ -1420,7 +1683,7 @@ private struct InlineLineAccumulator {
     }
 
     mutating func styledForFirstLine(_ box: Box, context: InlineContext?) -> Box {
-        guard firstLineActive, let firstLine else { return box }
+        guard firstLineActive, let firstLine, ObjectIdentifier(box) != firstLetterBoxID else { return box }
         let id = ObjectIdentifier(box)
         if let cached = firstLineBoxes[id] { return cached }
         var ancestors: [Box] = []
@@ -3200,7 +3463,7 @@ private struct InlineLineAccumulator {
         return owner
     }
 
-    private static func interactionOwner(for node: DOM.Node) -> DOM.Node? {
+    static func interactionOwner(for node: DOM.Node) -> DOM.Node? {
         var current: DOM.Node? = node
         while let candidate = current {
             if !candidate.tag.hasPrefix("#") { return candidate }

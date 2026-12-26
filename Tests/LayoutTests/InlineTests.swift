@@ -1938,4 +1938,143 @@ struct InlineTests {
         )
         #expect(inlineEl.runs.allSatisfy { $0.color == Color(0, 0, 0, 1) && $0.size == 12 })
     }
+
+    @Test(
+        "::first-letter styles typographic letter unit, handles punctuation and inline wrappers, supports float drop-cap, ignores inline elements, and preserves selection"
+    )
+    func firstLetterStylingLayoutAndSelection() throws {
+        func render(
+            _ html: String,
+            css: String,
+            width: Double = 200
+        ) -> (
+            engine: LayoutEngine,
+            runs: [(text: String, size: Double, color: Color, x: Double, y: Double)],
+            frame: CGRect?
+        ) {
+            let document = HTMLParser.parse(html)
+            let engine = LayoutEngine(
+                document,
+                css: "body { margin: 0; font: 12px/16px Menlo; color: rgb(0, 0, 0); }\n" + css,
+                viewport: CGSize(width: width, height: 300),
+                images: [:],
+                fonts: [:]
+            )
+            let result = engine.paint(scroll: 0)
+            let target = document.descendants.first { $0["id"] == "t" }
+            let frame = target.flatMap { result.frames[ObjectIdentifier($0)] }
+            var runs: [(String, Double, Color, Double, Double)] = []
+            for command in result.displayList.commands {
+                if case .text(let text, let font, let color, let origin, _) = command {
+                    runs.append(
+                        (text, Double(CTFontGetSize(font)), color, Double(origin.x), Double(origin.y))
+                    )
+                }
+            }
+            return (engine, runs, frame)
+        }
+
+        // 1. Inline ::first-letter styles only the first character; rest of word stays normal.
+        let basic = render(
+            "<p id='t'>hello world</p>",
+            css: """
+                #t { margin: 0; width: 200px; font: 12px/16px Menlo; color: rgb(0, 0, 0); }
+                #t::first-letter { font-size: 24px; color: rgb(255, 0, 0); text-transform: uppercase; }
+                """
+        )
+        let firstRun = try #require(basic.runs.first)
+        #expect(firstRun.text == "H")
+        #expect(firstRun.size == 24)
+        #expect(firstRun.color == Color(1, 0, 0, 1))
+        let restRuns = Array(basic.runs.dropFirst())
+        #expect(!restRuns.isEmpty)
+        #expect(restRuns.first?.text == "ello")
+        #expect(restRuns.allSatisfy { $0.size == 12 && $0.color == Color(0, 0, 0, 1) })
+
+        // 2. Leading opening punctuation included with the first letter, and descent through inline <span>.
+        let quoted = render(
+            "<p id='t'>\"Hello\" world</p>",
+            css: """
+                #t { margin: 0; width: 200px; font: 12px/16px Menlo; color: rgb(0, 0, 0); }
+                #t::first-letter { color: rgb(0, 128, 0); font-size: 20px; }
+                """
+        )
+        let quotedFirst = try #require(quoted.runs.first)
+        #expect(quotedFirst.text == "\"H")
+        #expect(quotedFirst.size == 20)
+        #expect(quotedFirst.color == Color(0, 128.0 / 255.0, 0, 1))
+        #expect(quoted.runs.dropFirst().first?.text == "ello\"")
+        #expect(quoted.runs.dropFirst().allSatisfy { $0.size == 12 && $0.color == Color(0, 0, 0, 1) })
+
+        let wrapped = render(
+            "<p id='t'>   <span><em>(a)</em> rest</span></p>",
+            css: """
+                #t { margin: 0; width: 200px; font: 12px/16px Menlo; color: rgb(0, 0, 0); }
+                #t::first-letter { color: rgb(0, 0, 255); font-size: 18px; }
+                """
+        )
+        let wrappedFirst = try #require(wrapped.runs.first)
+        #expect(wrappedFirst.text == "(a)")
+        #expect(wrappedFirst.size == 18)
+        #expect(wrappedFirst.color == Color(0, 0, 1, 1))
+        #expect(wrapped.runs.dropFirst().allSatisfy { $0.size == 12 && $0.color == Color(0, 0, 0, 1) })
+
+        // Outer block ::first-letter propagates to first in-flow block child.
+        let propagated = render(
+            "<div id='outer'><p id='t'>alpha beta</p></div>",
+            css: """
+                #outer, #t { margin: 0; font: 12px/16px Menlo; color: rgb(0, 0, 0); }
+                #outer::first-letter { color: rgb(255, 0, 0); font-size: 22px; }
+                """
+        )
+        #expect(propagated.runs.first?.text == "a")
+        #expect(propagated.runs.first?.size == 22)
+        #expect(propagated.runs.first?.color == Color(1, 0, 0, 1))
+        #expect(propagated.runs.dropFirst().allSatisfy { $0.size == 12 })
+
+        // 3. Floated drop-cap pushes first lines right while later lines wrap back to x = 0.
+        let dropCap = render(
+            "<p id='t'>Lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod</p>",
+            css: """
+                #t { margin: 0; width: 120px; font: 12px/16px Menlo; color: rgb(0, 0, 0); }
+                #t::first-letter { float: left; font-size: 36px; line-height: 36px; margin-right: 6px; color: rgb(255, 0, 0); }
+                """,
+            width: 120
+        )
+        let capRun = try #require(dropCap.runs.first)
+        #expect(capRun.text == "L")
+        #expect(capRun.size == 36)
+        #expect(capRun.color == Color(1, 0, 0, 1))
+        #expect(capRun.x == 0)
+
+        let bodyRuns = Array(dropCap.runs.dropFirst())
+        let distinctYs = Array(Set(bodyRuns.map { ($0.y * 2).rounded() / 2 })).sorted()
+        #expect(distinctYs.count >= 4)
+        let minXPerLine = distinctYs.map { y in
+            bodyRuns.filter { abs($0.y - y) < 0.5 }.map(\.x).min() ?? 0
+        }
+        // First lines beside the 36px drop cap + 6px margin-right are indented right.
+        #expect(minXPerLine[0] > 20)
+        #expect(minXPerLine[1] > 20)
+        // Later line below the drop cap wraps back to the paragraph's left edge.
+        #expect(minXPerLine.last == 0)
+
+        // 4. ::first-letter is ignored on display: inline elements.
+        let inlineEl = render(
+            "<p><span id='t'>inline text</span></p>",
+            css: "#t::first-letter { color: rgb(255, 0, 0); font-size: 24px; }",
+            width: 240
+        )
+        #expect(inlineEl.runs.allSatisfy { $0.color == Color(0, 0, 0, 1) && $0.size == 12 })
+
+        // 5. Text selection stays intact across the split first-letter and remaining text.
+        let inlineSelection = try #require(basic.engine.selectAllText())
+        #expect(basic.engine.selectedText(in: inlineSelection) == "Hello world")
+
+        let dropCapSelection = try #require(dropCap.engine.selectAllText())
+        #expect(
+            dropCap.engine.selectedText(in: dropCapSelection)
+                == "Lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod"
+        )
+    }
 }
