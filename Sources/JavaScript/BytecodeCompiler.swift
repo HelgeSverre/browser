@@ -142,6 +142,8 @@ struct JSBytecodeCompiler {
     /// Where the optional chains around the current expression go on without a value, the innermost one
     /// last.
     private var chainExits: [JSBytecodeAssembler.Label] = []
+    /// The members and calls of the chains being compiled, those of the innermost chain last.
+    private var links: [Link] = []
     /// The registers up to here belong to names, and those above to temporaries.
     private var nameLimit = 0
     private var nextRegister = 0
@@ -1326,6 +1328,16 @@ struct JSBytecodeCompiler {
         return register
     }
 
+    /// The same for one expression that runs before the operand is used. A list of them is an array, which
+    /// the common member would allocate.
+    private mutating func operand(
+        _ expression: JSExpression,
+        ahead sibling: JSExpression,
+        scratch: Destination? = nil
+    ) throws -> Int {
+        try preserved(try operand(expression, scratch: scratch), from: sibling, scratch: scratch)
+    }
+
     /// `register`, or a copy of it if the expression can assign the name that lives there.
     private mutating func preserved(
         _ register: Int,
@@ -1668,7 +1680,7 @@ struct JSBytecodeCompiler {
         isOptional: Bool = false,
         into result: Destination
     ) throws {
-        let base = try operand(object, before: key, scratch: result)
+        let base = try operand(object, ahead: key, scratch: result)
         if isOptional {
             assembler.emit(.jumpIfNullish, .register(base), .label(chainExits[chainExits.count - 1]))
         }
@@ -1731,7 +1743,7 @@ struct JSBytecodeCompiler {
     ) throws -> Reference {
         switch target {
         case .member(let object, let key, let packed):
-            let base = kept(try operand(object, before: key), in: chain, &assigned)
+            let base = kept(try operand(object, ahead: key), in: chain, &assigned)
             let reference = try reference(to: base, key, packed: packed)
             guard case .element(let object, let key) = reference else { return reference }
             return .element(object: object, key: kept(key, in: chain, &assigned))
@@ -1789,16 +1801,19 @@ struct JSBytecodeCompiler {
         scratch: Destination?
     ) throws -> Int {
         if operation == .assign {
+            guard case .assignment(let second, .assign, _) = value, second.isAssignableMember else {
+                let reference = try reference(to: target, before: value)
+                let source = try operand(value, scratch: scratch)
+                write(source, to: reference)
+                return source
+            }
             // The length of a chain such as `a.x = b.y = c` does not add to the nesting.
             let chain = value
             var assigned: [Int: Bool] = [:]
             var references = [try reference(to: target, in: chain, &assigned)]
             var value = value
-            targets: while case .assignment(let next, .assign, let inner) = value {
-                switch next {
-                case .member, .privateMember: references.append(try reference(to: next, in: chain, &assigned))
-                default: break targets
-                }
+            while case .assignment(let next, .assign, let inner) = value, next.isAssignableMember {
+                references.append(try reference(to: next, in: chain, &assigned))
                 value = inner
             }
             let source = try operand(value, scratch: scratch)
@@ -1855,79 +1870,102 @@ struct JSBytecodeCompiler {
     /// Compiles a member or a call. The length of a chain such as `a.b(c).d(e)` does not add to the
     /// nesting: its links are listed from the last one to the first, which runs first.
     private mutating func chain(_ expression: JSExpression, into result: Destination) throws {
-        var links: [Link] = []
         let enclosing = assembler.position
         var position = enclosing
         var destination = result
-        var next = Optional(expression)
-        while let current = next, current.isLink {
-            var link = Link(expression: current, result: destination, firstTemporary: nextRegister)
-            switch current {
-            case .call(let callee, _, let site), .optionalCall(let callee, _, let site):
-                // A call has a source position of its own, which is also that of what it starts from.
-                if let site { position = assembler.makePosition(site) }
-                link.function = register()
-                let receiver = register()
-                destination = Destination(
-                    register: callee.isMember ? receiver : link.function,
-                    isScratch: true
-                )
-                next = callee.calledObject
-            case .member(let object, _, _), .optionalMember(let object, _), .privateMember(let object, _),
-                .optionalPrivateMember(let object, _):
-                if object.isLink, !destination.isScratch { destination = temporary() }
-                next = object
-            default: next = nil
-            }
-            link.position = position
-            links.append(link)
+        let last = link(expression, &destination, &position)
+        // Most members and calls start from something else, and need no list.
+        guard let start = expression.chainStart, start.isLink else {
+            try compile(last, from: nil)
+            assembler.position = enclosing
+            return
         }
-        for (index, link) in links.enumerated().reversed() {
-            // The link before this one has left its value where this one starts from.
-            let start = index == links.count - 1 ? nil : Optional(links[index + 1].result.register)
-            let result = link.result
-            assembler.position = link.position
-            switch link.expression {
-            case .member(let object, let key, let packed):
-                let base =
-                    if let start {
-                        try preserved(start, from: key, scratch: result)
-                    } else {
-                        try operand(object, before: key, scratch: result)
-                    }
-                read(try reference(to: base, key, packed: packed), into: result.register)
-            case .optionalMember(let object, let key):
-                let base =
-                    if let start {
-                        try preserved(start, from: key, scratch: result)
-                    } else {
-                        try operand(object, before: key, scratch: result)
-                    }
-                assembler.emit(.jumpIfNullish, .register(base), .label(chainExits[chainExits.count - 1]))
-                read(try reference(to: base, key, packed: nil), into: result.register)
-            case .privateMember(let object, let name):
-                let base = try start ?? operand(object, scratch: result)
-                read(.privateName(object: base, name), into: result.register)
-            case .optionalPrivateMember(let object, let name):
-                let base = try start ?? operand(object, scratch: result)
-                assembler.emit(.jumpIfNullish, .register(base), .label(chainExits[chainExits.count - 1]))
-                read(.privateName(object: base, name), into: result.register)
-            case .call(let callee, let arguments, _):
-                try call(callee, arguments.expressions, link.function, isStarted: start != nil, into: result)
-            case .optionalCall(let callee, let arguments, _):
-                try call(
-                    callee,
-                    arguments,
-                    isOptional: true,
-                    link.function,
-                    isStarted: start != nil,
-                    into: result
-                )
-            default: break
-            }
-            nextRegister = link.firstTemporary
+        // The links of all chains being compiled share one list.
+        let first = links.count
+        links.append(last)
+        var next = Optional(start)
+        while let current = next, current.isLink {
+            links.append(link(current, &destination, &position))
+            next = current.chainStart
+        }
+        // The link before each one has left its value where that one starts from.
+        var value: Int?
+        while links.count > first {
+            let link = links.removeLast()
+            try compile(link, from: value)
+            value = link.result.register
         }
         assembler.position = enclosing
+    }
+
+    /// Gives a link of a chain its registers and its source position. `destination` is where its value
+    /// goes, and then where the value of the link before it goes.
+    private mutating func link(
+        _ expression: JSExpression,
+        _ destination: inout Destination,
+        _ position: inout JSBytecodeAssembler.Position?
+    ) -> Link {
+        var link = Link(expression: expression, result: destination, firstTemporary: nextRegister)
+        switch expression {
+        case .call(let callee, _, let site), .optionalCall(let callee, _, let site):
+            // A call has a source position of its own, which is also that of what it starts from.
+            if let site { position = assembler.makePosition(site) }
+            link.function = register()
+            let receiver = register()
+            destination = Destination(register: callee.isMember ? receiver : link.function, isScratch: true)
+        case .member(let object, _, _), .optionalMember(let object, _), .privateMember(let object, _),
+            .optionalPrivateMember(let object, _):
+            if object.isLink, !destination.isScratch { destination = temporary() }
+        default: break
+        }
+        link.position = position
+        return link
+    }
+
+    /// Compiles one link of a chain. `start` is the register where the link before it has left its
+    /// value, or nil for the first link, which evaluates what it starts from.
+    private mutating func compile(_ link: Link, from start: Int?) throws {
+        let result = link.result
+        assembler.position = link.position
+        switch link.expression {
+        case .member(let object, let key, let packed):
+            let base =
+                if let start {
+                    try preserved(start, from: key, scratch: result)
+                } else {
+                    try operand(object, ahead: key, scratch: result)
+                }
+            read(try reference(to: base, key, packed: packed), into: result.register)
+        case .optionalMember(let object, let key):
+            let base =
+                if let start {
+                    try preserved(start, from: key, scratch: result)
+                } else {
+                    try operand(object, ahead: key, scratch: result)
+                }
+            assembler.emit(.jumpIfNullish, .register(base), .label(chainExits[chainExits.count - 1]))
+            read(try reference(to: base, key, packed: nil), into: result.register)
+        case .privateMember(let object, let name):
+            let base = try start ?? operand(object, scratch: result)
+            read(.privateName(object: base, name), into: result.register)
+        case .optionalPrivateMember(let object, let name):
+            let base = try start ?? operand(object, scratch: result)
+            assembler.emit(.jumpIfNullish, .register(base), .label(chainExits[chainExits.count - 1]))
+            read(.privateName(object: base, name), into: result.register)
+        case .call(let callee, let arguments, _):
+            try call(callee, arguments.expressions, link.function, isStarted: start != nil, into: result)
+        case .optionalCall(let callee, let arguments, _):
+            try call(
+                callee,
+                arguments,
+                isOptional: true,
+                link.function,
+                isStarted: start != nil,
+                into: result
+            )
+        default: break
+        }
+        nextRegister = link.firstTemporary
     }
 
     /// Compiles a call whose window starts at the register `function`. If the call is `isStarted`,
@@ -2482,11 +2520,31 @@ extension JSExpression {
         }
     }
 
+    /// Whether this is a member that an assignment can store to.
+    fileprivate var isAssignableMember: Bool {
+        switch self {
+        case .member, .privateMember: true
+        default: false
+        }
+    }
+
     /// Whether this is a member or a call, which `JSBytecodeCompiler.chain` compiles.
     fileprivate var isLink: Bool {
         switch self {
         case .call, .optionalCall: true
         default: isMember
+        }
+    }
+
+    /// What a member or a call starts from: the object of a member, and for a call the object of the
+    /// member that is its function, or else its function. Nil for anything else.
+    fileprivate var chainStart: JSExpression? {
+        switch self {
+        case .call(let callee, _, _), .optionalCall(let callee, _, _): callee.calledObject
+        case .member(let object, _, _), .optionalMember(let object, _), .privateMember(let object, _),
+            .optionalPrivateMember(let object, _):
+            object
+        default: nil
         }
     }
 

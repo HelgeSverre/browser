@@ -503,13 +503,17 @@ final class JSParser {
             throw JSSyntaxFailure("'\(name)' has already been declared")
         }
         // A function in a block inside this one declares no variable that this name would collide with.
-        for node in block.hoistedFunctions.removeValue(forKey: key) ?? [] where node.hoistsToVarScope {
-            node.hoistsToVarScope = false
-            state.hoistedCounts[key, default: 1] -= 1
-        }
-        if state.hoistedCounts[key] == 0, !state.declaredVars.contains(key), state.varSet.remove(key) != nil {
-            state.hoistedCounts[key] = nil
-            state.varNames.removeAll { $0 == name }
+        if !block.hoistedFunctions.isEmpty, let nodes = block.hoistedFunctions.removeValue(forKey: key) {
+            for node in nodes where node.hoistsToVarScope {
+                node.hoistsToVarScope = false
+                state.hoistedCounts[key, default: 1] -= 1
+            }
+            if state.hoistedCounts[key] == 0, !state.declaredVars.contains(key),
+                state.varSet.remove(key) != nil
+            {
+                state.hoistedCounts[key] = nil
+                state.varNames.removeAll { $0 == name }
+            }
         }
         block.lexicalNames.insert(key)
         block.declarations.lexicals.append(
