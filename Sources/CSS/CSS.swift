@@ -10,12 +10,19 @@ public struct StyleSheet: Sendable {
     // Bounded cache for static user-agent sheets; prevents unbounded growth if callers pass dynamic UA text.
     private static let userAgentCache = Mutex<[String: ParsedStyleSheet]>([:])
 
-    private let rules: RuleBuckets
-    private let pseudoElementRules: [String: RuleBuckets]
-    private let slottedRules: RuleBuckets
-    private let slottedPseudoElementRules: [String: RuleBuckets]
-    private let partRulesByName: [String: [SelectorRule]]
-    private let partPseudoElementRules: [String: [String: [SelectorRule]]]
+    private var rules: RuleBuckets
+    private var pseudoElementRules: [String: RuleBuckets]
+    private var pseudoElementContentRules: [String: RuleBuckets]
+    private var slottedRules: RuleBuckets
+    private var slottedPseudoElementRules: [String: RuleBuckets]
+    private var slottedPseudoElementContentRules: [String: RuleBuckets]
+    private var partRulesByName: [String: [SelectorRule]]
+    private var partPseudoElementRules: [String: [String: [SelectorRule]]]
+    private var partPseudoElementContentRules: [String: [String: [SelectorRule]]]
+    /// Pseudo-element names that have at least one non-`@starting-style` rule declaring `content` or `all`.
+    package private(set) var pseudoElementsWithContent: Set<String>
+    private var nextSourceOrder: Int
+    private var nextStyleRule: Int
     package private(set) var hasContainerQueries: Bool = false
     package private(set) var hasStartingStyle: Bool = false
     package let fontFaces: [FontFaceRule]
@@ -272,10 +279,16 @@ public struct StyleSheet: Sendable {
         let indexed = Self.index(parsed.rules, actions: &userActions)
         rules = indexed.ordinary
         pseudoElementRules = indexed.pseudo
+        pseudoElementContentRules = indexed.pseudoContent
         slottedRules = indexed.slotted
         slottedPseudoElementRules = indexed.slottedPseudo
+        slottedPseudoElementContentRules = indexed.slottedPseudoContent
         partRulesByName = indexed.part
         partPseudoElementRules = indexed.partPseudo
+        partPseudoElementContentRules = indexed.partPseudoContent
+        pseudoElementsWithContent = indexed.pseudoElementsWithContent
+        nextSourceOrder = indexed.nextSourceOrder
+        nextStyleRule = indexed.nextStyleRule
         hasContainerQueries = indexed.hasContainerQueries
         hasStartingStyle = indexed.hasStartingStyle
     }
@@ -390,10 +403,16 @@ public struct StyleSheet: Sendable {
         if let index = user?.index { userActions.formUnion(index.userActions) }
         rules = indexed.ordinary
         pseudoElementRules = indexed.pseudo
+        pseudoElementContentRules = indexed.pseudoContent
         slottedRules = indexed.slotted
         slottedPseudoElementRules = indexed.slottedPseudo
+        slottedPseudoElementContentRules = indexed.slottedPseudoContent
         partRulesByName = indexed.part
         partPseudoElementRules = indexed.partPseudo
+        partPseudoElementContentRules = indexed.partPseudoContent
+        pseudoElementsWithContent = indexed.pseudoElementsWithContent
+        nextSourceOrder = indexed.nextSourceOrder
+        nextStyleRule = indexed.nextStyleRule
         hasContainerQueries = indexed.hasContainerQueries
         hasStartingStyle = indexed.hasStartingStyle
     }
@@ -785,20 +804,272 @@ public struct StyleSheet: Sendable {
         match(node, pseudoElement: pseudoElement, visited: false)
     }
 
+    /// Incrementally parses and indexes one unlayered, unconditional author style rule
+    /// without re-indexing existing buckets. Returns its assigned rule ID, or `nil` when
+    /// the input requires a full sheet rebuild (at-rules, layers, media, container, scope, etc.).
+    package mutating func appendAuthorRule(_ text: String) -> Int? {
+        var layers = LayerRegistry()
+        let parsed = CSSParser(text, viewportWidth: viewportWidth).parse(origin: .author, layers: &layers)
+        guard layers.entries.isEmpty, layers.declarations.isEmpty,
+            parsed.registrations.isEmpty, parsed.keyframes.isEmpty, parsed.fontFaces.isEmpty,
+            parsed.fontFeatureValues.isEmpty, parsed.counterStyles.isEmpty, parsed.positionTries.isEmpty,
+            parsed.rules.count == 1
+        else { return nil }
+        let rule = parsed.rules[0]
+        guard rule.layer == .unlayered, rule.media == nil, rule.containers.isEmpty,
+            rule.scopes.isEmpty, !rule.isStartingStyle
+        else { return nil }
+        let ruleID = nextStyleRule
+        nextStyleRule += 1
+        var indexed = IndexedRules(
+            ordinary: rules,
+            pseudo: pseudoElementRules,
+            pseudoContent: pseudoElementContentRules,
+            slotted: slottedRules,
+            slottedPseudo: slottedPseudoElementRules,
+            slottedPseudoContent: slottedPseudoElementContentRules,
+            part: partRulesByName,
+            partPseudo: partPseudoElementRules,
+            partPseudoContent: partPseudoElementContentRules,
+            pseudoElementsWithContent: pseudoElementsWithContent,
+            nextSourceOrder: nextSourceOrder,
+            nextStyleRule: nextStyleRule,
+            hasContainerQueries: hasContainerQueries,
+            hasStartingStyle: hasStartingStyle
+        )
+        Self.indexRule(rule, styleRule: ruleID, into: &indexed, actions: &userActions)
+        rules = indexed.ordinary
+        pseudoElementRules = indexed.pseudo
+        pseudoElementContentRules = indexed.pseudoContent
+        slottedRules = indexed.slotted
+        slottedPseudoElementRules = indexed.slottedPseudo
+        slottedPseudoElementContentRules = indexed.slottedPseudoContent
+        partRulesByName = indexed.part
+        partPseudoElementRules = indexed.partPseudo
+        partPseudoElementContentRules = indexed.partPseudoContent
+        pseudoElementsWithContent = indexed.pseudoElementsWithContent
+        nextSourceOrder = indexed.nextSourceOrder
+        return ruleID
+    }
+
+    /// Incrementally removes all indexed selectors belonging to `styleRule` ID without
+    /// altering relative source order or re-indexing remaining rules.
+    @discardableResult
+    package mutating func deleteAuthorRule(id styleRule: Int) -> Bool {
+        var removed = rules.removeAll(styleRule: styleRule)
+        removed += slottedRules.removeAll(styleRule: styleRule)
+        var touchedPseudos = Set<String>()
+        for pseudo in Array(pseudoElementRules.keys) {
+            var buckets = pseudoElementRules[pseudo]!
+            let count = buckets.removeAll(styleRule: styleRule)
+            if count > 0 {
+                removed += count
+                pseudoElementRules[pseudo] = buckets.isEmpty ? nil : buckets
+            }
+        }
+        for pseudo in Array(pseudoElementContentRules.keys) {
+            var buckets = pseudoElementContentRules[pseudo]!
+            let count = buckets.removeAll(styleRule: styleRule)
+            if count > 0 {
+                touchedPseudos.insert(pseudo)
+                pseudoElementContentRules[pseudo] = buckets.isEmpty ? nil : buckets
+            }
+        }
+        for pseudo in Array(slottedPseudoElementRules.keys) {
+            var buckets = slottedPseudoElementRules[pseudo]!
+            let count = buckets.removeAll(styleRule: styleRule)
+            if count > 0 {
+                removed += count
+                slottedPseudoElementRules[pseudo] = buckets.isEmpty ? nil : buckets
+            }
+        }
+        for pseudo in Array(slottedPseudoElementContentRules.keys) {
+            var buckets = slottedPseudoElementContentRules[pseudo]!
+            let count = buckets.removeAll(styleRule: styleRule)
+            if count > 0 {
+                touchedPseudos.insert(pseudo)
+                slottedPseudoElementContentRules[pseudo] = buckets.isEmpty ? nil : buckets
+            }
+        }
+        for name in Array(partRulesByName.keys) {
+            var list = partRulesByName[name]!
+            let before = list.count
+            list.removeAll { $0.styleRule == styleRule }
+            removed += before - list.count
+            partRulesByName[name] = list.isEmpty ? nil : list
+        }
+        func prunePartPseudo(_ map: inout [String: [String: [SelectorRule]]], track: Bool) {
+            for pseudo in Array(map.keys) {
+                var byName = map[pseudo]!
+                var pseudoRemoved = 0
+                for name in Array(byName.keys) {
+                    var list = byName[name]!
+                    let before = list.count
+                    list.removeAll { $0.styleRule == styleRule }
+                    pseudoRemoved += before - list.count
+                    byName[name] = list.isEmpty ? nil : list
+                }
+                if pseudoRemoved > 0 {
+                    if track { touchedPseudos.insert(pseudo) } else { removed += pseudoRemoved }
+                    map[pseudo] = byName.isEmpty ? nil : byName
+                }
+            }
+        }
+        prunePartPseudo(&partPseudoElementRules, track: false)
+        prunePartPseudo(&partPseudoElementContentRules, track: true)
+        for pseudo in touchedPseudos {
+            if pseudoElementContentRules[pseudo] == nil,
+                slottedPseudoElementContentRules[pseudo] == nil,
+                partPseudoElementContentRules[pseudo] == nil
+            {
+                pseudoElementsWithContent.remove(pseudo)
+            }
+        }
+        return removed > 0
+    }
+
     /// Only box construction can skip a matched pseudo-element's style. CSSOM
     /// still needs its other properties even when no box is generated.
     package func matchGeneratedContent(_ node: Node, pseudoElement: String) -> MatchedRules? {
+        guard canMatchGeneratedContent(node, pseudoElement: pseudoElement) else { return nil }
         let matched = match(node, pseudoElement: pseudoElement)
         // Content is not inherited by default, but 'all: inherit' can set it.
         // Inline and presentation declarations only apply to the element itself.
-        func setsContent(_ rule: SelectorRule) -> Bool {
-            rule.declarations.contains { $0.name == "content" || $0.name == "all" }
-        }
         guard
-            matched.rules.contains(where: setsContent)
-                || matched.scopedRules.contains(where: { $0.rules.contains(where: setsContent) })
+            matched.rules.contains(where: \.setsContent)
+                || matched.scopedRules.contains(where: { $0.rules.contains(where: \.setsContent) })
         else { return nil }
         return matched
+    }
+
+    private func canMatchGeneratedContent(_ node: Node, pseudoElement: String) -> Bool {
+        guard node.isElement else { return false }
+        if shadowSheets.isEmpty {
+            guard let buckets = pseudoElementContentRules[pseudoElement] else { return false }
+            return hasMatchingContentRule(in: buckets, for: node, host: nil)
+        }
+        let root = node.root(composed: false)
+        let inShadow = root.shadowOptions != nil
+        let local = inShadow ? shadowSheets[ObjectIdentifier(root)] : nil
+        if inShadow {
+            if let local {
+                if let buckets = local.pseudoElementContentRules[pseudoElement],
+                    local.hasMatchingContentRule(
+                        in: buckets,
+                        for: node,
+                        host: root.documentFragmentHost
+                    )
+                {
+                    return true
+                }
+            } else if let buckets = pseudoElementContentRules[pseudoElement],
+                hasMatchingContentRule(
+                    in: buckets,
+                    for: node,
+                    host: root.documentFragmentHost,
+                    userAgentOnly: true
+                )
+            {
+                return true
+            }
+        } else if let buckets = pseudoElementContentRules[pseudoElement],
+            hasMatchingContentRule(in: buckets, for: node, host: nil)
+        {
+            return true
+        }
+        if let shadow = node.shadowRoot, let inner = shadowSheets[ObjectIdentifier(shadow)],
+            let buckets = inner.pseudoElementContentRules[pseudoElement],
+            inner.hasMatchingContentRule(in: buckets, for: node, host: node)
+        {
+            return true
+        }
+        var slot = node.assignedSlot
+        while let currentSlot = slot {
+            let slotRoot = currentSlot.root(composed: false)
+            if let slotSheet = shadowSheets[ObjectIdentifier(slotRoot)],
+                let buckets = slotSheet.slottedPseudoElementContentRules[pseudoElement],
+                buckets.containsCandidate(
+                    for: node,
+                    where: { rule in
+                        !rule.isStartingStyle
+                            && rule.mediaMatches(slotSheet.viewportWidth, height: slotSheet.viewportHeight)
+                            && rule.selector.matchesSlotted(
+                                node,
+                                slot: currentSlot,
+                                shadowHost: slotRoot.documentFragmentHost
+                            )
+                    }
+                )
+            {
+                return true
+            }
+            slot = currentSlot.assignedSlot
+        }
+        if inShadow, let partAttr = node.attributeList["part"], !partAttr.isEmpty {
+            var exposed = Set<String>()
+            forEachSelectorToken(partAttr) { exposed.insert(String($0)) }
+            var currentShadowRoot: Node? = root
+            while !exposed.isEmpty, let shadowRoot = currentShadowRoot,
+                let host = shadowRoot.documentFragmentHost
+            {
+                let outerRoot = host.root(composed: false)
+                let outerInShadow = outerRoot.shadowOptions != nil
+                let outerSheet = outerInShadow ? shadowSheets[ObjectIdentifier(outerRoot)] : self
+                if let outerSheet, let byName = outerSheet.partPseudoElementContentRules[pseudoElement] {
+                    let outerHost = outerInShadow ? outerRoot.documentFragmentHost : nil
+                    for token in exposed {
+                        guard let candidates = byName[token] else { continue }
+                        if candidates.contains(where: { rule in
+                            !rule.isStartingStyle
+                                && rule.mediaMatches(
+                                    outerSheet.viewportWidth,
+                                    height: outerSheet.viewportHeight
+                                )
+                                && rule.selector.matchesPart(
+                                    node,
+                                    host: host,
+                                    exposedParts: exposed,
+                                    outerShadowHost: outerHost
+                                )
+                        }) {
+                            return true
+                        }
+                    }
+                }
+                if outerInShadow, let exportAttr = host.attributeList["exportparts"], !exportAttr.isEmpty {
+                    exposed = Self.mappedExportParts(exposed, exportAttr: exportAttr)
+                    currentShadowRoot = outerRoot
+                } else {
+                    break
+                }
+            }
+        }
+        return false
+    }
+
+    private func hasMatchingContentRule(
+        in buckets: RuleBuckets,
+        for node: Node,
+        host: Node?,
+        userAgentOnly: Bool = false
+    ) -> Bool {
+        var ancestors = AncestorCheck(node, shadowHost: host)
+        return buckets.containsCandidate(for: node) { rule in
+            if rule.isStartingStyle { return false }
+            if userAgentOnly, rule.origin != .userAgent, rule.origin != .user { return false }
+            if !rule.mediaMatches(viewportWidth, height: viewportHeight) { return false }
+            guard ancestors.mayMatch(rule.selector) else { return false }
+            if rule.scopes.isEmpty {
+                return rule.selector.matchesOriginating(node, shadowHost: host, visited: false)
+            }
+            return Self.matchScopes(
+                rule.scopes,
+                for: node,
+                selector: rule.selector,
+                shadowHost: host,
+                visited: false
+            ) != nil
+        }
     }
 
     /// Keep history-dependent selector matches out of style queries, layout,
@@ -1824,10 +2095,16 @@ public struct StyleSheet: Sendable {
     private struct IndexedRules {
         var ordinary = RuleBuckets()
         var pseudo: [String: RuleBuckets] = [:]
+        var pseudoContent: [String: RuleBuckets] = [:]
         var slotted = RuleBuckets()
         var slottedPseudo: [String: RuleBuckets] = [:]
+        var slottedPseudoContent: [String: RuleBuckets] = [:]
         var part: [String: [SelectorRule]] = [:]
         var partPseudo: [String: [String: [SelectorRule]]] = [:]
+        var partPseudoContent: [String: [String: [SelectorRule]]] = [:]
+        var pseudoElementsWithContent: Set<String> = []
+        var nextSourceOrder = 0
+        var nextStyleRule = 0
         var hasContainerQueries = false
         var hasStartingStyle = false
     }
@@ -1837,47 +2114,74 @@ public struct StyleSheet: Sendable {
         actions: inout UserActionState
     ) -> IndexedRules {
         var result = IndexedRules()
-        var sourceOrder = 0
         for (styleRule, rule) in parsed.enumerated() {
-            if !rule.containers.isEmpty { result.hasContainerQueries = true }
-            if rule.isStartingStyle { result.hasStartingStyle = true }
-            for selector in rule.selectors where !selector.isUnsupported {
-                actions.formUnion(selector.userActions)
-                sourceOrder += 1
-                let selectorRule = SelectorRule(
-                    selector: selector,
-                    declarations: rule.declarations,
-                    layer: rule.layer,
-                    media: rule.media,
-                    containers: rule.containers,
-                    scopes: rule.scopes,
-                    origin: rule.origin,
-                    sourceOrder: sourceOrder,
-                    styleRule: styleRule,
-                    isStartingStyle: rule.isStartingStyle
-                )
-                if selector.isSlotted {
-                    if let pseudoElement = selector.pseudoElement {
-                        result.slottedPseudo[pseudoElement, default: RuleBuckets()].append(selectorRule)
-                    } else {
-                        result.slotted.append(selectorRule)
-                    }
-                } else if let partSelector = selector.partSelector, let firstName = partSelector.names.first {
-                    if let pseudoElement = selector.pseudoElement {
-                        result.partPseudo[pseudoElement, default: [:]][firstName, default: []].append(
+            indexRule(rule, styleRule: styleRule, into: &result, actions: &actions)
+        }
+        result.nextStyleRule = parsed.count
+        return result
+    }
+
+    private static func indexRule(
+        _ rule: Rule,
+        styleRule: Int,
+        into result: inout IndexedRules,
+        actions: inout UserActionState
+    ) {
+        if !rule.containers.isEmpty { result.hasContainerQueries = true }
+        if rule.isStartingStyle { result.hasStartingStyle = true }
+        let setsContent = rule.declarations.contains { $0.name == "content" || $0.name == "all" }
+        let indexContent = setsContent && !rule.isStartingStyle
+        for selector in rule.selectors where !selector.isUnsupported {
+            actions.formUnion(selector.userActions)
+            result.nextSourceOrder += 1
+            let selectorRule = SelectorRule(
+                selector: selector,
+                declarations: rule.declarations,
+                layer: rule.layer,
+                media: rule.media,
+                containers: rule.containers,
+                scopes: rule.scopes,
+                origin: rule.origin,
+                sourceOrder: result.nextSourceOrder,
+                styleRule: styleRule,
+                isStartingStyle: rule.isStartingStyle,
+                setsContent: setsContent
+            )
+            if selector.isSlotted {
+                if let pseudoElement = selector.pseudoElement {
+                    result.slottedPseudo[pseudoElement, default: RuleBuckets()].append(selectorRule)
+                    if indexContent {
+                        result.slottedPseudoContent[pseudoElement, default: RuleBuckets()].append(
                             selectorRule
                         )
-                    } else {
-                        result.part[firstName, default: []].append(selectorRule)
+                        result.pseudoElementsWithContent.insert(pseudoElement)
                     }
-                } else if let pseudoElement = selector.pseudoElement {
-                    result.pseudo[pseudoElement, default: RuleBuckets()].append(selectorRule)
                 } else {
-                    result.ordinary.append(selectorRule)
+                    result.slotted.append(selectorRule)
                 }
+            } else if let partSelector = selector.partSelector, let firstName = partSelector.names.first {
+                if let pseudoElement = selector.pseudoElement {
+                    result.partPseudo[pseudoElement, default: [:]][firstName, default: []].append(
+                        selectorRule
+                    )
+                    if indexContent {
+                        result.partPseudoContent[pseudoElement, default: [:]][firstName, default: []]
+                            .append(selectorRule)
+                        result.pseudoElementsWithContent.insert(pseudoElement)
+                    }
+                } else {
+                    result.part[firstName, default: []].append(selectorRule)
+                }
+            } else if let pseudoElement = selector.pseudoElement {
+                result.pseudo[pseudoElement, default: RuleBuckets()].append(selectorRule)
+                if indexContent {
+                    result.pseudoContent[pseudoElement, default: RuleBuckets()].append(selectorRule)
+                    result.pseudoElementsWithContent.insert(pseudoElement)
+                }
+            } else {
+                result.ordinary.append(selectorRule)
             }
         }
-        return result
     }
 
     private static func activeRegistrations(

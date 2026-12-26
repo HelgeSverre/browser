@@ -42,7 +42,8 @@ package final class HidingIndex: Sendable {
                         containers: [],
                         origin: .user,
                         sourceOrder: 0,
-                        styleRule: number
+                        styleRule: number,
+                        setsContent: false
                     )
                 )
             }

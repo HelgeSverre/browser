@@ -23,8 +23,8 @@ extension ScriptBridge {
     }
 
     private func characterDataDidChange(on node: Node) {
-        if let parent = node.parent, parent.isStyleSheetOwner, parent.tag == "style" {
-            resetStyleElementRules(for: parent)
+        if let style = node.enclosingStyleElement {
+            resetStyleElementRules(for: style)
         }
         invalidateLayout(rendering: node)
     }

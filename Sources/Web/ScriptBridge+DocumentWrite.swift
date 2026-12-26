@@ -161,6 +161,7 @@ extension ScriptBridge {
         }
         if lineFeed { source.append("\n") }
         if owner === document, let parserInsertion {
+            authorSheets.invalidate()
             needsLayout = true
             parserInsertion.write(source)
             return

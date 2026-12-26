@@ -39,16 +39,25 @@ extension ScriptBridge {
         if parent.nodeDocument !== document, let frames, let page = frames.owner(of: parent),
             let owner = try page.scriptRealm(using: frames.session)
         {
+            let affectsLocalSheets =
+                node.root(composed: true) === document
+                && (node.parent?.isInsideStyleElement == true || node.containsStyleSheetAffectingNode)
             try owner.moveNode(node, into: parent, before: child)
+            if affectsLocalSheets { authorSheets.invalidate() }
             invalidateLayout()
             return
         }
+        let affectsSheets =
+            node.containsStyleSheetAffectingNode
+            || node.parent?.isInsideStyleElement == true
+            || parent.isInsideStyleElement
         let reactions = customElements.moveReactions(node, into: parent)
         do {
             try parent.moveChild(node, before: child)
         } catch {
             throw error.exception
         }
+        if affectsSheets, isInRenderedDocument(parent) { authorSheets(for: parent).invalidate() }
         invalidateLayout()
         if parent.root(composed: true) === document {
             focus.reconcile()

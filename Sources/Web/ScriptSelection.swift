@@ -533,6 +533,7 @@ final class DocumentSelection: JSReferenceHolder {
                 let selection = try require(receiver)
                 if let range = selection.range, !range.collapsed {
                     range.deleteContents()
+                    bridge?.authorSheets.invalidate()
                     bridge?.needsLayout = true
                 }
                 return .undefined

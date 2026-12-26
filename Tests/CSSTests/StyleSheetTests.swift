@@ -2733,6 +2733,86 @@ struct StyleSheetTests {
         )
         #expect(StyleSheet.cssRule("@position-try bad { top: 1px; }", viewportWidth: 800) == nil)
     }
+
+    @Test func pseudoElementContentIndexSkipsResetRulesAndTracksAll() {
+        let css = """
+            *, ::before, ::after { box-sizing: border-box; border-width: 0; }
+            .badge::before { content: "!"; color: green; }
+            .reset::after { all: inherit; }
+            @media (min-width: 900px) { .wide::before { content: "W"; } }
+            """
+        let narrow = StyleSheet(css, viewportWidth: 400)
+        #expect(narrow.pseudoElementsWithContent == Set(["before", "after"]))
+
+        let plain = Node(tag: "div")
+        let badge = Node(tag: "div", attributes: ["class": "badge"])
+        let reset = Node(tag: "div", attributes: ["class": "reset"])
+        let wide = Node(tag: "div", attributes: ["class": "wide"])
+
+        // No content-setting rule matches `plain`, so box generation skips it,
+        // while full pseudo-element matching for CSSOM still sees reset rules.
+        #expect(narrow.matchGeneratedContent(plain, pseudoElement: "before") == nil)
+        #expect(narrow.matchGeneratedContent(plain, pseudoElement: "after") == nil)
+        #expect(narrow.matchGeneratedContent(plain, pseudoElement: "marker") == nil)
+        #expect(
+            narrow.style(for: narrow.match(plain, pseudoElement: "before"), inheriting: [:])["box-sizing"]
+                == "border-box"
+        )
+
+        // A matching `content` rule returns the full matched rule set including resets.
+        let badgeBefore = narrow.matchGeneratedContent(badge, pseudoElement: "before")
+        #expect(badgeBefore != nil)
+        if let badgeBefore {
+            let computed = narrow.style(for: badgeBefore, inheriting: [:])
+            #expect(computed["content"] == "\"!\"")
+            #expect(computed["box-sizing"] == "border-box")
+        }
+
+        // `all: inherit` can set `content`, so it stays indexed as content-capable.
+        #expect(narrow.matchGeneratedContent(reset, pseudoElement: "after") != nil)
+
+        // Media-gated content rule activates across resize without reparsing.
+        #expect(narrow.matchGeneratedContent(wide, pseudoElement: "before") == nil)
+        let expanded = narrow.resized(to: 1000)
+        #expect(expanded.matchGeneratedContent(wide, pseudoElement: "before") != nil)
+    }
+
+    @Test func incrementalRuleInsertAndDeleteUpdateBucketsAndContentIndex() throws {
+        var sheet = StyleSheet("p { color: black; }", viewportWidth: 400)
+        let paragraph = Node(tag: "p")
+        let plain = Node(tag: "div")
+        let tag = Node(tag: "div", attributes: ["class": "tag"])
+
+        #expect(sheet.style(for: paragraph)["color"] == "black")
+        #expect(!sheet.pseudoElementsWithContent.contains("before"))
+
+        let maybeRedID = sheet.appendAuthorRule("p { color: red; }")
+        let redID = try #require(maybeRedID)
+        #expect(sheet.style(for: paragraph)["color"] == "red")
+
+        let maybeBeforeID = sheet.appendAuthorRule(".tag::before { content: 'ok'; }")
+        let beforeID = try #require(maybeBeforeID)
+        #expect(sheet.pseudoElementsWithContent.contains("before"))
+        #expect(sheet.matchGeneratedContent(plain, pseudoElement: "before") == nil)
+        #expect(sheet.matchGeneratedContent(tag, pseudoElement: "before") != nil)
+
+        let deletedBefore = sheet.deleteAuthorRule(id: beforeID)
+        #expect(deletedBefore)
+        #expect(!sheet.pseudoElementsWithContent.contains("before"))
+        #expect(sheet.matchGeneratedContent(tag, pseudoElement: "before") == nil)
+        let deletedBeforeAgain = sheet.deleteAuthorRule(id: beforeID)
+        #expect(!deletedBeforeAgain)
+
+        let deletedRed = sheet.deleteAuthorRule(id: redID)
+        #expect(deletedRed)
+        #expect(sheet.style(for: paragraph)["color"] == "black")
+
+        // Rules with media or layers fall back to full rebuild.
+        let mediaRuleID = sheet.appendAuthorRule("@media (min-width: 500px) { p { color: blue; } }")
+        #expect(mediaRuleID == nil)
+        let layerRuleID = sheet.appendAuthorRule("@layer base { p { color: blue; } }")
+        #expect(layerRuleID == nil)
+    }
 }
 
 @Test func zeroWeightAndScopeOfWhere() {

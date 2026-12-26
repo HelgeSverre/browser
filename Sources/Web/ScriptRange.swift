@@ -304,7 +304,10 @@ final class RangeInterfaces {
             let range = try requireLive(receiver)
             let wasCollapsed = range.collapsed
             range.deleteContents()
-            if !wasCollapsed { bridge?.needsLayout = true }
+            if !wasCollapsed {
+                bridge?.authorSheets.invalidate()
+                bridge?.needsLayout = true
+            }
             return .undefined
         }
 
@@ -315,7 +318,10 @@ final class RangeInterfaces {
             let fragment = try translateRangeError {
                 try range.extractContents(step: bridge.context.hostIterationStep)
             }
-            if !wasCollapsed { bridge.needsLayout = true }
+            if !wasCollapsed {
+                bridge.authorSheets.invalidate()
+                bridge.needsLayout = true
+            }
             return bridge.wrapNewNode(fragment)
         }
 

@@ -35,6 +35,54 @@ struct RuleBuckets: Sendable {
         return false
     }
 
+    func containsCandidate(for node: Node, where predicate: (SelectorRule) -> Bool) -> Bool {
+        if universal.contains(where: predicate) { return true }
+        if !byID.isEmpty, let id = node.attributeList["id"], !id.isEmpty,
+            let rules = byID[id.asciiLowercased], rules.contains(where: predicate)
+        {
+            return true
+        }
+        if !byClass.isEmpty, let classAttr = node.attributeList["class"], !classAttr.isEmpty {
+            var found = false
+            forEachSelectorToken(classAttr) { token in
+                guard !found, let rules = byClass[String(token).asciiLowercased] else { return }
+                if rules.contains(where: predicate) { found = true }
+            }
+            if found { return true }
+        }
+        if !byTag.isEmpty, let rules = byTag[node.tag.asciiLowercased], rules.contains(where: predicate) {
+            return true
+        }
+        return false
+    }
+
+    @discardableResult
+    mutating func removeAll(styleRule: Int) -> Int {
+        var removed = 0
+        func prune(_ list: inout [SelectorRule]) {
+            let before = list.count
+            list.removeAll { $0.styleRule == styleRule }
+            removed += before - list.count
+        }
+        prune(&universal)
+        for key in Array(byID.keys) {
+            var list = byID[key]!
+            prune(&list)
+            byID[key] = list.isEmpty ? nil : list
+        }
+        for key in Array(byClass.keys) {
+            var list = byClass[key]!
+            prune(&list)
+            byClass[key] = list.isEmpty ? nil : list
+        }
+        for key in Array(byTag.keys) {
+            var list = byTag[key]!
+            prune(&list)
+            byTag[key] = list.isEmpty ? nil : list
+        }
+        return removed
+    }
+
     func forEachCandidate(for node: Node, _ visit: (SelectorRule) -> Void) {
         for rule in universal { visit(rule) }
         if !byID.isEmpty, let id = node.attributeList["id"], !id.isEmpty,
@@ -372,6 +420,8 @@ struct SelectorRule: Sendable {
     /// Hop distance from matched element to innermost `@scope` root; `Int.max` when unscoped.
     var scopeProximity: Int = .max
     var isStartingStyle: Bool = false
+    /// Whether the rule declares `content` or `all` (which can generate a pseudo-element box).
+    let setsContent: Bool
     func mediaMatches(_ width: Double, height: Double? = nil) -> Bool {
         media?.matches(width, height: height) ?? true
     }
