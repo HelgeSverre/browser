@@ -45,6 +45,9 @@ public final class LayoutEngine {
     private var textIndex: RenderedText?
     /// The scroll position of the page for the sticky boxes in the index.
     private var textIndexScroll = 0.0
+    private var hasUnpaintedStyleUpdates = false
+    private var needsRebuildForPaint = false
+    package var requiresPaintRebuild: Bool { needsRebuildForPaint }
     private var scrollPorts: [ObjectIdentifier: ScrollPort] = [:]
     private let interactionCandidates: [Node]
     private var userActionMatcher: UserActionMatcher?
@@ -243,7 +246,6 @@ public final class LayoutEngine {
 
     private func reflowText(in elements: Set<ObjectIdentifier>) {
         textIndex = nil
-        engine.clearTextMeasurements()
         root = engine.reflow(root, rebuilding: elements)
         engine.layoutDocument(root)
     }
@@ -493,6 +495,7 @@ public final class LayoutEngine {
             reportLowStack: reportLowStack
         )
         if publishesGeometry {
+            hasUnpaintedStyleUpdates = false
             scrollPorts = result.scrollPorts
             engine.timeline?.didPaint(result.displayList)
         }
@@ -644,6 +647,13 @@ public final class LayoutEngine {
 
     package enum AttributeStyleUpdate { case unchanged, paint, rebuild }
 
+    package enum GeometryStyleUpdate: Equatable {
+        case unchanged
+        case paintOnly
+        case repositionedOutOfFlow
+        case rebuild
+    }
+
     private lazy var attributeSelectors = engine.sheet.attributeSelectorNames
 
     /// For attributes without native semantics, only a selector or a generated
@@ -654,6 +664,7 @@ public final class LayoutEngine {
 
     /// An attribute may affect other elements through selectors.
     package func updateAttributeStyles() -> AttributeStyleUpdate {
+        if needsRebuildForPaint { return .rebuild }
         engine.clearMatches()
         userActionMatcher = nil
         var update = Engine.PaintStyleUpdate(attributesChanged: true)
@@ -664,11 +675,44 @@ public final class LayoutEngine {
         }
         // Selection colors are resolved when painting the highlighted range,
         // independently of the normal box styles compared above.
-        guard !update.previous.isEmpty || update.effectsChanged else {
+        let hadUnpainted = hasUnpaintedStyleUpdates
+        guard !update.previous.isEmpty || update.effectsChanged || hadUnpainted else {
             return engine.sheet.hasSelectionRules ? .paint : .unchanged
         }
         textIndex = nil
         return .paint
+    }
+
+    /// Classifies and applies isolated style/attribute updates for script
+    /// geometry reads without forcing a full layout rebuild when changes are
+    /// paint-only or overflow-invariant out-of-flow repositioning.
+    package func updateForGeometry() -> GeometryStyleUpdate {
+        engine.clearMatches()
+        userActionMatcher = nil
+        let result = engine.updateGeometryStyles(root)
+        switch result.update {
+        case .unchanged:
+            return .unchanged
+        case .paintOnly:
+            textIndex = nil
+            hasUnpaintedStyleUpdates = true
+            if result.requiresPaintRebuild { needsRebuildForPaint = true }
+            return .paintOnly
+        case .repositionedOutOfFlow:
+            textIndex = nil
+            hasUnpaintedStyleUpdates = true
+            if result.requiresPaintRebuild { needsRebuildForPaint = true }
+            return .repositionedOutOfFlow
+        case .rebuild:
+            return .rebuild
+        }
+    }
+
+    /// Fast-path `offsetWidth`/`offsetHeight`/`clientWidth`/`clientHeight` for
+    /// elements whose border-box / padding-box extent is provably independent
+    /// of the rest of the document.
+    package func definiteDimension(for node: Node, isClient: Bool, isHorizontal: Bool) -> Double? {
+        engine.definiteDimension(for: node, isClient: isClient, isHorizontal: isHorizontal)
     }
 
     /// Reuse the shaped text across edits and scrolls, until layout changes.
