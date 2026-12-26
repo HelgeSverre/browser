@@ -533,22 +533,63 @@ final class ScriptWebAudio {
         tasks.register(state)
     }
 
+    private static func parseLatencyHint(
+        _ value: JSValue?,
+        in context: JSContext
+    ) throws -> AudioLatencyHint {
+        guard let value else { return .interactive }
+        if case .number(let seconds) = value {
+            guard seconds.isFinite else {
+                throw JSError.type("AudioContextOptions.latencyHint must be a finite number")
+            }
+            guard seconds >= 0 else {
+                throw JSError.range("AudioContextOptions.latencyHint must not be negative")
+            }
+            return .seconds(seconds)
+        }
+        let category = try context.string(value)
+        switch category {
+        case "interactive": return .interactive
+        case "balanced": return .balanced
+        case "playback": return .playback
+        default:
+            throw JSError.type("'\(category)' is not a valid value for latencyHint")
+        }
+    }
+
     private func installContext(inheriting base: JSObject) {
         guard let context = realm else { return }
         let interface = context.installHostInterface("AudioContext", length: 0, inheriting: base) {
             [self] object, arguments in
-            let options = try ScriptAudioOptions(arguments.first, in: self.context())
+            let realm = try self.context()
+            let options = try ScriptAudioOptions(arguments.first, in: realm)
+            let latencyHint = try Self.parseLatencyHint(try options.member("latencyHint"), in: realm)
             let sampleRate = try options.float("sampleRate") ?? Float(ScriptWebAudioContext.sampleRate)
             guard ScriptAudioBuffer.sampleRates.contains(sampleRate) else {
                 throw JSHostException("NotSupportedError", "The sample rate is outside the supported range")
             }
             try initialize(
                 object,
-                graph: ScriptWebAudioContext(sampleRate: Double(sampleRate)),
+                graph: ScriptWebAudioContext(
+                    sampleRate: Double(sampleRate),
+                    latencyHint: latencyHint,
+                    performanceClock: bridge?.performance.clock ?? PerformanceClock()
+                ),
                 channelCount: 2,
                 isOffline: false
             )
             if isAllowedToStart { try Self.requireLive(.object(object)).live.start() }
+        }
+        interface.getter("baseLatency") { .number(try Self.requireLive($0).live.baseLatency) }
+        interface.getter("outputLatency") { .number(try Self.requireLive($0).live.outputLatency) }
+        interface.method("getOutputTimestamp", length: 0) { [self] receiver, _ in
+            let (_, _, live) = try Self.requireLive(receiver)
+            let context = try self.context()
+            let timestamp = live.outputTimestamp()
+            let result = try context.makeObject()
+            result["contextTime"] = .number(timestamp.contextTime)
+            result["performanceTime"] = .number(timestamp.performanceTime)
+            return .object(result)
         }
         interface.method("createMediaStreamDestination", length: 0) { [nodes] receiver, arguments in
             .object(try nodes.make(.stream, in: Self.requireLive(receiver).object, arguments: arguments))

@@ -1241,6 +1241,134 @@ struct ScriptWebAudioTests {
         )
         #expect(title == "ok")
     }
+
+    @Test func latencyHintBaseLatencyOutputLatencyAndValidation() async throws {
+        let title = try await run(
+            """
+            function errName(fn) {
+              try { fn(); return "none"; } catch (e) { return e.name; }
+            }
+
+            const defCtx = new AudioContext();
+            const interactive = new AudioContext({ latencyHint: "interactive" });
+            const balanced = new AudioContext({ latencyHint: "balanced" });
+            const playback = new AudioContext({ latencyHint: "playback" });
+            const zero = new AudioContext({ latencyHint: 0 });
+            const negZero = new AudioContext({ latencyHint: -0 });
+            const custom = new AudioContext({ latencyHint: 0.02, sampleRate: 48000 });
+            const huge = new AudioContext({ latencyHint: 100 });
+            const fromToString = new AudioContext({ latencyHint: { toString() { return "balanced"; } } });
+            const customRate = new AudioContext({ latencyHint: "interactive", sampleRate: 24000 });
+            const offline = new OfflineAudioContext(1, 128, 48000);
+
+            const getter = name => Object.getOwnPropertyDescriptor(AudioContext.prototype, name).get;
+            const errors = [
+              errName(() => new AudioContext({ latencyHint: -0.01 })),
+              errName(() => new AudioContext({ latencyHint: -1 })),
+              errName(() => new AudioContext({ latencyHint: NaN })),
+              errName(() => new AudioContext({ latencyHint: Infinity })),
+              errName(() => new AudioContext({ latencyHint: -Infinity })),
+              errName(() => new AudioContext({ latencyHint: "fast" })),
+              errName(() => new AudioContext({ latencyHint: "" })),
+              errName(() => new AudioContext({ latencyHint: "0.05" })),
+              errName(() => new AudioContext({ latencyHint: null })),
+              errName(() => new AudioContext({ latencyHint: {} })),
+              errName(() => getter("baseLatency").call(offline)),
+              errName(() => getter("outputLatency").call(offline)),
+              errName(() => AudioContext.prototype.getOutputTimestamp.call(offline)),
+              errName(() => AudioContext.prototype.getOutputTimestamp.call({})),
+            ];
+
+            // Unstarted context returns zeroed output timestamp.
+            const initialTs = defCtx.getOutputTimestamp();
+            const secondTs = defCtx.getOutputTimestamp();
+
+            const checks = [
+              typeof defCtx.baseLatency === "number" && Number.isFinite(defCtx.baseLatency),
+              typeof defCtx.outputLatency === "number" && defCtx.outputLatency >= 0,
+              defCtx.baseLatency === interactive.baseLatency,
+              zero.baseLatency > 0 && zero.baseLatency === negZero.baseLatency,
+              zero.baseLatency <= interactive.baseLatency,
+              interactive.baseLatency < balanced.baseLatency,
+              balanced.baseLatency < playback.baseLatency,
+              playback.baseLatency < huge.baseLatency,
+              Math.abs(custom.baseLatency - 1024 / 48000) < 1e-12,
+              fromToString.baseLatency === balanced.baseLatency,
+              Math.abs(customRate.baseLatency - interactive.baseLatency * 2) < 1e-12,
+              typeof offline.baseLatency === "undefined",
+              typeof offline.outputLatency === "undefined",
+              typeof offline.getOutputTimestamp === "undefined",
+              AudioContext.prototype.getOutputTimestamp.length === 0,
+              initialTs !== secondTs,
+              initialTs.contextTime === 0 && initialTs.performanceTime === 0,
+              Object.keys(initialTs).sort().join(",") === "contextTime,performanceTime",
+            ];
+
+            await Promise.all([
+              defCtx, interactive, balanced, playback, zero, negZero, custom, huge, fromToString, customRate,
+            ].map(c => c.close()));
+
+            document.title = [checks.every(Boolean), ...errors].join("|");
+            """
+        )
+        #expect(
+            title
+                == [
+                    "true",
+                    "RangeError", "RangeError",
+                    "TypeError", "TypeError", "TypeError",
+                    "TypeError", "TypeError", "TypeError", "TypeError", "TypeError",
+                    "TypeError", "TypeError", "TypeError", "TypeError",
+                ].joined(separator: "|")
+        )
+    }
+
+    @Test func outputTimestampTracksRunningSuspendsAndResetsOnClose() async throws {
+        let page = livePage(
+            """
+            context = new AudioContext();
+            const beforeRun = context.getOutputTimestamp();
+            unlock = async () => {
+              const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+              await context.resume();
+              await wait(25);
+              const t1 = context.getOutputTimestamp();
+              const perf1 = performance.now();
+              const cur1 = context.currentTime;
+              await wait(25);
+              const t2 = context.getOutputTimestamp();
+              await context.suspend();
+              const paused1 = context.getOutputTimestamp();
+              await wait(25);
+              const paused2 = context.getOutputTimestamp();
+              await context.resume();
+              await wait(25);
+              const resumed = context.getOutputTimestamp();
+              await context.close();
+              const afterClose = context.getOutputTimestamp();
+
+              document.title = [
+                beforeRun.contextTime === 0 && beforeRun.performanceTime === 0,
+                t1.contextTime > 0 && t1.contextTime <= cur1 + 1e-9,
+                t1.performanceTime >= 0 && t1.performanceTime <= perf1 + 1,
+                t2.contextTime > t1.contextTime,
+                t2.performanceTime >= t1.performanceTime,
+                paused1.contextTime >= t2.contextTime,
+                paused2.contextTime === paused1.contextTime && paused2.performanceTime === paused1.performanceTime,
+                resumed.contextTime > paused2.contextTime,
+                afterClose.contextTime === 0 && afterClose.performanceTime === 0,
+              ].join("|");
+            };
+            """
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        try await click(page, session: session)
+        try await finishTasks(of: page, session: session) { page.title.contains("|") }
+        #expect(page.title == "true|true|true|true|true|true|true|true|true")
+        #expect(page.diagnostics.isEmpty)
+    }
 }
 
 private final class TestAudioFrameSource: ScriptMediaRawFrameSource, @unchecked Sendable {
