@@ -436,8 +436,9 @@ final class FileMovePopoverView: KitView, NSTableViewDataSource, NSTableViewDele
         Task { @MainActor [weak self] in
             guard let created = await onNewFolder(base), let self else { return }
             let next = await self.loadRows(self.searchField.text)
+            let createdKey = FileMutationController.normalizedURLPath(created)
             let createdIndex = next.firstIndex(where: {
-                $0.url.standardizedFileURL == created.standardizedFileURL
+                FileMutationController.normalizedURLPath($0.url) == createdKey
             })
             self.setRowsForDisplay(next, selecting: createdIndex)
         }
@@ -642,21 +643,48 @@ private final class MoveDestinationCellView: NSTableCellView {
     }
 }
 
-// MARK: - Permanent Delete Confirmation (Disk without Trash)
+// MARK: - Permanent Delete Confirmation (Server or Disk without Trash, matching FilesDelete.png)
 
 @MainActor
 final class FileDeleteConfirmOverlayView: KitView {
     private let card = FlippedCardView()
     private let titleLabel = NSTextField(wrappingLabelWithString: "")
     private let detailLabel = NSTextField(wrappingLabelWithString: "")
+    private let listBox = FlippedCardView()
+    private let listScroll = NSScrollView()
+    private let listContent = FlippedCardView()
+    private var itemRows: [(name: NSTextField, meta: NSTextField)] = []
     private let cancelButton = Button("Cancel", kind: .secondary, size: .regular)
-    private let deleteButton = Button("Delete", kind: .destructive, size: .regular)
+    private let deleteButton: Button
 
+    private let hasItemList: Bool
+    private let itemCount: Int
     var onDecision: ((Bool) -> Void)?
 
     override var isFlipped: Bool { true }
 
-    init(itemCount: Int, itemName: String?) {
+    convenience init(itemCount: Int, itemName: String?) {
+        let placeholder: [FileListing.Entry] =
+            if itemCount == 1, let itemName {
+                [FileListing.Entry(name: Data(itemName.utf8), kind: .file)]
+            } else {
+                []
+            }
+        self.init(items: placeholder, host: nil, fallbackCount: itemCount)
+    }
+
+    init(items: [FileListing.Entry], host: String?, fallbackCount: Int? = nil) {
+        let count = fallbackCount ?? items.count
+        self.itemCount = count
+        self.hasItemList = host != nil && !items.isEmpty
+        let firstName = count == 1 ? items.first.map { FileBrowserModel.decodeName($0.name) } : nil
+        let buttonTitle: String =
+            if let host, !host.isEmpty {
+                count == 1 ? "Delete" : "Delete \(count) items"
+            } else {
+                "Delete"
+            }
+        self.deleteButton = Button(buttonTitle, kind: .destructive, size: .regular)
         super.init(frame: .zero)
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
@@ -667,15 +695,61 @@ final class FileDeleteConfirmOverlayView: KitView {
         card.layer?.borderWidth = 1
         addSubview(card)
 
-        let subject = (itemCount == 1 && itemName != nil) ? "“\(itemName!)”" : "\(itemCount) items"
-        titleLabel.stringValue = "Delete \(subject) permanently?"
+        let subject = (count == 1 && firstName != nil) ? "“\(firstName!)”" : "\(count) items"
+        if let host, !host.isEmpty {
+            titleLabel.stringValue = "Delete \(subject) from \(host)?"
+            detailLabel.stringValue = "The server has no Trash, so this cannot be undone."
+        } else {
+            titleLabel.stringValue = "Delete \(subject) permanently?"
+            detailLabel.stringValue =
+                "This disk does not have a Trash. The items will be removed right away, and you cannot undo this."
+        }
         titleLabel.font = TextStyle.heading.font
+        titleLabel.setAccessibilityIdentifier("file-delete-title")
         card.addSubview(titleLabel)
 
-        detailLabel.stringValue =
-            "This disk does not have a Trash. The items will be removed right away, and you cannot undo this."
         detailLabel.font = TextStyle.body.font
+        detailLabel.setAccessibilityIdentifier("file-delete-detail")
         card.addSubview(detailLabel)
+
+        if hasItemList {
+            listBox.wantsLayer = true
+            listBox.layer?.cornerRadius = 9
+            listBox.layer?.borderWidth = 1
+            listBox.layer?.masksToBounds = true
+            card.addSubview(listBox)
+
+            listScroll.drawsBackground = false
+            listScroll.borderType = .noBorder
+            listScroll.hasVerticalScroller = true
+            listScroll.autohidesScrollers = true
+            listScroll.scrollerStyle = .overlay
+            listScroll.setAccessibilityIdentifier("file-delete-items")
+            listScroll.documentView = listContent
+            listBox.addSubview(listScroll)
+
+            for entry in items {
+                let nameLabel = NSTextField(labelWithString: FileBrowserModel.decodeName(entry.name))
+                nameLabel.font = TextStyle.compactStrong.font
+                nameLabel.lineBreakMode = .byTruncatingMiddle
+                listContent.addSubview(nameLabel)
+
+                let metaText: String
+                switch entry.kind {
+                case .directory:
+                    metaText = "Folder"
+                case .link:
+                    metaText = "Link"
+                default:
+                    metaText = entry.size.map(FileBrowserModel.formatSize) ?? ""
+                }
+                let metaLabel = NSTextField(labelWithString: metaText)
+                metaLabel.font = TextStyle.compact.font
+                metaLabel.alignment = .right
+                listContent.addSubview(metaLabel)
+                itemRows.append((nameLabel, metaLabel))
+            }
+        }
 
         cancelButton.setAccessibilityIdentifier("file-delete-cancel")
         cancelButton.onPress = { [weak self] in self?.onDecision?(false) }
@@ -699,7 +773,7 @@ final class FileDeleteConfirmOverlayView: KitView {
 
     override func layout() {
         super.layout()
-        let cardW = min(400, max(300, bounds.width - 48))
+        let cardW = min(440, max(320, bounds.width - 48))
         let pad: CGFloat = 24
         let innerW = cardW - pad * 2
         let titleH = ceil(
@@ -708,15 +782,53 @@ final class FileDeleteConfirmOverlayView: KitView {
         let detailH = ceil(
             detailLabel.sizeThatFits(NSSize(width: innerW, height: .greatestFiniteMagnitude)).height
         )
-        let cardH = pad + titleH + 8 + detailH + 20 + 32 + pad
+        let rowH: CGFloat = 30
+        let listPad: CGFloat = 6
+        let contentH = CGFloat(itemRows.count) * rowH + listPad * 2
+        let maxListH: CGFloat = min(180, max(rowH + listPad * 2, bounds.height - 220))
+        let listH: CGFloat = hasItemList ? min(contentH, maxListH) : 0
+        let cardH =
+            pad + titleH + 8 + detailH + (hasItemList ? 14 + listH : 0) + 20 + 32 + pad
+
         card.frame = CGRect(
             x: ((bounds.width - cardW) / 2).rounded(),
             y: ((bounds.height - cardH) / 2).rounded(),
             width: cardW,
             height: cardH
         )
-        titleLabel.frame = CGRect(x: pad, y: pad, width: innerW, height: titleH)
-        detailLabel.frame = CGRect(x: pad, y: pad + titleH + 8, width: innerW, height: detailH)
+        var y = pad
+        titleLabel.frame = CGRect(x: pad, y: y, width: innerW, height: titleH)
+        y += titleH + 8
+        detailLabel.frame = CGRect(x: pad, y: y, width: innerW, height: detailH)
+        y += detailH
+
+        if hasItemList {
+            y += 14
+            listBox.frame = CGRect(x: pad, y: y, width: innerW, height: listH)
+            listScroll.frame = listBox.bounds
+            listContent.frame = CGRect(x: 0, y: 0, width: innerW, height: max(listH, contentH))
+            for (index, row) in itemRows.enumerated() {
+                let ry = listPad + CGFloat(index) * rowH
+                let metaW: CGFloat =
+                    row.meta.stringValue.isEmpty
+                    ? 0
+                    : min(140, ceil(row.meta.intrinsicContentSize.width) + 4)
+                row.meta.frame = CGRect(
+                    x: innerW - 12 - metaW,
+                    y: ry + ((rowH - 16) / 2).rounded(),
+                    width: metaW,
+                    height: 16
+                )
+                row.name.frame = CGRect(
+                    x: 12,
+                    y: ry + ((rowH - 16) / 2).rounded(),
+                    width: max(0, innerW - 24 - (metaW > 0 ? metaW + 8 : 0)),
+                    height: 16
+                )
+            }
+            y += listH
+        }
+
         let delW = deleteButton.intrinsicContentSize.width
         let cancelW = cancelButton.intrinsicContentSize.width
         let by = cardH - pad - 32
@@ -741,6 +853,13 @@ final class FileDeleteConfirmOverlayView: KitView {
         card.layer?.shadowOffset = CGSize(width: 0, height: -8)
         titleLabel.textColor = style.text.nsColor
         detailLabel.textColor = style.text2.nsColor
+        listBox.layer?.backgroundColor = style.tile.cgColor
+        listBox.layer?.borderColor = style.border.cgColor
+        listBox.needsDisplay = true
+        for row in itemRows {
+            row.name.textColor = style.text.nsColor
+            row.meta.textColor = style.text2.nsColor
+        }
         cancelButton.isOnPanel = true
     }
 }

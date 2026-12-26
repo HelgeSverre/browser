@@ -65,18 +65,30 @@ struct FileUndoEntry: Equatable, Sendable {
 @MainActor
 final class FileMutationController {
     var backend: any FileMutationBackend
+    var place: FilePlace?
     private(set) var undoStack: [FileUndoEntry] = []
     private(set) var lastUsedDestination: URL?
+    private var activeDeleteStop: RemoteOperationStopToken?
 
     /// UI callbacks wired by `FileBrowserView` (or tests).
     var onConflict: ((FileConflictPrompt) async -> FileConflictDecision)?
     var onConfirmPermanentDelete: ((_ items: [FileListing.Entry]) async -> Bool)?
     var onNotice: ((FileMutationNotice?) -> Void)?
+    var onDeleteProgress: ((_ deletedCount: Int, _ currentName: String) -> Void)?
+    var onDeleteFinished: (() -> Void)?
     var onRefreshNeeded: ((URL) -> Void)?
+    var onRefusalSyncNeeded: ((URL) -> Void)?
     var onDidCreateOrRename: ((_ name: String, _ startRename: Bool) -> Void)?
 
-    init(backend: any FileMutationBackend) {
+    init(backend: any FileMutationBackend, place: FilePlace? = nil) {
         self.backend = backend
+        self.place = place
+    }
+
+    var isDeleting: Bool { activeDeleteStop != nil }
+
+    func stopDelete() {
+        activeDeleteStop?.stop()
     }
 
     var canUndo: Bool { !undoStack.isEmpty }
@@ -117,9 +129,10 @@ final class FileMutationController {
             if startRename {
                 onDidCreateOrRename?(folderName, true)
             }
-            return parent.appendingPathComponent(folderName, isDirectory: true)
+            return Self.childURL(named: folderName, isDirectory: true, in: parent, place: place)
         }
         if let error = outcome.error {
+            onRefusalSyncNeeded?(parent)
             onNotice?(FileMutationNotice(message: error, isError: true, offersUndo: false))
         }
         return nil
@@ -129,14 +142,18 @@ final class FileMutationController {
         let existingNames = Set((await backend.listSubfolders(in: parent)).map(\.lastPathComponent))
         let base = "untitled folder"
         if !existingNames.contains(base) {
-            let entry = await backend.entry(at: parent.appendingPathComponent(base))
+            let entry = await backend.entry(
+                at: Self.childURL(named: base, isDirectory: true, in: parent, place: place)
+            )
             if entry == nil { return base }
         }
         var counter = 2
         while true {
             let candidate = "\(base) \(counter)"
             if !existingNames.contains(candidate) {
-                let entry = await backend.entry(at: parent.appendingPathComponent(candidate))
+                let entry = await backend.entry(
+                    at: Self.childURL(named: candidate, isDirectory: true, in: parent, place: place)
+                )
                 if entry == nil { return candidate }
             }
             counter += 1
@@ -148,7 +165,7 @@ final class FileMutationController {
         let currentName = FileBrowserModel.decodeName(item.name)
         let trimmed = newName.trimmingCharacters(in: .newlines)
         guard !trimmed.isEmpty, trimmed != currentName else { return false }
-        let itemURL = Self.itemURL(for: item, in: folderURL)
+        let itemURL = Self.itemURL(for: item, in: folderURL, place: place)
         let expected = await backend.stamp(at: itemURL)
         let change = FileChange.rename(
             item: itemURL,
@@ -181,6 +198,7 @@ final class FileMutationController {
             return true
         }
         if let error = outcome.error {
+            onRefusalSyncNeeded?(folderURL)
             onNotice?(FileMutationNotice(message: error, isError: true, offersUndo: false))
         }
         return false
@@ -192,7 +210,7 @@ final class FileMutationController {
         from sourceFolder: URL,
         to destinationFolder: URL
     ) async -> Bool {
-        let items = entries.map { (url: Self.itemURL(for: $0, in: sourceFolder), entry: $0) }
+        let items = entries.map { (url: Self.itemURL(for: $0, in: sourceFolder, place: place), entry: $0) }
         return await transferItems(items, to: destinationFolder, copy: false, sourceFolder: sourceFolder)
     }
 
@@ -202,7 +220,7 @@ final class FileMutationController {
         from sourceFolder: URL,
         to destinationFolder: URL
     ) async -> Bool {
-        let items = entries.map { (url: Self.itemURL(for: $0, in: sourceFolder), entry: $0) }
+        let items = entries.map { (url: Self.itemURL(for: $0, in: sourceFolder, place: place), entry: $0) }
         return await transferItems(items, to: destinationFolder, copy: true, sourceFolder: sourceFolder)
     }
 
@@ -214,7 +232,7 @@ final class FileMutationController {
         var succeededCount = 0
 
         for entry in entries {
-            let itemURL = Self.itemURL(for: entry, in: folderURL)
+            let itemURL = Self.itemURL(for: entry, in: folderURL, place: place)
             let change = FileChange.copy(
                 item: itemURL,
                 toFolder: folderURL,
@@ -273,7 +291,7 @@ final class FileMutationController {
         var trashedCount = 0
 
         for entry in entries {
-            let itemURL = Self.itemURL(for: entry, in: folderURL)
+            let itemURL = Self.itemURL(for: entry, in: folderURL, place: place)
             let expected = await backend.stamp(at: itemURL)
             switch await backend.perform(.trash(item: itemURL, expectedSource: expected)) {
             case .done(let undo):
@@ -316,17 +334,53 @@ final class FileMutationController {
     @discardableResult
     func deletePermanently(entries: [FileListing.Entry], in folderURL: URL) async -> Bool {
         guard !entries.isEmpty else { return false }
+        let itemURLs = entries.map { Self.itemURL(for: $0, in: folderURL, place: place) }
+        let token = RemoteOperationStopToken()
+        activeDeleteStop = token
+        defer {
+            activeDeleteStop = nil
+            onDeleteFinished?()
+        }
+
+        if let report = await backend.deleteItems(
+            itemURLs,
+            stopToken: token,
+            onProgress: { [weak self] progress in
+                Task { @MainActor [weak self] in
+                    self?.onDeleteProgress?(progress.deletedCount, progress.currentName)
+                }
+            }
+        ) {
+            if report.deletedCount > 0 {
+                onRefreshNeeded?(folderURL)
+            }
+            if !report.failures.isEmpty {
+                onRefusalSyncNeeded?(folderURL)
+            }
+            if report.succeeded {
+                let msg =
+                    entries.count == 1
+                    ? "Deleted “\(FileBrowserModel.decodeName(entries[0].name))”"
+                    : "Deleted \(entries.count) items"
+                onNotice?(FileMutationNotice(message: msg, isError: false, offersUndo: false))
+                return true
+            }
+            onNotice?(
+                FileMutationNotice(message: report.summaryMessage, isError: true, offersUndo: false)
+            )
+            return false
+        }
+
         var errors: [String] = []
         var deletedCount = 0
 
-        for entry in entries {
-            let itemURL = Self.itemURL(for: entry, in: folderURL)
+        for itemURL in itemURLs {
             let expected = await backend.stamp(at: itemURL)
             switch await backend.perform(.delete(item: itemURL, expectedSource: expected)) {
             case .done:
                 deletedCount += 1
             case .exists:
-                errors.append("Could not delete “\(FileBrowserModel.decodeName(entry.name))”.")
+                errors.append("Could not delete “\(itemURL.lastPathComponent)”.")
             case .refused(let reason):
                 errors.append(reason)
             }
@@ -359,7 +413,7 @@ final class FileMutationController {
         in folderURL: URL,
         to mode: UInt16
     ) async -> Bool {
-        let itemURL = Self.itemURL(for: entry, in: folderURL)
+        let itemURL = Self.itemURL(for: entry, in: folderURL, place: place)
         let change = FileChange.changePermissions(item: itemURL, mode: mode, previousMode: entry.mode)
         switch await backend.perform(change) {
         case .done(let undo):
@@ -380,6 +434,7 @@ final class FileMutationController {
         case .exists:
             return false
         case .refused(let reason):
+            onRefusalSyncNeeded?(folderURL)
             onNotice?(FileMutationNotice(message: reason, isError: true, offersUndo: false))
             return false
         }
@@ -421,7 +476,7 @@ final class FileMutationController {
 
         for (index, item) in items.enumerated() {
             let remaining = items.count - index - 1
-            let name = item.url.lastPathComponent
+            let name = item.entry.map { FileBrowserModel.decodeName($0.name) } ?? item.url.lastPathComponent
             let change: FileChange
             if copy {
                 change = .copy(
@@ -470,7 +525,7 @@ final class FileMutationController {
                 onRefreshNeeded?(destinationFolder)
             }
             let verb = copy ? "Copied" : "Moved"
-            let destName = destinationFolder.lastPathComponent
+            let destName = Self.folderLabel(for: destinationFolder, place: place)
             let summary =
                 mutatedCount == 1
                 ? "\(verb) 1 item to \(destName)"
@@ -483,6 +538,7 @@ final class FileMutationController {
                 )
             )
         } else if let error = errors.first {
+            onRefusalSyncNeeded?(sourceFolder)
             onNotice?(FileMutationNotice(message: error, isError: true, offersUndo: false))
         }
         return errors.isEmpty
@@ -534,17 +590,26 @@ final class FileMutationController {
         disablingSources: [URL]
     ) async -> [FileDestinationRow] {
         let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let parent = currentFolder.deletingLastPathComponent()
-        let hasParent = parent.path(percentEncoded: false) != currentFolder.path(percentEncoded: false)
-        let currentPath = Self.normalizedPath(currentFolder)
-        let lastUsedPath = lastUsedDestination.map(Self.normalizedPath)
+        let parent: URL?
+        if let place {
+            parent = place.parentURL(of: currentFolder)
+        } else if currentFolder.isFileURL {
+            let candidate = currentFolder.deletingLastPathComponent()
+            parent =
+                candidate.path(percentEncoded: false) != currentFolder.path(percentEncoded: false)
+                ? candidate : nil
+        } else {
+            parent = nil
+        }
+        let currentPath = Self.normalizedURLPath(currentFolder)
+        let lastUsedPath = lastUsedDestination.map(Self.normalizedURLPath)
 
         var rows: [FileDestinationRow] = []
 
         func isInvalidTarget(_ url: URL) -> Bool {
-            let candidatePath = Self.normalizedPath(url)
+            let candidatePath = Self.normalizedURLPath(url)
             for source in disablingSources {
-                let srcPath = Self.normalizedPath(source)
+                let srcPath = Self.normalizedURLPath(source)
                 let srcPrefix = srcPath.hasSuffix("/") ? srcPath : srcPath + "/"
                 let candPrefix = candidatePath.hasSuffix("/") ? candidatePath : candidatePath + "/"
                 if candPrefix == srcPrefix || candPrefix.hasPrefix(srcPrefix) {
@@ -554,24 +619,24 @@ final class FileMutationController {
             return false
         }
 
-        if hasParent {
-            let parentName = parent.lastPathComponent.isEmpty ? "/" : parent.lastPathComponent
+        if let parent {
+            let parentName = Self.folderLabel(for: parent, place: place)
             rows.append(
                 FileDestinationRow(
                     url: parent,
                     name: parentName,
                     depth: 0,
-                    badge: Self.normalizedPath(parent) == lastUsedPath ? "Used last" : nil,
+                    badge: Self.normalizedURLPath(parent) == lastUsedPath ? "Used last" : nil,
                     isDisabled: isInvalidTarget(parent)
                 )
             )
         }
 
-        let currentDepth = hasParent ? 1 : 0
+        let currentDepth = parent == nil ? 0 : 1
         rows.append(
             FileDestinationRow(
                 url: currentFolder,
-                name: currentFolder.lastPathComponent.isEmpty ? "/" : currentFolder.lastPathComponent,
+                name: Self.folderLabel(for: currentFolder, place: place),
                 depth: currentDepth,
                 badge: "Here now",
                 isDisabled: true
@@ -580,12 +645,12 @@ final class FileMutationController {
 
         let children = await backend.listSubfolders(in: currentFolder)
         for child in children {
-            let childPath = Self.normalizedPath(child)
+            let childPath = Self.normalizedURLPath(child)
             let badge: String? = childPath == lastUsedPath ? "Used last" : nil
             rows.append(
                 FileDestinationRow(
                     url: child,
-                    name: child.lastPathComponent,
+                    name: Self.folderLabel(for: child, place: place),
                     depth: currentDepth + 1,
                     badge: badge,
                     isDisabled: isInvalidTarget(child)
@@ -593,15 +658,15 @@ final class FileMutationController {
             )
         }
 
-        if hasParent {
+        if let parent {
             let siblings = await backend.listSubfolders(in: parent)
-            for sibling in siblings where Self.normalizedPath(sibling) != currentPath {
-                let sibPath = Self.normalizedPath(sibling)
+            for sibling in siblings where Self.normalizedURLPath(sibling) != currentPath {
+                let sibPath = Self.normalizedURLPath(sibling)
                 let badge: String? = sibPath == lastUsedPath ? "Used last" : nil
                 rows.append(
                     FileDestinationRow(
                         url: sibling,
-                        name: sibling.lastPathComponent,
+                        name: Self.folderLabel(for: sibling, place: place),
                         depth: currentDepth,
                         badge: badge,
                         isDisabled: isInvalidTarget(sibling)
@@ -612,17 +677,25 @@ final class FileMutationController {
 
         // If user typed a literal path starting with / or ~, offer it directly when valid.
         let rawQuery = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        if rawQuery.hasPrefix("/") || rawQuery.hasPrefix("~") {
-            let expanded = (rawQuery as NSString).expandingTildeInPath
-            let typedURL = URL(fileURLWithPath: expanded, isDirectory: true)
-            if let entry = await backend.entry(at: typedURL), entry.kind == .directory {
+        let isLocal = place?.isLocal ?? currentFolder.isFileURL
+        if rawQuery.hasPrefix("/") || (isLocal && rawQuery.hasPrefix("~")) {
+            let typedURL: URL? =
+                if let place {
+                    place.directoryURL(atPath: rawQuery)
+                } else if isLocal {
+                    URL(fileURLWithPath: (rawQuery as NSString).expandingTildeInPath, isDirectory: true)
+                } else {
+                    nil
+                }
+            if let typedURL, let entry = await backend.entry(at: typedURL), entry.kind == .directory {
+                let typedPath = Self.normalizedURLPath(typedURL)
                 return [
                     FileDestinationRow(
                         url: typedURL,
-                        name: typedURL.lastPathComponent.isEmpty ? "/" : typedURL.lastPathComponent,
+                        name: Self.folderLabel(for: typedURL, place: place),
                         depth: 0,
-                        badge: Self.normalizedPath(typedURL) == currentPath ? "Here now" : nil,
-                        isDisabled: Self.normalizedPath(typedURL) == currentPath || isInvalidTarget(typedURL)
+                        badge: typedPath == currentPath ? "Here now" : nil,
+                        isDisabled: typedPath == currentPath || isInvalidTarget(typedURL)
                     )
                 ]
             }
@@ -675,7 +748,7 @@ final class FileMutationController {
             let prompt = FileConflictPrompt(
                 verb: change.actionVerb,
                 itemName: itemName,
-                destinationName: destinationFolder.lastPathComponent,
+                destinationName: Self.folderLabel(for: destinationFolder, place: place),
                 incoming: incomingEntry,
                 existing: existing,
                 remainingCount: remainingCount
@@ -724,15 +797,43 @@ final class FileMutationController {
         return (pasteboard.readObjects(forClasses: [NSURL.self], options: options) as? [URL]) ?? []
     }
 
-    private static func itemURL(for entry: FileListing.Entry, in folderURL: URL) -> URL {
-        let dirPath = folderURL.path(percentEncoded: false)
-        let base = dirPath.hasSuffix("/") ? dirPath : dirPath + "/"
+    static func itemURL(for entry: FileListing.Entry, in folderURL: URL, place: FilePlace?) -> URL {
+        if let resolved = place?.entryURL(for: entry, in: folderURL) {
+            return resolved
+        }
         let name = FileBrowserModel.decodeName(entry.name)
-        return URL(fileURLWithPath: base + name, isDirectory: entry.kind == .directory)
+        return childURL(named: name, isDirectory: entry.kind == .directory, in: folderURL, place: place)
     }
 
-    private static func normalizedPath(_ url: URL) -> String {
-        let p = url.standardizedFileURL.path(percentEncoded: false)
-        return p.count > 1 && p.hasSuffix("/") ? String(p.dropLast()) : p
+    static func childURL(
+        named name: String,
+        isDirectory: Bool,
+        in folderURL: URL,
+        place: FilePlace?
+    ) -> URL {
+        let synthetic = FileListing.Entry(
+            name: Data(name.utf8),
+            kind: isDirectory ? .directory : .file
+        )
+        if let resolved = place?.entryURL(for: synthetic, in: folderURL) {
+            return resolved
+        }
+        return folderURL.appendingPathComponent(name, isDirectory: isDirectory)
+    }
+
+    static func folderLabel(for url: URL, place: FilePlace?) -> String {
+        if let place, let label = place.breadcrumbs(for: url).last?.label, !label.isEmpty {
+            return label
+        }
+        let last = url.lastPathComponent
+        return last.isEmpty ? "/" : last
+    }
+
+    static func normalizedURLPath(_ url: URL) -> String {
+        let raw =
+            url.isFileURL
+            ? url.standardizedFileURL.path(percentEncoded: false)
+            : url.absoluteString
+        return raw.count > 1 && raw.hasSuffix("/") ? String(raw.dropLast()) : raw
     }
 }

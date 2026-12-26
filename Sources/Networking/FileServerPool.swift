@@ -25,6 +25,26 @@ package actor FileServerPool {
         }
     }
 
+    /// Identifies a refused action scoped to a single login session and folder path.
+    package struct RefusalKey: Hashable, Sendable {
+        package let folderPath: Data
+        package let action: FileAction
+
+        package init(folderPath: Data, action: FileAction) {
+            self.folderPath = Self.normalizeFolderPath(folderPath)
+            self.action = action
+        }
+
+        package static func normalizeFolderPath(_ path: Data) -> Data {
+            let slash = UInt8(ascii: "/")
+            var bytes = path
+            while bytes.count > 1 && bytes.last == slash {
+                bytes.removeLast()
+            }
+            return bytes
+        }
+    }
+
     /// Distinguishes read-only operations (safe to retry once on a dropped idle connection) from
     /// mutating operations (never retried automatically).
     package enum OperationKind: Sendable {
@@ -47,6 +67,9 @@ package actor FileServerPool {
     package let idleTimeout: Duration
     private let connect: StreamConnector
     private var slots: [AccountKey: Slot] = [:]
+    /// Persists server refusals per `(account, folderPath, action)` until the login is forgotten,
+    /// surviving idle connection closes and directory refreshes.
+    private var sessionRefusals: [AccountKey: [RefusalKey: String]] = [:]
 
     package init(idleTimeout: Duration = .seconds(60)) {
         self.idleTimeout = idleTimeout
@@ -193,7 +216,8 @@ package actor FileServerPool {
         _ address: FileServerAddress,
         login: ServerLogin
     ) async throws -> (path: Data, listing: FileListing) {
-        try await withRead(for: address, login: login) { client in
+        let key = AccountKey(address: address, login: login)
+        let (path, enriched) = try await withRead(for: address, login: login) { client in
             switch try await client.open(address.path) {
             case .directory(let path, let listing):
                 let place = FilePlace.server(
@@ -220,6 +244,91 @@ package actor FileServerPool {
                 throw URLError(.fileIsDirectory)
             }
         }
+        return (path, applyingRefusals(to: enriched, at: path, key: key))
+    }
+
+    // MARK: Session refusal cache
+
+    /// Records a server refusal for `(account, folderPath, action)` until the next login.
+    package func recordRefusal(
+        _ message: String,
+        for action: FileAction,
+        at folderPath: Data,
+        address: FileServerAddress,
+        login: ServerLogin
+    ) {
+        let key = AccountKey(address: address, login: login)
+        let refusalKey = RefusalKey(folderPath: folderPath, action: action)
+        sessionRefusals[key, default: [:]][refusalKey] = message
+    }
+
+    /// Returns all cached server refusals for `folderPath` under `(address, login)`.
+    package func refusals(
+        at folderPath: Data,
+        address: FileServerAddress,
+        login: ServerLogin
+    ) -> [FileAction: String] {
+        let key = AccountKey(address: address, login: login)
+        guard let map = sessionRefusals[key] else { return [:] }
+        let normalized = RefusalKey.normalizeFolderPath(folderPath)
+        var result: [FileAction: String] = [:]
+        for (refusalKey, message) in map where refusalKey.folderPath == normalized {
+            result[refusalKey.action] = message
+        }
+        return result
+    }
+
+    /// Clears cached server refusals for `(address, login)`.
+    package func clearRefusals(for address: FileServerAddress, login: ServerLogin) {
+        sessionRefusals.removeValue(forKey: AccountKey(address: address, login: login))
+    }
+
+    /// Clears cached server refusals for every account on the given server (`scheme://host[:port]`).
+    package func clearRefusals(forServer server: String) {
+        sessionRefusals = sessionRefusals.filter { key, _ in
+            let name = key.host.contains(":") ? "[\(key.host)]" : key.host
+            let base = "\(key.service.rawValue)://\(name)"
+            let candidate = key.port == key.service.defaultPort ? base : "\(base):\(key.port)"
+            return candidate != server
+        }
+    }
+
+    private func applyingRefusals(
+        to listing: FileListing,
+        at folderPath: Data,
+        key: AccountKey
+    ) -> FileListing {
+        guard let map = sessionRefusals[key], !map.isEmpty else { return listing }
+        let normalized = RefusalKey.normalizeFolderPath(folderPath)
+        var folderRefusals: [FileAction: String] = [:]
+        for (refusalKey, message) in map where refusalKey.folderPath == normalized {
+            folderRefusals[refusalKey.action] = message
+        }
+        guard !folderRefusals.isEmpty else { return listing }
+
+        var folderAccess = listing.access
+        if let msg = folderRefusals[.newFolder] { folderAccess.refuse(.addFolders, by: .server(msg)) }
+        if let msg = folderRefusals[.upload] { folderAccess.refuse(.addFiles, by: .server(msg)) }
+        if let msg = folderRefusals[.delete] { folderAccess.refuse(.removeItems, by: .server(msg)) }
+        if let msg = folderRefusals[.list] { folderAccess.refuse(.list, by: .server(msg)) }
+        if let msg = folderRefusals[.open] { folderAccess.refuse(.open, by: .server(msg)) }
+
+        let entries = listing.entries.map { entry -> FileListing.Entry in
+            var updated = entry
+            if let msg = folderRefusals[.rename] { updated.access.refuse(.rename, by: .server(msg)) }
+            if let msg = folderRefusals[.move] { updated.access.refuse(.rename, by: .server(msg)) }
+            if let msg = folderRefusals[.delete] { updated.access.refuse(.delete, by: .server(msg)) }
+            if let msg = folderRefusals[.upload] { updated.access.refuse(.replace, by: .server(msg)) }
+            return updated
+        }
+        return FileListing(
+            entries,
+            access: folderAccess,
+            place: listing.place,
+            path: listing.path,
+            freeSpace: listing.freeSpace,
+            readAt: listing.readAt
+        )
     }
 
     /// Lists a single directory's entries on the primary connection without querying free space.

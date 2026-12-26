@@ -26,6 +26,17 @@ package final class FTPServerController: @unchecked Sendable {
         var listingStartedWaiters: [CheckedContinuation<Void, Never>] = []
         var listingStarted = false
         var listingRelease: (() -> Void)?
+        // Mutable filesystem overlay used by MKD/RNFR/RNTO/DELE/RMD/SITE CHMOD.
+        var files: [String: Data] = [:]
+        var directories: Set<String> = []
+        var modes: [String: UInt16] = [:]
+        var perms: [String: String] = [:]
+        var defaultFilePerm: String?
+        var defaultDirPerm: String?
+        var refusedCommands: [String: String] = [:]
+        var refusedPaths: [String: String] = [:]
+        var onDeleteCommand: ((String) -> Void)?
+        var storageInitialized = false
     }
 
     private let state = Mutex(State())
@@ -37,7 +48,12 @@ package final class FTPServerController: @unchecked Sendable {
         availableSpace: Int64? = nil,
         unreadableDirectories: Set<String> = [],
         symlinks: [String: String] = [:],
-        holdListingDirectories: Set<String> = []
+        holdListingDirectories: Set<String> = [],
+        perms: [String: String] = [:],
+        defaultFilePerm: String? = nil,
+        defaultDirPerm: String? = nil,
+        refusedCommands: [String: String] = [:],
+        refusedPaths: [String: String] = [:]
     ) {
         state.withLock {
             $0.maxConnections = maxConnections
@@ -47,6 +63,11 @@ package final class FTPServerController: @unchecked Sendable {
             $0.unreadableDirectories = unreadableDirectories
             $0.symlinks = symlinks
             $0.holdListingDirectories = holdListingDirectories
+            $0.perms = perms
+            $0.defaultFilePerm = defaultFilePerm
+            $0.defaultDirPerm = defaultDirPerm
+            $0.refusedCommands = refusedCommands
+            $0.refusedPaths = refusedPaths
         }
     }
 
@@ -54,6 +75,25 @@ package final class FTPServerController: @unchecked Sendable {
     package var connectionCount: Int { state.withLock { $0.connectionCount } }
     package var activeConnections: Int { state.withLock { $0.activeSessions.count } }
     package var commands: [String] { state.withLock { $0.commands } }
+    package var currentFiles: [String: Data] { state.withLock { $0.files } }
+    package var currentDirectories: Set<String> { state.withLock { $0.directories } }
+    package var currentSymlinks: [String: String] { state.withLock { $0.symlinks } }
+    package var currentModes: [String: UInt16] { state.withLock { $0.modes } }
+
+    package func setRefusedCommand(_ verb: String, reply: String?) {
+        state.withLock { $0.refusedCommands[verb.uppercased()] = reply }
+    }
+    package func setRefusedPath(_ path: String, verb: String? = nil, reply: String?) {
+        let key = verb.map { "\($0.uppercased()):\(path)" } ?? path
+        state.withLock { $0.refusedPaths[key] = reply }
+    }
+    package func setOnDeleteCommand(_ handler: (@Sendable (String) -> Void)?) {
+        state.withLock { $0.onDeleteCommand = handler }
+    }
+    package func addDirectory(_ path: String) {
+        let normalized = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        state.withLock { $0.directories.insert(normalized) }
+    }
 
     package func setMaxConnections(_ limit: Int?) { state.withLock { $0.maxConnections = limit } }
     package func setAvailableSpace(_ bytes: Int64?) { state.withLock { $0.availableSpace = bytes } }
@@ -125,6 +165,95 @@ package final class FTPServerController: @unchecked Sendable {
     fileprivate var availableSpace: Int64? { state.withLock { $0.availableSpace } }
     fileprivate var unreadableDirectories: Set<String> { state.withLock { $0.unreadableDirectories } }
     fileprivate var symlinks: [String: String] { state.withLock { $0.symlinks } }
+
+    fileprivate func ensureInitialized(files initialFiles: [String: Data]) {
+        state.withLock { s in
+            guard !s.storageInitialized else { return }
+            s.storageInitialized = true
+            s.files = initialFiles
+            for path in initialFiles.keys {
+                let parts = path.split(separator: "/")
+                if parts.count > 1 {
+                    var prefix = ""
+                    for part in parts.dropLast() {
+                        prefix = prefix.isEmpty ? String(part) : "\(prefix)/\(part)"
+                        s.directories.insert(prefix)
+                    }
+                }
+            }
+            for path in s.symlinks.keys {
+                let parts = path.split(separator: "/")
+                if parts.count > 1 {
+                    var prefix = ""
+                    for part in parts.dropLast() {
+                        prefix = prefix.isEmpty ? String(part) : "\(prefix)/\(part)"
+                        s.directories.insert(prefix)
+                    }
+                }
+            }
+            for dir in s.unreadableDirectories {
+                s.directories.insert(dir)
+            }
+        }
+    }
+
+    fileprivate func withStorage<T>(_ body: (inout StorageView) -> T) -> T {
+        state.withLock { s in
+            var view = StorageView(
+                files: s.files,
+                directories: s.directories,
+                symlinks: s.symlinks,
+                modes: s.modes,
+                perms: s.perms,
+                defaultFilePerm: s.defaultFilePerm,
+                defaultDirPerm: s.defaultDirPerm,
+                refusedCommands: s.refusedCommands,
+                refusedPaths: s.refusedPaths,
+                onDeleteCommand: s.onDeleteCommand
+            )
+            let result = body(&view)
+            s.files = view.files
+            s.directories = view.directories
+            s.symlinks = view.symlinks
+            s.modes = view.modes
+            return result
+        }
+    }
+
+    fileprivate struct StorageView {
+        var files: [String: Data]
+        var directories: Set<String>
+        var symlinks: [String: String]
+        var modes: [String: UInt16]
+        let perms: [String: String]
+        let defaultFilePerm: String?
+        let defaultDirPerm: String?
+        let refusedCommands: [String: String]
+        let refusedPaths: [String: String]
+        let onDeleteCommand: ((String) -> Void)?
+
+        func refusal(for verb: String, path: String) -> String? {
+            if let specific = refusedPaths["\(verb.uppercased()):\(path)"] { return specific }
+            if let byPath = refusedPaths[path] { return byPath }
+            return refusedCommands[verb.uppercased()]
+        }
+
+        func perm(for path: String, isDir: Bool) -> String? {
+            if let explicit = perms[path] { return explicit }
+            return isDir ? defaultDirPerm : defaultFilePerm
+        }
+
+        func isDirectory(_ path: String) -> Bool {
+            path.isEmpty
+                || directories.contains(path)
+                || files.keys.contains { $0.hasPrefix(path + "/") }
+                || symlinks.keys.contains { $0.hasPrefix(path + "/") }
+        }
+
+        func exists(_ path: String) -> Bool {
+            isDirectory(path) || files[path] != nil || symlinks[path] != nil
+        }
+    }
 
     fileprivate func accept(_ session: FTPServerSession) -> Bool {
         state.withLock { s in
@@ -241,11 +370,12 @@ private final class FTPServerSession: @unchecked Sendable {
     private let files: [String: Data]
     private let login: ServerLogin?
     private let isModern: Bool
-    private let controller: FTPServerController?
+    private let controller: FTPServerController
     private let dataParameters: @Sendable () -> NWParameters
     private var input = Data()
     private var user = ""
     private var directory = ""
+    private var pendingRenameSource: String?
     private var listener: NWListener?
     private var dataConnection: NWConnection?
     /// What to send once the client opens the data connection.
@@ -266,13 +396,14 @@ private final class FTPServerSession: @unchecked Sendable {
         self.files = files
         self.login = login
         self.isModern = isModern
-        self.controller = controller
+        self.controller = controller ?? FTPServerController()
+        self.controller.ensureInitialized(files: files)
         self.dataParameters = dataParameters
     }
 
     func start(greets: Bool) {
         control.start(queue: queue)
-        if let controller, !controller.accept(self) {
+        if !controller.accept(self) {
             control.send(
                 content: Data("421 Too many connections\r\n".utf8),
                 contentContext: .finalMessage,
@@ -296,7 +427,7 @@ private final class FTPServerSession: @unchecked Sendable {
     private func receive() {
         control.receive(minimumIncompleteLength: 1, maximumLength: 8192) { [self] data, _, _, _ in
             guard let data else {
-                controller?.remove(self)
+                controller.remove(self)
                 listener?.cancel()
                 return control.cancel()
             }
@@ -306,8 +437,8 @@ private final class FTPServerSession: @unchecked Sendable {
                 input = Data(input[input.index(after: end)...])
                 let parts = line.split(separator: " ", maxSplits: 1).map(String.init)
                 if parts.isEmpty { continue }
-                if controller?.recordCommand(line, verb: parts[0]) == true {
-                    controller?.remove(self)
+                if controller.recordCommand(line, verb: parts[0]) == true {
+                    controller.remove(self)
                     listener?.cancel()
                     dataConnection?.cancel()
                     return control.cancel()
@@ -323,7 +454,7 @@ private final class FTPServerSession: @unchecked Sendable {
     }
 
     private func resolve(_ argument: String) -> String {
-        let loginDir = controller?.loginDirectory ?? "/"
+        let loginDir = controller.loginDirectory
         if loginDir != "/", argument == loginDir { return "" }
         if loginDir != "/", argument.hasPrefix(loginDir + "/") {
             return String(argument.dropFirst(loginDir.count)).trimmingCharacters(
@@ -338,7 +469,7 @@ private final class FTPServerSession: @unchecked Sendable {
     }
 
     private func currentPWD() -> String {
-        let loginDir = (controller?.loginDirectory ?? "/").trimmingCharacters(
+        let loginDir = controller.loginDirectory.trimmingCharacters(
             in: CharacterSet(charactersIn: "/")
         )
         let combined = [loginDir, directory].filter { !$0.isEmpty }.joined(separator: "/")
@@ -347,20 +478,15 @@ private final class FTPServerSession: @unchecked Sendable {
 
     private func answer(_ command: String, _ argument: String) {
         let path = resolve(argument)
-        let unreadable = controller?.unreadableDirectories ?? []
-        let symlinks = controller?.symlinks ?? [:]
-        let isDirectory =
-            path.isEmpty
-            || unreadable.contains(path)
-            || files.keys.contains { $0.hasPrefix(path + "/") }
-            || symlinks.keys.contains { $0.hasPrefix(path + "/") }
+        let unreadable = controller.unreadableDirectories
+        let isDirectory = controller.withStorage { $0.isDirectory(path) } || unreadable.contains(path)
         switch command {
         case "USER":
             user = argument
             reply("331 Password?")
         case "PASS":
             let isRight = login.map { $0 == ServerLogin(user: user, password: argument) } ?? true
-            if isRight { controller?.recordLogin() }
+            if isRight { controller.recordLogin() }
             reply(isRight ? "230 Welcome" : "530 Who are you?")
         case "TYPE", "PBSZ", "PROT": reply("200 Done")
         case "NOOP": reply("200 OK")
@@ -368,7 +494,7 @@ private final class FTPServerSession: @unchecked Sendable {
             let escaped = currentPWD().replacingOccurrences(of: "\"", with: "\"\"")
             reply("257 \"\(escaped)\" is current directory.")
         case "QUIT":
-            controller?.remove(self)
+            controller.remove(self)
             control.send(
                 content: Data("221 Bye\r\n".utf8),
                 contentContext: .finalMessage,
@@ -376,12 +502,14 @@ private final class FTPServerSession: @unchecked Sendable {
                 completion: .contentProcessed { [control] _ in control.cancel() }
             )
         case "FEAT" where isModern:
-            let extras = controller?.extraFeatures ?? []
-            let lines = (["MLST type*;size*;"] + extras).map { " \($0)\r\n" }.joined()
+            let extras = controller.extraFeatures
+            let lines = (["MLST type*;size*;perm*;unix.mode*;"] + extras).map { " \($0)\r\n" }.joined()
             reply("211-Features\r\n\(lines)211 End")
-        case "SIZE" where isModern: reply(files[path].map { "213 \($0.count)" } ?? "550 No such file")
+        case "SIZE" where isModern:
+            let size = controller.withStorage { $0.files[path]?.count }
+            reply(size.map { "213 \($0)" } ?? "550 No such file")
         case "AVBL" where isModern:
-            if let bytes = controller?.availableSpace {
+            if let bytes = controller.availableSpace {
                 reply("213 \(bytes)")
             } else {
                 reply("500 Not supported")
@@ -394,24 +522,157 @@ private final class FTPServerSession: @unchecked Sendable {
             directory = path
             reply("250 Done")
         case "MKD":
-            reply("257 \"/\(path)\" created")
+            if let refusal = controller.withStorage({ $0.refusal(for: "MKD", path: path) }) {
+                return reply(refusal)
+            }
+            let created = controller.withStorage { s -> Bool in
+                if s.exists(path) { return false }
+                s.directories.insert(path)
+                return true
+            }
+            reply(created ? "257 \"/\(path)\" created" : "550 File exists")
+        case "RNFR":
+            if let refusal = controller.withStorage({ $0.refusal(for: "RNFR", path: path) }) {
+                pendingRenameSource = nil
+                return reply(refusal)
+            }
+            guard controller.withStorage({ $0.exists(path) }) else {
+                pendingRenameSource = nil
+                return reply("550 No such file or directory")
+            }
+            pendingRenameSource = path
+            reply("350 Ready for RNTO")
+        case "RNTO":
+            guard let source = pendingRenameSource else {
+                return reply("503 Bad sequence of commands")
+            }
+            pendingRenameSource = nil
+            if let refusal = controller.withStorage({ $0.refusal(for: "RNTO", path: source) }) {
+                return reply(refusal)
+            }
+            if let refusal = controller.withStorage({ $0.refusal(for: "RNTO", path: path) }) {
+                return reply(refusal)
+            }
+            // Intentionally allows RFC 959 silent replacement when destination exists.
+            controller.withStorage { s in
+                if let data = s.files.removeValue(forKey: source) {
+                    s.files[path] = data
+                } else if let target = s.symlinks.removeValue(forKey: source) {
+                    s.symlinks[path] = target
+                } else if s.directories.contains(source) {
+                    s.directories.remove(source)
+                    s.directories.insert(path)
+                    let oldPrefix = source + "/"
+                    let newPrefix = path + "/"
+                    for (k, v) in Array(s.files) where k.hasPrefix(oldPrefix) {
+                        s.files.removeValue(forKey: k)
+                        s.files[newPrefix + k.dropFirst(oldPrefix.count)] = v
+                    }
+                    for d in Array(s.directories) where d.hasPrefix(oldPrefix) {
+                        s.directories.remove(d)
+                        s.directories.insert(newPrefix + d.dropFirst(oldPrefix.count))
+                    }
+                    for (k, v) in Array(s.symlinks) where k.hasPrefix(oldPrefix) {
+                        s.symlinks.removeValue(forKey: k)
+                        s.symlinks[newPrefix + k.dropFirst(oldPrefix.count)] = v
+                    }
+                }
+            }
+            reply("250 Rename successful")
+        case "DELE":
+            controller.withStorage { $0.onDeleteCommand?(path) }
+            if let refusal = controller.withStorage({ $0.refusal(for: "DELE", path: path) }) {
+                return reply(refusal)
+            }
+            let removed = controller.withStorage { s -> Bool in
+                if s.files.removeValue(forKey: path) != nil { return true }
+                if s.symlinks.removeValue(forKey: path) != nil { return true }
+                return false
+            }
+            reply(removed ? "250 Deleted" : "550 No such file")
+        case "RMD":
+            controller.withStorage { $0.onDeleteCommand?(path) }
+            if let refusal = controller.withStorage({ $0.refusal(for: "RMD", path: path) }) {
+                return reply(refusal)
+            }
+            let status = controller.withStorage { s -> String in
+                guard s.directories.contains(path) else { return "550 No such directory" }
+                let prefix = path + "/"
+                let nonEmpty =
+                    s.files.keys.contains { $0.hasPrefix(prefix) }
+                    || s.directories.contains { $0.hasPrefix(prefix) }
+                    || s.symlinks.keys.contains { $0.hasPrefix(prefix) }
+                if nonEmpty { return "550 Directory not empty" }
+                s.directories.remove(path)
+                return "250 Removed"
+            }
+            reply(status)
+        case "SITE":
+            let siteParts = argument.split(separator: " ", maxSplits: 2).map(String.init)
+            if siteParts.count == 3, siteParts[0].uppercased() == "CHMOD",
+                let mode = UInt16(siteParts[1], radix: 8)
+            {
+                let targetPath = resolve(siteParts[2])
+                guard controller.extraFeatures.contains(where: { $0.uppercased().contains("CHMOD") }) else {
+                    return reply("500 SITE CHMOD not supported")
+                }
+                if let refusal = controller.withStorage({ $0.refusal(for: "CHMOD", path: targetPath) }) {
+                    return reply(refusal)
+                }
+                let updated = controller.withStorage { s -> Bool in
+                    guard s.exists(targetPath) else { return false }
+                    s.modes[targetPath] = mode & 0o7777
+                    return true
+                }
+                reply(updated ? "200 Permissions updated" : "550 No such file")
+            } else {
+                reply("500 Unknown SITE command")
+            }
+        case "MLST" where isModern:
+            let entryLine = controller.withStorage { s -> String? in
+                let name = path.split(separator: "/").last.map(String.init) ?? path
+                if let target = s.symlinks[path] {
+                    let perm = s.perm(for: path, isDir: false).map { "perm=\($0);" } ?? ""
+                    return "type=OS.unix=slink:\(target);size=0;\(perm) \(name)"
+                }
+                if let data = s.files[path] {
+                    let perm = s.perm(for: path, isDir: false).map { "perm=\($0);" } ?? ""
+                    let mode = s.modes[path].map { String(format: "unix.mode=%04o;", $0) } ?? ""
+                    return "type=file;size=\(data.count);\(perm)\(mode) \(name)"
+                }
+                if s.isDirectory(path) {
+                    let perm = s.perm(for: path, isDir: true).map { "perm=\($0);" } ?? ""
+                    let mode = s.modes[path].map { String(format: "unix.mode=%04o;", $0) } ?? ""
+                    return "type=dir;size=0;\(perm)\(mode) \(name)"
+                }
+                return nil
+            }
+            if let entryLine {
+                reply("250-Listing\r\n \(entryLine)\r\n250 End")
+            } else {
+                reply("550 No such file")
+            }
         case "RETR":
-            guard let file = files[path] else { return reply("550 No such file") }
+            guard let file = controller.withStorage({ $0.files[path] }) else {
+                return reply("550 No such file")
+            }
             transfer(file, mayHold: true)
         case "MLSD" where isModern:
             transfer(
-                listing { type, size, name, linkTarget in
+                listing { type, size, name, linkTarget, perm, mode in
+                    let permFact = perm.map { "perm=\($0);" } ?? ""
+                    let modeFact = mode.map { String(format: "unix.mode=%04o;", $0) } ?? ""
                     if let linkTarget {
-                        "type=OS.unix=slink:\(linkTarget);size=0; \(name)"
+                        return "type=OS.unix=slink:\(linkTarget);size=0;\(permFact)\(modeFact) \(name)"
                     } else {
-                        "type=\(type);size=\(size); \(name)"
+                        return "type=\(type);size=\(size);\(permFact)\(modeFact) \(name)"
                     }
                 },
                 mayHoldListing: true
             )
         case "LIST":
             transfer(
-                listing { type, size, name, linkTarget in
+                listing { type, size, name, linkTarget, _, _ in
                     if let linkTarget {
                         "lrwxr-xr-x 1 owner group 0 Jan 31 12:00 \(name) -> \(linkTarget)"
                     } else {
@@ -425,33 +686,49 @@ private final class FTPServerSession: @unchecked Sendable {
     }
 
     private func listing(
-        _ line: (_ type: String, _ size: Int, _ name: String, _ linkTarget: String?) -> String
+        _ line: (
+            _ type: String, _ size: Int, _ name: String, _ linkTarget: String?, _ perm: String?,
+            _ mode: UInt16?
+        ) -> String
     ) -> Data {
         let start = directory.isEmpty ? "" : directory + "/"
         var lines: Set<String> = []
-        for (path, data) in files where path.hasPrefix(start) {
-            let parts = path.dropFirst(start.count).split(separator: "/")
-            lines.insert(
-                line(
-                    parts.count > 1 ? "dir" : "file",
-                    parts.count > 1 ? 0 : data.count,
-                    String(parts[0]),
-                    nil
+        controller.withStorage { s in
+            for (path, data) in s.files where path.hasPrefix(start) {
+                let parts = path.dropFirst(start.count).split(separator: "/")
+                let name = String(parts[0])
+                let fullPath = start + name
+                let isDir = parts.count > 1
+                lines.insert(
+                    line(
+                        isDir ? "dir" : "file",
+                        isDir ? 0 : data.count,
+                        name,
+                        nil,
+                        s.perm(for: fullPath, isDir: isDir),
+                        s.modes[fullPath]
+                    )
                 )
-            )
-        }
-        if let controller {
-            for dir in controller.unreadableDirectories where dir.hasPrefix(start) {
+            }
+            for dir in s.directories where dir.hasPrefix(start) && !dir.isEmpty {
                 let parts = dir.dropFirst(start.count).split(separator: "/")
                 guard let first = parts.first else { continue }
-                lines.insert(line("dir", 0, String(first), nil))
+                let name = String(first)
+                let fullPath = start + name
+                lines.insert(line("dir", 0, name, nil, s.perm(for: fullPath, isDir: true), s.modes[fullPath]))
             }
-            for (linkPath, target) in controller.symlinks where linkPath.hasPrefix(start) {
+            for (linkPath, target) in s.symlinks where linkPath.hasPrefix(start) {
                 let parts = linkPath.dropFirst(start.count).split(separator: "/")
+                let name = String(parts[0])
+                let fullPath = start + name
                 if parts.count == 1 {
-                    lines.insert(line("link", 0, String(parts[0]), target))
-                } else if let first = parts.first {
-                    lines.insert(line("dir", 0, String(first), nil))
+                    lines.insert(
+                        line("link", 0, name, target, s.perm(for: fullPath, isDir: false), s.modes[fullPath])
+                    )
+                } else {
+                    lines.insert(
+                        line("dir", 0, name, nil, s.perm(for: fullPath, isDir: true), s.modes[fullPath])
+                    )
                 }
             }
         }
@@ -485,7 +762,7 @@ private final class FTPServerSession: @unchecked Sendable {
     private func transfer(_ data: Data, mayHold: Bool = false, mayHoldListing: Bool = false) {
         reply("150 Here it comes")
         outgoing = data
-        if mayHold, let controller {
+        if mayHold {
             let isHeld = controller.takeHoldTransfer { [weak self] in
                 guard let self else { return }
                 queue.async {
@@ -498,7 +775,7 @@ private final class FTPServerSession: @unchecked Sendable {
                 return
             }
         }
-        if mayHoldListing, let controller {
+        if mayHoldListing {
             let isHeld = controller.takeHoldListing(directory: directory) { [weak self] in
                 guard let self else { return }
                 queue.async {

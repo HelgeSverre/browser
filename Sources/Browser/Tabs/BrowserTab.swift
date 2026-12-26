@@ -934,8 +934,23 @@ final class BrowserTab: Hashable {
     }
 
     func refreshLocalFolderInPlace(_ url: URL) async -> FileListing? {
-        await Task.detached(priority: .utility) {
-            try? LocalFileListing.readDirectory(at: url)
-        }.value
+        if url.isFileURL {
+            return await Task.detached(priority: .utility) {
+                try? LocalFileListing.readDirectory(at: url)
+            }.value
+        }
+        guard let (_, listing) = try? await session.listFileServerDirectory(at: url) else {
+            return nil
+        }
+        return listing
+    }
+
+    func fileServerRefusals(for url: URL) async -> [FileAction: String] {
+        guard !url.isFileURL else { return [:] }
+        return await session.fileServerRefusals(for: url)
+    }
+
+    func makeFileServerMutationBackend() -> FileServerMutations {
+        session.makeFileServerMutations()
     }
 }

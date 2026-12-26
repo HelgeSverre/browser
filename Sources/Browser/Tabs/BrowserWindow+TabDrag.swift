@@ -17,7 +17,9 @@ extension BrowserWindow {
             else { return }
             let controller =
                 fileView.mutationController
-                ?? tab.makeFileMutationBackend(for: folder.place).map(FileMutationController.init(backend:))
+                ?? tab.makeFileMutationBackend(for: folder.place).map {
+                    FileMutationController(backend: $0, place: folder.place)
+                }
             guard let controller else { return }
             let currentURL = self.shown?.folder?.url ?? folder.url
             Task { @MainActor in
