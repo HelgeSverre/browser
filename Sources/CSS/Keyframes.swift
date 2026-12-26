@@ -406,6 +406,9 @@ extension StyleSheet {
     ) -> [CSSAnimationEffect] {
         let lists = MotionLists(style, shorthand: .animation)
         let compositions = style["animation-composition"].map { splitTopLevel($0, separator: ",") } ?? []
+        let timelines = style["animation-timeline"].map { splitTopLevel($0, separator: ",") } ?? []
+        let rangeStarts = style["animation-range-start"].map { splitTopLevel($0, separator: ",") } ?? []
+        let rangeEnds = style["animation-range-end"].map { splitTopLevel($0, separator: ",") } ?? []
         var resolver = CustomPropertyResolver(values: style.customProperties, registrations: registrations)
         let names = lists.values["animation-name"] ?? []
         return names.enumerated().compactMap { index, token in
@@ -420,6 +423,18 @@ extension StyleSheet {
                 ? .replace
                 : AnimationComposition(rawValue: compositions[index % compositions.count].lowercased())
                     ?? .replace
+            let timeline: AnimationTimeline =
+                timelines.isEmpty
+                ? .auto
+                : ScrollTimeline.parseAnimationTimeline(timelines[index % timelines.count]) ?? .auto
+            let rangeStart: AnimationRangeEdge =
+                rangeStarts.isEmpty
+                ? .normal
+                : ScrollTimeline.parseRangeEdge(rangeStarts[index % rangeStarts.count]) ?? .normal
+            let rangeEnd: AnimationRangeEdge =
+                rangeEnds.isEmpty
+                ? .normal
+                : ScrollTimeline.parseRangeEdge(rangeEnds[index % rangeEnds.count]) ?? .normal
             return CSSAnimationEffect(
                 name: name,
                 properties: stops,
@@ -434,7 +449,9 @@ extension StyleSheet {
                     AnimationFill(rawValue: $0.lowercased())
                 } ?? .none,
                 paused: lists["animation-play-state", index]?.lowercased() == "paused",
-                composition: composition
+                composition: composition,
+                timeline: timeline,
+                range: AnimationRange(start: rangeStart, end: rangeEnd)
             )
         }
     }

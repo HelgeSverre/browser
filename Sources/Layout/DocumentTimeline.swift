@@ -235,24 +235,45 @@ package final class DocumentTimeline {
         let playbackRate: Double
         let isPaused: Bool
         let isCanceled: Bool
+        var scrollProgress: Double? = nil
+
+        var isScrollDriven: Bool { rule.timeline != .auto }
+
+        var isActiveForSampling: Bool {
+            switch rule.timeline {
+            case .auto: return !isCanceled
+            case .none: return false
+            case .scroll, .named: return !isCanceled && scrollProgress != nil
+            }
+        }
+
+        var samplingRule: CSSAnimationEffect {
+            isScrollDriven ? rule.normalizedForScrollSampling() : rule
+        }
 
         var rawEnd: Double { rule.delay + rule.activeDuration }
 
         func elapsed(at time: Instant) -> Double {
+            if isScrollDriven {
+                let p = scrollProgress ?? 0
+                let iters = samplingRule.iterations
+                return p * (iters.isFinite && iters > 0 ? iters : 1)
+            }
             if let holdTime { return holdTime }
             guard let startTime else { return 0 }
             return ((time - startTime) / .seconds(1)) * playbackRate
         }
 
         func instant(forElapsed target: Double) -> Instant? {
-            guard !isPaused, !isCanceled, playbackRate != 0, let startTime, target.isFinite else {
+            guard !isScrollDriven, !isPaused, !isCanceled, playbackRate != 0, let startTime, target.isFinite
+            else {
                 return nil
             }
             return DocumentTimeline.safeAdd(target / playbackRate, to: startTime)
         }
 
         func needsFrameAndWake(at time: Instant) -> (needsFrame: Bool, wake: Instant?) {
-            guard !isPaused, !isCanceled, playbackRate != 0 else { return (false, nil) }
+            guard !isScrollDriven, !isPaused, !isCanceled, playbackRate != 0 else { return (false, nil) }
             let t = elapsed(at: time)
             let delay = rule.delay
             let end = rawEnd
@@ -272,7 +293,7 @@ package final class DocumentTimeline {
         }
 
         var releaseInstant: Instant? {
-            guard !isCanceled else { return nil }
+            guard !isScrollDriven, !isCanceled else { return nil }
             guard !isPaused, playbackRate != 0 else { return nil }
             if playbackRate > 0 {
                 guard rule.fill != .forwards, rule.fill != .both else { return nil }
@@ -380,9 +401,9 @@ package final class DocumentTimeline {
 
             // CSS Animations (suppressed if `!important` wins in cascade).
             if !suppressed {
-                for anim in cssAnimations where !anim.isCanceled {
+                for anim in cssAnimations where anim.isActiveForSampling {
                     let t = anim.elapsed(at: time)
-                    let sample = anim.rule.sampleOpacity(elapsed: t, underlying: opacity)
+                    let sample = anim.samplingRule.sampleOpacity(elapsed: t, underlying: opacity)
                     if let value = sample.opacity {
                         opacity = value
                         if !sample.usesUnderlying {
@@ -510,9 +531,9 @@ package final class DocumentTimeline {
 
             if !suppressedProperties.contains(property) {
                 for anim in cssAnimations
-                where !anim.isCanceled && anim.rule.properties[property] != nil {
+                where anim.isActiveForSampling && anim.rule.properties[property] != nil {
                     let t = anim.elapsed(at: time)
-                    let sample = anim.rule.sampleProperty(
+                    let sample = anim.samplingRule.sampleProperty(
                         property,
                         elapsed: t,
                         underlying: value,
@@ -578,8 +599,9 @@ package final class DocumentTimeline {
 
             func applyAnimation(_ anim: TimedAnimation) {
                 let t = anim.elapsed(at: time)
-                let timing = anim.rule.timingSample(elapsed: t)
-                let sample = anim.rule.sampleTransform(
+                let rule = anim.samplingRule
+                let timing = rule.timingSample(elapsed: t)
+                let sample = rule.sampleTransform(
                     elapsed: t,
                     underlying: currentText,
                     context: context
@@ -604,7 +626,7 @@ package final class DocumentTimeline {
 
             if !suppressedProperties.contains("transform") {
                 for anim in cssAnimations
-                where !anim.isCanceled && anim.rule.properties["transform"] != nil {
+                where anim.isActiveForSampling && anim.rule.properties["transform"] != nil {
                     applyAnimation(anim)
                 }
             }
@@ -755,10 +777,31 @@ package final class DocumentTimeline {
             }
         }
 
+        var scrollProgress: Double? = nil
+
+        var isScrollDriven: Bool { rule.timeline != .auto }
+
+        var isActiveForSampling: Bool {
+            switch rule.timeline {
+            case .auto: return !isCanceled
+            case .none: return false
+            case .scroll, .named: return !isCanceled && scrollProgress != nil
+            }
+        }
+
+        var samplingRule: CSSAnimationEffect {
+            isScrollDriven ? rule.normalizedForScrollSampling() : rule
+        }
+
         var rawEnd: Double { rule.delay + rule.activeDuration }
         var effectEnd: Double { max(0, rawEnd) }
 
         func elapsed(at time: Instant) -> Double {
+            if isScrollDriven {
+                let p = scrollProgress ?? 0
+                let iters = samplingRule.iterations
+                return p * (iters.isFinite && iters > 0 ? iters : 1)
+            }
             if let holdTime { return holdTime }
             guard let startTime else { return 0 }
             return ((time - startTime) / .seconds(1)) * playbackRate
@@ -766,6 +809,9 @@ package final class DocumentTimeline {
 
         func playState(at time: Instant) -> AnimationPlayState {
             if isCanceled { return .idle }
+            if isScrollDriven {
+                return scrollProgress != nil ? (isPaused ? .paused : .running) : .idle
+            }
             if isPaused { return .paused }
             let t = elapsed(at: time)
             if playbackRate > 0, effectEnd.isFinite, DocumentTimeline.hasEnded(elapsed: t, end: effectEnd) {
@@ -817,7 +863,8 @@ package final class DocumentTimeline {
                 holdTime: holdTime,
                 playbackRate: playbackRate,
                 isPaused: isPaused,
-                isCanceled: isCanceled
+                isCanceled: isCanceled,
+                scrollProgress: scrollProgress
             )
         }
 
@@ -1267,9 +1314,10 @@ package final class DocumentTimeline {
             var wake: Instant?
 
             if !suppressed {
-                for anim in cssAnimations where !anim.isCanceled && anim.rule.properties[property] != nil {
+                for anim in cssAnimations
+                where anim.isActiveForSampling && anim.rule.properties[property] != nil {
                     let t = anim.elapsed(at: time)
-                    let sample = anim.rule.sampleProperty(
+                    let sample = anim.samplingRule.sampleProperty(
                         property,
                         elapsed: t,
                         underlying: current,
@@ -1393,7 +1441,8 @@ package final class DocumentTimeline {
             // so the 60Hz tick lands precisely on the final frame.
             var earliestEnd: Instant?
             if needsFrame {
-                for anim in cssAnimations where !anim.isCanceled && !anim.isPaused && anim.playbackRate != 0 {
+                for anim in cssAnimations
+                where !anim.isScrollDriven && !anim.isCanceled && !anim.isPaused && anim.playbackRate != 0 {
                     let mtProps = anim.rule.animatedProperties
                         .subtracting(DocumentTimeline.compositedProperties)
                         .subtracting(importantProperties)
@@ -1678,7 +1727,8 @@ package final class DocumentTimeline {
             }
         }
 
-        for anim in state.cssAnimations where !anim.isCanceled && !anim.hasDispatchedEnd {
+        for anim in state.cssAnimations
+        where !anim.isScrollDriven && !anim.isCanceled && !anim.hasDispatchedEnd {
             let elapsed = anim.elapsed(at: time)
             let delay = anim.rule.delay
             let activeDur = anim.rule.activeDuration
@@ -1944,7 +1994,9 @@ package final class DocumentTimeline {
                 }
             }
             for anim in state.cssAnimations
-            where !anim.isCanceled && !anim.isPaused && !anim.hasDispatchedEnd && anim.playbackRate > 0 {
+            where !anim.isScrollDriven && !anim.isCanceled && !anim.isPaused && !anim.hasDispatchedEnd
+                && anim.playbackRate > 0
+            {
                 let delay = anim.rule.delay
                 let activeDur = anim.rule.activeDuration
                 let targetElapsed: Double
@@ -3334,5 +3386,144 @@ package final class DocumentTimeline {
         }
         recomputeStyleTick(at: time)
         recomputeLifecycleEventDeadline(at: time)
+    }
+
+    // MARK: - CSS Scroll-driven Animations Phase 1
+
+    package struct ScrollTimelineSample: Sendable, Equatable {
+        package let offset: Double
+        package let maxScroll: Double
+
+        package init(offset: Double, maxScroll: Double) {
+            self.offset = offset.isFinite ? max(0, offset) : 0
+            self.maxScroll = maxScroll.isFinite ? max(0, maxScroll) : 0
+        }
+    }
+
+    fileprivate struct ScrollTimelineSource {
+        let x: ScrollTimelineSample
+        let y: ScrollTimelineSample
+        let writingMode: String
+
+        func sample(for axis: ScrollTimelineAxis) -> ScrollTimelineSample {
+            axis.isHorizontal(writingMode: writingMode) ? x : y
+        }
+    }
+
+    fileprivate func applyScrollTimelines(
+        in root: Box,
+        rootSource: ScrollTimelineSource,
+        fonts: FontBook?,
+        sheet: StyleSheet?
+    ) {
+        var changed = false
+        func visit(
+            _ box: Box,
+            nearest: ScrollTimelineSource,
+            named: [String: (sample: ScrollTimelineSample, writingMode: String)]
+        ) {
+            let writingMode = box["writing-mode"]
+            let ownScroll: ScrollTimelineSource? =
+                if box.isScrollContainer && !box.propagatesOverflowToViewport {
+                    ScrollTimelineSource(
+                        x: ScrollTimelineSample(
+                            offset: abs(Double(box.scrollOffset.x)),
+                            maxScroll: Double(box.scrollableExtent.width)
+                        ),
+                        y: ScrollTimelineSample(
+                            offset: abs(Double(box.scrollOffset.y)),
+                            maxScroll: Double(box.scrollableExtent.height)
+                        ),
+                        writingMode: writingMode
+                    )
+                } else if box.propagatesOverflowToViewport {
+                    rootSource
+                } else {
+                    nil
+                }
+
+            var currentNamed = named
+            let declared = ScrollTimeline.definitions(in: box.style)
+            if !declared.isEmpty {
+                let source = ownScroll ?? rootSource
+                for def in declared {
+                    currentNamed[def.name] = (source.sample(for: def.axis), writingMode)
+                }
+            }
+
+            let targetNode = box.isGenerated ? box.node.parent : box.node
+            if let targetNode, targetNode.isElement {
+                let key = Target(targetNode, pseudo: box.pseudoElement)
+                if let state = states[key], state.node === targetNode {
+                    for anim in state.cssAnimations where anim.isScrollDriven {
+                        let nextProgress: Double?
+                        switch anim.rule.timeline {
+                        case .auto, .none:
+                            nextProgress = nil
+                        case .scroll(let scroller, let axis):
+                            let source: ScrollTimelineSource
+                            switch scroller {
+                            case .root: source = rootSource
+                            case .selfElement: source = ownScroll ?? rootSource
+                            case .nearest: source = nearest
+                            }
+                            let sample = source.sample(for: axis)
+                            nextProgress = anim.rule.range.progress(
+                                scrollOffset: sample.offset,
+                                maxScroll: sample.maxScroll,
+                                lengths: box.lengths
+                            )
+                        case .named(let name):
+                            if let entry = currentNamed[name] {
+                                nextProgress = anim.rule.range.progress(
+                                    scrollOffset: entry.sample.offset,
+                                    maxScroll: entry.sample.maxScroll,
+                                    lengths: box.lengths
+                                )
+                            } else {
+                                nextProgress = nil
+                            }
+                        }
+                        if anim.scrollProgress != nextProgress {
+                            anim.scrollProgress = nextProgress
+                            changed = true
+                        }
+                    }
+                }
+            }
+
+            let childNearest = ownScroll ?? nearest
+            for child in box.children {
+                visit(child, nearest: childNearest, named: currentNamed)
+            }
+        }
+        visit(root, nearest: rootSource, named: [:])
+        let time = now()
+        if changed || needsBoxSync {
+            _ = syncBoxTree(in: root, fonts: fonts, sheet: sheet, at: time)
+        }
+        recomputeStyleTick(at: time)
+        recomputeLifecycleEventDeadline(at: time)
+    }
+}
+
+extension LayoutEngine {
+    /// Sample all CSS Scroll-driven Animations (`scroll()`, named `scroll-timeline`, `animation-range`)
+    /// against the current document and element scroll offsets without scheduling wall-clock timers.
+    package func refreshScrollTimelines(scroll: Double) {
+        guard let timeline = engine.timeline else { return }
+        let maxRootY = max(0, contentHeight - engine.viewport.height)
+        let rootWritingMode = root.children.first { $0.node.tag == "html" }?["writing-mode"] ?? ""
+        let rootSource = DocumentTimeline.ScrollTimelineSource(
+            x: DocumentTimeline.ScrollTimelineSample(offset: 0, maxScroll: 0),
+            y: DocumentTimeline.ScrollTimelineSample(offset: scroll, maxScroll: maxRootY),
+            writingMode: rootWritingMode
+        )
+        timeline.applyScrollTimelines(
+            in: root,
+            rootSource: rootSource,
+            fonts: engine.fonts,
+            sheet: engine.sheet
+        )
     }
 }

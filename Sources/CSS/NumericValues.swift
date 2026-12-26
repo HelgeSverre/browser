@@ -234,6 +234,18 @@ enum CSSPropertyValue {
             "transition-property", "transition-duration", "transition-delay", "transition-timing-function",
             "transition-behavior":
             return MotionShorthand.normalizedList(input, for: name)
+        case "animation-timeline", "animation-range-start", "animation-range-end":
+            return ScrollTimeline.normalizedList(input, for: name)
+        case "animation-range":
+            return ScrollTimeline.expandAnimationRange(input).map { pair in
+                let starts = CSSComponentScanner.splitTopLevel(pair.starts, separator: ",")
+                let ends = CSSComponentScanner.splitTopLevel(pair.ends, separator: ",")
+                return zip(starts, ends).map { start, end in
+                    let s = start.trimmingCSSWhitespace()
+                    let e = end.trimmingCSSWhitespace()
+                    return e == "normal" ? s : "\(s) \(e)"
+                }.joined(separator: ", ")
+            }
         case "cursor":
             return normalizedCursor(input)
         case "display":

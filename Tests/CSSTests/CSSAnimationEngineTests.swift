@@ -1403,4 +1403,63 @@ struct CSSAnimationEngineTests {
             ) == "2fr"
         )
     }
+
+    @Test("scroll-timeline, animation-timeline, and animation-range parse and validate")
+    func scrollDrivenAnimationProperties() throws {
+        // Valid declarations.
+        #expect(CSSPropertyValue.normalized("scroll()", for: "animation-timeline") == "scroll()")
+        #expect(
+            CSSPropertyValue.normalized("scroll(root block)", for: "animation-timeline") == "scroll(root)"
+        )
+        #expect(
+            CSSPropertyValue.normalized("scroll(y self)", for: "animation-timeline") == "scroll(self y)"
+        )
+        #expect(CSSPropertyValue.normalized("--scroller", for: "animation-timeline") == "--scroller")
+        #expect(CSSPropertyValue.normalized("none", for: "animation-timeline") == "none")
+        #expect(CSSPropertyValue.normalized("auto", for: "animation-timeline") == "auto")
+        #expect(CSSPropertyValue.normalized("20% 80%", for: "animation-range") == "20% 80%")
+        #expect(CSSPropertyValue.normalized("normal", for: "animation-range") == "normal")
+        #expect(CSSPropertyValue.normalized("--bar y", for: "scroll-timeline") == "--bar y")
+        #expect(CSSPropertyValue.normalized("--bar block", for: "scroll-timeline") == "--bar")
+
+        // Invalid declarations rejected.
+        #expect(CSSPropertyValue.normalized("scroll(bogus)", for: "animation-timeline") == nil)
+        #expect(CSSPropertyValue.normalized("scroll(root self)", for: "animation-timeline") == nil)
+        #expect(CSSPropertyValue.normalized("not-dashed", for: "animation-timeline") == nil)
+        #expect(CSSPropertyValue.normalized("not-dashed", for: "scroll-timeline-name") == nil)
+        #expect(CSSPropertyValue.normalized("diagonal", for: "scroll-timeline-axis") == nil)
+        #expect(CSSPropertyValue.normalized("10% 20% 30%", for: "animation-range") == nil)
+
+        // Shorthand expansion and CSSAnimationEffect population.
+        let sheet = StyleSheet(
+            """
+            @keyframes fade { from { opacity: 0 } to { opacity: 1 } }
+            .scroller { scroll-timeline: --deck y; }
+            .card {
+                animation: fade 1s linear;
+                animation-timeline: --deck;
+                animation-range: 25% 75%;
+            }
+            """,
+            viewportWidth: 400
+        )
+        let scroller = Node(tag: "div", attributes: ["class": "scroller"])
+        let scrollerStyle = sheet.style(for: scroller)
+        #expect(scrollerStyle["scroll-timeline-name"] == "--deck")
+        #expect(scrollerStyle["scroll-timeline-axis"] == "y")
+
+        let card = Node(tag: "div", attributes: ["class": "card"])
+        let cardStyle = sheet.style(for: card)
+        #expect(cardStyle["animation-timeline"] == "--deck")
+        #expect(cardStyle["animation-range-start"] == "25%")
+        #expect(cardStyle["animation-range-end"] == "75%")
+
+        let (effects, _) = sheet.cssAnimations(for: card, style: cardStyle, parentStyle: [:])
+        let effect = try #require(effects.first)
+        #expect(effect.timeline == .named("--deck"))
+        #expect(effect.range == AnimationRange(start: .percentage(0.25), end: .percentage(0.75)))
+        #expect(effect.range.progress(scrollOffset: 25, maxScroll: 100) == 0)
+        #expect(effect.range.progress(scrollOffset: 50, maxScroll: 100) == 0.5)
+        #expect(effect.range.progress(scrollOffset: 75, maxScroll: 100) == 1)
+    }
 }
