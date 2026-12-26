@@ -21,6 +21,8 @@ extension Box {
         if !rotate.isEmpty, rotate != "none" { return true }
         let scale = self["scale"]
         if !scale.isEmpty, scale != "none" { return true }
+        let offsetPath = self["offset-path"]
+        if !offsetPath.isEmpty, offsetPath != "none" { return true }
         let transform = self["transform"]
         if !transform.isEmpty, transform != "none",
             lengths.translation(for: transform, size: frame.size) == nil
@@ -88,6 +90,10 @@ extension Box {
             let factors = TransformInterpolation.parseScaleProperty(scaleValue)
         {
             matrix = matrix * AbsoluteTransformList.Operation.scale(factors).matrix
+        }
+
+        if let motion = motionPathMatrix(in: bounds) {
+            matrix = matrix * motion
         }
 
         let transformValue = self["transform"]

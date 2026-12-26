@@ -514,4 +514,69 @@ struct TransformAnimationTests {
         #expect(!generalAxisFirst.isIdentity)
         #expect(generalAngleFirst == generalAxisFirst)
     }
+
+    @Test func motionPathEvaluatesOpenClampingClosedWrappingRotationRayAndCompositionOrder() throws {
+        func transform(css: String) throws -> Transform3D {
+            let document = HTMLParser.parse("<div class='target'></div>")
+            let result = LayoutEngine.render(
+                document,
+                css: """
+                    body { margin: 0; }
+                    .target { width: 20px; height: 20px; background: red; \(css) }
+                    """,
+                viewport: CGSize(width: 200, height: 200)
+            )
+            let group = result.displayList.commands.compactMap { command -> Transform3D? in
+                if case .group(_, let effects, _) = command { return effects.transform }
+                return nil
+            }.first
+            return try #require(group)
+        }
+        func mapped(_ t: Transform3D, _ x: Double, _ y: Double) -> CGPoint {
+            t.project(CGPoint(x: x, y: y)) ?? .zero
+        }
+        func approx(_ a: CGPoint, _ b: CGPoint, tol: Double = 0.01) -> Bool {
+            abs(a.x - b.x) <= tol && abs(a.y - b.y) <= tol
+        }
+
+        // Open path clamps >100% to endpoint (100, 0) with auto rotation along +Y -> 90deg.
+        let openClamped = try transform(
+            css: #"offset-path: path("M 0 0 L 100 0 L 100 100"); offset-distance: 150%; offset-rotate: auto;"#
+        )
+        // Center (10, 10) maps to path endpoint (100, 100); right edge (20, 10) rotates down to (100, 110).
+        #expect(approx(mapped(openClamped, 10, 10), CGPoint(x: 100, y: 100)))
+        #expect(approx(mapped(openClamped, 20, 10), CGPoint(x: 100, y: 110)))
+
+        // Closed square path (perimeter 400) wraps 125% -> 25% -> (100, 0).
+        let closedWrapped = try transform(
+            css:
+                #"offset-path: path("M 0 0 L 100 0 L 100 100 L 0 100 Z"); offset-distance: 125%; offset-rotate: 0deg;"#
+        )
+        #expect(approx(mapped(closedWrapped, 10, 10), CGPoint(x: 100, y: 0)))
+        #expect(approx(mapped(closedWrapped, 20, 10), CGPoint(x: 110, y: 0)))
+
+        // `reverse` rotates 180deg relative to +X tangent on horizontal path.
+        let reversed = try transform(
+            css: #"offset-path: path("M 0 0 L 100 0"); offset-distance: 50%; offset-rotate: reverse;"#
+        )
+        #expect(approx(mapped(reversed, 10, 10), CGPoint(x: 50, y: 0)))
+        #expect(approx(mapped(reversed, 20, 10), CGPoint(x: 40, y: 0)))
+
+        // `ray(90deg)` points east (+X) from center (10, 10).
+        let ray = try transform(css: "offset-path: ray(90deg); offset-distance: 30px; offset-rotate: 0deg;")
+        #expect(approx(mapped(ray, 10, 10), CGPoint(x: 40, y: 10)))
+
+        // Composition order: offset applies before `transform` (CSS Transforms 2 §7).
+        let composed = try transform(
+            css:
+                #"offset-path: path("M 0 0 L 100 0"); offset-distance: 50%; offset-rotate: 0deg; transform: scale(2);"#
+        )
+        let offsetOnly = try transform(
+            css: #"offset-path: path("M 0 0 L 100 0"); offset-distance: 50%; offset-rotate: 0deg;"#
+        )
+        #expect(!composed.isIdentity && composed != offsetOnly)
+        // offset translates center (10,10)->(50,0), and scale(2) around origin (10,10) maps (20,10)->(70,0).
+        #expect(approx(mapped(composed, 10, 10), CGPoint(x: 50, y: 0)))
+        #expect(approx(mapped(composed, 20, 10), CGPoint(x: 70, y: 0)))
+    }
 }

@@ -535,6 +535,21 @@ package struct CSSResolvedStyle {
             )
         case "-webkit-text-stroke":
             return values(["-webkit-text-stroke-width", "-webkit-text-stroke-color"]).joined(separator: " ")
+        case "offset":
+            let path = value(for: "offset-path")
+            let distance = value(for: "offset-distance")
+            let rotate = value(for: "offset-rotate")
+            let anchor = value(for: "offset-anchor")
+            let position = value(for: "offset-position")
+            var parts: [String] = []
+            if position != "normal" || path == "none" { parts.append(position) }
+            if path != "none" {
+                parts.append(path)
+                if distance != "0px" { parts.append(distance) }
+                if rotate != "auto" { parts.append(rotate) }
+            }
+            if anchor != "auto" { parts.append("/ \(anchor)") }
+            return parts.joined(separator: " ")
         case "columns":
             return list(["column-width", "column-count"], defaults: ["auto", "auto"], empty: "auto")
         case "container":
@@ -801,7 +816,9 @@ extension CSSResolvedStyle {
             ("justify-items", "legacy"), ("image-orientation", "from-image"),
             ("list-style-position", "outside"), ("list-style-type", "disc"),
             ("mask-composite", "add"), ("mask-mode", "match-source"), ("mask-type", "luminance"),
-            ("object-fit", "fill"), ("paint-order", "normal"), ("position", "static"),
+            ("object-fit", "fill"), ("offset-anchor", "auto"), ("offset-distance", "0px"),
+            ("offset-path", "none"), ("offset-position", "normal"), ("offset-rotate", "auto"),
+            ("paint-order", "normal"), ("position", "static"),
             ("quotes", "auto"),
             ("stroke-linecap", "butt"),
             ("stroke-linejoin", "miter"), ("stroke-miterlimit", "4"), ("stroke-width", "1px"),
