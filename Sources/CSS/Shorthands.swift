@@ -174,6 +174,11 @@ extension CSSParser {
             for (longhand, value) in CSSPropertyValue.textEmphasis(value) ?? [] {
                 output.append(declaration(longhand, value))
             }
+        case "text-box":
+            if expandPendingOrWide(longhands: textBoxLonghands) { return }
+            for (longhand, value) in CSSPropertyValue.textBox(value) ?? [] {
+                output.append(declaration(longhand, value))
+            }
         case "-webkit-text-stroke":
             let longhands = ["-webkit-text-stroke-width", "-webkit-text-stroke-color"]
             if expandPendingOrWide(longhands: longhands) { return }

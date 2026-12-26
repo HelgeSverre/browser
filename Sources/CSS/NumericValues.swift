@@ -272,6 +272,7 @@ enum CSSPropertyValue {
         case "text-decoration", "text-decoration-line", "text-decoration-style",
             "text-decoration-thickness", "text-decoration-skip-ink",
             "text-emphasis", "text-emphasis-style", "text-emphasis-position",
+            "text-box", "text-box-trim", "text-box-edge",
             "text-align", "text-align-last",
             "text-justify", "text-indent", "text-transform",
             "-webkit-line-clamp", "-webkit-box-orient", "-webkit-box-pack", "-webkit-box-align",

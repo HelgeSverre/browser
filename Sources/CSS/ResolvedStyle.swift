@@ -521,6 +521,13 @@ package struct CSSResolvedStyle {
             )
         case "text-wrap":
             return list(["text-wrap-mode", "text-wrap-style"], defaults: ["wrap", "auto"], empty: "wrap")
+        case "text-box":
+            let trim = value(for: "text-box-trim")
+            let edge = value(for: "text-box-edge")
+            if trim == "none" && edge == "auto" { return "normal" }
+            if edge == "auto" { return trim }
+            if trim == "trim-both" { return edge }
+            return "\(trim) \(edge)"
         case "list-style":
             return list(
                 ["list-style-position", "list-style-image", "list-style-type"],
@@ -823,7 +830,8 @@ extension CSSResolvedStyle {
             ("quotes", "auto"),
             ("stroke-linecap", "butt"),
             ("stroke-linejoin", "miter"), ("stroke-miterlimit", "4"), ("stroke-width", "1px"),
-            ("tab-size", "8"), ("text-align-last", "auto"), ("text-decoration-skip-ink", "auto"),
+            ("tab-size", "8"), ("text-align-last", "auto"), ("text-box-edge", "auto"),
+            ("text-box-trim", "none"), ("text-decoration-skip-ink", "auto"),
             ("text-decoration-style", "solid"), ("text-emphasis-position", "over right"),
             ("-webkit-line-clamp", "none"), ("-webkit-box-orient", "horizontal"),
             ("-webkit-box-pack", "start"), ("-webkit-box-align", "stretch"), ("-webkit-box-flex", "0"),

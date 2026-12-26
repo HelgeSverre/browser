@@ -1725,4 +1725,72 @@ struct DeclarationTests {
         let d = sheet.style(for: Node(tag: "div", attributes: ["class": "d"]))
         #expect(d["offset-path"] == nil)
     }
+
+    @Test func textBoxPropertiesValidateNormalizeExpandAndInherit() {
+        for (property, input, expected) in [
+            ("text-box-trim", "none", "none"),
+            ("text-box-trim", "TRIM-START", "trim-start"),
+            ("text-box-trim", "trim-end", "trim-end"),
+            ("text-box-trim", "trim-both", "trim-both"),
+            ("text-box-edge", "auto", "auto"),
+            ("text-box-edge", "text", "text"),
+            ("text-box-edge", "text text", "text"),
+            ("text-box-edge", "cap", "cap alphabetic"),
+            ("text-box-edge", "ex", "ex alphabetic"),
+            ("text-box-edge", "cap alphabetic", "cap alphabetic"),
+            ("text-box-edge", "ex text", "ex text"),
+            ("text-box-edge", "ideographic", "ideographic"),
+            ("text-box-edge", "ideographic-ink", "ideographic-ink"),
+            ("text-box-edge", "ideographic ideographic", "ideographic"),
+        ] {
+            #expect(StyleSheet.propertyValue(input, for: property) == expected, "\(property): \(input)")
+        }
+
+        for (property, invalid) in [
+            ("text-box-trim", "both"),
+            ("text-box-trim", "trim-start trim-end"),
+            ("text-box-edge", "alphabetic"),
+            ("text-box-edge", "alphabetic cap"),
+            ("text-box-edge", "cap cap"),
+            ("text-box-edge", "auto text"),
+            ("text-box-edge", "cap alphabetic text"),
+            ("text-box", "normal cap"),
+            ("text-box", "cap trim-both alphabetic"),
+            ("text-box", "trim-start trim-end"),
+        ] {
+            #expect(StyleSheet.propertyValue(invalid, for: property) == nil, "\(property): \(invalid)")
+        }
+
+        let sheet = StyleSheet(
+            """
+            .n { text-box: normal; }
+            .c { text-box: cap; }
+            .t { text-box: trim-start; }
+            .b { text-box: cap alphabetic trim-end; }
+            .parent { text-box: trim-both ex alphabetic; }
+            """,
+            viewportWidth: 320
+        )
+        let n = sheet.style(for: Node(tag: "div", attributes: ["class": "n"]))
+        #expect(n["text-box-trim"] == "none")
+        #expect(n["text-box-edge"] == "auto")
+
+        let c = sheet.style(for: Node(tag: "div", attributes: ["class": "c"]))
+        #expect(c["text-box-trim"] == "trim-both")
+        #expect(c["text-box-edge"] == "cap alphabetic")
+
+        let t = sheet.style(for: Node(tag: "div", attributes: ["class": "t"]))
+        #expect(t["text-box-trim"] == "trim-start")
+        #expect(t["text-box-edge"] == "auto")
+
+        let b = sheet.style(for: Node(tag: "div", attributes: ["class": "b"]))
+        #expect(b["text-box-trim"] == "trim-end")
+        #expect(b["text-box-edge"] == "cap alphabetic")
+
+        // text-box-edge inherits; text-box-trim does not.
+        let parent = sheet.style(for: Node(tag: "div", attributes: ["class": "parent"]))
+        let child = sheet.style(for: Node(tag: "div"), inheriting: parent)
+        #expect(child["text-box-trim"] == nil)
+        #expect(child["text-box-edge"] == "ex alphabetic")
+    }
 }

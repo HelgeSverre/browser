@@ -1208,7 +1208,50 @@ private struct InlineLineAccumulator {
     private var lastOwnerNode: DOM.Node?
     private var lastOwner: DOM.Node?
     private var ownerCache: [ObjectIdentifier: DOM.Node?] = [:]
+    private struct TextBoxTrim {
+        let start: Bool
+        let end: Bool
+        let overEdge: Double
+        let underEdge: Double
+
+        init?(container: Box, scale: Double) {
+            let trim = container["text-box-trim"].lowercased()
+            let start = trim == "trim-start" || trim == "trim-both"
+            let end = trim == "trim-end" || trim == "trim-both"
+            guard start || end else { return nil }
+            let tokens = splitWhitespace(container["text-box-edge"].lowercased())
+            let over: String
+            let under: String
+            if tokens.isEmpty || tokens == ["auto"] {
+                over = "text"
+                under = "text"
+            } else if tokens.count == 1 {
+                over = tokens[0]
+                under = (over == "cap" || over == "ex") ? "alphabetic" : over
+            } else {
+                over = tokens[0]
+                under = tokens[1]
+            }
+            let metrics = container.fontMetrics
+            switch over {
+            case "cap":
+                overEdge = container.capHeight.layoutUnit(.toNearestOrAwayFromZero, scale: scale)
+            case "ex":
+                overEdge = container.xHeight.layoutUnit(.toNearestOrAwayFromZero, scale: scale)
+            default:
+                overEdge = metrics.ascent
+            }
+            underEdge = under == "alphabetic" ? 0 : metrics.descent
+            self.start = start
+            self.end = end
+        }
+    }
+
     var cursor: Double
+    private let startY: Double
+    private let textBoxTrim: TextBoxTrim?
+    private var isFirstLine: Bool
+    private var lastLineEndTrim: Double?
     private(set) var maxLineEnd = 0.0
     private(set) var minLineStart = 0.0
     private let floats: Engine.FloatContext?
@@ -1286,6 +1329,9 @@ private struct InlineLineAccumulator {
         self.container = container
         self.containerOwner = Self.interactionOwner(for: container.node)
         self.cursor = y
+        self.startY = y
+        self.textBoxTrim = TextBoxTrim(container: container, scale: engine.scale)
+        self.isFirstLine = start == .first
         self.width = width
         self.tolerance = 1 / (64 * engine.scale)
         self.floats = floats
@@ -1822,6 +1868,9 @@ private struct InlineLineAccumulator {
             if reason != .end { updateSpan() }
         }
         if reason == .end {
+            if let textBoxTrim, textBoxTrim.end, let lastLineEndTrim {
+                cursor = max(startY, cursor - lastLineEndTrim)
+            }
             transition(to: [])
             if !slicedBackgrounds.isEmpty {
                 let resolved = resolveSlicedBackgrounds()
@@ -2073,7 +2122,23 @@ private struct InlineLineAccumulator {
 
     private mutating func paintCurrentLine() {
         justifyLine()
-        let (positions, height, rootBaseline) = alignLine()
+        var (positions, height, rootBaseline) = alignLine()
+        if isFirstLine, let textBoxTrim, textBoxTrim.start {
+            let startTrim = (rootBaseline - cursor) - textBoxTrim.overEdge
+            if startTrim != 0 {
+                rootBaseline -= startTrim
+                var shiftedGroups: Set<ObjectIdentifier> = []
+                for position in positions.values
+                where shiftedGroups.insert(ObjectIdentifier(position.group)).inserted {
+                    position.group.offset -= startTrim
+                }
+                height = max(0, height - startTrim)
+            }
+        }
+        isFirstLine = false
+        if let textBoxTrim, textBoxTrim.end {
+            lastLineEndTrim = (cursor + height - rootBaseline) - textBoxTrim.underEdge
+        }
         if container.firstLineBaseline == nil { container.firstLineBaseline = rootBaseline }
         decorationSpans.removeAll(keepingCapacity: true)
         decorationOffset = .zero

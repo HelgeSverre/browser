@@ -1741,4 +1741,88 @@ struct InlineTests {
             Issue.record("expected text selection hits on mixed stroked/plain text")
         }
     }
+
+    @Test func textBoxTrimAdjustsFirstAndLastLinesWithoutClippingOrTrimmingInlines() throws {
+        func measure(
+            _ html: String,
+            css: String
+        ) throws -> (height: Double, runs: [(text: String, y: Double)], font: CTFont) {
+            let doc = HTMLParser.parse("<!doctype html><body><div id='t'>\(html)</div></body>")
+            let engine = LayoutEngine(
+                doc,
+                css: "body, #t { margin: 0; font: 20px/40px Menlo; }" + css,
+                viewport: CGSize(width: 400, height: 200),
+                images: [:],
+                fonts: [:]
+            )
+            let target = try #require(doc.descendants.first { $0["id"] == "t" })
+            let painted = engine.paint(scroll: 0)
+            let frame = try #require(painted.frames[ObjectIdentifier(target)])
+            let runs = painted.displayList.commands.compactMap { command -> (String, CTFont, Double)? in
+                if case .text(let text, let font, _, let origin, _) = command {
+                    return (text, font, origin.y)
+                }
+                return nil
+            }
+            let firstFont = try #require(runs.first?.1)
+            return (frame.height, runs.map { ($0.0, $0.2) }, firstFont)
+        }
+
+        let base = try measure("Hx", css: "")
+        let metrics = FontMetrics(base.font, scale: 1)
+        let capHeight = Double(CTFontGetCapHeight(base.font)).layoutUnit(
+            .toNearestOrAwayFromZero,
+            scale: 1
+        )
+        let xHeight = Double(CTFontGetXHeight(base.font)).layoutUnit(
+            .toNearestOrAwayFromZero,
+            scale: 1
+        )
+        let overLeading = metrics.baseline(lineHeight: 40) - metrics.ascent
+        let underLeading = 40 - metrics.baseline(lineHeight: 40) - metrics.descent
+
+        // Normal is a no-op.
+        let normal = try measure("Hx", css: "#t { text-box: normal; }")
+        #expect(normal.height == 40)
+        #expect(normal.runs.first?.y == base.runs.first?.y)
+
+        // trim-both cap alphabetic shrinks single line to capHeight and shifts baseline up flush.
+        let capBoth = try measure("Hx", css: "#t { text-box: trim-both cap alphabetic; }")
+        #expect(abs(capBoth.height - capHeight) < 0.01)
+        #expect(abs((capBoth.runs.first?.y ?? 0) - capHeight) < 0.01)
+
+        // Shorthand `text-box: cap` defaults trim to trim-both and under-edge to alphabetic.
+        let capShorthand = try measure("Hx", css: "#t { text-box: cap; }")
+        #expect(abs(capShorthand.height - capBoth.height) < 0.01)
+
+        // ex alphabetic trims to xHeight.
+        let exBoth = try measure("Hx", css: "#t { text-box: trim-both ex alphabetic; }")
+        #expect(abs(exBoth.height - xHeight) < 0.01)
+        #expect(abs((exBoth.runs.first?.y ?? 0) - xHeight) < 0.01)
+
+        // Half-leading trim with `text-box-trim: trim-both` (`auto` -> `text`).
+        let textBoth = try measure("Hx", css: "#t { text-box-trim: trim-both; }")
+        #expect(abs(textBoth.height - (metrics.ascent + metrics.descent)) < 0.01)
+        #expect(abs((textBoth.runs.first?.y ?? 0) - metrics.ascent) < 0.01)
+
+        // trim-start trims only the top; trim-end trims only the bottom.
+        let trimStart = try measure("Hx", css: "#t { text-box: trim-start cap alphabetic; }")
+        #expect(abs(trimStart.height - (capHeight + metrics.descent + underLeading)) < 0.01)
+        let trimEnd = try measure("Hx", css: "#t { text-box: trim-end cap alphabetic; }")
+        #expect(abs(trimEnd.height - (overLeading + metrics.ascent)) < 0.01)
+
+        // Multi-line block trims ONLY first line's over-edge and last line's under-edge;
+        // inter-line spacing stays equal to line-height (40px).
+        let multi = try measure("First<br>Second", css: "#t { text-box: trim-both cap alphabetic; }")
+        #expect(multi.runs.count == 2)
+        #expect(abs(multi.runs[1].y - multi.runs[0].y - 40) < 0.01)
+        #expect(abs(multi.height - (capHeight + 40)) < 0.01)
+
+        // Inline spans are NOT trimmed by text-box-trim.
+        let inlineSpan = try measure(
+            "<span style='text-box: trim-both cap alphabetic'>Hx</span>",
+            css: ""
+        )
+        #expect(inlineSpan.height == 40)
+    }
 }
