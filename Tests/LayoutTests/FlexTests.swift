@@ -1249,4 +1249,146 @@ struct FlexTests {
         #expect(third.minX - wrappedContainer.minX == 90 && third.minY - wrappedContainer.minY == 0)
         #expect(wrappedContainer.height == 60)
     }
+
+    @Test("RTL flex rows reverse item order and respect justify-content directionality")
+    func rtlRowOrderingAndJustifyContent() {
+        func xs(
+            container: String,
+            items: [String] = ["width:30px; height:20px", "width:40px; height:20px"]
+        ) -> [CGFloat] {
+            let fixture = flexFixture(container: container, items: items)
+            let result = LayoutEngine.render(
+                fixture.document,
+                css: fixture.css,
+                viewport: CGSize(width: 300, height: 200)
+            )
+            let origin = frame(of: fixture.container, in: result).minX
+            return fixture.items.map { frame(of: $0, in: result).minX - origin }
+        }
+
+        // direction: rtl; flex-direction: row starts at the right edge (200 - 30 = 170, then 130).
+        #expect(xs(container: "display:flex; direction:rtl; width:200px") == [170, 130])
+        #expect(
+            xs(container: "display:flex; direction:rtl; width:200px; justify-content:flex-start")
+                == [170, 130]
+        )
+        #expect(
+            xs(container: "display:flex; direction:rtl; width:200px; justify-content:start")
+                == [170, 130]
+        )
+        #expect(
+            xs(container: "display:flex; direction:rtl; width:200px; justify-content:right")
+                == [170, 130]
+        )
+        // flex-end, end, and left pack toward the left edge while keeping RTL item order.
+        #expect(
+            xs(container: "display:flex; direction:rtl; width:200px; justify-content:flex-end")
+                == [40, 0]
+        )
+        #expect(
+            xs(container: "display:flex; direction:rtl; width:200px; justify-content:end")
+                == [40, 0]
+        )
+        #expect(
+            xs(container: "display:flex; direction:rtl; width:200px; justify-content:left")
+                == [40, 0]
+        )
+        // center, space-between, space-around, and space-evenly keep RTL order.
+        #expect(
+            xs(container: "display:flex; direction:rtl; width:200px; justify-content:center")
+                == [105, 65]
+        )
+        #expect(
+            xs(container: "display:flex; direction:rtl; width:200px; justify-content:space-between")
+                == [170, 0]
+        )
+        #expect(
+            xs(container: "display:flex; direction:rtl; width:200px; justify-content:space-around")
+                == [137.5, 32.5]
+        )
+        #expect(
+            xs(container: "display:flex; direction:rtl; width:190px; justify-content:space-evenly")
+                == [120, 40]
+        )
+
+        // direction: rtl; flex-direction: row-reverse runs left-to-right from the left edge.
+        let rowRev = "display:flex; direction:rtl; flex-direction:row-reverse; width:200px"
+        #expect(xs(container: rowRev) == [0, 30])
+        #expect(xs(container: "\(rowRev); justify-content:flex-start") == [0, 30])
+        #expect(xs(container: "\(rowRev); justify-content:flex-end") == [130, 160])
+        #expect(xs(container: "\(rowRev); justify-content:start") == [130, 160])
+        #expect(xs(container: "\(rowRev); justify-content:end") == [0, 30])
+        #expect(xs(container: "\(rowRev); justify-content:left") == [0, 30])
+        #expect(xs(container: "\(rowRev); justify-content:right") == [130, 160])
+        #expect(xs(container: "\(rowRev); justify-content:space-between") == [0, 160])
+
+        // Overflow with safe/space-* alignment pins the writing-mode start edge (right for RTL).
+        let overflowItems = ["flex:0 0 80px; height:20px", "flex:0 0 60px; height:20px"]
+        #expect(
+            xs(
+                container: "display:flex; direction:rtl; width:100px; justify-content:safe center",
+                items: overflowItems
+            ) == [20, -40]
+        )
+        #expect(
+            xs(
+                container: "display:flex; direction:rtl; width:100px; justify-content:safe left",
+                items: overflowItems
+            ) == [20, -40]
+        )
+        #expect(
+            xs(
+                container: "display:flex; direction:rtl; width:100px; justify-content:space-evenly",
+                items: overflowItems
+            ) == [20, -40]
+        )
+        #expect(
+            xs(
+                container:
+                    "display:flex; direction:rtl; flex-direction:row-reverse; width:100px; justify-content:safe center",
+                items: overflowItems
+            ) == [-40, 40]
+        )
+        #expect(
+            xs(
+                container:
+                    "display:flex; direction:rtl; flex-direction:row-reverse; width:100px; justify-content:space-between",
+                items: overflowItems
+            ) == [0, 80]
+        )
+
+        // Wrapping places items right-to-left on each line, keeping line order top-to-bottom.
+        let wrapped = flexFixture(
+            container: "display:flex; direction:rtl; flex-wrap:wrap; width:100px; gap:10px",
+            items: [
+                "flex:0 0 40px; height:20px",
+                "flex:0 0 40px; height:20px",
+                "flex:0 0 40px; height:20px",
+            ]
+        )
+        let wrappedResult = LayoutEngine.render(
+            wrapped.document,
+            css: wrapped.css,
+            viewport: CGSize(width: 300, height: 200)
+        )
+        let origin = frame(of: wrapped.container, in: wrappedResult)
+        let frames = wrapped.items.map { frame(of: $0, in: wrappedResult) }
+        #expect(frames[0].minX - origin.minX == 60 && frames[0].minY - origin.minY == 0)
+        #expect(frames[1].minX - origin.minX == 10 && frames[1].minY - origin.minY == 0)
+        #expect(frames[2].minX - origin.minX == 60 && frames[2].minY - origin.minY == 30)
+
+        // Physical left/right margins stay on their physical edges inside RTL rows.
+        let margins = flexFixture(
+            container: "display:flex; direction:rtl; width:200px",
+            items: ["width:30px; height:20px; margin:0 10px 0 5px", "width:40px; height:20px"]
+        )
+        let marginResult = LayoutEngine.render(
+            margins.document,
+            css: margins.css,
+            viewport: CGSize(width: 300, height: 200)
+        )
+        let mOrigin = frame(of: margins.container, in: marginResult).minX
+        #expect(frame(of: margins.items[0], in: marginResult).minX - mOrigin == 160)
+        #expect(frame(of: margins.items[1], in: marginResult).minX - mOrigin == 115)
+    }
 }

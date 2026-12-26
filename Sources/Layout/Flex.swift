@@ -1032,13 +1032,15 @@ extension Engine {
     }
 
     /// Distributes lines or items from the left or the top. A reversed axis starts at the other side,
-    /// except for the values that name a side of the container.
+    /// except for the values that name a side of the container. In a right-to-left row, `start`
+    /// and `end` and their `self-` forms name the right and the left side.
     private func flexDistribution(
         _ rawAlignment: String,
         free: Double,
         count: Int,
         gap: Double,
-        isReversed: Bool
+        isReversed: Bool,
+        isRightToLeft: Bool = false
     ) -> (start: Double, gap: Double) {
         let (start, spacing) = Self.distributeContent(
             rawAlignment,
@@ -1046,7 +1048,24 @@ extension Engine {
             count: count,
             baseGap: gap
         )
-        guard isReversed, !BoxAlignment(rawAlignment).ignoresReversal(free: free) else {
+        let alignment = BoxAlignment(rawAlignment)
+        if isRightToLeft {
+            if free < 0,
+                alignment.isSafe || alignment.kind == .spaceAround
+                    || alignment.kind == .spaceEvenly
+            {
+                return (free, spacing)
+            }
+            switch alignment.kind {
+            case .start, .end, .selfStart, .selfEnd:
+                return (free - start, spacing)
+            case .left, .right:
+                return (start, spacing)
+            default:
+                break
+            }
+        }
+        guard isReversed, !alignment.ignoresReversal(free: free) else {
             return (start, spacing)
         }
         return (free - start - Double(count - 1) * (spacing - gap), spacing)
@@ -1078,16 +1097,21 @@ extension Engine {
                 if line.items[index].mainEndAutoMargin { line.items[index].mainEndMargin = share }
             }
         }
-        // Rows from right to left are not supported yet. Reversing one gives the start edge.
+        // Flexbox §5.1. A row's main axis follows the inline direction, so a right-to-left row
+        // starts at the right edge and `row-reverse` starts at the left one. Positions run from
+        // the left, which makes the axis physically reversed when exactly one of them applies.
+        let isRightToLeftRow = !isColumn && box.directionKind.isRTL
+        let runsRightToLeft = reverse != isRightToLeftRow
         let distribution = flexDistribution(
             box["justify-content"],
             free: availableMain - line.occupiedMain(gap: gap),
             count: line.items.count,
             gap: gap,
-            isReversed: reverse && (isColumn || !box.directionKind.isRTL)
+            isReversed: runsRightToLeft,
+            isRightToLeft: isRightToLeftRow
         )
         var cursor = distribution.start
-        let sequence = reverse ? Array(line.items.indices.reversed()) : Array(line.items.indices)
+        let sequence = runsRightToLeft ? Array(line.items.indices.reversed()) : Array(line.items.indices)
         for index in sequence {
             var item = line.items[index]
             cursor += item.mainStartMargin
