@@ -1158,6 +1158,33 @@ struct FlexTests {
         }
         #expect(!hasRedFill)
 
+        // A visibility: visible descendant inside a collapsed flex item is also removed from rendering.
+        let nestedDoc = HTMLParser.parse(
+            """
+            <!doctype html><div id="c"><div id="collapsed"><div id="inner"></div></div><div id="sib"></div></div>
+            """
+        )
+        let nestedResult = LayoutEngine.render(
+            nestedDoc,
+            css: """
+                body { margin: 0 }
+                #c { display: flex; width: 200px }
+                #collapsed { flex: 0 0 80px; height: 80px; visibility: collapse }
+                #inner { width: 40px; height: 40px; visibility: visible; background: rgb(255, 0, 0) }
+                #sib { flex: 1 0 40px; height: 20px; background: rgb(0, 0, 255) }
+                """,
+            viewport: CGSize(width: 300, height: 200)
+        )
+        let nestedHasRedFill = nestedResult.displayList.commands.contains { command in
+            if case .fill(_, let color, _) = command {
+                return color.x > 0.9 && color.y < 0.1 && color.z < 0.1
+            }
+            return false
+        }
+        #expect(!nestedHasRedFill)
+        let nestedContainer = try #require(nestedDoc.descendants.first { $0["id"] == "c" })
+        #expect(frame(of: nestedContainer, in: nestedResult).height == 80)
+
         // Compare against display: none (shrinks height) and visibility: hidden (keeps width).
         let noneRow = flexFixture(
             container: "display:flex; width:200px; gap:10px; align-items:flex-start",

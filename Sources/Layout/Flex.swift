@@ -152,6 +152,7 @@ extension Engine {
         let wrap = box["flex-wrap"].lowercased()
 
         for index in items.indices {
+            items[index].box.isInCollapsedTrack = false
             prepare(items[index].box, width: width)
             items[index].mainStartMargin = flexMargin(items[index].box, isColumn: isColumn, start: true)
             items[index].mainEndMargin = flexMargin(items[index].box, isColumn: isColumn, start: false)
@@ -278,6 +279,7 @@ extension Engine {
             }
             for item in items where item.isCollapsed {
                 item.box.frame = .zero
+                item.box.isInCollapsedTrack = true
             }
             let visibleItems = items.filter { !$0.isCollapsed }
             if visibleItems.isEmpty {
