@@ -112,8 +112,10 @@ struct JSIterationBinding {
         guard case .lexical = mode else { return parent }
         let scope = interpreter.makeScope(parent: parent)
         interpreter.setStaticLayout(scope, layout)
-        for name in names {
-            scope.bindings[name] = JSScope.Binding(value: .undefined, initialized: false, lexical: true)
+        layout.declareNames(in: scope) {
+            for name in names {
+                scope.bindings[name] = JSScope.Binding(value: .undefined, initialized: false, lexical: true)
+            }
         }
         return scope
     }
@@ -351,7 +353,7 @@ extension JSInterpreter {
         guard !declarations.isEmpty else { return scope }
         let inner = makeScope(parent: scope)
         setStaticLayout(inner, declarations.layout)
-        instantiate(declarations, in: inner)
+        declarations.layout.declareNames(in: inner) { instantiate(declarations, in: inner) }
         return inner
     }
 
@@ -581,20 +583,20 @@ extension JSInterpreter {
         let ownsLoopScope = !perIteration.isEmpty
         if ownsLoopScope {
             loopScope = makeScope(parent: scope)
-            if let first = perIteration.first {
-                setStaticLayout(loopScope, first.layout)
-            }
-            for index in 0..<perIteration.count {
-                let lexical = perIteration[index]
-                loopScope.setBinding(
-                    named: lexical.name,
-                    JSScope.Binding(
-                        value: .undefined,
-                        initialized: false,
-                        mutable: !lexical.isConstant,
-                        lexical: true
+            let layout = perIteration[0].layout
+            setStaticLayout(loopScope, layout)
+            layout.declareNames(in: loopScope) {
+                for lexical in perIteration {
+                    loopScope.setBinding(
+                        named: lexical.name,
+                        JSScope.Binding(
+                            value: .undefined,
+                            initialized: false,
+                            mutable: !lexical.isConstant,
+                            lexical: true
+                        )
                     )
-                )
+                }
             }
         }
         defer {
@@ -693,14 +695,10 @@ extension JSInterpreter {
         var value: JSValue = .undefined
         while true {
             guard bindingEpoch == epoch,
-                let current = holder.withCachedBinding(
+                case .number(let current)? = holder.cachedBindingValue(
                     slot: counterSlot,
-                    identifier: loopId,
-                    {
-                        if case .number(let number) = $0.pointee.value { return number }
-                        return Double?.none
-                    }
-                ) ?? nil
+                    identifier: loopId
+                )
             else {
                 return try continueForLoop(
                     value: value,
@@ -923,24 +921,16 @@ extension JSInterpreter {
     private func withCachedIdentifierValue<T>(
         _ identifier: JSIdentifier,
         in scope: JSScope,
-        _ body: (UnsafePointer<JSScope.Binding>) -> T
+        _ body: (UnsafeMutablePointer<JSScope.Binding>) -> T
     ) -> T? {
         if scope.objectRaw == nil, !scope.hasWith, identifier.packed != nil,
             identifier.cachedScopeRaw == Unmanaged.passUnretained(scope).toOpaque()
         {
-            return scope.withCachedBinding(
-                slot: identifier.cachedSlot,
-                identifier: identifier,
-                body
-            )
+            return scope.cachedBinding(slot: identifier.cachedSlot, identifier: identifier).map(body)
         }
         if let resolved = fastCachedStaticResolution(identifier, in: scope), resolved.slot >= 0 {
             let target = Unmanaged<JSScope>.fromOpaque(resolved.raw).takeUnretainedValue()
-            return target.withCachedBinding(
-                slot: resolved.slot,
-                identifier: identifier,
-                body
-            )
+            return target.cachedBinding(slot: resolved.slot, identifier: identifier).map(body)
         }
         return nil
     }
@@ -1174,7 +1164,7 @@ extension JSInterpreter {
             }
         }
         let array = makeArray()
-        array.elements.reserveCapacity(elements.count)
+        array.reserveElements(elements.count)
         var dense = true
         for element in elements {
             guard let element else {
@@ -1184,7 +1174,7 @@ extension JSInterpreter {
             }
             let value = try evaluate(element, in: scope)
             if dense {
-                array.elements.append(value)
+                array.appendElement(value)
             } else {
                 array.defineOwn(String(array.arrayLength), JSProperty(slot: .data(value)))
             }
@@ -1837,9 +1827,8 @@ extension JSInterpreter {
                             let value = self.evaluatePureValue(expression, in: scope)
                         else { return nil }
                         if baseObject.kind == .array, !baseObject.isProxy,
-                            index < baseObject.elements.count
+                            baseObject.replaceElement(at: index, with: value)
                         {
-                            baseObject.elements[index] = value
                             return value
                         }
                         if baseObject.kind == .typedArray, let view = baseObject.typedArray,

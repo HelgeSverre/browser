@@ -1,0 +1,521 @@
+/// The short ASCII names that a record binds. The position of a name is the slot of its binding.
+///
+/// All records of one layout share one list. A record that adds or removes a name first takes a copy
+/// for itself.
+final class JSBindingNames {
+    /// The slots in use, which include those of removed names until they are used again.
+    private(set) var count = 0
+    private var removedCount = 0
+    private var capacity: Int
+    private var names: UnsafeMutablePointer<PackedASCII>
+    /// One more than a slot, or 0, by the hash of the name. Nil while the list is short enough to be
+    /// searched from its start.
+    private var buckets: UnsafeMutablePointer<UInt32>?
+    private var bucketCount = 0
+    /// The buckets that are not 0. Those of removed names stay, so that a search goes past them.
+    private var usedBucketCount = 0
+
+    private static var searchedCapacity: Int { 8 }
+
+    init(capacity: Int) {
+        var rounded = 4
+        while rounded < capacity { rounded *= 2 }
+        self.capacity = rounded
+        names = .allocate(capacity: rounded)
+        if rounded > Self.searchedCapacity { rebuildBuckets() }
+    }
+
+    deinit {
+        names.deallocate()
+        buckets?.deallocate()
+    }
+
+    var isEmpty: Bool { count == removedCount }
+
+    /// Whether the name in a slot is `packed`. A removed name leaves an empty one, which is no key.
+    @inline(__always)
+    func holds(_ packed: PackedASCII, at slot: Int) -> Bool {
+        let name = names + slot
+        return name.pointee.word0 == packed.word0 && name.pointee.word1 == packed.word1
+            && name.pointee.length == packed.length
+    }
+
+    @inline(__always)
+    func slot(of packed: PackedASCII) -> Int? {
+        guard buckets == nil else { return hashedSlot(of: packed) }
+        var slot = 0
+        while slot < count {
+            if holds(packed, at: slot) { return slot }
+            slot += 1
+        }
+        return nil
+    }
+
+    private func hashedSlot(of packed: PackedASCII) -> Int? {
+        let buckets = buckets.unsafelyUnwrapped
+        var index = packed.hash & (bucketCount - 1)
+        while buckets[index] != 0 {
+            let slot = Int(buckets[index]) - 1
+            if holds(packed, at: slot) { return slot }
+            index = (index + 1) & (bucketCount - 1)
+        }
+        return nil
+    }
+
+    /// Adds a name that is not in the list and returns its slot.
+    func add(_ packed: PackedASCII) -> Int {
+        var slot = count
+        if removedCount > 0 {
+            slot = 0
+            while names[slot].length != 0 { slot += 1 }
+            removedCount -= 1
+            names[slot] = packed
+        } else {
+            if count == capacity { grow() }
+            (names + slot).initialize(to: packed)
+            count += 1
+        }
+        if buckets != nil {
+            if (usedBucketCount + 1) * 4 > bucketCount * 3 { rebuildBuckets() } else { fillBucket(slot) }
+        }
+        return slot
+    }
+
+    func remove(at slot: Int) {
+        names[slot] = PackedASCII()
+        removedCount += 1
+    }
+
+    func removeAll() {
+        count = 0
+        removedCount = 0
+        usedBucketCount = 0
+        buckets?.update(repeating: 0, count: bucketCount)
+    }
+
+    func copy() -> JSBindingNames {
+        let copy = JSBindingNames(capacity: capacity)
+        copy.names.initialize(from: names, count: count)
+        copy.count = count
+        copy.removedCount = removedCount
+        if copy.buckets != nil { copy.rebuildBuckets() }
+        return copy
+    }
+
+    func forEach(_ body: (PackedASCII) -> Void) {
+        for slot in 0..<count where names[slot].length != 0 { body(names[slot]) }
+    }
+
+    private func grow() {
+        let larger = UnsafeMutablePointer<PackedASCII>.allocate(capacity: capacity * 2)
+        larger.moveInitialize(from: names, count: count)
+        names.deallocate()
+        names = larger
+        capacity *= 2
+        if capacity > Self.searchedCapacity { rebuildBuckets() }
+    }
+
+    /// Enters every name again, in at least two buckets for each slot.
+    private func rebuildBuckets() {
+        if bucketCount < capacity * 2 {
+            buckets?.deallocate()
+            bucketCount = capacity * 2
+            buckets = .allocate(capacity: bucketCount)
+            buckets?.initialize(repeating: 0, count: bucketCount)
+        } else {
+            buckets?.update(repeating: 0, count: bucketCount)
+        }
+        usedBucketCount = 0
+        for slot in 0..<count where names[slot].length != 0 { fillBucket(slot) }
+    }
+
+    private func fillBucket(_ slot: Int) {
+        let buckets = buckets.unsafelyUnwrapped
+        var index = names[slot].hash & (bucketCount - 1)
+        while buckets[index] != 0 { index = (index + 1) & (bucketCount - 1) }
+        buckets[index] = UInt32(slot + 1)
+        usedBucketCount += 1
+    }
+}
+
+/// The bindings of one record, in a buffer of its own. The names come from a list that other records
+/// can share.
+///
+/// A name that is not short ASCII text has its binding in a dictionary and no slot.
+struct JSBindings: ~Copyable {
+    typealias Binding = JSScope.Binding
+
+    /// Another record can start with the same list, which neither of them changes from then on.
+    private(set) var names: JSBindingNames?
+    private var values: UnsafeMutablePointer<Binding>?
+    private var long: [JSString: Binding] = [:]
+    /// The slots, each of which has an initialized value.
+    private var slotCount: UInt32 = 0
+    private var sizeClass: UInt8 = 0
+    /// Whether the names are still those of the layout that the bindings were copied from.
+    private(set) var isFixed = false
+
+    init() {}
+
+    deinit {
+        if let values { Self.destroy(values, sizeClass, count: Int(slotCount)) }
+    }
+
+    // MARK: Storage
+
+    /// A binding takes as much room as a value, so both use the same free buffers.
+    @inline(__always)
+    private static func allocate(_ sizeClass: UInt8) -> UnsafeMutablePointer<Binding> {
+        assert(MemoryLayout<Binding>.stride == MemoryLayout<JSValue>.stride)
+        return UnsafeMutableRawPointer(JSSlotBuffer.allocate(sizeClass))
+            .bindMemory(to: Binding.self, capacity: JSSlotBuffer.capacity(of: sizeClass))
+    }
+
+    @inline(__always)
+    private static func free(_ values: UnsafeMutablePointer<Binding>, _ sizeClass: UInt8) {
+        let values = UnsafeMutableRawPointer(values)
+            .bindMemory(to: JSValue.self, capacity: JSSlotBuffer.capacity(of: sizeClass))
+        JSSlotBuffer.free(values, sizeClass)
+    }
+
+    @inline(__always)
+    private static func destroy(_ values: UnsafeMutablePointer<Binding>, _ sizeClass: UInt8, count: Int) {
+        for slot in 0..<count where !(values + slot).valueStorage.holdsPlainData {
+            (values + slot).deinitialize(count: 1)
+        }
+        free(values, sizeClass)
+    }
+
+    @inline(__always)
+    private func slot(of packed: PackedASCII) -> Int? {
+        guard let names = names.map(Unmanaged.passUnretained) else { return nil }
+        return names._withUnsafeGuaranteedRef { $0.slot(of: packed) }
+    }
+
+    /// The binding in a slot that has been found before, if it still has the name.
+    @inline(__always)
+    private func binding(at slot: Int, expecting packed: PackedASCII) -> UnsafeMutablePointer<Binding>? {
+        guard slot >= 0, slot < Int(slotCount), let names = names.map(Unmanaged.passUnretained),
+            names._withUnsafeGuaranteedRef({ $0.holds(packed, at: slot) })
+        else { return nil }
+        return values.unsafelyUnwrapped + slot
+    }
+
+    @inline(__always)
+    private func binding(of packed: PackedASCII) -> UnsafeMutablePointer<Binding>? {
+        slot(of: packed).map { values.unsafelyUnwrapped + $0 }
+    }
+
+    /// The binding of a name that is added if it is missing, with the value `undefined`.
+    @inline(__always)
+    private mutating func requiredBinding(of packed: PackedASCII) -> UnsafeMutablePointer<Binding> {
+        binding(of: packed) ?? add(packed)
+    }
+
+    @inline(never)
+    private mutating func add(_ packed: PackedASCII) -> UnsafeMutablePointer<Binding> {
+        makeNamesUnique()
+        let slot = names.unsafelyUnwrapped.add(packed)
+        if slot == Int(slotCount) {
+            reserveSlots(slot + 1)
+            (values.unsafelyUnwrapped + slot).initialize(to: Binding(value: .undefined))
+            slotCount += 1
+        }
+        return values.unsafelyUnwrapped + slot
+    }
+
+    /// Prepares for a change of the names, which the layout does not describe from then on.
+    private mutating func makeNamesUnique() {
+        isFixed = false
+        if names == nil {
+            names = JSBindingNames(capacity: JSSlotBuffer.capacity(of: sizeClass))
+        } else if !isKnownUniquelyReferenced(&names) {
+            names = names.unsafelyUnwrapped.copy()
+        }
+    }
+
+    private mutating func reserveSlots(_ count: Int) {
+        guard count > JSSlotBuffer.capacity(of: sizeClass) else { return }
+        let largerClass = JSSlotBuffer.sizeClass(for: count)
+        let larger = Self.allocate(largerClass)
+        if let values {
+            larger.moveInitialize(from: values, count: Int(slotCount))
+            Self.free(values, sizeClass)
+        }
+        values = larger
+        sizeClass = largerClass
+    }
+
+    /// Makes room for `count` bindings.
+    mutating func reserveCapacity(_ count: Int) { reserveSlots(count) }
+
+    /// Gives an empty record copies of other bindings, in the same slots.
+    @inline(__always)
+    mutating func copy(_ other: borrowing JSBindings) {
+        assert(isEmpty)
+        let count = Int(other.slotCount)
+        if count > 0 {
+            if count > JSSlotBuffer.capacity(of: sizeClass) {
+                if let values { Self.free(values, sizeClass) }
+                sizeClass = other.sizeClass
+                values = Self.allocate(sizeClass)
+            }
+            values.unsafelyUnwrapped.initialize(from: other.values.unsafelyUnwrapped, count: count)
+        }
+        names = other.names
+        slotCount = other.slotCount
+        if !other.long.isEmpty { long = other.long }
+        isFixed = other.isFixed
+    }
+
+    /// Gives an empty record a value `undefined` for each of these names.
+    mutating func declare(_ shared: JSBindingNames) {
+        assert(isEmpty)
+        let count = shared.count
+        reserveSlots(count)
+        values?.initialize(repeating: Binding(value: .undefined), count: count)
+        names = shared
+        slotCount = UInt32(count)
+    }
+
+    /// Declares that every record which copies these bindings has the same names in the same slots.
+    mutating func fix() { isFixed = true }
+
+    /// Gives up every binding. The room for them stays.
+    mutating func removeAll() {
+        isFixed = false
+        let count = Int(slotCount)
+        slotCount = 0
+        if let values { for slot in 0..<count { (values + slot).deinitialize(count: 1) } }
+        if names != nil {
+            if isKnownUniquelyReferenced(&names) {
+                names.unsafelyUnwrapped.removeAll()
+            } else {
+                names = nil
+            }
+        }
+        if !long.isEmpty { long.removeAll(keepingCapacity: true) }
+    }
+
+    /// Gives every binding the state of a new variable and keeps the names.
+    mutating func resetValues() {
+        if let values {
+            for slot in 0..<Int(slotCount) { values[slot] = Binding(value: .undefined) }
+        }
+        if !long.isEmpty { for key in long.keys { long[key] = Binding(value: .undefined) } }
+    }
+
+    // MARK: Enumeration
+
+    var isEmpty: Bool { names?.isEmpty != false && long.isEmpty }
+
+    /// The bindings, and the slots of removed names.
+    var count: Int { Int(slotCount) + long.count }
+
+    var keys: [JSString] {
+        var keys = Array(long.keys)
+        names?.forEach { keys.append(.unpackPackedASCII($0)) }
+        return keys
+    }
+
+    /// Whether a value is an object that `body` accepts.
+    @inline(__always)
+    func containsObject(where body: (JSObject) -> Bool) -> Bool {
+        if let values {
+            for slot in 0..<Int(slotCount) {
+                if case .object(let object) = values[slot].value, body(object) { return true }
+            }
+        }
+        guard !long.isEmpty else { return false }
+        return long.values.contains {
+            if case .object(let object) = $0.value { return body(object) }
+            return false
+        }
+    }
+
+    /// Visits the storage of every value, that of removed names included.
+    mutating func forEachStoredValue(_ body: (inout JSValue) -> Void) {
+        if let values { for slot in 0..<Int(slotCount) { body(&values[slot].value) } }
+        if !long.isEmpty { for index in long.values.indices { body(&long.values[index].value) } }
+    }
+
+    /// Gives the dictionary storage that no other record shares. Slots are never shared.
+    mutating func claimStorage() { long.claimStorage() }
+
+    // MARK: Access by name
+
+    @inline(__always)
+    private static func key(for identifier: JSIdentifier) -> JSString {
+        identifier.longKey ?? JSString(identifier.name)
+    }
+
+    subscript(name: String) -> Binding? {
+        get {
+            if let packed = name.packedASCII { return binding(of: packed)?.pointee }
+            return long[JSString(name)]
+        }
+        set { set(newValue, packed: name.packedASCII, long: JSString(name)) }
+    }
+
+    @inline(__always)
+    subscript(identifier: JSIdentifier) -> Binding? {
+        get {
+            if let packed = identifier.packed { return binding(of: packed)?.pointee }
+            return long[Self.key(for: identifier)]
+        }
+        set { set(newValue, packed: identifier.packed, long: Self.key(for: identifier)) }
+    }
+
+    @inline(__always)
+    mutating func set(_ binding: Binding?, packed: PackedASCII?, long name: @autoclosure () -> JSString) {
+        guard let packed else {
+            long[name()] = binding
+            return
+        }
+        if let binding {
+            requiredBinding(of: packed).pointee = binding
+        } else {
+            remove(packed)
+        }
+    }
+
+    private mutating func remove(_ packed: PackedASCII) {
+        guard let slot = slot(of: packed) else { return }
+        makeNamesUnique()
+        names.unsafelyUnwrapped.remove(at: slot)
+        values.unsafelyUnwrapped[slot] = Binding(value: .undefined)
+    }
+
+    @inline(__always)
+    func contains(packed: PackedASCII?, long name: @autoclosure () -> JSString) -> Bool {
+        if let packed { return slot(of: packed) != nil }
+        return !long.isEmpty && long[name()] != nil
+    }
+
+    @inline(__always)
+    func contains(_ identifier: JSIdentifier) -> Bool {
+        contains(packed: identifier.packed, long: Self.key(for: identifier))
+    }
+
+    /// Changes a binding in place. Returns false when the name is missing.
+    @inline(__always)
+    mutating func update(
+        packed: PackedASCII?,
+        long name: @autoclosure () -> JSString,
+        _ body: (inout Binding) throws -> Void
+    ) rethrows -> Bool {
+        if let packed {
+            guard let binding = binding(of: packed) else { return false }
+            try body(&binding.pointee)
+            return true
+        }
+        let name = name()
+        guard var binding = long[name] else { return false }
+        try body(&binding)
+        long[name] = binding
+        return true
+    }
+
+    @inline(__always)
+    mutating func update(_ identifier: JSIdentifier, _ body: (inout Binding) throws -> Void) rethrows -> Bool
+    {
+        try update(packed: identifier.packed, long: Self.key(for: identifier), body)
+    }
+
+    /// Exchanges the value of a binding, which is added if it is missing. The caller releases the value
+    /// that the binding had.
+    @inline(__always)
+    mutating func exchange(
+        packed: PackedASCII?,
+        long name: @autoclosure () -> JSString,
+        _ value: inout JSValue
+    ) {
+        if let packed {
+            swap(&requiredBinding(of: packed).pointee.value, &value)
+            return
+        }
+        swap(&long[name(), default: Binding(value: .undefined)].value, &value)
+    }
+
+    @inline(__always)
+    mutating func exchange(_ identifier: JSIdentifier, _ value: inout JSValue) {
+        exchange(packed: identifier.packed, long: Self.key(for: identifier), &value)
+    }
+
+    /// Initializes a `let` or `const` binding. The caller releases the value that it had.
+    @inline(__always)
+    mutating func initializeLexical(
+        packed: PackedASCII?,
+        long name: @autoclosure () -> JSString,
+        mutable: Bool,
+        _ value: inout JSValue
+    ) {
+        if let packed {
+            let binding = requiredBinding(of: packed)
+            swap(&binding.pointee.value, &value)
+            binding.pointee.flags = mutable ? .initializedLet : .initializedConstant
+            return
+        }
+        var binding = Binding(value: value)
+        binding.flags = mutable ? .initializedLet : .initializedConstant
+        long[name()] = binding
+    }
+
+    @inline(__always)
+    private static func lookup(_ binding: UnsafeMutablePointer<Binding>?) -> JSBindingLookup {
+        guard let binding else { return .missing }
+        if binding.pointee.isReadable { return .value(binding.pointee.value) }
+        return binding.pointee.flags.contains(.imported) ? .imported : .uninitialized
+    }
+
+    @inline(__always)
+    func lookup(packed: PackedASCII?, long name: @autoclosure () -> JSString) -> JSBindingLookup {
+        if let packed { return Self.lookup(binding(of: packed)) }
+        guard !long.isEmpty, var binding = long[name()] else { return .missing }
+        return Self.lookup(&binding)
+    }
+
+    @inline(__always)
+    func lookup(_ identifier: JSIdentifier) -> JSBindingLookup {
+        lookup(packed: identifier.packed, long: Self.key(for: identifier))
+    }
+
+    // MARK: Access by slot
+
+    @inline(__always)
+    func slotIndex(for packed: PackedASCII) -> Int? { slot(of: packed) }
+
+    @inline(__always)
+    func holds(_ packed: PackedASCII, at slot: Int) -> Bool { binding(at: slot, expecting: packed) != nil }
+
+    @inline(__always)
+    func lookup(_ packed: PackedASCII, at slot: Int) -> JSBindingLookup {
+        Self.lookup(binding(at: slot, expecting: packed))
+    }
+
+    /// The initialized binding in a slot, or nil when the slot holds something else. It stays there until
+    /// a name is added.
+    @inline(__always)
+    func readableBinding(at slot: Int, expecting packed: PackedASCII) -> UnsafeMutablePointer<Binding>? {
+        guard let binding = binding(at: slot, expecting: packed), binding.pointee.isReadable else {
+            return nil
+        }
+        return binding
+    }
+
+    /// The same for a binding that an assignment can change.
+    @inline(__always)
+    func writableBinding(at slot: Int, expecting packed: PackedASCII) -> UnsafeMutablePointer<Binding>? {
+        guard let binding = binding(at: slot, expecting: packed), binding.pointee.isWritable else {
+            return nil
+        }
+        return binding
+    }
+
+    /// The binding in a slot of a record that has the names of its layout.
+    @inline(__always)
+    func fixedBinding(at slot: Int) -> UnsafeMutablePointer<Binding> {
+        assert(isFixed && slot < Int(slotCount))
+        return values.unsafelyUnwrapped + slot
+    }
+}

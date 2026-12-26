@@ -259,7 +259,7 @@ extension JSInterpreter {
     func makeScope(_ environment: JSBlockEnvironment, parent: JSScope) -> JSScope {
         let scope = makeScope(parent: parent)
         setStaticLayout(scope, environment.layout)
-        scope.install(environment.names, token: Unmanaged.passUnretained(environment.layout).toOpaque())
+        scope.install(environment.names)
         return scope
     }
 

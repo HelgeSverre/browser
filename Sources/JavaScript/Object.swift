@@ -216,8 +216,10 @@ public class JSObject: CustomStringConvertible {
         static let callable = Flags(rawValue: 64)
         /// A callable proxy whose target was a constructor.
         static let constructsProxy = Flags(rawValue: 128)
-        /// The object has entered its realm, which counts it as one of its own.
+        /// The registry of the realm has the object, or the interpreter keeps it.
         static let registered = Flags(rawValue: 256)
+        /// A slot or an element holds an object, or did so before. Set before the first one is stored.
+        static let holdsObjects = Flags(rawValue: 512)
         /// Everything that says how the object is called.
         static let anyCall = Flags(rawValue: 64 | 128)
 
@@ -249,7 +251,7 @@ public class JSObject: CustomStringConvertible {
     /// Without one, every slot belongs to a lazy property.
     private final var slots: UnsafeMutablePointer<JSValue>?
     /// The length of an array and its dense prefix. Indexes past the prefix are stored properties.
-    final var elements = JSDenseElements()
+    private(set) final var elements = JSDenseElements()
     /// The position that a cycle pass gave this object. It says nothing about any other pass.
     final var graphPosition: Int32 = 0
     private(set) final var builtinSlots: BuiltinSlots? {
@@ -260,6 +262,7 @@ public class JSObject: CustomStringConvertible {
                 "a built-in record is already installed"
             )
         }
+        didSet { if builtinSlots != nil { registerInRealm() } }
     }
     /// The values that few objects have.
     final var extra: JSObjectExtra?
@@ -267,6 +270,16 @@ public class JSObject: CustomStringConvertible {
     /// The realm that the object belongs to for good. Nil until a host object is first given to one.
     final var realm: JSRealm? { @inline(__always) get { shape.realm } }
     final var isRegistered: Bool { flags.contains(.registered) }
+    /// Whether the object may hold script values other than its prototype and the closure of a function
+    /// that a script defines. Only such an object can close a reference cycle, or has anything to empty
+    /// when its realm ends, so the realm has to find no other one again.
+    @inline(__always)
+    final var needsRegistration: Bool {
+        holdsObjects || extra != nil || builtinSlots != nil || asFunction?.isNative == true
+    }
+    /// Whether a slot or an element may hold an object. Without one, nothing has to look through them.
+    @inline(__always)
+    final var holdsObjects: Bool { flags.contains(.holdsObjects) }
     final var prototype: JSObject? {
         @inline(__always) get { prototypeRef?.takeUnretainedValue() }
         set {
@@ -562,7 +575,7 @@ public class JSObject: CustomStringConvertible {
             let base = realm.prototypeBase(of: node)
         {
             let prototype = JSObject(prototype: base, kind: .ordinary, shapes: realm.shapes)
-            realm.register(prototype)
+            realm.add(prototype)
             if !node.isGenerator { prototype.defineOwn("constructor", .hidden(.object(self))) }
             value = .object(prototype)
             configureStored(index, stored.attributes.subtracting(.lazy), value)
@@ -763,29 +776,7 @@ public class JSObject: CustomStringConvertible {
         kind == .array && !isProxy && !hasStoredNames && lengthWritable && elements.isComplete
     }
 
-    deinit {
-        // Most objects only hold script references in their properties, and a function also in
-        // what it calls. Move just those fields through the constant-depth release queue.
-        // Primitive data needs no queue entry at all.
-        func holdsObject(_ value: JSValue) -> Bool {
-            if case .object = value { return true }
-            return false
-        }
-        if builtinSlots == nil, extra == nil || extra!.holdsNoReferences,
-            prototype == nil || prototype!.isIntrinsicPrototype,
-            !elements.contains(where: holdsObject)
-        {
-            if asFunction?.holdsTarget == true || storedValues.contains(where: holdsObject) {
-                JSRelease.discardProperties(of: self)
-            } else {
-                StoredValues(taking: self).destroy()
-            }
-            prototypeRef?.release()
-            return
-        }
-        // Releasing a long chain of objects must not recurse once per link. See `JSRelease`.
-        if let remains = Remains(taking: self) { JSRelease.discard(consume remains) }
-    }
+    deinit { destroyContents() }
 
     /// Creates a plain JavaScript object for values exposed by the host.
     public init() {
@@ -801,7 +792,7 @@ public class JSObject: CustomStringConvertible {
 
     /// `shapes` are those of the realm that the caller registers the object with.
     convenience init(prototype: JSObject?, kind: Kind, shapes: JSShapeTable? = nil) {
-        assert(kind != .function, "a function needs its own class")
+        assert(kind != .function && kind != .date, "functions and dates have classes of their own")
         let shape = shapes?.root(kind.shapeClass) ?? JSShapeTable.detachedRoot(kind.shapeClass)
         self.init(prototype: prototype, kind: kind, shape: shape)
     }
@@ -825,6 +816,7 @@ public class JSObject: CustomStringConvertible {
         self.slots = slots
         self.slotClass = slotClass
         prototypeRef = .passRetained(prototype)
+        noteStored(storedValues)
     }
 
     /// Gets or sets an own property. Array indexes and `length` are supported for arrays.
@@ -942,13 +934,13 @@ public class JSObject: CustomStringConvertible {
         setter: ((JSValue) throws -> Void)?
     ) -> JSProperty {
         let get = JSNativeFunction(hostFunction: "get \(name)", length: 0) { _ in try getter() }
-        realm?.register(get)
+        realm?.add(get)
         let set = setter.map { setter in
             let function = JSNativeFunction(hostFunction: "set \(name)", length: 1) { arguments in
                 try setter(arguments.first ?? .undefined)
                 return .undefined
             }
-            realm?.register(function)
+            realm?.add(function)
             return function
         }
         return JSProperty(slot: .accessor(getter: get, setter: set))
@@ -961,7 +953,7 @@ public class JSObject: CustomStringConvertible {
         body: @escaping ([JSValue]) throws -> JSValue
     ) {
         let function = JSNativeFunction(hostFunction: property, length: length, body: body)
-        realm?.register(function)
+        realm?.add(function)
         defineOwn(property, JSProperty(slot: .data(.object(function))))
     }
 
@@ -1154,14 +1146,14 @@ public class JSObject: CustomStringConvertible {
         if kind == .array, let index = JSObject.arrayIndex(key) {
             if index < elements.count {
                 if property.isPlainData, case .data(let value) = property.slot {
-                    elements[index] = value
+                    _ = replaceElement(at: index, with: value)
                     return
                 }
                 sparsify(from: index)
             } else if index == elements.count, property.isPlainData, case .data(let value) = property.slot,
                 !hasStoredNames || storedProperty(.string(key)) == nil
             {
-                elements.append(value)
+                appendElement(value)
                 return
             }
             arrayLength = max(arrayLength, index + 1)
@@ -1171,7 +1163,7 @@ public class JSObject: CustomStringConvertible {
             let name = mappedParameters[index]
         {
             if case .data(let value) = property.slot {
-                _ = parameterScope?.withBinding(named: name) { $0.value = value }
+                _ = parameterScope?.withBinding(packed: name.packedASCII, name: name) { $0.value = value }
             }
             if property.isAccessor || !property.writable { mappedParameters[index] = nil }
         }
@@ -1282,7 +1274,9 @@ public class JSObject: CustomStringConvertible {
     /// Like a date and an error, an array and a regular expression stay what they are: the length and
     /// the pattern refer to no script value.
     package final func releaseReferences() {
-        let storedValues = StoredValues(taking: self)
+        let (storedSlots, storedCount, storedClass) = (slots, Int(shape.slotCount), slotClass)
+        slots = nil
+        slotClass = 0
         let previousExtra = extra
         extra = previousExtra?.withoutReferences
         // The object stays one of its realm, so that no other realm can take it for its own.
@@ -1290,7 +1284,7 @@ public class JSObject: CustomStringConvertible {
         flags.set(.anyCall, false)
         let target = asFunction?.takeTarget()
         refreshShapeID()
-        storedValues.destroy()
+        if let storedSlots { JSSlotBuffer.destroy(storedSlots, storedClass, initialized: storedCount) }
         elements = JSDenseElements(holes: kind == .array ? arrayLength : 0)
         prototype = nil
         collection?.removeAll()
@@ -1301,439 +1295,6 @@ public class JSObject: CustomStringConvertible {
         promise?.releaseReferences()
         if builtinSlots != nil, regExp == nil { builtinSlots = nil }
         withExtendedLifetime((previousExtra, target)) {}
-    }
-}
-
-/// An environment record.
-enum JSBindingLookup {
-    case missing
-    case value(JSValue)
-    case uninitialized
-    case imported
-}
-
-final class JSScope {
-    struct Binding: FastMapStoredValue {
-        static var fastMapEmpty: Binding { Binding(value: .undefined) }
-
-        struct Flags: OptionSet {
-            let rawValue: UInt8
-            static let initialized = Flags(rawValue: 1)
-            static let mutable = Flags(rawValue: 2)
-            /// Assigning to an immutable binding without this flag throws only in strict code.
-            static let throwsOnAssignment = Flags(rawValue: 4)
-            /// A `let` or `const` binding, which a `var` declared by `eval` must not redeclare.
-            static let lexical = Flags(rawValue: 8)
-            /// A binding created by non-strict `eval`, which `delete` removes.
-            static let deletable = Flags(rawValue: 16)
-            /// `imports` has the binding of another module that this name stands for.
-            static let imported = Flags(rawValue: 32)
-
-            /// The flags that decide whether a script can read or assign the binding.
-            static let reading = Flags(rawValue: 1 | 32)
-            static let writing = Flags(rawValue: 1 | 2 | 32)
-            static let assignable = Flags(rawValue: 1 | 2)
-
-            // As for the flags of an object, for every use of a variable.
-            @inline(__always)
-            func contains(_ flag: Flags) -> Bool { rawValue & flag.rawValue == flag.rawValue }
-
-            /// Whether of `mask` exactly `flags` are set.
-            @inline(__always)
-            func has(_ flags: Flags, of mask: Flags) -> Bool { rawValue & mask.rawValue == flags.rawValue }
-        }
-
-        var value: JSValue
-        /// Shares the padding of the value.
-        var flags: Flags
-
-        @inline(__always)
-        init(
-            value: JSValue,
-            initialized: Bool = true,
-            mutable: Bool = true,
-            throwsOnAssignment: Bool = true,
-            lexical: Bool = false,
-            deletable: Bool = false
-        ) {
-            self.value = value
-            var bits: UInt8 = 0
-            if initialized { bits |= Flags.initialized.rawValue }
-            if mutable { bits |= Flags.mutable.rawValue }
-            if throwsOnAssignment { bits |= Flags.throwsOnAssignment.rawValue }
-            if lexical { bits |= Flags.lexical.rawValue }
-            if deletable { bits |= Flags.deletable.rawValue }
-            flags = Flags(rawValue: bits)
-        }
-
-        @inline(__always) var initialized: Bool { flags.contains(.initialized) }
-        @inline(__always) var mutable: Bool { flags.contains(.mutable) }
-        /// Whether `value` is the value of the name.
-        @inline(__always) var isReadable: Bool {
-            flags.has(.initialized, of: .reading)
-        }
-        /// Whether an assignment may just replace `value`.
-        @inline(__always) var isWritable: Bool {
-            flags.has(.assignable, of: .writing)
-        }
-    }
-
-    /// The binding of another module's environment that an import reads each time.
-    struct ImportTarget {
-        let scope: JSScope
-        let name: String
-    }
-
-    /// The state every name lookup reads, stored outside class exclusivity tracking like
-    /// `JSInterpreter.ExecutionState`. No access to it runs script or outlives the access.
-    private struct Header {
-        /// The record this header belongs to.
-        var owner: UnsafeMutableRawPointer?
-        var parentRaw: UnsafeMutableRawPointer?
-        /// The header of the parent, so a walk up the chain loads one pointer per record.
-        var parentHeader: UnsafeMutablePointer<Header>?
-        /// The layout whose names the table of `bindings` holds in fixed buckets, and the
-        /// values of that table. Both are nil for any other table.
-        var fixedLayout: UnsafeMutableRawPointer?
-        var fixedValues: UnsafeMutablePointer<Binding>?
-        /// The position that a cycle pass gave this record. It says nothing about any other pass.
-        var graphPosition: Int32 = 0
-        var layoutID: UnsafeMutableRawPointer?
-        var objectRaw: UnsafeMutableRawPointer?
-        var varScopeRaw: UnsafeMutableRawPointer?
-        var scopeDepth = 0
-        var hasDynamicLayout = true
-        var hasWith = false
-        var bindings = FastStringMap<JSString, Binding>()
-    }
-
-    private let header: UnsafeMutablePointer<Header>
-    private var parentStorage: JSScope?
-    /// Raw, non-owning pointer mirroring `parentStorage` so scope walks do not retain/release.
-    var parentRaw: UnsafeMutableRawPointer? {
-        @inline(__always) get { header.pointee.parentRaw }
-    }
-    var parent: JSScope? {
-        @inline(__always) get { parentRaw.map { Unmanaged<JSScope>.fromOpaque($0).takeUnretainedValue() } }
-        @inline(__always) set {
-            parentStorage = newValue
-            header.pointee.parentRaw = newValue.map { Unmanaged.passUnretained($0).toOpaque() }
-            header.pointee.parentHeader = newValue?.header
-        }
-    }
-    var bindings: FastStringMap<JSString, Binding> {
-        @inline(__always) _read { yield header.pointee.bindings }
-        @inline(__always) _modify {
-            yield &header.pointee.bindings
-            // Adding or removing a name ends a fixed layout, and a copied table has other values.
-            if header.pointee.fixedLayout != nil { noteFixedLayout() }
-        }
-    }
-
-    /// Records whether the table still holds a layout in fixed buckets.
-    private func noteFixedLayout() {
-        (header.pointee.fixedLayout, header.pointee.fixedValues) = header.pointee.bindings.fixedStorage
-    }
-
-    var graphPosition: Int32 {
-        @inline(__always) get { header.pointee.graphPosition }
-        @inline(__always) set { header.pointee.graphPosition = newValue }
-    }
-
-    /// The header, which a compiled frame keeps for the record it runs in.
-    var reference: UnsafeMutableRawPointer {
-        @inline(__always) get { UnsafeMutableRawPointer(header) }
-    }
-
-    /// The record of a header from `reference`.
-    @inline(__always)
-    static func record(of reference: UnsafeMutableRawPointer) -> JSScope {
-        Unmanaged<JSScope>.fromOpaque(
-            reference.assumingMemoryBound(to: Header.self).pointee.owner.unsafelyUnwrapped
-        ).takeUnretainedValue()
-    }
-
-    /// The layout of the record of a header from `reference`.
-    @inline(__always)
-    static func layoutID(of reference: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer? {
-        reference.assumingMemoryBound(to: Header.self).pointee.layoutID
-    }
-    var registeredInRealm = false
-    /// Intrinsic prototypes are retained by the interpreter, so releasing a
-    /// reference to one cannot trigger nested object destruction.
-    var isIntrinsicPrototype = false
-    var resources: [JSDisposableResource] = []
-    /// The binding object of an object environment record: the global object or a `with` target.
-    private var objectStorage: JSObject?
-    /// Raw, non-owning pointer mirroring `objectStorage` for allocation-free scope walks.
-    var objectRaw: UnsafeMutableRawPointer? {
-        @inline(__always) get { header.pointee.objectRaw }
-        @inline(__always) set { header.pointee.objectRaw = newValue }
-    }
-    /// Whether this scope or an enclosing scope is a `with` environment.
-    var hasWith: Bool {
-        @inline(__always) get { header.pointee.hasWith }
-        @inline(__always) set { header.pointee.hasWith = newValue }
-    }
-    var object: JSObject? {
-        @inline(__always) get { objectRaw.map { Unmanaged<JSObject>.fromOpaque($0).takeUnretainedValue() } }
-        @inline(__always) set {
-            objectStorage = newValue
-            objectRaw = newValue.map { Unmanaged.passUnretained($0).toOpaque() }
-        }
-    }
-    /// The targets of the bindings with the flag `imported`.
-    var imports: [JSString: ImportTarget] = [:]
-    var isWith = false
-    /// `var` declarations are hoisted to the nearest scope that has this set.
-    var isVarScope = false
-    /// Raw pointer to the enclosing var scope, set when a scope becomes a var scope.
-    var varScopeRaw: UnsafeMutableRawPointer? {
-        @inline(__always) get { header.pointee.varScopeRaw }
-        @inline(__always) set { header.pointee.varScopeRaw = newValue }
-    }
-    /// Number of parent links to the root scope.
-    var scopeDepth: Int {
-        @inline(__always) get { header.pointee.scopeDepth }
-        @inline(__always) set { header.pointee.scopeDepth = newValue }
-    }
-    /// Non-owning token for a fixed, eval-free binding layout.
-    var layoutID: UnsafeMutableRawPointer? {
-        @inline(__always) get { header.pointee.layoutID }
-        @inline(__always) set { header.pointee.layoutID = newValue }
-    }
-    /// True when this scope or an enclosing scope has a dynamic or untracked binding layout.
-    var hasDynamicLayout: Bool {
-        @inline(__always) get { header.pointee.hasDynamicLayout }
-        @inline(__always) set { header.pointee.hasDynamicLayout = newValue }
-    }
-    /// Set for the scope of a `catch` parameter, which a `var` declared by `eval` may redeclare.
-    var isCatchParameter = false
-    /// The `this` value of a function or script. Arrow functions and blocks leave it unset.
-    var thisValue: JSValue?
-    /// The host-created object exposed by `import.meta` in a module scope.
-    var importMeta: JSObject?
-    /// The function this scope was created to call. Arrow functions and blocks leave it unset, and so
-    /// do functions that cannot observe it.
-    var function: JSObject?
-    /// The `new.target` of the call.
-    var newTarget: JSObject?
-    /// Set for a derived constructor, whose `this` is unavailable until `super` returns.
-    var awaitsSuper = false
-    /// The private names of a class body, set on the scope of its class definition.
-    var privateNames: [JSString: JSPrivateName]?
-
-    init(parent: JSScope?) {
-        header = .allocate(capacity: 1)
-        header.initialize(to: Header())
-        header.pointee.owner = Unmanaged.passUnretained(self).toOpaque()
-        self.parent = parent
-        self.hasWith = parent?.hasWith ?? false
-        self.varScopeRaw = parent?.varScopeRaw
-        self.scopeDepth = parent.map { $0.scopeDepth + 1 } ?? 0
-    }
-
-    deinit {
-        // A chain of closures nests scopes as deeply as objects. See `JSRelease`.
-        if let remains = Remains(taking: self) { JSRelease.discard(consume remains) }
-        header.deinitialize(count: 1)
-        header.deallocate()
-    }
-
-    func declare(_ name: String, _ value: JSValue) {
-        let binding = Binding(value: value)
-        if !bindings.withValue(JSString(name), { $0 = binding }) {
-            bindings[name] = binding
-        }
-    }
-
-    @inline(__always) func declare(_ identifier: JSIdentifier, _ value: JSValue) {
-        if !bindings.withValue(named: identifier, { $0.value = value }) {
-            bindings[identifier] = Binding(value: value)
-        }
-    }
-
-    @inline(__always) func bindValue(named identifier: JSIdentifier, _ value: inout JSValue) {
-        bindings.bindValue(named: identifier, &value)
-    }
-
-    @inline(__always) func bindValue(packed: PackedASCII?, name: String, _ value: inout JSValue) {
-        bindings.bindValue(packed: packed, name: name, &value)
-    }
-
-    @inline(__always) func bindLexical(
-        packed: PackedASCII?,
-        name: String,
-        mutable: Bool,
-        _ value: inout JSValue
-    ) {
-        bindings.bindLexical(packed: packed, name: name, mutable: mutable, &value)
-    }
-
-    @inline(__always) func binding(named name: String) -> Binding? { bindings[name] }
-    /// Makes `name` stand for a binding of another module.
-    func declareImport(_ name: String, of target: ImportTarget) {
-        var binding = Binding(value: .undefined, mutable: false)
-        binding.flags.insert(.imported)
-        bindings[name] = binding
-        imports[JSString(name)] = target
-    }
-    /// The target of a binding with the flag `imported`.
-    func importedBinding(named name: String) -> ImportTarget? { imports[JSString(name)] }
-    func importedBinding(named identifier: JSIdentifier) -> ImportTarget? {
-        imports[identifier.longKey ?? JSString(identifier.name)]
-    }
-    @inline(__always) func bindingLookup(named name: String) -> JSBindingLookup {
-        bindings.lookupBinding(named: name)
-    }
-    @inline(__always) func bindingLookup(named identifier: JSIdentifier) -> JSBindingLookup {
-        bindings.lookupBinding(named: identifier)
-    }
-    @inline(__always) func bindingLookup(named identifier: JSIdentifier, slot: Int) -> JSBindingLookup {
-        bindings.lookupBinding(named: identifier, slot: slot)
-    }
-    @inline(__always) func hasBinding(named identifier: JSIdentifier, slot: Int) -> Bool {
-        bindings.hasBinding(named: identifier, slot: slot)
-    }
-    @inline(__always) func cachedBindingValue(slot: Int, identifier: JSIdentifier) -> JSValue? {
-        guard let packed = identifier.packed else { return nil }
-        return bindings.cachedValue(slot: slot, expecting: packed)
-    }
-    @inline(__always) func withCachedBinding<T>(
-        slot: Int,
-        identifier: JSIdentifier,
-        _ body: (UnsafePointer<Binding>) -> T
-    ) -> T? {
-        guard let packed = identifier.packed else { return nil }
-        return bindings.withCachedBinding(slot: slot, expecting: packed, body)
-    }
-    @inline(__always) func writeCachedBinding(slot: Int, identifier: JSIdentifier, _ value: JSValue) -> Bool {
-        guard let packed = identifier.packed else { return false }
-        return bindings.writeCachedValue(slot: slot, expecting: packed, value)
-    }
-    @inline(__always) func incrementCachedBinding(
-        slot: Int,
-        identifier: JSIdentifier,
-        delta: Double,
-        prefix: Bool
-    ) -> JSValue? {
-        guard let packed = identifier.packed else { return nil }
-        return bindings.incrementCachedValue(slot: slot, expecting: packed, delta: delta, prefix: prefix)
-    }
-    @inline(__always) func bindingLookupAndSlot(named identifier: JSIdentifier) -> (JSBindingLookup, Int) {
-        bindings.lookupBindingAndSlot(named: identifier)
-    }
-    @inline(__always) func containsBindingAndSlot(named identifier: JSIdentifier) -> (Bool, Int) {
-        bindings.containsBindingAndSlot(named: identifier)
-    }
-    @inline(__always) func bindingExists(named identifier: JSIdentifier) -> Bool {
-        bindings.containsBinding(named: identifier)
-    }
-    @inline(__always) func withBinding(named identifier: JSIdentifier, _ body: (inout Binding) throws -> Void)
-        rethrows -> Bool
-    {
-        try bindings.withValue(named: identifier, body)
-    }
-    @inline(__always) var bindingCount: Int { bindings.count }
-    @inline(__always) func bindingExists(named name: String) -> Bool { bindings.containsBinding(named: name) }
-    @inline(__always) func setBinding(named name: String, _ binding: Binding?) { bindings[name] = binding }
-    @inline(__always) func setBinding(named identifier: JSIdentifier, _ binding: Binding?) {
-        bindings[identifier] = binding
-    }
-    @inline(__always) func setBinding(packed: PackedASCII?, name: String, _ binding: Binding?) {
-        bindings.setBinding(packed: packed, name: name, binding)
-    }
-    @inline(__always) func withBinding(
-        packed: PackedASCII?,
-        name: String,
-        _ body: (inout Binding) throws -> Void
-    ) rethrows -> Bool {
-        if let packed { return try bindings.withValue(packed: packed, body) }
-        return try bindings.withValue(JSString(name), body)
-    }
-    @inline(__always) func bindingExists(packed: PackedASCII?, name: String) -> Bool {
-        if let packed { return bindings.containsPacked(packed) }
-        return bindings.containsBinding(named: name)
-    }
-    @inline(__always) func withBinding(named name: String, _ body: (inout Binding) throws -> Void) rethrows
-        -> Bool
-    {
-        try bindings.withValue(JSString(name), body)
-    }
-    @inline(__always) func reserveBindings(_ minimum: Int) { bindings.reserveCapacity(minimum) }
-    @inline(__always) func clearBindings(keepingCapacity: Bool) {
-        bindings.removeAll(keepingCapacity: keepingCapacity)
-    }
-
-    /// Declares the bindings of `layout` in this record, which holds none yet.
-    @inline(__always)
-    func install(_ layout: JSEnvironmentLayout, token: UnsafeMutableRawPointer) {
-        if layout.isFixed {
-            header.pointee.bindings.install(layout.names, capacity: layout.capacity, layout: token)
-            noteFixedLayout()
-        } else {
-            installSlowly(layout)
-        }
-    }
-
-    @inline(never)
-    private func installSlowly(_ layout: JSEnvironmentLayout) {
-        reserveBindings(layout.names.count + layout.reserved)
-        for name in layout.names { setBinding(named: name.identifier, name.initial) }
-    }
-
-    /// Whether the bindings are those of `layout`, each in the bucket the layout gives it.
-    func hasFixedLayout(_ layout: UnsafeMutableRawPointer) -> Bool { header.pointee.fixedLayout == layout }
-
-    /// Takes over the bindings of `other`, in a table of its own.
-    func copyBindings(of other: JSScope) {
-        header.pointee.bindings = other.header.pointee.bindings
-        // Compiled functions write through pointers into a table, which has to have one owner.
-        header.pointee.bindings.claimStorage()
-        noteFixedLayout()
-    }
-
-    /// The binding in bucket `slot` of the record `distance` links above the one of `start`,
-    /// a header from `reference`.
-    ///
-    /// A record of `startLayout` fixes the layout of each record above it. Nil when a record
-    /// on the way is another one, or when the bindings of the target have changed since they
-    /// were declared.
-    @inline(__always)
-    static func fixedBinding(
-        from start: UnsafeMutableRawPointer,
-        startLayout: UnsafeMutableRawPointer,
-        distance: Int,
-        targetLayout: UnsafeMutableRawPointer,
-        slot: Int
-    ) -> UnsafeMutablePointer<Binding>? {
-        var header = start.assumingMemoryBound(to: Header.self)
-        if distance > 0 {
-            guard header.pointee.layoutID == startLayout else { return nil }
-            var remaining = distance
-            repeat {
-                guard let parent = header.pointee.parentHeader else { return nil }
-                header = parent
-                remaining -= 1
-            } while remaining > 0
-        }
-        // The layout of the target is the starting one when the name is in the starting record.
-        guard header.pointee.fixedLayout == targetLayout, let values = header.pointee.fixedValues else {
-            return nil
-        }
-        return values + slot
-    }
-
-    func releaseReferences() {
-        bindings = FastStringMap()
-        imports = [:]
-        resources = []
-        parent = nil
-        object = nil
-        thisValue = nil
-        importMeta = nil
-        function = nil
-        newTarget = nil
     }
 }
 
@@ -1824,13 +1385,23 @@ extension JSObject {
     /// Makes `realm` the realm of the object for good. An object that has stored nothing shares the
     /// shapes of the realm from then on.
     func enter(_ realm: JSRealm) {
-        flags.set(.registered)
         guard shape.realm == nil else {
             assert(self.realm === realm, "the object belongs to another realm")
             return
         }
         if shape.isDictionary { shape.enter(realm) } else { shape = realm.shapes.root(matching: shape) }
         refreshShapeID()
+    }
+
+    /// Notes that the realm can find the object without another entry in its registry.
+    func markRegistered() { flags.set(.registered) }
+
+    /// Puts the object in the registry of its realm. An object without a realm waits until it has one.
+    ///
+    /// This releases nothing, so whoever changes the object can keep what it knows about it.
+    func registerInRealm() {
+        guard !isRegistered, let realm else { return }
+        realm.register(self)
     }
 
     /// Gives the object a shape of its own, for objects that many keys come to or that change often.
@@ -1860,6 +1431,94 @@ extension JSObject {
         return realm.shapes.child(of: shape, transition, origin: origin)
     }
 
+    // MARK: Values
+
+    /// Every value goes through this before a slot or an element holds it.
+    @inline(__always)
+    private func noteStored(_ value: JSValue) {
+        if case .object = value, !holdsObjects { beginHoldingObjects() }
+    }
+
+    @inline(never)
+    private func beginHoldingObjects() {
+        flags.set(.holdsObjects)
+        registerInRealm()
+    }
+
+    private func noteStored(_ values: some Collection<JSValue>) {
+        guard !holdsObjects else { return }
+        for case .object in values {
+            beginHoldingObjects()
+            return
+        }
+    }
+
+    /// Visits every slot in use and every element, which no other value shares afterwards. `body` must
+    /// not use the object.
+    func forEachStoredValue(_ body: (inout JSValue) -> Void) {
+        if let slots { for index in 0..<Int(shape.slotCount) { body(&slots[index]) } }
+        elements.forEachSlot(body)
+    }
+
+    /// Releases the values of the slots and the elements, for the destruction of the object.
+    @inline(__always)
+    func destroyStoredValues() {
+        if let slots {
+            self.slots = nil
+            JSSlotBuffer.destroy(slots, slotClass, initialized: Int(shape.slotCount))
+        }
+    }
+
+    /// Takes the prototype, for the destruction of the object. The caller owns its reference.
+    @inline(__always)
+    func takePrototype() -> Unmanaged<JSObject>? {
+        defer { prototypeRef = nil }
+        return prototypeRef
+    }
+
+    func clearBuiltinSlots() { builtinSlots = nil }
+
+    /// Replaces an element that the array has. Returns false when `index` is out of range.
+    @inline(__always)
+    func replaceElement(at index: Int, with value: JSValue) -> Bool {
+        noteStored(value)
+        return elements.replace(at: index, with: value)
+    }
+
+    /// Adds an element behind the last one. The array gets longer if it had no hole there.
+    @inline(__always)
+    func appendElement(_ value: JSValue) {
+        noteStored(value)
+        elements.append(value)
+    }
+
+    func appendElements(_ values: some Collection<JSValue>) {
+        noteStored(values)
+        elements.append(contentsOf: values)
+    }
+
+    /// Replaces elements as `JSDenseElements.replaceSubrange` does.
+    func replaceElements(_ range: Range<Int>, with values: some Collection<JSValue>) {
+        noteStored(values)
+        elements.replaceSubrange(range, with: values)
+    }
+
+    /// Makes `values` the elements of an array.
+    func setElements(_ values: [JSValue]) {
+        noteStored(values)
+        elements = JSDenseElements(values)
+    }
+
+    func reserveElements(_ capacity: Int) { elements.reserveCapacity(capacity) }
+
+    /// Removes the last element of an array that is complete.
+    func popElement() -> JSValue? { elements.popLast() }
+
+    /// Removes the first element of an array that is complete and not empty.
+    func removeFirstElement() -> JSValue { elements.removeFirst() }
+
+    func reverseElements() { elements.reverse() }
+
     // MARK: Slots
 
     /// The slots in use, which are valid until the object changes.
@@ -1882,6 +1541,7 @@ extension JSObject {
 
     @inline(__always)
     private func exchangeSlot(_ index: UInt32, _ value: inout JSValue) {
+        noteStored(value)
         assert(slots != nil && index < shape.slotCount, "the slot is not in use")
         swap(&value, &slots.unsafelyUnwrapped[Int(index)])
     }
@@ -1936,6 +1596,7 @@ extension JSObject {
         precondition(shape.isEmptyRoot && slots == nil && next.slotCount == values.count)
         assert(next.kindClass == shape.kindClass)
         slotClass = JSSlotBuffer.sizeClass(for: values.count)
+        noteStored(values)
         let buffer = JSSlotBuffer.allocate(slotClass)
         _ = UnsafeMutableBufferPointer(start: buffer, count: values.count).initialize(from: values)
         slots = buffer
@@ -1954,6 +1615,7 @@ extension JSObject {
             let realm, source.realm === realm
         else { return false }
         let values = source.storedValues
+        if source.holdsObjects { noteStored(values) }
         growSlots(from: 0, toHold: values.count)
         if let slots, let start = values.baseAddress { slots.initialize(from: start, count: values.count) }
         shape = next
@@ -2177,6 +1839,7 @@ extension JSObject {
     @inline(__always)
     func appendCachedData(_ name: JSString, _ value: JSValue, reaching next: JSShape) {
         assert(next.parent === shape && next.transition == .add(.string(name), .plain), "another property")
+        noteStored(value)
         let count = Int(shape.slotCount)
         growSlots(from: count, toHold: count + 1)
         (slots.unsafelyUnwrapped + count).initialize(to: value)
@@ -2237,6 +1900,8 @@ extension JSObject {
         _ value: JSValue,
         _ second: JSValue = .undefined
     ) {
+        noteStored(value)
+        noteStored(second)
         let count = Int(shape.slotCount)
         if sequence == nil, let next = sharedShape(after: .add(key, attributes), origin: origin) {
             growSlots(from: count, toHold: Int(next.slotCount))
@@ -2365,113 +2030,4 @@ extension JSObject {
 
     /// Whether an array index may be the key of a stored property.
     var mayHoldIndexKeys: Bool { shape.flags.contains(.mayHoldIndexKeys) }
-
-    /// Reports the references that stored properties hold.
-    func visitStored(_ graph: inout JSReferenceGraph) {
-        for value in storedValues { graph.visit(value) }
-    }
-}
-
-extension JSObject {
-    /// The slots taken from an object. Whoever has this value calls `destroy` once.
-    struct StoredValues {
-        private let slots: UnsafeMutablePointer<JSValue>?
-        private let count: Int
-        private let sizeClass: UInt8
-
-        /// Leaves the object with a shape that has no values, so it either is being destroyed or gets
-        /// another shape.
-        init(taking object: JSObject) {
-            slots = object.slots
-            count = Int(object.shape.slotCount)
-            sizeClass = object.slotClass
-            object.slots = nil
-            object.slotClass = 0
-        }
-
-        func destroy() {
-            if let slots { JSSlotBuffer.destroy(slots, sizeClass, initialized: count) }
-        }
-    }
-
-    /// The stored values of an object, and what it calls, when it holds no other references.
-    struct PropertyRemains {
-        private let storedValues: StoredValues
-        private let target: JSFunction.Target?
-
-        init(taking object: JSObject) {
-            storedValues = StoredValues(taking: object)
-            target = object.asFunction?.takeTarget()
-        }
-
-        /// Releases the stored values, which nothing does when this value goes away.
-        func destroy() { storedValues.destroy() }
-    }
-
-    /// The references an object holds to other script values, and to the records that hold more.
-    /// A record moves whole: destroying it inside the drain loop releases its contents at the
-    /// same constant depth.
-    struct Remains {
-        private var storedValues: StoredValues
-        var elements = JSDenseElements()
-        var prototype: JSObject?
-        var target: JSFunction.Target?
-        var extra: JSObjectExtra?
-        var builtinSlots: BuiltinSlots?
-
-        /// Takes the references out of `object`. Returns nil for an object that holds none.
-        init?(taking object: JSObject) {
-            guard
-                object.slots != nil || !object.elements.isEmpty || object.prototype != nil
-                    || object.asFunction?.holdsTarget == true || object.extra != nil
-                    || object.builtinSlots != nil
-            else { return nil }
-            storedValues = StoredValues(taking: object)
-            swap(&elements, &object.elements)
-            prototype = object.prototypeRef?.takeRetainedValue()
-            object.prototypeRef = nil
-            target = object.asFunction?.takeTarget()
-            swap(&extra, &object.extra)
-            swap(&builtinSlots, &object.builtinSlots)
-        }
-
-        /// Releases the stored values, which nothing does when this value goes away.
-        func destroy() { storedValues.destroy() }
-    }
-}
-
-extension JSScope {
-    /// The references a scope holds to other script values.
-    struct Remains {
-        var parent: JSScope?
-        var bindings = FastStringMap<JSString, Binding>()
-        var imports: [JSString: ImportTarget] = [:]
-        var resources: [JSDisposableResource] = []
-        var object: JSObject?
-        var thisValue: JSValue?
-        var importMeta: JSObject?
-        var function: JSObject?
-        var newTarget: JSObject?
-
-        /// Takes the references out of `scope`. Returns nil for a scope that holds none.
-        init?(taking scope: JSScope) {
-            guard
-                scope.parentStorage != nil || !scope.bindings.isEmpty || !scope.resources.isEmpty
-                    || scope.objectStorage != nil || scope.thisValue != nil || scope.importMeta != nil
-                    || scope.function != nil || scope.newTarget != nil
-            else { return nil }
-            swap(&parent, &scope.parentStorage)
-            scope.header.pointee.parentRaw = nil
-            scope.header.pointee.parentHeader = nil
-            swap(&bindings, &scope.bindings)
-            swap(&imports, &scope.imports)
-            swap(&resources, &scope.resources)
-            swap(&object, &scope.objectStorage)
-            scope.objectRaw = nil
-            swap(&thisValue, &scope.thisValue)
-            swap(&importMeta, &scope.importMeta)
-            swap(&function, &scope.function)
-            swap(&newTarget, &scope.newTarget)
-        }
-    }
 }

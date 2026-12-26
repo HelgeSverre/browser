@@ -6,7 +6,6 @@ final class JSObjectExtra {
     var hostProperties: JSObject.HostProperties?
     var hostState: AnyObject?
     var primitive: JSValue?
-    var dateValue: Double?
     /// The values of `JSHostSlot` and the attributes of host exceptions, which scripts cannot reach
     /// through a private name.
     var hostSlots: [JSPrivateName: JSValue] = [:]
@@ -25,13 +24,11 @@ final class JSObjectExtra {
             && parameterScope == nil && homeObject == nil
     }
 
-    /// The record of an object that gives up its references: the class of an error and the time of a
-    /// date stay.
+    /// The record of an object that gives up its references: the class of an error stays.
     var withoutReferences: JSObjectExtra? {
         if holdsNoReferences { return self }
-        guard dateValue != nil || nativeError != nil else { return nil }
+        guard nativeError != nil else { return nil }
         let kept = JSObjectExtra()
-        kept.dateValue = dateValue
         kept.nativeError = nativeError
         return kept
     }
@@ -72,12 +69,6 @@ extension JSObject {
     var primitive: JSValue? {
         get { extra?.primitive }
         set { extra(toStore: newValue != nil)?.primitive = newValue }
-    }
-
-    /// The time value of a `Date`.
-    package internal(set) var dateValue: Double? {
-        get { extra?.dateValue }
-        set { extra(toStore: newValue != nil)?.dateValue = newValue }
     }
 
     /// Assigned by native constructors. A script can change both the prototype
@@ -131,6 +122,7 @@ extension JSObject {
         if let extra { return extra }
         let created = JSObjectExtra()
         extra = created
+        registerInRealm()
         return created
     }
 }

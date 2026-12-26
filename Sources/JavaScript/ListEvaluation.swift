@@ -199,14 +199,14 @@ extension JSInterpreter {
             frame.arguments.append(contentsOf: try iterate(value))
         case (.array(let array, _), .element):
             if array.elements.isComplete {
-                array.elements.append(value)
+                array.appendElement(value)
             } else {
                 array.defineOwn(String(array.arrayLength), JSProperty(slot: .data(value)))
             }
         case (.array(let array, _), .elements):
             for item in try iterate(value) {
                 if array.elements.isComplete {
-                    array.elements.append(item)
+                    array.appendElement(item)
                 } else {
                     array.defineOwn(String(array.arrayLength), JSProperty(slot: .data(item)))
                 }

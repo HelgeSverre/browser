@@ -358,6 +358,23 @@ enum JSTime {
     }
 }
 
+/// A `Date`, which is the only kind of object with the kind `date`.
+final class JSDate: JSObject {
+    var time: Double
+
+    init(time: Double, prototype: JSObject, shapes: JSShapeTable) {
+        self.time = time
+        super.init(prototype: prototype, kind: .date, shape: shapes.root(Kind.date.shapeClass))
+    }
+}
+
+extension JSObject {
+    var asDate: JSDate? { kind == .date ? unsafeDowncast(self, to: JSDate.self) : nil }
+
+    /// The time value of a `Date`.
+    package var dateValue: Double? { asDate?.time }
+}
+
 extension JSInterpreter {
     private func timeValue(_ this: JSValue, _ name: String) throws -> Double {
         guard case .object(let object) = this, let value = object.dateValue else {
@@ -377,9 +394,9 @@ extension JSInterpreter {
     }
 
     func makeDate(time: Double, prototype: JSObject? = nil) -> JSObject {
-        let object = makeObject(prototype: prototype ?? datePrototype, kind: .date)
-        object.dateValue = time
-        return object
+        let date = JSDate(time: time, prototype: prototype ?? datePrototype, shapes: realm.shapes)
+        realm.add(date)
+        return date
     }
 
     func installDate() {
@@ -451,7 +468,7 @@ extension JSInterpreter {
         // Mutators. `first` is the position of the first argument among the fields of its group.
         func store(_ this: JSValue, _ value: Double, isUTC: Bool) -> JSValue {
             let clipped = JSTime.timeClip(isUTC ? value : JSTime.utc(fromLocal: value))
-            if case .object(let object) = this { object.dateValue = clipped }
+            if case .object(let object) = this { object.asDate?.time = clipped }
             return .number(clipped)
         }
         let clockSetters = [("Hours", 0), ("Minutes", 1), ("Seconds", 2), ("Milliseconds", 3)]

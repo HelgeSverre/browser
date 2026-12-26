@@ -288,6 +288,31 @@ struct JSLiteralPlan {                                // fixed, distinct, non-in
 
 ## 2. #1657 Objects, functions, scopes, reference counting
 
+### 2.0 Finished code
+
+Steps 1 to 12 are done. Sections 2.1 to 2.3 keep the plan; where the code differs, this table is right.
+
+| Topic | Finished code | Reason |
+|---|---|---|
+| Native functions | `JSNativeFunction` is a final subclass of `JSFunction` with `callee`, `boundArguments` and `captures` in the object. `JSCallable` is gone | A record for each built-in made opening and closing a context slower. |
+| Function that a script defines | `nodeRef` and `closureRef` are unmanaged, with one count each | A call reads them without counting. |
+| Array length | In `JSDenseElements`, not in the object | Only arrays need it. |
+| Flags | `Flags` has its own `contains` and `set` | The generic calls of `OptionSet` made debug builds slow, and all test bundles are debug builds. |
+| Dates | `JSDate`, a subclass of `JSObject` with the time in it | A date needs no record and no registration. |
+| Registered objects | The flag `registered` is separate from the realm, which comes from the shape | An object has a realm before it is registered, and may never be registered. |
+| Lazy registration | It does not depend on the kind. An object registers when it first holds another one, gets an extra or builtin record, or is a native function. This only appends to the registry | Code that stores a value may hold computed positions, so storing must release nothing. Dead entries are dropped when an object is created. |
+| When a pass is due | One counter in quarters: 1 for each object, 4 for each registration | Equals registrations plus a quarter of allocations. |
+| Registry | `JSRegistry` in `Registry.swift`, raw storage with a recent window for objects and scopes. While it drops an entry it records which positions are empty | The end of a host object can start a pass or close the context at that point. |
+| Cycle graph | A holder is a reference, a region and a kind. The registries hand over their references for the pass and get back those of the survivors | No entry is counted twice. |
+| Closing a context | A closed realm registers nothing. A context that is closed during a pass is emptied after the pass | Nothing would empty its registry again, and an object keeps its realm. |
+| Values of a closed context | Arrays, patterns, dates and errors keep their length, pattern, time and class. An object that never held another one can keep its primitive properties. A script function that was never registered can still be called by another context that got it from the host; its scopes are empty, so it finds no outer or global name | Finding these objects would need the registry that step 9 saves. `JSContext` refuses calls into a closed context. |
+| Free lists | Buffers of up to 12 slots, at most 4,096 for each size and thread | More would pin the memory of a large graph. |
+| Scopes | `JSScope` (`Scope.swift`) is one object and one slot buffer from the free lists. `JSBindings` and the shared `JSBindingNames` are in `ScopeBindings.swift`. `Activation` holds the receiver, function and `new.target`, `Extra` what few scopes have | A slot buffer that is used again costs less than a second kind of variable-size object. |
+| Names in a scope | A name has a dense position in the shared list. A list with room for 8 names is searched from the start, a longer one has a hash index. The evaluator remembers the lists of functions and blocks | Most scopes are small, and comparing a few packed names costs less than a hash. |
+| Own name of a function expression | Decided when the first function of the expression is made, from `JSFunctionNames`, and final for that expression | The code remembers how far away a name is. Compiling needs the analysis anyway, so the parser does no extra work. |
+| Names in a parameter list | `JSNameAnalysis` visits them without the declarations of the body. If one names something that the body declares again, the function gets separate scopes | Otherwise the own name or an outer variable counts as unused. |
+| Kept objects of `WeakRef` | Cleared when no job is queued: at the end of the outermost call or of the microtask checkpoint | An object without references is no longer kept alive by the registry. |
+
 ### 2.1 Data structures
 
 ```swift
@@ -404,7 +429,8 @@ final class JSActivation { var thisValue: JSValue?; var function, newTarget: JSO
 
 ### 2.3 Invariants
 - `holdsObjects` is sticky and set before the first object is stored.
-- An object with a builtin or extra record is registered.
+- An object with a builtin or extra record is registered, unless its realm is closed.
+- Dropping a registry entry can run code of the host, which can register objects, start a pass or close the context. A loop over a registry must expect all three.
 - `extra`, `native` and `activation` are reported by their owner, not as shared holders.
 - Retain counts are read after all enrollment. No registry, window or local array still holds a holder then, except the one +1 of the graph.
 - Free lists are reached only through the current thread's heap. Registries change only on the script thread.
@@ -425,6 +451,20 @@ final class JSActivation { var thisValue: JSValue?; var function, newTarget: JSO
 | `[i, i + 1]` | 4,040 | 442 |
 | closure | 3,049 | 362 |
 | literal with one method | 9,618 | 773 |
+
+**Finished code**, same method and Mac:
+
+| Value | Instructions to create and drop one | Bytes that one keeps allocated |
+|---|---:|---:|
+| `{}` | 1,363 | 80 |
+| `{x: 1}` | 1,601 | 128 |
+| `{a, b, c}` | 1,758 | 160 |
+| `[i, i + 1]` | 2,962 | 160 |
+| closure | 1,739 | 112 |
+| closure with its own scope (10,672 and 1,013 before) | 4,666 | 267 |
+| literal with one method | 4,680 | 250 |
+
+Memory on a page with many host wrappers has not been measured.
 
 ---
 

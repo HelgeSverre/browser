@@ -508,7 +508,7 @@ extension JSInterpreter {
     @inline(__always)
     func writeElement(of object: JSObject, _ number: Double, _ value: JSValue) throws {
         if object.kind == .array, let index = Int(exactly: number), index >= 0,
-            object.elements.replace(at: index, with: value)
+            object.replaceElement(at: index, with: value)
         {
             return
         }
@@ -518,7 +518,7 @@ extension JSInterpreter {
     @inline(__always)
     func writeElement(_ base: JSValue, _ key: JSValue, _ value: JSValue) throws {
         if case .number(let number) = key, case .object(let object) = base, object.kind == .array,
-            let index = Int(exactly: number), index >= 0, object.elements.replace(at: index, with: value)
+            let index = Int(exactly: number), index >= 0, object.replaceElement(at: index, with: value)
         {
             return
         }
@@ -976,7 +976,7 @@ final class JSArrayLiteral: JSCompiledExpression {
             return .object(interpreter.makeArray(try operands.values(interpreter, frame)))
         }
         let array = interpreter.makeArray()
-        array.elements.reserveCapacity(elements.count)
+        array.reserveElements(elements.count)
         for index in 0..<elements.count {
             switch elements[index] {
             case .value(let operand): append(try operand.value(interpreter, frame), to: array)
@@ -993,7 +993,7 @@ final class JSArrayLiteral: JSCompiledExpression {
     @inline(__always)
     private func append(_ value: JSValue, to array: JSObject) {
         if array.elements.isComplete {
-            array.elements.append(value)
+            array.appendElement(value)
         } else {
             array.defineOwn(String(array.arrayLength), JSProperty(slot: .data(value)))
         }

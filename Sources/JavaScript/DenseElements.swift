@@ -169,8 +169,12 @@ struct JSDenseElements: RandomAccessCollection, MutableCollection {
         slots.withUnsafeMutableBufferPointer { $0[first...].reverse() }
     }
 
-    /// Gives the elements storage that no other value shares.
-    mutating func claimStorage() { slots.claimStorage() }
+    /// Visits every element, in storage that no other value shares. The vacant slots, which hold
+    /// `undefined`, are visited as well.
+    mutating func forEachSlot(_ body: (inout JSValue) -> Void) {
+        guard !slots.isEmpty else { return }
+        slots.withUnsafeMutableBufferPointer { for index in $0.indices { body(&$0[index]) } }
+    }
 }
 
 extension JSObject {
@@ -185,9 +189,6 @@ extension JSObject {
             && position == Double(elements.count) && position + count <= 4_294_967_295
     }
 
-    func appendDenseElements(_ values: some Collection<JSValue>) {
-        elements.append(contentsOf: values)
-    }
 }
 
 /// Array operations on dense elements. Each returns false without side effects when script could
@@ -210,14 +211,14 @@ extension JSInterpreter {
 
     func appendElements(_ values: [JSValue], to array: JSObject) -> Bool {
         guard appendsPlainly(values.count, to: array) else { return false }
-        array.elements.append(contentsOf: values)
+        array.appendElements(values)
         return true
     }
 
     /// `array.push(value)` without an argument list.
     func appendElement(_ value: JSValue, to array: JSObject) -> Bool {
         guard appendsPlainly(1, to: array) else { return false }
-        array.elements.append(value)
+        array.appendElement(value)
         return true
     }
 
@@ -235,7 +236,7 @@ extension JSInterpreter {
             growth <= 0 || appendsPlainly(growth, to: array)
         else { return false }
         if growth != 0 { try step(count: Int(length - start - count) + max(-growth, 0)) }
-        array.elements.replaceSubrange(Int(start)..<Int(start + count), with: items)
+        array.replaceElements(Int(start)..<Int(start + count), with: items)
         return true
     }
 
@@ -251,7 +252,7 @@ extension JSInterpreter {
             target.acceptsDenseElements(count, at: position)
         else { return false }
         try step(count: Int(count))
-        target.appendDenseElements(source.elements.values(in: Int(start)..<Int(start + count)))
+        target.appendElements(source.elements.values(in: Int(start)..<Int(start + count)))
         return true
     }
 
@@ -262,14 +263,14 @@ extension JSInterpreter {
         guard count > 0, array.hasDenseElements(upTo: max(start, target) + count) else { return false }
         try step(count: Int(count))
         let values = Array(array.elements.values(in: Int(start)..<Int(start + count)))
-        array.elements.replaceSubrange(Int(target)..<Int(target + count), with: values)
+        array.replaceElements(Int(target)..<Int(target + count), with: values)
         return true
     }
 
     func reverseElements(of array: JSObject) throws -> Bool {
         guard array.isPlainArray else { return false }
         try step(count: array.arrayLength / 2)
-        array.elements.reverse()
+        array.reverseElements()
         return true
     }
 
@@ -287,8 +288,8 @@ extension JSInterpreter {
         while index < Int(end) {
             let next = min(index + 4096, Int(end))
             try step(count: next - index)
-            while index < next, array.elements.replace(at: index, with: value) { index += 1 }
-            array.elements.append(contentsOf: repeatElement(value, count: next - index))
+            while index < next, array.replaceElement(at: index, with: value) { index += 1 }
+            array.appendElements(repeatElement(value, count: next - index))
             index = next
         }
         return true

@@ -2,11 +2,11 @@
 ///
 /// The distance and slot are cached against the layout of the starting record, as
 /// `JSIdentifier` does for evaluated code. A record that compiled code created keeps each
-/// name in one bucket, which is read directly. In any other record the slot's key is
+/// name in one slot, which is read directly. In any other record the slot's key is
 /// checked on every use.
 final class JSEnvironmentName {
     private struct Cache {
-        /// The starting layout from which the name is in a record with fixed buckets.
+        /// The starting layout from which the name is in a record with fixed slots.
         var fixedStart: UnsafeMutableRawPointer?
         var startLayout: UnsafeMutableRawPointer?
         var targetLayout: UnsafeMutableRawPointer?
@@ -48,14 +48,14 @@ final class JSEnvironmentName {
                 slot: cache.pointee.slot
             ), binding.pointee.initialized
         {
-            assert(isInFixedBucket(binding, frame))
+            assert(isInFixedSlot(binding, frame))
             return binding
         }
         return checkedBinding(interpreter, frame)
     }
 
-    /// Whether the cached bucket of the cached record holds this name at `binding`.
-    private func isInFixedBucket(_ binding: UnsafeMutablePointer<JSScope.Binding>, _ frame: JSFramePointer)
+    /// Whether the cached slot of the cached record holds this name at `binding`.
+    private func isInFixedSlot(_ binding: UnsafeMutablePointer<JSScope.Binding>, _ frame: JSFramePointer)
         -> Bool
     {
         var record = frame.pointee.environment
@@ -63,11 +63,10 @@ final class JSEnvironmentName {
             guard let parent = record.parent else { return false }
             record = parent
         }
-        return record.bindings.slotIndex(for: packed) == cache.pointee.slot
-            && record.bindings.bindingPointer(slot: cache.pointee.slot, expecting: packed) == binding
+        return record.bindings.readableBinding(at: cache.pointee.slot, expecting: packed) == binding
     }
 
-    /// The binding of a record whose buckets are not fixed, or that has to be resolved.
+    /// The binding of a record whose slots are not fixed, or that has to be resolved.
     private func checkedBinding(_ interpreter: JSInterpreter, _ frame: JSFramePointer)
         -> UnsafeMutablePointer<JSScope.Binding>?
     {
@@ -91,7 +90,7 @@ final class JSEnvironmentName {
         }
         return current._withUnsafeGuaranteedRef { scope in
             guard scope.layoutID == cache.pointee.targetLayout,
-                let binding = scope.bindings.bindingPointer(slot: cache.pointee.slot, expecting: packed)
+                let binding = scope.bindings.readableBinding(at: cache.pointee.slot, expecting: packed)
             else { return resolve(interpreter, frame) }
             return binding
         }
@@ -133,15 +132,15 @@ final class JSEnvironmentName {
             }
             if let index = current.bindings.slotIndex(for: packed) {
                 guard let target = current.layoutID,
-                    let binding = current.bindings.bindingPointer(slot: index, expecting: packed)
+                    let binding = current.bindings.readableBinding(at: index, expecting: packed)
                 else { return nil }
                 cache.pointee.startLayout = layout
                 cache.pointee.targetLayout = target
                 cache.pointee.distance = steps
                 cache.pointee.slot = index
                 cache.pointee.epoch = interpreter.bindingEpoch
-                // No record below one with fixed buckets can gain or lose a name.
-                if current.hasFixedLayout(target) { cache.pointee.fixedStart = layout }
+                // No record below one with fixed slots can gain or lose a name.
+                if current.hasFixedLayout { cache.pointee.fixedStart = layout }
                 return binding
             }
             guard let parent = current.parent else { return nil }
@@ -280,20 +279,28 @@ final class JSEnvironmentVariable: JSCompiledVariable {
         )
     }
 
+    @inline(__always)
     override func write(
         _ value: JSValue,
         _ interpreter: JSInterpreter,
         _ frame: JSFramePointer,
         _ holder: UnsafeMutableRawPointer?
     ) throws {
-        var holder = holder
-        if holder == Self.cached {
-            if let binding = name.binding(interpreter, frame), binding.pointee.mutable {
-                binding.pointee.value = value
-                return
-            }
-            holder = try lookup(interpreter, frame)
+        if holder == Self.cached, let binding = name.binding(interpreter, frame), binding.pointee.mutable {
+            binding.pointee.value = value
+            return
         }
+        try writeSlowly(value, interpreter, frame, holder)
+    }
+
+    @inline(never)
+    private func writeSlowly(
+        _ value: JSValue,
+        _ interpreter: JSInterpreter,
+        _ frame: JSFramePointer,
+        _ holder: UnsafeMutableRawPointer?
+    ) throws {
+        let holder = holder == Self.cached ? try lookup(interpreter, frame) : holder
         try interpreter.writeBinding(name.identifier, value, inRaw: holder)
     }
 }

@@ -14,6 +14,8 @@ final class JSFunctionNames {
     fileprivate(set) var captured: [ObjectIdentifier: Set<JSString>] = [:]
     /// An arrow function or evaluated syntax reads `this` from the environment.
     fileprivate(set) var capturesThis = false
+    /// The parameter list uses a name from outside that the body declares again.
+    fileprivate(set) var parametersLookPastBody = false
 
     /// The analysis of `node`, or nil when its nesting exhausts the native stack.
     static func names(of node: JSFunctionNode, stackLimit: NativeStackLimit) -> JSFunctionNames? {
@@ -74,14 +76,25 @@ private final class JSNameAnalysis {
     /// Returns false when the walk ran out of native stack.
     func visit(function node: JSFunctionNode) -> Bool {
         var declared = Set(node.parameters.map { JSString($0) })
-        for name in node.varNames { declared.insert(JSString(name)) }
         if node.usesArguments, !node.isArrow { declared.insert("arguments") }
         if node.usesDirectEval { names.isOpen = true }
-        within(ObjectIdentifier(node), declared, node.declarations) {
-            for formal in node.formals ?? [] { visit(formal.element, evaluated: false) }
-            visit(node.body)
+        if let formals = node.formals {
+            // The expressions of a parameter list do not see what the body declares.
+            within(ObjectIdentifier(node), declared) {
+                for formal in formals { visit(formal.element, evaluated: false) }
+            }
+            names.parametersLookPastBody = !names.free.isEmpty && declaresFreeName(node)
         }
+        for name in node.varNames { declared.insert(JSString(name)) }
+        within(ObjectIdentifier(node), declared, node.declarations) { visit(node.body) }
         return isComplete
+    }
+
+    /// Whether the body of a function declares one of the free names found so far.
+    private func declaresFreeName(_ node: JSFunctionNode) -> Bool {
+        node.varNames.contains { names.free.contains(JSString($0)) }
+            || node.declarations.lexicals.contains { names.free.contains(JSString($0.name)) }
+            || node.declarations.functions.contains { names.free.contains(JSString($0.declarationName)) }
     }
 
     private func within(

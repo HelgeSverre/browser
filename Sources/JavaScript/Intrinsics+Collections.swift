@@ -96,7 +96,7 @@ extension JSInterpreter {
                 }
                 result.arrayLength = Int(length)
             } else {
-                result.elements = JSDenseElements(arguments)
+                result.setElements(arguments)
             }
             return .object(result)
         }
@@ -124,7 +124,7 @@ extension JSInterpreter {
         if case .data(.object(let push))? = arrayPrototype.ownProperty("push")?.slot { arrayPush = push }
         method(arrayPrototype, "pop", 0) { interpreter, this, _, _ in
             let object = try interpreter.toObject(this)
-            if object.isPlainArray, let last = object.elements.popLast() { return last }
+            if object.isPlainArray, let last = object.popElement() { return last }
             let length = try interpreter.lengthOfArrayLike(object)
             guard length > 0 else {
                 try interpreter.setLength(object, 0)
@@ -140,7 +140,7 @@ extension JSInterpreter {
             let object = try interpreter.toObject(this)
             if object.isPlainArray, object.arrayLength > 0 {
                 try interpreter.step(count: object.arrayLength - 1)
-                return object.elements.removeFirst()
+                return object.removeFirstElement()
             }
             let length = try interpreter.lengthOfArrayLike(object)
             guard length > 0 else {
@@ -275,7 +275,7 @@ extension JSInterpreter {
                         throw JSError.type("the array is too long")
                     }
                     if result.acceptsDenseElements(1, at: position) {
-                        result.appendDenseElements(CollectionOfOne(item))
+                        result.appendElement(item)
                     } else {
                         try interpreter.createDataProperty(result, interpreter.arrayKey(position), item)
                     }

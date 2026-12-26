@@ -47,9 +47,10 @@ struct JSFunctionCompiler {
 
     private mutating func function() throws -> JSCompiledFunction {
         let formals = node.formals ?? []
-        // Closures in parameter expressions must not see the variables of the body.
+        // Parameter expressions, and closures in them, must not see the variables of the body.
         let isFull =
-            (node.usesArguments && !node.isArrow) || formals.contains { $0.element.createsClosure }
+            (node.usesArguments && !node.isArrow) || names.parametersLookPastBody
+            || formals.contains { $0.element.createsClosure }
         let captured = names.captured[ObjectIdentifier(node)] ?? []
         let hasRest = formals.last?.isRest == true
         let parameterCount =

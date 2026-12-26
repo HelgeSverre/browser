@@ -32,8 +32,15 @@ package struct JSHeldRealm {
     }
 }
 
+/// How a cycle pass treats a holder. An object and a scope have a field for the position that a pass
+/// gives them, and any other holder is a record.
+package enum JSReferenceKind: UInt8 { case object, scope, record }
+
 /// An engine type whose stored references the cycle pass can enumerate.
 package protocol JSReferenceHolder: AnyObject {
+    /// Every other type keeps the default.
+    var referenceKind: JSReferenceKind { get }
+
     /// Reports each strong reference stored in this instance, once per stored copy.
     ///
     /// The pass compares these reports with retain counts, so an array or dictionary must be
@@ -46,6 +53,7 @@ package protocol JSReferenceHolder: AnyObject {
 }
 
 extension JSReferenceHolder {
+    package var referenceKind: JSReferenceKind { .record }
     package func releaseReferences() {}
 }
 
@@ -60,22 +68,59 @@ extension JSReferenceHolder {
 /// other. What the host holds in a realm without a document is a root only while the hold of that
 /// realm is reachable.
 package struct JSReferenceGraph {
-    private var holders: [any JSReferenceHolder] = []
-    /// Each of `holders`, to compare one without counting a reference.
+    /// An object, a scope or a record that the pass has found.
     ///
-    /// Objects and scopes keep the position that a pass gives them, so that reporting a reference to
-    /// one reads a field. The field can be from another pass, on any thread. Whoever has it is a holder
-    /// of this pass only if it is the one at that position.
-    private var identities: [ObjectIdentifier] = []
-    /// The positions of the internal records, which have no field for one.
+    /// Objects and scopes keep the position that a pass gives them, so that reporting a reference to one
+    /// reads a field. The field can be from another pass, on any thread. Whoever has it is a holder of
+    /// this pass only if it is the one at that position.
+    private struct Holder {
+        let reference: Unmanaged<AnyObject>
+        let region: Int32
+        let kind: JSReferenceKind
+        /// Whether the reference is gone from the graph, because a registry has it.
+        var isMoved = false
+
+        @inline(__always)
+        var object: Unmanaged<JSObject> { .fromOpaque(reference.toOpaque()) }
+        @inline(__always)
+        var scope: Unmanaged<JSScope> { .fromOpaque(reference.toOpaque()) }
+    }
+
+    /// The graph has one reference to each of these until `releaseHolders`. It counts them all in the
+    /// same way, because the pass compares their retain counts.
+    private var holders = ContiguousArray<Holder>()
+
+    /// An internal record, which the entry in `holders` keeps alive.
+    private struct Record {
+        let position: Int
+        unowned(unsafe) let holder: any JSReferenceHolder
+    }
+    /// In the order of their positions.
+    private var records = ContiguousArray<Record>()
+    /// The positions of the records, which have no field for one.
     private var positions: [ObjectIdentifier: Int] = [:]
     /// The reported targets of every holder, concatenated in holder order.
-    private var targets: [Int] = []
+    private var targets = ContiguousArray<Int32>()
     /// Where each holder's targets start. One trailing entry closes the last range.
-    private var firstTarget: [Int] = []
-    /// Weak entries grouped by collection. Even a value outside the graph (such as a primitive)
-    /// must be dropped when its key dies.
+    private var firstTarget = ContiguousArray<Int>()
+    /// Weak entries by the index of the record of their collection. Even a value outside the graph (such
+    /// as a primitive) must be dropped when its key dies.
     private var weakEntries: [Int: [(key: Int, value: Int?)]] = [:]
+
+    /// One of the realms that the pass covers.
+    private struct Region {
+        let realm: ObjectIdentifier
+        let cache: (any JSHostObjectCache)?
+        /// The position of the hold that this realm depends on.
+        var hold: Int?
+    }
+    private var regions: [Region] = []
+    /// For what belongs to no realm, or stays whatever happens to one.
+    private static let noRegion: Int32 = -1
+    /// The region of the holder being visited.
+    private var visitedRegion = Self.noRegion
+    /// The index of the record visited last.
+    private var visitedRecord: Int?
 
     // The graph already gives each holder a dense index. Store host edges
     // together instead of allocating a separate array per host wrapper.
@@ -86,39 +131,68 @@ package struct JSReferenceGraph {
     private var hostEntries: [HostEntry] = []
     private var hostLinks: [(target: Int, next: Int?)] = []
 
+    /// Which holders a root reaches, by position. Nil before `releaseUnreachable`, and after a pass that
+    /// could not tell.
+    private var reachable: ContiguousArray<Bool>?
+
+    // MARK: Positions
+
     @inline(__always)
     private func position(of object: JSObject) -> Int? {
-        checked(object.graphPosition, of: object)
+        checked(object.graphPosition, of: Unmanaged.passUnretained(object).toOpaque())
     }
 
     @inline(__always)
     private func position(of scope: JSScope) -> Int? {
-        checked(scope.graphPosition, of: scope)
+        checked(scope.graphPosition, of: Unmanaged.passUnretained(scope).toOpaque())
     }
 
     @inline(__always)
-    private func checked(_ position: Int32, of holder: AnyObject) -> Int? {
+    private func checked(_ position: Int32, of holder: UnsafeMutableRawPointer) -> Int? {
         let position = Int(position)
-        guard position < identities.count, identities[position] == ObjectIdentifier(holder) else {
-            return nil
-        }
+        guard position < holders.count, holders[position].reference.toOpaque() == holder else { return nil }
         return position
     }
 
-    private mutating func append(_ holder: any JSReferenceHolder) {
-        holders.append(holder)
-        identities.append(ObjectIdentifier(holder))
+    /// The position of a holder of any type.
+    private func position(ofAny holder: some JSReferenceHolder) -> Int? {
+        switch holder.referenceKind {
+        case .object: position(of: unsafeDowncast(holder, to: JSObject.self))
+        case .scope: position(of: unsafeDowncast(holder, to: JSScope.self))
+        case .record: positions[ObjectIdentifier(holder)]
+        }
     }
 
-    /// The position of a holder of any type.
-    private func position(ofAny holder: AnyObject) -> Int? {
-        if let object = holder as? JSObject { return position(of: object) }
-        if let scope = holder as? JSScope { return position(of: scope) }
-        return positions[ObjectIdentifier(holder)]
+    /// The position of an object, which joins the graph if the pass covers its realm. Not every object
+    /// of a realm is registered, and one that is not can still lead to others through its prototype,
+    /// its closure or the host.
+    @inline(__always)
+    private mutating func enrolledPosition(of object: JSObject) -> Int? {
+        position(of: object) ?? enrollUnregistered(object)
+    }
+
+    @inline(never)
+    private mutating func enrollUnregistered(_ object: JSObject) -> Int? {
+        guard let region = region(of: object) else { return nil }
+        enroll(.passRetained(object), in: region)
+        return position(of: object)
+    }
+
+    /// The number of the realm that an object belongs to. Nil if the pass does not cover it.
+    private func region(of object: JSObject) -> Int32? {
+        guard let realm = object.realm.map({ ObjectIdentifier($0) }) else { return nil }
+        // Most references stay in one realm.
+        if visitedRegion != Self.noRegion, regions[Int(visitedRegion)].realm == realm { return visitedRegion }
+        return regions.firstIndex { $0.realm == realm }.map { Int32($0) }
     }
 
     private mutating func hostIndex(_ holder: some JSReferenceHolder) -> Int? {
-        guard let index = position(ofAny: holder) else { return nil }
+        let found =
+            switch holder.referenceKind {
+            case .object: enrolledPosition(of: unsafeDowncast(holder, to: JSObject.self))
+            case .scope, .record: position(ofAny: holder)
+            }
+        guard let index = found else { return nil }
         // Internal records can be enrolled while visiting the graph.
         if index >= hostEntries.count {
             hostEntries.append(
@@ -136,66 +210,108 @@ package struct JSReferenceGraph {
     /// A host may expose another object without holding a Swift reference to
     /// its wrapper. These links propagate reachability without counting retains.
     package mutating func link(_ source: some JSReferenceHolder, to target: JSObject) {
-        guard let source = hostIndex(source), let destination = position(of: target) else { return }
+        guard let source = hostIndex(source), let destination = enrolledPosition(of: target) else { return }
         hostLinks.append((destination, hostEntries[source].firstLink))
         hostEntries[source].firstLink = hostLinks.count - 1
     }
+
+    // MARK: Enrolling
 
     init(registeredCount: Int) {
         // The compact registries give a lower bound on the graph size.
         // Reserve space for their entries and the calibration holder.
         holders.reserveCapacity(registeredCount + 1)
-        identities.reserveCapacity(registeredCount + 1)
         firstTarget.reserveCapacity(registeredCount + 2)
         targets.reserveCapacity(registeredCount)
         // A holder nothing else references measures the retains the pass itself adds.
-        enroll(JSScope(parent: nil))
+        enroll(.passRetained(JSScope(parent: nil)), in: Self.noRegion)
     }
 
-    /// Adds a holder to the graph. Registered objects and scopes are enrolled before the pass runs.
-    mutating func enroll(_ holder: (some JSReferenceHolder)?) {
-        guard let holder else { return }
-        if let object = holder as? JSObject { return enroll(object) }
-        if let scope = holder as? JSScope { return enroll(scope) }
-        guard positions[ObjectIdentifier(holder)] == nil else { return }
-        positions[ObjectIdentifier(holder)] = holders.count
-        append(holder)
+    /// Adds a realm and returns its number.
+    mutating func addRegion(_ realm: JSRealm, cache: (any JSHostObjectCache)?) -> Int32 {
+        regions.append(Region(realm: ObjectIdentifier(realm), cache: cache))
+        return Int32(regions.count - 1)
     }
 
-    mutating func enroll(_ object: JSObject) {
-        // A position takes the 32 bits that are free in an object. A graph that large does not
-        // fit in memory, and a holder left out of one is only kept alive.
-        guard position(of: object) == nil, let position = Int32(exactly: holders.count) else { return }
-        object.graphPosition = position
-        append(object)
+    /// Makes what the host holds in a realm depend on `hold`. The hold itself belongs to no realm.
+    mutating func setHold(_ hold: any JSReferenceHolder, of region: Int32) {
+        visitedRegion = Self.noRegion
+        enroll(record: hold)
+        regions[Int(region)].hold = position(ofAny: hold)
     }
 
-    mutating func enroll(_ scope: JSScope) {
-        // As for an object.
-        guard position(of: scope) == nil, let position = Int32(exactly: holders.count) else { return }
-        scope.graphPosition = position
-        append(scope)
+    /// Adds an object to the graph, which takes over the reference of the caller.
+    mutating func enroll(_ object: Unmanaged<JSObject>, in region: Int32) {
+        let isAdded = object._withUnsafeGuaranteedRef { object in
+            // A position takes the 32 bits that are free in an object. A graph that large does not
+            // fit in memory, and a holder left out of one is only kept alive.
+            guard position(of: object) == nil, let position = Int32(exactly: holders.count) else {
+                return false
+            }
+            object.graphPosition = position
+            return true
+        }
+        guard isAdded else { return object.release() }
+        holders.append(Holder(reference: .fromOpaque(object.toOpaque()), region: region, kind: .object))
     }
 
-    /// Reports a reference to an object. One that no realm registry enrolled is skipped, which
+    mutating func enroll(_ scope: Unmanaged<JSScope>, in region: Int32) {
+        let isAdded = scope._withUnsafeGuaranteedRef { scope in
+            // As for an object.
+            guard position(of: scope) == nil, let position = Int32(exactly: holders.count) else {
+                return false
+            }
+            scope.graphPosition = position
+            return true
+        }
+        guard isAdded else { return scope.release() }
+        holders.append(Holder(reference: .fromOpaque(scope.toOpaque()), region: region, kind: .scope))
+    }
+
+    /// Adds a holder unless it is there already. One that does not know its realm belongs to that of the
+    /// holder which reports it.
+    private mutating func enroll(record: some JSReferenceHolder) {
+        switch record.referenceKind {
+        case .object:
+            let object = unsafeDowncast(record, to: JSObject.self)
+            enroll(.passRetained(object), in: region(of: object) ?? visitedRegion)
+        case .scope: enroll(.passRetained(unsafeDowncast(record, to: JSScope.self)), in: visitedRegion)
+        case .record:
+            guard positions[ObjectIdentifier(record)] == nil, Int32(exactly: holders.count) != nil else {
+                return
+            }
+            positions[ObjectIdentifier(record)] = holders.count
+            records.append(Record(position: holders.count, holder: record))
+            let reference = Unmanaged.passRetained(record as AnyObject)
+            holders.append(Holder(reference: reference, region: visitedRegion, kind: .record))
+        }
+    }
+
+    // MARK: Reporting
+
+    @inline(__always)
+    private mutating func report(_ position: Int?) {
+        if let position { targets.append(Int32(truncatingIfNeeded: position)) }
+    }
+
+    /// Reports a reference to an object. One of a realm that the pass does not cover is skipped, which
     /// leaves everything it references pinned.
+    @inline(__always)
     mutating func visit(_ object: JSObject?) {
-        guard let object, let position = position(of: object) else { return }
-        targets.append(position)
+        if let object { report(enrolledPosition(of: object)) }
     }
 
     mutating func visit(_ scope: JSScope?) {
-        guard let scope, let position = position(of: scope) else { return }
-        targets.append(position)
+        if let scope { report(position(of: scope)) }
     }
 
-    private func position(of value: JSValue?) -> Int? {
-        guard case .object(let object) = value else { return nil }
-        return position(of: object)
+    @inline(__always)
+    package mutating func visit(_ value: JSValue) {
+        if case .object(let object) = value { report(enrolledPosition(of: object)) }
     }
 
     package mutating func visit(_ value: JSValue?) {
-        if let position = position(of: value) { targets.append(position) }
+        if let value { visit(value) }
     }
 
     mutating func visit(_ property: JSProperty) {
@@ -211,78 +327,113 @@ package struct JSReferenceGraph {
     /// Reports a value the holder being visited stores for a key it does not retain.
     mutating func visit(_ value: JSValue, heldFor key: AnyObject?) {
         // A key outside the graph can never be shown unreachable, so the value is held outright.
-        guard let key, let keyPosition = position(ofAny: key) else {
+        guard let object = key as? JSObject, let keyPosition = enrolledPosition(of: object) else {
             visit(value)
             return
         }
-        weakEntries[firstTarget.count - 1, default: []].append((keyPosition, position(of: value)))
+        guard let record = visitedRecord else { preconditionFailure("only a record has weak entries") }
+        var valuePosition: Int?
+        if case .object(let object) = value { valuePosition = enrolledPosition(of: object) }
+        weakEntries[record, default: []].append((keyPosition, valuePosition))
     }
 
     /// Reports a reference to an internal record, enrolling it the first time it is seen.
     package mutating func visit(record: (some JSReferenceHolder)?) {
         guard let record else { return }
-        enroll(record)
-        if let position = position(ofAny: record) { targets.append(position) }
+        enroll(record: record)
+        report(position(ofAny: record))
     }
+
+    // MARK: The pass
 
     var holderCount: Int { holders.count }
 
-    /// The registered holders of one realm.
-    struct Region {
-        let holders: Range<Int>
-        let cache: (any JSHostObjectCache)?
-        /// The position of the hold that this realm depends on.
-        var hold: Int?
+    /// Whether the pass covers what a holder of a region holds. A realm whose hold is unreachable stays
+    /// whole for its host to close.
+    func isOpen(_ region: Int32) -> Bool {
+        guard region != Self.noRegion, let hold = regions[Int(region)].hold else { return true }
+        return reachable?[hold] ?? true
     }
 
-    /// Enrolls the hold of a realm and returns its position.
-    mutating func enroll(hold: any JSReferenceHolder) -> Int? {
-        enroll(hold)
-        return position(ofAny: hold)
-    }
-
-    /// The holders of one type in a range that the pass reached. Without a result, all of them.
-    func survivors<Holder>(in range: Range<Int>, reachable: [Bool]?, into result: inout [Holder]) {
-        for position in range where reachable?[position] ?? true {
-            if let holder = holders[position] as? Holder { result.append(holder) }
-        }
-    }
-
-    /// Releases the references of every holder no root reaches. A realm whose hold is unreachable
-    /// stays whole for its host to close.
-    mutating func releaseUnreachable(in regions: [Region]) -> (outcome: JSCycleCollection, reachable: [Bool]?)
-    {
+    /// Releases the references of every holder no root reaches.
+    mutating func releaseUnreachable() -> JSCycleCollection {
         for region in regions { region.cache?.visitCachedObjects(&self) }
-        // The hold that decides whether an outside reference to a holder counts. An internal record
-        // belongs to the realm of the first holder that reports it.
-        var holds = [Int?](repeating: nil, count: holders.count)
-        for region in regions where region.hold != nil {
-            for position in region.holders { holds[position] = region.hold }
+        visitHolders()
+        let examined = holders.count - 1
+        guard let reachable = findReachable() else {
+            assertionFailure("a holder reported more references than its target retains")
+            return JSCycleCollection(examined: examined, reclaimed: 0)
         }
+        self.reachable = reachable
+
+        for (position, entry) in hostEntries.enumerated() where entry.cached && !reachable[position] {
+            let holder = holders[position]
+            guard holder.region != Self.noRegion, holder.kind == .object, isOpen(holder.region) else {
+                continue
+            }
+            regions[Int(holder.region)].cache?.removeCachedObject(holder.object.takeUnretainedValue())
+        }
+        var reclaimed = 0
+        var record = 0
+        for (position, holder) in holders.enumerated() {
+            let isRecord = holder.kind == .record
+            if isRecord { record += 1 }
+            guard !reachable[position], isOpen(holder.region) else { continue }
+            reclaimed += 1
+            switch holder.kind {
+            case .object: holder.object._withUnsafeGuaranteedRef { $0.releaseReferences() }
+            case .scope: holder.scope._withUnsafeGuaranteedRef { $0.releaseReferences() }
+            case .record: records[record - 1].holder.releaseReferences()
+            }
+        }
+        // An entry whose key is being freed would otherwise retain its value until a later pass.
+        for (owner, entries) in weakEntries {
+            let collection = records[owner].holder as? JSWeakCollection
+            for entry in entries where !reachable[entry.key] {
+                collection?.removeEntry(for: holders[entry.key].reference.takeUnretainedValue())
+            }
+        }
+        return JSCycleCollection(examined: examined, reclaimed: reclaimed)
+    }
+
+    /// Collects the references that every holder reports, those found on the way included.
+    private mutating func visitHolders() {
         var position = 0
         while position < holders.count {
             firstTarget.append(targets.count)
             let holder = holders[position]
-            holder.visitReferences(&self)
-            holds.append(contentsOf: repeatElement(holds[position], count: holders.count - holds.count))
+            visitedRegion = holder.region
+            switch holder.kind {
+            case .object: holder.object._withUnsafeGuaranteedRef { $0.visitReferences(&self) }
+            case .scope: holder.scope._withUnsafeGuaranteedRef { $0.visitReferences(&self) }
+            case .record:
+                let record = visitedRecord.map { $0 + 1 } ?? 0
+                assert(records[record].position == position)
+                visitedRecord = record
+                records[record].holder.visitReferences(&self)
+            }
             position += 1
         }
         firstTarget.append(targets.count)
+    }
 
+    /// Marks what a reference from outside the graph leads to. Nil when the reports do not add up.
+    private func findReachable() -> ContiguousArray<Bool>? {
         // Every holder is read the same way, so the unreferenced first holder gives the count that
         // this array and this loop contribute.
-        let retainCounts = holders.map { CFGetRetainCount($0) }
-        let examined = holders.count - 1
-        var incoming = [Int](repeating: 0, count: holders.count)
-        for target in targets { incoming[target] += 1 }
-        for target in hostEntries.indices where hostEntries[target].cached { incoming[target] += 1 }
+        var outside = ContiguousArray(
+            holders.lazy.map { $0.reference._withUnsafeGuaranteedRef { CFGetRetainCount($0) } }
+        )
+        let base = outside[0]
+        for target in targets { outside[Int(target)] -= 1 }
+        for target in hostEntries.indices where hostEntries[target].cached { outside[target] -= 1 }
         for entries in weakEntries.values {
-            for case (_, let value?) in entries { incoming[value] += 1 }
+            for case (_, let value?) in entries { outside[value] -= 1 }
         }
 
-        var reachable = [Bool](repeating: false, count: holders.count)
+        var reachable = ContiguousArray(repeating: false, count: holders.count)
         reachable[0] = true
-        var pending: [Int] = []
+        var pending = ContiguousArray<Int>()
         func mark(_ target: Int) {
             guard !reachable[target] else { return }
             reachable[target] = true
@@ -290,24 +441,21 @@ package struct JSReferenceGraph {
         }
         // Positions that become roots once a hold is reachable.
         var heldRoots: [Int: [Int]] = [:]
-        for position in holders.indices.dropFirst() {
-            let outside = retainCounts[position] - retainCounts[0] - incoming[position]
-            guard outside >= 0 else {
-                assertionFailure("a holder reported more references than its target retains")
-                return (JSCycleCollection(examined: examined, reclaimed: 0), nil)
-            }
-            guard outside > 0 else { continue }
-            if let hold = holds[position] {
+        for position in holders.indices.dropFirst() where outside[position] != base {
+            guard outside[position] > base else { return nil }
+            let region = holders[position].region
+            if region != Self.noRegion, let hold = regions[Int(region)].hold {
                 heldRoots[hold, default: []].append(position)
             } else {
                 mark(position)
             }
         }
+        let weakOwners = Dictionary(uniqueKeysWithValues: weakEntries.keys.map { (records[$0].position, $0) })
         // Visit each collection once. If a key is still missing, only that key needs to revisit
         // its values, even when those values lead to more collections or keys.
         var waitingForKey: [Int: [Int]] = [:]
         while let position = pending.popLast() {
-            for target in targets[firstTarget[position]..<firstTarget[position + 1]] { mark(target) }
+            for index in firstTarget[position]..<firstTarget[position + 1] { mark(Int(targets[index])) }
             if position < hostEntries.count {
                 var link = hostEntries[position].firstLink
                 while let index = link {
@@ -320,7 +468,7 @@ package struct JSReferenceGraph {
             }
             guard !weakEntries.isEmpty else { continue }
             for value in waitingForKey.removeValue(forKey: position) ?? [] { mark(value) }
-            for entry in weakEntries[position] ?? [] {
+            for entry in weakOwners[position].flatMap({ weakEntries[$0] }) ?? [] {
                 guard let value = entry.value, !reachable[value] else { continue }
                 if reachable[entry.key] {
                     mark(value)
@@ -329,27 +477,39 @@ package struct JSReferenceGraph {
                 }
             }
         }
+        return reachable
+    }
 
-        func isOpen(_ position: Int) -> Bool { holds[position].map { reachable[$0] } ?? true }
-        for region in regions where region.hold.map({ reachable[$0] }) ?? true {
-            for position in region.holders.clamped(to: hostEntries.indices)
-            where hostEntries[position].cached && !reachable[position] {
-                if let object = holders[position] as? JSObject { region.cache?.removeCachedObject(object) }
-            }
+    // MARK: Giving the holders back
+
+    /// Passes on the reference to each object in a range of positions that stays registered: one that a
+    /// root reaches, or any one of a realm that the pass left whole.
+    mutating func moveObjects(in range: Range<Int>, to registry: (Unmanaged<JSObject>) -> Void) {
+        for position in range where stays(position) {
+            assert(holders[position].kind == .object)
+            holders[position].isMoved = true
+            registry(holders[position].object)
         }
-        var reclaimed = 0
-        for (position, holder) in holders.enumerated() where !reachable[position] && isOpen(position) {
-            holder.releaseReferences()
-            reclaimed += 1
+    }
+
+    mutating func moveScopes(in range: Range<Int>, to registry: (Unmanaged<JSScope>) -> Void) {
+        for position in range where stays(position) {
+            assert(holders[position].kind == .scope)
+            holders[position].isMoved = true
+            registry(holders[position].scope)
         }
-        // An entry whose key is being freed would otherwise retain its value until a later pass.
-        for (owner, entries) in weakEntries {
-            let collection = holders[owner] as? JSWeakCollection
-            for entry in entries where !reachable[entry.key] {
-                collection?.removeEntry(for: holders[entry.key])
-            }
-        }
-        return (JSCycleCollection(examined: examined, reclaimed: reclaimed), reachable)
+    }
+
+    private func stays(_ position: Int) -> Bool {
+        guard let reachable, isOpen(holders[position].region) else { return true }
+        return reachable[position]
+    }
+
+    /// Gives up the remaining references, which frees what the pass has emptied. The graph is of no use
+    /// afterwards.
+    mutating func releaseHolders() {
+        for holder in holders where !holder.isMoved { holder.reference.release() }
+        holders = []
     }
 }
 
@@ -368,14 +528,12 @@ extension Dictionary {
 }
 
 extension JSObject: JSReferenceHolder {
+    package var referenceKind: JSReferenceKind { .object }
+
     package func visitReferences(_ graph: inout JSReferenceGraph) {
         graph.visit(prototype)
         extra?.visitReferences(&graph)
-        if !elements.isEmpty {
-            elements.claimStorage()
-            for element in elements { graph.visit(element) }
-        }
-        visitStored(&graph)
+        if holdsObjects { forEachStoredValue { graph.visit($0) } }
         asFunction?.visitTarget(&graph)
         switch builtinSlots {
         case .numberFormat(let state): graph.visit(state.boundFormat)
@@ -404,26 +562,6 @@ extension JSTypedArray: JSReferenceHolder {
 
 extension JSDataView: JSReferenceHolder {
     func visitReferences(_ graph: inout JSReferenceGraph) { graph.visit(bufferObject) }
-}
-
-extension JSScope: JSReferenceHolder {
-    func visitReferences(_ graph: inout JSReferenceGraph) {
-        bindings.claimStorage()
-        imports.claimStorage()
-        resources.claimStorage()
-        for resource in resources {
-            graph.visit(resource.value)
-            graph.visit(resource.method)
-        }
-        graph.visit(parent)
-        graph.visit(object)
-        graph.visit(thisValue)
-        graph.visit(importMeta)
-        graph.visit(function)
-        graph.visit(newTarget)
-        bindings.forEachValue { graph.visit($0.value) }
-        for target in imports.values { graph.visit(target.scope) }
-    }
 }
 
 extension JSClassElements: JSReferenceHolder {

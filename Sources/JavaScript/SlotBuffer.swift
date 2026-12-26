@@ -33,15 +33,22 @@ enum JSSlotBuffer {
         }
     }
 
+    /// Buffers up to this class go to a free list of the thread that frees them.
+    static let largestKeptClass: UInt8 = 6
+
     /// Returns uninitialized memory.
     static func allocate(_ sizeClass: UInt8) -> UnsafeMutablePointer<JSValue> {
         assert(sizeClass != 0, "class 0 has no buffer")
+        if sizeClass <= largestKeptClass, let buffer = JSThreadHeap.takeSlots(sizeClass) {
+            return buffer
+        }
         return .allocate(capacity: capacity(of: sizeClass))
     }
 
     /// Frees a buffer whose values have been moved out or released.
     static func free(_ slots: UnsafeMutablePointer<JSValue>, _ sizeClass: UInt8) {
         assert(sizeClass != 0, "class 0 has no buffer")
+        if sizeClass <= largestKeptClass, JSThreadHeap.keepSlots(slots, sizeClass) { return }
         slots.deallocate()
     }
 

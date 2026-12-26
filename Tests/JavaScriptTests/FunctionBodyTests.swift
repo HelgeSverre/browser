@@ -67,13 +67,87 @@ struct FunctionBodyTests {
               function counter() { var n = 0; function up() { return ++n; } return up; }
               const x = counter(), y = counter(); x(); x(); y();
               out.push(x() + ':' + y());
+              function long(aNameOfMoreThanSixteenBytes) { let é = 1, n = 2; return () => (aNameOfMoreThanSixteenBytes += é) + n; }
+              const add = long(1), other = long(5); add();
+              out.push(add() + ':' + other());
               return out.join();
             })()
             """
         )
         #expect(
             result.description
-                == "stringfunction,stringfunction,291,cbf,cbf,2s10:01:21,2d0:01:22,ReferenceError1,ReferenceError1,3:2"
+                == "stringfunction,stringfunction,291,cbf,cbf,2s10:01:21,2d0:01:22,ReferenceError1,ReferenceError1,3:2,5:8"
+        )
+    }
+
+    @Test("A parameter list does not see what the body declares", arguments: [false, true])
+    func parameterListsLookPastBody(traced: Bool) throws {
+        let context = JSContext()
+        if traced { context.enableSourceTracking() }
+        let result = try context.evaluate(
+            """
+            (function () {
+              const name = 'outer', show = value => typeof value === 'function' ? value.name : value;
+              return [
+                (a = name) => { let name = 1; return a; },
+                (a = name) => { var name = 1; return a; },
+                (a = () => name) => { const name = 1; return a(); },
+                ({ a = `${name}` } = {}, [b] = [a]) => { function name() {} return b; },
+                (a = new (class { value = name })().value) => { class name {} return a; },
+                (name, a = () => name) => { var name = 1; return a(); },
+                function own(a = own) { var own = 1; return a; },
+                function own(a = () => own) { let own = 1; return a(); },
+                function own(a = () => own) { { function own() { return 1; } } return a(); },
+                function own(a = class { static value = own }) { class own {} return a.value; },
+                function own(a = () => own) { return [...function* own(b = a()) { var own; yield b; }()][0]; },
+                function () { return [...function* own(a = () => own) { var own = 1; yield a(); }()][0]; },
+              ].map(f => show(f())).join();
+            })()
+            """
+        )
+        #expect(result.description == "outer,outer,outer,outer,outer,,own,own,own,own,own,own")
+    }
+
+    @Test("A function expression reaches its own name from everywhere inside it", arguments: [false, true])
+    func ownNames(traced: Bool) throws {
+        let context = JSContext()
+        if traced { context.enableSourceTracking() }
+        let result = try context.evaluate(
+            """
+            var own = 'outer', code = 'typeof own';
+            (function () {
+              const out = [];
+              for (let i = 0; i < 2; i++) {
+                const functions = [
+                  function own() { return typeof own; },
+                  function own() { return (() => typeof own)(); },
+                  function own(a = typeof own) { return a; },
+                  function own() { return eval('typeof own'); },
+                  function own() { return (() => eval('typeof own'))(); },
+                  function own() { own = 1; return typeof own; },
+                  function own() { 'use strict'; try { own = 1; } catch (e) { return e.name; } },
+                  function own() { return new (class { value = typeof own })().value; },
+                  function own() { return `${{ [typeof own]: 1 }.function}`; },
+                  function own() { return [...function* own() { yield typeof own; }()][0]; },
+                  function own() { var own; return typeof own; },
+                  function own(own) { return typeof own; },
+                  function own() { { let own = 1; return typeof own; } },
+                  function own() { return Function('return typeof own')(); },
+                  function own() { return (0, eval)(code); },
+                  function own() { return i; },
+                  function own() { return own.name + own.length; },
+                  function other() { return typeof own; },
+                ];
+                out.push(functions.map(f => f()).join());
+              }
+              return out[0].replace(',0,', ',1,') === out[1] ? out[0] : out.join(' ');
+            })()
+            """
+        )
+        #expect(
+            result.description
+                == "function,function,function,function,function,function,TypeError,function,1,function,"
+                + "undefined,undefined,number,string,string,0,own0,string"
         )
     }
 

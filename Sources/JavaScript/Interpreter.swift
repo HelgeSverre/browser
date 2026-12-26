@@ -190,7 +190,8 @@ final class JSInterpreter {
     private var jobs: [JSJob?] = []
     private var nextJobIndex = 0
     private var isPerformingMicrotaskCheckpoint = false
-    /// Objects and symbols kept strongly alive for the current execution turn (`[[KeptAlive]]`).
+    /// Objects and symbols kept strongly alive for the current execution turn (`[[KeptAlive]]`). The
+    /// microtasks that script has queued belong to its turn.
     private var keptObjects: [JSValue] = []
     var promiseRejectionTracker: ((JSPromiseRejectionEvent) -> Void)?
 
@@ -251,6 +252,7 @@ final class JSInterpreter {
         globalScope.hasDynamicLayout = false
         for object in permanentObjects {
             object.isIntrinsicPrototype = true
+            object.markRegistered()
             object.enter(realm)
             object.useDictionaryProperties()
         }
@@ -279,7 +281,7 @@ final class JSInterpreter {
 
     func makeObject(prototype: JSObject?, kind: JSObject.Kind = .ordinary) -> JSObject {
         let object = JSObject(prototype: prototype, kind: kind, shapes: realm.shapes)
-        realm.register(object, duringScript: activations > 0)
+        realm.add(object)
         return object
     }
 
@@ -292,7 +294,7 @@ final class JSInterpreter {
         _ slotClass: UInt8
     ) -> JSObject {
         let object = JSObject(prototype: objectPrototype, shape: shape, slots, slotClass)
-        realm.register(object, duringScript: activations > 0)
+        realm.add(object)
         return object
     }
 
@@ -300,12 +302,7 @@ final class JSInterpreter {
 
     func makeScope(parent: JSScope?) -> JSScope {
         if let scope = scopePool.popLast() {
-            scope.parent = parent
-            scope.hasWith = parent?.hasWith ?? false
-            scope.varScopeRaw = parent?.varScopeRaw
-            scope.scopeDepth = parent.map { $0.scopeDepth + 1 } ?? 0
-            scope.layoutID = nil
-            scope.hasDynamicLayout = true
+            scope.enter(parent)
             return scope
         }
         return JSScope(parent: parent)
@@ -331,34 +328,9 @@ final class JSInterpreter {
 
     /// A scope that no closure or suspended frame can retain is stack-local.
     /// Returning it to the pool keeps its binding storage for the next call.
-    func resetScope(_ scope: JSScope, reuseBindings: Bool) {
-        if reuseBindings {
-            scope.bindings.resetBindingValues()
-        } else {
-            scope.bindings.removeAll(keepingCapacity: true)
-        }
-        scope.resources.removeAll(keepingCapacity: true)
-        scope.parent = nil
-        scope.object = nil
-        scope.isWith = false
-        scope.hasWith = false
-        scope.isVarScope = false
-        scope.varScopeRaw = nil
-        scope.scopeDepth = 0
-        scope.layoutID = nil
-        scope.hasDynamicLayout = true
-        scope.isCatchParameter = false
-        scope.thisValue = nil
-        scope.importMeta = nil
-        scope.function = nil
-        scope.newTarget = nil
-        scope.awaitsSuper = false
-        scope.privateNames = nil
-    }
-
     func recycleScopeIfUnregistered(_ scope: JSScope) {
         guard !scope.registeredInRealm, scope.resources.isEmpty else { return }
-        resetScope(scope, reuseBindings: false)
+        scope.reset(keepingNames: false)
         scopePool.append(scope)
     }
 
@@ -367,14 +339,14 @@ final class JSInterpreter {
     func registerScope(_ scope: JSScope) {
         var current: JSScope? = scope
         while let candidate = current, !candidate.registeredInRealm {
-            realm.register(candidate)
+            realm.add(candidate)
             current = candidate.parent
         }
     }
 
     func makeArray(_ values: [JSValue] = []) -> JSObject {
         let array = makeObject(prototype: arrayPrototype, kind: .array)
-        array.elements = JSDenseElements(values)
+        array.setElements(values)
         return array
     }
 
@@ -387,8 +359,16 @@ final class JSInterpreter {
     }
 
     /// Breaks every reference cycle in the realm. The context cannot evaluate code afterwards, and
-    /// values obtained from it lose their properties.
+    /// objects obtained from it lose their properties. One that never held another object, and so was
+    /// never registered, can keep its primitive values. A function that a script defines keeps its
+    /// syntax and a scope that is empty.
+    ///
+    /// A cycle pass that is running on the realm finishes first and then calls this again.
     func releaseObjectGraph() {
+        guard !realm.collecting else {
+            realm.isReleaseDue = true
+            return
+        }
         realm.prototypeBases = nil
         realm.releaseReferences()
         for object in permanentObjects { object.releaseReferences() }
@@ -535,7 +515,7 @@ final class JSInterpreter {
         activations -= 1
         if activations == 0 {
             realm.finishRegistration()
-            clearKeptObjects()
+            if pendingJobCount == 0 { clearKeptObjects() }
         }
     }
 
@@ -835,8 +815,7 @@ final class JSInterpreter {
     func fastPutElement(_ base: JSValue, _ key: JSValue, _ value: JSValue) throws -> Bool? {
         guard let index = integerElementIndex(key), case .object(let object) = base, !object.isProxy
         else { return nil }
-        if object.kind == .array, index < object.elements.count {
-            object.elements[index] = value
+        if object.kind == .array, object.replaceElement(at: index, with: value) {
             return true
         }
         if object.kind == .typedArray, let view = object.typedArray, !view.isOutOfBounds, index < view.length
@@ -1941,6 +1920,7 @@ final class JSInterpreter {
 
     func makeFunction(_ node: JSFunctionNode, scope: JSScope) -> JSObject {
         var closure = scope
+        if node.bindsOwnName { node.dropUnusedOwnName(stackLimit: executionState.pointee.stackLimit) }
         if node.bindsOwnName {
             closure = makeScope(parent: scope)
             setStaticLayout(closure, node.ownNameScopeLayout())
@@ -1952,13 +1932,15 @@ final class JSInterpreter {
             prototype: functionPrototype(for: node),
             shapes: realm.shapes
         )
-        realm.register(function)
+        realm.add(function)
         if node.bindsOwnName, let name = node.name {
-            closure.bindings[name] = JSScope.Binding(
-                value: .object(function),
-                mutable: false,
-                throwsOnAssignment: false
-            )
+            node.ownNameScopeLayout().declareNames(in: closure) {
+                closure.bindings[name] = JSScope.Binding(
+                    value: .object(function),
+                    mutable: false,
+                    throwsOnAssignment: false
+                )
+            }
         }
         return function
     }
@@ -2181,7 +2163,7 @@ final class JSInterpreter {
     private func recycleFunctionScope(_ scope: JSScope, for node: JSFunctionNode) {
         if !node.usesDirectEval, !scope.registeredInRealm, scope.resources.isEmpty, node.reusableScope == nil
         {
-            resetScope(scope, reuseBindings: true)
+            scope.reset(keepingNames: true)
             node.reusableScope = scope
         } else {
             recycleScopeIfUnregistered(scope)
@@ -2191,9 +2173,7 @@ final class JSInterpreter {
     private func acquireFunctionScope(for node: JSFunctionNode, parent closure: JSScope) -> (JSScope, Bool) {
         if let pooled = node.reusableScope {
             node.reusableScope = nil
-            pooled.parent = closure
-            pooled.hasWith = closure.hasWith
-            pooled.scopeDepth = closure.scopeDepth + 1
+            pooled.enter(closure)
             return (pooled, true)
         }
         return (makeScope(parent: closure), false)
@@ -2211,12 +2191,7 @@ final class JSInterpreter {
         arg3: JSValue
     ) throws -> JSScope {
         let (scope, reused) = acquireFunctionScope(for: node, parent: closure)
-        if !reused {
-            scope.reserveBindings(
-                node.parameterIdentifiers.count + node.varIdentifiers.count
-                    + node.declarations.lexicals.count + node.declarations.functions.count
-            )
-        }
+        if !reused { node.scopeNames.begin(scope) }
         scope.isVarScope = true
         scope.varScopeRaw = Unmanaged.passUnretained(scope).toOpaque()
         setStaticLayout(scope, raw: Unmanaged.passUnretained(node).toOpaque(), dynamic: node.usesDirectEval)
@@ -2266,6 +2241,7 @@ final class JSInterpreter {
             }
         }
         instantiate(node.declarations, in: scope)
+        if !reused, !node.usesDirectEval { node.scopeNames.finish(scope) }
         return scope
     }
 
@@ -2332,12 +2308,7 @@ final class JSInterpreter {
         newTarget: JSObject?
     ) throws -> JSScope {
         let (scope, reused) = acquireFunctionScope(for: node, parent: closure)
-        if !reused {
-            scope.reserveBindings(
-                node.parameterIdentifiers.count + node.varIdentifiers.count
-                    + node.declarations.lexicals.count + node.declarations.functions.count
-            )
-        }
+        if !reused { node.scopeNames.begin(scope) }
         scope.isVarScope = true
         scope.varScopeRaw = Unmanaged.passUnretained(scope).toOpaque()
         setStaticLayout(scope, raw: Unmanaged.passUnretained(node).toOpaque(), dynamic: node.usesDirectEval)
@@ -2365,6 +2336,7 @@ final class JSInterpreter {
             }
         }
         instantiate(node.declarations, in: scope)
+        if !reused, !node.usesDirectEval { node.scopeNames.finish(scope) }
         return scope
     }
 
@@ -2382,12 +2354,7 @@ final class JSInterpreter {
             reuseScope
             ? acquireFunctionScope(for: node, parent: closure)
             : (makeScope(parent: closure), false)
-        if !reused {
-            functionScope.reserveBindings(
-                node.parameters.count + node.varNames.count + node.declarations.lexicals.count
-                    + node.declarations.functions.count + (node.usesArguments ? 1 : 0)
-            )
-        }
+        if !reused, node.formals == nil { node.scopeNames.begin(functionScope) }
         var scope = functionScope
         scope.isVarScope = true
         scope.varScopeRaw = Unmanaged.passUnretained(scope).toOpaque()
@@ -2483,7 +2450,7 @@ final class JSInterpreter {
             setStaticLayout(bodyScope, node.bodyScopeLayout())
             bodyScope.isVarScope = true
             bodyScope.varScopeRaw = Unmanaged.passUnretained(bodyScope).toOpaque()
-            bodyScope.reserveBindings(
+            bodyScope.bindings.reserveCapacity(
                 node.varNames.count + node.declarations.lexicals.count + node.declarations.functions.count
             )
             for name in node.varNames {
@@ -2495,6 +2462,7 @@ final class JSInterpreter {
             }
         }
         instantiate(node.declarations, in: bodyScope)
+        if !reused, node.formals == nil, !node.usesDirectEval { node.scopeNames.finish(functionScope) }
         return (bodyScope, functionScope)
     }
 
@@ -2502,8 +2470,8 @@ final class JSInterpreter {
 
     func instantiate(_ declarations: JSDeclarations, in scope: JSScope) {
         guard !declarations.isEmpty else { return }
-        scope.reserveBindings(
-            scope.bindingCount + declarations.lexicals.count + declarations.functions.count
+        scope.bindings.reserveCapacity(
+            scope.bindings.count + declarations.lexicals.count + declarations.functions.count
         )
         for lexical in declarations.lexicals {
             scope.setBinding(
