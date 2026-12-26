@@ -556,6 +556,8 @@ private func parseFilterInput(_ raw: String?) -> SVGFilterGraph.Input {
     switch trimmed {
     case "SourceGraphic": return .sourceGraphic
     case "SourceAlpha": return .sourceAlpha
+    case "FillPaint": return .fillPaint
+    case "StrokePaint": return .strokePaint
     default: return .named(trimmed)
     }
 }

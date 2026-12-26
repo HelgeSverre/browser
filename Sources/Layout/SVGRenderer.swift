@@ -1068,8 +1068,9 @@ struct SVGRenderer {
         offscreen.flush()
 
         let bytes = rawData.assumingMemoryBound(to: UInt8.self)
+        let userBBox = objectBoundingBox(of: node, style: style)
         let referenceBox: CGRect
-        if let userBBox = objectBoundingBox(of: node, style: style), !userBBox.isNull, !userBBox.isEmpty {
+        if let userBBox, !userBBox.isNull, !userBBox.isEmpty {
             let corners = [
                 toBufferPixel(CGPoint(x: userBBox.minX, y: userBBox.minY)),
                 toBufferPixel(CGPoint(x: userBBox.maxX, y: userBBox.minY)),
@@ -1089,6 +1090,20 @@ struct SVGRenderer {
                 height: height
             )
         }
+        let paintBounds: CGRect
+        if let userBBox, !userBBox.isNull {
+            paintBounds = userBBox
+        } else if !referenceBox.isNull, !referenceBox.isEmpty {
+            let cgRect = CGRect(
+                x: referenceBox.minX,
+                y: Double(height) - referenceBox.maxY,
+                width: referenceBox.width,
+                height: referenceBox.height
+            )
+            paintBounds = cgRect.applying(ctm.inverted())
+        } else {
+            paintBounds = .zero
+        }
         let surfaceBounds = CGRect(origin: .zero, size: CGSize(width: width, height: height))
         let images: (SVGFilterGraph.ImageRequest) -> [SIMD4<Float>]? = { request in
             filterImageLayer(
@@ -1098,6 +1113,16 @@ struct SVGRenderer {
                 height: height,
                 userOrigin: userOrigin,
                 scale: scale
+            )
+        }
+        let paint: (SVGFilterGraph.PaintSource) -> [SIMD4<Float>]? = { source in
+            filterPaintLayer(
+                source,
+                style: style,
+                paintBounds: paintBounds,
+                ctm: ctm,
+                width: width,
+                height: height
             )
         }
 
@@ -1111,7 +1136,8 @@ struct SVGRenderer {
                 referenceBox: referenceBox,
                 userOrigin: userOrigin,
                 scale: scale,
-                images: images
+                images: images,
+                paint: paint
             )
         }
         guard let filteredImage = offscreen.makeImage() else { return }
@@ -1189,6 +1215,69 @@ struct SVGRenderer {
             )
         }
         layer.flush()
+        return Self.sRGBPixels(from: layer, rawData: rawData, width: width, height: height)
+    }
+
+    /// Filter Effects 1 §9.1. Rasterizes the filtered element's `fill` or `stroke` paint
+    /// across the filter surface as premultiplied sRGB for `FillPaint` / `StrokePaint` inputs.
+    private func filterPaintLayer(
+        _ source: SVGFilterGraph.PaintSource,
+        style: ComputedStyle,
+        paintBounds: CGRect,
+        ctm: CGAffineTransform,
+        width: Int,
+        height: Int
+    ) -> [SIMD4<Float>]? {
+        guard width > 0, height > 0, width <= Int.max / 4 / height else { return nil }
+        let property = source == .fill ? "fill" : "stroke"
+        let opacity = svgOpacity(style[source == .fill ? "fill-opacity" : "stroke-opacity"])
+        guard opacity > 0 else { return nil }
+        let resolvedBrush = brush(property, style: style, bounds: paintBounds)
+        switch resolvedBrush {
+        case .none:
+            return nil
+        case .color(let color):
+            let tinted = color.multiplied(by: opacity)
+            let a = min(Float(1), max(Float(0), tinted.w))
+            let r = min(Float(1), max(Float(0), tinted.x))
+            let g = min(Float(1), max(Float(0), tinted.y))
+            let b = min(Float(1), max(Float(0), tinted.z))
+            let premul = SIMD4<Float>(r * a, g * a, b * a, a)
+            return [SIMD4<Float>](repeating: premul, count: width * height)
+        case .gradient, .pattern:
+            guard stack.hasSpace,
+                let space = CGColorSpace(name: CGColorSpace.sRGB),
+                let layer = CGContext(
+                    data: nil,
+                    width: width,
+                    height: height,
+                    bitsPerComponent: 8,
+                    bytesPerRow: width * 4,
+                    space: space,
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                ),
+                let rawData = layer.data
+            else { return nil }
+            layer.concatenate(ctm)
+            SVGRenderer(
+                context: layer,
+                resources: resources,
+                host: host,
+                fragment: fragment,
+                viewport: viewport
+            )
+            .pour(resolvedBrush, opacity: opacity)
+            layer.flush()
+            return Self.sRGBPixels(from: layer, rawData: rawData, width: width, height: height)
+        }
+    }
+
+    private static func sRGBPixels(
+        from layer: CGContext,
+        rawData: UnsafeMutableRawPointer,
+        width: Int,
+        height: Int
+    ) -> [SIMD4<Float>] {
         let bytes = rawData.assumingMemoryBound(to: UInt8.self)
         let inv255: Float = 1.0 / 255.0
         var pixels = [SIMD4<Float>](repeating: .zero, count: width * height)

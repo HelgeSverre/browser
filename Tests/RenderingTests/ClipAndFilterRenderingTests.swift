@@ -1588,4 +1588,62 @@ struct ClipAndFilterRenderingTests {
             #expect(maxChannelDifference(software, metal) == 0)
         }
     }
+
+    @Test("SVG filter FillPaint and StrokePaint inputs render with Software and Metal parity")
+    func svgFilterFillAndStrokePaintParity() throws {
+        let size = CGSize(width: 140, height: 40)
+        let html = """
+            <svg width="100" height="40" viewBox="0 0 100 40" style="position:absolute;left:0;top:0">
+              <defs>
+                <linearGradient id="FillGrad" x1="0" y1="0" x2="1" y2="0">
+                  <stop offset="0" stop-color="rgb(255,0,0)"/>
+                  <stop offset="1" stop-color="rgb(0,0,255)"/>
+                </linearGradient>
+                <filter id="FillOnly" x="0" y="0" width="100%" height="100%">
+                  <feOffset in="FillPaint" dx="0" dy="0"/>
+                </filter>
+                <filter id="StrokeOnly" x="0" y="0" width="100%" height="100%">
+                  <feOffset in="StrokePaint" dx="0" dy="0"/>
+                </filter>
+                <filter id="FillAndStroke" x="0" y="0" width="100%" height="100%">
+                  <feComposite in="FillPaint" in2="StrokePaint" operator="arithmetic" k1="0" k2="1" k3="1" k4="0"/>
+                </filter>
+              </defs>
+              <rect x="4" y="10" width="20" height="20" fill="url(#FillGrad)" filter="url(#FillOnly)"/>
+              <rect x="28" y="10" width="20" height="20" fill="none" stroke="rgb(0,255,0)" filter="url(#StrokeOnly)"/>
+              <rect x="52" y="10" width="20" height="20" fill="rgb(255,0,0)" stroke="rgb(0,0,255)" filter="url(#FillAndStroke)"/>
+              <rect x="76" y="10" width="20" height="20" fill="rgb(0,0,255)" fill-opacity="0.5" filter="url(#FillOnly)"/>
+            </svg>
+            <div id="html-target"></div>
+            """
+        let css = """
+            body { margin: 0; background: white; }
+            #html-target { position: absolute; left: 108px; top: 10px; width: 20px; height: 20px; background: red; filter: url(#FillOnly); }
+            """
+
+        func verify(_ img: CGImage) {
+            // Gradient FillPaint: left red, right blue.
+            #expect(pixel(img, x: 6, y: 20)[0] > 200 && pixel(img, x: 6, y: 20)[2] < 55)
+            #expect(pixel(img, x: 22, y: 20)[2] > 200 && pixel(img, x: 22, y: 20)[0] < 55)
+            // StrokePaint with fill="none": green.
+            #expect(pixel(img, x: 38, y: 20) == [0, 255, 0, 255])
+            // FillPaint (red) + StrokePaint (blue) = magenta.
+            #expect(pixel(img, x: 62, y: 20) == [255, 0, 255, 255])
+            // Half-opacity blue over white background -> ~(128, 128, 255, 255).
+            let halfBlue = pixel(img, x: 86, y: 20)
+            #expect(
+                abs(Int(halfBlue[0]) - 128) <= 3 && abs(Int(halfBlue[1]) - 128) <= 3 && halfBlue[2] == 255
+            )
+            // Non-SVG HTML element: FillPaint evaluates to transparent black, revealing white background.
+            #expect(pixel(img, x: 118, y: 20) == [255, 255, 255, 255])
+        }
+
+        let software = try render(html, css: css, size: size, metal: false)
+        verify(software)
+        if MTLCreateSystemDefaultDevice() != nil {
+            let metal = try render(html, css: css, size: size, metal: true)
+            verify(metal)
+            #expect(maxChannelDifference(software, metal) == 0)
+        }
+    }
 }

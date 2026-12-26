@@ -368,7 +368,16 @@ package struct SVGFilterGraph: Equatable, Sendable {
         case previous
         case sourceGraphic
         case sourceAlpha
+        case fillPaint
+        case strokePaint
         case named(String)
+    }
+
+    /// Which paint server of the filtered element (`FillPaint` / `StrokePaint`)
+    /// a filter primitive asks its host to rasterize (Filter Effects 1 §9.1).
+    package enum PaintSource: Equatable, Sendable {
+        case fill
+        case stroke
     }
 
     /// Optional primitive subregion coordinates (`x`/`y`/`width`/`height`) in `primitiveUnits`.
