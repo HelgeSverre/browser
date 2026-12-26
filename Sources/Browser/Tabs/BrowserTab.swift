@@ -469,6 +469,12 @@ final class BrowserTab: Hashable {
         addressText = current.map(shownAddress(for:)) ?? ""
     }
 
+    /// Updates the committed title of an internal page that reports its own title (such as a terminal).
+    func updateInternalTitle(_ title: String) {
+        guard let page else { return }
+        committedTitle = title.isEmpty ? page.title : title
+    }
+
     /// What the address field shows for a committed address. The start page shows an empty field.
     private func shownAddress(for url: URL) -> String {
         InternalPage(url: url) == .start ? "" : withoutAnswer(url).absoluteString

@@ -33,7 +33,7 @@ extension BrowserWindow {
             title: "Actual Size",
             action: #selector(resetPageZoom(_:)),
             key: "0",
-            isEnabled: { $0.zoomableViewport != nil }
+            isEnabled: { $0.zoomableViewport != nil || $0.selectedTerminalPage != nil }
         ),
     ]
 
@@ -43,18 +43,31 @@ extension BrowserWindow {
     }
 
     private func canZoom(by delta: Int) -> Bool {
+        if let terminal = selectedTerminalPage {
+            return terminal.canZoom(by: delta > 0 ? 1 : -1)
+        }
         guard let viewport = zoomableViewport else { return false }
         return Self.zoomRange.contains(viewport.zoom.percent + delta)
     }
 
     private func zoom(by delta: Int) {
+        if let terminal = selectedTerminalPage {
+            terminal.zoom(by: delta > 0 ? 1 : -1)
+            return
+        }
         guard let viewport = zoomableViewport, canZoom(by: delta) else { return }
         viewport.zoom = PageZoom(percent: viewport.zoom.percent + delta)
     }
 
     @objc func zoomPageIn(_ sender: Any?) { zoom(by: Self.zoomStep) }
     @objc func zoomPageOut(_ sender: Any?) { zoom(by: -Self.zoomStep) }
-    @objc func resetPageZoom(_ sender: Any?) { zoomableViewport?.zoom = PageZoom() }
+    @objc func resetPageZoom(_ sender: Any?) {
+        if let terminal = selectedTerminalPage {
+            terminal.resetZoom()
+        } else {
+            zoomableViewport?.zoom = PageZoom()
+        }
+    }
 
     func addZoomMenu(to menu: NSMenu) {
         let item = menu.addItem(withTitle: "Zoom", action: nil, keyEquivalent: "")

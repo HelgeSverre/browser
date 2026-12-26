@@ -26,14 +26,16 @@ enum InternalPage: Hashable, Sendable, CaseIterable {
 
     /// What a new tab shows.
     case start
+    case terminal
     case settings(SettingsSection)
 
     static var allCases: [InternalPage] {
-        [.start] + SettingsSection.allCases.map(InternalPage.settings)
+        [.start, .terminal] + SettingsSection.allCases.map(InternalPage.settings)
     }
 
-    /// Reads `about:start`, `about:settings` (the first section) and `about:settings/<section>`, ignoring
-    /// case. Anything else, including a query or fragment, is not an internal page.
+    /// Reads `about:start`, `about:terminal`, `about:settings` (the first section) and
+    /// `about:settings/<section>`, ignoring case. Anything else, including a query or fragment, is not an
+    /// internal page.
     ///
     /// The section is a path segment rather than a fragment because Foundation percent-encodes `#` in an
     /// `about:` URL, which would show as `%23` in the address field.
@@ -47,6 +49,8 @@ enum InternalPage: Hashable, Sendable, CaseIterable {
         switch (segments.first, segments.count) {
         case ("start", 1):
             self = .start
+        case ("terminal", 1):
+            self = .terminal
         case ("settings", 1):
             self = .settings(.appearance)
         case ("settings", 2):
@@ -60,6 +64,7 @@ enum InternalPage: Hashable, Sendable, CaseIterable {
     var url: URL {
         switch self {
         case .start: URL(string: "about:start")!
+        case .terminal: URL(string: "about:terminal")!
         case .settings(let section): URL(string: "about:settings/" + section.rawValue)!
         }
     }
@@ -68,6 +73,7 @@ enum InternalPage: Hashable, Sendable, CaseIterable {
     var title: String {
         switch self {
         case .start: "New Tab"
+        case .terminal: "Terminal"
         case .settings: "Settings"
         }
     }

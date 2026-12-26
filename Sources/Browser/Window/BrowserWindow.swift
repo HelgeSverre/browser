@@ -47,6 +47,12 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
         didSet { browser?.tabsChanged() }
     }
     var selectedTab: BrowserTab? { strip.selected.flatMap { tabs[$0] } }
+    var selectedTerminalPage: TerminalPage? {
+        selectedTab.flatMap { internalViews[$0.id] as? TerminalPage }
+    }
+    var shownTerminalPage: TerminalPage? {
+        shown.flatMap { internalViews[$0.id] as? TerminalPage }
+    }
     /// The tab whose viewport is visible. It differs from `selectedTab` only inside `present()`.
     private(set) var shown: BrowserTab?
     /// Whether the current native fullscreen transition was initiated by a
@@ -264,7 +270,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
         tabs[tab.id] = nil
         tab.host = nil
         tab.viewport.removeFromSuperview()
-        internalViews.removeValue(forKey: tab.id)?.removeFromSuperview()
+        removeInternalView(for: tab.id)
         if let removed = fileViews.removeValue(forKey: tab.id) {
             removed.cancelSearch()
             removed.removeFromSuperview()
@@ -327,11 +333,18 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
         showContent(of: tab)
     }
 
+    private func removeInternalView(for id: TabID) {
+        if let oldView = internalViews.removeValue(forKey: id) {
+            (oldView as? TerminalPage)?.close()
+            oldView.removeFromSuperview()
+        }
+    }
+
     /// Give the tab the view of its internal page or folder, or take it away for a document. A shown
     /// tab swaps what is visible; the viewport stays in the container so the next load has a real width.
     private func showContent(of tab: BrowserTab) {
         if let folder = tab.folder {
-            internalViews.removeValue(forKey: tab.id)?.removeFromSuperview()
+            removeInternalView(for: tab.id)
             if let existing = fileViews[tab.id] {
                 let previousIsLocal = existing.model.place?.isLocal
                 if existing.lastFolderGeneration != tab.folderGeneration {
@@ -369,21 +382,45 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
                 removed.cancelSearch()
                 removed.removeFromSuperview()
             }
-            internalViews.removeValue(forKey: tab.id)?.removeFromSuperview()
+            removeInternalView(for: tab.id)
             let view = InternalPageView.make(
                 page,
                 settings: profile.settings,
                 permissions: profile.permissions,
                 credentials: profile.credentials,
                 history: history,
-                adBlocker: adBlocker
-            ) {
-                [weak tab] in tab?.show($0)
-            }
+                adBlocker: adBlocker,
+                terminalRuntime: browser?.terminalRuntime ?? TerminalRuntime(),
+                show: { [weak tab] in tab?.show($0) },
+                onTitle: { [weak tab] title in tab?.updateInternalTitle(title) },
+                onOpenLink: { [weak self, weak tab] url in
+                    guard let self, let tab else { return }
+                    self.tab(
+                        tab,
+                        opensTabFor: url,
+                        from: InternalPage.terminal.url,
+                        selected: true,
+                        withOpener: false
+                    )
+                },
+                onHoverLink: { [weak self, weak tab] url in
+                    guard let self, let tab, tab === selectedTab else { return }
+                    guard let url, let area = linkStatus.pill.superview, let window else {
+                        linkStatus.withdraw()
+                        return
+                    }
+                    let pointer = area.convert(window.mouseLocationOutsideOfEventStream, from: nil)
+                    linkStatus.show(url, pointer: pointer)
+                },
+                onClose: { [weak self, weak tab] in
+                    guard let self, let tab else { return }
+                    self.close(tab)
+                }
+            )
             internalViews[tab.id] = view
             pages.add(view)
         } else {
-            internalViews.removeValue(forKey: tab.id)?.removeFromSuperview()
+            removeInternalView(for: tab.id)
             if let removed = fileViews.removeValue(forKey: tab.id) {
                 removed.cancelSearch()
                 removed.removeFromSuperview()
@@ -630,12 +667,19 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
 
     // MARK: - Window and field
 
+    func closeTerminalSessions() {
+        for case let page as TerminalPage in internalViews.values {
+            page.close()
+        }
+    }
+
     func windowWillClose(_ notification: Notification) {
         browser?.windowSession.windowWillClose(self)
         let closing = tabs.values
         tabs = [:]
         strip = TabStrip()
         shown = nil
+        closeTerminalSessions()
         internalViews = [:]
         fileViews = [:]
         settingsObservation?.cancel()
