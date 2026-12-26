@@ -4,6 +4,12 @@ public enum WebAssemblyTrap: Error, Equatable {
     case callDepthExceeded, stackOverflow, fuelExhausted, cancelled
     case integerDivideByZero, integerOverflow, invalidConversionToInteger
     case memoryOutOfBounds, tableOutOfBounds, uninitializedElement, indirectCallTypeMismatch
+    case unhandledException
+}
+
+/// Internal carrier for a thrown Wasm exception while unwinding across interpreter frames.
+struct WebAssemblyThrownException: Error {
+    let exception: WebAssemblyException
 }
 
 public enum WebAssemblyLinkError: Error, Equatable {
@@ -47,6 +53,8 @@ package final class WebAssemblyExecutionContext {
         self.limits = limits
         self.isCancelled = isCancelled
     }
+
+    var isOutermost: Bool { active == nil }
 
     func withBudget<T>(_ body: (WebAssemblyExecutionBudget) throws -> T) rethrows -> T {
         if let active { return try body(active) }

@@ -28,6 +28,15 @@ struct WebAssemblyInterpreter {
         let arity: Int
         let destination: Int
         let repeats: Bool
+        let tryTable: Int
+
+        init(height: Int, arity: Int, destination: Int, repeats: Bool, tryTable: Int = -1) {
+            self.height = height
+            self.arity = arity
+            self.destination = destination
+            self.repeats = repeats
+            self.tryTable = tryTable
+        }
     }
 
     private enum LoopAction {
@@ -171,7 +180,7 @@ struct WebAssemblyInterpreter {
             bits[sp] = UInt64(n)
         case .f64(let n):
             bits[sp] = n
-        case .v128, .function, .external, .gc, .i31, .any:
+        case .v128, .function, .external, .gc, .i31, .any, .exception:
             let sideBuffer = ensureSide()
             bits[sp] = 0
             sideBuffer[sp] = value
@@ -390,13 +399,19 @@ struct WebAssemblyInterpreter {
             case .switchInstance(let next):
                 current = next
             case .hostCall(let resume, let host):
-                try invokeHost(host)
-                current = resume
+                do {
+                    try invokeHost(host)
+                    current = resume
+                } catch let thrown as WebAssemblyThrownException {
+                    guard let resumed = try unwind(thrown.exception, from: resume) else { return }
+                    current = resumed
+                }
             case .tailHostCall(let host):
                 try invokeHost(host)
                 return
             case .cold(let resume, let opcode, let instr):
-                current = try executeCold(resume, opcode: opcode, instr: instr)
+                guard let next = try executeCold(resume, opcode: opcode, instr: instr) else { return }
+                current = next
             }
         }
     }
@@ -1262,6 +1277,35 @@ struct WebAssemblyInterpreter {
                     arity: results,
                     destination: Int(instr.a) + 1,
                     repeats: false
+                )
+                labelCount += 1
+
+            case CompiledOpcode.tryTable.rawValue:
+                if checkStackLimit {
+                    guard labelCount < maxStackValues else {
+                        try flushSteps(
+                            pc: pc,
+                            blockStart: &blockStart,
+                            hasFuel: hasFuel,
+                            fuelRemaining: &fuelRemaining,
+                            pollRemaining: &pollRemaining
+                        )
+                        throw WebAssemblyTrap.stackOverflow
+                    }
+                    if labelCount + 1 > labelCapacity {
+                        self.labelCount = labelCount
+                        growLabels(minimum: labelCount + 1)
+                        labels = self.labels
+                        labelCapacity = self.labelCapacity
+                    }
+                }
+                let table = compiled.tryTables[Int(instr.a)]
+                labels[labelCount] = Label(
+                    height: sp - Int(table.parameters),
+                    arity: Int(table.results),
+                    destination: Int(table.end) + 1,
+                    repeats: false,
+                    tryTable: Int(instr.a)
                 )
                 labelCount += 1
 
@@ -2672,6 +2716,8 @@ struct WebAssemblyInterpreter {
                 CompiledOpcode.vectorMemory.rawValue,
                 CompiledOpcode.saturatingConversion.rawValue,
                 CompiledOpcode.wideArithmetic.rawValue,
+                CompiledOpcode.throwTag.rawValue,
+                CompiledOpcode.throwRef.rawValue,
                 CompiledOpcode.cold.rawValue:
                 try flushSteps(
                     pc: pc,
@@ -3429,11 +3475,25 @@ struct WebAssemblyInterpreter {
         _ frame: Frame,
         opcode: CompiledOpcode,
         instr: CompiledInstruction
-    ) throws -> Frame {
+    ) throws -> Frame? {
         let instance = frame.instance
         let compiled = frame.compiled
 
         switch opcode {
+        case .throwTag:
+            let tag = instance.tag(instr.a)
+            var values = [WebAssemblyValue](repeating: .i32(0), count: tag.parameters.count)
+            for i in stride(from: tag.parameters.count - 1, through: 0, by: -1) {
+                values[i] = popValue(type: tag.parameters[i])
+            }
+            return try unwind(WebAssemblyException(tag: tag, values: values), from: frame)
+
+        case .throwRef:
+            guard case .exception(let exception?) = popValue(type: .nullable(.exception)) else {
+                throw WebAssemblyTrap.nullReference
+            }
+            return try unwind(exception, from: frame)
+
         case .constant:
             let expression = compiled.constants[Int(instr.a)]
             let value = try instance.evaluate(expression, budget: budget)
@@ -3527,6 +3587,123 @@ struct WebAssemblyInterpreter {
             throw WebAssemblyTrap.typeMismatch
         }
         return frame
+    }
+
+    /// Unwinds active `try_table` handlers across frames for `exception`.
+    /// Returns the resumed frame, `nil` when a catch returned from the outermost frame,
+    /// or rethrows `WebAssemblyThrownException` when uncaught.
+    private mutating func unwind(_ exception: WebAssemblyException, from current: Frame) throws -> Frame? {
+        var searchTop = labelCount
+        var k = frameCount
+        while k >= 0 {
+            let curInstance: WebAssemblyInstance
+            let curCompiled: CompiledFunction
+            let curBase: Int
+            let curLabelBase: Int
+            let curCallerStackLimit: Int
+            let curResultCount: Int
+            if k == frameCount {
+                curInstance = current.instance
+                curCompiled = current.compiled
+                curBase = current.base
+                curLabelBase = current.labelBase
+                curCallerStackLimit = current.callerStackLimit
+                curResultCount = current.resultCount
+            } else {
+                let f = fastFrames[k]
+                curInstance = f.instance.takeUnretainedValue()
+                curCompiled = f.compiled.takeUnretainedValue()
+                curBase = f.base
+                curLabelBase = f.labelBase
+                curCallerStackLimit = f.callerStackLimit
+                curResultCount = f.resultCount
+            }
+
+            if searchTop > curLabelBase {
+                for li in stride(from: searchTop - 1, through: curLabelBase, by: -1) {
+                    let tryIndex = labels[li].tryTable
+                    guard tryIndex >= 0 else { continue }
+                    for clause in curCompiled.tryTables[tryIndex].catches {
+                        let pushed: [WebAssemblyValue]
+                        switch clause.kind {
+                        case 0:
+                            guard curInstance.tag(clause.tag) === exception.tag else { continue }
+                            pushed = exception.values
+                        case 1:
+                            guard curInstance.tag(clause.tag) === exception.tag else { continue }
+                            pushed = exception.values + [.exception(exception)]
+                        case 2:
+                            pushed = []
+                        case 3:
+                            pushed = [.exception(exception)]
+                        default:
+                            continue
+                        }
+
+                        let oldSp = sp
+                        let targetIndex = li - 1 - Int(clause.labelDepth)
+                        if targetIndex >= curLabelBase {
+                            frameCount = k
+                            unpinAbove(depth: k)
+                            stackLimit =
+                                curCallerStackLimit
+                                - (curCompiled.localCount - curCompiled.referencedLocalCount)
+                            let target = labels[targetIndex]
+                            guard target.height + pushed.count <= stackLimit else {
+                                throw WebAssemblyTrap.stackOverflow
+                            }
+                            sp = target.height
+                            for value in pushed { pushValue(value) }
+                            if let sideBuffer = side, sp < oldSp {
+                                for i in sp..<oldSp { sideBuffer[i] = nil }
+                            }
+                            labelCount = target.repeats ? targetIndex + 1 : targetIndex
+                            return Frame(
+                                instance: curInstance,
+                                compiled: curCompiled,
+                                base: curBase,
+                                labelBase: curLabelBase,
+                                callerStackLimit: curCallerStackLimit,
+                                resultCount: curResultCount,
+                                pc: target.destination
+                            )
+                        }
+
+                        // Depth targets the enclosing function body itself: return caught values.
+                        stackLimit = curCallerStackLimit
+                        guard curBase + pushed.count <= stackLimit else {
+                            throw WebAssemblyTrap.stackOverflow
+                        }
+                        sp = curBase
+                        for value in pushed { pushValue(value) }
+                        if let sideBuffer = side, sp < oldSp {
+                            for i in sp..<oldSp { sideBuffer[i] = nil }
+                        }
+                        labelCount = curLabelBase
+                        if k == 0 {
+                            frameCount = 0
+                            unpinAbove(depth: 0)
+                            return nil
+                        }
+                        frameCount = k - 1
+                        unpinAbove(depth: frameCount)
+                        let caller = fastFrames[frameCount]
+                        return Frame(
+                            instance: caller.instance.takeUnretainedValue(),
+                            compiled: caller.compiled.takeUnretainedValue(),
+                            base: caller.base,
+                            labelBase: caller.labelBase,
+                            callerStackLimit: caller.callerStackLimit,
+                            resultCount: caller.resultCount,
+                            pc: caller.pc
+                        )
+                    }
+                }
+            }
+            searchTop = curLabelBase
+            k -= 1
+        }
+        throw WebAssemblyThrownException(exception: exception)
     }
 
     private mutating func runStorageWithOperands(

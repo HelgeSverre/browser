@@ -179,6 +179,7 @@ extension WebAssemblyHost {
     func scriptValue(_ value: WebAssemblyValue) throws -> JSValue {
         switch value {
         case .v128: throw JSError.type("A v128 value cannot cross the JavaScript boundary")
+        case .exception: throw JSError.type("An exnref value cannot cross the JavaScript boundary")
         case .i32(let number): return .number(Double(number))
         case .i64(let value): return .bigInt(JSBigInt(bitPattern: UInt64(bitPattern: value), signed: true))
         case .f32(let bits): return .number(Double(Float(bitPattern: bits)))

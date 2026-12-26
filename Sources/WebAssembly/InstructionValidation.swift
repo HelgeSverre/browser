@@ -9,6 +9,16 @@ extension InstructionValidator {
         case 0x03: return try open(.loop)
         case 0x04: return try open(.ifThen)
         case 0x05: return try close(isElse: true)
+        case 0x08:
+            let index = try reader.readUnsignedLEB32()
+            let type = try context.tag(index)
+            try consume(type.parameters)
+            unreachable()
+            return .throwTag(index)
+        case 0x0a:
+            try pop(.nullable(.exception))
+            unreachable()
+            return .throwRef
         case 0x0b: return try close(isElse: false)
         case 0x0c: return try branch(conditional: false)
         case 0x0d: return try branch(conditional: true)
@@ -17,6 +27,7 @@ extension InstructionValidator {
             try consume(controls[0].signature.results)
             unreachable()
             return .return
+        case 0x1f: return try openTryTable()
         case 0x10, 0x12:
             let function = try reader.readUnsignedLEB32()
             guard function < context.functions.count else { throw Failure.invalidFunction(function) }

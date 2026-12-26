@@ -199,6 +199,8 @@ public final class WebAssemblyInstance {
         return try invoke(target, arguments: arguments)
     }
 
+    func tag(_ index: UInt32) -> WebAssemblyTag { tags[Int(index)] }
+
     func invoke(
         _ function: WebAssemblyFunction,
         arguments: [WebAssemblyValue]
@@ -206,9 +208,14 @@ public final class WebAssemblyInstance {
         guard arguments.elementsEqual(function.type.parameters, by: function.accepts(_:as:)) else {
             throw WebAssemblyTrap.typeMismatch
         }
-        return try execution.withBudget { budget in
-            var interpreter = WebAssemblyInterpreter(limits: limits, budget: budget)
-            return try interpreter.run(function, arguments: arguments)
+        let isOutermost = execution.isOutermost
+        do {
+            return try execution.withBudget { budget in
+                var interpreter = WebAssemblyInterpreter(limits: limits, budget: budget)
+                return try interpreter.run(function, arguments: arguments)
+            }
+        } catch is WebAssemblyThrownException where isOutermost {
+            throw WebAssemblyTrap.unhandledException
         }
     }
 

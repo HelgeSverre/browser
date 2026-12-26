@@ -29,6 +29,7 @@ public enum WebAssemblyValidationError: Error, Sendable, Equatable {
     case invalidLocal(UInt32)
     case immutableGlobal(UInt32)
     case invalidFunction(UInt32)
+    case invalidTag(UInt32)
     case undeclaredFunction(UInt32)
     case invalidElement(UInt32)
     case invalidData(UInt32)
@@ -54,6 +55,20 @@ public struct WebAssemblyValidatedFunction: Sendable {
     let compiled: CompiledFunction
 }
 
+/// A decoded catch clause on a `try_table` instruction.
+struct TryCatchClause: Sendable, Equatable {
+    enum Kind: UInt8, Sendable, Equatable {
+        case `catch` = 0
+        case catchRef = 1
+        case catchAll = 2
+        case catchAllRef = 3
+    }
+
+    let kind: Kind
+    let tag: UInt32
+    let labelDepth: UInt32
+}
+
 /// Flat code with decoded immediates. Control targets index the matching delimiter
 /// in this body. For an if with an else, the else points to the end.
 enum WebAssemblyInstruction: Sendable, Equatable {
@@ -70,6 +85,9 @@ enum WebAssemblyInstruction: Sendable, Equatable {
     case gc(GCOperation)
     case referenceEqual, nonNull
     case branchNull(UInt32, whenNull: Bool)
+    case tryTable(parameters: UInt32, results: UInt32, end: UInt32, catches: [TryCatchClause])
+    case throwTag(UInt32)
+    case throwRef
     case callReference(tail: Bool)
     case call(UInt32, tail: Bool = false)
     case callIndirect(type: UInt32, table: UInt32, tail: Bool = false)
@@ -231,6 +249,7 @@ struct ValidationContext: Sendable {
     let globals: [WebAssemblyGlobalType]
     let memories: [WebAssemblyMemoryType]
     let elements: [WebAssemblyElementSegment]
+    let tags: [UInt32]
     let dataCount: Int?
     let declaredFunctions: Set<UInt32>
 
@@ -249,6 +268,11 @@ struct ValidationContext: Sendable {
         tables = declarations.importedTables + segments.tables
         globals = declarations.importedGlobals + segments.globals.map(\.type)
         elements = segments.elements
+        tags =
+            declarations.imports.compactMap {
+                if case .tag(let index) = $0.descriptor { return index }
+                return nil
+            } + segments.tagTypes
         dataCount = segments.dataCount.map(Int.init)
 
         for table in tables {
@@ -278,6 +302,13 @@ struct ValidationContext: Sendable {
             throw WebAssemblyBinaryError.invalidTypeIndex(index)
         }
         return types[Int(index)]
+    }
+
+    func tag(_ index: UInt32) throws -> WebAssemblyFunctionType {
+        guard index < tags.count else { throw WebAssemblyValidationError.invalidTag(index) }
+        let signature = try type(tags[Int(index)])
+        guard signature.results.isEmpty else { throw WebAssemblyValidationError.typeMismatch }
+        return signature
     }
 
     func global(_ index: UInt32) throws -> WebAssemblyGlobalType {

@@ -10,6 +10,7 @@ public enum WebAssemblyValue: Equatable {
     case gc(WebAssemblyGCObject?)
     case i31(Int32)
     case any(WebAssemblyExternalReference)
+    case exception(WebAssemblyException?)
 
     public var type: WebAssemblyValueType {
         switch self {
@@ -23,7 +24,23 @@ public enum WebAssemblyValue: Equatable {
         case .gc(let object): .nullable(object.map { .indexed($0.index) } ?? .none)
         case .any: .nullable(.any)
         case .i31: .nullable(.i31)
+        case .exception: .nullable(.exception)
         }
+    }
+}
+
+/// Runtime instance of a thrown WebAssembly exception. Identity distinguishes rethrows.
+public final class WebAssemblyException: Equatable {
+    public let tag: WebAssemblyTag
+    public let values: [WebAssemblyValue]
+
+    public init(tag: WebAssemblyTag, values: [WebAssemblyValue]) {
+        self.tag = tag
+        self.values = values
+    }
+
+    public static func == (lhs: WebAssemblyException, rhs: WebAssemblyException) -> Bool {
+        lhs === rhs
     }
 }
 

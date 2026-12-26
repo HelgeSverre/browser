@@ -6,7 +6,10 @@ struct InstructionValidator {
     typealias Failure = WebAssemblyValidationError
 
     struct Frame {
-        enum Kind { case function, block, loop, ifThen, `else` }
+        enum Kind: Equatable {
+            case function, block, loop, ifThen, `else`
+            case tryTable([TryCatchClause])
+        }
 
         let kind: Kind
         let signature: WebAssemblyFunctionType
@@ -102,6 +105,54 @@ struct InstructionValidator {
         return .nop
     }
 
+    mutating func openTryTable() throws -> Instruction {
+        guard controls.count <= budget.maximumNesting else { throw Failure.nestingLimit }
+        let type = try readBlockType()
+        let clauses: [TryCatchClause] = try reader.readVector(limits: context.limits) { reader in
+            let byte = try reader.readByte(or: .truncatedSectionContents)
+            guard let kind = TryCatchClause.Kind(rawValue: byte) else {
+                throw Failure.unsupportedInstruction(opcode: byte, offset: reader.offset - 1)
+            }
+            let tag =
+                (kind == .catch || kind == .catchRef)
+                ? try reader.readUnsignedLEB32()
+                : 0
+            let depth = try reader.readUnsignedLEB32()
+            return TryCatchClause(kind: kind, tag: tag, labelDepth: depth)
+        }
+        try charge(clauses.count)
+        // Catch clause labels resolve in the enclosing scope before pushing the try_table frame.
+        for clause in clauses {
+            let target = try label(clause.labelDepth)
+            let expected: [Value]
+            switch clause.kind {
+            case .catch:
+                expected = try context.tag(clause.tag).parameters
+            case .catchRef:
+                expected = try context.tag(clause.tag).parameters + [.ref(.exception)]
+            case .catchAll:
+                expected = []
+            case .catchAllRef:
+                expected = [.ref(.exception)]
+            }
+            guard target.count == expected.count,
+                zip(target, expected).allSatisfy({ context.definitions.accepts($0, $1) })
+            else { throw Failure.typeMismatch }
+        }
+        try consume(type.parameters)
+        controls.append(
+            Frame(
+                kind: .tryTable(clauses),
+                signature: type,
+                opening: instructions.count,
+                height: operands.count
+            )
+        )
+        if controls.count - 1 > maxLabelDepth { maxLabelDepth = controls.count - 1 }
+        try produce(type.parameters)
+        return .nop
+    }
+
     private mutating func readBlockType() throws -> WebAssemblyFunctionType {
         let first = try reader.readByte(or: .truncatedSectionContents)
         if first == 0x40 { return .init(parameters: [], results: []) }
@@ -145,6 +196,13 @@ struct InstructionValidator {
             guard type.results.elementsEqual(type.parameters, by: { context.definitions.accepts($0, $1) })
             else { throw Failure.missingElse }
         case .else: instructions[frame.opening] = .else(end: delimiter)
+        case .tryTable(let clauses):
+            instructions[frame.opening] = .tryTable(
+                parameters: p,
+                results: r,
+                end: delimiter,
+                catches: clauses
+            )
         }
         try produce(type.results)
         return .end

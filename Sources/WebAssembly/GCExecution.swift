@@ -1,7 +1,7 @@
 extension WebAssemblyValue {
     var isNull: Bool {
         switch self {
-        case .function(nil), .external(nil), .gc(nil): true
+        case .function(nil), .external(nil), .gc(nil), .exception(nil): true
         default: false
         }
     }
@@ -36,6 +36,7 @@ extension WebAssemblyValue {
             }
             return false
         case .i31: return types.subtype(.i31, ref.heapType)
+        case .exception: return types.subtype(.exception, ref.heapType)
         case .external: return ref.heapType == .external
         case .any: return ref.heapType == .any
         default: return false
