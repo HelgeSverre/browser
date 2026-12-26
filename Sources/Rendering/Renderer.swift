@@ -414,20 +414,18 @@ final class SoftwarePass {
                     // then transform the masked result about its origin.
                     let local = contentBounds.intersection(rect.applying(inverted))
                     guard !local.isEmpty, !local.isNull else { continue }
-                    let source = pixelRect(local, scale: scale).integral
-                    guard source.width > 0, source.height > 0,
-                        source.width.isFinite, source.height.isFinite,
-                        source.width <= RenderLimits.maximumDimension,
-                        source.height <= RenderLimits.maximumDimension
-                    else { continue }
-                    let layer = try rasterizeFiltered(commands, in: source, effects: effects)
+                    guard let fitted = fittedRasterScale(for: affine, localBounds: local) else { continue }
+                    let sourceScale = fitted.scale
+                    let source = fitted.source
+                    let pass = sourceScale == scale ? self : SoftwarePass(scale: sourceScale)
+                    let layer = try pass.rasterizeFiltered(commands, in: source, effects: effects)
                     let image = try layer.makeImage()
                     let coverage = try effects.mask.map {
-                        try rasterizeMask($0, in: source)
+                        try pass.rasterizeMask($0, in: source)
                     }
                     context.concatenate(affine)
                     context.clip(to: effects.clipShape)
-                    let area = pixelRect(source, scale: 1 / scale)
+                    let area = pixelRect(source, scale: 1 / sourceScale)
                     withFlippedRect(area, in: context) {
                         let target = CGRect(origin: .zero, size: area.size)
                         if let coverage { context.clip(to: target, mask: coverage) }
@@ -629,23 +627,21 @@ final class SoftwarePass {
             let contentBounds = plane.effects.covered(plane.bounds)
             let clipped = contentBounds.intersection(area.applying(inverted))
             guard !clipped.isEmpty, !clipped.isNull else { return }
-            let local = pixelRect(clipped, scale: scale).integral
-            guard local.width > 0, local.height > 0,
-                local.width.isFinite, local.height.isFinite,
-                local.width <= RenderLimits.maximumDimension,
-                local.height <= RenderLimits.maximumDimension
-            else { return }
-            let layer = try rasterizeFiltered(plane.commands, in: local, effects: plane.effects)
+            guard let fitted = fittedRasterScale(for: affine, localBounds: clipped) else { return }
+            let sourceScale = fitted.scale
+            let local = fitted.source
+            let pass = sourceScale == scale ? self : SoftwarePass(scale: sourceScale)
+            let layer = try pass.rasterizeFiltered(plane.commands, in: local, effects: plane.effects)
             let image = try layer.makeImage()
             let coverage = try plane.effects.mask.map {
-                try rasterizeMask($0, in: local)
+                try pass.rasterizeMask($0, in: local)
             }
             context.saveGState()
             defer { context.restoreGState() }
             context.setAlpha(plane.effects.opacity)
             context.concatenate(affine)
             context.clip(to: plane.effects.clipShape)
-            let localCSS = pixelRect(local, scale: 1 / scale)
+            let localCSS = pixelRect(local, scale: 1 / sourceScale)
             withFlippedRect(localCSS, in: context) {
                 let dest = CGRect(origin: .zero, size: localCSS.size)
                 if let coverage { context.clip(to: dest, mask: coverage) }
@@ -660,15 +656,21 @@ final class SoftwarePass {
             plane.transform.preimage(of: area).insetBy(dx: -2, dy: -2)
         )
         guard !localBounds.isEmpty, !localBounds.isNull else { return }
-        let source = pixelRect(localBounds, scale: scale).integral
-        guard source.width > 0, source.height > 0,
-            source.width.isFinite, source.height.isFinite,
-            source.width <= RenderLimits.maximumDimension,
-            source.height <= RenderLimits.maximumDimension
-        else { return }
-        var layer = try rasterizeFiltered(plane.commands, in: source, effects: plane.effects)
-        try applyCoverage(of: plane.effects, to: &layer, in: source)
-        let warped = try layer.warped(from: source, through: plane.transform, into: target, scale: scale)
+        guard let fitted = fittedProjectiveRasterScale(for: plane.transform, localBounds: localBounds) else {
+            return
+        }
+        let sourceScale = fitted.scale
+        let source = fitted.source
+        let pass = sourceScale == scale ? self : SoftwarePass(scale: sourceScale)
+        var layer = try pass.rasterizeFiltered(plane.commands, in: source, effects: plane.effects)
+        try pass.applyCoverage(of: plane.effects, to: &layer, in: source)
+        let warped = try layer.warped(
+            from: source,
+            through: plane.transform,
+            into: target,
+            sourceScale: sourceScale,
+            targetScale: scale
+        )
         let image = try warped.makeImage()
         context.saveGState()
         defer { context.restoreGState() }
@@ -678,6 +680,75 @@ final class SoftwarePass {
             context.interpolationQuality = .none
             context.draw(image, in: CGRect(origin: .zero, size: targetCSS.size))
         }
+    }
+
+    /// Computes a local raster scale for an affine transform so scaled text, borders,
+    /// and vectors rasterize at destination resolution without exceeding texture limits.
+    private func fittedRasterScale(
+        for affine: CGAffineTransform,
+        localBounds: CGRect
+    ) -> (scale: Double, source: CGRect)? {
+        let factor = max(hypot(affine.a, affine.b), hypot(affine.c, affine.d))
+        guard factor.isFinite, factor > 0 else { return nil }
+        return clampedRasterScale(desired: scale * max(1, factor), localBounds: localBounds)
+    }
+
+    /// Computes the peak local Jacobian scale of a projective homography across the
+    /// visible quad corners, clamped to `RenderLimits.maximumDimension`.
+    private func fittedProjectiveRasterScale(
+        for transform: Transform3D,
+        localBounds: CGRect
+    ) -> (scale: Double, source: CGRect)? {
+        let h = transform.homography
+        let corners = [
+            CGPoint(x: localBounds.minX, y: localBounds.minY),
+            CGPoint(x: localBounds.maxX, y: localBounds.minY),
+            CGPoint(x: localBounds.maxX, y: localBounds.maxY),
+            CGPoint(x: localBounds.minX, y: localBounds.maxY),
+        ]
+        var peak = 1.0
+        for corner in corners {
+            let p = SIMD3(Double(corner.x), Double(corner.y), 1.0)
+            let q = h * p
+            guard q.z > 1e-6, q.x.isFinite, q.y.isFinite, q.z.isFinite else { continue }
+            let invW2 = 1 / (q.z * q.z)
+            let dxdx = (h[0].x * q.z - q.x * h[0].z) * invW2
+            let dydx = (h[0].y * q.z - q.y * h[0].z) * invW2
+            let dxdy = (h[1].x * q.z - q.x * h[1].z) * invW2
+            let dydy = (h[1].y * q.z - q.y * h[1].z) * invW2
+            let localScale = max(hypot(dxdx, dydx), hypot(dxdy, dydy))
+            if localScale.isFinite, localScale > peak { peak = localScale }
+        }
+        return clampedRasterScale(desired: scale * peak, localBounds: localBounds)
+    }
+
+    private func clampedRasterScale(
+        desired: Double,
+        localBounds: CGRect
+    ) -> (scale: Double, source: CGRect)? {
+        guard desired.isFinite, desired > 0, scale.isFinite, scale > 0 else { return nil }
+        guard localBounds.width.isFinite, localBounds.height.isFinite,
+            localBounds.width > 0, localBounds.height > 0
+        else { return nil }
+        let maxDim = RenderLimits.maximumDimension
+        let largestExtent = max(localBounds.width, localBounds.height)
+        // Reserve 2 device pixels for floor/ceil rounding of min/max edges.
+        let maxScaleForExtent = max(0, (maxDim - 2) / largestExtent)
+        var chosen = min(desired, maxScaleForExtent)
+        if abs(chosen - scale) < 1e-4 { chosen = scale }
+        guard chosen.isFinite, chosen > 0 else { return nil }
+        var source = pixelRect(localBounds, scale: chosen).integral
+        if source.width > maxDim || source.height > maxDim {
+            let ratio = maxDim / max(source.width, source.height)
+            chosen *= ratio
+            guard chosen.isFinite, chosen > 0 else { return nil }
+            source = pixelRect(localBounds, scale: chosen).integral
+        }
+        guard source.width > 0, source.height > 0,
+            source.width.isFinite, source.height.isFinite,
+            source.width <= maxDim, source.height <= maxDim
+        else { return nil }
+        return (chosen, source)
     }
 }
 
