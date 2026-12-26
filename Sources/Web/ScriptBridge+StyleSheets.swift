@@ -20,6 +20,7 @@ struct RuleInterfaces {
     private let layerStatement: JSObject
     private let property: JSObject
     private let scope: JSObject
+    private let startingStyle: JSObject
     private let namespace: JSObject
     let fontFaceDescriptors: JSObject
     let ruleList: JSObject
@@ -105,6 +106,7 @@ struct RuleInterfaces {
                 try RuleBinding.from($0, kind: .scope).rule.scopeEnd.map(JSValue.string) ?? .null
             }
         }
+        startingStyle = context.installHostInterface("CSSStartingStyleRule", inheriting: group) { _ in }
         namespace = Self.installNamespaceRule(in: context, rule: rule)
         layerStatement = Self.installLayerStatementRule(in: context, rule: rule)
         property = Self.installPropertyRule(in: context, rule: rule)
@@ -407,6 +409,7 @@ struct RuleInterfaces {
         case .layerStatement: layerStatement
         case .property: property
         case .scope: scope
+        case .startingStyle: startingStyle
         case .namespace: namespace
         }
     }
