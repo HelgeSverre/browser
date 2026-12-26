@@ -31,12 +31,16 @@ struct SVGRenderer {
             ((Node, ComputedStyle, CGRect, Bool, CGContext, Resources) -> Void)?
         /// The resolved fill and stroke brushes of the element currently painting a marker.
         fileprivate var contextPaint: (fill: SVGBrush, stroke: SVGBrush)?
+        /// Declarative SMIL animation overrides resolved at `animationTime`.
+        fileprivate let animations: SVGAnimationState
 
         init(
             currentColor: Color,
+            animations: SVGAnimationState = .empty,
             foreignObjectPainter: ((Node, ComputedStyle, CGRect, Bool, CGContext, Resources) -> Void)? = nil
         ) {
             self.currentColor = currentColor
+            self.animations = animations
             self.foreignObjectPainter = foreignObjectPainter
         }
     }
@@ -135,6 +139,7 @@ struct SVGRenderer {
         stretches: Bool = false,
         appliesRootOpacity: Bool = false,
         allowsOverflow: Bool = false,
+        animationTime: Double = 0,
         foreignObjectPainter: ((Node, ComputedStyle, CGRect, Bool, CGContext, Resources) -> Void)? = nil
     ) -> (bitmap: CGImage, hasImages: Bool, originOffset: CGPoint)? {
         let node = fragment.root
@@ -220,7 +225,12 @@ struct SVGRenderer {
         if originOffset != .zero {
             context.translateBy(x: -originOffset.x, y: -originOffset.y)
         }
-        let resources = Resources(currentColor: currentColor, foreignObjectPainter: foreignObjectPainter)
+        let animations = SVGAnimationState(fragment: fragment, time: animationTime)
+        let resources = Resources(
+            currentColor: currentColor,
+            animations: animations,
+            foreignObjectPainter: foreignObjectPainter
+        )
         let host = context.ctm
         context.concatenate(viewportTransform)
         let renderer = SVGRenderer(
@@ -383,25 +393,33 @@ struct SVGRenderer {
     // MARK: Structure
 
     private func render(_ node: Node, style: ComputedStyle) {
-        guard stack.hasSpace, style["display"] != "none" else { return }
+        guard stack.hasSpace else { return }
+        var effectiveStyle = style
+        let animatedTransform = resources.animations.apply(
+            to: node,
+            style: &effectiveStyle,
+            currentColor: resources.currentColor
+        )
+        guard effectiveStyle["display"] != "none" else { return }
         context.saveGState()
         defer { context.restoreGState() }
-        let transform = fragment.elementTransform(of: node, style: style, viewport: viewport)
+        let baseTransform = fragment.elementTransform(of: node, style: effectiveStyle, viewport: viewport)
+        let transform = animatedTransform.resolve(against: baseTransform)
         if !transform.isIdentity { context.concatenate(transform) }
-        let filterValue = style["filter"] ?? svgAttribute(node, "filter")
-        let clipValue = style["clip-path"] ?? svgAttribute(node, "clip-path")
-        let maskValue = style["mask-image"] ?? style["mask"] ?? svgAttribute(node, "mask")
-        let blendMode = Self.cgBlendMode(from: style["mix-blend-mode"])
-        let isolated = style["isolation"]?.lowercased() == "isolate"
+        let filterValue = effectiveStyle["filter"] ?? svgAttribute(node, "filter")
+        let clipValue = effectiveStyle["clip-path"] ?? svgAttribute(node, "clip-path")
+        let maskValue = effectiveStyle["mask-image"] ?? effectiveStyle["mask"] ?? svgAttribute(node, "mask")
+        let blendMode = Self.cgBlendMode(from: effectiveStyle["mix-blend-mode"])
+        let isolated = effectiveStyle["isolation"]?.lowercased() == "isolate"
         // SVG 2 / Filter Effects / CSS Masking order:
         // element -> filter -> clip-path -> mask -> opacity + mix-blend-mode.
-        composite(svgOpacity(style["opacity"]), blendMode: blendMode, isolated: isolated) {
-            applySVGMask(maskValue, on: node, style: style) {
-                applySVGClipPath(clipValue, on: node, style: style) {
+        composite(svgOpacity(effectiveStyle["opacity"]), blendMode: blendMode, isolated: isolated) {
+            applySVGMask(maskValue, on: node, style: effectiveStyle) {
+                applySVGClipPath(clipValue, on: node, style: effectiveStyle) {
                     if let filterValue, !filterValue.isEmpty, filterValue.lowercased() != "none" {
-                        drawFiltered(node, style: style, filterValue: filterValue)
+                        drawFiltered(node, style: effectiveStyle, filterValue: filterValue)
                     } else {
-                        drawContents(of: node, style: style)
+                        drawContents(of: node, style: effectiveStyle)
                     }
                 }
             }
