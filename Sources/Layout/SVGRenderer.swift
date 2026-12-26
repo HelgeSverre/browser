@@ -393,7 +393,7 @@ struct SVGRenderer {
     // MARK: Structure
 
     private func render(_ node: Node, style: ComputedStyle) {
-        guard stack.hasSpace else { return }
+        guard stack.hasSpace, node.passesSVGConditions else { return }
         var effectiveStyle = style
         let animatedTransform = resources.animations.apply(
             to: node,
@@ -583,15 +583,16 @@ struct SVGRenderer {
             for child in element.renderedSVGChildren {
                 let tag = child.tag.lowercased()
                 let childTransform = SVGImage.transform(of: child).concatenating(transform)
-                if tag == "g" {
+                if tag == "g" || tag == "switch" {
                     let id = ObjectIdentifier(child)
                     guard resources.clips.insert(id).inserted else { continue }
                     defer { resources.clips.remove(id) }
                     collect(from: child, transform: childTransform)
                 } else if tag == "use" {
-                    guard let href = child["href"] ?? child["xlink:href"],
+                    guard let href = child.svgReference ?? child["xlink:href"],
                         let target = fragment.element(href)
-                            ?? svgFragmentElement(href, tag: nil, from: child)
+                            ?? svgFragmentElement(href, tag: nil, from: child),
+                        target.passesSVGConditions
                     else { continue }
                     let id = ObjectIdentifier(target)
                     guard resources.clips.insert(id).inserted else { continue }
@@ -601,7 +602,8 @@ struct SVGRenderer {
                     let useTransform = CGAffineTransform(translationX: dx, y: dy).concatenating(
                         childTransform
                     )
-                    if target.tag.lowercased() == "g" {
+                    let targetTag = target.tag.lowercased()
+                    if targetTag == "g" || targetTag == "switch" {
                         collect(from: target, transform: useTransform)
                     } else {
                         appendShape(target, transform: useTransform)

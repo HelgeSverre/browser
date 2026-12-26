@@ -260,11 +260,19 @@ struct SVGBounds {
         func number(_ name: String, _ axis: SVGAxis) -> Double? {
             element[name].flatMap { lengths.value($0, axis) }
         }
-        let frame = CGRect(
-            x: number("x", .horizontal) ?? 0,
-            y: number("y", .vertical) ?? 0,
+        let size = CGSize(
             width: max(0, shown?.width ?? number("width", .horizontal) ?? outer.width),
             height: max(0, shown?.height ?? number("height", .vertical) ?? outer.height)
+        )
+        let refOffset =
+            element.tag == "symbol"
+            ? symbolReferenceOffset(of: element, in: size, style: style)
+            : .zero
+        let frame = CGRect(
+            x: (number("x", .horizontal) ?? 0) - refOffset.x,
+            y: (number("y", .vertical) ?? 0) - refOffset.y,
+            width: size.width,
+            height: size.height
         )
         let resolved = NestedViewport(
             style: style,
@@ -273,6 +281,93 @@ struct SVGBounds {
             contentSize: SVGViewBox(element["viewBox"])?.size ?? frame.size
         )
         cache.viewports[ObjectIdentifier(element)] = resolved
+        return resolved
+    }
+
+    /// SVG 2 §5.5.2. Resolves `<symbol refX refY>` (lengths, percentages, or
+    /// `left|center|right`/`top|center|bottom`) in the symbol's content coordinate system
+    /// and maps that reference point into the symbol's viewport space.
+    private func symbolReferenceOffset(
+        of element: Node,
+        in viewportSize: CGSize,
+        style: ComputedStyle
+    ) -> CGPoint {
+        let rawX = svgAttribute(element, "refX")
+        let rawY = svgAttribute(element, "refY")
+        guard rawX != nil || rawY != nil else { return .zero }
+
+        let viewBox = SVGViewBox(element["viewBox"])
+        let contents =
+            viewBox.map {
+                SVGImage.viewportTransform(
+                    $0,
+                    to: viewportSize,
+                    preserveAspectRatio: element["preserveAspectRatio"]
+                )
+            } ?? .identity
+        let contentOrigin = viewBox.map { CGPoint(x: $0.x, y: $0.y) } ?? .zero
+        let contentExtent = viewBox?.size ?? viewportSize
+        let contentLengths = lengths(style, in: contentExtent)
+
+        let refX = Self.resolveSymbolReferenceCoordinate(
+            rawX,
+            axis: .horizontal,
+            origin: contentOrigin.x,
+            extent: contentExtent.width,
+            lengths: contentLengths
+        )
+        let refY = Self.resolveSymbolReferenceCoordinate(
+            rawY,
+            axis: .vertical,
+            origin: contentOrigin.y,
+            extent: contentExtent.height,
+            lengths: contentLengths
+        )
+        guard refX != nil || refY != nil else { return .zero }
+        let mapped = CGPoint(x: refX ?? 0, y: refY ?? 0).applying(contents)
+        return CGPoint(
+            x: (refX != nil && mapped.x.isFinite) ? mapped.x : 0,
+            y: (refY != nil && mapped.y.isFinite) ? mapped.y : 0
+        )
+    }
+
+    private enum SymbolRefKeyword: String, CaseIterable {
+        case left
+        case center
+        case right
+        case top
+        case bottom
+
+        init?(_ raw: String) {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard
+                let match = Self.allCases.first(where: {
+                    trimmed.caseInsensitiveCompare($0.rawValue) == .orderedSame
+                })
+            else { return nil }
+            self = match
+        }
+    }
+
+    private static func resolveSymbolReferenceCoordinate(
+        _ raw: String?,
+        axis: SVGAxis,
+        origin: Double,
+        extent: Double,
+        lengths: SVGLengthContext
+    ) -> Double? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let keyword = SymbolRefKeyword(trimmed) {
+            switch (axis, keyword) {
+            case (.horizontal, .left), (.vertical, .top): return origin
+            case (_, .center): return origin + extent / 2
+            case (.horizontal, .right), (.vertical, .bottom): return origin + extent
+            default: return nil
+            }
+        }
+        guard let resolved = lengths.value(trimmed, axis), resolved.isFinite else { return nil }
         return resolved
     }
 
@@ -472,7 +567,9 @@ struct SVGBounds {
         isRoot: Bool,
         activeMarkers: Set<ObjectIdentifier>
     ) -> CGRect? {
-        guard stack.hasSpace, !style.displayKind.isNone, svgOpacity(style["opacity"]) > 0 else {
+        guard stack.hasSpace, node.passesSVGConditions, !style.displayKind.isNone,
+            svgOpacity(style["opacity"]) > 0
+        else {
             return nil
         }
         let currentTransform: CGAffineTransform
@@ -669,7 +766,7 @@ struct SVGBounds {
 
     /// SVG stroke bounding box in the element's own user space (CSS Transforms 1 §7.2).
     private func strokeBox(of node: Node, style: ComputedStyle) -> CGRect? {
-        guard stack.hasSpace, !style.displayKind.isNone else { return nil }
+        guard stack.hasSpace, node.passesSVGConditions, !style.displayKind.isNone else { return nil }
         switch node.tag {
         case "svg", "g", "a", "switch",
             "symbol" where instance?.target === node:
@@ -714,7 +811,7 @@ struct SVGBounds {
     /// descendants in the element's own user space. Strokes and clipping do not affect it.
     /// Returns nil when nothing in the subtree is rendered.
     func box(of node: Node, style: ComputedStyle) -> CGRect? {
-        guard stack.hasSpace, !style.displayKind.isNone else { return nil }
+        guard stack.hasSpace, node.passesSVGConditions, !style.displayKind.isNone else { return nil }
         switch node.tag {
         case "svg", "g", "a", "switch",
             "symbol" where instance?.target === node:
@@ -853,21 +950,57 @@ struct SVGBounds {
 }
 
 extension Node {
-    /// SVG 2 §5.7. A `switch` element renders only the first child that passes its tests.
+    /// Non-renderable SVG descriptive, definition, and animation elements bypassed by `<switch>` selection.
+    private static let nonSwitchCandidateTags: Set<String> = [
+        "title", "desc", "metadata", "defs", "style", "script",
+        "clippath", "mask", "pattern", "marker", "symbol",
+        "lineargradient", "radialgradient", "filter",
+        "animate", "animatemotion", "animatetransform", "set", "mpath",
+    ]
+
+    /// SVG 2 §5.9.1. A `switch` element renders only the first renderable direct child
+    /// whose conditional processing attributes evaluate to true. `display` and `visibility`
+    /// do not affect `<switch>` selection.
     var renderedSVGChildren: [Node] {
-        let candidates = children.lazy.filter { $0.isElement && $0.passesSVGConditions }
-        if tag == "switch" { return candidates.first.map { $0.namespace == .svg ? [$0] : [] } ?? [] }
-        return candidates.filter { $0.namespace == .svg }
+        if tag.caseInsensitiveCompare("switch") == .orderedSame {
+            guard
+                let match = children.first(where: { child in
+                    child.isElement
+                        && child.namespace == .svg
+                        && !Self.nonSwitchCandidateTags.contains(child.tag.lowercased())
+                        && child.passesSVGConditions
+                })
+            else { return [] }
+            return [match]
+        }
+        return children.filter { $0.isElement && $0.namespace == .svg && $0.passesSVGConditions }
     }
 
-    /// SVG 2 §5.8. Whether the tests on an element let it render.
-    private var passesSVGConditions: Bool {
-        if let extensions = self["requiredExtensions"], !extensions.isEmpty { return false }
-        guard let languages = self["systemLanguage"] else { return true }
-        let preferred = Locale.preferredLanguages.map { $0.lowercased() }
-        return languages.lowercased().split(separator: ",").contains { entry in
-            let language = entry.trimmingCharacters(in: .whitespaces)
-            return preferred.contains { $0 == language || $0.hasPrefix(language + "-") }
+    /// SVG 2 §5.9. Whether `requiredExtensions` and `systemLanguage` allow this element to render.
+    var passesSVGConditions: Bool {
+        // SVG 2 §5.9.2: an absent `requiredExtensions` passes; an empty or unrecognized list fails.
+        if svgAttribute(self, "requiredExtensions") != nil { return false }
+        guard let languages = svgAttribute(self, "systemLanguage") else { return true }
+        return Self.matchesSVGSystemLanguage(languages, preferredLanguages: Locale.preferredLanguages)
+    }
+
+    /// SVG 2 §5.9.3 / RFC 4647 basic language-range matching for `systemLanguage`.
+    static func matchesSVGSystemLanguage(_ raw: String, preferredLanguages: [String]) -> Bool {
+        let preferred = preferredLanguages.compactMap { entry -> String? in
+            let normalized = entry.trimmingCharacters(in: .whitespacesAndNewlines)
+                .replacingOccurrences(of: "_", with: "-")
+                .lowercased()
+            return normalized.isEmpty ? nil : normalized
+        }
+        guard !preferred.isEmpty else { return false }
+        return raw.split(separator: ",").contains { entry in
+            let tag = entry.trimmingCharacters(in: .whitespacesAndNewlines)
+                .replacingOccurrences(of: "_", with: "-")
+                .lowercased()
+            guard !tag.isEmpty else { return false }
+            return preferred.contains { pref in
+                pref == tag || pref.hasPrefix(tag + "-") || tag.hasPrefix(pref + "-")
+            }
         }
     }
 
@@ -947,6 +1080,14 @@ extension LayoutEngine {
             !SVGViewBox.disablesRendering(fragment.root["viewBox"])
         else { return [] }
         for ancestor in node.elementAncestors {
+            if !ancestor.passesSVGConditions { return [] }
+            if let parent = ancestor.parent,
+                parent.isElement,
+                parent.tag.caseInsensitiveCompare("switch") == .orderedSame,
+                parent.renderedSVGChildren.first !== ancestor
+            {
+                return []
+            }
             if ancestor === fragment.root { break }
             if Self.nonRenderedSVGContainers.contains(ancestor.tag.lowercased()) { return [] }
         }
@@ -981,7 +1122,7 @@ extension LayoutEngine {
             inheritedPointerEvents: PointerEvents
         ) {
             let isInstancedSymbol = node.tag == "symbol" && fragment.instance?.target === node
-            guard !style.displayKind.isNone,
+            guard node.passesSVGConditions, !style.displayKind.isNone,
                 isInstancedSymbol || !Self.nonRenderedSVGContainers.contains(node.tag.lowercased())
             else { return }
             let pointerEvents =
@@ -1058,7 +1199,19 @@ extension LayoutEngine {
                     )
                 }
             case "symbol" where fragment.instance?.target === node:
+                if SVGViewBox.disablesRendering(node["viewBox"]) { return }
                 let nested = fragment.viewport(of: node, style: style, in: outerViewport)
+                guard nested.frame.width > 0, nested.frame.height > 0 else { return }
+                let frameTransform = ownTransform.concatenating(parentTransform)
+                let overflow =
+                    style["overflow-x"].map { OverflowMode($0, default: .hidden) }
+                    ?? OverflowMode(node["overflow"] ?? "hidden", default: .hidden)
+                if overflow != .visible && overflow != .auto,
+                    abs(frameTransform.a * frameTransform.d - frameTransform.b * frameTransform.c) > 1e-12
+                {
+                    let local = svgPoint.applying(frameTransform.inverted())
+                    if !nested.frame.contains(local) { return }
+                }
                 let symbolTransform = fragment.contentTransform(of: node, in: nested)
                     .concatenating(ownTransform)
                     .concatenating(parentTransform)
@@ -1411,16 +1564,19 @@ extension LayoutEngine {
                 )
                 let childTransform = childOwn.concatenating(transform)
                 guard childTransform.isFinite else { continue }
-                if child.tag.caseInsensitiveCompare("g") == .orderedSame {
+                if child.tag.caseInsensitiveCompare("g") == .orderedSame
+                    || child.tag.caseInsensitiveCompare("switch") == .orderedSame
+                {
                     let id = ObjectIdentifier(child)
                     guard activeClips.insert(id).inserted else { continue }
                     let hit = containsInChildren(of: child, transform: childTransform)
                     activeClips.remove(id)
                     if hit { return true }
                 } else if child.tag.caseInsensitiveCompare("use") == .orderedSame {
-                    guard let href = child["href"] ?? child["xlink:href"],
+                    guard let href = child.svgReference ?? child["xlink:href"],
                         let target = fragment.element(href)
-                            ?? svgFragmentElement(href, tag: nil, from: child)
+                            ?? svgFragmentElement(href, tag: nil, from: child),
+                        target.passesSVGConditions
                     else { continue }
                     let id = ObjectIdentifier(target)
                     guard activeClips.insert(id).inserted else { continue }
@@ -1438,7 +1594,9 @@ extension LayoutEngine {
                     let hit: Bool
                     if !useTransform.isFinite {
                         hit = false
-                    } else if target.tag.caseInsensitiveCompare("g") == .orderedSame {
+                    } else if target.tag.caseInsensitiveCompare("g") == .orderedSame
+                        || target.tag.caseInsensitiveCompare("switch") == .orderedSame
+                    {
                         hit = containsInChildren(of: target, transform: useTransform)
                     } else {
                         hit = containsInShape(target, transform: useTransform)

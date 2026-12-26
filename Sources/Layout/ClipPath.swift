@@ -151,7 +151,7 @@ extension Box {
         }
 
         func collectElement(_ element: Node, transform: CGAffineTransform) {
-            guard !svgClipChildIsHidden(element) else { return }
+            guard element.passesSVGConditions, !svgClipChildIsHidden(element) else { return }
             let tag = SVGClipChildTag(element.tag)
             switch tag {
             case .group, .switchContainer:
@@ -160,7 +160,7 @@ extension Box {
                 defer { visitedElements.remove(id) }
                 collectChildren(of: element, transform: transform)
             case .use:
-                guard let href = element["href"] ?? element["xlink:href"],
+                guard let href = element.svgReference ?? element["xlink:href"],
                     let target = svgFragmentElement(href, tag: nil, from: element)
                 else { return }
                 let id = ObjectIdentifier(target)
