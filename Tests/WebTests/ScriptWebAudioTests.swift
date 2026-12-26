@@ -1127,6 +1127,120 @@ struct ScriptWebAudioTests {
         #expect(smallerSource.handlerCount == 0)
         #expect(largerSource.handlerCount == 0)
     }
+
+    @Test func periodicWaveValidatesInputsAndSynthesizesNormalizedAndUnnormalizedWaveforms() async throws {
+        let title = try await run(
+            """
+            function errName(fn) {
+              try { fn(); return "none"; } catch (e) { return e.name; }
+            }
+
+            // 1. Validation & constructor/factory edge cases.
+            const sampleRate = 48000;
+            const probe = new OfflineAudioContext(1, 128, sampleRate);
+            const validation = [
+              typeof PeriodicWave === "function",
+              PeriodicWave.length === 1,
+              BaseAudioContext.prototype.createPeriodicWave.length === 2,
+              OscillatorNode.prototype.setPeriodicWave.length === 1,
+              new PeriodicWave(probe) instanceof PeriodicWave,
+              probe.createPeriodicWave([0, 1], [0, 0]) instanceof PeriodicWave,
+              errName(() => PeriodicWave(probe)) === "TypeError",
+              errName(() => new PeriodicWave({})) === "TypeError",
+              errName(() => new PeriodicWave(probe, { real: [0] })) === "IndexSizeError",
+              errName(() => new PeriodicWave(probe, { imag: [0] })) === "IndexSizeError",
+              errName(() => new PeriodicWave(probe, { real: [0, 1], imag: [0, 1, 2] })) === "IndexSizeError",
+              errName(() => probe.createPeriodicWave([0], [0])) === "IndexSizeError",
+              errName(() => probe.createPeriodicWave([0, 1], [0, 1, 2])) === "IndexSizeError",
+              errName(() => probe.createPeriodicWave([0, NaN], [0, 0])) === "TypeError",
+              errName(() => new OscillatorNode(probe, { type: "custom" })) === "InvalidStateError",
+              errName(() => new OscillatorNode(probe, { periodicWave: null })) === "TypeError",
+              errName(() => new OscillatorNode(probe, { periodicWave: {} })) === "TypeError",
+              errName(() => probe.createOscillator().setPeriodicWave({})) === "TypeError",
+            ];
+
+            // 2. Cosine wave with DC offset ignored + normalization vs disableNormalization.
+            async function renderWave(wave, frequency, useConstructorOption) {
+              const ctx = new OfflineAudioContext(1, 128, sampleRate);
+              const osc = useConstructorOption
+                ? new OscillatorNode(ctx, { type: "square", frequency, periodicWave: wave })
+                : (() => {
+                    const o = ctx.createOscillator();
+                    o.frequency.value = frequency;
+                    o.setPeriodicWave(wave);
+                    return o;
+                  })();
+              const typeBefore = osc.type;
+              const setCustomErr = errName(() => { osc.type = "custom"; });
+              osc.connect(ctx.destination);
+              osc.start(0);
+              const buf = await ctx.startRendering();
+              return { samples: buf.getChannelData(0), typeBefore, setCustomErr };
+            }
+
+            // f = 1500 Hz at 48000 Hz => exact 32 samples per cycle.
+            const f = 1500;
+            // Normalized: real = [5, 2], imag = [9, 0] -> DC ignored, normalized peak = 1 => cos(2*pi*k/32).
+            const normWave = probe.createPeriodicWave(new Float32Array([5, 2]), new Float32Array([9, 0]));
+            const norm = await renderWave(normWave, f, false);
+
+            // Unnormalized: disableNormalization: true => 2 * cos(2*pi*k/32).
+            const unnormWave = new PeriodicWave(probe, { real: [5, 2], disableNormalization: true });
+            const unnorm = await renderWave(unnormWave, f, true);
+
+            // Default PeriodicWave (no real/imag) => sin(2*pi*k/32).
+            const defaultWave = new PeriodicWave(probe);
+            const defSin = await renderWave(defaultWave, f, false);
+
+            // Band-limiting: only 2nd harmonic at f = 15000 Hz => 30000 Hz > Nyquist (24000 Hz) => silent.
+            const highHarmonicWave = probe.createPeriodicWave([0, 0, 1], [0, 0, 0]);
+            const bandLimited = await renderWave(highHarmonicWave, 15000, false);
+
+            // Switching from custom back to built-in updates type.
+            const oscSwitch = new OscillatorNode(probe, { periodicWave: normWave });
+            const switchChecks = [oscSwitch.type === "custom"];
+            oscSwitch.type = "triangle";
+            switchChecks.push(oscSwitch.type === "triangle");
+
+            function maxDiff(samples, expectedFn) {
+              let worst = 0;
+              for (let k = 0; k < samples.length; k++) {
+                const d = Math.abs(samples[k] - expectedFn(k));
+                if (d > worst) worst = d;
+              }
+              return worst;
+            }
+
+            const normErr = maxDiff(norm.samples, k => Math.cos(2 * Math.PI * k / 32));
+            const unnormErr = maxDiff(unnorm.samples, k => 2 * Math.cos(2 * Math.PI * k / 32));
+            const defSinErr = maxDiff(defSin.samples, k => Math.sin(2 * Math.PI * k / 32));
+            const bandLimitedMax = maxDiff(bandLimited.samples, () => 0);
+
+            document.title = [
+              validation.every(Boolean),
+              norm.typeBefore === "custom",
+              norm.setCustomErr === "InvalidStateError",
+              unnorm.typeBefore === "custom",
+              normErr < 1e-3,
+              unnormErr < 2e-3,
+              defSinErr < 1e-3,
+              bandLimitedMax === 0,
+              switchChecks.every(Boolean),
+            ].every(Boolean) ? "ok" : JSON.stringify({
+              validation,
+              normType: norm.typeBefore,
+              setCustomErr: norm.setCustomErr,
+              unnormType: unnorm.typeBefore,
+              normErr,
+              unnormErr,
+              defSinErr,
+              bandLimitedMax,
+              switchChecks,
+            });
+            """
+        )
+        #expect(title == "ok")
+    }
 }
 
 private final class TestAudioFrameSource: ScriptMediaRawFrameSource, @unchecked Sendable {

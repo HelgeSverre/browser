@@ -190,6 +190,32 @@ final class ScriptWebAudioTasks: ScriptMediaRequestQueue {
     }
 }
 
+/// Script-visible `PeriodicWave` wrapper holding an immutable `AudioPeriodicWave`.
+final class ScriptPeriodicWave {
+    let wave: AudioPeriodicWave
+
+    init(real: [Float], imag: [Float], disableNormalization: Bool) throws {
+        guard real.count == imag.count else {
+            throw JSHostException("IndexSizeError", "The real and imag arrays must have the same length")
+        }
+        guard real.count >= 2 else {
+            throw JSHostException("IndexSizeError", "PeriodicWave requires at least 2 coefficients")
+        }
+        self.wave = AudioPeriodicWave(
+            real: real,
+            imag: imag,
+            disableNormalization: disableNormalization
+        )
+    }
+
+    static func require(_ value: JSValue) throws -> ScriptPeriodicWave {
+        guard case .object(let object) = value, let wave = object.hostState as? ScriptPeriodicWave else {
+            throw JSError.type("Expected a PeriodicWave")
+        }
+        return wave
+    }
+}
+
 /// Web Audio bindings for one realm. Speaker output is not implemented: a
 /// running AudioContext renders silently unless a MediaStream carries it.
 final class ScriptWebAudio {
@@ -198,6 +224,7 @@ final class ScriptWebAudio {
     private weak var events: EventInterfaces?
     private let tasks: ScriptWebAudioTasks
     private let bufferPrototype: JSObject
+    private let periodicWavePrototype: JSObject
     private let completionPrototype: JSObject
     private let destinationPrototype: JSObject
     private let nodes: ScriptAudioNodes
@@ -217,6 +244,7 @@ final class ScriptWebAudio {
         events = bridge.events
         tasks = bridge.webAudio
         bufferPrototype = Self.installBuffer(in: bridge.context)
+        periodicWavePrototype = Self.installPeriodicWave(in: bridge.context)
         completionPrototype = Self.installCompletionEvent(in: bridge.context, events: bridge.events)
         nodes = ScriptAudioNodes(in: bridge)
         destinationPrototype = nodes.destinationPrototype
@@ -280,6 +308,46 @@ final class ScriptWebAudio {
     private func wrap(_ buffer: ScriptAudioBuffer, in context: JSContext) -> JSObject {
         let object = context.makeHostObject(prototype: bufferPrototype)
         object.hostState = buffer
+        return object
+    }
+
+    private static func installPeriodicWave(in context: JSContext) -> JSObject {
+        let interface = context.installHostInterface("PeriodicWave", length: 1) {
+            [weak context] object, arguments in
+            guard let context else { throw JSError.host("PeriodicWave realm closed") }
+            _ = try Self.require(try arguments.required(0))
+            let options = try ScriptAudioOptions(arguments.optional(1), in: context)
+            let disableNormalization = try options.member("disableNormalization")?.isTruthy ?? false
+            let rawReal = try options.member("real").map { try context.iterate($0).map(context.audioFloat) }
+            let rawImag = try options.member("imag").map { try context.iterate($0).map(context.audioFloat) }
+            let real: [Float]
+            let imag: [Float]
+            switch (rawReal, rawImag) {
+            case (nil, nil):
+                real = [0, 0]
+                imag = [0, 1]
+            case (let r?, nil):
+                real = r
+                imag = [Float](repeating: 0, count: r.count)
+            case (nil, let i?):
+                real = [Float](repeating: 0, count: i.count)
+                imag = i
+            case (let r?, let i?):
+                real = r
+                imag = i
+            }
+            object.hostState = try ScriptPeriodicWave(
+                real: real,
+                imag: imag,
+                disableNormalization: disableNormalization
+            )
+        }
+        return interface.prototype
+    }
+
+    private func wrap(_ wave: ScriptPeriodicWave, in context: JSContext) -> JSObject {
+        let object = context.makeHostObject(prototype: periodicWavePrototype)
+        object.hostState = wave
         return object
     }
 
@@ -365,6 +433,21 @@ final class ScriptWebAudio {
                     sampleRate: sampleRate
                 )
                 return .object(wrap(buffer, in: context))
+            }
+            interface.method("createPeriodicWave", length: 2) { [self] receiver, arguments in
+                _ = try Self.require(receiver)
+                let context = try context()
+                let real = try context.iterate(try arguments.required(0)).map(context.audioFloat)
+                let imag = try context.iterate(try arguments.required(1)).map(context.audioFloat)
+                let constraints = try ScriptAudioOptions(arguments.optional(2), in: context)
+                let disableNormalization =
+                    try constraints.member("disableNormalization")?.isTruthy ?? false
+                let wave = try ScriptPeriodicWave(
+                    real: real,
+                    imag: imag,
+                    disableNormalization: disableNormalization
+                )
+                return .object(wrap(wave, in: context))
             }
             interface.method("decodeAudioData", length: 1) { [self] receiver, arguments in
                 try promise { context, promise in

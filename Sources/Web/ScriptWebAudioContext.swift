@@ -73,6 +73,10 @@ final class ScriptWebAudioOscillator: ScriptAudioNode, @unchecked Sendable {
         )
     }
 
+    func setPeriodicWave(_ wave: AudioPeriodicWave) {
+        graph.withGraph { $0.setWaveform(.custom(wave), of: id) }
+    }
+
     func start(at time: Double = 0) throws {
         try graph.withGraph { graph in
             guard !graph.isStarted(id) else {
