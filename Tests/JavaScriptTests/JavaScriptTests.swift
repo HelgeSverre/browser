@@ -748,20 +748,52 @@ struct JavaScriptTests {
         #expect(try evaluate(source, stackSize: 2 * 1024 * 1024) == "7,7,7,7")
     }
 
-    private func evaluate(_ source: String, stackSize: Int) throws -> String {
-        let result = Mutex<Result<String, Error>?>(nil)
-        let done = DispatchSemaphore(value: 0)
-        let thread = Thread {
-            defer { done.signal() }
-            let context = JSContext()
-            context.enableSourceTracking()
-            let evaluation = Result { try context.evaluate(source, sourceName: "nested.js").description }
-            result.withLock { $0 = evaluation }
+    @Test("a function runs on a small stack whatever nesting the parser has accepted")
+    func nestedExpressionsOnSmallStack() throws {
+        func nest(_ open: String, _ inner: String, _ close: String) -> String {
+            String(repeating: open, count: 250) + inner + String(repeating: close, count: 250)
         }
-        thread.stackSize = stackSize
-        thread.start()
-        try #require(done.wait(timeout: .now() + 5) == .success)
-        return try result.withLock { try #require($0).get() }
+        let definitions = """
+            const id = value => value, x = 2;
+            var results = [
+                () => { let n = 0; for (let l = \(nest("[", "x", "]")); Array.isArray(l); l = l[0]) n++; return n; },
+                () => \(nest("id(", "x", ")")),
+                () => \(nest("1 + x * (", "1", ")")) > 2 ** 250,
+                () => \(nest("x ? (", "9", ") : 0")),
+            ];
+            """
+        let calls = "results.map(result => result()).join()"
+        #expect(try evaluate(definitions, calls, stackSizes: 16 << 20, 512 << 10) == "250,2,true,9")
+    }
+
+    private func evaluate(_ source: String, stackSize: Int) throws -> String {
+        try evaluate(source, stackSizes: stackSize)
+    }
+
+    /// Evaluates each source on a thread with a stack of its own size, one after the other in one context.
+    private func evaluate(_ sources: String..., stackSizes: Int...) throws -> String {
+        nonisolated(unsafe) var context: JSContext?
+        var last = ""
+        for (source, stackSize) in zip(sources, stackSizes) {
+            let result = Mutex<Result<String, Error>?>(nil)
+            let done = DispatchSemaphore(value: 0)
+            let thread = Thread {
+                defer { done.signal() }
+                if context == nil {
+                    context = JSContext()
+                    context?.enableSourceTracking()
+                }
+                let evaluation = Result {
+                    try context?.evaluate(source, sourceName: "nested.js").description ?? ""
+                }
+                result.withLock { $0 = evaluation }
+            }
+            thread.stackSize = stackSize
+            thread.start()
+            try #require(done.wait(timeout: .now() + 5) == .success)
+            last = try result.withLock { try #require($0).get() }
+        }
+        return last
     }
 
     @Test("ordinary scripts and jobs have no implicit host quotas")

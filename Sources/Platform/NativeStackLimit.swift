@@ -17,3 +17,38 @@ package struct NativeStackLimit {
         return _withUnprotectedUnsafePointer(to: &marker) { UInt(bitPattern: $0) > lowerBound }
     }
 }
+
+/// Runs `body` on a thread of its own with a stack of `size` bytes, while the calling thread waits. Returns
+/// nil if the system has no such thread.
+///
+/// The body can use what belongs to the caller, because only one of the two threads runs at a time.
+package func withNativeStack<Value>(of size: Int, _ body: () -> Value) -> Value? {
+    var attributes = pthread_attr_t()
+    guard pthread_attr_init(&attributes) == 0 else { return nil }
+    defer { pthread_attr_destroy(&attributes) }
+    guard pthread_attr_setstacksize(&attributes, size) == 0 else { return nil }
+    pthread_attr_set_qos_class_np(&attributes, qos_class_self(), 0)
+    var value: Value?
+    let run = { value = body() }
+    withoutActuallyEscaping(run) { run in
+        let call = Unmanaged.passRetained(NativeCall(run))
+        var thread: pthread_t?
+        let status = pthread_create(
+            &thread,
+            &attributes,
+            { raw in
+                Unmanaged<NativeCall>.fromOpaque(raw).takeUnretainedValue().run()
+                return nil
+            },
+            call.toOpaque()
+        )
+        if status == 0, let thread { pthread_join(thread, nil) }
+        call.release()
+    }
+    return value
+}
+
+private final class NativeCall {
+    let run: () -> Void
+    init(_ run: @escaping () -> Void) { self.run = run }
+}

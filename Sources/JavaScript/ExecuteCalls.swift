@@ -1,3 +1,5 @@
+import Platform
+
 /// How functions that run as bytecode are entered and left.
 ///
 /// A call has a window of registers that hold the function, the receiver and the arguments. The registers of
@@ -967,17 +969,33 @@ extension JSInterpreter {
     @inline(never)
     private func compile(_ node: JSFunctionNode) throws -> JSBytecode? {
         do {
-            node.compiled = try JSBytecodeCompiler.compile(
-                node,
-                stackLimit: executionState.pointee.stackLimit
-            )
+            do {
+                node.compiled = try JSBytecodeCompiler.compile(
+                    node,
+                    stackLimit: executionState.pointee.stackLimit
+                )
+            } catch JSBytecodeCompiler.Failure.stackExhausted {
+                node.compiled = try compileWithLargeStack(node)
+            }
         } catch JSBytecodeCompiler.Failure.unsupported(let reason) {
             node.evaluatorReason = reason
         } catch {
-            // A call with more room on the stack can compile the function.
             throw JSError.range("native stack nesting is too deep")
         }
         return node.compiled
+    }
+
+    /// Compiles a function whose nesting needs more room than the stack of this thread has left. The code
+    /// itself needs none, because its values are in registers.
+    private func compileWithLargeStack(_ node: JSFunctionNode) throws -> JSBytecode {
+        // The parser accepts less nesting than this has room for on any thread that runs scripts. The
+        // system provides only the pages in use.
+        let size = 64 * 1024 * 1024
+        let result = withNativeStack(of: size) {
+            Result { try JSBytecodeCompiler.compile(node, stackLimit: NativeStackLimit()) }
+        }
+        guard let result else { throw JSBytecodeCompiler.Failure.stackExhausted }
+        return try result.get()
     }
 }
 
