@@ -44,6 +44,28 @@ package struct FontRequest: Hashable {
         )
     }
 
+    /// Returns a copy with `font-variant-alternates` resolved against `table` for `family`.
+    func resolvingAlternates(
+        for family: String,
+        using table: CSSFontFeatureValues
+    ) -> FontRequest {
+        guard let details, !details.alternates.isEmpty else { return self }
+        var copy = self
+        let resolved = details.resolvingAlternates(for: family, using: table)
+        copy.details = resolved == FontDetails() ? nil : resolved
+        return copy
+    }
+
+    /// Returns a copy with unresolved functional `font-variant-alternates` cleared.
+    func clearingAlternates() -> FontRequest {
+        guard let details, !details.alternates.isEmpty else { return self }
+        var copy = self
+        var cleared = details
+        cleared.alternates = []
+        copy.details = cleared == FontDetails() ? nil : cleared
+        return copy
+    }
+
     static func cjkLanguageBucket(_ raw: String?) -> String? {
         guard let raw else { return nil }
         let parts =
@@ -75,6 +97,8 @@ package struct FontDetails: Hashable {
     var renderingDefaults: [CSSFontSetting] = []
     /// The features of `font-kerning` and the other `font-variant` longhands.
     var variants: [CSSFontSetting] = []
+    /// Functional `font-variant-alternates` entries awaiting resolution for a matched font family.
+    var alternates: [CSSFontVariantAlternate] = []
     /// The entries of `font-feature-settings`, which override the other features.
     var features: [CSSFontSetting] = []
     var variations: [CSSFontSetting] = []
@@ -124,6 +148,14 @@ package struct FontDetails: Hashable {
                 }
             case "font-variant-ligatures" where value == "none":
                 variants += Self.ligatures.map { CSSFontSetting(tag: $0, value: 0) }
+            case "font-variant-alternates":
+                for alternate in CSSFontVariantAlternate.parseList(value) ?? [] {
+                    if alternate == .historicalForms {
+                        variants.append(CSSFontSetting(tag: "hist", value: 1))
+                    } else {
+                        alternates.append(alternate)
+                    }
+                }
             default:
                 for keyword in value.split(separator: " ") {
                     let isOff = keyword.hasPrefix("no-")
@@ -132,6 +164,20 @@ package struct FontDetails: Hashable {
                 }
             }
         }
+    }
+
+    /// Resolves functional `font-variant-alternates` entries against `@font-feature-values`
+    /// for `family`, appending concrete OpenType settings to `variants` and clearing `alternates`
+    /// so process-global caches (`SystemFontCache`) stay keyed by resolved settings.
+    package func resolvingAlternates(
+        for family: String,
+        using table: CSSFontFeatureValues
+    ) -> FontDetails {
+        guard !alternates.isEmpty else { return self }
+        var copy = self
+        copy.variants += table.settings(for: alternates, family: family)
+        copy.alternates = []
+        return copy
     }
 
     private static let ligatures = ["liga", "clig", "dlig", "hlig", "calt"]

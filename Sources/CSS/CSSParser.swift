@@ -440,6 +440,11 @@ final class CSSParser {
             if let face = FontFaceRule(body: String(body), media: media) {
                 parsed.fontFaces.append(face)
             }
+        } else if keyword == "@font-",
+            prelude.count > "@font-feature-values".count,
+            let value = CSSFontFeatureValuesRuleValue.parse(prelude: prelude, body: String(body))
+        {
+            parsed.fontFeatureValues.append(FontFeatureValuesRule(value: value, media: media))
         } else if keyword == "@count",
             let rule = CounterStyleRule.parse(prelude: prelude, body: body, media: media)
         {

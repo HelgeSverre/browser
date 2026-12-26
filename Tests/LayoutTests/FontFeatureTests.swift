@@ -316,4 +316,115 @@ struct FontFeatureTests {
         #expect(run("HelveticaNeue-Light", weight: 700).name == "HelveticaNeue-Bold")
         #expect(run("Arial-BoldMT", style: .italic).name == "Arial-ItalicMT")
     }
+
+    @Test("font-variant-alternates resolves @font-feature-values per family without leaking across FontBooks")
+    func fontVariantAlternatesResolution() throws {
+        func openTypeFeatures(of font: CTFont) -> [String: Int] {
+            let entries =
+                CTFontCopyAttribute(font, kCTFontFeatureSettingsAttribute)
+                as? [[CFString: Any]] ?? []
+            var result: [String: Int] = [:]
+            for entry in entries {
+                if let tag = entry[kCTFontOpenTypeFeatureTag] as? String,
+                    let value = entry[kCTFontOpenTypeFeatureValue] as? Int
+                {
+                    result[tag] = value
+                }
+            }
+            return result
+        }
+
+        let sheet = StyleSheet(
+            """
+            @font-feature-values "Avenir Next" {
+              @stylistic { alt: 2; }
+              @styleset { set: 1 3; }
+              @character-variant { cv: 5 2; }
+              @swash { curl: 4; }
+              @ornaments { leaf: 2; }
+              @annotation { box: 7; }
+            }
+            @media (min-width: 500px) {
+              @font-feature-values "Avenir Next" {
+                @ornaments { leaf: 5; }
+              }
+            }
+            p {
+              font-family: "Avenir Next";
+              font-variant-alternates: stylistic(alt) historical-forms styleset(set) character-variant(cv) swash(curl) ornaments(leaf) annotation(box);
+            }
+            .override {
+              font-feature-settings: 'salt' 0, 'swsh' 0;
+            }
+            """,
+            viewportWidth: 320
+        )
+        let style = sheet.style(for: Node(tag: "p"))
+        let details = try #require(FontDetails(style: style))
+        #expect(
+            StyledFont.resolvedFeatures(
+                details: details.resolvingAlternates(for: "Avenir Next", using: sheet.fontFeatureValues)
+            ) == [
+                "hist": 1, "salt": 2, "ss01": 1, "ss03": 1, "cv05": 2,
+                "swsh": 4, "cswh": 4, "ornm": 2, "nalt": 7,
+            ]
+        )
+        #expect(
+            StyledFont.resolvedFeatures(
+                details: details.resolvingAlternates(for: "Other", using: sheet.fontFeatureValues)
+            ) == ["hist": 1]
+        )
+
+        let overrideStyle = sheet.style(for: Node(tag: "p", attributes: ["class": "override"]))
+        let overrideDetails = try #require(FontDetails(style: overrideStyle))
+        let overridden = StyledFont.resolvedFeatures(
+            details: overrideDetails.resolvingAlternates(
+                for: "Avenir Next",
+                using: sheet.fontFeatureValues
+            )
+        )
+        #expect(overridden["salt"] == 0 && overridden["swsh"] == 0 && overridden["cswh"] == 4)
+
+        // Separate FontBooks sharing the global SystemFontCache must resolve independently.
+        // Avenir Next exposes OpenType `ornm`, so CoreText retains the attached tag and value.
+        let otherSheet = StyleSheet(
+            "@font-feature-values \"Avenir Next\" { @ornaments { leaf: 8; } }",
+            viewportWidth: 320
+        )
+        let request = FontRequest(style: style, size: 16)
+        let firstFont = FontBook(fonts: [:], featureValues: sheet.fontFeatureValues)
+            .cascade(for: request).primary
+        let secondFont = FontBook(fonts: [:], featureValues: otherSheet.fontFeatureValues)
+            .cascade(for: request).primary
+        #expect(openTypeFeatures(of: firstFont)["ornm"] == 2)
+        #expect(openTypeFeatures(of: secondFont)["ornm"] == 8)
+        #expect(openTypeFeatures(of: secondFont)["ss01"] == nil)
+
+        // Crossing a @media boundary in LayoutEngine.resize refreshes active @font-feature-values.
+        let engine = LayoutEngine(
+            HTMLParser.parse("<p>Abc</p>"),
+            css: """
+                @font-feature-values "Avenir Next" { @ornaments { leaf: 2; } }
+                @media (min-width: 500px) {
+                  @font-feature-values "Avenir Next" { @ornaments { leaf: 5; } }
+                }
+                p { font: 16px "Avenir Next"; font-variant-alternates: ornaments(leaf); }
+                """,
+            viewport: CGSize(width: 320, height: 200),
+            images: [:],
+            fonts: [:]
+        )
+        func firstRunFeatures(_ layout: LayoutEngine) throws -> [String: Int] {
+            let font = try #require(
+                layout.paint(scroll: 0).displayList.commands.compactMap { command -> CTFont? in
+                    guard case .text(_, let font, _, _, _) = command else { return nil }
+                    return font
+                }.first
+            )
+            return openTypeFeatures(of: font)
+        }
+        #expect(try firstRunFeatures(engine)["ornm"] == 2)
+        engine.resize(to: CGSize(width: 600, height: 200))
+        #expect(try firstRunFeatures(engine)["ornm"] == 5)
+    }
 }

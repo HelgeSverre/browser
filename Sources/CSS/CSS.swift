@@ -19,6 +19,8 @@ public struct StyleSheet: Sendable {
     package private(set) var hasContainerQueries: Bool = false
     package private(set) var hasStartingStyle: Bool = false
     package let fontFaces: [FontFaceRule]
+    private let fontFeatureValuesRules: [FontFeatureValuesRule]
+    package private(set) var fontFeatureValues: CSSFontFeatureValues
     private let counterStyleRules: [CounterStyleRule]
     package private(set) var counterStyles: [String: CounterStyle]
     private var layerDeclarations: [LayerRegistry.Declaration] = []
@@ -127,6 +129,11 @@ public struct StyleSheet: Sendable {
             height: height,
             layerRanks: updated.layerRanks
         )
+        updated.fontFeatureValues = CSSFontFeatureValues.active(
+            fontFeatureValuesRules,
+            at: width,
+            height: height
+        )
         updated.counterStyles = CounterStyleRule.active(counterStyleRules, at: width, height: height)
         return updated
     }
@@ -223,6 +230,12 @@ public struct StyleSheet: Sendable {
         var layers = LayerRegistry()
         let parsed = CSSParser(css, viewportWidth: viewportWidth).parse(layers: &layers)
         fontFaces = parsed.fontFaces
+        fontFeatureValuesRules = parsed.fontFeatureValues
+        fontFeatureValues = CSSFontFeatureValues.active(
+            fontFeatureValuesRules,
+            at: viewportWidth,
+            height: viewportHeight
+        )
         counterStyleRules = parsed.counterStyles
         counterStyles = CounterStyleRule.active(counterStyleRules, at: viewportWidth, height: viewportHeight)
         layerDeclarations = layers.declarations
@@ -328,6 +341,12 @@ public struct StyleSheet: Sendable {
         userStyles = user
         let ua = Self.parsedUserAgent(userAgentCSS)
         fontFaces = ua.fontFaces + author.fontFaces
+        fontFeatureValuesRules = ua.fontFeatureValues + author.fontFeatureValues
+        fontFeatureValues = CSSFontFeatureValues.active(
+            fontFeatureValuesRules,
+            at: viewportWidth,
+            height: viewportHeight
+        )
         counterStyleRules = ua.counterStyles + author.counterStyles
         counterStyles = CounterStyleRule.active(counterStyleRules, at: viewportWidth, height: viewportHeight)
         layerDeclarations = layers.declarations
