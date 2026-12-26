@@ -1732,7 +1732,7 @@ package enum CSSInterpolation {
     // MARK: - offset-path & object-view-box
 
     private static func parseOffsetClipShape(_ value: String) -> CSSClipPath? {
-        guard let clip = CSSClipPath(value) else { return nil }
+        guard let clip = CSSClipPath(value), clip.reference != .halfBorder else { return nil }
         switch clip.shape {
         case .box, .url:
             return nil
