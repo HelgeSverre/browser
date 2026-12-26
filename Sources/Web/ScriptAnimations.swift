@@ -278,6 +278,14 @@ final class ScriptKeyframeEffect {
             animation.pseudoElement = value
         }
     }
+
+    func setComposite(_ value: String) throws {
+        guard value != composite else { return }
+        composite = value
+        if let animation {
+            try animation.syncEffectToTimeline()
+        }
+    }
 }
 
 /// Optional backing delegate so CSS-owned animations/transitions and Element.animate
@@ -841,7 +849,11 @@ final class ScriptAnimation: ScriptEventTarget {
             let target = effect.target,
             let object
         else { return }
-        let cssEffect = owner.makeCSSEffect(keyframes: effect.keyframes, timing: effect.timing)
+        let cssEffect = owner.makeCSSEffect(
+            keyframes: effect.keyframes,
+            timing: effect.timing,
+            composite: effect.composite
+        )
         let snapshot = timeline.addWebAnimation(on: target, effect: cssEffect, id: id)
         let newDelegate = TimelineAnimationDelegate(
             timeline: timeline,
@@ -891,7 +903,11 @@ final class ScriptAnimation: ScriptEventTarget {
     func syncEffectToTimeline() throws {
         guard let owner, let effect else { return }
         if let delegate, kind == .script {
-            let cssEffect = owner.makeCSSEffect(keyframes: effect.keyframes, timing: effect.timing)
+            let cssEffect = owner.makeCSSEffect(
+                keyframes: effect.keyframes,
+                timing: effect.timing,
+                composite: effect.composite
+            )
             delegate.updateEffect(cssEffect)
             if finishedSettled || finishedEventFired, delegate.playState != "finished" {
                 resetFinishedPromise()
@@ -1690,7 +1706,7 @@ final class ScriptAnimations {
             set: { [weak self] receiver, value in
                 guard let self else { return }
                 let effect = try Self.requireKeyframeEffect(receiver)
-                effect.composite = try validateEffectComposite(context.string(value))
+                try effect.setComposite(try validateEffectComposite(context.string(value)))
             }
         )
         interface.method("getKeyframes", length: 0) { [weak self] receiver, _ in
@@ -2112,7 +2128,11 @@ final class ScriptAnimations {
         let defaultTimeline = bridge?.defaultDocumentTimeline()
 
         if let timeline {
-            let effect = makeCSSEffect(keyframes: keyframes, timing: timing)
+            let effect = makeCSSEffect(
+                keyframes: keyframes,
+                timing: timing,
+                composite: parsed.composite ?? "replace"
+            )
             let snapshot = timeline.addWebAnimation(on: element, effect: effect, id: id)
             let object = wrapSnapshot(snapshot, in: timeline)
             if let entry = timelineWrappers[snapshot.handle] {
@@ -2193,21 +2213,31 @@ final class ScriptAnimations {
 
     func makeCSSEffect(
         keyframes: [ScriptKeyframe],
-        timing: ScriptEffectTiming
+        timing: ScriptEffectTiming,
+        composite: String = "replace"
     ) -> CSSAnimationEffect {
         let offsets = Self.computedOffsets(for: keyframes)
+        let effectComposition = AnimationComposition(rawValue: composite) ?? .replace
 
         var properties: [String: [CSSKeyframeStop]] = [:]
         for (index, frame) in keyframes.enumerated() {
             let offset = offsets[index]
             let stopTiming = TimingFunction.parse(frame.easing)
+            let stopComposite: AnimationComposition? =
+                frame.composite == "auto" ? nil : AnimationComposition(rawValue: frame.composite)
             let expanded = Self.expandKeyframeProperties(frame.properties)
             for (name, value) in expanded {
                 var list = properties[name] ?? []
+                let stop = CSSKeyframeStop(
+                    offset: offset,
+                    value: value,
+                    timing: stopTiming,
+                    composite: stopComposite
+                )
                 if let existing = list.lastIndex(where: { $0.offset == offset }) {
-                    list[existing] = CSSKeyframeStop(offset: offset, value: value, timing: stopTiming)
+                    list[existing] = stop
                 } else {
-                    list.append(CSSKeyframeStop(offset: offset, value: value, timing: stopTiming))
+                    list.append(stop)
                 }
                 properties[name] = list
             }
@@ -2226,7 +2256,8 @@ final class ScriptAnimations {
             iterations: timing.iterations,
             direction: AnimationDirection(rawValue: timing.direction) ?? .normal,
             fill: AnimationFill(rawValue: fillName) ?? .none,
-            paused: false
+            paused: false,
+            composition: effectComposition
         )
     }
 
