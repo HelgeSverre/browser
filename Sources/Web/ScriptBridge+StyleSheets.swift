@@ -1216,12 +1216,14 @@ extension ScriptBridge {
             } else {
                 sheet.text = css
             }
+            self?.authorSheets.invalidate()
             self?.needsLayout = true
         }
         let binding = SheetBinding(constructed: sheet, list: list)
         binding.disabled = sheet.disabled
         binding.applyDisabled = { [weak self] in
             sheet.disabled = $0
+            self?.authorSheets.invalidate()
             self?.needsLayout = true
         }
         object.hostState = binding
