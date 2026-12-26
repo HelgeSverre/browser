@@ -84,7 +84,7 @@ struct TerminalPageTests {
         window.select(terminalTab)
         #expect(!page.isFindVisible)
 
-        // Font zoom via public increaseFont / decreaseFont / resetFont.
+        // Font zoom via public increaseFont / decreaseFont / resetFont, preserved across theme color updates.
         let gridBefore = try #require(page.canvas.gridSize)
         let fontBefore = page.canvas.fontSize
         for _ in 0..<5 { window.zoomPageIn(nil) }
@@ -93,6 +93,10 @@ struct TerminalPageTests {
             return g.columns < gridBefore.columns && g.rows < gridBefore.rows
         }
         #expect(zoomedIn)
+        #expect(page.canvas.fontSize == fontBefore + 5)
+        var recoloredConfig = page.canvas.configuration
+        recoloredConfig.session.colors = recoloredConfig.session.colors == .light ? .standard : .light
+        page.canvas.apply(recoloredConfig)
         #expect(page.canvas.fontSize == fontBefore + 5)
         window.resetPageZoom(nil)
         let resetDone = await waitUntil(timeout: .seconds(2)) {
@@ -108,6 +112,18 @@ struct TerminalPageTests {
             window.tabs[terminalTab.id] == nil && kill(resolvedPID1, 0) != 0
         }
         #expect(exitedAndClosed)
+
+        // Navigating away from about:terminal to about:start terminates the child shell.
+        let tabNav = window.openTab(showing: .terminal)
+        let pageNav = try #require(window.selectedTerminalPage)
+        let startedNav = await waitUntil { pageNav.session.processIdentifier != nil }
+        #expect(startedNav)
+        let pidNav = try #require(pageNav.session.processIdentifier)
+        tabNav.show(.start)
+        let killedNav = await waitUntil(timeout: .seconds(3)) {
+            kill(pidNav, 0) != 0
+        }
+        #expect(killedNav)
 
         // Closing tab terminates child shell and waitForChildrenToExit completes.
         let tab2 = window.openTab(showing: .terminal)
@@ -265,6 +281,56 @@ struct TerminalPageTests {
 
         canvas2.detach()
         session.close()
+        await TerminalSession.waitForChildrenToExit()
+    }
+
+    @Test func movingTerminalTabToNewWindowKeepsShellAndZoomAlive() async throws {
+        let browser = Browser()
+        let startTab = browser.openTab(showing: .start)
+        let window1 = try #require(startTab.host as? BrowserWindow)
+        let terminalTab = window1.openTab(beside: startTab, selected: true, showing: .terminal)
+        let page = try #require(window1.selectedTerminalPage)
+        let nsWindow1 = try #require(window1.window)
+        nsWindow1.makeKeyAndOrderFront(nil)
+        nsWindow1.contentView?.layoutSubtreeIfNeeded()
+
+        let started = await waitUntil {
+            page.session.processIdentifier != nil
+                && page.canvas.gridSize != nil
+                && !page.canvas.visibleText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        #expect(started)
+        let pid1 = try #require(page.session.processIdentifier)
+
+        let marker = "MOVE_MARKER_\(UUID().uuidString.prefix(8))"
+        page.session.send(text: "echo \(marker)\r")
+        let echoed = await waitUntil { page.canvas.visibleText.contains(marker) }
+        #expect(echoed)
+
+        let baseFont = page.canvas.fontSize
+        for _ in 0..<3 { window1.zoomPageIn(nil) }
+        #expect(page.canvas.fontSize == baseFont + 3)
+
+        let window2 = try #require(browser.moveToNewWindow(terminalTab))
+        let nsWindow2 = try #require(window2.window)
+        defer { if !window2.tabs.isEmpty { nsWindow2.close() } }
+        #expect(window2.selectedTerminalPage === page)
+        #expect(page.session.processIdentifier == pid1)
+        #expect(kill(pid1, 0) == 0)
+        #expect(page.canvas.visibleText.contains(marker))
+        #expect(page.canvas.fontSize == baseFont + 3)
+
+        page.session.send(text: "printf '\\033]0;Moved Tab Title\\007'\r")
+        let retitled = await waitUntil {
+            terminalTab.title == "Moved Tab Title" && nsWindow2.title == "Moved Tab Title"
+        }
+        #expect(retitled)
+
+        page.session.send(text: "exit\r")
+        let exitedAndClosed = await waitUntil {
+            window2.tabs[terminalTab.id] == nil && kill(pid1, 0) != 0
+        }
+        #expect(exitedAndClosed)
         await TerminalSession.waitForChildrenToExit()
     }
 }

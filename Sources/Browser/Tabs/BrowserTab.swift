@@ -149,8 +149,13 @@ final class BrowserTab: Hashable {
     private var addressInteraction: UInt64 = 0
     /// The page the shell draws in place of a document. Nil while the tab shows the web or a folder.
     private(set) var page: InternalPage? {
-        didSet { if page != oldValue { host?.tab(self, changed: .page) } }
+        didSet {
+            if oldValue == .terminal && page != .terminal { stopTerminal() }
+            if page != oldValue { host?.tab(self, changed: .page) }
+        }
     }
+    /// The live terminal view owned by this tab so moving the tab between windows preserves its shell.
+    var terminalPage: TerminalPage?
     /// The native folder view state shown in place of a document. Nil while the tab shows the web or an internal page.
     private(set) var folder: FileFolderState? {
         didSet { if folder != oldValue { host?.tab(self, changed: .page) } }
@@ -256,14 +261,21 @@ final class BrowserTab: Hashable {
         hasher.combine(ObjectIdentifier(self))
     }
 
-    /// Ask the host to close this tab. Without a host, end its loading and page.
+    /// Ask the host to close this tab. Without a host, end its loading, terminal and page.
     func close() {
         if let host {
             host.close(self)
             return
         }
+        stopTerminal()
         stopDocument()
         if load == .loading { load = .idle }
+    }
+
+    func stopTerminal() {
+        terminalPage?.clearHostCallbacks()
+        terminalPage?.close()
+        terminalPage = nil
     }
 
     private func stopDocument() {
