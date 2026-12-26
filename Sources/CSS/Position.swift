@@ -332,3 +332,358 @@ package struct CSSAnchorFunction: Sendable, Equatable {
         CSSAnchorFunction(input)?.serialized
     }
 }
+
+/// CSS Anchor Positioning 1 §4.2:
+/// `anchor-size( [ <anchor-name> || <anchor-size> ]? , <length-percentage>? )`.
+package struct CSSAnchorSizeFunction: Sendable, Equatable {
+    package enum Size: String, Sendable, Equatable {
+        case width
+        case height
+        case block
+        case inline
+        case selfBlock = "self-block"
+        case selfInline = "self-inline"
+    }
+
+    package let name: String?
+    package let size: Size?
+    package let fallback: String?
+
+    package init?(_ input: String) {
+        let trimmed = input.trimmingCSSWhitespace()
+        guard trimmed.count >= 13,
+            trimmed.asciiLowercased.hasPrefix("anchor-size("),
+            trimmed.utf8.last == 0x29
+        else { return nil }
+        let open = trimmed.utf8.index(trimmed.startIndex, offsetBy: 11)
+        guard matchingParen(in: trimmed, from: open) == trimmed.utf8.index(before: trimmed.endIndex) else {
+            return nil
+        }
+        let inner = String(trimmed[trimmed.index(after: open)..<trimmed.index(before: trimmed.endIndex)])
+        let segments = CSSComponentScanner.splitTopLevel(inner, separator: ",", keepEmptyLast: true)
+        guard (1...2).contains(segments.count) else { return nil }
+
+        let targetTokens = splitWhitespace(segments[0])
+        guard targetTokens.count <= 2 else { return nil }
+        if targetTokens.isEmpty, segments.count == 2 { return nil }
+
+        var parsedName: String?
+        var parsedSize: Size?
+        for token in targetTokens {
+            if CSSAnchorName.isDashedIdent(token) {
+                guard parsedName == nil else { return nil }
+                parsedName = token
+            } else if let size = Size(rawValue: token.asciiLowercased) {
+                guard parsedSize == nil else { return nil }
+                parsedSize = size
+            } else {
+                return nil
+            }
+        }
+
+        var parsedFallback: String?
+        if segments.count == 2 {
+            let rawFallback = segments[1].trimmingCSSWhitespace()
+            let lowerFallback = rawFallback.asciiLowercased
+            guard !rawFallback.isEmpty,
+                !lowerFallback.hasPrefix("anchor("),
+                !lowerFallback.hasPrefix("anchor-size("),
+                isLengthOrPercentage(rawFallback, allowNegative: false),
+                let normalizedFallback = CSSPropertyValue.normalized(rawFallback, for: "width"),
+                normalizedFallback != "auto",
+                normalizedFallback != "none",
+                !CSSPropertyValue.cssWideKeywords.contains(normalizedFallback)
+            else { return nil }
+            parsedFallback = normalizedFallback
+        }
+
+        self.name = parsedName
+        self.size = parsedSize
+        self.fallback = parsedFallback
+    }
+
+    package var serialized: String {
+        var result = "anchor-size("
+        let target = [name, size?.rawValue].compactMap { $0 }.joined(separator: " ")
+        result += target
+        if let fallback { result += ", \(fallback)" }
+        result += ")"
+        return result
+    }
+
+    package static func normalized(_ input: String) -> String? {
+        CSSAnchorSizeFunction(input)?.serialized
+    }
+}
+
+/// CSS Anchor Positioning 1 §3: `position-area: none | <position-area>`.
+package struct CSSPositionArea: Sendable, Equatable {
+    package enum Track: Sendable, Equatable {
+        case start
+        case center
+        case end
+        case spanStart
+        case spanEnd
+        case spanAll
+
+        fileprivate func range(reversed: Bool = false) -> ClosedRange<Int> {
+            switch self {
+            case .start: reversed ? 2...3 : 0...1
+            case .center: 1...2
+            case .end: reversed ? 0...1 : 2...3
+            case .spanStart: reversed ? 1...3 : 0...2
+            case .spanEnd: reversed ? 0...2 : 1...3
+            case .spanAll: 0...3
+            }
+        }
+
+        fileprivate static func defaultAlignment(for range: ClosedRange<Int>, horizontal: Bool) -> String {
+            switch (range.lowerBound, range.upperBound) {
+            case (0, 1), (0, 2): horizontal ? "right" : "bottom"
+            case (2, 3), (1, 3): horizontal ? "left" : "top"
+            default: "center"
+            }
+        }
+    }
+
+    private enum ColumnDirection: Sendable, Equatable {
+        case physical
+        case container
+        case selfBox
+    }
+
+    private enum TokenKind {
+        case shared(Track)
+        case physicalX(Track, ColumnDirection)
+        case physicalY(Track)
+        case logicalBlock(Track)
+        case logicalInline(Track)
+        case selfLogicalBlock(Track)
+        case selfLogicalInline(Track)
+        case logicalBoth(Track)
+        case selfLogicalBoth(Track)
+
+        static func parse(_ raw: String) -> TokenKind? {
+            switch raw {
+            case "center": .shared(.center)
+            case "span-all": .shared(.spanAll)
+            case "left": .physicalX(.start, .physical)
+            case "right": .physicalX(.end, .physical)
+            case "span-left": .physicalX(.spanStart, .physical)
+            case "span-right": .physicalX(.spanEnd, .physical)
+            case "x-start": .physicalX(.start, .container)
+            case "x-end": .physicalX(.end, .container)
+            case "span-x-start": .physicalX(.spanStart, .container)
+            case "span-x-end": .physicalX(.spanEnd, .container)
+            case "self-x-start": .physicalX(.start, .selfBox)
+            case "self-x-end": .physicalX(.end, .selfBox)
+            case "span-self-x-start": .physicalX(.spanStart, .selfBox)
+            case "span-self-x-end": .physicalX(.spanEnd, .selfBox)
+            case "top", "y-start", "self-y-start": .physicalY(.start)
+            case "bottom", "y-end", "self-y-end": .physicalY(.end)
+            case "span-top", "span-y-start", "span-self-y-start": .physicalY(.spanStart)
+            case "span-bottom", "span-y-end", "span-self-y-end": .physicalY(.spanEnd)
+            case "block-start": .logicalBlock(.start)
+            case "block-end": .logicalBlock(.end)
+            case "span-block-start": .logicalBlock(.spanStart)
+            case "span-block-end": .logicalBlock(.spanEnd)
+            case "inline-start": .logicalInline(.start)
+            case "inline-end": .logicalInline(.end)
+            case "span-inline-start": .logicalInline(.spanStart)
+            case "span-inline-end": .logicalInline(.spanEnd)
+            case "self-block-start": .selfLogicalBlock(.start)
+            case "self-block-end": .selfLogicalBlock(.end)
+            case "span-self-block-start": .selfLogicalBlock(.spanStart)
+            case "span-self-block-end": .selfLogicalBlock(.spanEnd)
+            case "self-inline-start": .selfLogicalInline(.start)
+            case "self-inline-end": .selfLogicalInline(.end)
+            case "span-self-inline-start": .selfLogicalInline(.spanStart)
+            case "span-self-inline-end": .selfLogicalInline(.spanEnd)
+            case "start": .logicalBoth(.start)
+            case "end": .logicalBoth(.end)
+            case "span-start": .logicalBoth(.spanStart)
+            case "span-end": .logicalBoth(.spanEnd)
+            case "self-start": .selfLogicalBoth(.start)
+            case "self-end": .selfLogicalBoth(.end)
+            case "span-self-start": .selfLogicalBoth(.spanStart)
+            case "span-self-end": .selfLogicalBoth(.spanEnd)
+            default: nil
+            }
+        }
+    }
+
+    package let row: Track
+    package let column: Track
+    private let columnDirection: ColumnDirection
+    package let serialized: String
+
+    package init?(_ input: String) {
+        let tokens = splitWhitespace(input.asciiLowercased)
+        guard (1...2).contains(tokens.count) else { return nil }
+        let kinds = tokens.compactMap(TokenKind.parse)
+        guard kinds.count == tokens.count else { return nil }
+
+        let parsedRow: Track
+        let parsedColumn: Track
+        let parsedDirection: ColumnDirection
+        let canonical: String
+
+        if kinds.count == 1 {
+            switch kinds[0] {
+            case .shared(let track):
+                parsedRow = track
+                parsedColumn = track
+                parsedDirection = .physical
+            case .physicalX(let track, let direction):
+                parsedRow = .spanAll
+                parsedColumn = track
+                parsedDirection = direction
+            case .physicalY(let track), .logicalBlock(let track), .selfLogicalBlock(let track):
+                parsedRow = track
+                parsedColumn = .spanAll
+                parsedDirection = .physical
+            case .logicalInline(let track):
+                parsedRow = .spanAll
+                parsedColumn = track
+                parsedDirection = .container
+            case .selfLogicalInline(let track):
+                parsedRow = .spanAll
+                parsedColumn = track
+                parsedDirection = .selfBox
+            case .logicalBoth(let track):
+                parsedRow = track
+                parsedColumn = track
+                parsedDirection = .container
+            case .selfLogicalBoth(let track):
+                parsedRow = track
+                parsedColumn = track
+                parsedDirection = .selfBox
+            }
+            canonical = tokens[0]
+        } else {
+            switch (kinds[0], kinds[1]) {
+            case (.shared(let first), .shared(let second)):
+                parsedRow = first
+                parsedColumn = second
+                parsedDirection = .physical
+                canonical = first == second ? tokens[0] : "\(tokens[0]) \(tokens[1])"
+            case (.physicalY(let y), .physicalX(let x, let dir)),
+                (.physicalX(let x, let dir), .physicalY(let y)):
+                parsedRow = y
+                parsedColumn = x
+                parsedDirection = dir
+                canonical = "\(tokens[0]) \(tokens[1])"
+            case (.logicalBlock(let b), .logicalInline(let i)),
+                (.logicalInline(let i), .logicalBlock(let b)):
+                parsedRow = b
+                parsedColumn = i
+                parsedDirection = .container
+                canonical = "\(tokens[0]) \(tokens[1])"
+            case (.selfLogicalBlock(let b), .selfLogicalInline(let i)),
+                (.selfLogicalInline(let i), .selfLogicalBlock(let b)):
+                parsedRow = b
+                parsedColumn = i
+                parsedDirection = .selfBox
+                canonical = "\(tokens[0]) \(tokens[1])"
+            case (.logicalBoth(let b), .logicalBoth(let i)):
+                parsedRow = b
+                parsedColumn = i
+                parsedDirection = .container
+                canonical = b == i ? tokens[0] : "\(tokens[0]) \(tokens[1])"
+            case (.selfLogicalBoth(let b), .selfLogicalBoth(let i)):
+                parsedRow = b
+                parsedColumn = i
+                parsedDirection = .selfBox
+                canonical = b == i ? tokens[0] : "\(tokens[0]) \(tokens[1])"
+            case (.shared(let s), let other), (let other, .shared(let s)):
+                let otherIsFirst: Bool
+                if case .shared = kinds[0] { otherIsFirst = false } else { otherIsFirst = true }
+                let otherToken = otherIsFirst ? tokens[0] : tokens[1]
+                switch other {
+                case .physicalX(let x, let dir):
+                    parsedRow = s
+                    parsedColumn = x
+                    parsedDirection = dir
+                    canonical = s == .spanAll ? otherToken : "\(tokens[0]) \(tokens[1])"
+                case .physicalY(let y), .logicalBlock(let y), .selfLogicalBlock(let y):
+                    parsedRow = y
+                    parsedColumn = s
+                    parsedDirection = .physical
+                    canonical = s == .spanAll ? otherToken : "\(tokens[0]) \(tokens[1])"
+                case .logicalInline(let i):
+                    parsedRow = s
+                    parsedColumn = i
+                    parsedDirection = .container
+                    canonical = s == .spanAll ? otherToken : "\(tokens[0]) \(tokens[1])"
+                case .selfLogicalInline(let i):
+                    parsedRow = s
+                    parsedColumn = i
+                    parsedDirection = .selfBox
+                    canonical = s == .spanAll ? otherToken : "\(tokens[0]) \(tokens[1])"
+                case .logicalBoth(let t):
+                    parsedRow = otherIsFirst ? t : s
+                    parsedColumn = otherIsFirst ? s : t
+                    parsedDirection = .container
+                    canonical = "\(tokens[0]) \(tokens[1])"
+                case .selfLogicalBoth(let t):
+                    parsedRow = otherIsFirst ? t : s
+                    parsedColumn = otherIsFirst ? s : t
+                    parsedDirection = .selfBox
+                    canonical = "\(tokens[0]) \(tokens[1])"
+                case .shared:
+                    return nil
+                }
+            default:
+                return nil
+            }
+        }
+
+        self.row = parsedRow
+        self.column = parsedColumn
+        self.columnDirection = parsedDirection
+        self.serialized = canonical
+    }
+
+    package static func normalized(_ input: String) -> String? {
+        let trimmed = input.trimmingCSSWhitespace()
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.asciiLowercased == "none" { return "none" }
+        return CSSPositionArea(trimmed)?.serialized
+    }
+
+    /// Computes the position-area modified containing block and anchor-facing
+    /// default alignment inside `containingBlock` for `anchor` (both in the
+    /// same coordinate space, horizontal writing mode).
+    package func resolve(
+        in containingBlock: CGRect,
+        anchor: CGRect,
+        containerRTL: Bool,
+        selfRTL: Bool
+    ) -> (area: CGRect, justifySelf: String, alignSelf: String) {
+        let reverseColumn =
+            switch columnDirection {
+            case .physical: false
+            case .container: containerRTL
+            case .selfBox: selfRTL
+            }
+        let rowRange = row.range()
+        let colRange = column.range(reversed: reverseColumn)
+        let xs = [containingBlock.minX, anchor.minX, anchor.maxX, containingBlock.maxX]
+        let ys = [containingBlock.minY, anchor.minY, anchor.maxY, containingBlock.maxY]
+        let minX = xs[colRange.lowerBound]
+        let maxX = xs[colRange.upperBound]
+        let minY = ys[rowRange.lowerBound]
+        let maxY = ys[rowRange.upperBound]
+        let area = CGRect(
+            x: minX,
+            y: minY,
+            width: max(0, maxX - minX),
+            height: max(0, maxY - minY)
+        )
+        return (
+            area: area,
+            justifySelf: Track.defaultAlignment(for: colRange, horizontal: true),
+            alignSelf: Track.defaultAlignment(for: rowRange, horizontal: false)
+        )
+    }
+}

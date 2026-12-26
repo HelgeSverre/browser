@@ -216,6 +216,12 @@ enum CSSPropertyValue {
         if isInset, input.utf8.contains(0x28), let anchor = CSSAnchorFunction.normalized(input) {
             return anchor
         }
+        let isSizing =
+            name == "width" || name == "height" || name == "min-width" || name == "max-width"
+            || name == "min-height" || name == "max-height"
+        if isSizing, input.utf8.contains(0x28), let anchorSize = CSSAnchorSizeFunction.normalized(input) {
+            return anchorSize
+        }
         if !serializesOwnMath.contains(name), CSSMathReduction.containsMathFunction(input) {
             // The plain value has to match the grammar, but script reads the specified calculation.
             let lengths = CSSMathContext().lengths
@@ -303,6 +309,8 @@ enum CSSPropertyValue {
             return CSSAnchorName.normalized(input)
         case "position-anchor":
             return CSSPositionAnchor.normalized(input)
+        case "position-area":
+            return CSSPositionArea.normalized(input)
         case "z-index":
             if input.asciiLowercased == "auto" { return "auto" }
             return normalizedInteger(input)

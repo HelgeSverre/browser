@@ -53,19 +53,20 @@ extension Engine {
                     child.isCapturedFixed = child.positioning == .fixed && !block.isViewport
                     child.bypassedScrollers = block.scrollers
                     let pageArea = block.isViewport ? initial : block.area
-                    let restore =
-                        anchors?.apply(
-                            to: child,
-                            in: pageArea,
-                            containerDirection: block.isViewport ? root["direction"] : block.direction
-                        ) ?? {}
-                    defer { restore() }
+                    let anchorLayout = anchors?.apply(
+                        to: child,
+                        in: pageArea,
+                        containerDirection: block.isViewport ? root["direction"] : block.direction
+                    )
+                    let effectivePageArea = anchorLayout?.area ?? pageArea
+                    defer { anchorLayout?.restore() }
                     // Painting and hit testing still walk the original parent chain,
                     // except top-layer elements which use the initial containing block.
                     position(
                         child,
                         in: block.isViewport
-                            ? initial : block.area.offsetBy(dx: -content.minX, dy: -content.minY),
+                            ? effectivePageArea
+                            : effectivePageArea.offsetBy(dx: -content.minX, dy: -content.minY),
                         parent: topLayer ? root : box,
                         content: topLayer ? initial : content
                     )

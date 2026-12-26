@@ -2245,4 +2245,97 @@ struct DeclarationTests {
             #expect(!StyleSheet.supports("top: \(invalid)"), "top: \(invalid)")
         }
     }
+
+    @Test("CSS Anchor Positioning anchor-size() and position-area validate accurately")
+    func anchorSizeAndPositionAreaValidation() {
+        for (input, expected) in [
+            ("anchor-size()", "anchor-size()"),
+            ("anchor-size(width)", "anchor-size(width)"),
+            ("anchor-size(height)", "anchor-size(height)"),
+            ("anchor-size(block)", "anchor-size(block)"),
+            ("anchor-size(inline)", "anchor-size(inline)"),
+            ("anchor-size(self-block)", "anchor-size(self-block)"),
+            ("anchor-size(self-inline)", "anchor-size(self-inline)"),
+            ("anchor-size(--tip)", "anchor-size(--tip)"),
+            ("anchor-size(--tip height)", "anchor-size(--tip height)"),
+            ("anchor-size(width --tip)", "anchor-size(--tip width)"),
+            ("anchor-size(--missing height, 40px)", "anchor-size(--missing height, 40px)"),
+            ("anchor-size(width, 50%)", "anchor-size(width, 50%)"),
+            ("anchor-size(width, calc(10px + 5px))", "anchor-size(width, calc(15px))"),
+            ("anchor-size(width, 0)", "anchor-size(width, 0px)"),
+        ] {
+            #expect(StyleSheet.supports("width: \(input)"), "width: \(input)")
+            #expect(CSSParser.normalizedValue(input, for: "width") == expected)
+        }
+        for property in ["height", "min-width", "max-width", "min-height", "max-height"] {
+            #expect(StyleSheet.supports("\(property): anchor-size(--tip width, 20px)"), "\(property)")
+        }
+        for invalid in [
+            "anchor-size(foo)",
+            "anchor-size(left)",
+            "anchor-size(50%)",
+            "anchor-size(--a --b)",
+            "anchor-size(width height)",
+            "anchor-size(, 20px)",
+            "anchor-size(width,)",
+            "anchor-size(width, auto)",
+            "anchor-size(width, none)",
+            "anchor-size(width, -10px)",
+            "anchor-size(width, inherit)",
+            "anchor-size(width, red)",
+            "anchor-size(width, anchor-size(height))",
+            "anchor-size(width, anchor(top))",
+            "anchor-size(width, 10px, 20px)",
+        ] {
+            #expect(!StyleSheet.supports("width: \(invalid)"), "width: \(invalid)")
+        }
+
+        for (input, expected) in [
+            ("none", "none"),
+            ("NONE", "none"),
+            ("top", "top"),
+            ("top span-all", "top"),
+            ("span-all left", "left"),
+            ("center", "center"),
+            ("center center", "center"),
+            ("span-all", "span-all"),
+            ("span-all span-all", "span-all"),
+            ("bottom span-right", "bottom span-right"),
+            ("left center", "left center"),
+            ("y-start x-end", "y-start x-end"),
+            ("span-y-end span-x-start", "span-y-end span-x-start"),
+            ("block-end inline-start", "block-end inline-start"),
+            ("span-block-start inline-end", "span-block-start inline-end"),
+            ("start", "start"),
+            ("start end", "start end"),
+            ("self-start self-end", "self-start self-end"),
+            ("self-end", "self-end"),
+            ("self-block-start self-inline-end", "self-block-start self-inline-end"),
+        ] {
+            #expect(StyleSheet.supports("position-area: \(input)"), "position-area: \(input)")
+            #expect(CSSParser.normalizedValue(input, for: "position-area") == expected)
+        }
+        for invalid in [
+            "",
+            "foo",
+            "none top",
+            "left right",
+            "top bottom",
+            "left span-right",
+            "y-start y-end",
+            "x-start x-end",
+            "block-start block-end",
+            "inline-start inline-end",
+            "top inline-start",
+            "left block-end",
+            "top start",
+            "x-start inline-end",
+            "block-start start",
+            "block-start self-inline-end",
+            "start self-end",
+            "top left center",
+        ] {
+            #expect(!StyleSheet.supports("position-area: \(invalid)"), "position-area: \(invalid)")
+        }
+    }
 }

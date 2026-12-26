@@ -4,7 +4,8 @@ import Foundation
 import Graphics
 
 /// Collects `anchor-name` border-boxes in unscrolled page coordinates and
-/// resolves CSS Anchor Positioning 1 `anchor()` inset functions.
+/// resolves CSS Anchor Positioning 1 `anchor()`, `anchor-size()`, and
+/// `position-area`.
 final class AnchorRegistry {
     private final class Entry {
         weak var box: Box?
@@ -19,6 +20,9 @@ final class AnchorRegistry {
     }
 
     private static let insetProperties = ["top", "right", "bottom", "left"]
+    private static let sizeProperties = [
+        "width", "height", "min-width", "max-width", "min-height", "max-height",
+    ]
 
     private var entriesByName: [String: [Entry]] = [:]
     private var entriesByBox: [ObjectIdentifier: [Entry]] = [:]
@@ -48,9 +52,17 @@ final class AnchorRegistry {
                 }
             }
             if !needsAnchors, box.outOfFlow {
-                for property in insetProperties where box[property].asciiLowercased.hasPrefix("anchor(") {
+                let positionArea = box["position-area"]
+                if !positionArea.isEmpty, positionArea != "none" {
                     needsAnchors = true
-                    break
+                } else if insetProperties.contains(where: {
+                    box[$0].asciiLowercased.hasPrefix("anchor(")
+                }) {
+                    needsAnchors = true
+                } else if sizeProperties.contains(where: {
+                    box[$0].asciiLowercased.hasPrefix("anchor-size(")
+                }) {
+                    needsAnchors = true
                 }
             }
             guard !box.children.isEmpty else { return }
@@ -76,39 +88,124 @@ final class AnchorRegistry {
         }
     }
 
-    /// Resolves any `anchor()` inset values on `box` against `containingBlock`
-    /// (in unscrolled page coordinates) and temporarily stores the resolved
-    /// pixel or `auto` values on `box.style`. Returns a restore closure so
+    /// Resolves `position-area`, `anchor()` insets, and `anchor-size()` sizing
+    /// values on `box` against `containingBlock` (in unscrolled page
+    /// coordinates), temporarily storing resolved values on `box.style`.
+    /// Returns any modified containing block and a restore closure so
     /// subsequent relayouts keep the original specified expressions.
     func apply(
         to box: Box,
         in containingBlock: CGRect,
         containerDirection: String
-    ) -> () -> Void {
+    ) -> (area: CGRect?, restore: () -> Void) {
         let defaultAnchor = CSSPositionAnchor.name(from: box["position-anchor"])
         var originals: [(String, String?)] = []
+        var overridden: Set<String> = []
+        func override(_ property: String, with value: String?) {
+            if overridden.insert(property).inserted {
+                originals.append((property, box.style[property]))
+            }
+            box.style[property] = value
+        }
+
+        var effectiveArea: CGRect?
+        let rawArea = box["position-area"]
+        if !rawArea.isEmpty, rawArea != "none",
+            let positionArea = CSSPositionArea(rawArea),
+            let name = defaultAnchor,
+            let anchor = acceptableAnchor(named: name, for: box)
+        {
+            let resolved = positionArea.resolve(
+                in: containingBlock,
+                anchor: anchor,
+                containerRTL: containerDirection == "rtl",
+                selfRTL: box["direction"] == "rtl"
+            )
+            effectiveArea = resolved.area
+            let justify = box["justify-self"].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if justify.isEmpty || justify == "auto" || justify == "normal" {
+                override("justify-self", with: resolved.justifySelf)
+            }
+            let align = box["align-self"].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if align.isEmpty || align == "auto" || align == "normal" {
+                override("align-self", with: resolved.alignSelf)
+            }
+        }
+
+        let insetArea = effectiveArea ?? containingBlock
         for property in Self.insetProperties {
             let raw = box[property]
             guard raw.asciiLowercased.hasPrefix("anchor("),
                 let function = CSSAnchorFunction(raw)
             else { continue }
-            originals.append((property, box.style[property]))
-            let resolved = resolve(
-                function,
-                for: property,
-                of: box,
-                defaultAnchor: defaultAnchor,
-                in: containingBlock,
-                containerDirection: containerDirection
+            override(
+                property,
+                with: resolve(
+                    function,
+                    for: property,
+                    of: box,
+                    defaultAnchor: defaultAnchor,
+                    in: insetArea,
+                    containerDirection: containerDirection
+                )
             )
-            box.style[property] = resolved
         }
-        guard !originals.isEmpty else { return {} }
-        return {
-            for (property, value) in originals {
-                box.style[property] = value
+
+        if effectiveArea != nil {
+            for property in Self.insetProperties {
+                let current = box[property]
+                if current.isEmpty || current == "auto" {
+                    override(property, with: "0px")
+                }
             }
         }
+
+        for property in Self.sizeProperties {
+            let raw = box[property]
+            guard raw.asciiLowercased.hasPrefix("anchor-size("),
+                let function = CSSAnchorSizeFunction(raw)
+            else { continue }
+            override(
+                property,
+                with: resolveSize(
+                    function,
+                    for: property,
+                    of: box,
+                    defaultAnchor: defaultAnchor
+                )
+            )
+        }
+
+        guard !originals.isEmpty || effectiveArea != nil else { return (nil, {}) }
+        return (
+            area: effectiveArea,
+            restore: {
+                for (property, value) in originals {
+                    box.style[property] = value
+                }
+            }
+        )
+    }
+
+    private func resolveSize(
+        _ function: CSSAnchorSizeFunction,
+        for property: String,
+        of box: Box,
+        defaultAnchor: String?
+    ) -> String {
+        let fallback = function.fallback ?? (property.hasPrefix("max-") ? "none" : "auto")
+        guard let name = function.name ?? defaultAnchor,
+            let anchor = acceptableAnchor(named: name, for: box)
+        else {
+            return fallback
+        }
+        let dimension: Double =
+            switch function.size {
+            case .width, .inline, .selfInline: anchor.width
+            case .height, .block, .selfBlock: anchor.height
+            case nil: property.hasSuffix("width") ? anchor.width : anchor.height
+            }
+        return "\(cssOMNumber(dimension))px"
     }
 
     private func resolve(
