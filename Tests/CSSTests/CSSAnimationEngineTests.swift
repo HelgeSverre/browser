@@ -1462,4 +1462,172 @@ struct CSSAnimationEngineTests {
         #expect(effect.range.progress(scrollOffset: 50, maxScroll: 100) == 0.5)
         #expect(effect.range.progress(scrollOffset: 75, maxScroll: 100) == 1)
     }
+
+    @Test("view-timeline, view(), and named view ranges parse, validate, and evaluate")
+    func viewTimelinePropertiesAndRanges() throws {
+        // view() function normalization.
+        #expect(CSSPropertyValue.normalized("view()", for: "animation-timeline") == "view()")
+        #expect(CSSPropertyValue.normalized("view(block)", for: "animation-timeline") == "view()")
+        #expect(CSSPropertyValue.normalized("view(inline)", for: "animation-timeline") == "view(inline)")
+        #expect(CSSPropertyValue.normalized("view(x 20px)", for: "animation-timeline") == "view(x 20px)")
+        #expect(
+            CSSPropertyValue.normalized("view(10% 20% y)", for: "animation-timeline") == "view(y 10% 20%)"
+        )
+        #expect(CSSPropertyValue.normalized("view(20px 20px)", for: "animation-timeline") == "view(20px)")
+        #expect(CSSPropertyValue.normalized("view(bogus)", for: "animation-timeline") == nil)
+        #expect(CSSPropertyValue.normalized("view(20px x 40px)", for: "animation-timeline") == nil)
+        #expect(CSSPropertyValue.normalized("view(x y)", for: "animation-timeline") == nil)
+
+        // view-timeline shorthand and longhands.
+        #expect(CSSPropertyValue.normalized("--reveal", for: "view-timeline") == "--reveal")
+        #expect(
+            CSSPropertyValue.normalized("--reveal y 10% 20%", for: "view-timeline")
+                == "--reveal y 10% 20%"
+        )
+        #expect(
+            CSSPropertyValue.normalized("--reveal block auto", for: "view-timeline") == "--reveal"
+        )
+        #expect(CSSPropertyValue.normalized("not-dashed", for: "view-timeline-name") == nil)
+        #expect(CSSPropertyValue.normalized("diagonal", for: "view-timeline-axis") == nil)
+        #expect(CSSPropertyValue.normalized("10px 20px 30px", for: "view-timeline-inset") == nil)
+        #expect(CSSPropertyValue.normalized("10px 10px", for: "view-timeline-inset") == "10px")
+
+        // Named animation-range expansion and validation.
+        #expect(CSSPropertyValue.normalized("entry", for: "animation-range") == "entry 0% entry 100%")
+        #expect(
+            CSSPropertyValue.normalized("entry exit", for: "animation-range") == "entry 0% exit 100%"
+        )
+        #expect(
+            CSSPropertyValue.normalized("entry 25% exit 75%", for: "animation-range")
+                == "entry 25% exit 75%"
+        )
+        #expect(
+            CSSPropertyValue.normalized("contain", for: "animation-range") == "contain 0% contain 100%"
+        )
+        #expect(
+            CSSPropertyValue.normalized("entry-crossing 0% exit-crossing 100%", for: "animation-range")
+                == "entry-crossing 0% exit-crossing 100%"
+        )
+        #expect(CSSPropertyValue.normalized("bogus 0%", for: "animation-range") == nil)
+
+        // Shorthand expansion + named range math (V=200, S=100, S_0=500, no inset):
+        // cover=[300,600], contain=[400,500], entry=[300,400], exit=[500,600].
+        let sheet = StyleSheet(
+            """
+            @keyframes fade { from { opacity: 0 } to { opacity: 1 } }
+            .subject { view-timeline: --card y 20px 40px; }
+            .anon {
+                animation: fade 1s linear;
+                animation-timeline: view(y 10px);
+                animation-range: entry exit;
+            }
+            """,
+            viewportWidth: 400
+        )
+        let subject = Node(tag: "div", attributes: ["class": "subject"])
+        let subjectStyle = sheet.style(for: subject)
+        #expect(subjectStyle["view-timeline-name"] == "--card")
+        #expect(subjectStyle["view-timeline-axis"] == "y")
+        #expect(subjectStyle["view-timeline-inset"] == "20px 40px")
+
+        let anon = Node(tag: "div", attributes: ["class": "anon"])
+        let anonStyle = sheet.style(for: anon)
+        #expect(anonStyle["animation-timeline"] == "view(y 10px)")
+        #expect(anonStyle["animation-range-start"] == "entry 0%")
+        #expect(anonStyle["animation-range-end"] == "exit 100%")
+
+        let (effects, _) = sheet.cssAnimations(for: anon, style: anonStyle, parentStyle: [:])
+        let effect = try #require(effects.first)
+        #expect(
+            effect.timeline
+                == .view(
+                    axis: .y,
+                    inset: ViewTimelineInset(start: .length(10, "px"), end: .length(10, "px"))
+                )
+        )
+
+        let metrics = ViewTimelineMetrics(subjectStart: 500, subjectSize: 100, scrollportSize: 200)
+        #expect(
+            AnimationRange.normal.viewProgress(
+                metrics: ViewTimelineMetrics(
+                    subjectStart: 500,
+                    subjectSize: 100,
+                    scrollportSize: 200,
+                    scrollOffset: 300
+                )
+            ) == 0
+        )
+        #expect(
+            AnimationRange.normal.viewProgress(
+                metrics: ViewTimelineMetrics(
+                    subjectStart: 500,
+                    subjectSize: 100,
+                    scrollportSize: 200,
+                    scrollOffset: 450
+                )
+            ) == 0.5
+        )
+        #expect(
+            AnimationRange.normal.viewProgress(
+                metrics: ViewTimelineMetrics(
+                    subjectStart: 500,
+                    subjectSize: 100,
+                    scrollportSize: 200,
+                    scrollOffset: 600
+                )
+            ) == 1
+        )
+
+        let contain = AnimationRange(
+            start: .named(.contain, offset: .percentage(0)),
+            end: .named(.contain, offset: .percentage(1))
+        )
+        #expect(
+            contain.viewProgress(
+                metrics: ViewTimelineMetrics(
+                    subjectStart: 500,
+                    subjectSize: 100,
+                    scrollportSize: 200,
+                    scrollOffset: 400
+                )
+            ) == 0
+        )
+        #expect(
+            contain.viewProgress(
+                metrics: ViewTimelineMetrics(
+                    subjectStart: 500,
+                    subjectSize: 100,
+                    scrollportSize: 200,
+                    scrollOffset: 450
+                )
+            ) == 0.5
+        )
+        #expect(
+            contain.viewProgress(
+                metrics: ViewTimelineMetrics(
+                    subjectStart: 500,
+                    subjectSize: 100,
+                    scrollportSize: 200,
+                    scrollOffset: 500
+                )
+            ) == 1
+        )
+
+        // Subject taller than scrollport (S=300 > V=200): contain=[500,600], entry=[300,500], exit=[600,800].
+        let tallEntry = metrics.bounds(for: .entry)
+        #expect(tallEntry.start == 300 && tallEntry.end == 400)
+        let tallMetrics = ViewTimelineMetrics(subjectStart: 500, subjectSize: 300, scrollportSize: 200)
+        #expect(tallMetrics.bounds(for: .contain) == (500, 600))
+        #expect(tallMetrics.bounds(for: .entry) == (300, 500))
+        #expect(tallMetrics.bounds(for: .exit) == (600, 800))
+
+        // Degenerate zero-span range never produces NaN.
+        let degenerate = ViewTimelineMetrics(
+            subjectStart: 100,
+            subjectSize: 0,
+            scrollportSize: 0,
+            scrollOffset: 100
+        )
+        #expect(contain.viewProgress(metrics: degenerate) == 1)
+    }
 }

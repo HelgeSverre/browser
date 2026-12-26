@@ -1195,4 +1195,79 @@ struct DocumentTimelinePipelineTests {
         )
         #expect(timeline.nextStyleTick == nil)
     }
+
+    @Test(
+        "view() and named view-timeline sample subject visibility across cover/entry/contain/exit and insets"
+    )
+    func viewTimelinePipelineSampling() throws {
+        let start = ContinuousClock.now
+        let timeline = DocumentTimeline(now: { start })
+        let (document, _, layout) = makeLayout(
+            html: """
+                <div id="top"></div>
+                <div id="cover-box"></div>
+                <div id="entry-box"></div>
+                <div id="contain-box"></div>
+                <div id="exit-box"></div>
+                <div id="inset-subject"><div id="inset-child"></div></div>
+                <div id="bottom"></div>
+                """,
+            css: """
+                body { margin: 0 }
+                @keyframes fade { from { opacity: 0 } to { opacity: 1 } }
+                #top { height: 240px; }
+                #cover-box, #entry-box, #contain-box, #exit-box, #inset-subject {
+                    position: absolute; left: 0; top: 240px; width: 40px; height: 80px; opacity: 0;
+                    animation: fade linear;
+                }
+                #cover-box { animation-timeline: view(); animation-range: cover; }
+                #entry-box { animation-timeline: view(); animation-range: entry; }
+                #contain-box { animation-timeline: view(); animation-range: contain; }
+                #exit-box { animation-timeline: view(); animation-range: exit; }
+                #inset-subject { view-timeline: --inset-subj y 20px 20px; animation: none; opacity: 1; }
+                #inset-child { width: 20px; height: 20px; opacity: 0;
+                               animation: fade linear; animation-timeline: --inset-subj; animation-range: cover; }
+                #bottom { height: 600px; }
+                """,
+            timeline: timeline
+        )
+
+        func opacity(of id: String) throws -> Double {
+            let node = try #require(document.descendants.first { $0["id"] == id })
+            let style = timeline.computedStyle(for: node, pseudo: nil, base: ["opacity": "0"])
+            return try #require(style["opacity"].flatMap(Double.init))
+        }
+
+        // Viewport height = 160, subject = [240, 320] (size 80):
+        // cover = [80, 320], entry = [80, 160], contain = [160, 240], exit = [240, 320].
+        // With inset 20px 20px: cover = [100, 300] (midpoint = 200).
+        layout.refreshScrollTimelines(scroll: 80)
+        #expect(timeline.nextStyleTick == nil)
+        #expect(abs(try opacity(of: "cover-box") - 0.0) < 0.01)
+        #expect(abs(try opacity(of: "entry-box") - 0.0) < 0.01)
+        #expect(abs(try opacity(of: "contain-box") - 0.0) < 0.01)
+        #expect(abs(try opacity(of: "inset-child") - 0.0) < 0.01)
+
+        layout.refreshScrollTimelines(scroll: 120)
+        #expect(abs(try opacity(of: "entry-box") - 0.5) < 0.01)
+        #expect(abs(try opacity(of: "inset-child") - 0.1) < 0.01)
+
+        layout.refreshScrollTimelines(scroll: 200)
+        #expect(abs(try opacity(of: "cover-box") - 0.5) < 0.01)
+        #expect(abs(try opacity(of: "entry-box") - 1.0) < 0.01)
+        #expect(abs(try opacity(of: "contain-box") - 0.5) < 0.01)
+        #expect(abs(try opacity(of: "exit-box") - 0.0) < 0.01)
+        #expect(abs(try opacity(of: "inset-child") - 0.5) < 0.01)
+
+        layout.refreshScrollTimelines(scroll: 280)
+        #expect(abs(try opacity(of: "contain-box") - 1.0) < 0.01)
+        #expect(abs(try opacity(of: "exit-box") - 0.5) < 0.01)
+        #expect(abs(try opacity(of: "inset-child") - 0.9) < 0.01)
+
+        layout.refreshScrollTimelines(scroll: 320)
+        #expect(abs(try opacity(of: "cover-box") - 1.0) < 0.01)
+        #expect(abs(try opacity(of: "exit-box") - 1.0) < 0.01)
+        #expect(abs(try opacity(of: "inset-child") - 1.0) < 0.01)
+        #expect(timeline.nextStyleTick == nil)
+    }
 }

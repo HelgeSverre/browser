@@ -215,6 +215,12 @@ extension CSSParser {
             guard let expanded = ScrollTimeline.expandAnimationRange(value) else { return }
             output.append(declaration("animation-range-start", expanded.starts))
             output.append(declaration("animation-range-end", expanded.ends))
+        case "view-timeline":
+            if expandPendingOrWide(longhands: ScrollTimeline.viewTimelineLonghands) { return }
+            guard let expanded = ScrollTimeline.expandViewTimeline(value) else { return }
+            output.append(declaration("view-timeline-name", expanded.names))
+            output.append(declaration("view-timeline-axis", expanded.axes))
+            output.append(declaration("view-timeline-inset", expanded.insets))
         case "margin":
             if expandPendingOrWide(longhands: marginLonghands) { return }
             output.append(contentsOf: quad(name, values: splitWhitespace(value)))
