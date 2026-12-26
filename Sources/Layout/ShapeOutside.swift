@@ -2,27 +2,62 @@ import CSS
 import CoreGraphics
 import Foundation
 import Graphics
+import ImageIO
+import Platform
+import simd
 
-/// CSS Shapes 1 float exclusion geometry for `shape-outside` + `shape-margin`.
+/// CSS Shapes 1 float exclusion geometry for `shape-outside`, `shape-margin`, and `shape-image-threshold`.
 ///
 /// All coordinates are stored relative to the float's `marginBox.origin` so shifting the float
 /// during margin collapse keeps the shape aligned automatically. The effective exclusion contour
 /// is always clipped to the float's `marginBox` (CSS Shapes 1 §6.1, §6.3).
 struct FloatShapeExclusion {
+    private struct AlphaRowMask {
+        struct Row {
+            let minX: Double
+            let maxX: Double
+            let minY: Double
+            let maxY: Double
+        }
+
+        let rows: [Row]
+        let margin: Double
+    }
+
+    private enum AlphaSource {
+        case uniform(Float)
+        case grid([Float])
+    }
+
     private enum Geometry {
         case empty
         case roundedRect(CGRect, CornerRadii)
         case ellipse(center: CGPoint, rx: Double, ry: Double)
         case polygon([CGPoint], margin: Double)
+        case alphaRows(AlphaRowMask)
     }
+
+    /// Technical memory cap per offscreen alpha-mask surface for very large floats.
+    private static let maximumRasterDimension = 2048
+
+    private static let rgbaBitmapInfo = CGBitmapInfo(
+        rawValue: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+    )
 
     private let geometry: Geometry
     /// Maximum vertical offset of the exclusion contour within `marginBox` (`[0, marginBox.height]`).
     let maxLocalY: Double
 
-    /// Returns `nil` when `shape-outside` is `none` / unset (meaning normal rectangular `marginBox`).
+    /// Returns `nil` when `shape-outside` is `none` / unset, or when an `<image>` shape is unavailable
+    /// (CSS Shapes 1 §5 falls back to normal rectangular `marginBox`).
     /// Returns an `.empty` exclusion when a valid shape has zero area (excluding nothing from lines).
-    init?(box: Box, marginBox: CGRect, containingWidth: Double) {
+    init?(
+        box: Box,
+        marginBox: CGRect,
+        containingWidth: Double,
+        images: [String: DecodedImage] = [:],
+        scale: Double = 1
+    ) {
         guard let parsed = box.style["shape-outside"].flatMap(CSSShapeOutside.init) else { return nil }
         guard marginBox.width > 0, marginBox.height > 0 else {
             self.geometry = .empty
@@ -87,6 +122,20 @@ struct FloatShapeExclusion {
                 lengths: box.lengths,
                 shapeMargin: shapeMargin
             )
+        case .image(let imageValue):
+            let threshold = Self.resolveImageThreshold(box: box)
+            guard
+                let imageGeometry = Self.resolveImage(
+                    imageValue,
+                    contentBox: localContentBox,
+                    box: box,
+                    images: images,
+                    scale: scale,
+                    threshold: threshold,
+                    shapeMargin: shapeMargin
+                )
+            else { return nil }
+            resolved = imageGeometry
         }
 
         self.geometry = resolved
@@ -111,6 +160,8 @@ struct FloatShapeExclusion {
             raw = Self.ellipseExtent(center: center, rx: rx, ry: ry, yMin: localYMin, yMax: localYMax)
         case .polygon(let vertices, let margin):
             raw = Self.polygonExtent(vertices, margin: margin, yMin: localYMin, yMax: localYMax)
+        case .alphaRows(let mask):
+            raw = Self.alphaRowsExtent(mask, yMin: localYMin, yMax: localYMax)
         }
 
         guard let (minX, maxX) = raw else { return nil }
@@ -312,8 +363,417 @@ struct FloatShapeExclusion {
         case .ellipse(let center, _, let ry): raw = center.y + ry
         case .polygon(let vertices, let margin):
             raw = (vertices.map(\.y).max() ?? 0) + margin
+        case .alphaRows(let mask):
+            raw = (mask.rows.last?.maxY ?? 0) + mask.margin
         }
         return min(limit, max(0, raw))
+    }
+
+    // MARK: - Image Shape Extraction (CSS Shapes 1 §5 & §6.2)
+
+    private static func resolveImageThreshold(box: Box) -> Float {
+        guard let raw = box.style["shape-image-threshold"] else { return 0 }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return 0 }
+        if let component = normalizedComponent(trimmed) {
+            return Float(component)
+        }
+        if trimmed.contains("("), case .number(let value)? = box.lengths.evaluate(trimmed, basis: 1),
+            value.isFinite
+        {
+            return Float(min(1, max(0, value)))
+        }
+        return 0
+    }
+
+    private static func resolveImage(
+        _ imageValue: String,
+        contentBox: CGRect,
+        box: Box,
+        images: [String: DecodedImage],
+        scale: Double,
+        threshold: Float,
+        shapeMargin: Double
+    ) -> Geometry? {
+        let sampleSize = CGSize(
+            width: max(1, contentBox.width),
+            height: max(1, contentBox.height)
+        )
+        let maxDim = max(sampleSize.width, sampleSize.height)
+        let rasterScale =
+            maxDim > Double(maximumRasterDimension) ? Double(maximumRasterDimension) / maxDim : 1.0
+        let width = max(1, Int(ceil(sampleSize.width * rasterScale)))
+        let height = max(1, Int(ceil(sampleSize.height * rasterScale)))
+
+        guard
+            let alphaSource = sampleImageAlpha(
+                imageValue,
+                width: width,
+                height: height,
+                contentSize: sampleSize,
+                box: box,
+                images: images,
+                scale: scale
+            )
+        else { return nil }
+
+        guard contentBox.width > 0, contentBox.height > 0 else { return .empty }
+
+        switch alphaSource {
+        case .uniform(let alpha):
+            guard alpha > threshold else { return .empty }
+            return expandRoundedRect(contentBox, radii: .zero, by: shapeMargin)
+        case .grid(let alphas):
+            let pixelWidth = contentBox.width / Double(width)
+            let pixelHeight = contentBox.height / Double(height)
+            var rows: [AlphaRowMask.Row] = []
+            rows.reserveCapacity(height)
+            for py in 0..<height {
+                let rowOffset = py * width
+                var firstPx: Int?
+                var lastPx = -1
+                for px in 0..<width where alphas[rowOffset + px] > threshold {
+                    if firstPx == nil { firstPx = px }
+                    lastPx = px
+                }
+                if let firstPx {
+                    rows.append(
+                        AlphaRowMask.Row(
+                            minX: contentBox.minX + Double(firstPx) * pixelWidth,
+                            maxX: contentBox.minX + Double(lastPx + 1) * pixelWidth,
+                            minY: contentBox.minY + Double(py) * pixelHeight,
+                            maxY: contentBox.minY + Double(py + 1) * pixelHeight
+                        )
+                    )
+                }
+            }
+            guard !rows.isEmpty else { return .empty }
+            return .alphaRows(AlphaRowMask(rows: rows, margin: shapeMargin))
+        }
+    }
+
+    private static func sampleImageAlpha(
+        _ value: String,
+        width: Int,
+        height: Int,
+        contentSize: CGSize,
+        box: Box,
+        images: [String: DecodedImage],
+        scale: Double
+    ) -> AlphaSource? {
+        guard NativeStackLimit().hasSpace else { return nil }
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        if let fade = CSSCrossFade.parse(trimmed) {
+            return sampleCrossFadeAlpha(
+                fade,
+                width: width,
+                height: height,
+                contentSize: contentSize,
+                box: box,
+                images: images,
+                scale: scale
+            )
+        }
+
+        if let imageFunction = CSSImageFunction.parse(trimmed) {
+            for source in imageFunction.sources {
+                switch source {
+                case .url(let url):
+                    if let decoded = resolveDecodedImage(url: url, box: box, images: images),
+                        let grid = sampleBitmapAlpha(
+                            decoded,
+                            width: width,
+                            height: height,
+                            contentSize: contentSize,
+                            box: box,
+                            scale: scale
+                        )
+                    {
+                        return .grid(grid)
+                    }
+                case .color(let token):
+                    if let color = parseColor(token, currentColor: box.color) {
+                        return .uniform(min(1, max(0, color.w)))
+                    }
+                }
+            }
+            return nil
+        }
+
+        if let candidates = CSSImageSet.parse(trimmed) {
+            guard let selected = CSSImageSet.select(from: candidates, scale: scale) else { return nil }
+            switch selected.source {
+            case .gradient(let gradient):
+                return sampleGradientAlpha(
+                    gradient,
+                    width: width,
+                    height: height,
+                    contentSize: contentSize,
+                    box: box,
+                    scale: scale
+                )
+            case .url(let url):
+                guard let decoded = resolveDecodedImage(url: url, box: box, images: images),
+                    let grid = sampleBitmapAlpha(
+                        decoded.scaledByResolution(selected.resolution),
+                        width: width,
+                        height: height,
+                        contentSize: contentSize,
+                        box: box,
+                        scale: scale
+                    )
+                else { return nil }
+                return .grid(grid)
+            }
+        }
+
+        if trimmed.prefix(4).caseInsensitiveCompare("url(") == .orderedSame {
+            guard let url = cssResourceURLs(in: trimmed).first?.value,
+                let decoded = resolveDecodedImage(url: url, box: box, images: images),
+                let grid = sampleBitmapAlpha(
+                    decoded,
+                    width: width,
+                    height: height,
+                    contentSize: contentSize,
+                    box: box,
+                    scale: scale
+                )
+            else { return nil }
+            return .grid(grid)
+        }
+
+        return sampleGradientAlpha(
+            trimmed,
+            width: width,
+            height: height,
+            contentSize: contentSize,
+            box: box,
+            scale: scale
+        )
+    }
+
+    private static func sampleCrossFadeAlpha(
+        _ fade: CSSCrossFade,
+        width: Int,
+        height: Int,
+        contentSize: CGSize,
+        box: Box,
+        images: [String: DecodedImage],
+        scale: Double
+    ) -> AlphaSource? {
+        let weights = fade.normalizedWeights()
+        var resolvedAny = false
+        var uniformAccum: Float = 0
+        var gridAccum: [Float]?
+
+        for (item, rawWeight) in zip(fade.items, weights) {
+            let weight = Float(min(1, max(0, rawWeight)))
+            let itemSource: AlphaSource?
+            if item.isColor {
+                itemSource = parseColor(item.value, currentColor: box.color).map {
+                    .uniform(min(1, max(0, $0.w)))
+                }
+            } else {
+                itemSource = sampleImageAlpha(
+                    item.value,
+                    width: width,
+                    height: height,
+                    contentSize: contentSize,
+                    box: box,
+                    images: images,
+                    scale: scale
+                )
+            }
+            guard let itemSource else { continue }
+            resolvedAny = true
+            guard weight > 0 else { continue }
+            switch itemSource {
+            case .uniform(let alpha):
+                let contribution = weight * alpha
+                if var grid = gridAccum {
+                    for index in grid.indices {
+                        grid[index] += contribution
+                    }
+                    gridAccum = grid
+                } else {
+                    uniformAccum += contribution
+                }
+            case .grid(let itemGrid):
+                var grid = gridAccum ?? [Float](repeating: uniformAccum, count: width * height)
+                for index in grid.indices {
+                    grid[index] += weight * itemGrid[index]
+                }
+                gridAccum = grid
+            }
+        }
+
+        guard resolvedAny else { return nil }
+        if var grid = gridAccum {
+            for index in grid.indices {
+                grid[index] = min(1, max(0, grid[index]))
+            }
+            return .grid(grid)
+        }
+        return .uniform(min(1, max(0, uniformAccum)))
+    }
+
+    private static func sampleGradientAlpha(
+        _ layer: String,
+        width: Int,
+        height: Int,
+        contentSize: CGSize,
+        box: Box,
+        scale: Double
+    ) -> AlphaSource? {
+        let area = CGRect(origin: .zero, size: contentSize)
+        guard
+            let geometry = BackgroundGeometry(
+                box: box,
+                area: area,
+                visible: area,
+                intrinsic: nil,
+                scale: scale,
+                size: "100% 100%",
+                positionX: "0%",
+                positionY: "0%",
+                repeatValue: "no-repeat"
+            ),
+            let gradient = Gradient(layer.lowercased(), box: box, geometry: geometry),
+            gradient.stops.count >= 2,
+            let firstOffset = gradient.stops.first?.offset,
+            let lastOffset = gradient.stops.last?.offset
+        else { return nil }
+
+        let stops = gradient.stops
+        let period = lastOffset - firstOffset
+        let axis = gradient.direction
+        let startAngle = gradient.conicStartAngle
+        let aspectRatio = gradient.aspectRatio
+        let pixelWidth = contentSize.width / Double(width)
+        let pixelHeight = contentSize.height / Double(height)
+
+        var alphas = [Float](repeating: 0, count: width * height)
+        for py in 0..<height {
+            let row = py * width
+            let ly = (Double(py) + 0.5) * pixelHeight
+            let vy = ly - gradient.origin.y
+            for px in 0..<width {
+                let lx = (Double(px) + 0.5) * pixelWidth
+                let vx = lx - gradient.origin.x
+                var distance: Double
+                if let startAngle {
+                    distance = 0
+                    if vx != 0 || vy != 0 {
+                        var turns = atan2(vx, -vy) * (0.5 / .pi) - startAngle
+                        turns -= floor(turns)
+                        distance = turns >= 1 ? 0 : turns
+                    }
+                } else if let axis {
+                    distance = vx * axis.x + vy * axis.y
+                } else {
+                    distance = hypot(vx, vy * aspectRatio)
+                }
+                if gradient.repeating, period > 0 {
+                    distance -= floor((distance - firstOffset) / period) * period
+                }
+                var last = stops[0]
+                var alpha = last.color.w
+                for next in stops.dropFirst() {
+                    if distance < next.offset {
+                        if distance > last.offset {
+                            let t = Float((distance - last.offset) / (next.offset - last.offset))
+                            alpha = last.color.w + (next.color.w - last.color.w) * t
+                        }
+                        break
+                    }
+                    last = next
+                    alpha = next.color.w
+                }
+                alphas[row + px] = min(1, max(0, alpha))
+            }
+        }
+        return .grid(alphas)
+    }
+
+    private static func resolveDecodedImage(
+        url: String,
+        box: Box,
+        images: [String: DecodedImage]
+    ) -> DecodedImage? {
+        if let loaded = images[url]?.oriented(ignoringEXIF: box.imageOrientationKind == .none) {
+            return loaded
+        }
+        return decodeDataURLImage(url)
+    }
+
+    private static func decodeDataURLImage(_ source: String) -> DecodedImage? {
+        guard source.count > 5,
+            source.prefix(5).caseInsensitiveCompare("data:") == .orderedSame,
+            let comma = source.firstIndex(of: ",")
+        else { return nil }
+        let header = source[source.index(source.startIndex, offsetBy: 5)..<comma]
+        let payload = String(source[source.index(after: comma)...])
+        let isBase64 = header.split(separator: ";").dropFirst().contains {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines)
+                .caseInsensitiveCompare("base64") == .orderedSame
+        }
+        let bytes: Data?
+        if isBase64 {
+            let decodedPayload =
+                payload.contains("%") ? (payload.removingPercentEncoding ?? payload) : payload
+            bytes = Data(base64Encoded: decodedPayload, options: .ignoreUnknownCharacters)
+        } else {
+            bytes = (payload.removingPercentEncoding ?? payload).data(using: .utf8)
+        }
+        guard let data = bytes, !data.isEmpty,
+            let imageSource = CGImageSourceCreateWithData(data as CFData, nil),
+            CGImageSourceGetCount(imageSource) > 0,
+            let cgImage = CGImageSourceCreateImageAtIndex(imageSource, 0, nil),
+            cgImage.width > 0, cgImage.height > 0
+        else { return nil }
+        return DecodedImage(cgImage)
+    }
+
+    private static func sampleBitmapAlpha(
+        _ image: DecodedImage,
+        width: Int,
+        height: Int,
+        contentSize: CGSize,
+        box: Box,
+        scale: Double
+    ) -> [Float]? {
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+        let bitmap = image.bitmap(for: contentSize, scale: scale)
+        var rgba = [UInt8](repeating: 0, count: width * height * 4)
+        let drew = rgba.withUnsafeMutableBytes { raw -> Bool in
+            guard
+                let context = CGContext(
+                    data: raw.baseAddress,
+                    width: width,
+                    height: height,
+                    bitsPerComponent: 8,
+                    bytesPerRow: width * 4,
+                    space: space,
+                    bitmapInfo: rgbaBitmapInfo.rawValue
+                )
+            else { return false }
+            switch box.imageSampling {
+            case .pixelated, .crispEdges: context.interpolationQuality = .none
+            case .linear: context.interpolationQuality = .low
+            case .auto, .cropped, .video: context.interpolationQuality = .high
+            }
+            context.draw(bitmap, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        guard drew else { return nil }
+        let inv255: Float = 1.0 / 255.0
+        var alphas = [Float](repeating: 0, count: width * height)
+        for index in 0..<(width * height) {
+            alphas[index] = Float(rgba[index * 4 + 3]) * inv255
+        }
+        return alphas
     }
 
     // MARK: - Analytical Horizontal Extents
@@ -467,6 +927,34 @@ struct FloatShapeExclusion {
             }
         }
 
+        guard minX.isFinite, maxX.isFinite, maxX > minX else { return nil }
+        return (minX, maxX)
+    }
+
+    private static func alphaRowsExtent(
+        _ mask: AlphaRowMask,
+        yMin: Double,
+        yMax: Double
+    ) -> (minX: Double, maxX: Double)? {
+        let margin = mask.margin
+        var minX = Double.infinity
+        var maxX = -Double.infinity
+        for row in mask.rows {
+            if row.maxY + margin <= yMin { continue }
+            if row.minY - margin >= yMax { break }
+            let dx: Double
+            if row.maxY > yMin && row.minY < yMax {
+                dx = margin
+            } else if margin > 0 {
+                let dy = row.maxY <= yMin ? (yMin - row.maxY) : (row.minY - yMax)
+                guard dy < margin else { continue }
+                dx = sqrt(max(0, margin * margin - dy * dy))
+            } else {
+                continue
+            }
+            minX = min(minX, row.minX - dx)
+            maxX = max(maxX, row.maxX + dx)
+        }
         guard minX.isFinite, maxX.isFinite, maxX > minX else { return nil }
         return (minX, maxX)
     }

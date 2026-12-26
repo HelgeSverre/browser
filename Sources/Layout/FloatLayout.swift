@@ -661,7 +661,9 @@ extension Engine {
         let shapeExclusion = FloatShapeExclusion(
             box: child,
             marginBox: marginBox,
-            containingWidth: context.width
+            containingWidth: context.width,
+            images: images,
+            scale: scale
         )
         context.add(FloatRecord(side: side, marginBox: marginBox, shapeExclusion: shapeExclusion))
     }
