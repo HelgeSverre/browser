@@ -7,6 +7,8 @@ import HTML
 import Layout
 import Testing
 
+@testable import CSS
+
 /// CSS Lists 3. At 16px, Times has an ascent of 14px, which makes a bullet 5px wide and puts it 7px
 /// below the top of the line.
 @Suite("List markers and counters")
@@ -441,5 +443,59 @@ struct ListMarkerTests {
                 """
         )
         #expect(written(nested) == "1)a1.1)b1.10)c")
+    }
+
+    @Test("CSS Counter Styles 3 symbols() validates, serializes, and renders list markers")
+    func symbolsFunctionValidationAndListMarkers() {
+        // Validation and canonical serialization (default `symbolic` omitted).
+        for (input, expected) in [
+            ("symbols(\"*\" \"†\")", "symbols(\"*\" \"†\")"),
+            ("symbols(symbolic '*' '†')", "symbols(\"*\" \"†\")"),
+            ("symbols(CYCLIC \"a\" \"b\")", "symbols(cyclic \"a\" \"b\")"),
+            ("symbols(numeric \"0\" \"1\")", "symbols(numeric \"0\" \"1\")"),
+            ("symbols(alphabetic \"a\" \"b\")", "symbols(alphabetic \"a\" \"b\")"),
+            ("symbols(fixed \"I\" \"II\")", "symbols(fixed \"I\" \"II\")"),
+            ("symbols(fixed \"only\")", "symbols(fixed \"only\")"),
+        ] {
+            #expect(StyleSheet.supports("list-style-type: \(input)"), "list-style-type: \(input)")
+            #expect(CSSParser.normalizedValue(input, for: "list-style-type") == expected, "\(input)")
+        }
+        #expect(StyleSheet.supports("list-style: inside symbols(cyclic \"*\" \"†\")"))
+        #expect(StyleSheet.supports("list-style: symbols(\"a\" \"b\") none"))
+
+        for invalid in [
+            "symbols()",
+            "symbols(cyclic)",
+            "symbols(symbolic)",
+            "symbols(alphabetic \"a\")",
+            "symbols(numeric \"0\")",
+            "symbols(additive \"a\" \"b\")",
+            "symbols(extends decimal \"a\")",
+            "symbols(fixed 2 \"a\" \"b\")",
+            "symbols(cyclic a b)",
+            "symbols(\"a\" cyclic)",
+            "symbols(cyclic \"a\", \"b\")",
+        ] {
+            #expect(!StyleSheet.supports("list-style-type: \(invalid)"), "list-style-type: \(invalid)")
+            #expect(!StyleSheet.supports("list-style: inside \(invalid)"), "list-style: \(invalid)")
+        }
+
+        // Rendering all 5 systems via list-style-type and list-style shorthand (suffix is " ").
+        let css = """
+            ol.sym { list-style-type: symbols("*" "†"); }
+            ol.cyc { list-style: inside symbols(cyclic "A" "B"); }
+            ol.num { list-style-type: symbols(numeric "0" "1"); }
+            ol.alp { list-style-type: symbols(alphabetic "a" "b"); }
+            ol.fix { list-style-type: symbols(fixed "I" "II"); }
+            """
+        let htmlA =
+            "<ol class='sym'><li>1<li>2<li>3<li>4</ol>"
+            + "<ol class='cyc'><li>1<li>2<li>3</ol>"
+            + "<ol class='num' start='0'><li>z<li>o<li>t<li>f</ol>"
+        #expect(written(commands(htmlA, css: css)) == "*1†2**3††4A1B2A30z1o10t11f")
+        let htmlB =
+            "<ol class='alp'><li>1<li>2<li>3</ol>"
+            + "<ol class='fix'><li>1<li>2<li>3</ol>"
+        #expect(written(commands(htmlB, css: css)) == "a1b2aa3I1II233")
     }
 }

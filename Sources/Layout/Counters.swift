@@ -78,7 +78,7 @@ private struct CounterPass {
 
     enum Part {
         case text(String)
-        case counters([CounterScopes.Active], separator: String, style: String)
+        case counters([CounterScopes.Active], separator: String, style: GeneratedContent.CounterStyleRef)
     }
 
     init(scopes: CounterScopes, customStyles: [String: CounterStyle] = [:]) {
@@ -243,6 +243,28 @@ private struct CounterPass {
         }
     }
 
+    private func format(
+        _ counters: [CounterScopes.Active],
+        separator: String,
+        style: GeneratedContent.CounterStyleRef
+    ) -> String {
+        switch style {
+        case .none:
+            return ""
+        case .named(let name):
+            return counters.map {
+                CounterStyle.text(for: $0.number, in: name, custom: customStyles)
+            }
+            .joined(separator: separator)
+        case .symbols(let symbols):
+            let counterStyle = symbols.counterStyle
+            return counters.map {
+                counterStyle.text(for: $0.number, custom: customStyles)
+            }
+            .joined(separator: separator)
+        }
+    }
+
     /// Reversed counters know their start only now.
     func finish() {
         for (box, parts) in uses {
@@ -254,12 +276,8 @@ private struct CounterPass {
                 let text = parts.map { part in
                     switch part {
                     case .text(let text): return text
-                    case .counters(_, _, "none"): return ""
                     case .counters(let counters, let separator, let style):
-                        return counters.map {
-                            CounterStyle.text(for: $0.number, in: style, custom: customStyles)
-                        }
-                        .joined(separator: separator)
+                        return format(counters, separator: separator, style: style)
                     }
                 }.joined()
                 guard let node = box.children.last?.node, node.data != text else { continue }
@@ -289,12 +307,8 @@ private struct CounterPass {
                     segmentHasDynamic = true
                     switch part {
                     case .text(let text): segment += text
-                    case .counters(_, _, "none"): break
                     case .counters(let counters, let separator, let style):
-                        segment += counters.map {
-                            CounterStyle.text(for: $0.number, in: style, custom: customStyles)
-                        }
-                        .joined(separator: separator)
+                        segment += format(counters, separator: separator, style: style)
                     }
                 case .text:
                     if case .text(let text) = part { segment += text }
