@@ -526,9 +526,7 @@ extension JSInterpreter {
         let limit = Int(limit)
         return text.withViews(separator) { view, separator in
             if separator.count == 0 {
-                return makeArray(
-                    [JSValue](count: min(limit, view.count)) { .string(JSString(unit: UInt16(view[$0]))) }
-                )
+                return makeArray(count: min(limit, view.count)) { .string(JSString(unit: UInt16(view[$0]))) }
             }
             return withUnsafeTemporaryAllocation(of: Int.self, capacity: 64) { places in
                 func part(_ index: Int, of count: Int) -> JSValue {
@@ -543,8 +541,8 @@ extension JSInterpreter {
                     count += 1
                     end = place + separator.count
                 }
-                if count < room { return makeArray([JSValue](count: count + 1) { part($0, of: count) }) }
-                var parts = [JSValue](count: count) { part($0, of: count) }
+                if count < room { return makeArray(count: count + 1) { part($0, of: count) } }
+                var parts = (0..<count).map { part($0, of: count) }
                 while parts.count < limit {
                     guard let place = view.firstIndex(of: separator, from: end) else {
                         parts.append(.string(view.substring(end, view.count)))

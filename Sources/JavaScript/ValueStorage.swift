@@ -72,3 +72,39 @@ struct JSValueWords {
         return tag == JSValueWords.objectTag || second == other.second
     }
 }
+
+extension UnsafeMutablePointer<JSValue> {
+    /// Copies a value to memory without one.
+    @inline(__always)
+    func initializeCopy(of value: UnsafePointer<JSValue>) {
+        if value.isPlain {
+            words.initialize(to: value.words.pointee)
+        } else {
+            initialize(to: value.pointee)
+        }
+    }
+
+    /// Copies values to memory without any that does not overlap theirs.
+    @inline(__always)
+    func initializeCopies(of values: UnsafePointer<JSValue>, count: Int) {
+        for index in 0..<count { (self + index).initializeCopy(of: values + index) }
+    }
+}
+
+extension UnsafeBufferPointer<JSValue> {
+    /// Whether one of the values is an object.
+    @inline(__always)
+    var containObject: Bool {
+        for index in 0..<count where (baseAddress.unsafelyUnwrapped + index).isObject { return true }
+        return false
+    }
+
+    /// The values with references of their own.
+    var copies: [JSValue] {
+        guard let baseAddress, count > 0 else { return [] }
+        return [JSValue](unsafeUninitializedCapacity: count) { copies, initialized in
+            copies.baseAddress.unsafelyUnwrapped.initializeCopies(of: baseAddress, count: count)
+            initialized = count
+        }
+    }
+}

@@ -1,92 +1,212 @@
+import Darwin
+
 /// The length of an array, and the values of its dense prefix in index order.
 ///
-/// Removing from the front only marks slots as vacant, so a long queue does not move its elements
-/// each time one leaves. Vacant slots hold `undefined` and keep no script value alive.
+/// The values are in plain memory that belongs to this value alone, so nothing counts references to it and
+/// using it checks nothing. Copying a list of values always copies the values.
 ///
-/// Only an array without holes at its end has vacant slots. All slots beyond its length are vacant
-/// ones at the front, so no count of them is kept: every object has room for this value.
-struct JSDenseElements: RandomAccessCollection, MutableCollection {
-    private var slots: [JSValue]
+/// Removing from the front only leaves a gap there, so a long queue does not move its elements each time
+/// one leaves.
+struct JSDenseElements: ~Copyable {
+    /// What the first slot of the storage holds instead of a value.
+    private struct Header {
+        /// The number of elements.
+        var count: UInt32
+        /// The number of slots without a value in front of them.
+        var vacant: UInt32
+        /// The number of values that the storage has room for.
+        var capacity: UInt32
+        /// The class of a slot buffer, or 0 for memory from the system.
+        var sizeClass: UInt8
+    }
+
+    /// Nil as long as there has been no element.
+    private var storage: UnsafeMutablePointer<JSValue>?
     /// ECMAScript limits the length of an array to 2^32 - 1.
     private var storedLength: UInt32
 
-    init(_ values: [JSValue] = []) {
-        slots = values
-        storedLength = UInt32(values.count)
+    /// The elements of an array that is `length` long and has none of them.
+    @inline(__always)
+    init(holes length: Int = 0) {
+        storage = nil
+        storedLength = UInt32(truncatingIfNeeded: length)
     }
 
-    /// The elements of an array that is `length` long and has none of them.
-    init(holes length: Int) {
-        slots = []
-        storedLength = UInt32(length)
+    private init(storage: UnsafeMutablePointer<JSValue>?, length: UInt32) {
+        self.storage = storage
+        storedLength = length
     }
+
+    deinit {
+        if let storage { Self.free(storage, count: Self.header(storage).pointee.count) }
+    }
+
+    /// Releases the elements and their storage, for the destruction of the object.
+    @inline(__always)
+    mutating func destroy() {
+        guard let storage else { return }
+        self.storage = nil
+        Self.free(storage, count: Self.header(storage).pointee.count)
+    }
+
+    /// Takes everything out and leaves holes. The caller releases it when the object is consistent again,
+    /// because that can run code which uses the object.
+    mutating func take() -> JSDenseElements {
+        let taken = JSDenseElements(storage: storage, length: storedLength)
+        storage = nil
+        return taken
+    }
+
+    // MARK: Storage
+
+    @_transparent
+    private static func header(_ storage: UnsafeMutablePointer<JSValue>) -> UnsafeMutablePointer<Header> {
+        UnsafeMutableRawPointer(storage).assumingMemoryBound(to: Header.self)
+    }
+
+    /// Returns storage without elements.
+    private static func allocate(_ capacity: Int) -> UnsafeMutablePointer<JSValue> {
+        let slots = capacity + 1
+        guard slots <= JSSlotBuffer.capacity(of: JSSlotBuffer.largestKeptClass) else {
+            guard let memory = malloc(slots * MemoryLayout<JSValue>.stride) else {
+                fatalError("no memory for the elements of an array")
+            }
+            let storage = memory.assumingMemoryBound(to: JSValue.self)
+            header(storage).pointee = Header(
+                count: 0,
+                vacant: 0,
+                capacity: UInt32(clamping: capacity),
+                sizeClass: 0
+            )
+            return storage
+        }
+        let sizeClass = JSSlotBuffer.sizeClass(for: slots)
+        let storage = JSSlotBuffer.allocate(sizeClass)
+        header(storage).pointee = Header(
+            count: 0,
+            vacant: 0,
+            capacity: UInt32(truncatingIfNeeded: JSSlotBuffer.capacity(of: sizeClass) &- 1),
+            sizeClass: sizeClass
+        )
+        return storage
+    }
+
+    /// Releases the first `count` elements and gives up the storage.
+    private static func free(_ storage: UnsafeMutablePointer<JSValue>, count: UInt32) {
+        let header = header(storage).pointee
+        (storage + 1 + Int(header.vacant)).deinitializeRegisters(count: Int(count))
+        if header.sizeClass != 0 {
+            JSSlotBuffer.free(storage, header.sizeClass)
+        } else {
+            Darwin.free(storage)
+        }
+    }
+
+    /// Makes room for `added` elements behind the last one.
+    @inline(never)
+    private mutating func grow(by added: Int) {
+        guard let storage else {
+            // An array that gets one element often gets more.
+            self.storage = Self.allocate(added == 1 ? 3 : added)
+            return
+        }
+        let old = Self.header(storage).pointee
+        let (count, vacant) = (Int(old.count), Int(old.vacant))
+        // Moving the elements to the front waits until at least as many slots are vacant as elements
+        // move, which spreads the cost over the removals.
+        if vacant >= count, count + added <= Int(old.capacity) {
+            (storage + 1).moveInitialize(from: storage + 1 + vacant, count: count)
+            Self.header(storage).pointee.vacant = 0
+            return
+        }
+        let capacity = max(count + added, count + max(count / 2, 4))
+        if old.sizeClass == 0, vacant == 0 {
+            guard let memory = realloc(storage, (capacity + 1) * MemoryLayout<JSValue>.stride) else {
+                fatalError("no memory for the elements of an array")
+            }
+            let moved = memory.assumingMemoryBound(to: JSValue.self)
+            Self.header(moved).pointee.capacity = UInt32(clamping: capacity)
+            self.storage = moved
+            return
+        }
+        let larger = Self.allocate(capacity)
+        (larger + 1).moveInitialize(from: storage + 1 + vacant, count: count)
+        Self.header(larger).pointee.count = old.count
+        Self.header(storage).pointee.vacant = 0
+        Self.free(storage, count: 0)
+        self.storage = larger
+    }
+
+    mutating func reserveCapacity(_ capacity: Int) {
+        guard capacity > count else { return }
+        if let storage {
+            let header = Self.header(storage).pointee
+            if Int(header.vacant) + capacity <= Int(header.capacity) { return }
+        }
+        grow(by: capacity - count)
+    }
+
+    // MARK: Reading
+
+    /// The number of elements in the dense prefix.
+    var count: Int {
+        @inline(__always) get {
+            guard let storage else { return 0 }
+            return Int(Self.header(storage).pointee.count)
+        }
+    }
+    var isEmpty: Bool { @inline(__always) get { count == 0 } }
 
     /// The length of the array, which is at least `count`. Shortening it takes `truncate(to:)`.
     var length: Int {
         @inline(__always) get { Int(storedLength) }
         set {
             assert(newValue >= count, "an element is beyond the length")
-            if newValue != length { dropVacantSlots() }
             storedLength = UInt32(newValue)
         }
     }
 
-    @inline(__always)
-    private var vacant: Int { Swift.max(slots.count &- length, 0) }
-
-    var startIndex: Int { 0 }
-    var endIndex: Int { count }
-    /// The number of elements in the dense prefix.
-    var count: Int { @inline(__always) get { Swift.min(slots.count, length) } }
-    var isEmpty: Bool { @inline(__always) get { count == 0 } }
     /// Whether the elements are the whole array.
     @inline(__always)
-    var isComplete: Bool { slots.count >= length }
+    var isComplete: Bool { count == length }
+
+    /// The first element, for an array that has one.
+    @inline(__always)
+    private var first: UnsafeMutablePointer<JSValue> {
+        let storage = storage.unsafelyUnwrapped
+        return storage + (1 &+ Int(Self.header(storage).pointee.vacant))
+    }
+
+    /// The elements in place, until something changes them.
+    @inline(__always)
+    var buffer: UnsafeBufferPointer<JSValue> {
+        guard storage != nil else { return UnsafeBufferPointer(start: nil, count: 0) }
+        return UnsafeBufferPointer(start: first, count: count)
+    }
 
     /// The elements as an array of their own.
-    var values: [JSValue] { vacant == 0 ? slots : Array(slots[vacant...]) }
+    var values: [JSValue] { buffer.copies }
 
     subscript(index: Int) -> JSValue {
-        @inline(__always) get {
-            assert(index >= 0)
-            return slots[vacant &+ index]
-        }
-        @inline(__always) _modify {
-            assert(index >= 0)
-            yield &slots[vacant &+ index]
-        }
+        @inline(__always) get { storage(at: index).pointee }
     }
 
     /// The storage of an element that exists, until something changes the elements.
     @inline(__always)
     func storage(at index: Int) -> UnsafePointer<JSValue> {
-        assert(index < count)
-        return slots.withUnsafeBufferPointer { $0.baseAddress.unsafelyUnwrapped + (vacant &+ index) }
+        assert(index >= 0 && index < count)
+        return UnsafePointer(first + index)
     }
-
-    /// The elements in `range`. They share storage with this value until one of the two changes.
-    func values(in range: Range<Int>) -> ArraySlice<JSValue> {
-        slots[(vacant + range.lowerBound)..<(vacant + range.upperBound)]
-    }
-
-    /// Returns false when `index` is out of range.
-    @inline(__always)
-    mutating func replace(at index: Int, with value: JSValue) -> Bool {
-        guard index < count else { return false }
-        self[index] = value
-        return true
-    }
-
-    mutating func reserveCapacity(_ capacity: Int) { slots.reserveCapacity(vacant + capacity) }
 
     /// The text of the elements with `separator` between them. Nil if one needs a conversion that a script can
     /// observe, or if there is much of it.
     func joined(by separator: JSString) -> JSString? {
-        guard count <= 1024 else { return nil }
+        let elements = buffer
+        guard elements.count <= 1024 else { return nil }
         return JSTextBuffer.build { result in
-            for index in 0..<count {
+            for index in 0..<elements.count {
                 if index > 0 { result.append(contentsOf: separator) }
-                switch storage(at: index).pointee {
+                switch elements[index] {
                 case .string(let text): result.append(contentsOf: text)
                 case .number(let number): result.append(number)
                 case .boolean(let flag): result.append(contentsOf: flag ? "true" : "false")
@@ -99,142 +219,147 @@ struct JSDenseElements: RandomAccessCollection, MutableCollection {
         }
     }
 
+    // MARK: Changing
+
+    /// Returns false when `index` is out of range.
+    @inline(__always)
+    mutating func replace(at index: Int, with value: JSValue) -> Bool {
+        guard index < count else { return false }
+        (first + index).store(value)
+        return true
+    }
+
+    /// Adds `added` elements behind the last one, which the caller initializes at once. The array gets longer
+    /// if it had no hole there.
+    @inline(__always)
+    mutating func extend(by added: Int) -> UnsafeMutablePointer<JSValue> {
+        if storage == nil || !hasRoom(for: added) { grow(by: added) }
+        let storage = storage.unsafelyUnwrapped
+        let header = Self.header(storage)
+        let count = Int(header.pointee.count)
+        header.pointee.count = UInt32(truncatingIfNeeded: count &+ added)
+        storedLength = max(storedLength, header.pointee.count)
+        return storage + (1 &+ Int(header.pointee.vacant) &+ count)
+    }
+
+    @inline(__always)
+    private func hasRoom(for added: Int) -> Bool {
+        let header = Self.header(storage.unsafelyUnwrapped)
+        return Int(header.pointee.vacant) &+ Int(header.pointee.count) &+ added
+            <= Int(header.pointee.capacity)
+    }
+
     /// Adds an element behind the last one. The array gets longer if it had no hole there.
     @inline(__always)
-    mutating func append(_ value: JSValue) {
-        if slots.count >= length {
-            if slots.count > length { reclaimVacantSlots(for: 1) }
-            storedLength += 1
-        }
-        slots.append(value)
-    }
-
-    mutating func append(contentsOf values: some Collection<JSValue>) {
-        if slots.count > length { reclaimVacantSlots(for: values.count) }
-        storedLength = UInt32(Swift.max(length, count + values.count))
-        slots.append(contentsOf: values)
-    }
-
-    /// Moves the elements to the front instead of growing the storage. It waits until at least as
-    /// many slots are vacant as elements move, which spreads the cost over the removals.
-    @inline(never)
-    private mutating func reclaimVacantSlots(for added: Int) {
-        guard slots.capacity - slots.count < added, vacant >= count else { return }
-        dropVacantSlots()
-    }
-
-    private mutating func dropVacantSlots() {
-        if vacant != 0 { slots.removeSubrange(..<vacant) }
-    }
+    mutating func append(_ value: JSValue) { extend(by: 1).initialize(to: value) }
 
     /// Removes and returns the last element of an array without a hole behind it, which gets shorter.
     mutating func popLast() -> JSValue? {
         assert(isComplete)
-        guard !isEmpty else { return nil }
-        storedLength -= 1
-        return slots.removeLast()
+        let count = count
+        guard count > 0 else { return nil }
+        let value = (first + (count - 1)).move()
+        setCount(count - 1)
+        return value
     }
 
     /// Removes and returns the first element of an array that is complete and not empty. The array
     /// gets shorter.
     mutating func removeFirst() -> JSValue {
-        assert(isComplete)
-        var first = JSValue.undefined
-        swap(&first, &slots[vacant])
-        storedLength -= 1
-        clearIfEmpty()
-        return first
+        assert(isComplete && !isEmpty)
+        let value = first.move()
+        let count = count
+        Self.header(storage.unsafelyUnwrapped).pointee.vacant += 1
+        setCount(count - 1)
+        return value
     }
 
-    private mutating func clearIfEmpty() {
-        if storedLength == 0, !slots.isEmpty { slots.removeAll(keepingCapacity: true) }
+    /// Notes the number of elements of an array that is complete.
+    @inline(__always)
+    private mutating func setCount(_ count: Int) {
+        storedLength = UInt32(truncatingIfNeeded: count)
+        guard let storage else { return }
+        Self.header(storage).pointee.count = storedLength
+        if count == 0 { Self.header(storage).pointee.vacant = 0 }
     }
 
     /// Removes the elements from `index` on, which leaves holes: the length stays the same.
     mutating func removeElements(from index: Int) {
-        dropVacantSlots()
-        slots.removeSubrange(index...)
+        let count = count
+        guard index < count, let storage else { return }
+        let removed = first + index
+        Self.header(storage).pointee.count = UInt32(index)
+        if index == 0 { Self.header(storage).pointee.vacant = 0 }
+        Self.release(removed, count: count - index)
     }
 
     /// Shortens the array, together with its dense prefix.
     mutating func truncate(to newLength: Int) {
         assert(newLength <= length)
-        if newLength < count { slots.removeSubrange((vacant + newLength)...) }
         storedLength = UInt32(newLength)
-        clearIfEmpty()
+        removeElements(from: newLength)
     }
 
-    /// Replaces the elements in `range`, moving those behind it. The length changes with the number of
-    /// elements, which takes an array that is complete. At the front, the elements behind the range stay
-    /// in place when the vacant slots have room for `values`.
-    mutating func replaceSubrange(_ range: Range<Int>, with values: some Collection<JSValue>) {
-        let added = values.count
+    /// Releases values in slots that no longer count as used. Releasing one can run code that uses the
+    /// array, so they are all moved away first.
+    private static func release(_ values: UnsafeMutablePointer<JSValue>, count: Int) {
+        var index = 0
+        while index < count, (values + index).isPlain { index += 1 }
+        guard index < count else { return }
+        let moved = allocate(count - index)
+        (moved + 1).moveInitialize(from: values + index, count: count - index)
+        free(moved, count: UInt32(count - index))
+    }
+
+    /// Moves the elements in `range` to `removed` and puts `added` slots in their place, which the caller
+    /// initializes at once. The length changes with the number of elements, which takes an array that is
+    /// complete. The shorter of the two sides moves where there is room.
+    mutating func replace(
+        _ range: Range<Int>,
+        movingTo removed: UnsafeMutablePointer<JSValue>?,
+        adding added: Int
+    ) -> UnsafeMutablePointer<JSValue> {
         assert(range.count == added || isComplete)
-        let newLength = UInt32(length + added - range.count)
-        let first: Int
-        if range.count == added {
-            first = vacant + range.lowerBound
-        } else if range.lowerBound == 0, vacant + range.count >= added {
-            first = vacant + range.count - added
-            if first > vacant { for slot in vacant..<first { slots[slot] = .undefined } }
+        assert(range.isEmpty || removed != nil)
+        let growth = added - range.count
+        if !range.isEmpty, let removed {
+            removed.moveInitialize(from: first + range.lowerBound, count: range.count)
+        }
+        if growth == 0 {
+            return storage == nil ? extend(by: 0) : first + range.lowerBound
+        }
+        let tail = count - range.upperBound
+        let newCount = count + growth
+        if range.lowerBound < tail, let storage, Int(Self.header(storage).pointee.vacant) >= growth {
+            let start = first
+            (start - growth).moveInitialize(from: start, count: range.lowerBound)
+            Self.header(storage).pointee.vacant =
+                UInt32(Int(Self.header(storage).pointee.vacant) - growth)
         } else {
-            slots.replaceSubrange((vacant + range.lowerBound)..<(vacant + range.upperBound), with: values)
-            storedLength = newLength
-            return
+            if growth > 0, storage == nil || !hasRoom(for: growth) { grow(by: growth) }
+            let end = first + range.upperBound
+            (end + growth).moveInitialize(from: end, count: tail)
         }
-        var slot = first
-        for value in values {
-            slots[slot] = value
-            slot += 1
-        }
-        storedLength = newLength
-        clearIfEmpty()
+        setCount(newCount)
+        return first + range.lowerBound
     }
 
     mutating func reverse() {
-        let first = vacant
-        slots.withUnsafeMutableBufferPointer { $0[first...].reverse() }
+        guard !isEmpty else { return }
+        var low = first
+        var high = low + (count - 1)
+        while low < high {
+            swap(&low.words.pointee, &high.words.pointee)
+            low += 1
+            high -= 1
+        }
     }
 
-    /// The number of elements up to which the storage of an array is used again.
-    static let largestKeptCount = 6
-
-    /// Gives up short storage for use by another array, for the destruction of the object.
+    /// The elements in place, for code that replaces some of them and gives none another place.
     @inline(__always)
-    mutating func destroy() {
-        // Storage with more room than its elements need would stay larger than what takes it.
-        if !slots.isEmpty, slots.count <= Self.largestKeptCount, slots.capacity <= Self.largestKeptCount + 2 {
-            JSThreadHeap.keepElements(&slots)
-        }
-    }
-
-    /// Visits every element, in storage that no other value shares. The vacant slots, which hold
-    /// `undefined`, are visited as well.
-    mutating func forEachSlot(_ body: (inout JSValue) -> Void) {
-        guard !slots.isEmpty else { return }
-        slots.withUnsafeMutableBufferPointer { for index in $0.indices { body(&$0[index]) } }
-    }
-}
-
-extension [JSValue] {
-    /// The results of `value` for the numbers below `count`. Short arrays use storage of others again.
-    @inline(__always)
-    init(count: Int, _ value: (Int) -> JSValue) {
-        if count <= JSDenseElements.largestKeptCount, var kept = JSThreadHeap.takeElements(count) {
-            kept.withUnsafeMutableBufferPointer { values in
-                let values = values.baseAddress.unsafelyUnwrapped
-                // An `undefined` needs no release.
-                for index in 0..<count { (values + index).initialize(to: value(index)) }
-            }
-            self = kept
-            return
-        }
-        self.init(unsafeUninitializedCapacity: count) { values, initialized in
-            for index in 0..<count {
-                (values.baseAddress.unsafelyUnwrapped + index).initialize(to: value(index))
-            }
-            initialized = count
-        }
+    var mutableBuffer: UnsafeMutableBufferPointer<JSValue> {
+        guard storage != nil else { return UnsafeMutableBufferPointer(start: nil, count: 0) }
+        return UnsafeMutableBufferPointer(start: first, count: count)
     }
 }
 
@@ -297,7 +422,9 @@ extension JSInterpreter {
             growth <= 0 || appendsPlainly(growth, to: array)
         else { return false }
         if growth != 0 { try step(count: Int(length - start - count) + max(-growth, 0)) }
-        array.replaceElements(Int(start)..<Int(start + count), with: items)
+        items.withUnsafeBufferPointer {
+            array.replaceElements(Int(start)..<Int(start + count), with: $0)
+        }
         return true
     }
 
@@ -313,7 +440,7 @@ extension JSInterpreter {
             target.acceptsDenseElements(count, at: position)
         else { return false }
         try step(count: Int(count))
-        target.appendElements(source.elements.values(in: Int(start)..<Int(start + count)))
+        target.appendElements(of: source, from: Int(start), count: Int(count))
         return true
     }
 
@@ -323,8 +450,7 @@ extension JSInterpreter {
     {
         guard count > 0, array.hasDenseElements(upTo: max(start, target) + count) else { return false }
         try step(count: Int(count))
-        let values = Array(array.elements.values(in: Int(start)..<Int(start + count)))
-        array.replaceElements(Int(target)..<Int(target + count), with: values)
+        array.copyElements(from: Int(start), to: Int(target), count: Int(count))
         return true
     }
 
@@ -350,7 +476,7 @@ extension JSInterpreter {
             let next = min(index + 4096, Int(end))
             try step(count: next - index)
             while index < next, array.replaceElement(at: index, with: value) { index += 1 }
-            array.appendElements(repeatElement(value, count: next - index))
+            array.addElements(next - index) { _ in value }
             index = next
         }
         return true

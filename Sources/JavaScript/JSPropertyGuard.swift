@@ -88,3 +88,40 @@ final class JSStringIteration {
     /// Whether the characters of a string are what iterating it gives.
     var isIntact: Bool { (method?.holds() ?? false) && (next?.holds() ?? false) }
 }
+
+/// Some objects, each of which is the prototype of the one before, and a property that none of them has.
+struct JSAbsenceGuard {
+    private let holders: [JSObject]
+    private let key: JSPropertyKey
+    /// The shapes for which none of them has it.
+    private var shapes: [UInt32]
+
+    /// The last object must have no prototype.
+    init(_ holders: [JSObject], _ key: JSPropertyKey) {
+        self.holders = holders
+        self.key = key
+        shapes = Array(repeating: 0, count: holders.count)
+    }
+
+    /// Whether the objects still have each other for prototypes and none of them has the property.
+    @inline(__always)
+    mutating func holds() -> Bool {
+        for index in holders.indices {
+            guard holders[index].prototype === (index + 1 < holders.count ? holders[index + 1] : nil) else {
+                return false
+            }
+            if holders[index].shapeID != shapes[index] || shapes[index] == 0 {
+                guard lacksKey(index) else { return false }
+            }
+        }
+        return true
+    }
+
+    @inline(never)
+    private mutating func lacksKey(_ index: Int) -> Bool {
+        let holder = holders[index]
+        guard !holder.isProxy, holder.ownProperty(key) == nil else { return false }
+        shapes[index] = holder.observedShapeID(absence: true) ?? 0
+        return true
+    }
+}

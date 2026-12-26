@@ -142,7 +142,7 @@ final class JSRealm {
             guard object.realm == nil else { continue }
             add(object)
             guard object.holdsObjects else { continue }
-            for case .object(let element) in object.elements { pending.append(element) }
+            for case .object(let element) in object.elements.buffer { pending.append(element) }
             for case .object(let child) in object.storedValues { pending.append(child) }
         }
         return value

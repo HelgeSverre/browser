@@ -146,7 +146,7 @@ extension JSObject {
             )
         case .ordinary:
             if let collection { return .object(collection.isSet ? "Set" : "Map") }
-            if weakCollection != nil { return .object(weakCollectionIsSet ? "WeakSet" : "WeakMap") }
+            if let weakCollection { return .object(weakCollection.isSet ? "WeakSet" : "WeakMap") }
             if weakRef != nil { return .object("WeakRef") }
             if finalizationRegistry != nil { return .object("FinalizationRegistry") }
             if case .data(.object(let constructor)) = prototype?.storedProperty("constructor")?.slot,
@@ -175,7 +175,7 @@ extension JSObject {
         guard !isProxy else { return [] }
         let count = max(0, limit)
         var result: [(String, JSValue?)] = []
-        for (i, value) in elements.prefix(count).enumerated() {
+        for (i, value) in elements.buffer.prefix(count).enumerated() {
             result.append((String(i), value))
         }
         if kind == .string, case .string(let text) = primitive {

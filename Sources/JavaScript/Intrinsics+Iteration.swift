@@ -35,6 +35,104 @@ extension JSInterpreter {
         return .object(makeObject(shape: realm.shapes.iteratorResult, slots, slotClass))
     }
 
+    /// Whether iterating an object with this method takes its values in order, and nothing that a script
+    /// can see.
+    func iteratesDirectly(_ object: JSObject, with method: JSObject) -> Bool {
+        if case .typedArray(let view) = object.builtinSlots {
+            return method === typedArrayValues && !view.isOutOfBounds && originalArrayIteratorNext != nil
+        }
+        return iteratesCollection(object, with: method)
+    }
+
+    /// `%ArrayIteratorPrototype%.next`, unless a script has replaced it.
+    var originalArrayIteratorNext: JSObject? {
+        guard
+            case .object(let next)? = data(
+                of: arrayIteratorPrototypeObject,
+                .string("next"),
+                &executionState.pointee.arrayIteratorNext
+            ), next === initialArrayIteratorNext
+        else { return nil }
+        return next
+    }
+
+    /// The next value of a typed array or a collection that stands for its iterator, or nil at the end.
+    func nextValue(ofBuiltin object: JSObject, at index: inout Int) throws -> JSValue? {
+        switch object.builtinSlots {
+        case .collection(let collection):
+            return nextEntry(of: collection, collection.isSet ? .values : .entries, at: &index)
+        case .typedArray(let view):
+            try view.requireInBounds()
+            guard index < view.length else { return nil }
+            index += 1
+            return try readElement(of: object, Double(index - 1))
+        default: return nil
+        }
+    }
+
+    /// Whether calling `next` on the iterator with this state does what `nextValue(of:)` does.
+    @inline(__always)
+    func isOriginalNext(_ next: JSValue, of state: JSIterationState) -> Bool {
+        guard case .object(let next) = next else { return false }
+        if state.isCollection {
+            return next
+                === (state.isSetIteration ? collectionIntrinsics.set?.next : collectionIntrinsics.map?.next)
+        }
+        return state.text == nil && next === initialArrayIteratorNext
+    }
+
+    /// The next value of the iterator of an array or a collection, or nil at the end.
+    func nextValue(of state: JSIterationState) throws -> JSValue? {
+        if state.isCollection {
+            guard let collection = state.collection else { return nil }
+            let value = nextEntry(of: collection, state.kind, at: &state.index)
+            if value == nil { state.collection = nil }
+            return value
+        }
+        guard let target = state.target else { return nil }
+        let index = state.index
+        let length: Double
+        if let view = target.typedArray {
+            try view.requireInBounds()
+            length = Double(view.length)
+        } else {
+            length = try lengthOfArrayLike(target)
+        }
+        guard Double(index) < length else {
+            state.target = nil
+            return nil
+        }
+        state.index = index + 1
+        if state.kind == .keys { return .number(Double(index)) }
+        let isDense = target.hasDenseElements(upTo: Double(index + 1))
+        let value = isDense ? target.elements[index] : try readElement(of: target, Double(index))
+        if state.kind == .values { return value }
+        return .object(makeArray(count: 2) { $0 == 0 ? .number(Double(index)) : value })
+    }
+
+    /// Calls `body` with each value of an iterable, and closes the iterator if it throws something that a
+    /// script could catch.
+    func forEachValue(
+        of iterable: JSValue,
+        method: JSValue? = nil,
+        _ body: (JSValue) throws -> Void
+    ) throws {
+        try withUnsafeTemporaryAllocation(of: JSValue.self, capacity: 2) { buffer in
+            let registers = buffer.baseAddress.unsafelyUnwrapped
+            registers.initialize(repeating: .undefined, count: 2)
+            defer { registers.deinitialize(count: 2) }
+            try beginIteration(of: iterable, method: method, registers)
+            while let value = try nextValue(of: registers) {
+                do {
+                    try body(value)
+                } catch {
+                    if catchValue(for: error) != nil { try closeIteration(registers, afterThrow: true) }
+                    throw error
+                }
+            }
+        }
+    }
+
     private func symbolMethod(_ object: JSObject, _ symbol: JSSymbol, _ function: JSObject) {
         object.defineOwn(.symbol(symbol), .hidden(.object(function)))
     }
@@ -131,33 +229,8 @@ extension JSInterpreter {
             else {
                 throw JSError.type("next requires an Array Iterator")
             }
-            guard let target = state.target else { return interpreter.iteratorResult(.undefined, done: true) }
-            let index = state.index
-            let length: Double
-            if let view = target.typedArray {
-                try view.requireInBounds()
-                length = Double(view.length)
-            } else {
-                length = try interpreter.lengthOfArrayLike(target)
-            }
-            guard Double(index) < length else {
-                state.target = nil
-                return interpreter.iteratorResult(.undefined, done: true)
-            }
-            state.index = index + 1
-            switch state.kind {
-            case .keys: return interpreter.iteratorResult(.number(Double(index)), done: false)
-            case .values:
-                return interpreter.iteratorResult(
-                    try interpreter.readElement(of: target, Double(index)),
-                    done: false
-                )
-            case .entries:
-                let entry = interpreter.makeArray([
-                    .number(Double(index)), try interpreter.readElement(of: target, Double(index)),
-                ])
-                return interpreter.iteratorResult(.object(entry), done: false)
-            }
+            let value = try interpreter.nextValue(of: state)
+            return interpreter.iteratorResult(value ?? .undefined, done: value == nil)
         }
         defineTag(arrayIteratorPrototype, "Array Iterator")
 
@@ -184,6 +257,7 @@ extension JSInterpreter {
         symbolMethod(arrayPrototype, symbols.iterator, values)
 
         let typedValues = arrayIterator("values", .values, typed: true)
+        typedArrayValues = typedValues
         typedArrayPrototype.defineOwn("values", .hidden(.object(typedValues)))
         symbolMethod(typedArrayPrototype, symbols.iterator, typedValues)
 

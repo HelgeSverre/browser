@@ -233,7 +233,6 @@ extension JSInterpreter {
         _ captures: UnsafePointer<Int>
     ) throws -> JSObject {
         let count = program.groupCount + 1
-        let values = [JSValue](count: count) { capture($0, input, captures) }
         let slotClass = JSSlotBuffer.sizeClass(for: 3)
         let slots = JSSlotBuffer.allocate(slotClass)
         slots.initialize(to: .number(Double(captures[0])))
@@ -247,9 +246,13 @@ extension JSInterpreter {
             slotClass
         )
         realm.add(result)
-        result.setElements(values)
+        result.addElements(count) { capture($0, input, captures) }
         if !program.namedGroups.isEmpty {
-            result.replaceCachedData(at: 2, of: "groups", .object(try makeGroups(program) { values[$0] }))
+            result.replaceCachedData(
+                at: 2,
+                of: "groups",
+                .object(try makeGroups(program) { result.elements[$0] })
+            )
         }
         if program.flags.contains(.hasIndices) {
             let pairs = (0..<count).map { group -> JSValue in

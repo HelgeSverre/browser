@@ -649,6 +649,65 @@ public struct JSString: Hashable, Sendable, ExpressibleByStringLiteral, CustomSt
         }
     }
 
+    /// The hash of the string as the key of a collection.
+    var keyHash: UInt32 {
+        switch storage {
+        case .packed(let w0, let w1, let len), .short(let w0, let w1, let len):
+            JSValueKey.mix(w0 ^ UInt64(len) << 56, w1 ^ 0x8EBC_6AF0_9C88_C6E3)
+        case .narrow(let text, let count): Self.keyHash(text.bytes, count)
+        case .wide(let text, let count): Self.keyHash(text.bytes, count * 2)
+        case .empty: 6
+        }
+    }
+
+    /// Whether every character is ASCII.
+    var isNarrow: Bool {
+        switch storage {
+        case .packed, .narrow, .empty: true
+        case .short, .wide: false
+        }
+    }
+
+    /// The first characters in a number: eight bytes of ASCII texts, or four code units. Of two texts with
+    /// different numbers, the one with the lower number comes first.
+    func orderPrefix(narrow: Bool) -> UInt64 {
+        withView { view in
+            var prefix: UInt64 = 0
+            if narrow, let bytes = view.narrow {
+                if view.count >= 8 {
+                    return UInt64(bigEndian: UnsafeRawPointer(bytes).loadUnaligned(as: UInt64.self))
+                }
+                for index in 0..<8 { prefix = prefix << 8 | (index < view.count ? UInt64(bytes[index]) : 0) }
+                return prefix
+            }
+            for index in 0..<4 { prefix = prefix << 16 | (index < view.count ? UInt64(view[index]) : 0) }
+            return prefix
+        }
+    }
+
+    private static func keyHash(_ bytes: UnsafeMutablePointer<UInt8>, _ count: Int) -> UInt32 {
+        let start = UnsafeRawPointer(bytes)
+        // A long string has more than 16 bytes. The last 16 can be read twice.
+        var hash = UInt64(count)
+        var offset = 0
+        while offset < count - 16 {
+            hash = mix(hash, start, offset)
+            offset += 16
+        }
+        hash = mix(hash, start, count - 16)
+        return JSValueKey.mix(hash)
+    }
+
+    @inline(__always)
+    private static func mix(_ hash: UInt64, _ start: UnsafeRawPointer, _ offset: Int) -> UInt64 {
+        let first = start.loadUnaligned(fromByteOffset: offset, as: UInt64.self)
+        let second = start.loadUnaligned(fromByteOffset: offset + 8, as: UInt64.self)
+        let product = (first ^ hash ^ 0xA076_1D64_78BD_642F).multipliedFullWidth(
+            by: second ^ hash &+ 0xE703_7ED1_A0B4_28DB
+        )
+        return product.high ^ product.low
+    }
+
     public func hash(into hasher: inout Hasher) {
         switch storage {
         case .packed(let w0, let w1, let len), .short(let w0, let w1, let len):

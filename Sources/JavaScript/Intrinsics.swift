@@ -120,8 +120,11 @@ extension JSInterpreter {
         return object
     }
 
-    func requireCallable(_ value: JSValue, _ operation: String) throws -> JSValue {
-        guard JSInterpreter.isCallable(value) else { throw JSError.type("\(operation) requires a function") }
+    @inline(__always)
+    func requireCallable(_ value: JSValue, _ operation: @autoclosure () -> String) throws -> JSValue {
+        guard JSInterpreter.isCallable(value) else {
+            throw JSError.type("\(operation()) requires a function")
+        }
         return value
     }
 

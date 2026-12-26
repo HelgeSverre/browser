@@ -304,10 +304,11 @@ struct JSONParser: ~Copyable {
 
     private mutating func closeArray() -> JSValue {
         let start = stack + container.start
-        let elements = [JSValue](count: count - container.start) { (start + $0).move() }
+        let array = interpreter.makeArray()
+        array.moveElements(from: start, count: count - container.start)
         count = container.start
         container = workspace.containers.removeLast()
-        return .object(interpreter.makeArray(elements))
+        return .object(array)
     }
 
     private mutating func closeObject() -> JSValue {

@@ -182,6 +182,9 @@ final class JSInterpreter {
     var evalFunction: JSObject?
     let regExpIntrinsics = JSRegExpIntrinsics()
     let stringIteration = JSStringIteration()
+    let collectionIntrinsics = JSCollectionIntrinsics()
+    let arrayIntrinsics = JSArrayIntrinsics()
+    let enumerationCache = JSEnumerationCache()
     /// Nil while a text is read or written.
     var jsonWorkspace: JSONWorkspace?
     /// `%ThrowTypeError%`.
@@ -189,6 +192,8 @@ final class JSInterpreter {
     /// `%Array.prototype.values%`, which arguments objects share as their iterator method.
     var arrayValues: JSObject?
     var arrayPush: JSObject?
+    /// `%TypedArray.prototype.values%`.
+    var typedArrayValues: JSObject?
     let argumentLists = JSArgumentLists()
     /// Initial `%ArrayIteratorPrototype%.next`, used to guard fast array destructuring.
     var initialArrayIteratorNext: JSObject?
@@ -374,9 +379,27 @@ final class JSInterpreter {
         }
     }
 
-    func makeArray(_ values: [JSValue] = []) -> JSObject {
-        let array = makeObject(prototype: arrayPrototype, kind: .array)
-        array.setElements(values)
+    func makeArray(_ values: [JSValue]) -> JSObject {
+        let array = makeArray()
+        array.appendElements(values)
+        return array
+    }
+
+    func makeArray() -> JSObject { makeObject(prototype: arrayPrototype, kind: .array) }
+
+    /// An array of the results of `value`, which must not run a script, for the numbers below `count`.
+    @inline(__always)
+    func makeArray(count: Int, _ value: (Int) -> JSValue) -> JSObject {
+        let array = makeArray()
+        array.addElements(count, value)
+        return array
+    }
+
+    /// An array of `count` values that it takes out of registers.
+    func makeArray(taking values: UnsafeMutablePointer<JSValue>, count: Int) -> JSObject {
+        let array = makeArray()
+        array.moveElements(from: values, count: count)
+        values.initialize(repeating: .undefined, count: count)
         return array
     }
 
@@ -424,6 +447,10 @@ final class JSInterpreter {
         legacyMatch = JSRegExpLegacyMatch()
         regExpIntrinsics.release()
         stringIteration.release()
+        collectionIntrinsics.release()
+        arrayIntrinsics.release()
+        enumerationCache.release()
+        typedArrayValues = nil
         jsonWorkspace = nil
         realm.shapes.close()
     }
@@ -815,6 +842,13 @@ final class JSInterpreter {
     }
 
     func callAccessor(_ getter: JSObject, receiver: JSValue) throws -> JSValue {
+        if let direct = getter.directBody {
+            var result = JSValue.undefined
+            let isDone = withUnsafePointer(to: receiver) {
+                direct($0 + 1, 0, &result, Unmanaged.passUnretained(self).toOpaque())
+            }
+            if isDone { return result }
+        }
         if let body = getter.builtinBody {
             try checkStack()
             return try body(self, receiver, [], nil)

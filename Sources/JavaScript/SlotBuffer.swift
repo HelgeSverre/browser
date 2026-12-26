@@ -5,8 +5,15 @@
 /// no buffer.
 enum JSSlotBuffer {
     /// The class of the smallest buffer that holds `count` values. Class 0 has no buffer.
+    @inline(__always)
     static func sizeClass(for count: Int) -> UInt8 {
-        var sizeClass: UInt8 = 0
+        // The classes for up to 12 values, 4 bits each.
+        if count <= 12 { return UInt8(truncatingIfNeeded: 0x6_6665_5443_2110 >> UInt64(count &* 4)) & 15 }
+        return largeSizeClass(for: count)
+    }
+
+    private static func largeSizeClass(for count: Int) -> UInt8 {
+        var sizeClass = largestKeptClass
         while capacity(of: sizeClass) < count { sizeClass += 1 }
         return sizeClass
     }

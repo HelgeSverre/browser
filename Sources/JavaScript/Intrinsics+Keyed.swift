@@ -1,160 +1,357 @@
 import Foundation
 
-/// A value as a dictionary key under the SameValueZero comparison.
-enum JSCollectionKey: Hashable {
-    case undefined
-    case null
-    case boolean(Bool)
-    case number(Double)
-    case bigInt(JSBigInt)
-    case nan
-    case string(JSString)
-    case reference(ObjectIdentifier)
+/// The functions of `Map` and `Set` that other built-ins call or go around, and whether a script has
+/// replaced them.
+final class JSCollectionIntrinsics {
+    final class Kind {
+        let prototype: JSObject
+        let iteratorPrototype: JSObject
+        /// The `entries` of `Map` and the `values` of `Set`, which iterate the collection itself.
+        let iterate: JSObject
+        /// The `set` of `Map` and the `add` of `Set`.
+        let adder: JSObject
+        let next: JSObject
+        fileprivate var adderGuard: JSPropertyGuard
+        fileprivate var nextGuard: JSPropertyGuard
+        /// The `size`, `has` and `keys` of `Set`.
+        fileprivate var membersGuard: JSPropertyGuard?
 
-    init(_ value: JSValue) {
-        switch value {
-        case .undefined: self = .undefined
-        case .null: self = .null
-        case .boolean(let flag): self = .boolean(flag)
-        case .number(let number): self = number.isNaN ? .nan : .number(number == 0 ? 0 : number)
-        case .bigInt(let value): self = .bigInt(value)
-        case .string(let text): self = .string(text)
-        case .object(let object): self = .reference(ObjectIdentifier(object))
-        case .symbol(let symbol): self = .reference(ObjectIdentifier(symbol))
-        }
-    }
-}
-
-/// The `[[MapData]]` or `[[SetData]]` of a collection, in insertion order.
-final class JSCollection {
-    /// Deleted entries stay as nil so that live iterators keep their position.
-    fileprivate var entries: [(key: JSValue, value: JSValue)?] = []
-    private var positions: [JSCollectionKey: Int] = [:]
-    let isSet: Bool
-
-    init(isSet: Bool) { self.isSet = isSet }
-
-    var count: Int { positions.count }
-
-    var liveEntries: [(key: JSValue, value: JSValue)] {
-        entries.compactMap { $0 }
-    }
-
-    func value(for key: JSValue) -> JSValue? {
-        positions[JSCollectionKey(key)].flatMap { entries[$0]?.value }
-    }
-
-    func contains(_ key: JSValue) -> Bool {
-        positions[JSCollectionKey(key)] != nil
-    }
-
-    func add(_ value: JSValue) {
-        let lookup = JSCollectionKey(value)
-        guard positions[lookup] == nil else { return }
-        let stored = JSInterpreter.canonicalizeKeyedCollectionKey(value)
-        positions[lookup] = entries.count
-        entries.append((stored, stored))
-    }
-
-    func copy() -> JSCollection {
-        let duplicate = JSCollection(isSet: isSet)
-        duplicate.entries.reserveCapacity(positions.count)
-        duplicate.positions.reserveCapacity(positions.count)
-        for case let entry? in entries {
-            duplicate.positions[JSCollectionKey(entry.key)] = duplicate.entries.count
-            duplicate.entries.append(entry)
-        }
-        return duplicate
-    }
-
-    func set(_ key: JSValue, _ value: JSValue) {
-        let lookup = JSCollectionKey(key)
-        if let position = positions[lookup] {
-            entries[position]?.value = value
-            return
-        }
-        let stored = JSInterpreter.canonicalizeKeyedCollectionKey(key)
-        positions[lookup] = entries.count
-        entries.append((stored, value))
-    }
-
-    func remove(_ key: JSValue) -> Bool {
-        guard let position = positions.removeValue(forKey: JSCollectionKey(key)) else { return false }
-        entries[position] = nil
-        return true
-    }
-
-    func removeAll() {
-        positions = [:]
-        for index in entries.indices { entries[index] = nil }
-    }
-}
-
-extension JSCollection: JSReferenceHolder {
-    func visitReferences(_ graph: inout JSReferenceGraph) {
-        entries.claimStorage()
-        for case let entry? in entries {
-            graph.visit(entry.key)
-            graph.visit(entry.value)
-        }
-    }
-}
-
-/// The `[[WeakMapData]]` or `[[WeakSetData]]` of a weak collection.
-final class JSWeakCollection {
-    private struct Entry {
-        weak var key: AnyObject?
-        var value: JSValue
-    }
-
-    private var entries: [ObjectIdentifier: Entry] = [:]
-    private var purgeThreshold = 64
-
-    private static func reference(_ key: JSValue) -> AnyObject? {
-        switch key {
-        case .object(let object): object
-        case .symbol(let symbol): symbol
-        default: nil
+        fileprivate init(
+            prototype: JSObject,
+            iteratorPrototype: JSObject,
+            iterate: JSObject,
+            adder: JSObject,
+            next: JSObject,
+            members: [JSPropertyKey]
+        ) {
+            self.prototype = prototype
+            self.iteratorPrototype = iteratorPrototype
+            self.iterate = iterate
+            self.adder = adder
+            self.next = next
+            adderGuard = JSPropertyGuard(prototype, [members.isEmpty ? "set" : "add"])
+            nextGuard = JSPropertyGuard(iteratorPrototype, ["next"])
+            membersGuard = members.isEmpty ? nil : JSPropertyGuard(prototype, members)
         }
     }
 
-    func value(for key: JSValue) -> JSValue? {
-        guard let reference = JSWeakCollection.reference(key),
-            let entry = entries[ObjectIdentifier(reference)], entry.key === reference
+    fileprivate(set) var map: Kind?
+    fileprivate(set) var set: Kind?
+
+    /// Lets go of everything that the realm owns.
+    func release() {
+        map = nil
+        set = nil
+    }
+
+    /// Whether iterators of the collections of a realm still take their results from the entries.
+    fileprivate func iteratorIsIntact(isSet: Bool) -> Bool {
+        (isSet ? set?.nextGuard.holds() : map?.nextGuard.holds()) ?? false
+    }
+
+    /// The entries of a `Set` that uses the original members, which are then what those members say.
+    fileprivate func entries(of set: JSObject) -> JSCollection? {
+        guard case .collection(let collection) = set.builtinSlots, collection.isSet, let kind = self.set,
+            set.prototype === kind.prototype, set.shape.isEmptyRoot, kind.membersGuard?.holds() == true,
+            kind.nextGuard.holds()
         else { return nil }
-        return entry.value
+        return collection
+    }
+}
+
+/// The bodies of the methods of collections for arguments in registers.
+private enum JSKeyedDirect {
+    @inline(__always)
+    static func receiver(_ arguments: UnsafeRawPointer) -> UnsafePointer<JSValue> {
+        arguments.assumingMemoryBound(to: JSValue.self) - 1
     }
 
-    func set(_ key: JSValue, _ value: JSValue) {
-        guard let reference = JSWeakCollection.reference(key) else { return }
-        entries[ObjectIdentifier(reference)] = Entry(key: reference, value: value)
-        if entries.count > purgeThreshold {
-            entries = entries.filter { $0.value.key != nil }
-            purgeThreshold = max(64, entries.count * 2)
+    /// Calls `body` with the entries of the receiver if it is a `Set` or a `Map`, and with the first argument.
+    @inline(__always)
+    static func withCollection(
+        _ arguments: UnsafeRawPointer,
+        _ count: Int,
+        isSet: Bool,
+        _ body: (JSCollection, UnsafePointer<JSValue>) -> Bool
+    ) -> Bool {
+        let receiver = receiver(arguments)
+        guard count > 0, receiver.isObject else { return false }
+        return receiver.knownObject._withUnsafeGuaranteedRef { object in
+            guard case .collection(let collection) = object.builtinSlots, collection.isSet == isSet else {
+                return false
+            }
+            return body(collection, arguments.assumingMemoryBound(to: JSValue.self))
         }
     }
 
-    func remove(_ key: JSValue) -> Bool {
-        guard value(for: key) != nil, let reference = JSWeakCollection.reference(key) else { return false }
-        entries[ObjectIdentifier(reference)] = nil
+    @inline(__always)
+    static func has(
+        _ arguments: UnsafeRawPointer,
+        _ count: Int,
+        _ result: UnsafeMutableRawPointer,
+        isSet: Bool
+    ) -> Bool {
+        withCollection(arguments, count, isSet: isSet) { collection, key in
+            result.assumingMemoryBound(to: JSValue.self).setBoolean(collection.contains(key))
+            return true
+        }
+    }
+
+    @inline(__always)
+    static func delete(
+        _ arguments: UnsafeRawPointer,
+        _ count: Int,
+        _ result: UnsafeMutableRawPointer,
+        isSet: Bool
+    ) -> Bool {
+        withCollection(arguments, count, isSet: isSet) { collection, key in
+            result.assumingMemoryBound(to: JSValue.self).setBoolean(collection.remove(key))
+            return true
+        }
+    }
+
+    static let mapHas: JSDirectBody = { arguments, count, result, _ in
+        has(arguments, count, result, isSet: false)
+    }
+    static let setHas: JSDirectBody = { arguments, count, result, _ in
+        has(arguments, count, result, isSet: true)
+    }
+    static let mapDelete: JSDirectBody = { arguments, count, result, _ in
+        delete(arguments, count, result, isSet: false)
+    }
+    static let setDelete: JSDirectBody = { arguments, count, result, _ in
+        delete(arguments, count, result, isSet: true)
+    }
+    static let mapGet: JSDirectBody = { arguments, count, result, _ in
+        withCollection(arguments, count, isSet: false) { collection, key in
+            let result = result.assumingMemoryBound(to: JSValue.self)
+            if let value = collection.value(for: key) {
+                result.initializeCopy(of: value)
+            } else {
+                result.setUndefined()
+            }
+            return true
+        }
+    }
+    static let mapSet: JSDirectBody = { arguments, count, result, _ in
+        guard count > 1 else { return false }
+        return withCollection(arguments, count, isSet: false) { collection, key in
+            collection.set(key, key + 1)
+            result.assumingMemoryBound(to: JSValue.self).initializeCopy(of: receiver(arguments))
+            return true
+        }
+    }
+    static let setAdd: JSDirectBody = { arguments, count, result, _ in
+        withCollection(arguments, count, isSet: true) { collection, key in
+            collection.add(key)
+            result.assumingMemoryBound(to: JSValue.self).initializeCopy(of: receiver(arguments))
+            return true
+        }
+    }
+
+    @inline(__always)
+    static func size(_ arguments: UnsafeRawPointer, _ result: UnsafeMutableRawPointer, isSet: Bool) -> Bool {
+        let receiver = receiver(arguments)
+        guard receiver.isObject else { return false }
+        return receiver.knownObject._withUnsafeGuaranteedRef { object in
+            guard case .collection(let collection) = object.builtinSlots, collection.isSet == isSet else {
+                return false
+            }
+            result.assumingMemoryBound(to: JSValue.self).setNumber(Double(collection.count))
+            return true
+        }
+    }
+
+    /// Calls `body` with the interpreter and the entries of the receiver and of the argument if both are of
+    /// `Set` and use its original members.
+    @inline(__always)
+    private static func withSets(
+        _ arguments: UnsafeRawPointer,
+        _ count: Int,
+        _ interpreter: UnsafeRawPointer,
+        _ body: (JSInterpreter, JSCollection, JSCollection) -> Bool
+    ) -> Bool {
+        withCollection(arguments, count, isSet: true) { set, argument in
+            guard argument.isObject else { return false }
+            return Unmanaged<JSInterpreter>.fromOpaque(interpreter)._withUnsafeGuaranteedRef { interpreter in
+                argument.knownObject._withUnsafeGuaranteedRef { object in
+                    guard let other = interpreter.collectionIntrinsics.entries(of: object),
+                        JSArrayDirect.takeSteps(interpreter, for: set.count + other.count)
+                    else { return false }
+                    return body(interpreter, set, other)
+                }
+            }
+        }
+    }
+
+    /// A method that combines two sets to a new one.
+    @inline(__always)
+    private static func combine(
+        _ arguments: UnsafeRawPointer,
+        _ count: Int,
+        _ result: UnsafeMutableRawPointer,
+        _ interpreter: UnsafeRawPointer,
+        _ operation: (JSCollection, JSCollection) -> JSCollection
+    ) -> Bool {
+        withSets(arguments, count, interpreter) { interpreter, set, other in
+            JSDirect.store(interpreter.makeSet(operation(set, other)), in: result)
+        }
+    }
+
+    /// A method that compares two sets.
+    @inline(__always)
+    private static func compare(
+        _ arguments: UnsafeRawPointer,
+        _ count: Int,
+        _ result: UnsafeMutableRawPointer,
+        _ interpreter: UnsafeRawPointer,
+        _ operation: (JSCollection, JSCollection) -> Bool
+    ) -> Bool {
+        withSets(arguments, count, interpreter) { _, set, other in
+            JSDirect.store(.boolean(operation(set, other)), in: result)
+        }
+    }
+
+    static let union: JSDirectBody = { arguments, count, result, interpreter in
+        combine(arguments, count, result, interpreter) { $0.union($1) }
+    }
+    static let intersection: JSDirectBody = { arguments, count, result, interpreter in
+        combine(arguments, count, result, interpreter) { $0.intersection($1) }
+    }
+    static let difference: JSDirectBody = { arguments, count, result, interpreter in
+        combine(arguments, count, result, interpreter) { $0.difference($1) }
+    }
+    static let symmetricDifference: JSDirectBody = { arguments, count, result, interpreter in
+        combine(arguments, count, result, interpreter) { $0.symmetricDifference($1) }
+    }
+    static let isSubsetOf: JSDirectBody = { arguments, count, result, interpreter in
+        compare(arguments, count, result, interpreter) { $0.isSubset(of: $1) }
+    }
+    static let isSupersetOf: JSDirectBody = { arguments, count, result, interpreter in
+        compare(arguments, count, result, interpreter) { $1.isSubset(of: $0) }
+    }
+    static let isDisjointFrom: JSDirectBody = { arguments, count, result, interpreter in
+        compare(arguments, count, result, interpreter) { $0.isDisjoint(from: $1) }
+    }
+
+    /// The bodies of the constructors, for no argument or an array whose iteration no script can see.
+    static let newMap: JSDirectBody = { arguments, count, result, interpreter in
+        construct(arguments, count, result, interpreter, isSet: false)
+    }
+    static let newSet: JSDirectBody = { arguments, count, result, interpreter in
+        construct(arguments, count, result, interpreter, isSet: true)
+    }
+
+    @inline(__always)
+    private static func construct(
+        _ arguments: UnsafeRawPointer,
+        _ count: Int,
+        _ result: UnsafeMutableRawPointer,
+        _ interpreter: UnsafeRawPointer,
+        isSet: Bool
+    ) -> Bool {
+        let source = arguments.assumingMemoryBound(to: JSValue.self)
+        return Unmanaged<JSInterpreter>.fromOpaque(interpreter)._withUnsafeGuaranteedRef { interpreter in
+            let intrinsics = interpreter.collectionIntrinsics
+            guard let kind = isSet ? intrinsics.set : intrinsics.map else { return false }
+            let collection = JSCollection(isSet: isSet)
+            if count > 0, source.isObject {
+                guard kind.adderGuard.holds(),
+                    let array = interpreter.pristineArray(source.pointee, reading: .max),
+                    fill(collection, from: array, interpreter)
+                else { return false }
+            } else if count > 0, !JSInterpreter.isNullish(source.pointee) {
+                return false
+            }
+            let object = interpreter.makeObject(prototype: kind.prototype)
+            object.collection = collection
+            return JSDirect.store(.object(object), in: result)
+        }
+    }
+
+    /// Adds the elements of an array. Returns false if that takes the general body.
+    @inline(__always)
+    private static func fill(_ collection: JSCollection, from array: JSObject, _ interpreter: JSInterpreter)
+        -> Bool
+    {
+        let elements = array.elements.buffer
+        guard array.elements.isComplete, JSArrayDirect.takeSteps(interpreter, for: elements.count * 8),
+            let first = elements.baseAddress
+        else { return elements.isEmpty }
+        collection.reserveCapacity(elements.count)
+        for index in 0..<elements.count {
+            guard !collection.isSet else {
+                collection.add(first + index)
+                continue
+            }
+            guard (first + index).isObject else { return false }
+            let isEntry = (first + index).knownObject._withUnsafeGuaranteedRef { entry in
+                guard entry.hasDenseElements(upTo: 2) else { return false }
+                collection.set(entry.elements.storage(at: 0), entry.elements.storage(at: 1))
+                return true
+            }
+            guard isEntry else { return false }
+        }
         return true
     }
 
-    func removeAll() { entries = [:] }
+    static let mapSize: JSDirectBody = { arguments, _, result, _ in size(arguments, result, isSet: false) }
+    static let setSize: JSDirectBody = { arguments, _, result, _ in size(arguments, result, isSet: true) }
 
-    /// Drops the entry of a key that nothing can present again.
-    func removeEntry(for key: AnyObject) { entries[ObjectIdentifier(key)] = nil }
-}
-
-extension JSWeakCollection: JSReferenceHolder {
-    /// Each value is reachable only while this collection and the entry's key both are.
-    func visitReferences(_ graph: inout JSReferenceGraph) {
-        if entries.values.contains(where: { $0.key == nil }) {
-            entries = entries.filter { $0.value.key != nil }
-        } else {
-            entries.claimStorage()
+    /// Calls `body` with a weak collection and the first argument.
+    @inline(__always)
+    static func withWeak(
+        _ arguments: UnsafeRawPointer,
+        _ count: Int,
+        isSet: Bool,
+        _ body: (JSWeakCollection, UnsafePointer<JSValue>) -> Bool
+    ) -> Bool {
+        let receiver = receiver(arguments)
+        guard count > 0, receiver.isObject else { return false }
+        return receiver.knownObject._withUnsafeGuaranteedRef { object in
+            guard case .weakCollection(let collection) = object.builtinSlots, collection.isSet == isSet
+            else { return false }
+            return body(collection, arguments.assumingMemoryBound(to: JSValue.self))
         }
-        for entry in entries.values { graph.visit(entry.value, heldFor: entry.key) }
+    }
+
+    static let weakMapHas: JSDirectBody = { arguments, count, result, _ in
+        withWeak(arguments, count, isSet: false) { collection, key in
+            result.assumingMemoryBound(to: JSValue.self).setBoolean(collection.contains(key))
+            return true
+        }
+    }
+    static let weakSetHas: JSDirectBody = { arguments, count, result, _ in
+        withWeak(arguments, count, isSet: true) { collection, key in
+            result.assumingMemoryBound(to: JSValue.self).setBoolean(collection.contains(key))
+            return true
+        }
+    }
+    static let weakMapGet: JSDirectBody = { arguments, count, result, _ in
+        withWeak(arguments, count, isSet: false) { collection, key in
+            let result = result.assumingMemoryBound(to: JSValue.self)
+            if !collection.copyValue(for: key, to: result) { result.setUndefined() }
+            return true
+        }
+    }
+
+    /// Only for an object as the key. A symbol may be one that a weak collection refuses.
+    static let weakMapSet: JSDirectBody = { arguments, count, result, _ in
+        guard count > 1 else { return false }
+        return withWeak(arguments, count, isSet: false) { collection, key in
+            guard key.isObject else { return false }
+            collection.set(key, key + 1)
+            result.assumingMemoryBound(to: JSValue.self).initializeCopy(of: receiver(arguments))
+            return true
+        }
+    }
+    static let weakSetAdd: JSDirectBody = { arguments, count, result, _ in
+        withWeak(arguments, count, isSet: true) { collection, key in
+            guard key.isObject else { return false }
+            collection.set(key, key)
+            result.assumingMemoryBound(to: JSValue.self).initializeCopy(of: receiver(arguments))
+            return true
+        }
     }
 }
 
@@ -167,7 +364,7 @@ extension JSInterpreter {
 
     private func weakCollection(_ this: JSValue, isSet: Bool, _ method: String) throws -> JSWeakCollection {
         guard case .object(let object) = this, let collection = object.weakCollection,
-            object.weakCollectionIsSet == isSet
+            collection.isSet == isSet
         else { throw JSError.type("\(method) requires a \(isSet ? "WeakSet" : "WeakMap")") }
         return collection
     }
@@ -182,26 +379,77 @@ extension JSInterpreter {
     }
 
     /// Fills a new collection from the iterable given to its constructor through its `adder` method.
-    private func populate(_ target: JSObject, from iterable: JSValue, adder name: String, pairs: Bool) throws
-    {
+    private func populate(_ target: JSObject, from iterable: JSValue, isSet: Bool) throws {
         if JSInterpreter.isNullish(iterable) { return }
+        let name = isSet ? "add" : "set"
         let adder = try get(target, name)
-        guard JSInterpreter.isCallable(adder) else { throw JSError.type("'\(name)' is not a function") }
-        let record = try getIterator(iterable)
-        while let item = try iteratorStep(record) {
-            do {
-                if pairs {
-                    guard case .object(let entry) = item else {
-                        throw JSError.type("an iterator value is not an entry object")
-                    }
-                    _ = try call(adder, this: .object(target), [try get(entry, "0"), try get(entry, "1")])
-                } else {
-                    _ = try call(adder, this: .object(target), [item])
-                }
-            } catch {
-                if catchValue(for: error) != nil { try iteratorClose(record, afterThrow: true) }
-                throw error
+        guard JSInterpreter.isCallable(adder), case .object(let function) = adder else {
+            throw JSError.type("'\(name)' is not a function")
+        }
+        // The original method does nothing that a script can see.
+        let intrinsics = isSet ? collectionIntrinsics.set : collectionIntrinsics.map
+        let collection = function === intrinsics?.adder ? target.collection : nil
+        try forEachValue(of: iterable) { item in
+            if isSet {
+                if let collection { return collection.add(item) }
+                _ = try call(adder, this: .object(target), [item])
+                return
             }
+            guard case .object(let entry) = item else {
+                throw JSError.type("an iterator value is not an entry object")
+            }
+            let key: JSValue
+            let value: JSValue
+            if entry.hasDenseElements(upTo: 2) {
+                (key, value) = (entry.elements[0], entry.elements[1])
+            } else {
+                key = try get(entry, "0")
+                value = try get(entry, "1")
+            }
+            if let collection { return collection.set(key, value) }
+            _ = try call(adder, this: .object(target), [key, value])
+        }
+    }
+
+    /// Whether iterating a value with this method takes the entries of a collection in order, and nothing
+    /// that a script can see.
+    func iteratesCollection(_ object: JSObject, with method: JSObject) -> Bool {
+        guard case .collection(let collection) = object.builtinSlots else { return false }
+        let intrinsics = collection.isSet ? collectionIntrinsics.set : collectionIntrinsics.map
+        return method === intrinsics?.iterate
+            && collectionIntrinsics.iteratorIsIntact(isSet: collection.isSet)
+    }
+
+    /// An iterator for the entries of a collection from `position` on.
+    func makeCollectionIterator(_ collection: JSCollection, _ kind: JSIterationState.Kind, from position: Int)
+        -> JSObject
+    {
+        let intrinsics = collection.isSet ? collectionIntrinsics.set : collectionIntrinsics.map
+        let iterator = makeObject(prototype: intrinsics?.iteratorPrototype)
+        let state = JSIterationState(target: nil, kind: kind)
+        state.collection = collection
+        state.isCollection = true
+        state.isSetIteration = collection.isSet
+        state.index = position
+        iterator.iteration = state
+        return iterator
+    }
+
+    /// What an iterator returns for the next entry of a collection, or nil at the end.
+    @inline(__always)
+    func nextEntry(of collection: JSCollection, _ kind: JSIterationState.Kind, at position: inout Int)
+        -> JSValue?
+    {
+        guard let slot = collection.next(&position) else { return nil }
+        switch kind {
+        case .keys: return collection.key(at: slot).pointee
+        case .values: return collection.value(at: slot).pointee
+        case .entries:
+            return .object(
+                makeArray(count: 2) {
+                    ($0 == 0 ? collection.key(at: slot) : collection.value(at: slot)).pointee
+                }
+            )
         }
     }
 
@@ -222,31 +470,28 @@ extension JSInterpreter {
                     prototype: try interpreter.prototype(forNew: newTarget, default: prototype)
                 )
                 object.collection = JSCollection(isSet: isSet)
-                try interpreter.populate(
-                    object,
-                    from: arguments.at(0),
-                    adder: isSet ? "add" : "set",
-                    pairs: !isSet
-                )
+                try interpreter.populate(object, from: arguments.at(0), isSet: isSet)
                 return .object(object)
             }
+            constructor.asFunction?.native?.directConstruct =
+                isSet ? JSKeyedDirect.newSet : JSKeyedDirect.newMap
             defineSpeciesGetter(on: constructor)
             defineTag(prototype, name)
 
             if isSet {
-                method(prototype, "add", 1) { interpreter, this, arguments, _ in
+                method(prototype, "add", 1, direct: JSKeyedDirect.setAdd) { interpreter, this, arguments, _ in
                     let collection = try interpreter.collection(this, isSet: true, "Set.prototype.add")
                     collection.add(arguments.at(0))
                     return this
                 }
                 installSetMethods(on: prototype)
             } else {
-                method(prototype, "get", 1) { interpreter, this, arguments, _ in
+                method(prototype, "get", 1, direct: JSKeyedDirect.mapGet) { interpreter, this, arguments, _ in
                     try interpreter.collection(this, isSet: false, "Map.prototype.get").value(
                         for: arguments.at(0)
                     ) ?? .undefined
                 }
-                method(prototype, "set", 2) { interpreter, this, arguments, _ in
+                method(prototype, "set", 2, direct: JSKeyedDirect.mapSet) { interpreter, this, arguments, _ in
                     try interpreter.collection(this, isSet: false, "Map.prototype.set").set(
                         arguments.at(0),
                         arguments.at(1)
@@ -278,14 +523,23 @@ extension JSInterpreter {
                     return value
                 }
             }
-            method(prototype, "has", 1) { interpreter, this, arguments, _ in
+            method(prototype, "has", 1, direct: isSet ? JSKeyedDirect.setHas : JSKeyedDirect.mapHas) {
+                interpreter,
+                this,
+                arguments,
+                _ in
                 .boolean(
-                    try interpreter.collection(this, isSet: isSet, "\(name).prototype.has").value(
-                        for: arguments.at(0)
-                    ) != nil
+                    try interpreter.collection(this, isSet: isSet, "\(name).prototype.has").contains(
+                        arguments.at(0)
+                    )
                 )
             }
-            method(prototype, "delete", 1) { interpreter, this, arguments, _ in
+            method(
+                prototype,
+                "delete",
+                1,
+                direct: isSet ? JSKeyedDirect.setDelete : JSKeyedDirect.mapDelete
+            ) { interpreter, this, arguments, _ in
                 .boolean(
                     try interpreter.collection(this, isSet: isSet, "\(name).prototype.delete").remove(
                         arguments.at(0)
@@ -301,6 +555,7 @@ extension JSInterpreter {
                     Double(try interpreter.collection(this, isSet: isSet, "\(name).prototype.size").count)
                 )
             }
+            size.asFunction?.native?.direct = isSet ? JSKeyedDirect.setSize : JSKeyedDirect.mapSize
             prototype.defineOwn(
                 "size",
                 JSProperty(slot: .accessor(getter: size, setter: nil), writable: false, enumerable: false)
@@ -310,17 +565,13 @@ extension JSInterpreter {
                 guard JSInterpreter.isCallable(arguments.at(0)) else {
                     throw JSError.type("\(name).prototype.forEach requires a function")
                 }
-                var index = 0
-                while index < collection.entries.count {
+                var position = 0
+                while let slot = collection.next(&position) {
                     try interpreter.step()
-                    if let entry = collection.entries[index] {
-                        _ = try interpreter.call(
-                            arguments.at(0),
-                            this: arguments.at(1),
-                            [entry.value, entry.key, this]
-                        )
+                    let (key, value) = (collection.key(at: slot).pointee, collection.value(at: slot).pointee)
+                    _ = try interpreter.callBack(arguments.at(0), this: arguments.at(1), count: 3) {
+                        $0 == 0 ? value : $0 == 1 ? key : this
                     }
-                    index += 1
                 }
                 return .undefined
             }
@@ -330,20 +581,9 @@ extension JSInterpreter {
                 guard case .object(let object) = this, let state = object.iteration,
                     state.isCollection, state.isSetIteration == isSet
                 else { throw JSError.type("next requires a \(name) Iterator") }
-                while let collection = state.collection, state.index < collection.entries.count {
-                    try interpreter.step()
-                    defer { state.index += 1 }
-                    guard let entry = collection.entries[state.index] else { continue }
-                    switch state.kind {
-                    case .keys: return interpreter.iteratorResult(entry.key, done: false)
-                    case .values: return interpreter.iteratorResult(entry.value, done: false)
-                    case .entries:
-                        let pair = interpreter.makeArray([entry.key, entry.value])
-                        return interpreter.iteratorResult(.object(pair), done: false)
-                    }
-                }
-                state.collection = nil
-                return interpreter.iteratorResult(.undefined, done: true)
+                try interpreter.step()
+                let value = try interpreter.nextValue(of: state)
+                return interpreter.iteratorResult(value ?? .undefined, done: value == nil)
             }
             defineTag(collectionIteratorPrototype, "\(name) Iterator")
 
@@ -354,13 +594,7 @@ extension JSInterpreter {
                         isSet: isSet,
                         "\(name).prototype.\(method)"
                     )
-                    let iterator = interpreter.makeObject(prototype: collectionIteratorPrototype)
-                    let state = JSIterationState(target: nil, kind: kind)
-                    state.collection = collection
-                    state.isCollection = true
-                    state.isSetIteration = isSet
-                    iterator.iteration = state
-                    return .object(iterator)
+                    return .object(interpreter.makeCollectionIterator(collection, kind, from: 0))
                 }
             }
             let entries = iterator("entries", .entries)
@@ -369,6 +603,18 @@ extension JSInterpreter {
             prototype.defineOwn("values", .hidden(.object(values)))
             prototype.defineOwn("keys", .hidden(.object(isSet ? values : iterator("keys", .keys))))
             prototype.defineOwn(.symbol(symbols.iterator), .hidden(.object(isSet ? values : entries)))
+            guard case .data(.object(let adder))? = prototype.ownProperty(isSet ? "add" : "set")?.slot,
+                case .data(.object(let next))? = collectionIteratorPrototype.ownProperty("next")?.slot
+            else { preconditionFailure("the realm lacks a method of its collections") }
+            let kind = JSCollectionIntrinsics.Kind(
+                prototype: prototype,
+                iteratorPrototype: collectionIteratorPrototype,
+                iterate: isSet ? values : entries,
+                adder: adder,
+                next: next,
+                members: isSet ? ["size", "has", "keys"] : []
+            )
+            if isSet { collectionIntrinsics.set = kind } else { collectionIntrinsics.map = kind }
         }
         install(isSet: false)
         install(isSet: true)
@@ -381,18 +627,17 @@ extension JSInterpreter {
                 let object = interpreter.makeObject(
                     prototype: try interpreter.prototype(forNew: newTarget, default: prototype)
                 )
-                object.weakCollection = JSWeakCollection()
-                object.weakCollectionIsSet = isSet
-                try interpreter.populate(
-                    object,
-                    from: arguments.at(0),
-                    adder: isSet ? "add" : "set",
-                    pairs: !isSet
-                )
+                object.weakCollection = JSWeakCollection(isSet: isSet)
+                try interpreter.populate(object, from: arguments.at(0), isSet: isSet)
                 return .object(object)
             }
             defineTag(prototype, name)
-            method(prototype, isSet ? "add" : "set", isSet ? 1 : 2) { interpreter, this, arguments, _ in
+            method(
+                prototype,
+                isSet ? "add" : "set",
+                isSet ? 1 : 2,
+                direct: isSet ? JSKeyedDirect.weakSetAdd : JSKeyedDirect.weakMapSet
+            ) { interpreter, this, arguments, _ in
                 let collection = try interpreter.weakCollection(this, isSet: isSet, "\(name).prototype.set")
                 guard interpreter.canBeHeldWeakly(arguments.at(0)) else {
                     throw JSError.type("invalid value used as a weak collection key")
@@ -401,7 +646,11 @@ extension JSInterpreter {
                 return this
             }
             if !isSet {
-                method(prototype, "get", 1) { interpreter, this, arguments, _ in
+                method(prototype, "get", 1, direct: JSKeyedDirect.weakMapGet) {
+                    interpreter,
+                    this,
+                    arguments,
+                    _ in
                     try interpreter.weakCollection(this, isSet: false, "WeakMap.prototype.get").value(
                         for: arguments.at(0)
                     ) ?? .undefined
@@ -441,11 +690,15 @@ extension JSInterpreter {
                     return value
                 }
             }
-            method(prototype, "has", 1) { interpreter, this, arguments, _ in
+            method(prototype, "has", 1, direct: isSet ? JSKeyedDirect.weakSetHas : JSKeyedDirect.weakMapHas) {
+                interpreter,
+                this,
+                arguments,
+                _ in
                 .boolean(
-                    try interpreter.weakCollection(this, isSet: isSet, "\(name).prototype.has").value(
-                        for: arguments.at(0)
-                    ) != nil
+                    try interpreter.weakCollection(this, isSet: isSet, "\(name).prototype.has").contains(
+                        arguments.at(0)
+                    )
                 )
             }
             method(prototype, "delete", 1) { interpreter, this, arguments, _ in
@@ -492,149 +745,148 @@ extension JSInterpreter {
         return JSSetRecord(setObject: object, size: intSize, has: has, keys: keys)
     }
 
-    private func makeSet(_ data: JSCollection, prototype: JSObject) -> JSValue {
-        let result = makeObject(prototype: prototype)
+    fileprivate func makeSet(_ data: JSCollection) -> JSValue {
+        let result = makeObject(prototype: setPrototype)
         result.collection = data
         return .object(result)
     }
 
+    /// Calls `body` with the keys of the other set until it returns false, which closes their iterator.
+    private func forEachKey(of other: JSSetRecord, _ body: (JSValue) throws -> Bool) throws {
+        let iterator = try getIterator(.object(other.setObject), method: other.keys)
+        while let next = try iteratorStep(iterator) {
+            guard try body(next) else { return try iteratorClose(iterator) }
+        }
+    }
+
+    /// Calls `body` with each key of a collection and whether the other set has it, until it returns false.
+    private func forEachKey(
+        of collection: JSCollection,
+        in other: JSSetRecord,
+        _ body: (JSValue, Bool) -> Bool
+    ) throws {
+        var position = 0
+        while let slot = collection.next(&position) {
+            try step()
+            let key = collection.key(at: slot).pointee
+            let isInOther = JSInterpreter.toBoolean(
+                try call(other.has, this: .object(other.setObject), [key])
+            )
+            guard body(key, isInOther) else { return }
+        }
+    }
+
     private func installSetMethods(on prototype: JSObject) {
-        method(prototype, "union", 1) { interpreter, this, arguments, _ in
-            let set = try interpreter.collection(this, isSet: true, "Set.prototype.union")
-            let other = try interpreter.getSetRecord(arguments.at(0), "Set.prototype.union")
-            let keysIter = try interpreter.getIterator(.object(other.setObject), method: other.keys)
-            let result = set.copy()
-            while let next = try interpreter.iteratorStep(keysIter) {
-                result.add(next)
+        /// `original` is for another set whose members are the original ones, and `body` for any other
+        /// object.
+        func setMethod(
+            _ name: String,
+            _ direct: @escaping JSDirectBody,
+            _ original: @escaping (JSInterpreter, JSCollection, JSCollection) -> JSValue,
+            _ body: @escaping (JSInterpreter, JSCollection, JSSetRecord) throws -> JSValue
+        ) {
+            let operation = "Set.prototype.\(name)"
+            method(prototype, name, 1, direct: direct) { interpreter, this, arguments, _ in
+                let set = try interpreter.collection(this, isSet: true, operation)
+                if case .object(let object) = arguments.at(0),
+                    let entries = interpreter.collectionIntrinsics.entries(of: object)
+                {
+                    try interpreter.step(count: set.count + entries.count)
+                    return original(interpreter, set, entries)
+                }
+                return try body(interpreter, set, try interpreter.getSetRecord(arguments.at(0), operation))
             }
-            return interpreter.makeSet(result, prototype: prototype)
         }
-        method(prototype, "intersection", 1) { interpreter, this, arguments, _ in
-            let set = try interpreter.collection(this, isSet: true, "Set.prototype.intersection")
-            let other = try interpreter.getSetRecord(arguments.at(0), "Set.prototype.intersection")
+        setMethod("union", JSKeyedDirect.union) { interpreter, set, other in
+            interpreter.makeSet(set.union(other))
+        } _: { interpreter, set, other in
+            let keys = try interpreter.getIterator(.object(other.setObject), method: other.keys)
+            let result = set.copy()
+            while let next = try interpreter.iteratorStep(keys) { result.add(next) }
+            return interpreter.makeSet(result)
+        }
+        setMethod("intersection", JSKeyedDirect.intersection) { interpreter, set, other in
+            interpreter.makeSet(set.intersection(other))
+        } _: { interpreter, set, other in
             let result = JSCollection(isSet: true)
-            let thisSize = Double(set.count)
-            if thisSize <= other.size {
-                var index = 0
-                while index < set.entries.count {
-                    try interpreter.step()
-                    let entry = set.entries[index]
-                    index += 1
-                    guard let entry else { continue }
-                    let inOther = JSInterpreter.toBoolean(
-                        try interpreter.call(other.has, this: .object(other.setObject), [entry.key])
-                    )
-                    if inOther { result.add(entry.key) }
+            if Double(set.count) <= other.size {
+                try interpreter.forEachKey(of: set, in: other) { key, isInOther in
+                    if isInOther { result.add(key) }
+                    return true
                 }
             } else {
-                let keysIter = try interpreter.getIterator(.object(other.setObject), method: other.keys)
-                while let next = try interpreter.iteratorStep(keysIter) {
-                    let canonical = JSInterpreter.canonicalizeKeyedCollectionKey(next)
-                    if set.contains(canonical) { result.add(canonical) }
+                try interpreter.forEachKey(of: other) { key in
+                    if set.contains(key) { result.add(key) }
+                    return true
                 }
             }
-            return interpreter.makeSet(result, prototype: prototype)
+            return interpreter.makeSet(result)
         }
-        method(prototype, "difference", 1) { interpreter, this, arguments, _ in
-            let set = try interpreter.collection(this, isSet: true, "Set.prototype.difference")
-            let other = try interpreter.getSetRecord(arguments.at(0), "Set.prototype.difference")
+        setMethod("difference", JSKeyedDirect.difference) { interpreter, set, other in
+            interpreter.makeSet(set.difference(other))
+        } _: { interpreter, set, other in
             let result = set.copy()
-            let thisSize = Double(set.count)
-            if thisSize <= other.size {
-                var index = 0
-                while index < result.entries.count {
-                    try interpreter.step()
-                    let entry = result.entries[index]
-                    index += 1
-                    guard let entry else { continue }
-                    let inOther = JSInterpreter.toBoolean(
-                        try interpreter.call(other.has, this: .object(other.setObject), [entry.key])
-                    )
-                    if inOther { _ = result.remove(entry.key) }
+            if Double(set.count) <= other.size {
+                try interpreter.forEachKey(of: result, in: other) { key, isInOther in
+                    if isInOther { _ = result.remove(key) }
+                    return true
                 }
             } else {
-                let keysIter = try interpreter.getIterator(.object(other.setObject), method: other.keys)
-                while let next = try interpreter.iteratorStep(keysIter) {
-                    let canonical = JSInterpreter.canonicalizeKeyedCollectionKey(next)
-                    _ = result.remove(canonical)
+                try interpreter.forEachKey(of: other) { key in
+                    _ = result.remove(key)
+                    return true
                 }
             }
-            return interpreter.makeSet(result, prototype: prototype)
+            return interpreter.makeSet(result)
         }
-        method(prototype, "symmetricDifference", 1) { interpreter, this, arguments, _ in
-            let set = try interpreter.collection(this, isSet: true, "Set.prototype.symmetricDifference")
-            let other = try interpreter.getSetRecord(arguments.at(0), "Set.prototype.symmetricDifference")
-            let keysIter = try interpreter.getIterator(.object(other.setObject), method: other.keys)
+        setMethod("symmetricDifference", JSKeyedDirect.symmetricDifference) { interpreter, set, other in
+            interpreter.makeSet(set.symmetricDifference(other))
+        } _: { interpreter, set, other in
+            let keys = try interpreter.getIterator(.object(other.setObject), method: other.keys)
             let result = set.copy()
-            while let next = try interpreter.iteratorStep(keysIter) {
-                let canonical = JSInterpreter.canonicalizeKeyedCollectionKey(next)
-                let inResult = result.contains(canonical)
-                if set.contains(canonical) {
-                    if inResult { _ = result.remove(canonical) }
-                } else if !inResult {
-                    result.add(canonical)
-                }
+            while let key = try interpreter.iteratorStep(keys) {
+                if set.contains(key) { _ = result.remove(key) } else { result.add(key) }
             }
-            return interpreter.makeSet(result, prototype: prototype)
+            return interpreter.makeSet(result)
         }
-        method(prototype, "isSubsetOf", 1) { interpreter, this, arguments, _ in
-            let set = try interpreter.collection(this, isSet: true, "Set.prototype.isSubsetOf")
-            let other = try interpreter.getSetRecord(arguments.at(0), "Set.prototype.isSubsetOf")
-            let thisSize = Double(set.count)
-            if thisSize > other.size { return .boolean(false) }
-            var index = 0
-            while index < set.entries.count {
-                try interpreter.step()
-                let entry = set.entries[index]
-                index += 1
-                guard let entry else { continue }
-                let inOther = JSInterpreter.toBoolean(
-                    try interpreter.call(other.has, this: .object(other.setObject), [entry.key])
-                )
-                if !inOther { return .boolean(false) }
+        setMethod("isSubsetOf", JSKeyedDirect.isSubsetOf) { _, set, other in
+            .boolean(set.isSubset(of: other))
+        } _: { interpreter, set, other in
+            if Double(set.count) > other.size { return .boolean(false) }
+            var isSubset = true
+            try interpreter.forEachKey(of: set, in: other) { _, isInOther in
+                isSubset = isInOther
+                return isInOther
             }
-            return .boolean(true)
+            return .boolean(isSubset)
         }
-        method(prototype, "isSupersetOf", 1) { interpreter, this, arguments, _ in
-            let set = try interpreter.collection(this, isSet: true, "Set.prototype.isSupersetOf")
-            let other = try interpreter.getSetRecord(arguments.at(0), "Set.prototype.isSupersetOf")
-            let thisSize = Double(set.count)
-            if thisSize < other.size { return .boolean(false) }
-            let keysIter = try interpreter.getIterator(.object(other.setObject), method: other.keys)
-            while let next = try interpreter.iteratorStep(keysIter) {
-                if !set.contains(next) {
-                    try interpreter.iteratorClose(keysIter)
-                    return .boolean(false)
-                }
+        setMethod("isSupersetOf", JSKeyedDirect.isSupersetOf) { _, set, other in
+            .boolean(other.isSubset(of: set))
+        } _: { interpreter, set, other in
+            if Double(set.count) < other.size { return .boolean(false) }
+            var isSuperset = true
+            try interpreter.forEachKey(of: other) { key in
+                isSuperset = set.contains(key)
+                return isSuperset
             }
-            return .boolean(true)
+            return .boolean(isSuperset)
         }
-        method(prototype, "isDisjointFrom", 1) { interpreter, this, arguments, _ in
-            let set = try interpreter.collection(this, isSet: true, "Set.prototype.isDisjointFrom")
-            let other = try interpreter.getSetRecord(arguments.at(0), "Set.prototype.isDisjointFrom")
-            let thisSize = Double(set.count)
-            if thisSize <= other.size {
-                var index = 0
-                while index < set.entries.count {
-                    try interpreter.step()
-                    let entry = set.entries[index]
-                    index += 1
-                    guard let entry else { continue }
-                    let inOther = JSInterpreter.toBoolean(
-                        try interpreter.call(other.has, this: .object(other.setObject), [entry.key])
-                    )
-                    if inOther { return .boolean(false) }
+        setMethod("isDisjointFrom", JSKeyedDirect.isDisjointFrom) { _, set, other in
+            .boolean(set.isDisjoint(from: other))
+        } _: { interpreter, set, other in
+            var isDisjoint = true
+            if Double(set.count) <= other.size {
+                try interpreter.forEachKey(of: set, in: other) { _, isInOther in
+                    isDisjoint = !isInOther
+                    return isDisjoint
                 }
             } else {
-                let keysIter = try interpreter.getIterator(.object(other.setObject), method: other.keys)
-                while let next = try interpreter.iteratorStep(keysIter) {
-                    if set.contains(next) {
-                        try interpreter.iteratorClose(keysIter)
-                        return .boolean(false)
-                    }
+                try interpreter.forEachKey(of: other) { key in
+                    isDisjoint = !set.contains(key)
+                    return isDisjoint
                 }
             }
-            return .boolean(true)
+            return .boolean(isDisjoint)
         }
     }
 }

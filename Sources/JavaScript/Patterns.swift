@@ -111,7 +111,10 @@ extension JSInterpreter {
     /// The iterator of a value and its `next` method, without a record for them.
     func openIterator(_ value: JSValue) throws -> (iterator: JSObject, next: JSValue) {
         if JSInterpreter.isNullish(value) { throw JSError.type("\(value.description) is not iterable") }
-        let method = try getValue(value, .symbol(symbols.iterator))
+        return try openIterator(value, method: try getValue(value, .symbol(symbols.iterator)))
+    }
+
+    func openIterator(_ value: JSValue, method: JSValue) throws -> (iterator: JSObject, next: JSValue) {
         guard JSInterpreter.isCallable(method) else { throw JSError.type("value is not iterable") }
         guard case .object(let iterator) = try call(method, this: value, []) else {
             throw JSError.type("an iterator must be an object")
@@ -234,7 +237,14 @@ extension JSInterpreter {
     func iteratorStep(_ record: JSIteratorRecord) throws -> JSValue? {
         do {
             try step()
-            let value = try iteratorStepValue(call(record.next, this: .object(record.iterator), []))
+            let value: JSValue?
+            if case .iteration(let state) = record.iterator.builtinSlots,
+                isOriginalNext(record.next, of: state)
+            {
+                value = try nextValue(of: state)
+            } else {
+                value = try iteratorStepValue(call(record.next, this: .object(record.iterator), []))
+            }
             if value == nil { record.done = true }
             return value
         } catch {
@@ -284,9 +294,8 @@ extension JSInterpreter {
             while let character = text.character(startingAt: &index) { characters.append(.string(character)) }
             return characters
         }
-        let record = try getIterator(value)
         var values: [JSValue] = []
-        while let next = try iteratorStep(record) { values.append(next) }
+        try forEachValue(of: value) { values.append($0) }
         return values
     }
 

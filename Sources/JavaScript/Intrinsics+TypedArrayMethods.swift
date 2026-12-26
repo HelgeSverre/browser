@@ -57,58 +57,8 @@ extension JSInterpreter {
         return .object(target)
     }
 
-    /// Default numeric order for `%TypedArray%.prototype.sort` and `toSorted`:
-    /// `-0 < +0`, `NaN` sorts last, and BigInt elements compare numerically.
-    private static func compareTypedArrayValues(_ left: JSValue, _ right: JSValue) -> Int {
-        switch (left, right) {
-        case (.number(let x), .number(let y)):
-            if x.isNaN && y.isNaN { return 0 }
-            if x.isNaN { return 1 }
-            if y.isNaN { return -1 }
-            if x < y { return -1 }
-            if x > y { return 1 }
-            if x == 0 && y == 0 {
-                if x.sign == .minus && y.sign == .plus { return -1 }
-                if x.sign == .plus && y.sign == .minus { return 1 }
-            }
-            return 0
-        case (.bigInt(let x), .bigInt(let y)):
-            if x < y { return -1 }
-            if x > y { return 1 }
-            return 0
-        default:
-            return 0
-        }
-    }
-
-    /// Stable merge sort passing `(left, right)` in original index order.
-    private func stableSortTypedArray(
-        _ values: [JSValue],
-        compare: (JSValue, JSValue) throws -> Double
-    ) throws -> [JSValue] {
-        guard values.count > 1 else { return values }
-        let middle = values.count / 2
-        let left = try stableSortTypedArray(Array(values[..<middle]), compare: compare)
-        let right = try stableSortTypedArray(Array(values[middle...]), compare: compare)
-        var result: [JSValue] = []
-        result.reserveCapacity(values.count)
-        var i = 0
-        var j = 0
-        while i < left.count, j < right.count {
-            try step()
-            if try compare(left[i], right[j]) > 0 {
-                result.append(right[j])
-                j += 1
-            } else {
-                result.append(left[i])
-                i += 1
-            }
-        }
-        result.append(contentsOf: left[i...])
-        result.append(contentsOf: right[j...])
-        return result
-    }
-
+    /// The elements in the order of `sort` and `toSorted`. Without a comparator that is the numeric order,
+    /// with `-0` before `+0` and `NaN` last.
     private func sortedTypedArrayValues(
         _ view: JSTypedArray,
         comparator: JSValue
@@ -119,14 +69,33 @@ extension JSInterpreter {
             try step()
             values.append(try view.element(at: index) ?? .undefined)
         }
-        if case .undefined = comparator {
-            return try stableSortTypedArray(values) { left, right in
-                Double(Self.compareTypedArrayValues(left, right))
-            }
+        guard case .undefined = comparator else {
+            try sort(&values, comparator: comparator)
+            return values
         }
-        return try stableSortTypedArray(values) { left, right in
-            let result = try toNumber(try call(comparator, this: .undefined, [left, right]))
-            return result.isNaN ? 0 : result
+        guard !view.elementKind.isBigInt else {
+            let order = UnsafeMutablePointer<UInt32>.allocate(capacity: 2 * values.count)
+            defer { order.deallocate() }
+            JSOrderSort(order: order, spare: order + values.count, count: values.count).sort {
+                first,
+                second in
+                guard case .bigInt(let left) = values[first], case .bigInt(let right) = values[second] else {
+                    return false
+                }
+                return left < right
+            }
+            return (0..<values.count).map { values[Int(order[$0])] }
+        }
+        // The bits of numbers of either sign, as integers that are in the same order. NaN comes last.
+        var keys = values.map { value -> Int64 in
+            guard case .number(let number) = value, !number.isNaN else { return .max }
+            let bits = Int64(bitPattern: number.bitPattern)
+            return bits < 0 ? ~(bits & .max) : bits
+        }
+        keys.sort()
+        return keys.map { key in
+            if key == .max { return .number(.nan) }
+            return .number(Double(bitPattern: key < 0 ? UInt64(bitPattern: ~key) | 1 << 63 : UInt64(key)))
         }
     }
 
@@ -297,7 +266,11 @@ extension JSInterpreter {
         }
 
         // Search & indexing.
-        method(typedArrayPrototype, "indexOf", 1) { interpreter, this, arguments, _ in
+        method(typedArrayPrototype, "indexOf", 1, direct: JSTypedDirect.indexOf) {
+            interpreter,
+            this,
+            arguments,
+            _ in
             let (_, view) = try interpreter.validateTypedArray(
                 this,
                 operation: "TypedArray.prototype.indexOf"
@@ -350,7 +323,11 @@ extension JSInterpreter {
             return .number(-1)
         }
 
-        method(typedArrayPrototype, "includes", 1) { interpreter, this, arguments, _ in
+        method(typedArrayPrototype, "includes", 1, direct: JSTypedDirect.includes) {
+            interpreter,
+            this,
+            arguments,
+            _ in
             let (_, view) = try interpreter.validateTypedArray(
                 this,
                 operation: "TypedArray.prototype.includes"
@@ -370,7 +347,7 @@ extension JSInterpreter {
             return .boolean(false)
         }
 
-        method(typedArrayPrototype, "at", 1) { interpreter, this, arguments, _ in
+        method(typedArrayPrototype, "at", 1, direct: JSTypedDirect.at) { interpreter, this, arguments, _ in
             let (_, view) = try interpreter.validateTypedArray(this, operation: "TypedArray.prototype.at")
             let length = Double(view.length)
             let relative = try interpreter.toIntegerOrInfinity(arguments.at(0))

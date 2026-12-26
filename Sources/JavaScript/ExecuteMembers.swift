@@ -107,9 +107,12 @@ extension JSInterpreter {
     ) throws -> JSValue? {
         guard object.isObject, key.isNumber else { return nil }
         return try object.knownObject._withUnsafeGuaranteedRef { object in
-            guard object.kind == .typedArray, let view = object.typedArray,
+            guard case .typedArray(let view) = object.builtinSlots, !object.isProxy,
                 let offset = view.offset(of: key.number)
             else { return nil }
+            if !view.elementKind.isBigInt, let base = view.buffer.ownedBase {
+                return .number(view.elementKind.number(at: base + offset))
+            }
             return try view.elementKind.read(from: view.buffer, at: offset)
         }
     }
@@ -123,9 +126,13 @@ extension JSInterpreter {
     ) throws -> Bool {
         guard object.isObject, key.isNumber, value.isNumber else { return false }
         return try object.knownObject._withUnsafeGuaranteedRef { object in
-            guard object.kind == .typedArray, let view = object.typedArray, !view.elementKind.isBigInt,
-                let offset = view.offset(of: key.number)
+            guard case .typedArray(let view) = object.builtinSlots, !object.isProxy,
+                !view.elementKind.isBigInt, let offset = view.offset(of: key.number)
             else { return false }
+            if let base = view.buffer.ownedBase {
+                view.elementKind.store(value.number, at: base + offset)
+                return true
+            }
             try view.elementKind.write(.number(value.number), to: view.buffer, at: offset)
             return true
         }
@@ -195,7 +202,7 @@ extension JSInterpreter {
     @inline(never)
     func newArray(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
         _ = begin(frame, pc)
-        let array = makeArray(takeWindow(register(2, frame, pc), Int(pc[3])))
+        let array = makeArray(taking: register(2, frame, pc), count: Int(pc[3]))
         register(1, frame, pc).store(.object(array))
     }
 

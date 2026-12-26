@@ -34,7 +34,7 @@ extension JSInterpreter {
         count: Int,
         _ argument: (Int) -> JSValue
     ) throws -> JSValue {
-        if case .object(let object) = function, let code = object.enteredCode {
+        if case .object(let object) = function, let code = try object.enteredCode ?? codeOfCallback(object) {
             return try code._withUnsafeGuaranteedRef { code in
                 let count = code.entry.takesEveryArgument ? count : min(count, code.parameterCount)
                 return try run(code, object, count: count) { registers in
@@ -44,6 +44,13 @@ extension JSInterpreter {
             }
         }
         return try call(function, this: this, (0..<count).map(argument))
+    }
+
+    /// The code of a function that no call has entered yet, or nil if it is called some other way.
+    @inline(never)
+    private func codeOfCallback(_ function: JSObject) throws -> Unmanaged<JSBytecode>? {
+        guard let node = function.asFunction?.node, node.kind == .normal else { return nil }
+        return try enterableCode(of: function)
     }
 
     /// Calls a function for an element of an array, the way most methods of arrays do.
@@ -229,7 +236,7 @@ extension JSInterpreter {
         if entry.takesRest {
             // The arguments without a parameter move to the array.
             let named = code._withUnsafeGuaranteedRef { $0.parameterCount }
-            rest = makeArray(takeWindow(registers + named, max(count - named, 0)))
+            rest = makeArray(taking: registers + named, count: max(count - named, 0))
         }
         let frame = try pushFrame(code, window, count, result: result, flags: flags, steps: steps)
         try code._withUnsafeGuaranteedRef { code in
@@ -645,9 +652,9 @@ extension JSInterpreter {
             }
         }
         let elements = window - JSBytecode.functionRegister + leading
-        let values = takeWindow(elements, count - leading)
+        let list = makeArray(taking: elements, count: count - leading)
         try executionState.pointee.frameStack.grow(to: elements + 1)
-        elements.store(.object(makeArray(values)))
+        elements.store(.object(list))
         return try callOther(window, leading + 1, frame, pc, steps: 2)
     }
 
