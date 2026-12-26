@@ -1,4 +1,8 @@
+import CoreGraphics
+import DOM
 import Foundation
+import Graphics
+import Layout
 import Networking
 import Testing
 
@@ -157,6 +161,278 @@ import Testing
         #expect(json["cleared"] as? Int == 0)
         #expect(json["allTypeError"] as? Bool == true)
         #expect(json["errorCount"] as? Int == 2)
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    private func fillColors(in commands: [DrawCommand]) -> [Color] {
+        var colors: [Color] = []
+        for command in commands {
+            switch command {
+            case .fill(_, let color, _):
+                colors.append(color)
+            case .group(_, _, let children):
+                colors.append(contentsOf: fillColors(in: children))
+            default:
+                break
+            }
+        }
+        return colors
+    }
+
+    private func textColors(in commands: [DrawCommand], matching substring: String) -> [Color] {
+        var colors: [Color] = []
+        for command in commands {
+            switch command {
+            case .text(let text, _, let color, _, _) where text.contains(substring):
+                colors.append(color)
+            case .group(_, _, let children):
+                colors.append(contentsOf: textColors(in: children, matching: substring))
+            default:
+                break
+            }
+        }
+        return colors
+    }
+
+    private func click(_ id: String, on page: Page, session: BrowserSession) async throws -> Page.TaskUpdate?
+    {
+        let target = ObjectIdentifier(try #require(page.document.elementByID(.unicode(id))))
+        var last: Page.TaskUpdate?
+        for phase in [DocumentInput.PointerPhase.down, .up] {
+            last = try await page.runDueTask(
+                session: session,
+                input: DocumentInput(
+                    documentID: ObjectIdentifier(page.document),
+                    action: .pointer(phase, target: target, focus: nil, mouse: .init())
+                )
+            )
+        }
+        return last
+    }
+
+    @Test func customHighlightsPaintLiveRangeStaticRangeAndElementEndpoints() async throws {
+        let page = Page(
+            html: """
+                <style>
+                  p { margin: 0; color: rgb(0, 0, 0); }
+                  ::highlight(mark) { background-color: rgb(255, 255, 0); color: rgb(255, 0, 0); }
+                  ::highlight(static) { background-color: rgb(0, 255, 0); }
+                  ::highlight(elem) { background-color: rgb(0, 255, 255); }
+                  ::selection { background-color: rgb(0, 0, 255); color: rgb(255, 255, 255); }
+                </style>
+                <p id="a">alpha</p>
+                <p id="b">beta</p>
+                <p id="c"><span>gamma</span></p>
+                <script>
+                  const aText = document.getElementById("a").firstChild;
+                  const bText = document.getElementById("b").firstChild;
+                  const cEl = document.getElementById("c");
+                  const r1 = document.createRange();
+                  r1.setStart(aText, 0);
+                  r1.setEnd(aText, 3);
+                  const r2 = new StaticRange({
+                    startContainer: bText,
+                    startOffset: 1,
+                    endContainer: bText,
+                    endOffset: 4,
+                  });
+                  const r3 = document.createRange();
+                  r3.setStart(cEl, 0);
+                  r3.setEnd(cEl, 1);
+                  CSS.highlights.set("mark", new Highlight(r1));
+                  CSS.highlights.set("static", new Highlight(r2));
+                  CSS.highlights.set("elem", new Highlight(r3));
+                </script>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+
+        let viewport = CGSize(width: 320, height: 240)
+        let yellow = Color(1, 1, 0, 1)
+        let red = Color(1, 0, 0, 1)
+        let green = Color(0, 1, 0, 1)
+        let cyan = Color(0, 1, 1, 1)
+        let blue = Color(0, 0, 1, 1)
+
+        let commands = page.layout(viewport: viewport).displayList.commands
+        let fills = fillColors(in: commands)
+        #expect(fills.contains(yellow))
+        #expect(fills.contains(green))
+        #expect(fills.contains(cyan))
+        #expect(textColors(in: commands, matching: "alpha").contains(red))
+
+        // When painting with an active ::selection, provider highlights still paint beneath it.
+        let layout = page.makeLayout(viewport: viewport)
+        let sel = try #require(layout.selectAllText())
+        let palette = SelectionPalette(foreground: Color(1, 1, 1, 1), background: blue)
+        let combined = layout.paint(scroll: 0, selection: sel, palette: palette).displayList.commands
+        let combinedFills = fillColors(in: combined)
+        let yellowIdx = try #require(combinedFills.firstIndex(of: yellow))
+        let blueIdx = try #require(combinedFills.firstIndex(of: blue))
+        #expect(yellowIdx < blueIdx)
+        #expect(combinedFills.contains(green))
+        #expect(combinedFills.contains(cyan))
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func customHighlightMutationsRepaintWithoutReflowAndRespectPriority() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <style>
+                  p { margin: 0; color: rgb(0, 0, 0); }
+                  ::highlight(base) { background-color: rgb(255, 0, 0); }
+                  ::highlight(top) { background-color: rgb(0, 255, 255); }
+                  ::selection { background-color: rgb(0, 0, 255); color: rgb(255, 255, 255); }
+                </style>
+                <p id="p">abcdef</p>
+                <button id="raise"></button>
+                <button id="remove"></button>
+                <button id="clear"></button>
+                <script>
+                  const t = document.getElementById("p").firstChild;
+                  const r = document.createRange();
+                  r.setStart(t, 0);
+                  r.setEnd(t, 6);
+                  const base = new Highlight(r);
+                  base.priority = 1;
+                  const top = new Highlight(r);
+                  top.priority = 0;
+                  CSS.highlights.set("base", base);
+                  CSS.highlights.set("top", top);
+                  document.getElementById("raise").addEventListener("click", () => {
+                    top.priority = 5;
+                  });
+                  document.getElementById("remove").addEventListener("click", () => {
+                    CSS.highlights.delete("top");
+                  });
+                  document.getElementById("clear").addEventListener("click", () => {
+                    CSS.highlights.clear();
+                  });
+                </script>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+
+        let viewport = CGSize(width: 320, height: 240)
+        let layout = page.makeLayout(viewport: viewport)
+        let red = Color(1, 0, 0, 1)
+        let cyan = Color(0, 1, 1, 1)
+        let blue = Color(0, 0, 1, 1)
+        let palette = SelectionPalette(foreground: Color(1, 1, 1, 1), background: blue)
+
+        // Initially top (priority 0) paints before base (priority 1).
+        let initialFills = fillColors(in: layout.paint(scroll: 0).displayList.commands)
+        #expect(try #require(initialFills.firstIndex(of: cyan)) < #require(initialFills.firstIndex(of: red)))
+
+        // Raising top.priority = 5 requests repaint without reflow and reorders layers below ::selection.
+        let raiseUpdate = try #require(try await click("raise", on: page, session: session))
+        #expect(raiseUpdate.needsPaint)
+        #expect(!raiseUpdate.needsLayout)
+        let pText = try #require(page.document.elementByID(.unicode("p"))?.children.first)
+        let sel = try #require(
+            layout.textSelection(startContainer: pText, startOffset: 0, endContainer: pText, endOffset: 6)
+        )
+        let raisedFills = fillColors(
+            in: layout.paint(scroll: 0, selection: sel, palette: palette).displayList.commands
+        )
+        let redIdx = try #require(raisedFills.firstIndex(of: red))
+        let cyanIdx = try #require(raisedFills.firstIndex(of: cyan))
+        let blueIdx = try #require(raisedFills.firstIndex(of: blue))
+        #expect(redIdx < cyanIdx)
+        #expect(cyanIdx < blueIdx)
+
+        // Deleting "top" triggers repaint without reflow and removes cyan.
+        let removeUpdate = try #require(try await click("remove", on: page, session: session))
+        #expect(removeUpdate.needsPaint)
+        #expect(!removeUpdate.needsLayout)
+        let removedFills = fillColors(in: layout.paint(scroll: 0).displayList.commands)
+        #expect(removedFills.contains(red))
+        #expect(!removedFills.contains(cyan))
+
+        // Clearing registry triggers repaint without reflow and removes remaining highlight.
+        let clearUpdate = try #require(try await click("clear", on: page, session: session))
+        #expect(clearUpdate.needsPaint)
+        #expect(!clearUpdate.needsLayout)
+        let clearedFills = fillColors(in: layout.paint(scroll: 0).displayList.commands)
+        #expect(!clearedFills.contains(red))
+        #expect(!clearedFills.contains(cyan))
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func invalidAndUnrenderedCustomHighlightRangesAreSkipped() async throws {
+        let page = Page(
+            html: """
+                <style>
+                  p { margin: 0; }
+                  .hidden { display: none; }
+                  ::highlight(valid) { background-color: rgb(255, 255, 0); }
+                  ::highlight(bad) { background-color: rgb(255, 0, 0); }
+                </style>
+                <p id="ok">visible</p>
+                <p id="hide" class="hidden">hidden</p>
+                <script>
+                  const okText = document.getElementById("ok").firstChild;
+                  const hideText = document.getElementById("hide").firstChild;
+
+                  const collapsed = document.createRange();
+                  collapsed.setStart(okText, 2);
+                  collapsed.setEnd(okText, 2);
+
+                  const inverted = new StaticRange({
+                    startContainer: okText,
+                    startOffset: 5,
+                    endContainer: okText,
+                    endOffset: 1,
+                  });
+
+                  const outOfBounds = new StaticRange({
+                    startContainer: okText,
+                    startOffset: 0,
+                    endContainer: okText,
+                    endOffset: 99,
+                  });
+
+                  const otherDoc = document.implementation.createHTMLDocument("other");
+                  otherDoc.body.textContent = "elsewhere";
+                  const crossDoc = document.createRange();
+                  crossDoc.setStart(otherDoc.body.firstChild, 0);
+                  crossDoc.setEnd(otherDoc.body.firstChild, 4);
+
+                  const detached = document.createElement("div");
+                  detached.textContent = "orphan";
+                  const disconnected = document.createRange();
+                  disconnected.setStart(detached.firstChild, 0);
+                  disconnected.setEnd(detached.firstChild, 3);
+
+                  const unrendered = document.createRange();
+                  unrendered.setStart(hideText, 0);
+                  unrendered.setEnd(hideText, 4);
+
+                  const valid = document.createRange();
+                  valid.setStart(okText, 0);
+                  valid.setEnd(okText, 4);
+
+                  CSS.highlights.set("bad", new Highlight(
+                    collapsed, inverted, outOfBounds, crossDoc, disconnected, unrendered
+                  ));
+                  CSS.highlights.set("valid", new Highlight(valid));
+                </script>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+
+        let fills = fillColors(
+            in: page.layout(viewport: CGSize(width: 320, height: 240)).displayList.commands
+        )
+        #expect(fills.contains(Color(1, 1, 0, 1)))
+        #expect(!fills.contains(Color(1, 0, 0, 1)))
         #expect(page.diagnostics.isEmpty)
     }
 }

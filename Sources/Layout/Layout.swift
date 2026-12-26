@@ -88,6 +88,8 @@ public final class LayoutEngine {
     package typealias PaintObserver = (CGSize, LayoutResult) -> Void
     /// Look up the observer at paint time so registration never invalidates layout.
     package var paintObserver: (() -> PaintObserver?)?
+    /// Look up live custom highlights at paint time without invalidating layout.
+    package var customHighlightsProvider: (() -> [HighlightLayer])?
     package var didPresent: ((LayoutEngine, LayoutViewport, LayoutResult) -> Void)?
 
     package func clientBoxes(scroll: Double) -> [ObjectIdentifier: ClientBox] {
@@ -366,7 +368,7 @@ public final class LayoutEngine {
     package func paint(
         scroll: Double,
         selection: TextSelection?,
-        customHighlights: [HighlightLayer] = [],
+        customHighlights: [HighlightLayer]? = nil,
         palette: SelectionPalette
     ) -> LayoutResult {
         let selectedFragments =
@@ -375,6 +377,27 @@ public final class LayoutEngine {
             } else {
                 [TextSelectionFragment]()
             }
+        let layers = customHighlights ?? customHighlightsProvider?() ?? []
+        let highlights = makeSelectionPaint(
+            selectedFragments: selectedFragments,
+            customHighlights: layers,
+            scroll: scroll,
+            palette: palette
+        )
+        return paintFrame(
+            scroll: scroll,
+            selection: highlights,
+            palette: palette,
+            resolvesCustomHighlights: false
+        )
+    }
+
+    private func makeSelectionPaint(
+        selectedFragments: [TextSelectionFragment],
+        customHighlights: [HighlightLayer],
+        scroll: Double,
+        palette: SelectionPalette
+    ) -> SelectionPaint? {
         var customLayers: [SelectionPaint.CustomLayer] = []
         if !customHighlights.isEmpty {
             let ordered = customHighlights.enumerated().sorted { lhs, rhs in
@@ -398,16 +421,32 @@ public final class LayoutEngine {
                 )
             }
         }
-        guard !selectedFragments.isEmpty || !customLayers.isEmpty else {
-            return paintFrame(scroll: scroll, palette: palette)
-        }
-        let highlights = SelectionPaint(
+        guard !selectedFragments.isEmpty || !customLayers.isEmpty else { return nil }
+        return SelectionPaint(
             selectedFragments,
             customHighlights: customLayers,
             palette: palette,
             engine: engine
         )
-        return paintFrame(scroll: scroll, selection: highlights, palette: palette)
+    }
+
+    package func hasHighlightStyle(named name: String) -> Bool {
+        engine.sheet.hasHighlightStyle(named: name)
+    }
+
+    package func textSelection(
+        startContainer: Node,
+        startOffset: Int,
+        endContainer: Node,
+        endOffset: Int,
+        scroll: Double = 0
+    ) -> TextSelection? {
+        renderedText(scroll: scroll).selection(
+            startContainer: startContainer,
+            startOffset: startOffset,
+            endContainer: endContainer,
+            endOffset: endOffset
+        )
     }
 
     package func paintEmbedded(scroll: Double) -> LayoutResult {
@@ -430,10 +469,25 @@ public final class LayoutEngine {
         palette: SelectionPalette = .fallback,
         transparent: Bool = false,
         publishesGeometry: Bool = true,
+        resolvesCustomHighlights: Bool = true,
         hasStackSpace: (() -> Bool)? = nil,
         reportLowStack: ((String) -> Void)? = nil
     ) -> LayoutResult {
         expireEffects()
+        var activeSelection = selection
+        if activeSelection == nil, publishesGeometry, resolvesCustomHighlights,
+            let customHighlightsProvider
+        {
+            let layers = customHighlightsProvider()
+            if !layers.isEmpty {
+                activeSelection = makeSelectionPaint(
+                    selectedFragments: [],
+                    customHighlights: layers,
+                    scroll: scroll,
+                    palette: palette
+                )
+            }
+        }
         let observer = publishesGeometry ? paintObserver?() : nil
         let result = engine.paint(
             root,
@@ -443,7 +497,7 @@ public final class LayoutEngine {
             scale: engine.scale,
             candidates: interactionCandidates,
             embeddedContentProvider: publishesGeometry ? embeddedContentProvider : nil,
-            selection: selection,
+            selection: activeSelection,
             controlSelectionPalette: palette,
             transparent: transparent,
             observesGeometry: observer != nil,

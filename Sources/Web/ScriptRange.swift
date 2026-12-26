@@ -82,6 +82,14 @@ final class RangeInterfaces {
         return object
     }
 
+    static func endpoints(
+        of object: JSObject
+    ) -> (startContainer: Node, startOffset: Int, endContainer: Node, endOffset: Int)? {
+        guard let box = object.hostState as? RangeBox else { return nil }
+        let state = box.state
+        return (state.startContainer, state.startOffset, state.endContainer, state.endOffset)
+    }
+
     init(_ bridge: ScriptBridge) {
         let context = bridge.context
 

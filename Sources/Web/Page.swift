@@ -830,6 +830,29 @@ public final class Page {
             }
             return observers.update
         }
+        layout.customHighlightsProvider = { [weak self, weak layout] in
+            guard let self, let layout, let entries = self.scripts?.customHighlightLayers?(),
+                !entries.isEmpty
+            else {
+                return []
+            }
+            var layers: [HighlightLayer] = []
+            layers.reserveCapacity(entries.count)
+            for entry in entries {
+                guard layout.hasHighlightStyle(named: entry.name) else { continue }
+                let ranges = entry.ranges.compactMap { range in
+                    layout.textSelection(
+                        startContainer: range.startContainer,
+                        startOffset: range.startOffset,
+                        endContainer: range.endContainer,
+                        endOffset: range.endOffset
+                    )
+                }
+                guard !ranges.isEmpty else { continue }
+                layers.append(HighlightLayer(name: entry.name, priority: entry.priority, ranges: ranges))
+            }
+            return layers
+        }
         layout.didPresent = { [weak self] layout, viewport, result in
             self?.location.history.scroll = viewport.scroll
             self?.scrollAnchor = layout.scrollAnchor(in: viewport)

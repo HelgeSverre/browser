@@ -1,4 +1,12 @@
+import DOM
 import JavaScript
+
+/// Snapshot of a registered custom highlight (`CSS.highlights`) in registration order.
+struct CustomHighlightEntry {
+    let name: String
+    let priority: Int32
+    let ranges: [(startContainer: Node, startOffset: Int, endContainer: Node, endOffset: Int)]
+}
 
 /// CSS Custom Highlight API 1 §3 (`Highlight` enum `HighlightType`).
 private enum HighlightType: String {
@@ -12,10 +20,11 @@ private final class HighlightState: JSReferenceHolder {
     var priority: Int32 = 0
     var type: HighlightType = .highlight
 
-    func add(_ range: JSObject) {
-        if !ranges.contains(where: { $0 === range }) {
-            ranges.append(range)
-        }
+    @discardableResult
+    func add(_ range: JSObject) -> Bool {
+        guard !ranges.contains(where: { $0 === range }) else { return false }
+        ranges.append(range)
+        return true
     }
 
     func has(_ range: JSObject) -> Bool {
@@ -28,8 +37,11 @@ private final class HighlightState: JSReferenceHolder {
         return true
     }
 
-    func clear() {
+    @discardableResult
+    func clear() -> Bool {
+        guard !ranges.isEmpty else { return false }
         ranges.removeAll()
+        return true
     }
 
     func visitReferences(_ graph: inout JSReferenceGraph) {
@@ -57,6 +69,7 @@ private final class HighlightCursor: JSReferenceHolder {
 private final class HighlightRegistryState: JSReferenceHolder {
     private(set) var keys: [String] = []
     private(set) var values: [JSObject] = []
+    var onChange: (() -> Void)?
 
     var count: Int { keys.count }
 
@@ -69,13 +82,20 @@ private final class HighlightRegistryState: JSReferenceHolder {
         keys.contains(key)
     }
 
-    func set(_ key: String, _ highlight: JSObject) {
+    func contains(_ highlight: JSObject) -> Bool {
+        values.contains(where: { $0 === highlight })
+    }
+
+    @discardableResult
+    func set(_ key: String, _ highlight: JSObject) -> Bool {
         if let index = keys.firstIndex(of: key) {
+            if values[index] === highlight { return false }
             values[index] = highlight
-        } else {
-            keys.append(key)
-            values.append(highlight)
+            return true
         }
+        keys.append(key)
+        values.append(highlight)
+        return true
     }
 
     func delete(_ key: String) -> Bool {
@@ -85,14 +105,29 @@ private final class HighlightRegistryState: JSReferenceHolder {
         return true
     }
 
-    func clear() {
+    @discardableResult
+    func clear() -> Bool {
+        guard !keys.isEmpty else { return false }
         keys.removeAll()
         values.removeAll()
+        return true
     }
 
     func pair(at index: Int) -> (String, JSValue)? {
         guard keys.indices.contains(index) else { return nil }
         return (keys[index], .object(values[index]))
+    }
+
+    func export() -> [CustomHighlightEntry] {
+        var entries: [CustomHighlightEntry] = []
+        entries.reserveCapacity(keys.count)
+        for (index, key) in keys.enumerated() {
+            guard let state = values[index].hostState as? HighlightState else { continue }
+            let ranges = state.ranges.compactMap(RangeInterfaces.endpoints(of:))
+            guard !ranges.isEmpty else { continue }
+            entries.append(CustomHighlightEntry(name: key, priority: state.priority, ranges: ranges))
+        }
+        return entries
     }
 
     func visitReferences(_ graph: inout JSReferenceGraph) {
@@ -141,6 +176,12 @@ extension ScriptBridge {
             return .object(result)
         }
 
+        let registryState = HighlightRegistryState()
+        let notifyIfRegistered: (JSObject) -> Void = { [weak registryState] highlight in
+            guard let registryState, registryState.contains(highlight) else { return }
+            registryState.onChange?()
+        }
+
         let highlight = context.installHostInterface("Highlight", length: 0) { object, arguments in
             let state = HighlightState()
             for argument in arguments {
@@ -153,7 +194,12 @@ extension ScriptBridge {
             get: { receiver in .number(Double(try requireHighlight(receiver).1.priority)) },
             set: { [weak context] receiver, value in
                 guard let context else { return }
-                try requireHighlight(receiver).1.priority = try context.int32(value)
+                let (object, state) = try requireHighlight(receiver)
+                let next = try context.int32(value)
+                if state.priority != next {
+                    state.priority = next
+                    notifyIfRegistered(object)
+                }
             }
         )
         highlight.accessor(
@@ -175,9 +221,9 @@ extension ScriptBridge {
             .number(Double(try requireHighlight(receiver).1.ranges.count))
         }
         highlight.method("add", length: 1) { receiver, arguments in
-            let (_, state) = try requireHighlight(receiver)
+            let (object, state) = try requireHighlight(receiver)
             let range = try RangeInterfaces.requireAbstractRange(arguments.first)
-            state.add(range)
+            if state.add(range) { notifyIfRegistered(object) }
             return receiver
         }
         highlight.method("has", length: 1) { receiver, arguments in
@@ -186,12 +232,15 @@ extension ScriptBridge {
             return .boolean(state.has(range))
         }
         highlight.method("delete", length: 1) { receiver, arguments in
-            let (_, state) = try requireHighlight(receiver)
+            let (object, state) = try requireHighlight(receiver)
             let range = try RangeInterfaces.requireAbstractRange(arguments.first)
-            return .boolean(state.delete(range))
+            let removed = state.delete(range)
+            if removed { notifyIfRegistered(object) }
+            return .boolean(removed)
         }
         highlight.method("clear", length: 0) { receiver, _ in
-            try requireHighlight(receiver).1.clear()
+            let (object, state) = try requireHighlight(receiver)
+            if state.clear() { notifyIfRegistered(object) }
             return .undefined
         }
         for name in ["values", "entries"] {
@@ -251,7 +300,7 @@ extension ScriptBridge {
                 }
                 let key = try context.string(arguments[0])
                 let (highlightObject, _) = try requireHighlight(arguments[1])
-                state.set(key, highlightObject)
+                if state.set(key, highlightObject) { state.onChange?() }
                 return receiver
             }
             interface.method("delete", length: 1) { [weak context] receiver, arguments in
@@ -260,10 +309,13 @@ extension ScriptBridge {
                 guard let first = arguments.first else {
                     throw JSError.type("HighlightRegistry.delete requires 1 argument")
                 }
-                return .boolean(state.delete(try context.string(first)))
+                let removed = state.delete(try context.string(first))
+                if removed { state.onChange?() }
+                return .boolean(removed)
             }
             interface.method("clear", length: 0) { receiver, _ in
-                try requireRegistry(receiver).clear()
+                let state = try requireRegistry(receiver)
+                if state.clear() { state.onChange?() }
                 return .undefined
             }
             context.installPairIteration(
@@ -275,7 +327,15 @@ extension ScriptBridge {
         }
 
         let registry = context.makeHostObject(prototype: registryPrototype)
-        registry.hostState = HighlightRegistryState()
+        registryState.onChange = { [weak self] in
+            guard let self else { return }
+            self.needsPaint = true
+            self.onHighlightsChange?()
+        }
+        customHighlightLayers = { [weak registryState] in
+            registryState?.export() ?? []
+        }
+        registry.hostState = registryState
         css.defineAccessor("highlights", getter: { .object(registry) })
     }
 }
