@@ -986,4 +986,134 @@ struct DocumentTimelinePipelineTests {
         )
         #expect(abs(toggleOp - 0.5) < 0.05)
     }
+
+    @Test("transition-behavior: allow-discrete animates discrete properties and skips under normal")
+    func allowDiscretePropertyTransition() throws {
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        let timeline = DocumentTimeline(now: { clock.withLock { $0 } })
+        let css = """
+            body { margin: 0 }
+            #disc { text-align: left; transition: text-align 1s linear allow-discrete; }
+            #disc.alt { text-align: right; }
+            #norm { text-align: left; transition: text-align 1s linear normal; }
+            #norm.alt { text-align: right; }
+            """
+        let (document, sheet, layout) = makeLayout(
+            html: "<div id='disc'>a</div><div id='norm'>b</div>",
+            css: css,
+            timeline: timeline
+        )
+        let disc = try #require(document.descendants.first { $0["id"] == "disc" })
+        let norm = try #require(document.descendants.first { $0["id"] == "norm" })
+
+        disc.attributes["class"] = "alt"
+        norm.attributes["class"] = "alt"
+        _ = makeEngine(document, sheet: sheet, timeline: timeline)
+
+        // Default `normal` skips discrete transition; `allow-discrete` runs.
+        #expect(timeline.activeAnimations(for: norm).isEmpty)
+        #expect(timeline.activeAnimations(for: disc).count == 1)
+
+        // Before 50% progress, computed style holds initial value `left`.
+        clock.withLock { $0 = start + .milliseconds(400) }
+        #expect(
+            timeline.computedStyle(for: disc, pseudo: nil, base: ["text-align": "right"])["text-align"]
+                == "left"
+        )
+        // At/after 50% progress, computed style flips to `right`.
+        clock.withLock { $0 = start + .milliseconds(550) }
+        #expect(
+            timeline.computedStyle(for: disc, pseudo: nil, base: ["text-align": "right"])["text-align"]
+                == "right"
+        )
+        _ = layout
+    }
+
+    @Test("display: block -> none exit transition holds block until completion and supports reversal")
+    func allowDiscreteDisplayExitAndReversal() throws {
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        let timeline = DocumentTimeline(now: { clock.withLock { $0 } })
+        let css = """
+            body { margin: 0 }
+            #exit {
+              display: block;
+              opacity: 1;
+              transition: display 1s linear allow-discrete, opacity 1s linear;
+            }
+            #exit.hidden { display: none; opacity: 0; }
+            #skip {
+              display: block;
+              opacity: 1;
+              transition: display 1s linear normal, opacity 1s linear;
+            }
+            #skip.hidden { display: none; opacity: 0; }
+            """
+        let (document, sheet, _) = makeLayout(
+            html: "<div id='exit'>x</div><div id='skip'>y</div>",
+            css: css,
+            timeline: timeline
+        )
+        let exitNode = try #require(document.descendants.first { $0["id"] == "exit" })
+        let skipNode = try #require(document.descendants.first { $0["id"] == "skip" })
+
+        // Trigger display: block -> none on both elements and rebuild layout tree.
+        exitNode.attributes["class"] = "hidden"
+        skipNode.attributes["class"] = "hidden"
+        _ = makeEngine(document, sheet: sheet, timeline: timeline)
+
+        // Default `normal` cancels/skips exit transition; `allow-discrete` keeps display: block alive.
+        #expect(timeline.activeAnimations(for: skipNode).isEmpty)
+        #expect(timeline.activeAnimations(for: exitNode).count == 2)
+
+        clock.withLock { $0 = start + .milliseconds(500) }
+        let midStyle = timeline.computedStyle(
+            for: exitNode,
+            pseudo: nil,
+            base: ["display": "none", "opacity": "0"]
+        )
+        #expect(midStyle["display"] == "block")
+        let midOpacity = try #require(midStyle["opacity"].flatMap(Double.init))
+        #expect(abs(midOpacity - 0.5) < 0.05)
+
+        // After completion (1.0s), display becomes none and exit state cleans up on next update.
+        clock.withLock { $0 = start + .milliseconds(1000) }
+        let endStyle = timeline.computedStyle(
+            for: exitNode,
+            pseudo: nil,
+            base: ["display": "none", "opacity": "0"]
+        )
+        #expect(endStyle["display"] == "none")
+        _ = makeEngine(document, sheet: sheet, timeline: timeline)
+        #expect(timeline.activeAnimations(for: exitNode).isEmpty)
+
+        // Start a second exit transition and reverse back to block mid-flight.
+        let reverseStart = start + .milliseconds(1200)
+        clock.withLock { $0 = reverseStart }
+        exitNode.attributes["class"] = nil
+        _ = makeEngine(document, sheet: sheet, timeline: timeline)
+        exitNode.attributes["class"] = "hidden"
+        let exitStart = reverseStart + .milliseconds(100)
+        clock.withLock { $0 = exitStart }
+        _ = makeEngine(document, sheet: sheet, timeline: timeline)
+        #expect(timeline.activeAnimations(for: exitNode).count == 2)
+
+        clock.withLock { $0 = exitStart + .milliseconds(500) }
+        exitNode.attributes["class"] = nil
+        timeline.updateStyle(
+            for: exitNode,
+            pseudo: nil,
+            style: sheet.style(for: exitNode, inheriting: [:], containers: [], rootFontSize: 16),
+            sheet: sheet
+        )
+        let reversedStyle = timeline.computedStyle(
+            for: exitNode,
+            pseudo: nil,
+            base: ["display": "block", "opacity": "1"]
+        )
+        #expect(reversedStyle["display"] == "block")
+        let reversedOpacity = try #require(reversedStyle["opacity"].flatMap(Double.init))
+        #expect(reversedOpacity > 0.3 && reversedOpacity < 0.7)
+    }
 }
