@@ -17,7 +17,8 @@ struct StyleDeclarationBinding {
             return
         }
         let important = priority.lowercased() == "important"
-        guard priority.isEmpty || (kind != .fontFace && kind != .keyframe && important),
+        guard
+            priority.isEmpty || (kind != .fontFace && kind != .keyframe && kind != .positionTry && important),
             let value = StyleSheet.propertyValue(value, for: property, in: kind)
         else { return }
         // CSSOM setProperty updates the style attribute only if a declaration
@@ -238,6 +239,46 @@ extension ScriptBridge {
         }
     }
 
+    private static let positionTryDescriptors: [(idl: JSString, css: String)] =
+        CSSRule.positionTryDescriptorNames.flatMap { name in
+            cssOMPropertyNames(name).map { (JSString($0), name) }
+        }
+
+    private static let positionTrySchema = JSLazyPropertySchema(positionTryDescriptors.map(\.idl))
+
+    private static let positionTryPrototypeNames =
+        cssOMPrototypeNames
+        .union(positionTryDescriptors.map(\.idl.text))
+
+    /// CSS Anchor Positioning 1 §5.4. The declarations of an `@position-try` rule.
+    func installPositionTryDescriptors() -> JSObject {
+        func binding(_ receiver: JSValue) throws -> StyleDeclarationBinding {
+            guard case .specified(let binding) = try StyleDeclarationState.from(receiver).source,
+                binding.kind == .positionTry
+            else { throw JSError.type("Expected a CSSPositionTryDescriptors") }
+            return binding
+        }
+        return context.installHostInterface(
+            "CSSPositionTryDescriptors",
+            inheriting: styleDeclarationPrototype
+        ) { interface in
+            interface.lazyAccessors(
+                schema: Self.positionTrySchema,
+                get: { index, receiver in
+                    .string(
+                        try binding(receiver).read().value(for: Self.positionTryDescriptors[index].css)
+                    )
+                },
+                set: { [weak context] index, receiver, value in
+                    let binding = try binding(receiver)
+                    guard let context else { return }
+                    let text = if case .null = value { "" } else { try context.string(value) }
+                    binding.set(property: Self.positionTryDescriptors[index].css, value: text, priority: "")
+                }
+            )
+        }
+    }
+
     func installElementPresentation(on prototype: JSHostInterface, namespace: NodeNamespace) {
         installElementFocus(on: prototype, namespace: namespace)
         let cache = JSHostSlot("style")
@@ -319,11 +360,20 @@ extension ScriptBridge {
     }
 
     private func makeStyleDeclaration(_ binding: StyleDeclarationBinding) -> JSObject {
-        let isFontFace = binding.kind == .fontFace
-        let object = context.makeHostObject(
-            prototype: isFontFace ? ruleInterfaces.fontFaceDescriptors : styleDeclarationPrototype
-        )
-        let inherited = isFontFace ? Self.fontFacePrototypeNames : Self.cssOMPrototypeNames
+        let prototype: JSObject
+        let inherited: Set<String>
+        switch binding.kind {
+        case .fontFace:
+            prototype = ruleInterfaces.fontFaceDescriptors
+            inherited = Self.fontFacePrototypeNames
+        case .positionTry:
+            prototype = ruleInterfaces.positionTryDescriptors
+            inherited = Self.positionTryPrototypeNames
+        default:
+            prototype = styleDeclarationPrototype
+            inherited = Self.cssOMPrototypeNames
+        }
+        let object = context.makeHostObject(prototype: prototype)
         object.hostState = StyleDeclarationState(.specified(binding))
         object.defineLiveProperties(
             keys: {

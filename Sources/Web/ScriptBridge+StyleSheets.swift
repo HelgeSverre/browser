@@ -24,8 +24,10 @@ struct RuleInterfaces {
     private let property: JSObject
     private let scope: JSObject
     private let startingStyle: JSObject
+    private let positionTry: JSObject
     private let namespace: JSObject
     let fontFaceDescriptors: JSObject
+    let positionTryDescriptors: JSObject
     let ruleList: JSObject
     let styleSheetList: JSObject
     private let mediaSlot = JSHostSlot("media")
@@ -117,6 +119,13 @@ struct RuleInterfaces {
             }
         }
         startingStyle = context.installHostInterface("CSSStartingStyleRule", inheriting: group) { _ in }
+        positionTryDescriptors = bridge.installPositionTryDescriptors()
+        positionTry = context.installHostInterface("CSSPositionTryRule", inheriting: rule) { interface in
+            interface.getter("name") {
+                .string(try RuleBinding.from($0, kind: .positionTry).rule.selectorText)
+            }
+            bridge.installStyle(on: interface) { try RuleBinding.from($0, kind: .positionTry).declarations }
+        }
         namespace = Self.installNamespaceRule(in: context, rule: rule)
         layerStatement = Self.installLayerStatementRule(in: context, rule: rule)
         property = Self.installPropertyRule(in: context, rule: rule)
@@ -618,6 +627,7 @@ struct RuleInterfaces {
         case .property: property
         case .scope: scope
         case .startingStyle: startingStyle
+        case .positionTry: positionTry
         case .namespace: namespace
         }
     }

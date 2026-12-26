@@ -601,7 +601,11 @@ public struct StyleSheet: Sendable {
         let custom = property.hasPrefix("--")
         let name = canonicalCSSProperty(property)
         let descriptor = kind == .fontFace
-        guard descriptor || isSupportedProperty(name) else { return nil }
+        if kind == .positionTry {
+            guard !custom, CSSRule.isPositionTryDescriptor(name) else { return nil }
+        } else {
+            guard descriptor || isSupportedProperty(name) else { return nil }
+        }
         let trimmed = (custom || descriptor ? text[...] : CSSComponentScanner.strippingComments(text[...]))
             .trimmingASCIIWhitespaceSlice()
         guard let value = CSSComponentScanner.declarationValue(trimmed, custom: custom), !value.important,
@@ -632,6 +636,11 @@ public struct StyleSheet: Sendable {
         let declarations = CSSParser.specifiedDeclarations(source)
         if kind == .keyframe {
             return CSSStyleDeclaration(declarations.filter { !$0.important })
+        }
+        if kind == .positionTry {
+            return CSSStyleDeclaration(
+                declarations.filter { !$0.important && CSSRule.isPositionTryDescriptor($0.name) }
+            )
         }
         return CSSStyleDeclaration(declarations)
     }

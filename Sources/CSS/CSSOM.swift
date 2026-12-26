@@ -22,7 +22,7 @@ package struct CSSRule: Sendable {
         case style, `import`, media, container, fontFace, fontFeatureValues, counterStyle, page, keyframes,
             keyframe,
             supports, nestedDeclarations, layerBlock, layerStatement, property, scope, namespace,
-            startingStyle
+            startingStyle, positionTry
 
         /// Modern at-rules and nested declarations have no legacy CSSRule.type.
         package var type: Int {
@@ -37,7 +37,7 @@ package struct CSSRule: Sendable {
             case .namespace: 10
             case .supports: 12
             case .container, .fontFeatureValues, .counterStyle, .nestedDeclarations, .layerBlock,
-                .layerStatement, .property, .scope, .startingStyle:
+                .layerStatement, .property, .scope, .startingStyle, .positionTry:
                 0
             }
         }
@@ -132,6 +132,7 @@ package struct CSSRule: Sendable {
             if let scopeEnd { parts.append("to (\(scopeEnd))") }
             prelude = parts.joined(separator: " ")
         case .startingStyle: prelude = "@starting-style"
+        case .positionTry: prelude = "@position-try " + selectorText
         case .page: prelude = selectorText.isEmpty ? "@page" : "@page " + selectorText
         case .fontFace: prelude = "@font-face"
         default: prelude = selectorText
@@ -281,6 +282,30 @@ package struct CSSPropertyRuleValue: Sendable, Equatable {
 }
 
 extension CSSRule {
+    /// CSS Anchor Positioning 1 §5.4: properties accepted in `@position-try` / `CSSPositionTryDescriptors`.
+    /// Extends `PositionTryRule.allowedProperties` with its shorthands and logical equivalents.
+    package static let positionTryDescriptorNames: [String] = [
+        "margin", "margin-top", "margin-right", "margin-bottom", "margin-left",
+        "margin-block", "margin-block-start", "margin-block-end",
+        "margin-inline", "margin-inline-start", "margin-inline-end",
+        "inset", "inset-block", "inset-block-start", "inset-block-end",
+        "inset-inline", "inset-inline-start", "inset-inline-end",
+        "top", "left", "right", "bottom",
+        "width", "min-width", "max-width",
+        "height", "min-height", "max-height",
+        "block-size", "min-block-size", "max-block-size",
+        "inline-size", "min-inline-size", "max-inline-size",
+        "place-self", "align-self", "justify-self",
+        "position-anchor", "position-area",
+    ]
+
+    private static let positionTryAllowedNames: Set<String> =
+        PositionTryRule.allowedProperties.union(positionTryDescriptorNames)
+
+    package static func isPositionTryDescriptor(_ property: String) -> Bool {
+        positionTryAllowedNames.contains(canonicalCSSProperty(property))
+    }
+
     /// CSS Paged Media 3 §4.2. Returns the serialized page selector list, or nil if it is invalid.
     package static func parsePageSelectors(_ input: String) -> String? {
         let text = CSSComponentScanner.strippingComments(CSSInput.preprocess(input)).trimmingCSSWhitespace()
