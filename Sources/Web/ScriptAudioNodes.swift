@@ -544,17 +544,27 @@ final class ScriptAudioNodes {
             }
         }
         if state.kind == .oscillator {
-            if let member = try options.member("periodicWave"), !member.isNullish {
-                throw JSError.type("Expected a PeriodicWave")
-            }
-            if let type = try options.member("type").map(context.string) {
-                guard type != "custom" else {
-                    throw JSHostException("InvalidStateError", "A custom type requires a PeriodicWave")
+            let periodicWave: ScriptPeriodicWave? =
+                if let member = try options.member("periodicWave") {
+                    try ScriptPeriodicWave.require(member)
+                } else {
+                    nil
                 }
-                guard let waveform = AudioWaveform(rawValue: type) else {
+            if let type = try options.member("type").map(context.string) {
+                if type == "custom" {
+                    guard periodicWave != nil else {
+                        throw JSHostException("InvalidStateError", "A custom type requires a PeriodicWave")
+                    }
+                } else if let waveform = AudioWaveform(rawValue: type) {
+                    if periodicWave == nil {
+                        state.edit { $0.setWaveform(.builtIn(waveform), of: state.node.id) }
+                    }
+                } else {
                     throw JSError.type("'\(type)' is not a valid oscillator type")
                 }
-                state.edit { $0.setWaveform(waveform, of: state.node.id) }
+            }
+            if let periodicWave {
+                state.edit { $0.setWaveform(.custom(periodicWave.wave), of: state.node.id) }
             }
         }
         if state.kind == .bufferSource {
@@ -885,7 +895,7 @@ final class ScriptAudioNodes {
             "type",
             get: { receiver in
                 let state = try ScriptAudioNodeState.require(receiver, where: { $0 == .oscillator }).state
-                return .string(state.edit { $0.waveform(of: state.node.id) }?.rawValue ?? "")
+                return .string(state.edit { $0.waveform(of: state.node.id) }?.name ?? "")
             },
             set: { [weak context] receiver, value in
                 let state = try ScriptAudioNodeState.require(receiver, where: { $0 == .oscillator }).state
@@ -895,9 +905,15 @@ final class ScriptAudioNodes {
                     throw JSHostException("InvalidStateError", "A custom type requires a PeriodicWave")
                 }
                 guard let waveform = AudioWaveform(rawValue: type) else { return }
-                state.edit { $0.setWaveform(waveform, of: state.node.id) }
+                state.edit { $0.setWaveform(.builtIn(waveform), of: state.node.id) }
             }
         )
+        interface.method("setPeriodicWave", length: 1) { receiver, arguments in
+            let state = try ScriptAudioNodeState.require(receiver, where: { $0 == .oscillator }).state
+            let wave = try ScriptPeriodicWave.require(try arguments.required(0))
+            state.edit { $0.setWaveform(.custom(wave.wave), of: state.node.id) }
+            return .undefined
+        }
     }
 
     private static func setBuffer(

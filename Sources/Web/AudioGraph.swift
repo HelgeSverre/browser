@@ -101,12 +101,13 @@ struct AudioSchedule: Sendable {
 
 struct AudioOscillator: Sendable {
     var schedule = AudioSchedule()
-    var waveform = AudioWaveform.sine
+    var waveform: OscillatorWaveform = .builtIn(.sine)
     /// Position within the period, in cycles.
     private var phase = 0.0
     private var hasBegun = false
 
-    init(waveform: AudioWaveform = .sine) { self.waveform = waveform }
+    init(waveform: AudioWaveform = .sine) { self.waveform = .builtIn(waveform) }
+    init(periodicWave: AudioPeriodicWave) { self.waveform = .custom(periodicWave) }
 
     fileprivate mutating func render(
         frequency: AudioGraph.Signal,
@@ -134,14 +135,23 @@ struct AudioOscillator: Sendable {
             if abs(rate) >= nyquist {
                 // Every partial is at or above the Nyquist frequency.
                 output.samples[offset] = 0
-            } else if waveform == .sine {
-                output.samples[offset] = Float(sin(2 * .pi * phase))
             } else {
-                if rate != tableFrequency {
-                    table = waveform.table(frequency: rate, sampleRate: sampleRate)
-                    tableFrequency = rate
+                switch waveform {
+                case .builtIn(.sine):
+                    output.samples[offset] = Float(sin(2 * .pi * phase))
+                case .builtIn(let builtIn):
+                    if rate != tableFrequency {
+                        table = builtIn.table(frequency: rate, sampleRate: sampleRate)
+                        tableFrequency = rate
+                    }
+                    output.samples[offset] = AudioWaveform.sample(table, at: phase)
+                case .custom(let periodicWave):
+                    if rate != tableFrequency {
+                        table = periodicWave.table(frequency: rate, sampleRate: sampleRate)
+                        tableFrequency = rate
+                    }
+                    output.samples[offset] = AudioWaveform.sample(table, at: phase)
                 }
-                output.samples[offset] = AudioWaveform.sample(table, at: phase)
             }
             phase += rate / sampleRate
             phase -= phase.rounded(.down)
@@ -506,12 +516,12 @@ struct AudioGraph: Sendable {
         set { nodes[id.node]!.params[id.index] = newValue }
     }
 
-    func waveform(of id: NodeID) -> AudioWaveform? {
+    func waveform(of id: NodeID) -> OscillatorWaveform? {
         guard case .oscillator(let oscillator) = nodes[id]?.processor else { return nil }
         return oscillator.waveform
     }
 
-    mutating func setWaveform(_ waveform: AudioWaveform, of id: NodeID) {
+    mutating func setWaveform(_ waveform: OscillatorWaveform, of id: NodeID) {
         guard case .oscillator(var oscillator) = nodes[id]?.processor else { return }
         oscillator.waveform = waveform
         nodes[id]!.processor = .oscillator(oscillator)
