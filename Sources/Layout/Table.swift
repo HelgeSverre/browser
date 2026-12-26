@@ -335,14 +335,26 @@ extension Engine {
 
         // Resolve spans after single-row cells establish each row's minimum.
         let spanning = grid.slots.indices.filter { grid.slots[$0].rowSpan > 1 }
-        for index in spanning.sorted(by: { grid.slots[$0].rowSpan < grid.slots[$1].rowSpan }) {
+        let rowspanStarts = Set(spanning.map { grid.slots[$0].row })
+        for index in spanning.sorted(by: {
+            (grid.slots[$0].rowSpan, grid.slots[$0].row) < (grid.slots[$1].rowSpan, grid.slots[$1].row)
+        }) {
             let slot = grid.slots[index]
             var needed = cellHeights[index]
             if let baseline = cellBaselines[index] { needed += rowBaselines[slot.row] - baseline }
             if case .length(let length) = cellHints[index] {
                 needed = max(needed, slot.cell.borderBoxLength(length, extra: slot.cell.extras.height))
             }
-            TableRow.grow(&rows, in: slot.rows, to: needed, gap: spacing.vertical, isSpan: true, scale: scale)
+            let preferred = slot.rows.dropFirst().filter { rowspanStarts.contains($0) }
+            TableRow.grow(
+                &rows,
+                in: slot.rows,
+                to: needed,
+                gap: spacing.vertical,
+                preferring: preferred,
+                isSpan: true,
+                scale: scale
+            )
         }
         growSections(
             &rows,
@@ -732,7 +744,7 @@ private struct TableRow {
         if !flexible.isEmpty {
             distribute(extra, over: flexible, into: &sizes, weights: sizes, scale: scale)
         } else if isSpan, filled.isEmpty {
-            sizes[range.upperBound - 1] += extra
+            sizes[candidates.last ?? (range.upperBound - 1)] += extra
         } else if !isSpan, !empty.isEmpty {
             let open = empty.filter(isFlexible)
             distribute(extra, over: open.isEmpty ? empty : open, into: &sizes, scale: scale)

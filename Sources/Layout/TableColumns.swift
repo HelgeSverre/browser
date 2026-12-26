@@ -270,7 +270,7 @@ extension Engine {
 
         // CSS Tables 3 §3.8.3. Spread what a spanning cell needs beyond its columns.
         let spanning = grid.slots.filter { $0.columnSpan > 1 }
-        for slot in spanning.sorted(by: { $0.columnSpan < $1.columnSpan }) {
+        for slot in spanning.sorted(by: { ($0.columnSpan, $0.column) < ($1.columnSpan, $1.column) }) {
             let cell = measureCell(slot.cell, basis: basis)
             let range = slot.columns
             if let percentage = cell.percentage {
