@@ -1970,6 +1970,7 @@ let inheritedProperties = svgPaintProperties.union([
     "ruby-align", "ruby-position",
     "scrollbar-color",
     "image-rendering", "image-orientation", "text-anchor", "dominant-baseline",
+    "writing-mode", "text-orientation", "glyph-orientation-vertical",
 ]).union(CSSFontProperties.details)
 
 private struct Candidate {
