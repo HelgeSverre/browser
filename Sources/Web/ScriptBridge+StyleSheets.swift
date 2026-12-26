@@ -903,6 +903,7 @@ extension ScriptBridge {
             }
         )
         typedOM.installFactories(on: css)
+        installHighlights(on: css)
 
         let base = context.installHostInterface("StyleSheet") { interface in
             interface.getter("type") { receiver in
