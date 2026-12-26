@@ -563,17 +563,27 @@ extension SVGFilterGraph {
         let unitX = primitiveUnits == .objectBoundingBox ? max(0, referenceBox.width) : scale
         let unitY = primitiveUnits == .objectBoundingBox ? max(0, referenceBox.height) : scale
 
-        func clipBounds(for subregion: CGRect?) -> (x0: Int, y0: Int, x1: Int, y1: Int) {
+        func clipBounds(for subregion: Subregion?) -> (x0: Int, y0: Int, x1: Int, y1: Int) {
             var rect = localRegion
             if let subregion {
-                let subPx = Self.resolveRect(
-                    subregion,
-                    units: primitiveUnits,
-                    referenceBox: referenceBox,
-                    userOrigin: userOrigin,
-                    scale: scale
-                ).offsetBy(dx: -surfaceBounds.minX, dy: -surfaceBounds.minY)
-                rect = rect.intersection(subPx)
+                let isBBox = primitiveUnits == .objectBoundingBox
+                let x =
+                    subregion.x.map {
+                        (isBBox ? referenceBox.minX + $0 * referenceBox.width : userOrigin.x + $0 * scale)
+                            - surfaceBounds.minX
+                    } ?? localRegion.minX
+                let y =
+                    subregion.y.map {
+                        (isBBox ? referenceBox.minY + $0 * referenceBox.height : userOrigin.y + $0 * scale)
+                            - surfaceBounds.minY
+                    } ?? localRegion.minY
+                let w =
+                    subregion.width.map { isBBox ? $0 * referenceBox.width : $0 * scale }
+                    ?? localRegion.width
+                let h =
+                    subregion.height.map { isBBox ? $0 * referenceBox.height : $0 * scale }
+                    ?? localRegion.height
+                rect = rect.intersection(CGRect(x: x, y: y, width: w, height: h))
             }
             guard !rect.isNull, !rect.isEmpty, rect.minX.isFinite, rect.minY.isFinite,
                 rect.maxX.isFinite, rect.maxY.isFinite

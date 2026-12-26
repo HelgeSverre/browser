@@ -72,8 +72,6 @@ func svgFilterGraph(
         let childStyle = styleOf?(child)
         let subregion = parseSubregion(
             child,
-            region: region,
-            regionUnits: filterUnits,
             primitiveUnits: primitiveUnits,
             context: primitiveLengths
         )
@@ -229,24 +227,16 @@ private func resolveFilterCoord(
 
 private func parseSubregion(
     _ element: Node,
-    region: CGRect,
-    regionUnits: SVGFilterGraph.Units,
     primitiveUnits: SVGFilterGraph.Units,
     context: SVGLengthContext
-) -> CGRect? {
+) -> SVGFilterGraph.Subregion? {
     let rawX = svgAttribute(element, "x")
     let rawY = svgAttribute(element, "y")
     let rawW = svgAttribute(element, "width")
     let rawH = svgAttribute(element, "height")
     guard rawX != nil || rawY != nil || rawW != nil || rawH != nil else { return nil }
-    // When primitiveUnits and filterUnits differ, fall back to defaults only if they share units.
-    let sameUnits = regionUnits == primitiveUnits
-    let defaultX = sameUnits ? region.minX : 0
-    let defaultY = sameUnits ? region.minY : 0
-    let defaultW = sameUnits ? region.width : 1
-    let defaultH = sameUnits ? region.height : 1
-    func coord(_ raw: String?, axis: SVGAxis, fallback: Double) -> Double {
-        guard let raw else { return fallback }
+    func coord(_ raw: String?, axis: SVGAxis) -> Double? {
+        guard let raw else { return nil }
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if primitiveUnits == .objectBoundingBox {
             if text.hasSuffix("%"), let number = parseSVGNumber(String(text.dropLast())) {
@@ -256,13 +246,14 @@ private func parseSubregion(
                 return number
             }
         }
-        return context.value(text, axis) ?? fallback
+        return context.value(text, axis)
     }
-    let x = coord(rawX, axis: .horizontal, fallback: defaultX)
-    let y = coord(rawY, axis: .vertical, fallback: defaultY)
-    let w = coord(rawW, axis: .horizontal, fallback: defaultW)
-    let h = coord(rawH, axis: .vertical, fallback: defaultH)
-    return CGRect(x: x, y: y, width: w, height: h)
+    let x = coord(rawX, axis: .horizontal)
+    let y = coord(rawY, axis: .vertical)
+    let w = coord(rawW, axis: .horizontal)
+    let h = coord(rawH, axis: .vertical)
+    guard x != nil || y != nil || w != nil || h != nil else { return nil }
+    return SVGFilterGraph.Subregion(x: x, y: y, width: w, height: h)
 }
 
 private func parseFilterInput(_ raw: String?) -> SVGFilterGraph.Input {

@@ -1181,4 +1181,59 @@ struct SVGPaintingTests {
         // Cyclic <use> terminates cleanly and still applies #Swap (red -> blue).
         #expect(img.matches(65, 5, Self.blue))
     }
+
+    @Test("partial primitive subregion and CSS filters on scaled or stroked SVGs do not clip")
+    func svgFilterPartialSubregionAndScaledCSSFilters() throws {
+        // Default units: filterUnits=objectBoundingBox, primitiveUnits=userSpaceOnUse.
+        // Omitted width/height on feFlood must fall back to the filter region, not 1x1px.
+        let partial = try raster(
+            """
+            <defs>
+              <filter id="HalfFlood">
+                <feFlood x="15" flood-color="blue"/>
+              </filter>
+            </defs>
+            <rect x="0" y="0" width="30" height="10" fill="red" filter="url(#HalfFlood)"/>
+            """,
+            size: CGSize(width: 40, height: 12)
+        )
+        #expect(partial.matches(5, 5, Self.clear))
+        #expect(partial.matches(20, 5, Self.blue))
+        #expect(partial.matches(31, 5, Self.blue))
+
+        // Scaled viewBox (scale = 0.2) with CSS filter blur must not clip content on the far right.
+        let doc = HTMLParser.parse(
+            """
+            <svg viewBox="0 0 1000 500">
+              <rect x="750" y="150" width="100" height="200" fill="red" style="filter: blur(10px)"/>
+            </svg>
+            """
+        )
+        let svg = try #require(doc.descendants.first { $0.tag == "svg" })
+        let scaledImg = Raster(
+            try #require(
+                SVGImage.rasterize(
+                    svg,
+                    size: CGSize(width: 200, height: 100),
+                    scale: 1,
+                    currentColor: Color(0, 0, 0, 1),
+                    sheet: StyleSheet("", viewportWidth: 200)
+                )
+            )
+        )
+        // Rect spans x=[150..170], y=[30..70] in output pixels.
+        #expect(scaledImg[160, 50][0] > 150)
+        #expect(scaledImg[160, 50][3] > 150)
+
+        // Thick stroke extending outside fill bbox must survive CSS opacity filter.
+        let stroked = try raster(
+            """
+            <rect x="10" y="10" width="20" height="20" fill="none" stroke="red" stroke-width="8" style="filter: opacity(0.5)"/>
+            """,
+            size: CGSize(width: 40, height: 40)
+        )
+        // Outer half of left stroke sits at x=7 (outside fill bbox x=10..30).
+        #expect(stroked[7, 20][0] > 100 && stroked[7, 20][0] < 160)
+        #expect(stroked[7, 20][3] > 100 && stroked[7, 20][3] < 160)
+    }
 }

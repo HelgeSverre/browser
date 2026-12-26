@@ -386,6 +386,24 @@ struct SVGRenderer {
         }
         let currentColor = style["color"].flatMap(parseColor) ?? resources.currentColor
         let cssLengths = fragment.lengths(style)
+        let ctm = context.ctm
+        let determinant = ctm.a * ctm.d - ctm.b * ctm.c
+        let width = context.width
+        let height = context.height
+        let scale = max(hypot(ctm.a, ctm.b), hypot(ctm.c, ctm.d))
+        func toBufferPixel(_ point: CGPoint) -> CGPoint {
+            let device = point.applying(ctm)
+            return CGPoint(x: device.x, y: Double(height) - device.y)
+        }
+        let userOrigin = toBufferPixel(.zero)
+        let surfaceInUserSpace =
+            scale > 0 && scale.isFinite
+            ? CGRect(
+                x: -userOrigin.x / scale,
+                y: -userOrigin.y / scale,
+                width: Double(width) / scale,
+                height: Double(height) / scale
+            ) : .zero
         var graphs: [SVGFilterGraph] = []
         var activeFilterIDs: [ObjectIdentifier] = []
         defer {
@@ -414,7 +432,12 @@ struct SVGRenderer {
                     graphs.append(graph)
                 }
             default:
-                if let op = singleSVGFilterGraph(function, lengths: cssLengths, currentColor: currentColor) {
+                if let op = singleSVGFilterGraph(
+                    function,
+                    lengths: cssLengths,
+                    currentColor: currentColor,
+                    region: surfaceInUserSpace
+                ) {
                     graphs.append(op)
                 }
             }
@@ -423,10 +446,6 @@ struct SVGRenderer {
             drawContents(of: node, style: style)
             return
         }
-        let ctm = context.ctm
-        let determinant = ctm.a * ctm.d - ctm.b * ctm.c
-        let width = context.width
-        let height = context.height
         guard determinant != 0, determinant.isFinite, width > 0, height > 0,
             width <= Int.max / 4 / height,
             let space = CGColorSpace(name: CGColorSpace.sRGB),
@@ -455,11 +474,6 @@ struct SVGRenderer {
         childRenderer.drawContents(of: node, style: style)
         offscreen.flush()
 
-        func toBufferPixel(_ point: CGPoint) -> CGPoint {
-            let device = point.applying(ctm)
-            return CGPoint(x: device.x, y: Double(height) - device.y)
-        }
-
         let bytes = rawData.assumingMemoryBound(to: UInt8.self)
         let referenceBox: CGRect
         if let userBBox = objectBoundingBox(of: node, style: style), !userBBox.isNull, !userBBox.isEmpty {
@@ -482,8 +496,6 @@ struct SVGRenderer {
                 height: height
             )
         }
-        let userOrigin = toBufferPixel(.zero)
-        let scale = max(hypot(ctm.a, ctm.b), hypot(ctm.c, ctm.d))
         let surfaceBounds = CGRect(origin: .zero, size: CGSize(width: width, height: height))
 
         for graph in graphs {
@@ -558,9 +570,9 @@ struct SVGRenderer {
     private func singleSVGFilterGraph(
         _ function: CSSColorFilter,
         lengths: CSSLength,
-        currentColor: Color
+        currentColor: Color,
+        region: CGRect
     ) -> SVGFilterGraph? {
-        let region = CGRect(x: 0, y: 0, width: 1, height: 1)
         let primitive: SVGFilterGraph.Primitive
         switch function {
         case .url:
@@ -574,18 +586,6 @@ struct SVGRenderer {
                 stdDeviationY: sigma,
                 subregion: nil,
                 result: nil
-            )
-            let pad = ceil(3 * sigma)
-            return SVGFilterGraph(
-                regionUnits: .userSpaceOnUse,
-                primitiveUnits: .userSpaceOnUse,
-                region: CGRect(
-                    x: -pad,
-                    y: -pad,
-                    width: Double(context.width) + 2 * pad,
-                    height: Double(context.height) + 2 * pad
-                ),
-                primitives: [primitive]
             )
         case .dropShadow(let offsetX, let offsetY, let blur, let colorToken):
             guard let dx = lengths.resolve(offsetX, basis: 0),
@@ -603,18 +603,6 @@ struct SVGRenderer {
                 subregion: nil,
                 result: nil
             )
-            let pad = ceil(3 * sigma) + ceil(max(abs(dx), abs(dy))) + 1
-            return SVGFilterGraph(
-                regionUnits: .userSpaceOnUse,
-                primitiveUnits: .userSpaceOnUse,
-                region: CGRect(
-                    x: -pad,
-                    y: -pad,
-                    width: Double(context.width) + 2 * pad,
-                    height: Double(context.height) + 2 * pad
-                ),
-                primitives: [primitive]
-            )
         case .opacity(let amount):
             let a = min(Float(1), max(Float(0), amount))
             let matrix: [Float] = [
@@ -624,12 +612,6 @@ struct SVGRenderer {
                 0, 0, 0, a, 0,
             ]
             primitive = .colorMatrix(input: .sourceGraphic, matrix: matrix, subregion: nil, result: nil)
-            return SVGFilterGraph(
-                regionUnits: .objectBoundingBox,
-                primitiveUnits: .userSpaceOnUse,
-                region: region,
-                primitives: [primitive]
-            )
         default:
             let cssText: String
             switch function {
@@ -652,13 +634,13 @@ struct SVGRenderer {
                 m[0][3], m[1][3], m[2][3], m[3][3], 0,
             ]
             primitive = .colorMatrix(input: .sourceGraphic, matrix: matrix, subregion: nil, result: nil)
-            return SVGFilterGraph(
-                regionUnits: .objectBoundingBox,
-                primitiveUnits: .userSpaceOnUse,
-                region: region,
-                primitives: [primitive]
-            )
         }
+        return SVGFilterGraph(
+            regionUnits: .userSpaceOnUse,
+            primitiveUnits: .userSpaceOnUse,
+            region: region,
+            primitives: [primitive]
+        )
     }
 
     /// The contents of an element with an opacity blend as one image.

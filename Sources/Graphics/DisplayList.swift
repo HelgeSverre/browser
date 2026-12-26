@@ -365,17 +365,38 @@ package struct SVGFilterGraph: Equatable, Sendable {
         case named(String)
     }
 
+    /// Optional primitive subregion coordinates (`x`/`y`/`width`/`height`) in `primitiveUnits`.
+    /// Omitted components default to the filter effects region (Filter Effects 1 §9.2).
+    package struct Subregion: Equatable, Sendable {
+        package var x: Double?
+        package var y: Double?
+        package var width: Double?
+        package var height: Double?
+
+        package init(
+            x: Double? = nil,
+            y: Double? = nil,
+            width: Double? = nil,
+            height: Double? = nil
+        ) {
+            self.x = x
+            self.y = y
+            self.width = width
+            self.height = height
+        }
+    }
+
     package enum Primitive: Equatable, Sendable {
         case gaussianBlur(
             input: Input,
             stdDeviationX: Double,
             stdDeviationY: Double,
-            subregion: CGRect?,
+            subregion: Subregion?,
             result: String?
         )
         /// 20 row-major coefficients (4x5 matrix) operating on unpremultiplied RGBA.
-        case colorMatrix(input: Input, matrix: [Float], subregion: CGRect?, result: String?)
-        case offset(input: Input, dx: Double, dy: Double, subregion: CGRect?, result: String?)
+        case colorMatrix(input: Input, matrix: [Float], subregion: Subregion?, result: String?)
+        case offset(input: Input, dx: Double, dy: Double, subregion: Subregion?, result: String?)
         case dropShadow(
             input: Input,
             dx: Double,
@@ -383,19 +404,19 @@ package struct SVGFilterGraph: Equatable, Sendable {
             stdDeviationX: Double,
             stdDeviationY: Double,
             floodColor: Color,
-            subregion: CGRect?,
+            subregion: Subregion?,
             result: String?
         )
-        case flood(color: Color, subregion: CGRect?, result: String?)
-        case blend(input1: Input, input2: Input, mode: BlendMode, subregion: CGRect?, result: String?)
+        case flood(color: Color, subregion: Subregion?, result: String?)
+        case blend(input1: Input, input2: Input, mode: BlendMode, subregion: Subregion?, result: String?)
         case composite(
             input1: Input,
             input2: Input,
             op: CompositeOperator,
-            subregion: CGRect?,
+            subregion: Subregion?,
             result: String?
         )
-        case merge(inputs: [Input], subregion: CGRect?, result: String?)
+        case merge(inputs: [Input], subregion: Subregion?, result: String?)
     }
 
     package var regionUnits: Units
