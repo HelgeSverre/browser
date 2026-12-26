@@ -722,6 +722,64 @@ import Testing
         #expect(style["color"] == "red")
     }
 
+    @Test func formControlPartPseudoElementsMatch() {
+        #expect(StyleSheet.supports("selector(input::file-selector-button)"))
+        #expect(StyleSheet.supports("selector(input::-webkit-file-upload-button)"))
+        #expect(StyleSheet.supports("selector(input::-webkit-slider-thumb)"))
+        #expect(StyleSheet.supports("selector(input::-webkit-slider-runnable-track)"))
+        #expect(StyleSheet.supports("selector(progress::-webkit-progress-bar)"))
+        #expect(StyleSheet.supports("selector(progress::-webkit-progress-value)"))
+
+        let sheet = StyleSheet(
+            """
+            input::file-selector-button { background: navy; color: white; }
+            input::-webkit-file-upload-button { border-radius: 4px; }
+            input::-webkit-slider-runnable-track { background: gray; height: 8px; }
+            input::-webkit-slider-thumb { background: red; width: 20px; height: 20px; }
+            progress::-webkit-progress-bar { background: silver; }
+            progress::-webkit-progress-value { background: lime; }
+            """,
+            viewportWidth: 320
+        )
+        let input = Node(tag: "input")
+        let progress = Node(tag: "progress")
+
+        let fileStyle = sheet.style(
+            for: sheet.match(input, pseudoElement: "file-selector-button"),
+            inheriting: [:]
+        )
+        #expect(fileStyle["background-color"] == "navy")
+        #expect(fileStyle["color"] == "white")
+        #expect(fileStyle["border-top-left-radius"] == "4px")
+
+        let trackStyle = sheet.style(
+            for: sheet.match(input, pseudoElement: "-webkit-slider-runnable-track"),
+            inheriting: [:]
+        )
+        #expect(trackStyle["background-color"] == "gray")
+        #expect(trackStyle["height"] == "8px")
+
+        let thumbStyle = sheet.style(
+            for: sheet.match(input, pseudoElement: "-webkit-slider-thumb"),
+            inheriting: [:]
+        )
+        #expect(thumbStyle["background-color"] == "red")
+        #expect(thumbStyle["width"] == "20px")
+        #expect(thumbStyle["height"] == "20px")
+
+        let barStyle = sheet.style(
+            for: sheet.match(progress, pseudoElement: "-webkit-progress-bar"),
+            inheriting: [:]
+        )
+        #expect(barStyle["background-color"] == "silver")
+
+        let valueStyle = sheet.style(
+            for: sheet.match(progress, pseudoElement: "-webkit-progress-value"),
+            inheriting: [:]
+        )
+        #expect(valueStyle["background-color"] == "lime")
+    }
+
     @Test func modalPseudoClassMatchesOnlyOpenModalDialogs() throws {
         let document = Node.htmlDocument(title: nil)
         let body = try #require(document.descendants.first { $0.tag == "body" })
