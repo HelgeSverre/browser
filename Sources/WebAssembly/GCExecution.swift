@@ -9,6 +9,7 @@ extension WebAssemblyValue {
         switch types.top(heap) {
         case .function: .function(nil)
         case .external: .external(nil)
+        case .exception: .exception(nil)
         default: .gc(nil)
         }
     }
@@ -19,7 +20,8 @@ extension WebAssemblyValue {
             switch self {
             case .function: return types.top(ref.heapType) == .function
             case .external: return types.top(ref.heapType) == .external
-            default: return types.top(ref.heapType) == .any || types.top(ref.heapType) == .exception
+            case .exception: return types.top(ref.heapType) == .exception
+            default: return types.top(ref.heapType) == .any
             }
         }
         switch self {

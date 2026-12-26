@@ -809,6 +809,11 @@ struct WebAssemblyExecutionTests {
         #expect(throws: WebAssemblyTrap.unhandledException) { try instance.call("d") }
         #expect(throws: WebAssemblyTrap.nullReference) { try instance.call("e") }
         #expect(try instance.call("f") == [.i32(41)])
+        // Null exnref stays distinct from anyref.
+        #expect(WebAssemblyValue.null(.exception, types: []) == .exception(nil))
+        #expect(WebAssemblyValue.exception(nil).matches(.nullable(.exception), in: []))
+        #expect(!WebAssemblyValue.exception(nil).matches(.nullable(.any), in: []))
+        #expect(!WebAssemblyValue.gc(nil).matches(.nullable(.exception), in: []))
     }
 
     private func function(signature: [UInt8] = [0x60, 0, 0], body: [UInt8]) throws

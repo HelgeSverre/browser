@@ -3685,12 +3685,15 @@ struct WebAssemblyInterpreter {
                             unpinAbove(depth: 0)
                             return nil
                         }
+                        // Retain caller before unpinning so pinnedInstances cannot release it first.
                         frameCount = k - 1
-                        unpinAbove(depth: frameCount)
                         let caller = fastFrames[frameCount]
+                        let callerInstance = caller.instance.takeUnretainedValue()
+                        let callerCompiled = caller.compiled.takeUnretainedValue()
+                        unpinAbove(depth: frameCount)
                         return Frame(
-                            instance: caller.instance.takeUnretainedValue(),
-                            compiled: caller.compiled.takeUnretainedValue(),
+                            instance: callerInstance,
+                            compiled: callerCompiled,
                             base: caller.base,
                             labelBase: caller.labelBase,
                             callerStackLimit: caller.callerStackLimit,
