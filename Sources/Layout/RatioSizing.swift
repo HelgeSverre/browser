@@ -63,13 +63,21 @@ extension Box {
     /// CSS Sizing 4 §5.2. A box that takes its width from its height is still at least as wide as its
     /// content, unless it scrolls or has its own minimum.
     var hasAutomaticContentWidth: Bool {
-        !isReplaced && !hasNoAutomaticMinimum && (self["min-width"].isEmpty || self["min-width"] == "auto")
+        hasAutomaticContentWidth(overrides: nil)
+    }
+
+    func hasAutomaticContentWidth(overrides: AnchorLayoutOverride?) -> Bool {
+        let minWidth = overrides?.string(for: "min-width", in: style) ?? self["min-width"]
+        return !isReplaced && !hasNoAutomaticMinimum && (minWidth.isEmpty || minWidth == "auto")
     }
 
     /// CSS Sizing 4 §5.1. The height limits as border-box widths.
-    private func transferredLimits(_ ratio: PreferredRatio, height: Double?) -> (lower: Double, upper: Double)
-    {
-        let limits = heightLimits(in: height)
+    private func transferredLimits(
+        _ ratio: PreferredRatio,
+        height: Double?,
+        overrides: AnchorLayoutOverride? = nil
+    ) -> (lower: Double, upper: Double) {
+        let limits = heightLimits(in: height, overrides: overrides)
         return (ratio.width(forHeight: limits.lowerBound), ratio.width(forHeight: limits.upperBound))
     }
 
@@ -82,11 +90,17 @@ extension Box {
         in width: Double,
         height: Double?,
         defaultMax: Double = .infinity,
-        percentagesAreAuto: Bool = false
+        percentagesAreAuto: Bool = false,
+        overrides: AnchorLayoutOverride? = nil
     ) -> Double {
-        let limits = widthLimits(in: width, defaultMax: defaultMax, percentagesAreAuto: percentagesAreAuto)
+        let limits = widthLimits(
+            in: width,
+            defaultMax: defaultMax,
+            percentagesAreAuto: percentagesAreAuto,
+            overrides: overrides
+        )
         guard let ratio else { return max(limits.lowerBound, min(value, limits.upperBound)) }
-        let transferred = transferredLimits(ratio, height: height)
+        let transferred = transferredLimits(ratio, height: height, overrides: overrides)
         let lower = max(limits.lowerBound, min(transferred.lower, limits.upperBound))
         let upper = min(limits.upperBound, max(transferred.upper, lower))
         return max(lower, min(value, upper))
@@ -107,20 +121,30 @@ extension Box {
     /// Limits of its height apply through the ratio. Returns a border-box width, or nil for every
     /// other box and for one with a definite height. `height` is that of the containing block, if it
     /// is definite.
-    func widthFromRatio(filling available: Double, height: Double?) -> Double? {
+    func widthFromRatio(
+        filling available: Double,
+        height: Double?,
+        overrides: AnchorLayoutOverride? = nil
+    ) -> Double? {
         guard hasOnlyRatio, let ratio = preferredRatio,
-            dimension("height", height ?? 0, percentagesAreAuto: height == nil) == nil
+            dimension("height", height ?? 0, percentagesAreAuto: height == nil, overrides: overrides) == nil
         else { return nil }
-        let limits = transferredLimits(ratio, height: height)
+        let limits = transferredLimits(ratio, height: height, overrides: overrides)
         return min(max(available, extras.width, limits.lower), limits.upper)
     }
 }
 
 extension Engine {
     /// The border-box width that a ratio gives a box with a definite height.
-    func width(of box: Box, through ratio: Box.PreferredRatio, height: Double, in width: Double) -> Double {
+    func width(
+        of box: Box,
+        through ratio: Box.PreferredRatio,
+        height: Double,
+        in width: Double,
+        overrides: AnchorLayoutOverride? = nil
+    ) -> Double {
         let transferred = ratio.width(forHeight: height)
-        guard box.hasAutomaticContentWidth else { return transferred }
+        guard box.hasAutomaticContentWidth(overrides: overrides) else { return transferred }
         return max(transferred, minimumContentWidth(of: box, width: width))
     }
 }

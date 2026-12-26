@@ -39,12 +39,6 @@ struct ScrollbarGutter: Sendable, Equatable {
     }
 }
 
-extension Edges: Equatable {
-    static func == (lhs: Edges, rhs: Edges) -> Bool {
-        lhs.top == rhs.top && lhs.right == rhs.right && lhs.bottom == rhs.bottom && lhs.left == rhs.left
-    }
-}
-
 /// Resolved scrollbar reservation and visual chrome geometry in padding-box coordinates.
 struct ScrollbarGeometry: Sendable, Equatable {
     let gutters: Edges
