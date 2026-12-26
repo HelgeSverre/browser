@@ -893,6 +893,81 @@ import Web
         #expect(result.frames[ObjectIdentifier(inner)]?.size == CGSize(width: 55, height: 45))
     }
 
+    @Test func scrollAnchoringPreservesPositionAcrossRelayout() async throws {
+        let session = BrowserSession()
+        let viewport = CGSize(width: 320, height: 200)
+        let page = Page(
+            html: """
+                <style>
+                  body { margin: 0; }
+                  #top { height: 200px; }
+                  #anchor { height: 100px; }
+                  #tail { height: 500px; }
+                </style>
+                <div id="top"></div>
+                <div id="anchor"></div>
+                <div id="tail"></div>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+
+        func currentScroll() async throws -> String {
+            _ = try await page.evaluateConsole(
+                "document.title = String(window.scrollY)",
+                in: page.console,
+                session: session
+            )
+            return page.title
+        }
+
+        // At scroll == 0, growing content above does not shift scroll.
+        _ = page.layout(viewport: viewport, scroll: 0)
+        _ = try await page.evaluateConsole(
+            "document.getElementById('top').style.height = '260px'",
+            in: page.console,
+            session: session
+        )
+        _ = page.layout(viewport: viewport)
+        #expect(try await currentScroll() == "0")
+
+        // Scroll down to 280 so #anchor (now at 260..360) is the anchor.
+        _ = page.layout(viewport: viewport, scroll: 280)
+        #expect(try await currentScroll() == "280")
+
+        // Insert a 90px element above #anchor; relayout shifts scroll to 370.
+        _ = try await page.evaluateConsole(
+            "const el = document.createElement('div'); el.style.height = '90px'; document.body.prepend(el);",
+            in: page.console,
+            session: session
+        )
+        _ = page.layout(viewport: viewport)
+        #expect(try await currentScroll() == "370")
+
+        // Explicit scroll skips anchoring and resets the anchor at the explicit offset.
+        _ = page.layout(viewport: viewport, scroll: 200)
+        #expect(try await currentScroll() == "200")
+
+        // overflow-anchor: none on body suppresses adjustment across relayout.
+        _ = try await page.evaluateConsole(
+            """
+            document.body.style.overflowAnchor = 'none';
+            const el2 = document.createElement('div');
+            el2.style.height = '50px';
+            document.body.prepend(el2);
+            """,
+            in: page.console,
+            session: session
+        )
+        _ = page.layout(viewport: viewport)
+        #expect(try await currentScroll() == "200")
+
+        // A second relayout with overflow-anchor: none (scrollAnchor is now nil) still preserves scroll.
+        _ = page.layout(viewport: viewport)
+        #expect(try await currentScroll() == "200")
+    }
+
     @Test func cssEscapeSerializesIdentifiersForSelectors() async throws {
         let page = Page(
             html: """

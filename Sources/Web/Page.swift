@@ -169,6 +169,7 @@ public final class Page {
     private var computedStyles: [DocumentTimeline.Target: ComputedStyle] = [:]
     private var hiddenStyleRoots = Set<ObjectIdentifier>()
     private let scrollOffsets = ElementScrollOffsets()
+    private var scrollAnchor: ScrollAnchor?
     package var workerScriptLoader: WorkerScriptLoader?
     private(set) var framePolicy: ScriptPolicy?
     private(set) var permitsScripting = false
@@ -804,6 +805,7 @@ public final class Page {
         pendingResourceTimings.removeAll()
         timeline.close()
         clientGeometry = nil
+        scrollAnchor = nil
         closeInlineFrames()
     }
 
@@ -830,6 +832,7 @@ public final class Page {
         }
         layout.didPresent = { [weak self] layout, viewport, result in
             self?.location.history.scroll = viewport.scroll
+            self?.scrollAnchor = layout.scrollAnchor(in: viewport)
             self?.clientGeometry?.didPresent(layout, viewport: viewport)
             self?.scripts?.canvases.didPresentFrame()
             self?.scripts?.performance.didPresent(result) {
@@ -986,9 +989,23 @@ public final class Page {
         scrollbarStyle: ScrollbarStyle = .overlay
     ) -> LayoutResult {
         let layout = makeLayout(viewport: viewport, scale: scale, scrollbarStyle: scrollbarStyle)
-        let offset =
-            takeRequestedScroll(in: layout, explicit: scroll)
-            ?? url.fragment(percentEncoded: true).map { layout.fragmentScrollOffset($0, from: 0) } ?? 0
+        let requested = takeRequestedScroll(in: layout, explicit: scroll)
+        let offset: Double
+        if let requested {
+            offset = requested
+        } else if let previousScroll = location.history.scroll, previousScroll > 0 {
+            if let anchor = scrollAnchor {
+                offset = layout.anchoredScrollOffset(
+                    for: anchor,
+                    from: previousScroll,
+                    viewportHeight: viewport.height
+                )
+            } else {
+                offset = max(0, min(max(0, layout.contentHeight - viewport.height), previousScroll))
+            }
+        } else {
+            offset = url.fragment(percentEncoded: true).map { layout.fragmentScrollOffset($0, from: 0) } ?? 0
+        }
         return layout.paint(scroll: offset)
     }
 

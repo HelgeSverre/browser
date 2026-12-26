@@ -29,6 +29,12 @@ extension Box {
     /// CSSOM View §4. Whether scrolling transitions smoothly when `behavior` is `auto`.
     package var isSmoothScroll: Bool { self["scroll-behavior"] == "smooth" }
 
+    /// CSS Scroll Anchoring 1 §2.1. Whether this box and its descendants may be selected as
+    /// scroll anchors (`overflow-anchor: auto`).
+    var allowsScrollAnchoring: Bool {
+        self["overflow-anchor"].trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != "none"
+    }
+
     /// The box of an element, and whether scrolling the viewport leaves it in place.
     fileprivate func descendant(for id: ObjectIdentifier) -> (box: Box, isFixed: Bool)? {
         var pending = [(box: self, isFixed: false)]
@@ -143,6 +149,21 @@ extension LayoutEngine {
     /// Whether scrolling the box associated with `node` defaults to smooth behavior.
     package func isSmoothScroll(for node: Node) -> Bool {
         root.descendant(for: ObjectIdentifier(node))?.box.isSmoothScroll ?? false
+    }
+
+    /// CSS Scroll Anchoring 1 §2.1. Viewport scroll anchoring is suppressed when `overflow-anchor`
+    /// is `none` on the root element or `<body>`.
+    package var allowsScrollAnchoring: Bool {
+        guard let rootElement else { return true }
+        if !rootElement.allowsScrollAnchoring { return false }
+        if let body = rootElement.children.first(where: {
+            $0.node.tag.lowercased() == "body" && !$0.isGenerated
+        }),
+            !body.allowsScrollAnchoring
+        {
+            return false
+        }
+        return true
     }
 
     private var rootElement: Box? {
