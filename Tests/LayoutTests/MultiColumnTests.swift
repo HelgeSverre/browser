@@ -238,4 +238,96 @@ struct MultiColumnTests {
         }
         #expect(noneRules.isEmpty)
     }
+
+    @Test("orphans and widows control break points and keep short blocks indivisible")
+    func orphansAndWidows() throws {
+        // Default orphans: 2; widows: 2 keeps a 3-line block indivisible even when height fits 1 line.
+        let (_, _, shortDefault) = render(
+            """
+            <div id="m"><p id="p">one<br>two<br>three</p></div>
+            """,
+            css: """
+                #m { width: 200px; height: 22px; column-count: 2; column-gap: 0; column-fill: auto; }
+                p { margin: 0; font-size: 16px; line-height: 20px; }
+                """
+        )
+        #expect(try box(of: "p", in: shortDefault).columnFragments == nil)
+
+        // orphans: 1; widows: 1 allows single-line splits across columns.
+        let (_, _, singleAllowed) = render(
+            """
+            <div id="m"><p id="p">one<br>two<br>three</p></div>
+            """,
+            css: """
+                #m { width: 200px; height: 22px; column-count: 2; column-gap: 0; column-fill: auto; }
+                p { margin: 0; font-size: 16px; line-height: 20px; orphans: 1; widows: 1; }
+                """
+        )
+        let allowedFragments = try #require(try box(of: "p", in: singleAllowed).columnFragments)
+        #expect(allowedFragments.count == 3)
+        #expect(abs(allowedFragments[0].sourceRect.height - 20) <= 2)
+        #expect(abs(allowedFragments[1].sourceRect.height - 20) <= 2)
+        #expect(abs(allowedFragments[2].sourceRect.height - 20) <= 2)
+
+        // Custom orphans: 3; widows: 1 vs orphans: 1; widows: 3 shift breaks on a 4-line block.
+        let (_, _, orphans3) = render(
+            """
+            <div id="m"><p id="p">one<br>two<br>three<br>four</p></div>
+            """,
+            css: """
+                #m { width: 200px; height: 62px; column-count: 2; column-gap: 0; column-fill: auto; }
+                p { margin: 0; font-size: 16px; line-height: 20px; orphans: 3; widows: 1; }
+                """
+        )
+        let o3Fragments = try #require(try box(of: "p", in: orphans3).columnFragments)
+        #expect(o3Fragments.count == 2)
+        #expect(abs(o3Fragments[0].sourceRect.height - 60) <= 2)
+        #expect(abs(o3Fragments[1].sourceRect.height - 20) <= 2)
+
+        let (_, _, widows3) = render(
+            """
+            <div id="m"><p id="p">one<br>two<br>three<br>four</p></div>
+            """,
+            css: """
+                #m { width: 200px; height: 62px; column-count: 2; column-gap: 0; column-fill: auto; }
+                p { margin: 0; font-size: 16px; line-height: 20px; orphans: 1; widows: 3; }
+                """
+        )
+        let w3Fragments = try #require(try box(of: "p", in: widows3).columnFragments)
+        #expect(w3Fragments.count == 2)
+        #expect(abs(w3Fragments[0].sourceRect.height - 20) <= 2)
+        #expect(abs(w3Fragments[1].sourceRect.height - 60) <= 2)
+
+        // Default orphans: 2; widows: 2 prevents a 1-line orphan when column 1 fits 3 of 4 lines.
+        let (_, _, defaultFour) = render(
+            """
+            <div id="m"><p id="p">one<br>two<br>three<br>four</p></div>
+            """,
+            css: """
+                #m { width: 200px; height: 62px; column-count: 2; column-gap: 0; column-fill: auto; }
+                p { margin: 0; font-size: 16px; line-height: 20px; }
+                """
+        )
+        let d4Fragments = try #require(try box(of: "p", in: defaultFour).columnFragments)
+        #expect(d4Fragments.count == 2)
+        #expect(abs(d4Fragments[0].sourceRect.height - 40) <= 2)
+        #expect(abs(d4Fragments[1].sourceRect.height - 40) <= 2)
+
+        // Balanced column-fill converges cleanly with orphan/widow groups on a 5-line block
+        // (2 lines + 3 lines, minimizing max column height).
+        let (balDoc, balResult, balLayout) = render(
+            """
+            <div id="m"><p id="p">one<br>two<br>three<br>four<br>five</p></div>
+            """,
+            css: """
+                #m { width: 200px; column-count: 2; column-gap: 0; column-fill: balance; }
+                p { margin: 0; font-size: 16px; line-height: 20px; orphans: 2; widows: 2; }
+                """
+        )
+        let balFragments = try #require(try box(of: "p", in: balLayout).columnFragments)
+        #expect(balFragments.count == 2)
+        #expect(abs(balFragments[0].sourceRect.height - 40) <= 2)
+        #expect(abs(balFragments[1].sourceRect.height - 60) <= 2)
+        #expect(abs(try frame(of: "m", in: balDoc, result: balResult).height - 60) <= 2)
+    }
 }
