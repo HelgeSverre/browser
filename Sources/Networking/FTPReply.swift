@@ -89,9 +89,7 @@ struct FTPReply: Equatable, Sendable {
         let reason: URLError.Code =
             switch code {
             case 421: .networkConnectionLost
-            case 550,
-                553 where isPermissionRefusal:
-                .noPermissionsToReadFile
+            case _ where isPermissionRefusal: .noPermissionsToReadFile
             case 450, 550, 553: .fileDoesNotExist
             default: .badServerResponse
             }

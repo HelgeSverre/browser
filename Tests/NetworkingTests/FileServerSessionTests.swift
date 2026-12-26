@@ -104,11 +104,19 @@ struct FileServerSessionTests {
             await #expect(throws: BrowserSessionError.policyRejected) {
                 try await session.navigate(to: #require(URL(string: "ftp://127.0.0.1:25/")))
             }
-            // The server's own words explain a missing file.
+            // The server's own words explain a missing file, distinct from permission refusal.
             let error = await #expect(throws: URLError.self) {
                 try await session.navigate(to: url(server, "missing"))
             }
+            #expect(error?.code == .fileDoesNotExist)
             #expect(error?.localizedDescription == "No such file")
+            #expect(FTPReply(code: 550, text: "No such file").error.code == .fileDoesNotExist)
+            #expect(
+                FTPReply(code: 550, text: "private: Permission denied").error.code == .noPermissionsToReadFile
+            )
+            #expect(
+                FTPReply(code: 553, text: "Access denied").error.code == .noPermissionsToReadFile
+            )
         }
     }
 
