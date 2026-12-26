@@ -576,6 +576,97 @@ final class RendererTests: XCTestCase {
         XCTAssertEqual(pixel(image, x: 58, y: 103), [0, 117, 255, 255])
     }
 
+    func testStyledFormControlPseudoElementsPaintCustomParts() throws {
+        let document = HTMLParser.parse(
+            """
+            <input id="range" type="range" value="50">
+            <div dir="rtl"><input id="rtl-range" type="range" value="0"></div>
+            <progress id="prog" max="100" value="50"></progress>
+            <input id="file-plain" type="file">
+            <input id="file-styled" type="file">
+            """
+        )
+        let layout = LayoutEngine.render(
+            document,
+            css: """
+                body { margin: 0 }
+                #range, #rtl-range {
+                  display: block;
+                  margin: 0;
+                  width: 100px;
+                  height: 24px;
+                  appearance: none;
+                }
+                #range::-webkit-slider-runnable-track,
+                #rtl-range::-webkit-slider-runnable-track {
+                  background: #00ff00;
+                  height: 8px;
+                }
+                #range::-webkit-slider-thumb,
+                #rtl-range::-webkit-slider-thumb {
+                  background: #ff0000;
+                  width: 20px;
+                  height: 20px;
+                  border-radius: 4px;
+                }
+                #prog {
+                  display: block;
+                  margin: 0;
+                  width: 100px;
+                  height: 20px;
+                }
+                #prog::-webkit-progress-bar {
+                  background: #0000ff;
+                }
+                #prog::-webkit-progress-value {
+                  background: #ffff00;
+                }
+                #file-plain, #file-styled {
+                  display: block;
+                  margin: 0;
+                  font: 12px/16px Menlo;
+                }
+                #file-styled::file-selector-button {
+                  background: #ff00ff;
+                  color: #ffffff;
+                  padding: 4px 10px;
+                  border: 2px solid #000000;
+                  border-radius: 4px;
+                }
+                """,
+            viewport: CGSize(width: 280, height: 140)
+        )
+        let image = try SoftwareRenderer.render(layout.displayList)
+
+        // Custom range: track is green away from center thumb; thumb is red at x=50.
+        XCTAssertEqual(pixel(image, x: 10, y: 12), [0, 255, 0, 255])
+        XCTAssertEqual(pixel(image, x: 50, y: 12), [255, 0, 0, 255])
+        XCTAssertEqual(pixel(image, x: 90, y: 12), [0, 255, 0, 255])
+
+        // RTL custom range with value=0 puts the 20px thumb on the right edge (x=80...100).
+        XCTAssertEqual(pixel(image, x: 90, y: 36), [255, 0, 0, 255])
+        XCTAssertEqual(pixel(image, x: 10, y: 36), [0, 255, 0, 255])
+
+        // Custom progress (y=48...68): left half yellow value, right half blue bar.
+        XCTAssertEqual(pixel(image, x: 20, y: 58), [255, 255, 0, 255])
+        XCTAssertEqual(pixel(image, x: 80, y: 58), [0, 0, 255, 255])
+
+        // File inputs emit button + status text, and styled ::file-selector-button paints magenta background.
+        let drawnText = layout.displayList.commands.compactMap { command -> String? in
+            if case .text(let text, _, _, _, _) = command { return text }
+            return nil
+        }
+        XCTAssertTrue(drawnText.contains("Choose File"))
+        XCTAssertTrue(drawnText.contains("No file chosen"))
+        let hasMagentaFill = layout.displayList.commands.contains { command in
+            if case .fill(_, let color, _) = command {
+                return color == SIMD4<Float>(1, 0, 1, 1)
+            }
+            return false
+        }
+        XCTAssertTrue(hasMagentaFill)
+    }
+
     func testSelectionPaintsOnlyTheSelectedPartOfAnExistingRun() throws {
         let viewport = CGSize(width: 125, height: 60)
         let palette = SelectionPalette(foreground: SIMD4(1, 0, 0, 1), background: SIMD4(0, 0, 1, 1))

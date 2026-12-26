@@ -2028,7 +2028,9 @@ private let pseudoClasses: Set<String> = [
 private let legacyPseudoElements: Set<String> = ["before", "after", "first-line", "first-letter"]
 
 private let pseudoElements: Set<String> = [
-    "-webkit-details-marker", "-webkit-scrollbar", "-webkit-scrollbar-thumb", "-webkit-scrollbar-track",
+    "-webkit-details-marker", "-webkit-progress-bar", "-webkit-progress-value",
+    "-webkit-scrollbar", "-webkit-scrollbar-thumb", "-webkit-scrollbar-track",
+    "-webkit-slider-runnable-track", "-webkit-slider-thumb",
     "after", "backdrop", "before", "cue", "cue-region", "file-selector-button", "first-letter",
     "first-line", "marker", "placeholder", "selection",
 ]

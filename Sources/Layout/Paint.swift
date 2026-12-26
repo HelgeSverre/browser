@@ -1280,7 +1280,7 @@ private final class PaintPass {
 
     private func hasInlineContent(_ box: Box) -> Bool {
         !box.lines.isEmpty || !box.interactionFragments.isEmpty || box.isReplaced || box.select != nil
-            || box.usesNativeRange || inlineLayers[ObjectIdentifier(box.node)] != nil
+            || box.usesNativeRange || box.isFileInput || inlineLayers[ObjectIdentifier(box.node)] != nil
     }
 
     private func childContext(
@@ -1673,12 +1673,72 @@ private final class PaintPass {
     ) {
         let box = target.box
         let origin = target.origin
-        if box.usesNativeRange, !target.isHidden, target.bounds.intersects(target.viewport) {
-            box.paintRange(in: target.space.snapped(target.content), commands: &result.displayList.commands)
+        if box.node.isRangeInput, !target.isHidden, target.bounds.intersects(target.viewport) {
+            let trackStyle = FormPartStyle(
+                box: box,
+                pseudoElement: "-webkit-slider-runnable-track",
+                sheet: engine.sheet,
+                viewport: engine.viewport,
+                fonts: engine.fonts,
+                scale: scale
+            )
+            let thumbStyle = FormPartStyle(
+                box: box,
+                pseudoElement: "-webkit-slider-thumb",
+                sheet: engine.sheet,
+                viewport: engine.viewport,
+                fonts: engine.fonts,
+                scale: scale
+            )
+            box.paintRange(
+                in: target.space.snapped(target.content),
+                trackStyle: trackStyle,
+                thumbStyle: thumbStyle,
+                viewport: target.viewport,
+                scale: scale,
+                commands: &result.displayList.commands
+            )
         }
-        if box.usesNativeProgress, !target.isHidden, target.bounds.intersects(target.viewport) {
+        if box.isProgressElement, !target.isHidden, target.bounds.intersects(target.viewport) {
+            let barStyle = FormPartStyle(
+                box: box,
+                pseudoElement: "-webkit-progress-bar",
+                sheet: engine.sheet,
+                viewport: engine.viewport,
+                fonts: engine.fonts,
+                scale: scale
+            )
+            let valueStyle = FormPartStyle(
+                box: box,
+                pseudoElement: "-webkit-progress-value",
+                sheet: engine.sheet,
+                viewport: engine.viewport,
+                fonts: engine.fonts,
+                scale: scale
+            )
             box.paintProgress(
                 in: target.space.snapped(target.content),
+                barStyle: barStyle,
+                valueStyle: valueStyle,
+                viewport: target.viewport,
+                scale: scale,
+                commands: &result.displayList.commands
+            )
+        }
+        if box.isFileInput, !target.isHidden, target.bounds.intersects(target.viewport) {
+            let buttonStyle = FormPartStyle(
+                box: box,
+                pseudoElement: "file-selector-button",
+                sheet: engine.sheet,
+                viewport: engine.viewport,
+                fonts: engine.fonts,
+                scale: scale
+            )
+            box.paintFileInput(
+                in: target.space.snapped(target.content),
+                buttonStyle: buttonStyle,
+                viewport: target.viewport,
+                scale: scale,
                 commands: &result.displayList.commands
             )
         }
