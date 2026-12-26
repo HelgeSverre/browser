@@ -3,8 +3,16 @@ import Foundation
 import JavaScript
 
 /// WHATWG HTML Navigation API (`window.navigation`, `Navigation`, `NavigateEvent`,
-/// `NavigationHistoryEntry`, `NavigationDestination`, `NavigationCurrentEntryChangeEvent`).
+/// `NavigationHistoryEntry`, `NavigationDestination`, `NavigationCurrentEntryChangeEvent`,
+/// `NavigationTransition`, `NavigationActivation`).
 final class ScriptNavigation {
+    private enum NavigationType: String, Sendable {
+        case push
+        case replace
+        case reload
+        case traverse
+    }
+
     private final class EntryState {
         let entry: NavigationHistory.Entry
         let currentDocumentID: UUID?
@@ -56,7 +64,7 @@ final class ScriptNavigation {
     }
 
     private final class NavigateEventState {
-        let navigationType: String
+        let navigationType: NavigationType
         let destination: JSObject
         let canIntercept: Bool
         let userInitiated: Bool
@@ -71,7 +79,7 @@ final class ScriptNavigation {
         var scrollBehavior: String?
 
         init(
-            navigationType: String,
+            navigationType: NavigationType,
             destination: JSObject,
             canIntercept: Bool,
             userInitiated: Bool,
@@ -92,33 +100,87 @@ final class ScriptNavigation {
     }
 
     private final class CurrentEntryChangeState {
-        let navigationType: String?
+        let navigationType: NavigationType?
         let from: JSObject
 
-        init(navigationType: String?, from: JSObject) {
+        init(navigationType: NavigationType?, from: JSObject) {
             self.navigationType = navigationType
             self.from = from
         }
     }
 
-    private final class NavigateStateHolder: JSReferenceHolder {
-        let committed: JSHostPromise
+    private final class TransitionState: JSReferenceHolder {
+        let navigationType: NavigationType
+        let from: JSObject
         let finished: JSHostPromise
+
+        init(navigationType: NavigationType, from: JSObject, finished: JSHostPromise) {
+            self.navigationType = navigationType
+            self.from = from
+            self.finished = finished
+        }
+
+        func visitReferences(_ graph: inout JSReferenceGraph) {
+            graph.visit(.object(from))
+            graph.visit(finished)
+        }
+
+        static func require(_ receiver: JSValue) throws -> TransitionState {
+            guard case .object(let object) = receiver, let state = object.hostState as? TransitionState
+            else {
+                throw JSError.type("Expected a NavigationTransition")
+            }
+            return state
+        }
+    }
+
+    private final class ActivationState: JSReferenceHolder {
+        let from: JSObject?
+        let entry: JSObject
+        let navigationType: NavigationType
+
+        init(from: JSObject?, entry: JSObject, navigationType: NavigationType) {
+            self.from = from
+            self.entry = entry
+            self.navigationType = navigationType
+        }
+
+        func visitReferences(_ graph: inout JSReferenceGraph) {
+            if let from { graph.visit(.object(from)) }
+            graph.visit(.object(entry))
+        }
+
+        static func require(_ receiver: JSValue) throws -> ActivationState {
+            guard case .object(let object) = receiver, let state = object.hostState as? ActivationState
+            else {
+                throw JSError.type("Expected a NavigationActivation")
+            }
+            return state
+        }
+    }
+
+    private final class ActiveTransition: JSReferenceHolder {
+        let transitionObject: JSObject
+        let transitionFinished: JSHostPromise
+        let resultFinished: JSHostPromise
         let entry: JSObject
         let signalObject: JSObject
         let signal: ScriptAbortSignal
         let navigationObject: JSObject
+        var settled = false
 
         init(
-            committed: JSHostPromise,
-            finished: JSHostPromise,
+            transitionObject: JSObject,
+            transitionFinished: JSHostPromise,
+            resultFinished: JSHostPromise,
             entry: JSObject,
             signalObject: JSObject,
             signal: ScriptAbortSignal,
             navigationObject: JSObject
         ) {
-            self.committed = committed
-            self.finished = finished
+            self.transitionObject = transitionObject
+            self.transitionFinished = transitionFinished
+            self.resultFinished = resultFinished
             self.entry = entry
             self.signalObject = signalObject
             self.signal = signal
@@ -126,11 +188,34 @@ final class ScriptNavigation {
         }
 
         func visitReferences(_ graph: inout JSReferenceGraph) {
-            graph.visit(committed)
-            graph.visit(finished)
-            graph.visit(JSValue.object(entry))
-            graph.visit(JSValue.object(signalObject))
-            graph.visit(JSValue.object(navigationObject))
+            graph.visit(.object(transitionObject))
+            graph.visit(transitionFinished)
+            graph.visit(resultFinished)
+            graph.visit(.object(entry))
+            graph.visit(.object(signalObject))
+            graph.visit(.object(navigationObject))
+        }
+    }
+
+    private final class NavigationHostState: ScriptEventTarget {
+        let target: DOMEventTarget
+        let listeners: ScriptEventListeners
+        var activeTransition: ActiveTransition?
+        var activationObject: JSObject?
+
+        init(target: DOMEventTarget, listeners: ScriptEventListeners) {
+            self.target = target
+            self.listeners = listeners
+        }
+
+        func visitReferences(_ graph: inout JSReferenceGraph) {
+            listeners.visitReferences(&graph)
+            if let activeTransition {
+                graph.visit(record: activeTransition)
+            }
+            if let activationObject {
+                graph.visit(.object(activationObject))
+            }
         }
     }
 
@@ -140,11 +225,14 @@ final class ScriptNavigation {
     private weak var bridge: ScriptBridge?
 
     private let target = DOMEventTarget()
+    private var hostState: NavigationHostState?
     private var navigationObject: JSObject?
     private var entryPrototype: JSObject?
     private var destinationPrototype: JSObject?
     private var navigateEventPrototype: JSObject?
     private var currentEntryChangePrototype: JSObject?
+    private var transitionPrototype: JSObject?
+    private var activationPrototype: JSObject?
 
     private let navigateStates = NSMapTable<JSObject, NavigateEventState>.weakToStrongObjects()
     private let changeStates = NSMapTable<JSObject, CurrentEntryChangeState>.weakToStrongObjects()
@@ -232,7 +320,9 @@ final class ScriptNavigation {
             }
             return s
         }
-        navigateInterface.getter("navigationType") { .string(try requireNavigateState($0).navigationType) }
+        navigateInterface.getter("navigationType") {
+            .string(try requireNavigateState($0).navigationType.rawValue)
+        }
         navigateInterface.getter("destination") { .object(try requireNavigateState($0).destination) }
         navigateInterface.getter("canIntercept") { .boolean(try requireNavigateState($0).canIntercept) }
         navigateInterface.getter("userInitiated") { .boolean(try requireNavigateState($0).userInitiated) }
@@ -305,10 +395,26 @@ final class ScriptNavigation {
             return s
         }
         changeInterface.getter("navigationType") {
-            try requireChangeState($0).navigationType.map(JSValue.string) ?? .null
+            try requireChangeState($0).navigationType.map { .string($0.rawValue) } ?? .null
         }
         changeInterface.getter("from") { .object(try requireChangeState($0).from) }
         currentEntryChangePrototype = changeInterface.prototype
+
+        transitionPrototype = context.installHostInterface("NavigationTransition") { interface in
+            interface.getter("navigationType") {
+                .string(try TransitionState.require($0).navigationType.rawValue)
+            }
+            interface.getter("from") { .object(try TransitionState.require($0).from) }
+            interface.getter("finished") { try TransitionState.require($0).finished.value }
+        }
+
+        activationPrototype = context.installHostInterface("NavigationActivation") { interface in
+            interface.getter("from") { try ActivationState.require($0).from.map(JSValue.object) ?? .null }
+            interface.getter("entry") { .object(try ActivationState.require($0).entry) }
+            interface.getter("navigationType") {
+                .string(try ActivationState.require($0).navigationType.rawValue)
+            }
+        }
 
         let navPrototype = context.installHostInterface(
             "Navigation",
@@ -326,8 +432,12 @@ final class ScriptNavigation {
                 return .object(try nav.makeEntry(current))
             }
             interface.getter("transition") { receiver in
-                _ = try requireNav(receiver)
-                return .null
+                let nav = try requireNav(receiver)
+                return nav.hostState?.activeTransition.map { .object($0.transitionObject) } ?? .null
+            }
+            interface.getter("activation") { receiver in
+                let nav = try requireNav(receiver)
+                return nav.hostState?.activationObject.map(JSValue.object) ?? .null
             }
             interface.getter("canGoBack") { receiver in
                 .boolean(try requireNav(receiver).canGoBack())
@@ -362,15 +472,37 @@ final class ScriptNavigation {
                 try requireNav(receiver).traverse(offset: 1, arguments: arguments)
             }
         }
+        let state = NavigationHostState(target: target, listeners: events.listeners.forSingleTarget())
+        state.activationObject = try? makeInitialActivation()
+        hostState = state
         let navObject = context.makeHostObject(prototype: navPrototype)
-        navObject.hostState = target
+        navObject.hostState = state
         navigationObject = navObject
         for type in ["navigate", "navigatesuccess", "navigateerror", "currententrychange"] {
-            bridge.eventListeners.installHandler(type, on: navObject, target: target)
+            state.listeners.installHandler(type, on: navObject, target: target)
         }
         bridge.window.defineAccessor("navigation") { [weak navObject] in
             navObject.map(JSValue.object) ?? .undefined
         }
+    }
+
+    private func makeInitialActivation() throws -> JSObject? {
+        guard let current = location.history.current, let activationPrototype else { return nil }
+        let entryObject = try makeEntry(current)
+        let fromObject: JSObject?
+        if let previous = location.history.previous, matchesCSPOrigin(previous.url, current.url) {
+            fromObject = try makeEntry(previous)
+        } else {
+            fromObject = nil
+        }
+        let navigationType: NavigationType = location.history.next != nil ? .traverse : .push
+        let object = context.makeHostObject(prototype: activationPrototype)
+        object.hostState = ActivationState(
+            from: fromObject,
+            entry: entryObject,
+            navigationType: navigationType
+        )
+        return object
     }
 
     private func makeEntry(_ entry: NavigationHistory.Entry) throws -> JSObject {
@@ -446,7 +578,8 @@ final class ScriptNavigation {
         try dispatchCurrentEntryChange(from: oldObject, navigationType: nil)
     }
 
-    private func dispatchCurrentEntryChange(from oldObject: JSObject, navigationType: String?) throws {
+    private func dispatchCurrentEntryChange(from oldObject: JSObject, navigationType: NavigationType?) throws
+    {
         guard let navigationObject, let prototype = currentEntryChangePrototype else { return }
         let event = DOMEvent(type: "currententrychange", bubbles: false)
         try events.dispatch(event, on: navigationObject, prototype: prototype) { object in
@@ -460,6 +593,52 @@ final class ScriptNavigation {
     private func dispatchSimple(_ type: String) throws {
         guard let navigationObject else { return }
         try events.dispatch(DOMEvent(type: type, bubbles: false), on: navigationObject)
+    }
+
+    private func abortActiveTransition() {
+        guard let ongoing = hostState?.activeTransition, !ongoing.settled else { return }
+        ongoing.settled = true
+        hostState?.activeTransition = nil
+        let abortError = JSHostException("AbortError", "Navigation was aborted")
+        let reason = (try? context.rejectionValue(for: abortError)) ?? .undefined
+        try? ongoing.signal.abort(
+            reason,
+            object: ongoing.signalObject,
+            in: context,
+            events: events
+        )
+        try? dispatchSimple("navigateerror")
+        try? context.reject(ongoing.transitionFinished, because: abortError)
+        try? context.reject(ongoing.resultFinished, because: abortError)
+    }
+
+    private func finishTransition(_ active: ActiveTransition) {
+        guard !active.settled else { return }
+        active.settled = true
+        if hostState?.activeTransition === active {
+            hostState?.activeTransition = nil
+        }
+        try? dispatchSimple("navigatesuccess")
+        try? context.resolve(active.transitionFinished, with: .undefined)
+        try? context.resolve(active.resultFinished, with: .object(active.entry))
+    }
+
+    private func failTransition(_ active: ActiveTransition, error: Error) {
+        guard !active.settled else { return }
+        active.settled = true
+        if hostState?.activeTransition === active {
+            hostState?.activeTransition = nil
+        }
+        let reason = (try? context.rejectionValue(for: error)) ?? .undefined
+        try? active.signal.abort(
+            reason,
+            object: active.signalObject,
+            in: context,
+            events: events
+        )
+        try? dispatchSimple("navigateerror")
+        try? context.reject(active.transitionFinished, because: error)
+        try? context.reject(active.resultFinished, because: error)
     }
 
     private func navigate(_ arguments: [JSValue]) throws -> JSValue {
@@ -488,7 +667,7 @@ final class ScriptNavigation {
             targetURL.hasSameDocumentURL(as: currentURL)
             && targetURL.fragment != currentURL.fragment
         let isReplace = historyMode == "replace" || (historyMode == "auto" && targetURL == currentURL)
-        let navigationType = isReplace ? "replace" : "push"
+        let navigationType: NavigationType = isReplace ? .replace : .push
         return try runNavigation(
             url: targetURL,
             navigationType: navigationType,
@@ -517,7 +696,7 @@ final class ScriptNavigation {
         }
         return try runNavigation(
             url: current.url,
-            navigationType: "reload",
+            navigationType: .reload,
             canIntercept: true,
             hashChange: false,
             stateClone: stateClone,
@@ -574,7 +753,7 @@ final class ScriptNavigation {
             && target.url.fragment != location.url.fragment
         return try runNavigation(
             url: target.url,
-            navigationType: "traverse",
+            navigationType: .traverse,
             canIntercept: sameDoc,
             hashChange: hashChange,
             stateClone: target.navigationState,
@@ -589,7 +768,7 @@ final class ScriptNavigation {
 
     private func runNavigation(
         url targetURL: URL,
-        navigationType: String,
+        navigationType: NavigationType,
         canIntercept: Bool,
         hashChange: Bool,
         stateClone: JSStructuredClone?,
@@ -603,6 +782,7 @@ final class ScriptNavigation {
         guard let navigationObject,
             let destinationPrototype,
             let navigateEventPrototype,
+            let transitionPrototype,
             let oldEntry = location.history.current
         else {
             return try rejectedResult(error: JSHostException("InvalidStateError", "Navigation closed"))
@@ -650,8 +830,10 @@ final class ScriptNavigation {
         }
 
         if state.intercepted {
+            abortActiveTransition()
+
             // Update URL and history without loading a document.
-            if navigationType == "traverse", let targetEntry {
+            if navigationType == .traverse, let targetEntry {
                 location.history.commit(targetEntry.url, replacing: targetEntry, restoring: true)
             } else {
                 location.history.updateNavigation(targetURL, state: stateClone, replace: replace)
@@ -663,6 +845,24 @@ final class ScriptNavigation {
                 return try makeResult(committed: committed, finished: finished)
             }
             let updatedObject = try makeEntry(updated)
+            let transitionFinished = try context.makePromise(handled: true)
+            let transitionObject = context.makeHostObject(prototype: transitionPrototype)
+            transitionObject.hostState = TransitionState(
+                navigationType: navigationType,
+                from: oldObject,
+                finished: transitionFinished
+            )
+            let active = ActiveTransition(
+                transitionObject: transitionObject,
+                transitionFinished: transitionFinished,
+                resultFinished: finished,
+                entry: updatedObject,
+                signalObject: signalObject,
+                signal: signal,
+                navigationObject: navigationObject
+            )
+            hostState?.activeTransition = active
+
             try dispatchCurrentEntryChange(from: oldObject, navigationType: navigationType)
             try context.resolve(committed, with: .object(updatedObject))
 
@@ -676,59 +876,37 @@ final class ScriptNavigation {
                         arguments: []
                     )
                 } catch {
-                    let reason = (try? context.rejectionValue(for: error)) ?? .undefined
-                    try? signal.abort(reason, object: signalObject, in: context, events: events)
-                    try dispatchSimple("navigateerror")
-                    try context.reject(finished, because: error)
+                    failTransition(active, error: error)
                     return try makeResult(committed: committed, finished: finished)
                 }
                 if case .object = outcome {
-                    let holder = NavigateStateHolder(
-                        committed: committed,
-                        finished: finished,
-                        entry: updatedObject,
-                        signalObject: signalObject,
-                        signal: signal,
-                        navigationObject: navigationObject
-                    )
                     do {
-                        try context.observeNativePromise(outcome, retaining: holder) { [weak self] result in
+                        try context.observeNativePromise(outcome, retaining: active) { [weak self] result in
                             guard let self else { return }
                             switch result {
                             case .success:
-                                try? self.dispatchSimple("navigatesuccess")
-                                try? self.context.resolve(holder.finished, with: .object(holder.entry))
+                                self.finishTransition(active)
                             case .failure(let error):
-                                let reason = (try? self.context.rejectionValue(for: error)) ?? .undefined
-                                try? holder.signal.abort(
-                                    reason,
-                                    object: holder.signalObject,
-                                    in: self.context,
-                                    events: self.events
-                                )
-                                try? self.dispatchSimple("navigateerror")
-                                try? self.context.reject(holder.finished, because: error)
+                                self.failTransition(active, error: error)
                             }
                         }
                     } catch {
                         // Non-promise object return value completes synchronously.
-                        try dispatchSimple("navigatesuccess")
-                        try context.resolve(finished, with: .object(updatedObject))
+                        finishTransition(active)
                     }
                 } else {
-                    try dispatchSimple("navigatesuccess")
-                    try context.resolve(finished, with: .object(updatedObject))
+                    finishTransition(active)
                 }
             } else {
-                try dispatchSimple("navigatesuccess")
-                try context.resolve(finished, with: .object(updatedObject))
+                finishTransition(active)
             }
             return try makeResult(committed: committed, finished: finished)
         }
 
         // Not intercepted and not canceled.
+        abortActiveTransition()
         if canIntercept && hashChange {
-            if navigationType == "traverse", let targetEntry {
+            if navigationType == .traverse, let targetEntry {
                 location.history.commit(targetEntry.url, replacing: targetEntry, restoring: true)
             } else {
                 location.history.updateNavigation(targetURL, state: stateClone, replace: replace)
@@ -740,9 +918,9 @@ final class ScriptNavigation {
                 try context.resolve(committed, with: .object(updatedObject))
                 try context.resolve(finished, with: .object(updatedObject))
             }
-        } else if navigationType == "reload" {
+        } else if navigationType == .reload {
             location.pending = .reload
-        } else if navigationType == "traverse", let targetEntry {
+        } else if navigationType == .traverse, let targetEntry {
             location.pending = .traverse(targetEntry)
         } else if targetURL.isNetworkNavigable {
             location.pending = .navigate(targetURL)
