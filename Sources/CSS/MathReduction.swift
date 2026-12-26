@@ -15,9 +15,17 @@ enum CSSMathReduction {
 
     /// Nil if a math function is malformed or has a type that its place in the value does not allow.
     /// `lengths` resolves relative lengths inside of numbers. Without it those calculations remain.
-    static func reduce(_ value: String, for property: String, lengths: CSSLength? = nil) -> Result? {
+    /// `treeCount` resolves `sibling-index()` and `sibling-count()` for a specific element.
+    static func reduce(
+        _ value: String,
+        for property: String,
+        lengths: CSSLength? = nil,
+        treeCount: CSSTreeCount? = nil
+    ) -> Result? {
         guard containsMathFunction(value) else { return Result(text: value) }
-        if placements.contains(property) { return reducePlacement(value, lengths: lengths) }
+        if placements.contains(property) {
+            return reducePlacement(value, lengths: lengths, treeCount: treeCount)
+        }
         // One value is an angle. Only the axis in front of an angle has numbers.
         let slot: Slot? =
             property == "rotate" && splitWhitespace(value).count == 1 ? .angle : slots[property]
@@ -31,11 +39,16 @@ enum CSSMathReduction {
                     allowAnchorSize: allowAnchorSize,
                     allowNegativeAnchorSizeFallback: true
                 ),
-                let checked = reduce(prepared.probe, slot: slot ?? .any, lengths: lengths)
+                let checked = reduce(
+                    prepared.probe,
+                    slot: slot ?? .any,
+                    lengths: lengths,
+                    treeCount: treeCount
+                )
             else { return nil }
             return Result(text: prepared.normalized, isRelative: checked.isRelative)
         }
-        return reduce(value, slot: slot ?? .any, lengths: lengths)
+        return reduce(value, slot: slot ?? .any, lengths: lengths, treeCount: treeCount)
     }
 
     /// `value` with plain numbers and angles in the arguments of its functions. Invalid calculations
@@ -47,6 +60,90 @@ enum CSSMathReduction {
 
     static func containsMathFunction(_ value: String) -> Bool {
         value.containsFunction { mathFunctions.contains($0) }
+    }
+
+    static func containsTreeCountingFunction(_ value: String) -> Bool {
+        value.containsFunction { $0 == "sibling-index" || $0 == "sibling-count" }
+    }
+
+    /// Replaces zero-argument `sibling-index()` and `sibling-count()` invocations outside strings
+    /// and comments with their element-specific integer values.
+    static func replacingTreeCounting(in value: String, with treeCount: CSSTreeCount) -> String {
+        guard containsTreeCountingFunction(value) else { return value }
+        let bytes = Array(value.utf8)
+        var position = 0
+        var copied = 0
+        var output: [UInt8] = []
+        var changed = false
+
+        while position < bytes.count {
+            let byte = bytes[position]
+            switch byte {
+            case UInt8(ascii: "\""), UInt8(ascii: "'"):
+                position = endOfString(bytes, from: position)
+            case UInt8(ascii: "\\"):
+                position += 2
+            case UInt8(ascii: "/")
+            where position + 1 < bytes.count && bytes[position + 1] == UInt8(ascii: "*"):
+                position += 2
+                while position < bytes.count,
+                    bytes[position] != UInt8(ascii: "/") || bytes[position - 1] != UInt8(ascii: "*")
+                {
+                    position += 1
+                }
+                position = min(position + 1, bytes.count)
+            case UInt8(ascii: "s"), UInt8(ascii: "S"):
+                let prevIsName = position > 0 && isIdentifierByte(bytes[position - 1])
+                if !prevIsName, let match = matchTreeCountingCall(bytes, at: position) {
+                    let number = match.isCount ? treeCount.siblingCount : treeCount.siblingIndex
+                    output += bytes[copied..<position]
+                    output += String(number).utf8
+                    copied = match.end
+                    changed = true
+                    position = match.end
+                    continue
+                }
+                position += 1
+            default:
+                position += 1
+            }
+        }
+        guard changed else { return value }
+        output += bytes[copied...]
+        return String(decoding: output, as: UTF8.self)
+    }
+
+    private static func matchTreeCountingCall(_ bytes: [UInt8], at start: Int) -> (isCount: Bool, end: Int)? {
+        guard start + 13 < bytes.count, bytes[start + 13] == UInt8(ascii: "(") else { return nil }
+        let name = String(decoding: bytes[start..<(start + 13)], as: UTF8.self).asciiLowercased
+        let isCount: Bool
+        switch name {
+        case "sibling-index": isCount = false
+        case "sibling-count": isCount = true
+        default: return nil
+        }
+        var cursor = start + 14
+        while cursor < bytes.count {
+            let byte = bytes[cursor]
+            switch byte {
+            case 0x20, 0x09, 0x0A, 0x0C, 0x0D:
+                cursor += 1
+            case UInt8(ascii: "/")
+            where cursor + 1 < bytes.count && bytes[cursor + 1] == UInt8(ascii: "*"):
+                cursor += 2
+                while cursor < bytes.count,
+                    bytes[cursor] != UInt8(ascii: "/") || bytes[cursor - 1] != UInt8(ascii: "*")
+                {
+                    cursor += 1
+                }
+                cursor = min(cursor + 1, bytes.count)
+            case UInt8(ascii: ")"):
+                return (isCount: isCount, end: cursor + 1)
+            default:
+                return nil
+            }
+        }
+        return nil
     }
 
     /// CSS Values 4 §10.9.1. Simplifies constant arithmetic and compatible units
@@ -109,14 +206,20 @@ enum CSSMathReduction {
     }
 
     /// CSS Grid 1 §8.3. Zero is not a line, but `span` takes at least one track.
-    private static func reducePlacement(_ value: String, lengths: CSSLength?) -> Result? {
+    private static func reducePlacement(
+        _ value: String,
+        lengths: CSSLength?,
+        treeCount: CSSTreeCount?
+    ) -> Result? {
         var isRelative = false
         var lines: [String] = []
         for line in CSSComponentScanner.splitTopLevel(value, separator: "/", keepEmptyLast: true) {
             let isSpan = splitWhitespace(line).contains { $0.asciiLowercased == "span" }
             var slot = Slot.integer(from: isSpan ? 1 : -.infinity)
             slot.excludesZero = !isSpan
-            guard let result = reduce(line, slot: slot, lengths: lengths) else { return nil }
+            guard let result = reduce(line, slot: slot, lengths: lengths, treeCount: treeCount) else {
+                return nil
+            }
             isRelative = isRelative || result.isRelative
             lines.append(result.text)
         }
@@ -237,6 +340,7 @@ enum CSSMathReduction {
     static let mathFunctions: Set<String> = [
         "calc", "min", "max", "clamp", "round", "mod", "rem", "abs", "sign", "hypot", "pow", "sqrt",
         "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "log", "exp", "progress",
+        "sibling-index", "sibling-count",
     ]
 
     /// What the arguments of a function accept, or nil if the function handles calculations itself.
@@ -271,8 +375,13 @@ enum CSSMathReduction {
 
     // MARK: Traversal
 
-    private static func reduce(_ value: String, slot: Slot, lengths: CSSLength?) -> Result? {
-        var reducer = Reducer(value, lengths: lengths)
+    private static func reduce(
+        _ value: String,
+        slot: Slot,
+        lengths: CSSLength?,
+        treeCount: CSSTreeCount? = nil
+    ) -> Result? {
+        var reducer = Reducer(value, lengths: lengths, treeCount: treeCount)
         guard reducer.visit(to: reducer.bytes.count, slot: { _ in slot }) else { return nil }
         return Result(
             text: reducer.isChanged ? reducer.output() : value,
@@ -283,6 +392,7 @@ enum CSSMathReduction {
     private struct Reducer {
         let bytes: [UInt8]
         let lengths: CSSLength?
+        let treeCount: CSSTreeCount?
         private(set) var isRelative = false
         private(set) var isChanged = false
         private let stack = NativeStackLimit()
@@ -291,9 +401,10 @@ enum CSSMathReduction {
         private var copied = 0
         private var result: [UInt8] = []
 
-        init(_ value: String, lengths: CSSLength?) {
+        init(_ value: String, lengths: CSSLength?, treeCount: CSSTreeCount?) {
             bytes = Array(value.utf8)
             self.lengths = lengths
+            self.treeCount = treeCount
         }
 
         mutating func output() -> String {
@@ -365,9 +476,14 @@ enum CSSMathReduction {
             let text = String(decoding: bytes[range], as: UTF8.self)
             var context = CSSMathContext()
             if let lengths { context.lengths = lengths }
+            if let treeCount { context.treeCount = treeCount }
             if !slot.types.isDisjoint(with: [.length, .lengthPercentage]) {
                 if slot.types.contains(.lengthPercentage) { context.percentageBasis = 100 }
                 if let value = context.evaluate(text), let pixels = value.value(as: .length) {
+                    if value.isTreeDependent, treeCount == nil {
+                        isRelative = true
+                        return true
+                    }
                     guard slot.computesLengths, !text.contains("%") else { return true }
                     if value.isRelative, lengths == nil {
                         isRelative = true
@@ -399,11 +515,17 @@ enum CSSMathReduction {
             } else {
                 return false
             }
-            if value.isRelative, lengths == nil {
+            if (value.isRelative && lengths == nil)
+                || (value.isTreeDependent && lengths == nil && treeCount == nil)
+            {
                 isRelative = true
                 return true
             }
-            if slot.excludesZero, CSSMathValue.integer(number) == 0 { return false }
+            if slot.excludesZero, !(value.isTreeDependent && treeCount == nil),
+                CSSMathValue.integer(number) == 0
+            {
+                return false
+            }
             write(slot, number, unit: unit, at: range)
             return true
         }

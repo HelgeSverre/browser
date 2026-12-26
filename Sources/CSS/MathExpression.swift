@@ -10,6 +10,8 @@ struct CSSMathValue {
     fileprivate(set) var type: CSSNumericType
     /// Whether another font, viewport or container could change the value.
     fileprivate(set) var isRelative = false
+    /// Whether the element's position among its siblings could change the value.
+    fileprivate(set) var isTreeDependent = false
 
     /// Nil if the value has another type. A plain number has no base type.
     func value(as base: CSSNumericType.Base?) -> Double? { type.matches(base) ? number : nil }
@@ -22,6 +24,14 @@ struct CSSMathValue {
     }
 }
 
+/// Element position among its parent's element children, for CSS Values 5 §5.1 tree-counting functions.
+struct CSSTreeCount: Equatable, Sendable {
+    var siblingIndex: Int
+    var siblingCount: Int
+
+    static let root = CSSTreeCount(siblingIndex: 1, siblingCount: 1)
+}
+
 /// The surroundings of a calculation.
 struct CSSMathContext {
     var lengths = CSSLength(fontSize: 16, viewport: CGSize(width: 1, height: 1))
@@ -29,6 +39,8 @@ struct CSSMathContext {
     var percentageBasis: Double?
     /// Numbers with a name, such as the channels of a relative color. Names are in lowercase.
     var keywords: [String: Double] = [:]
+    /// Tree-counting values for the current element. When nil, defaults to root/detached (`1`/`1`).
+    var treeCount: CSSTreeCount?
 
     /// Evaluates one number, dimension or math function with optional space around it. Nil for a
     /// malformed or ill-typed expression.
@@ -193,6 +205,7 @@ private struct CSSMathParser {
         if inverted { value.number /= other.number } else { value.number *= other.number }
         value.type = type
         value.isRelative = value.isRelative || other.isRelative
+        value.isTreeDependent = value.isTreeDependent || other.isTreeDependent
         return true
     }
 
@@ -200,6 +213,7 @@ private struct CSSMathParser {
     private func combine(_ value: inout CSSMathValue, _ other: CSSMathValue) -> Bool {
         guard value.type == other.type else { return false }
         value.isRelative = value.isRelative || other.isRelative
+        value.isTreeDependent = value.isTreeDependent || other.isTreeDependent
         return true
     }
 
@@ -359,8 +373,19 @@ private struct CSSMathParser {
         case "pow": return binary(of: CSSNumericType()) { Foundation.pow($0, $1) }
         case "log": return logarithm()
         case "progress": return progress()
+        case "sibling-index": return treeCount(isCount: false)
+        case "sibling-count": return treeCount(isCount: true)
         default: return nil
         }
+    }
+
+    /// CSS Values 5 §5.1. Zero-argument `<integer>` tree-counting functions.
+    private mutating func treeCount(isCount: Bool) -> CSSMathValue? {
+        guard peek == UInt8(ascii: ")") else { return nil }
+        position += 1
+        let counts = context.treeCount ?? .root
+        let number = Double(isCount ? counts.siblingCount : counts.siblingIndex)
+        return CSSMathValue(number: number, type: CSSNumericType(), isTreeDependent: true)
     }
 
     /// Applies an operation to one or more arguments of the same type.
