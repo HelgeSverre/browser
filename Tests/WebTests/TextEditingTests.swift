@@ -979,6 +979,30 @@ import Testing
         try await send(.key(undo, down: true))
         #expect(host.textContent == "hi")
 
+        // Typing a key during an active composition commits it first and preserves undo order.
+        try #require(page.scripts).evaluate("window.log = [];", sourceName: "test")
+        try await send(.edit(.mark("a", selected: 1..<1, replacing: nil, continuing: false), target: id))
+        #expect(host.textContent == "hia")
+        try await send(.key(KeyboardEventDetails(key: "b", code: "KeyB"), down: true))
+        #expect(host.textContent == "hiab")
+        try #require(page.scripts).evaluate("document.title = window.log.join('|')", sourceName: "test")
+        #expect(
+            page.title
+                == [
+                    "compositionstart::hi",
+                    "compositionupdate:a:hi",
+                    "beforeinput:insertCompositionText:a:true:false",
+                    "input:insertCompositionText:a:true:false",
+                    "compositionend:a:hia",
+                    "beforeinput:insertText:b:false:true",
+                    "input:insertText:b:false:false",
+                ].joined(separator: "|")
+        )
+        try await send(.key(undo, down: true))
+        #expect(host.textContent == "hia")
+        try await send(.key(undo, down: true))
+        #expect(host.textContent == "hi")
+
         // designMode host also supports IME composition and undo.
         try #require(page.scripts).evaluate("document.designMode = 'on'", sourceName: "test")
         let dmID = ObjectIdentifier(dm)

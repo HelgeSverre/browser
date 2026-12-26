@@ -609,6 +609,7 @@ final class TextEditing {
                 || (lower == "y" && modifiers.ctrlKey && !modifiers.metaKey && !modifiers.shiftKey)
             if isUndo || isRedo {
                 finishComposition(in: host)
+                guard focused(), host.isEditable else { return true }
                 let details = InputEventDetails(
                     data: nil,
                     inputType: isUndo ? "historyUndo" : "historyRedo"
@@ -646,6 +647,8 @@ final class TextEditing {
             else { return false }
             edit = .insert(key.key)
         }
+        finishComposition(in: host)
+        guard focused(), host.isEditable else { return true }
         let details = edit.event
         guard try host.dispatchBeforeInput(details), focused(), host.isEditable else { return true }
         let before = HostSnapshot.capture(host)
