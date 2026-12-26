@@ -1,3 +1,4 @@
+import CoreGraphics
 import DOM
 import Layout
 
@@ -10,7 +11,7 @@ final class RangeInteraction {
         let field: Node
         let track: RangeGeometry
         let offset: Double
-        let grabX: Double?
+        let grabCoordinate: Double?
         let initial: Double
         var edited = false
     }
@@ -23,23 +24,24 @@ final class RangeInteraction {
         return geometry.box(for: field)?.rangeGeometry(scale: viewport.scale)
     }
 
-    func begin(at x: Double, in field: Node) throws {
+    func begin(at point: CGPoint, in field: Node) throws {
         guard field.isRangeInput, !field.excludedFromInteraction, let track = track(for: field) else {
             return
         }
         let range = field.rangeValue
-        let offset = track.grabOffset(at: x, fraction: range.fraction)
+        let offset = track.grabOffset(at: point, fraction: range.fraction)
+        let coord = track.coordinate(of: point)
         drag = Drag(
             field: field,
             track: track,
             offset: offset ?? 0,
-            grabX: offset == nil ? nil : x,
+            grabCoordinate: offset == nil ? nil : coord,
             initial: range.value
         )
-        if offset == nil { try move(to: x) }
+        if offset == nil { try move(to: point) }
     }
 
-    func move(to x: Double) throws {
+    func move(to point: CGPoint) throws {
         guard let drag else { return }
         let field = drag.field
         guard field.isRangeInput, !field.excludedFromInteraction else {
@@ -47,10 +49,12 @@ final class RangeInteraction {
             return
         }
         let range = field.rangeValue
-        guard range.maximum > range.minimum, let fraction = drag.track.fraction(at: x - drag.offset)
+        guard range.maximum > range.minimum,
+            let fraction = drag.track.fraction(at: point, offset: drag.offset)
         else { return }
+        let coord = drag.track.coordinate(of: point)
         // A trip through pixel coordinates can perturb an unconstrained decimal value.
-        let value = x == drag.grabX ? drag.initial : range.value(at: fraction)
+        let value = coord == drag.grabCoordinate ? drag.initial : range.value(at: fraction)
         guard field.editRange(value) else { return }
         self.drag?.edited = true
         try field.dispatchInput()
@@ -74,16 +78,23 @@ final class RangeInteraction {
             !key.modifiers.metaKey, !key.modifiers.altKey
         else { return false }
         let range = field.rangeValue
+        let orientation = track(for: field)?.orientation ?? .leftToRight
         let proposed: Double
         switch key.key {
-        case "Home": proposed = range.minimum
-        case "End": proposed = range.maximum
-        case "ArrowUp": proposed = range.advanced(by: 1)
-        case "ArrowDown": proposed = range.advanced(by: -1)
-        case "ArrowLeft", "ArrowRight":
-            let rtl = track(for: field)?.rightToLeft ?? false
-            proposed = range.advanced(by: (key.key == "ArrowLeft") == rtl ? 1 : -1)
-        default: return false
+        case "Home":
+            proposed = range.minimum
+        case "End":
+            proposed = range.maximum
+        case "ArrowUp":
+            proposed = range.advanced(by: orientation == .topToBottom ? -1 : 1)
+        case "ArrowDown":
+            proposed = range.advanced(by: orientation == .topToBottom ? 1 : -1)
+        case "ArrowLeft":
+            proposed = range.advanced(by: orientation == .rightToLeft ? 1 : -1)
+        case "ArrowRight":
+            proposed = range.advanced(by: orientation == .rightToLeft ? -1 : 1)
+        default:
+            return false
         }
         if range.maximum > range.minimum, field.editRange(proposed) {
             try field.dispatchUserInputAndChange()
