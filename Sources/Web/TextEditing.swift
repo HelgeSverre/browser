@@ -341,7 +341,18 @@ final class TextEditing {
                     changed = true
                 }
             }
-        case .delete(_, backward: false), .paste, .cut:
+        case .delete(_, backward: false):
+            if let first = host.children.first(where: { !$0.isText || !$0.data.isEmpty }) {
+                if first.isText {
+                    first.data.removeFirst()
+                    if first.data.isEmpty { _ = host.remove(first) }
+                    changed = true
+                } else if first.tag == "br" {
+                    _ = host.remove(first)
+                    changed = true
+                }
+            }
+        case .paste, .cut:
             break
         }
         guard changed else { return true }
