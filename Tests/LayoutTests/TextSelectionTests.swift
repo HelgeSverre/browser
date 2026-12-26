@@ -628,6 +628,7 @@ struct TextSelectionTests {
               <input id="explicit-ltr" type="text" dir="ltr" value="שלום">
               <textarea id="ta" dir="auto">hello
             שלום</textarea>
+              <textarea id="empty-ta" dir="auto" placeholder="שלום"></textarea>
             </body>
             """
         let css = """
@@ -714,5 +715,8 @@ struct TextSelectionTests {
         #expect(taNode.setControlValue("שלום"))
         engine.reflowTextControls([ObjectIdentifier(taNode)])
         #expect(try caretX("ta", offset: 0) > 180)
+
+        // Empty textarea with RTL placeholder aligns caret and placeholder to right edge.
+        #expect(try caretX("empty-ta", offset: 0) > 180)
     }
 }

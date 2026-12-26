@@ -321,7 +321,7 @@ final class TextControlGeometry {
         }
         wraps = multiline && node["wrap"]?.asciiLowercased != "off" && box["text-wrap-mode"] != "nowrap"
         let firstTop = multiline ? 0 : (size.height - height) / 2
-        let usePlaintext = multiline && Self.usesAutoDirection(for: box)
+        let usePlaintext = multiline && !showsPlaceholder && Self.usesAutoDirection(for: box)
         let direction = Self.resolvedDirection(
             for: box,
             rawText: Self.directionSourceText(for: box),
@@ -837,7 +837,6 @@ final class TextControlGeometry {
         let placeholderLineHeight = placeholder.lineHeight
         let placeholderBaseline = placeholder.fontMetrics.baseline(lineHeight: placeholderLineHeight)
         let firstTop = multiline ? 0 : (contentSize.height - placeholderLineHeight) / 2
-        let usePlaintext = multiline && Self.usesAutoDirection(for: box)
         let placeholderDirection = Self.resolvedDirection(
             for: box,
             rawText: rawText,
@@ -853,8 +852,7 @@ final class TextControlGeometry {
             textIndent: TextIndent(box, basis: contentSize.width),
             width: contentSize.width,
             firstTop: firstTop,
-            wraps: wraps,
-            plaintext: usePlaintext
+            wraps: wraps
         )
         let clipsForEllipsis =
             !focused && box["text-overflow"].asciiLowercased == "ellipsis"
