@@ -1994,9 +1994,9 @@ import Testing
             };
 
             const target = document.getElementById("target");
-            // following & preceding exclude descendants/ancestors and keep document/reverse order.
+            // following & preceding exclude descendants/ancestors; ordered results are in document order while predicates use axis order.
             check(evalIDs("following::*", target) === "b2,c,c1,graphic", "following axis");
-            check(evalIDs("preceding::*", target) === "a1,a", "preceding axis reverse order");
+            check(evalIDs("preceding::*", target) === "a,a1", "preceding axis document order");
             check(evalIDs("preceding::*[1]", target) === "a1", "preceding positional predicate");
             check(evalIDs("following::*[1]", target) === "b2", "following positional predicate");
 
