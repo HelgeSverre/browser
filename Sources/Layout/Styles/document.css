@@ -1,7 +1,7 @@
 /* Which elements are boxes, and the spacing of blocks. */
 
 html, body, article, aside, section, main, nav, header, footer, div, figure, figcaption,
-hgroup, address, pre, blockquote, form, fieldset, p, hr, h1, h2, h3, h4, h5, h6, dir,
+hgroup, address, pre, blockquote, form, fieldset, frameset, frame, p, hr, h1, h2, h3, h4, h5, h6, dir,
 menu, ol, ul, dl, dt, dd, details, summary, center {
     display: block;
 }
@@ -10,7 +10,7 @@ li {
     display: list-item;
 }
 
-base, head, link, meta, script, style, template, title {
+base, head, link, meta, noframes, script, style, template, title {
     display: none;
 }
 

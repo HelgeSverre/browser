@@ -12,7 +12,7 @@ enum InlineFrameSource: Equatable {
     init(_ element: Node) {
         if element.tag == "object", let data = element["data"] {
             self = .external(data)
-        } else if let srcdoc = element["srcdoc"] {
+        } else if element.tag == "iframe", let srcdoc = element["srcdoc"] {
             self = .srcdoc(srcdoc)
         } else if let src = element["src"], !src.isEmpty, src.lowercased() != "about:blank" {
             self = .external(src)
@@ -729,7 +729,9 @@ extension Page {
     func synchronizeInlineFrames(in elements: [Node]) {
         var frames: [Node] = []
         func collect(_ node: Node) {
-            guard node.namespace == .html, node.tag == "iframe" || node.tag == "object" else { return }
+            guard node.namespace == .html,
+                node.tag == "iframe" || node.tag == "frame" || node.tag == "object"
+            else { return }
             var ancestor = node.parent
             while let current = ancestor {
                 if current.tag == "object", current.objectRepresentation != .fallback,

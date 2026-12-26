@@ -108,7 +108,8 @@ extension Page {
             } else {
                 guard
                     let destination = document.descendants.first(where: {
-                        $0.namespace == .html && $0.tag == "iframe" && $0["name"] == submission.target
+                        $0.namespace == .html && ($0.tag == "iframe" || $0.tag == "frame")
+                            && $0["name"] == submission.target
                     })
                 else { return }
                 frame = destination

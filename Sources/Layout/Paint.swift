@@ -1657,6 +1657,13 @@ private final class PaintPass {
                 commands: &result.displayList.commands
             )
         }
+        if !box.framesetRules.isEmpty {
+            box.paintFramesetRules(
+                in: box.contentBox(in: bounds),
+                viewport: viewport,
+                commands: &result.displayList.commands
+            )
+        }
         if let type = box.nativeCheckable {
             box.paintCheckable(type, in: bounds, commands: &result.displayList.commands)
         }

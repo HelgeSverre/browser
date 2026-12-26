@@ -955,8 +955,11 @@ final class Box {
     var select: SelectControl?
     private(set) var canvasSize: CGSize?
     let autoSizes: Bool
+    var isFrameset: Bool {
+        node.namespace == .html && node.tag == "frameset"
+    }
     var embedsDocument: Bool {
-        node.tag == "iframe" || node.objectRepresentation == .document
+        node.tag == "iframe" || node.tag == "frame" || node.objectRepresentation == .document
     }
     var isReplaced: Bool {
         image != nil || generatedGradient != nil || canvasSize != nil || autoSizes || node.tag == "svg"
@@ -1058,6 +1061,7 @@ final class Box {
     var preparedState: (width: Double, scale: Double, generation: UInt64)?
     var lines: [DrawCommand] = []
     var columnRules: [ColumnRuleSegment] = []
+    var framesetRules: [FramesetRuleSegment] = []
     var legendLayout: FieldsetLegendLayout?
     var columnFragments: [ColumnFragmentSlice]?
     var ellipsized: EllipsizedContent?
@@ -1954,6 +1958,7 @@ final class Engine {
         box.frame = .zero
         box.ellipsized = nil
         box.columnRules.removeAll(keepingCapacity: true)
+        box.framesetRules.removeAll(keepingCapacity: true)
         box.columnFragments = nil
         box.legendLayout = nil
         box.lines.removeAll(keepingCapacity: true)
@@ -3071,6 +3076,7 @@ final class Engine {
         box.flowOffsetY = 0
         box.ellipsized = nil
         box.columnRules.removeAll(keepingCapacity: true)
+        box.framesetRules.removeAll(keepingCapacity: true)
         box.columnFragments = nil
         box.legendLayout = nil
         box.firstLineBaseline = nil
@@ -3224,6 +3230,8 @@ final class Engine {
                 heightLimits: minimum...maximum,
                 heightCoversCaptions: forcedHeight != nil || ownHeight == nil && stretchHeight != nil
             )
+        } else if box.isFrameset {
+            natural = frameset(box, width: w, height: h)
         } else if box.isMultiColumn {
             natural = multiColumn(box, width: w, height: h)
         } else {
