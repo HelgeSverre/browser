@@ -30,6 +30,25 @@ private enum ColumnFillKind {
     }
 }
 
+/// Task-local typed keyword enum for CSS Fragmentation 3 `break-before`,
+/// `break-after`, and `break-inside` directives in multi-column layout.
+private enum ColumnBreakDirective: Equatable {
+    case auto
+    case forced
+    case avoid
+
+    init(_ raw: String) {
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).asciiLowercased {
+        case "column", "page", "always", "all", "left", "right", "recto", "verso":
+            self = .forced
+        case "avoid", "avoid-column", "avoid-page":
+            self = .avoid
+        default:
+            self = .auto
+        }
+    }
+}
+
 /// A vertical rule drawn between two adjacent populated columns (CSS Multicol 1 §4).
 struct ColumnRuleSegment: Equatable {
     let x: Double
@@ -466,6 +485,8 @@ extension Engine {
         let marginBottom: Double
         let breakBefore: Bool
         let breakAfter: Bool
+        let avoidBreakBefore: Bool
+        let avoidBreakAfter: Bool
         var height: Double { max(0, sourceBottom - sourceTop) }
     }
 
@@ -527,6 +548,8 @@ extension Engine {
                         marginBottom: 0,
                         breakBefore: false,
                         breakAfter: false,
+                        avoidBreakBefore: false,
+                        avoidBreakAfter: false,
                         orphans: fragmentationLineLimit("orphans", on: container),
                         widows: fragmentationLineLimit("widows", on: container)
                     )
@@ -539,7 +562,9 @@ extension Engine {
                             marginTop: 0,
                             marginBottom: 0,
                             breakBefore: false,
-                            breakAfter: false
+                            breakAfter: false,
+                            avoidBreakBefore: false,
+                            avoidBreakAfter: false
                         )
                     ]
                 }
@@ -597,8 +622,12 @@ extension Engine {
             child.columnFragments = nil
             let index = blockItems.count
             blockItems.append(item)
-            let breakBefore = isForcedColumnBreak(child["break-before"])
-            let breakAfter = isForcedColumnBreak(child["break-after"])
+            let beforeDirective = ColumnBreakDirective(child["break-before"])
+            let afterDirective = ColumnBreakDirective(child["break-after"])
+            let breakBefore = beforeDirective == .forced
+            let breakAfter = afterDirective == .forced
+            let avoidBreakBefore = beforeDirective == .avoid
+            let avoidBreakAfter = afterDirective == .avoid
             let avoidInside = isUnbreakableInColumns(child)
             let bands = avoidInside ? [] : extractLineBands(from: child.textSources)
             if bands.count >= 2 && !child.hasBackground
@@ -613,6 +642,8 @@ extension Engine {
                         marginBottom: margin.bottom,
                         breakBefore: breakBefore,
                         breakAfter: breakAfter,
+                        avoidBreakBefore: avoidBreakBefore,
+                        avoidBreakAfter: avoidBreakAfter,
                         orphans: fragmentationLineLimit("orphans", on: child),
                         widows: fragmentationLineLimit("widows", on: child)
                     )
@@ -626,7 +657,9 @@ extension Engine {
                         marginTop: margin.top,
                         marginBottom: margin.bottom,
                         breakBefore: breakBefore,
-                        breakAfter: breakAfter
+                        breakAfter: breakAfter,
+                        avoidBreakBefore: avoidBreakBefore,
+                        avoidBreakAfter: avoidBreakAfter
                     )
                 )
             }
@@ -703,7 +736,8 @@ extension Engine {
         autoFillHeight: Double?
     ) -> (placements: [PlacedSlice], height: Double, usedColumns: Int) {
         if let autoFillHeight {
-            return packGreedy(slices, targetHeight: autoFillHeight)
+            let packed = packGreedy(slices, targetHeight: autoFillHeight)
+            return (packed.placements, packed.height, packed.usedColumns)
         }
         let maxSingle = slices.map(\.height).max() ?? 0
         var total = 0.0
@@ -717,61 +751,143 @@ extension Engine {
         }
         var lo = max(maxSingle, total / Double(max(1, columnCount)))
         var hi = max(lo, total)
+        let atTotal = packGreedy(slices, targetHeight: hi)
+        let minBrokenAvoids = atTotal.brokenAvoids
+        var best = atTotal
         for _ in 0..<32 {
             let mid = (lo + hi) / 2
             let attempt = packGreedy(slices, targetHeight: mid)
-            if attempt.usedColumns <= columnCount {
+            if attempt.usedColumns <= columnCount && attempt.brokenAvoids <= minBrokenAvoids {
                 hi = mid
+                if attempt.height < best.height
+                    || (attempt.height == best.height && attempt.usedColumns < best.usedColumns)
+                {
+                    best = attempt
+                }
             } else {
                 lo = mid
             }
         }
-        return packGreedy(slices, targetHeight: hi)
+        let finalAttempt = packGreedy(slices, targetHeight: hi)
+        if finalAttempt.usedColumns <= columnCount && finalAttempt.brokenAvoids <= minBrokenAvoids
+            && finalAttempt.height <= best.height
+        {
+            return (finalAttempt.placements, finalAttempt.height, finalAttempt.usedColumns)
+        }
+        return (best.placements, best.height, best.usedColumns)
     }
 
     private func packGreedy(
         _ slices: [ColumnSlice],
         targetHeight: Double
-    ) -> (placements: [PlacedSlice], height: Double, usedColumns: Int) {
+    ) -> (placements: [PlacedSlice], height: Double, usedColumns: Int, brokenAvoids: Int) {
         var placements: [PlacedSlice] = []
         placements.reserveCapacity(slices.count)
         var col = 0
+        var colStartIndex = 0
         var yInCol = 0.0
         var prevBottom = 0.0
         var hasItem = false
-        var maxHeight = 0.0
+        var brokenAvoids = 0
         let epsilon = 0.01
 
-        for slice in slices {
+        /// CSS Fragmentation 3 §3.1: forced breaks take precedence over avoid-break rules.
+        func isForcedBreak(after prevIndex: Int, before nextIndex: Int) -> Bool {
+            slices[prevIndex].breakAfter || slices[nextIndex].breakBefore
+        }
+
+        func shouldAvoidBreak(after prevIndex: Int, before nextIndex: Int) -> Bool {
+            guard !isForcedBreak(after: prevIndex, before: nextIndex) else { return false }
+            return slices[prevIndex].avoidBreakAfter || slices[nextIndex].avoidBreakBefore
+        }
+
+        func chainHeight(from start: Int, through end: Int) -> Double {
+            var y = 0.0
+            var previousBottom = 0.0
+            for index in start...end {
+                let s = slices[index]
+                let gap = index > start ? collapseColumnMargins(previousBottom, s.marginTop) : 0
+                y += gap + s.height
+                previousBottom = s.marginBottom
+            }
+            return y
+        }
+
+        for index in slices.indices {
+            let slice = slices[index]
             if slice.breakBefore && hasItem {
                 col += 1
+                colStartIndex = index
                 yInCol = 0
                 prevBottom = 0
                 hasItem = false
             }
             var topGap = hasItem ? collapseColumnMargins(prevBottom, slice.marginTop) : 0
             if hasItem && yInCol + topGap + slice.height > targetHeight + epsilon {
-                col += 1
-                yInCol = 0
-                prevBottom = 0
-                hasItem = false
-                topGap = 0
+                var pulledChain = false
+                if shouldAvoidBreak(after: index - 1, before: index) {
+                    var chainStart = index - 1
+                    while chainStart > colStartIndex,
+                        shouldAvoidBreak(after: chainStart - 1, before: chainStart)
+                    {
+                        chainStart -= 1
+                    }
+                    // Pull the contiguous avoid chain to the next column only when
+                    // the current column retains at least one leading slice and the
+                    // chain plus the incoming slice fits within the column height.
+                    if chainStart > colStartIndex,
+                        chainHeight(from: chainStart, through: index) <= targetHeight + epsilon
+                    {
+                        placements.removeLast(index - chainStart)
+                        col += 1
+                        colStartIndex = chainStart
+                        yInCol = 0
+                        prevBottom = 0
+                        for pulledIndex in chainStart..<index {
+                            let pulled = slices[pulledIndex]
+                            let gap =
+                                pulledIndex > chainStart
+                                ? collapseColumnMargins(prevBottom, pulled.marginTop) : 0
+                            let pulledY = yInCol + gap
+                            placements.append(PlacedSlice(slice: pulled, column: col, y: pulledY))
+                            yInCol = pulledY + pulled.height
+                            prevBottom = pulled.marginBottom
+                        }
+                        topGap = collapseColumnMargins(prevBottom, slice.marginTop)
+                        hasItem = true
+                        pulledChain = true
+                    } else {
+                        brokenAvoids += 1
+                    }
+                }
+                if !pulledChain {
+                    col += 1
+                    colStartIndex = index
+                    yInCol = 0
+                    prevBottom = 0
+                    hasItem = false
+                    topGap = 0
+                }
             }
             let itemY = yInCol + topGap
             placements.append(PlacedSlice(slice: slice, column: col, y: itemY))
             yInCol = itemY + slice.height
             prevBottom = slice.marginBottom
             hasItem = true
-            maxHeight = max(maxHeight, yInCol)
             if slice.breakAfter {
                 col += 1
+                colStartIndex = index + 1
                 yInCol = 0
                 prevBottom = 0
                 hasItem = false
             }
         }
+        var maxHeight = 0.0
+        for placement in placements {
+            maxHeight = max(maxHeight, placement.y + placement.slice.height)
+        }
         let usedColumns = (placements.map(\.column).max() ?? -1) + 1
-        return (placements, maxHeight, usedColumns)
+        return (placements, maxHeight, usedColumns, brokenAvoids)
     }
 
     private func groupedByColumn(_ placements: [PlacedSlice]) -> [(col: Int, slices: [PlacedSlice])] {
@@ -816,6 +932,8 @@ extension Engine {
         marginBottom: Double,
         breakBefore: Bool,
         breakAfter: Bool,
+        avoidBreakBefore: Bool,
+        avoidBreakAfter: Bool,
         orphans: Int,
         widows: Int
     ) -> [ColumnSlice] {
@@ -834,7 +952,9 @@ extension Engine {
                     marginTop: marginTop,
                     marginBottom: marginBottom,
                     breakBefore: breakBefore,
-                    breakAfter: breakAfter
+                    breakAfter: breakAfter,
+                    avoidBreakBefore: avoidBreakBefore,
+                    avoidBreakAfter: avoidBreakAfter
                 )
             ]
         }
@@ -860,25 +980,17 @@ extension Engine {
                     marginTop: isFirst ? marginTop : 0,
                     marginBottom: isLast ? marginBottom : 0,
                     breakBefore: isFirst && breakBefore,
-                    breakAfter: isLast && breakAfter
+                    breakAfter: isLast && breakAfter,
+                    avoidBreakBefore: isFirst && avoidBreakBefore,
+                    avoidBreakAfter: isLast && avoidBreakAfter
                 )
             )
         }
         return result
     }
 
-    private func isForcedColumnBreak(_ raw: String) -> Bool {
-        switch raw.lowercased() {
-        case "column", "page", "always": true
-        default: false
-        }
-    }
-
     private func isUnbreakableInColumns(_ box: Box) -> Bool {
-        switch box["break-inside"].lowercased() {
-        case "avoid", "avoid-column": return true
-        default: break
-        }
+        if ColumnBreakDirective(box["break-inside"]) == .avoid { return true }
         return box.isReplaced || box.isFlex || box.isGrid || box.isTable || box.isMultiColumn
             || box.usesTextControl || box.select != nil || box.nativeControlSize != nil
     }
