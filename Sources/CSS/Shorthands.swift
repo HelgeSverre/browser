@@ -196,6 +196,14 @@ extension CSSParser {
         case "text-wrap", "white-space":
             if expandPendingOrWide(longhands: wrappingLonghands[name, default: []]) { return }
             output.append(contentsOf: wrapping(name, values: splitWhitespace(value), make: declaration))
+        case "offset":
+            if expandPendingOrWide(longhands: CSSMotionPath.longhands) { return }
+            if let expanded = CSSMotionPath.expandShorthand(value, make: declaration) {
+                output.append(contentsOf: expanded)
+            }
+        case "offset-path", "offset-distance", "offset-rotate", "offset-anchor", "offset-position":
+            guard let normalized = CSSPropertyValue.normalized(value, for: name) else { return }
+            output.append(declaration(name, normalized))
         case "margin":
             if expandPendingOrWide(longhands: marginLonghands) { return }
             output.append(contentsOf: quad(name, values: splitWhitespace(value)))

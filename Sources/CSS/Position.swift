@@ -94,7 +94,7 @@ package struct CSSPositionAxis: Sendable, Equatable {
 }
 
 /// CSS Values §8.3. Keep the original units until the image has a concrete size.
-package struct CSSPosition {
+package struct CSSPosition: Sendable, Equatable {
     private let x: CSSPositionAxis
     private let y: CSSPositionAxis
 

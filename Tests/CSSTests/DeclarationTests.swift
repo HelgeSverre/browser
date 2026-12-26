@@ -1649,4 +1649,80 @@ struct DeclarationTests {
         )
         #expect(sheet.style(for: presented)["marker-start"] == ##"url("#MixedCase")"##)
     }
+
+    @Test("CSS Motion Path properties validate, normalize, and expand offset shorthand")
+    func motionPathSyntaxAndShorthand() {
+        for valid in [
+            ("offset-path", "none"),
+            ("offset-path", #"path("M 0 0 L 100 0")"#),
+            ("offset-path", #"path(evenodd, "M 0 0 L 100 0 Z")"#),
+            ("offset-path", "ray(90deg)"),
+            ("offset-path", "ray(45deg closest-corner contain at 25% 75%)"),
+            ("offset-distance", "50%"),
+            ("offset-distance", "20px"),
+            ("offset-rotate", "auto"),
+            ("offset-rotate", "reverse"),
+            ("offset-rotate", "45deg"),
+            ("offset-rotate", "auto 30deg"),
+            ("offset-rotate", "30deg auto"),
+            ("offset-rotate", "reverse 15deg"),
+            ("offset-anchor", "auto"),
+            ("offset-anchor", "left top"),
+            ("offset-position", "normal"),
+            ("offset-position", "auto"),
+            ("offset-position", "20% 80%"),
+        ] {
+            #expect(StyleSheet.propertyValue(valid.1, for: valid.0) != nil, "\(valid.0): \(valid.1)")
+        }
+
+        for invalid in [
+            ("offset-path", #"path("")"#),
+            ("offset-path", #"path("L 10 10")"#),
+            ("offset-path", #"path("M 10")"#),
+            ("offset-path", "path(10 10)"),
+            ("offset-path", "ray()"),
+            ("offset-path", "ray(45px)"),
+            ("offset-path", "ray(45deg bogus)"),
+            ("offset-path", "bogus()"),
+            ("offset-distance", "45deg"),
+            ("offset-distance", "50"),
+            ("offset-rotate", "auto reverse"),
+            ("offset-rotate", "45px"),
+            ("offset-rotate", "auto 10deg 20deg"),
+            ("offset-anchor", "bogus"),
+            ("offset-position", "bogus"),
+        ] {
+            #expect(StyleSheet.propertyValue(invalid.1, for: invalid.0) == nil, "\(invalid.0): \(invalid.1)")
+        }
+
+        let sheet = StyleSheet(
+            #"""
+            .a { offset: path("M 0 0 L 100 0") 50% auto 90deg / 0% 0%; }
+            .b { offset: 25% 75% ray(90deg) reverse 20px; }
+            .c { offset: path("M 0 0 L 100 0"); }
+            .d { offset: path("M 0 0 L 100 0") 50% / ; }
+            """#,
+            viewportWidth: 320
+        )
+        let a = sheet.style(for: Node(tag: "div", attributes: ["class": "a"]))
+        #expect(a["offset-path"] == #"path("M 0 0 L 100 0")"#)
+        #expect(a["offset-distance"] == "50%")
+        #expect(a["offset-rotate"] == "auto 90deg")
+        #expect(a["offset-anchor"] == "0% 0%")
+        #expect(a["offset-position"] == "normal")
+
+        let b = sheet.style(for: Node(tag: "div", attributes: ["class": "b"]))
+        #expect(b["offset-position"] == "25% 75%")
+        #expect(b["offset-path"] == "ray(90deg)")
+        #expect(b["offset-distance"] == "20px")
+        #expect(b["offset-rotate"] == "reverse")
+        #expect(b["offset-anchor"] == "auto")
+
+        let c = sheet.style(for: Node(tag: "div", attributes: ["class": "c"]))
+        #expect(c["offset-distance"] == "0px")
+        #expect(c["offset-rotate"] == "auto")
+
+        let d = sheet.style(for: Node(tag: "div", attributes: ["class": "d"]))
+        #expect(d["offset-path"] == nil)
+    }
 }

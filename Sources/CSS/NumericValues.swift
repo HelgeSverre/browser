@@ -443,6 +443,8 @@ enum CSSPropertyValue {
         case "clip-path":
             if input.asciiLowercased == "none" { return "none" }
             return CSSClipPath(input)?.text
+        case "offset-path", "offset-distance", "offset-rotate", "offset-anchor", "offset-position":
+            return CSSMotionPath.normalized(input, for: name)
         case "position":
             let keyword = input.asciiLowercased
             return ["static", "relative", "absolute", "fixed", "sticky"].contains(keyword) ? keyword : nil
