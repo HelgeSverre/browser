@@ -195,6 +195,13 @@ package struct CSSResolvedStyle {
                 viewport: viewport
             )
             return CSSClipPath(value)?.computed(context) ?? value
+        case "shape-outside":
+            let context = CSSInterpolationContext(
+                fontSize: fontSize,
+                rootFontSize: rootFontSize(),
+                viewport: viewport
+            )
+            return CSSShapeOutside(value)?.computed(context) ?? value
         case "font-weight":
             return value == "normal" ? "400" : value == "bold" ? "700" : value
         case "font-style", "font-feature-settings", "font-variation-settings":
@@ -749,7 +756,8 @@ extension CSSResolvedStyle {
             clip-path column-rule-style column-span contain container-name counter-increment
             counter-reset counter-set d filter float font-size-adjust grid-template-areas
             grid-template-columns grid-template-rows list-style-image margin-trim mask-image max-height max-width
-            outline-style perspective position-area resize rotate scale scroll-snap-align scroll-snap-type stroke
+            outline-style perspective position-area resize rotate scale scroll-snap-align scroll-snap-type
+            shape-outside stroke
             stroke-dasharray text-combine-upright text-decoration-line text-emphasis-style text-shadow
             text-transform transform translate white-space-trim
             """
@@ -772,7 +780,7 @@ extension CSSResolvedStyle {
             border-top-right-radius cx cy margin-bottom margin-left margin-right margin-top
             outline-offset padding-bottom padding-left padding-right padding-top r
             scroll-margin-bottom scroll-margin-left scroll-margin-right scroll-margin-top
-            stroke-dashoffset text-indent word-spacing x y -webkit-text-stroke-width
+            shape-margin stroke-dashoffset text-indent word-spacing x y -webkit-text-stroke-width
             """
         )
         add(
