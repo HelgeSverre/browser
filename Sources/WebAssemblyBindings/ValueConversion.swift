@@ -43,31 +43,7 @@ extension WebAssemblyHost {
             } catch {
                 throw context.hostError("LinkError", "A function import must be callable")
             }
-            let function = WebAssemblyFunction(type: type) { [weak self] args in
-                guard let self else { throw JSError.host("Realm has been closed") }
-                do {
-                    guard !type.parameters.contains(.v128), !type.results.contains(.v128) else {
-                        throw JSError.type("A v128 value cannot cross the JavaScript boundary")
-                    }
-                    let returned = try context.invokeCallback(
-                        callback,
-                        this: .undefined,
-                        arguments: args.map(scriptValue)
-                    )
-                    switch type.results.count {
-                    case 0: return []
-                    case 1: return [try guestValue(returned, as: type.results[0])]
-                    default:
-                        let values = try context.iterate(returned)
-                        guard values.count == type.results.count else {
-                            throw JSError.type("Wrong number of WebAssembly import results")
-                        }
-                        return try zip(values, type.results).map { try guestValue($0, as: $1) }
-                    }
-                } catch {
-                    throw wasmThrownException(for: error)
-                }
-            }
+            let function = makeHostWasmFunction(type: type, callback: callback)
             return .function(function)
         case .memory:
             if let memory = binding as? MemoryBuffer { return .memory(memory.memory) }
@@ -89,6 +65,37 @@ extension WebAssemblyHost {
         case .tag: if let tag = binding as? WebAssemblyTag { return .tag(tag) }
         }
         throw context.hostError("LinkError", "Incompatible WebAssembly import")
+    }
+
+    func makeHostWasmFunction(
+        type: WebAssemblyFunctionType,
+        callback: JSCallback
+    ) -> WebAssemblyFunction {
+        WebAssemblyFunction(type: type) { [weak self] args in
+            guard let self else { throw JSError.host("Realm has been closed") }
+            do {
+                guard !type.parameters.contains(.v128), !type.results.contains(.v128) else {
+                    throw JSError.type("A v128 value cannot cross the JavaScript boundary")
+                }
+                let returned = try context.invokeCallback(
+                    callback,
+                    this: .undefined,
+                    arguments: args.map(scriptValue)
+                )
+                switch type.results.count {
+                case 0: return []
+                case 1: return [try guestValue(returned, as: type.results[0])]
+                default:
+                    let values = try context.iterate(returned)
+                    guard values.count == type.results.count else {
+                        throw JSError.type("Wrong number of WebAssembly import results")
+                    }
+                    return try zip(values, type.results).map { try guestValue($0, as: $1) }
+                }
+            } catch {
+                throw wasmThrownException(for: error)
+            }
+        }
     }
 
     func export(_ external: WebAssemblyExternal, name: String) throws -> JSValue {
@@ -142,6 +149,9 @@ extension WebAssemblyHost {
                 } catch let trap as WebAssemblyTrap {
                     throw runtimeError(trap)
                 }
+            }
+            if let functionPrototype = prototype(named: "Function") {
+                try context.setPrototype(of: object, to: functionPrototype)
             }
             object.hostState = function
         }

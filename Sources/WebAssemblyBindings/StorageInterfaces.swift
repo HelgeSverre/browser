@@ -36,8 +36,20 @@ extension WebAssemblyHost {
             let delta = try index(args.first, wide: wide)
             let previous = try buffer.memory.grow(delta)
             guard previous >= 0 else { throw JSError.range("WebAssembly memory cannot grow") }
-            return wide
-                ? .bigInt(JSBigInt(bitPattern: UInt64(previous), signed: false)) : .number(Double(previous))
+            return buffer.memory.addressValue(UInt64(previous))
+        }
+        type.method("type", length: 0) { [weak self] receiver, _ in
+            guard let self else { throw JSError.host("Realm has been closed") }
+            let buffer: MemoryBuffer = try state(receiver)
+            let memory = buffer.memory
+            let result = try context.makeObject()
+            result["minimum"] = memory.addressValue(UInt64(memory.pages))
+            if let maximum = memory.maximum {
+                result["maximum"] = memory.addressValue(UInt64(maximum))
+            }
+            result["shared"] = .boolean(false)
+            result["address"] = .string(memory.uses64BitAddresses ? "i64" : "i32")
+            return .object(result)
         }
     }
 
@@ -46,7 +58,7 @@ extension WebAssemblyHost {
             let descriptor = try descriptor(args)
             let element: WebAssemblyHeapType
             switch try host.context.string(host.context.property("element", of: descriptor)) {
-            case "anyfunc": element = .function
+            case "anyfunc", "funcref": element = .function
             case "externref": element = .external
             default: throw JSError.type("Invalid WebAssembly table element")
             }
@@ -104,7 +116,19 @@ extension WebAssemblyHost {
             }
             // The guest returns the old u32 size as i32 bits. A full table can still grow by zero.
             guard previous != -1 || delta == 0 else { throw JSError.range("WebAssembly table cannot grow") }
-            return table.addressValue(Int(UInt32(bitPattern: previous)))
+            return table.addressValue(UInt64(UInt32(bitPattern: previous)))
+        }
+        type.method("type", length: 0) { [weak self] receiver, _ in
+            guard let self else { throw JSError.host("Realm has been closed") }
+            let table: WebAssemblyTableInstance = try state(receiver)
+            let result = try context.makeObject()
+            result["element"] = .string(try heapTypeName(table.element))
+            result["minimum"] = table.addressValue(UInt64(table.count))
+            if let maximum = table.maximum {
+                result["maximum"] = table.addressValue(maximum)
+            }
+            result["address"] = .string(table.uses64BitAddresses ? "i64" : "i32")
+            return .object(result)
         }
     }
 
@@ -114,15 +138,109 @@ extension WebAssemblyHost {
     }
 
     func installTag() {
-        _ = interface("Tag", length: 1) { host, object, args in
+        let type = interface("Tag", length: 1) { host, object, args in
             let parameters = try host.context.property("parameters", of: descriptor(args))
             let tag = WebAssemblyTag(parameters: try host.context.iterate(parameters).map(host.valueType))
             object.hostState = tag
             host.remember(object, as: .tag(ObjectIdentifier(tag)))
         }
+        type.method("type", length: 0) { [weak self] receiver, _ in
+            guard let self else { throw JSError.host("Realm has been closed") }
+            let tag: WebAssemblyTag = try state(receiver)
+            let result = try context.makeObject()
+            result["parameters"] = try context.makeArray(
+                tag.parameters.map { .string(try valueTypeName($0)) }
+            )
+            return .object(result)
+        }
         if let jsTagObject = try? wrap("Tag", jsTag) {
             remember(jsTagObject, as: .tag(ObjectIdentifier(jsTag)))
             namespace.defineConstant("JSTag", value: .object(jsTagObject))
+        }
+    }
+
+    func installFunction() {
+        let create = context.makeHostFunction("Function", length: 3) { [weak self] args in
+            guard let self else { throw JSError.host("Realm has been closed") }
+            let descriptor = try descriptor(args)
+            let parametersValue = try context.property("parameters", of: descriptor)
+            let parameters = try context.iterate(parametersValue).map(valueType)
+            let resultsValue = try context.property("results", of: descriptor)
+            let results = try context.iterate(resultsValue).map(valueType)
+            let funcValue: JSValue = args.count > 1 ? args[1] : .undefined
+            let callback = try context.callback(from: funcValue)
+            let functionType = WebAssemblyFunctionType(parameters: parameters, results: results)
+            let function = makeHostWasmFunction(type: functionType, callback: callback)
+            let exported = try export(.function(function), name: "")
+            if case .object(let object) = exported,
+                args.count > 2,
+                case .object(let targetPrototype) = args[2],
+                targetPrototype !== prototype(named: "Function")
+            {
+                try context.setPrototype(of: object, to: targetPrototype)
+            }
+            return exported
+        }
+        let bootstrapSource = """
+            (function(ns, create) {
+                const NativeFunction = globalThis.Function;
+                const NativeTypeError = globalThis.TypeError;
+                function Function(type, func) {
+                    if (!new.target) {
+                        throw new NativeTypeError("WebAssembly.Function requires 'new'");
+                    }
+                    const targetProto = new.target.prototype;
+                    const proto =
+                        (typeof targetProto === "object" && targetProto !== null)
+                        || typeof targetProto === "function"
+                            ? targetProto
+                            : intrinsicProto;
+                    return create(type, func, proto);
+                }
+                const intrinsicProto = Function.prototype;
+                Object.setPrototypeOf(Function, NativeFunction);
+                Object.setPrototypeOf(intrinsicProto, NativeFunction.prototype);
+                Object.defineProperty(intrinsicProto, Symbol.toStringTag, {
+                    value: "WebAssembly.Function",
+                    writable: false,
+                    enumerable: false,
+                    configurable: true,
+                });
+                Object.defineProperty(Function, "prototype", {
+                    value: intrinsicProto,
+                    writable: false,
+                    enumerable: false,
+                    configurable: false,
+                });
+                Object.defineProperty(ns, "Function", {
+                    value: Function,
+                    writable: true,
+                    enumerable: false,
+                    configurable: true,
+                });
+                return Function;
+            })
+            """
+        guard let installer = try? context.evaluate(bootstrapSource),
+            let installerCallback = try? context.callback(from: installer),
+            case .object(let constructor)? = try? context.invokeCallback(
+                installerCallback,
+                this: .undefined,
+                arguments: [.object(namespace), .object(create)]
+            ),
+            case .object(let functionPrototype)? = constructor["prototype"]
+        else { return }
+        setPrototype(functionPrototype, named: "Function")
+        method("type", on: constructor, length: 1) { host, args in
+            let function: WebAssemblyFunction = try state(args.first)
+            let result = try host.context.makeObject()
+            result["parameters"] = try host.context.makeArray(
+                function.type.parameters.map { .string(try host.valueTypeName($0)) }
+            )
+            result["results"] = try host.context.makeArray(
+                function.type.results.map { .string(try host.valueTypeName($0)) }
+            )
+            return .object(result)
         }
     }
 
@@ -185,7 +303,7 @@ extension WebAssemblyHost {
         }
     }
 
-    private func valueType(_ value: JSValue) throws -> WebAssemblyValueType {
+    func valueType(_ value: JSValue) throws -> WebAssemblyValueType {
         switch try context.string(value) {
         case "i32": return .i32
         case "i64": return .i64
@@ -194,7 +312,42 @@ extension WebAssemblyHost {
         case "v128": return .v128
         case "anyfunc", "funcref": return .nullable(.function)
         case "externref": return .nullable(.external)
+        case "anyref": return .nullable(.any)
+        case "eqref": return .nullable(.equality)
+        case "i31ref": return .nullable(.i31)
+        case "structref": return .nullable(.structure)
+        case "arrayref": return .nullable(.array)
+        case "exnref": return .nullable(.exception)
         default: throw JSError.type("Unsupported WebAssembly value type")
+        }
+    }
+
+    func valueTypeName(_ type: WebAssemblyValueType) throws -> String {
+        switch type {
+        case .i32: return "i32"
+        case .i64: return "i64"
+        case .f32: return "f32"
+        case .f64: return "f64"
+        case .v128: return "v128"
+        case .reference(let reference):
+            guard reference.isNullable else {
+                throw JSError.type("Non-nullable WebAssembly reference type cannot be reflected")
+            }
+            return try heapTypeName(reference.heapType)
+        }
+    }
+
+    func heapTypeName(_ type: WebAssemblyHeapType) throws -> String {
+        switch type {
+        case .function: return "funcref"
+        case .external: return "externref"
+        case .any: return "anyref"
+        case .equality: return "eqref"
+        case .i31: return "i31ref"
+        case .structure: return "structref"
+        case .array: return "arrayref"
+        case .exception: return "exnref"
+        default: throw JSError.type("Unsupported WebAssembly reference type for reflection")
         }
     }
 
@@ -235,6 +388,14 @@ extension WebAssemblyHost {
             { throw JSError.type("Incompatible WebAssembly global value") }
         }
         type.method("valueOf", length: 0) { receiver, _ in try read(receiver) }
+        type.method("type", length: 0) { [weak self] receiver, _ in
+            guard let self else { throw JSError.host("Realm has been closed") }
+            let global: WebAssemblyGlobalInstance = try state(receiver)
+            let result = try context.makeObject()
+            result["value"] = .string(try valueTypeName(global.type.value))
+            result["mutable"] = .boolean(global.type.isMutable)
+            return .object(result)
+        }
     }
 
     private func wideAddress(_ descriptor: JSValue) throws -> Bool {
@@ -248,12 +409,25 @@ extension WebAssemblyHost {
     }
 
     private func bounds(_ descriptor: JSValue, wide: Bool = false) throws -> (Int, Int?) {
-        let initial = try index(context.property("initial", of: descriptor), wide: wide)
-        let value = try context.property("maximum", of: descriptor)
-        if case .undefined = value { return (initial, nil) }
-        let maximum = try index(value, wide: wide)
-        guard maximum >= initial else { throw JSError.range("Maximum is smaller than initial") }
-        return (initial, maximum)
+        let initialValue = try context.property("initial", of: descriptor)
+        let initial: Int? =
+            if case .undefined = initialValue { nil } else { try index(initialValue, wide: wide) }
+        let maximumValue = try context.property("maximum", of: descriptor)
+        let maximum: Int? =
+            if case .undefined = maximumValue { nil } else { try index(maximumValue, wide: wide) }
+        let minimumValue = try context.property("minimum", of: descriptor)
+        let minimum: Int? =
+            if case .undefined = minimumValue { nil } else { try index(minimumValue, wide: wide) }
+        if initial != nil, minimum != nil {
+            throw JSError.type("Descriptor cannot specify both initial and minimum")
+        }
+        guard let lower = initial ?? minimum else {
+            throw JSError.type("Descriptor must specify initial or minimum")
+        }
+        if let maximum, maximum < lower {
+            throw JSError.range("Maximum is smaller than initial")
+        }
+        return (lower, maximum)
     }
 
     private func index(_ value: JSValue?, wide: Bool = false) throws -> Int {
@@ -272,9 +446,19 @@ extension WebAssemblyHost {
     }
 }
 
+extension WebAssemblyMemoryInstance {
+    fileprivate func addressValue(_ n: UInt64) -> JSValue {
+        uses64BitAddresses ? .bigInt(JSBigInt(bitPattern: n, signed: false)) : .number(Double(n))
+    }
+}
+
 extension WebAssemblyTableInstance {
     fileprivate func addressValue(_ n: Int) -> JSValue {
-        uses64BitAddresses ? .bigInt(JSBigInt(bitPattern: UInt64(n), signed: false)) : .number(Double(n))
+        addressValue(UInt64(n))
+    }
+
+    fileprivate func addressValue(_ n: UInt64) -> JSValue {
+        uses64BitAddresses ? .bigInt(JSBigInt(bitPattern: n, signed: false)) : .number(Double(n))
     }
 }
 
