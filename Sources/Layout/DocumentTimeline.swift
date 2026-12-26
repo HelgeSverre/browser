@@ -201,6 +201,30 @@ package final class DocumentTimeline {
         return hasNonZeroTime(style["transition-duration"]) || hasNonZeroTime(style["transition-delay"])
     }
 
+    private func isActiveDisplayExit(_ state: State, at time: Instant) -> Bool {
+        guard let display = state.transitions["display"], !display.isCanceled else { return false }
+        return display.rule.phase(elapsed: display.elapsed(at: time)) != .after
+            && display.rule.to.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "none"
+    }
+
+    private func canTransitionToDisplayNone(
+        _ old: State,
+        afterStyle style: ComputedStyle,
+        sheet: StyleSheet,
+        at time: Instant
+    ) -> Bool {
+        guard old.hasResolvedBaseStyle,
+            style["display"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "none",
+            Self.hasActiveTransitionDeclaration(style),
+            let displayRule = sheet.cssTransitions(style: style, properties: ["display"])["display"],
+            displayRule.allowDiscrete
+        else { return false }
+        let previousDisplay =
+            (old.baseStyle["display"] ?? CSSInterpolation.initialValue(for: "display"))
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return previousDisplay != "none" || isActiveDisplayExit(old, at: time)
+    }
+
     // MARK: - Sendable Effect Snapshots (retained by DisplayList)
 
     private struct TimedAnimation: Sendable {
@@ -2133,6 +2157,38 @@ package final class DocumentTimeline {
 
         // Any previously tracked element absent from `current` became `display: none` or was detached.
         for (key, oldState) in states where current[key] == nil {
+            if let node = oldState.node, node.isElement, Self.isConnected(node),
+                oldState.hasResolvedBaseStyle
+            {
+                if isActiveDisplayExit(oldState, at: time) {
+                    current[key] = oldState
+                    continue
+                }
+                if key.pseudo == nil {
+                    let afterStyle = sheet.style(
+                        for: node,
+                        inheriting: [:],
+                        containers: [],
+                        rootFontSize: oldState.context.rootFontSize
+                    )
+                    if canTransitionToDisplayNone(oldState, afterStyle: afterStyle, sheet: sheet, at: time) {
+                        let next = resolve(
+                            key,
+                            node: node,
+                            style: afterStyle,
+                            parentStyle: [:],
+                            sheet: sheet,
+                            context: oldState.context,
+                            isInlineContainer: oldState.isInlineContainer,
+                            at: time
+                        )
+                        if isActiveDisplayExit(next, at: time) {
+                            current[key] = next
+                            continue
+                        }
+                    }
+                }
+            }
             if hideOrDiscardState(oldState, key: key, at: time) {
                 current[key] = oldState
             }
@@ -2384,6 +2440,39 @@ package final class DocumentTimeline {
             || (pseudo != nil && ["none", "normal"].contains(style["content"] ?? "normal"))
         {
             if let old = states[key], old.node === node {
+                let hidesByContent =
+                    pseudo != nil && ["none", "normal"].contains(style["content"] ?? "normal")
+                if !hidesByContent, Self.isConnected(node),
+                    canTransitionToDisplayNone(old, afterStyle: style, sheet: sheet, at: time)
+                {
+                    let effectiveViewport = viewport == .zero ? old.context.viewport : viewport
+                    let context = CSSInterpolationContext(
+                        fontSize: old.context.fontSize,
+                        rootFontSize: old.context.rootFontSize,
+                        viewport: effectiveViewport,
+                        referenceBox: old.context.referenceBox,
+                        currentColor: parseColor(style["color"] ?? "") ?? old.context.currentColor,
+                        zeroAdvance: old.context.zeroAdvance,
+                        parentFontSize: old.context.parentFontSize,
+                        fontFamily: style["font-family"] ?? old.context.fontFamily
+                    )
+                    let next = resolve(
+                        key,
+                        node: node,
+                        style: style,
+                        parentStyle: parentStyle ?? [:],
+                        sheet: sheet,
+                        context: context,
+                        isInlineContainer: old.isInlineContainer,
+                        at: time
+                    )
+                    if isActiveDisplayExit(next, at: time) {
+                        states[key] = next
+                        recomputeStyleTick(at: time)
+                        recomputeLifecycleEventDeadline(at: time)
+                        return
+                    }
+                }
                 if !hideOrDiscardState(old, key: key, at: time) {
                     states.removeValue(forKey: key)
                 }
@@ -2551,10 +2640,34 @@ package final class DocumentTimeline {
                 }
             }
 
-            let transitionRules =
-                hasTransitionRule && !candidates.isEmpty
-                ? sheet.cssTransitions(style: style, properties: candidates)
-                : [:]
+            let transitionRules: [String: CSSTransition]
+            if hasTransitionRule && !candidates.isEmpty {
+                let rawRules = sheet.cssTransitions(style: style, properties: candidates)
+                // When exiting `display: <non-none> -> none` with `allow-discrete`, companion
+                // properties (such as `opacity`) continue transitioning while the element remains
+                // rendered. `StyleSheet.cssTransitions` suppresses non-`display` entries when
+                // `display: none` directly, so evaluate companion rules against the pre-exit display.
+                if let displayRule = rawRules["display"], displayRule.allowDiscrete,
+                    style["display"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "none"
+                {
+                    let prevDisplay =
+                        (previous.baseStyle["display"] ?? CSSInterpolation.initialValue(for: "display"))
+                        .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    if prevDisplay != "none" {
+                        var companionStyle = style
+                        companionStyle["display"] = prevDisplay
+                        var merged = sheet.cssTransitions(style: companionStyle, properties: candidates)
+                        merged["display"] = displayRule
+                        transitionRules = merged
+                    } else {
+                        transitionRules = rawRules
+                    }
+                } else {
+                    transitionRules = rawRules
+                }
+            } else {
+                transitionRules = [:]
+            }
 
             for prop in candidates {
                 let prevInstance = previous.transitions[prop]
