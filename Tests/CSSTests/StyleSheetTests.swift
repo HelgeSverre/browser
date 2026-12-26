@@ -2477,6 +2477,127 @@ struct StyleSheetTests {
         #expect(sheet.resized(to: CGSize(width: 600, height: 400)).counterStyles["wide-only"] != nil)
         #expect(StyleSheet.supportsCondition("at-rule(@counter-style)") == true)
     }
+
+    @Test func nestedLayersInsideStyleRulesAndMediaOrder() {
+        let card = Node(tag: "div", attributes: ["class": "card active"])
+        let title = Node(tag: "span", attributes: ["class": "title"])
+        card.append(title)
+
+        // Named nested layers preserve parent selectors, reopen existing layers,
+        // nest inside outer layers, and compose with & and @scope/@media.
+        let nestedSheet = StyleSheet(
+            """
+            @layer base, theme;
+            .card {
+              background-color: white;
+              @layer theme {
+                color: blue;
+                &.active { border-top-color: green; }
+                .title { font-weight: 700; }
+                @media (min-width: 200px) {
+                  margin-top: 8px;
+                }
+                @scope (.card) {
+                  .title { padding-left: 4px; }
+                }
+              }
+              @layer base {
+                color: red;
+                background-color: black;
+              }
+            }
+            @layer outer {
+              .card {
+                @layer inner { opacity: 0.5; }
+              }
+            }
+            @layer outer.inner {
+              .card { opacity: 0.8; }
+            }
+            """,
+            viewportWidth: 320
+        )
+        let cardStyle = nestedSheet.style(for: card)
+        let titleStyle = nestedSheet.style(for: title, inheriting: cardStyle)
+        #expect(cardStyle["background-color"] == "white")
+        #expect(cardStyle["color"] == "blue")
+        #expect(cardStyle["border-top-color"] == "green")
+        #expect(cardStyle["margin-top"] == "8px")
+        #expect(cardStyle["opacity"] == "0.8")
+        #expect(titleStyle["font-weight"] == "700")
+        #expect(titleStyle["padding-left"] == "4px")
+
+        // Anonymous @layer blocks inside style rules get distinct IDs.
+        let anonNode = Node(tag: "div", attributes: ["class": "box"])
+        let anonSheet = StyleSheet(
+            """
+            .box {
+              @layer { color: green; }
+              @layer { color: red; color: revert-layer; }
+            }
+            """,
+            viewportWidth: 320
+        )
+        #expect(anonSheet.style(for: anonNode)["color"] == "green")
+
+        // @layer statements are invalid inside style rules (ignored),
+        // while valid @layer block rules still apply in declaration order.
+        let stmtSheet = StyleSheet(
+            """
+            .box {
+              @layer high, low;
+              @layer low { color: blue; }
+              @layer high { color: red; }
+            }
+            """,
+            viewportWidth: 320
+        )
+        #expect(stmtSheet.style(for: anonNode)["color"] == "red")
+
+        // Per CSS Cascade 5 §6.4.3, layer declarations inside a non-matching @media block
+        // do NOT establish layer order; resizing to match @media flips layer order.
+        let mediaSource = """
+            @media (min-width: 9999px) {
+              @layer high, low;
+              @layer high { .box { color: yellow; } }
+            }
+            @layer low { .box { color: blue; } }
+            @layer high { .box { color: red; } }
+            """
+        let directMedia = StyleSheet(mediaSource, viewportWidth: 320)
+        #expect(directMedia.style(for: anonNode)["color"] == "red")
+        #expect(directMedia.mediaChanges(at: 10000))
+        let directWide = directMedia.resized(to: 10000)
+        #expect(directWide.style(for: anonNode)["color"] == "blue")
+
+        let parsed = StyleSheet.parseAuthorSheet(mediaSource, viewportWidth: 320)
+        let resolvedMedia = StyleSheet(
+            authorSheets: [parsed],
+            userAgent: "",
+            viewportWidth: 320
+        )
+        #expect(resolvedMedia.style(for: anonNode)["color"] == "red")
+        #expect(resolvedMedia.mediaChanges(at: 10000))
+        let resolvedWide = resolvedMedia.resized(to: 10000)
+        #expect(resolvedWide.style(for: anonNode)["color"] == "blue")
+
+        // Nested @media inside a style rule containing @layer also defers layer ordering.
+        let nestedMediaSheet = StyleSheet(
+            """
+            .box {
+              @media (min-width: 9999px) {
+                @layer first { color: yellow; }
+              }
+              @layer second { color: blue; }
+              @layer first { color: red; }
+            }
+            """,
+            viewportWidth: 320
+        )
+        #expect(nestedMediaSheet.style(for: anonNode)["color"] == "red")
+        #expect(nestedMediaSheet.mediaChanges(at: 10000))
+        #expect(nestedMediaSheet.resized(to: 10000).style(for: anonNode)["color"] == "blue")
+    }
 }
 
 @Test func zeroWeightAndScopeOfWhere() {
