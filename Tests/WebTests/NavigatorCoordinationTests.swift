@@ -734,6 +734,10 @@ private final class CoordinationStubProtocol: URLProtocol, @unchecked Sendable {
 
     @Test func originPrivateFileAccessSharesWorkerWritesWithTheWindow() async throws {
         let origin = uniqueOrigin(prefix: "origin-private-worker")
+        let originString = String(origin.absoluteString.dropLast())
+        // Free disk space can grow between the estimate and the oversized writes.
+        ScriptStorageManager.setQuotaOverride(4096, forOrigin: originString)
+        defer { ScriptStorageManager.setQuotaOverride(nil, forOrigin: originString) }
         let session = CoordinationStubProtocol.makeSession()
         CoordinationStubProtocol.register(
             "\(origin)opfs-worker.js",
