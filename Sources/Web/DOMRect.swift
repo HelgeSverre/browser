@@ -351,9 +351,18 @@ extension ScriptBridge {
                 guard let self else { return .undefined }
                 let node = try wrappedElement(from: receiver)
                 let (targetDocument, geometry) = geometryOwner(for: node)
-                let frames =
-                    node.root(composed: true) === targetDocument
-                    ? geometry?.box(for: node)?.rects ?? [] : []
+                let frames: [CGRect]
+                if node.root(composed: true) === targetDocument {
+                    if let box = geometry?.box(for: node) {
+                        frames = box.rects
+                    } else if node.namespace == .svg {
+                        frames = geometry?.svgRects(for: node) ?? []
+                    } else {
+                        frames = []
+                    }
+                } else {
+                    frames = []
+                }
                 if method == "getClientRects" { return rectangles.snapshot(frames) }
                 let bounds = frames.reduce(CGRect.null) { $1.isEmpty ? $0 : $0.union($1) }
                 return rectangles.rectangle(bounds.isNull ? frames.first ?? .zero : bounds)

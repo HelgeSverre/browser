@@ -540,6 +540,18 @@ final class ClientGeometry {
         return boxes?[ObjectIdentifier(node)]
     }
 
+    func svgRects(for node: Node) -> [CGRect] {
+        guard node.namespace == .svg,
+            let outermost = node.elementAncestors.prefix(while: { $0.namespace == .svg })
+                .last(where: { $0.tag == "svg" }),
+            outermost !== node,
+            let layout = currentLayout(reader: "svgRects"),
+            let svgBox = box(for: outermost, reader: "svgRects"),
+            let svgTransform = svgBox.svgTransform
+        else { return [] }
+        return layout.svgClientRects(of: node, contentTransform: svgTransform)
+    }
+
     func elementDidScroll(_ node: Node) {
         if !isSteppingSmoothScroll {
             elementSmoothScrolls.removeValue(forKey: ObjectIdentifier(node))
@@ -669,6 +681,17 @@ final class ClientGeometry {
         var seen = Set<ObjectIdentifier>()
         for region in regions.reversed() where region.contains(point) {
             guard let node = nodesByID[region.nodeID] else { continue }
+            if node.namespace == .svg, node.tag == "svg",
+                let svgTransform = box(for: node, reader: "elementFromPoint")?.svgTransform,
+                let layout = currentLayout(reader: "elementFromPoint")
+            {
+                for hit in layout.svgHitTargets(at: point, outermost: node, contentTransform: svgTransform) {
+                    let target = hit.retargeted(against: scope)
+                    if seen.insert(ObjectIdentifier(target)).inserted {
+                        result.append(target)
+                    }
+                }
+            }
             let target = node.retargeted(against: scope)
             if seen.insert(ObjectIdentifier(target)).inserted {
                 result.append(target)
