@@ -34,6 +34,25 @@ struct FileConflictPrompt: Sendable {
     let incoming: FileListing.Entry?
     let existing: FileListing.Entry
     let remainingCount: Int
+    let allowsReplace: Bool
+
+    init(
+        verb: String,
+        itemName: String,
+        destinationName: String,
+        incoming: FileListing.Entry?,
+        existing: FileListing.Entry,
+        remainingCount: Int,
+        allowsReplace: Bool = true
+    ) {
+        self.verb = verb
+        self.itemName = itemName
+        self.destinationName = destinationName
+        self.incoming = incoming
+        self.existing = existing
+        self.remainingCount = remainingCount
+        self.allowsReplace = allowsReplace
+    }
 }
 
 /// Notification shown inline in the folder view after a change or refusal.

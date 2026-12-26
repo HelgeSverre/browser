@@ -268,6 +268,157 @@ struct SFTPClientTests {
         #expect(server.files["/home/safe/keep.txt"] == Data("keep".utf8))
         #expect(!server.directories.contains("/home/tree"))
     }
+
+    @Test func sftpTransfersUploadDownloadFoldersAtomicTempResumeAndMtime() async throws {
+        let localRoot = FileManager.default.temporaryDirectory
+            .appending(path: "sftp-xfer-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: localRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: localRoot) }
+
+        let uploadDir = localRoot.appending(path: "bundle", directoryHint: .isDirectory)
+        let nestedDir = uploadDir.appending(path: "nested", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: nestedDir, withIntermediateDirectories: true)
+        let expectedDate = Date(timeIntervalSince1970: 1_700_000_123)
+        let topBytes = Data((0..<70_000).map { UInt8(truncatingIfNeeded: $0 * 3 + 1) })
+        let nestedBytes = Data("nested-sftp-payload".utf8)
+        let topFile = uploadDir.appending(path: "data.bin")
+        let nestedFile = nestedDir.appending(path: "note.txt")
+        try topBytes.write(to: topFile)
+        try nestedBytes.write(to: nestedFile)
+        try FileManager.default.setAttributes([.modificationDate: expectedDate], ofItemAtPath: topFile.path)
+        try FileManager.default.setAttributes(
+            [.modificationDate: expectedDate],
+            ofItemAtPath: nestedFile.path
+        )
+
+        let serverStore = SSHServer(
+            login: Self.login,
+            file: Data(),
+            extensions: ["posix-rename@openssh.com": "1"],
+            initialFiles: ["/home/seed.txt": Data("seed".utf8)]
+        )
+        let pool = FileServerPool(connect: { _, _, _ in
+            SSHServer(
+                login: Self.login,
+                file: Data(),
+                extensions: ["posix-rename@openssh.com": "1"],
+                sharedStore: serverStore
+            )
+        })
+        let server = serverStore
+        let remoteFolder = try #require(FileServerAddress(URL(string: "sftp://example.test/home/")!))
+
+        // 1. Recursive folder upload succeeds byte-for-byte with atomic rename & mtime preserved.
+        let upState = await FileServerTransfers.upload(
+            localURLs: [uploadDir],
+            to: remoteFolder,
+            login: Self.login,
+            using: pool,
+            onState: { _ in }
+        )
+        guard case .completed = upState else {
+            Issue.record("Expected upload .completed, got \(upState)")
+            return
+        }
+        #expect(server.files["/home/bundle/data.bin"] == topBytes)
+        #expect(server.files["/home/bundle/nested/note.txt"] == nestedBytes)
+        #expect(server.modifiedTimes["/home/bundle/data.bin"] == expectedDate)
+        #expect(server.files.keys.allSatisfy { !$0.hasSuffix(".part") })
+        #expect(server.standardRenameCount == 2)
+
+        // 2. Recursive folder download brings everything back byte-for-byte with mtime preserved.
+        let dlDir = localRoot.appending(path: "downloaded", directoryHint: .isDirectory)
+        let remoteBundleURL = try #require(URL(string: "sftp://example.test/home/bundle/"))
+        let dlState = await FileServerTransfers.download(
+            remoteURLs: [remoteBundleURL],
+            to: dlDir,
+            login: Self.login,
+            using: pool,
+            onState: { _ in }
+        )
+        guard case .completed = dlState else {
+            Issue.record("Expected download .completed, got \(dlState)")
+            return
+        }
+        #expect(try Data(contentsOf: dlDir.appending(path: "bundle/data.bin")) == topBytes)
+        #expect(try Data(contentsOf: dlDir.appending(path: "bundle/nested/note.txt")) == nestedBytes)
+        let dlAttrs = try FileManager.default.attributesOfItem(
+            atPath: dlDir.appending(path: "bundle/data.bin").path
+        )
+        #expect(dlAttrs[.modificationDate] as? Date == expectedDate)
+
+        // 3. Failed mid-upload leaves NO partial file under the final name and cleans up temp.
+        let brokenFile = localRoot.appending(path: "broken.bin")
+        let brokenBytes = Data((0..<80_000).map { UInt8(truncatingIfNeeded: $0) })
+        try brokenBytes.write(to: brokenFile)
+        server.failWriteAfterOffset = 32_768
+        let failedUp = await FileServerTransfers.upload(
+            localURLs: [brokenFile],
+            to: remoteFolder,
+            login: Self.login,
+            using: pool,
+            onState: { _ in }
+        )
+        guard case .failed = failedUp else {
+            Issue.record("Expected .failed, got \(failedUp)")
+            return
+        }
+        #expect(server.files["/home/broken.bin"] == nil)
+        #expect(server.files.keys.allSatisfy { !$0.contains("broken.bin") })
+
+        // 4. SFTP resume download uses byte offset when partial size & modified time match,
+        //    and restarts from 0 when modified time mismatches.
+        let resumeDir = localRoot.appending(path: "resume", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: resumeDir, withIntermediateDirectories: true)
+        let resumeRemoteURL = try #require(URL(string: "sftp://example.test/home/bundle/data.bin"))
+        let partialPath = resumeDir.appending(path: ".data.bin.part")
+        let metaPath = resumeDir.appending(path: ".data.bin.part.meta")
+        try Data(topBytes.prefix(10_000)).write(to: partialPath)
+        let matchingMeta = PartialDownloadMetadata(
+            remoteURL: resumeRemoteURL.absoluteString,
+            totalSize: Int64(topBytes.count),
+            modifiedEpoch: Int64(expectedDate.timeIntervalSince1970)
+        )
+        try JSONEncoder().encode(matchingMeta).write(to: metaPath)
+        server.readOffsets.removeAll()
+        let resumed = await FileServerTransfers.download(
+            remoteURLs: [resumeRemoteURL],
+            to: resumeDir,
+            login: Self.login,
+            using: pool,
+            onState: { _ in }
+        )
+        guard case .completed = resumed else {
+            Issue.record("Expected resumed download .completed, got \(resumed)")
+            return
+        }
+        #expect(server.readOffsets.first == 10_000)
+        #expect(try Data(contentsOf: resumeDir.appending(path: "data.bin")) == topBytes)
+
+        // Mismatched mtime restarts from byte 0.
+        try? FileManager.default.removeItem(at: resumeDir.appending(path: "data.bin"))
+        try Data(topBytes.prefix(10_000)).write(to: partialPath)
+        let staleMeta = PartialDownloadMetadata(
+            remoteURL: resumeRemoteURL.absoluteString,
+            totalSize: Int64(topBytes.count),
+            modifiedEpoch: Int64(expectedDate.timeIntervalSince1970) - 60
+        )
+        try JSONEncoder().encode(staleMeta).write(to: metaPath)
+        server.readOffsets.removeAll()
+        let restarted = await FileServerTransfers.download(
+            remoteURLs: [resumeRemoteURL],
+            to: resumeDir,
+            login: Self.login,
+            using: pool,
+            onState: { _ in }
+        )
+        guard case .completed = restarted else {
+            Issue.record("Expected restarted download .completed, got \(restarted)")
+            return
+        }
+        #expect(server.readOffsets.first == 0)
+        #expect(try Data(contentsOf: resumeDir.appending(path: "data.bin")) == topBytes)
+    }
 }
 
 private final class Counter: @unchecked Sendable {
@@ -306,16 +457,67 @@ private final class SSHPoolHarness: @unchecked Sendable {
 private final class SSHServer: ByteStream, @unchecked Sendable {
     private static let version = "SSH-2.0-Test"
 
+    private final class BackingStore: @unchecked Sendable {
+        var files: [String: Data] = [:]
+        var directories: Set<String> = ["/home"]
+        var symlinks: [String: String] = [:]
+        var modes: [String: UInt16] = [:]
+        var modifiedTimes: [String: Date] = [:]
+        var posixRenameCount = 0
+        var standardRenameCount = 0
+        var copyDataCount = 0
+        var readOffsets: [UInt64] = []
+        var failWriteAfterOffset: UInt64?
+        var refuseRenameMessage: String?
+    }
+
+    private let store: BackingStore
     private(set) var keyExchanges = 0
     private(set) var closedHandles: [Data] = []
-    private(set) var files: [String: Data] = [:]
-    private(set) var directories: Set<String> = ["/home"]
-    private(set) var symlinks: [String: String] = [:]
-    private(set) var modes: [String: UInt16] = [:]
-    private(set) var posixRenameCount = 0
-    private(set) var standardRenameCount = 0
-    private(set) var copyDataCount = 0
-    var refuseRenameMessage: String?
+    var files: [String: Data] {
+        get { store.files }
+        set { store.files = newValue }
+    }
+    var directories: Set<String> {
+        get { store.directories }
+        set { store.directories = newValue }
+    }
+    var symlinks: [String: String] {
+        get { store.symlinks }
+        set { store.symlinks = newValue }
+    }
+    var modes: [String: UInt16] {
+        get { store.modes }
+        set { store.modes = newValue }
+    }
+    var modifiedTimes: [String: Date] {
+        get { store.modifiedTimes }
+        set { store.modifiedTimes = newValue }
+    }
+    var posixRenameCount: Int {
+        get { store.posixRenameCount }
+        set { store.posixRenameCount = newValue }
+    }
+    var standardRenameCount: Int {
+        get { store.standardRenameCount }
+        set { store.standardRenameCount = newValue }
+    }
+    var copyDataCount: Int {
+        get { store.copyDataCount }
+        set { store.copyDataCount = newValue }
+    }
+    var readOffsets: [UInt64] {
+        get { store.readOffsets }
+        set { store.readOffsets = newValue }
+    }
+    var failWriteAfterOffset: UInt64? {
+        get { store.failWriteAfterOffset }
+        set { store.failWriteAfterOffset = newValue }
+    }
+    var refuseRenameMessage: String? {
+        get { store.refuseRenameMessage }
+        set { store.refuseRenameMessage = newValue }
+    }
     var failNextReadDir: (UInt32, String)?
     private let login: ServerLogin
     private let method: String
@@ -352,8 +554,10 @@ private final class SSHServer: ByteStream, @unchecked Sendable {
         acceptAnyLogin: Bool = false,
         dropOnNextStat: Bool = false,
         initialFiles: [String: Data]? = nil,
-        initialSymlinks: [String: String] = [:]
+        initialSymlinks: [String: String] = [:],
+        sharedStore: SSHServer? = nil
     ) {
+        self.store = sharedStore?.store ?? BackingStore()
         self.login = login
         self.method = method
         self.file = file
@@ -361,7 +565,7 @@ private final class SSHServer: ByteStream, @unchecked Sendable {
         self.availableSpace = availableSpace
         self.acceptAnyLogin = acceptAnyLogin
         self.dropOnNextStat = dropOnNextStat
-        if let initialFiles {
+        if sharedStore == nil, let initialFiles {
             self.files = initialFiles
             for path in initialFiles.keys {
                 let parts = path.split(separator: "/")
@@ -372,13 +576,15 @@ private final class SSHServer: ByteStream, @unchecked Sendable {
                 }
             }
         }
-        self.symlinks = initialSymlinks
-        for path in initialSymlinks.keys {
-            let parts = path.split(separator: "/")
-            var prefix = ""
-            for part in parts.dropLast() {
-                prefix += "/\(part)"
-                directories.insert(prefix)
+        if sharedStore == nil {
+            self.symlinks = initialSymlinks
+            for path in initialSymlinks.keys {
+                let parts = path.split(separator: "/")
+                var prefix = ""
+                for part in parts.dropLast() {
+                    prefix += "/\(part)"
+                    directories.insert(prefix)
+                }
             }
         }
     }
@@ -580,7 +786,8 @@ private final class SSHServer: ByteStream, @unchecked Sendable {
             _ writer: inout SSHWriter,
             kind: FileListing.Entry.Kind,
             size: Int64,
-            mode: UInt16? = nil
+            mode: UInt16? = nil,
+            modified: Date? = nil
         ) {
             let perms: UInt32 =
                 switch kind {
@@ -588,13 +795,16 @@ private final class SSHServer: ByteStream, @unchecked Sendable {
                 case .link: 0o120000 | UInt32(mode ?? 0o777)
                 default: 0o100000 | UInt32(mode ?? 0o644)
                 }
+            let epoch = UInt32(
+                clamping: Int64((modified ?? Date(timeIntervalSince1970: 60)).timeIntervalSince1970)
+            )
             writer.uint32(1 | 2 | 4 | 8)
             writer.uint64(kind == .directory ? 0 : UInt64(max(0, size)))
             writer.uint32(501)
             writer.uint32(20)
             writer.uint32(perms)
-            writer.uint32(60)
-            writer.uint32(60)
+            writer.uint32(epoch)
+            writer.uint32(epoch)
         }
         func trim(_ raw: String) -> String {
             var s = raw
@@ -631,11 +841,25 @@ private final class SSHServer: ByteStream, @unchecked Sendable {
                 }
                 if let data = files[path] {
                     return try reply(105) {
-                        attributes(&$0, kind: .file, size: Int64(data.count), mode: modes[path])
+                        attributes(
+                            &$0,
+                            kind: .file,
+                            size: Int64(data.count),
+                            mode: modes[path],
+                            modified: modifiedTimes[path]
+                        )
                     }
                 }
                 if directories.contains(path) {
-                    return try reply(105) { attributes(&$0, kind: .directory, size: 0, mode: modes[path]) }
+                    return try reply(105) {
+                        attributes(
+                            &$0,
+                            kind: .directory,
+                            size: 0,
+                            mode: modes[path],
+                            modified: modifiedTimes[path]
+                        )
+                    }
                 }
                 return try fail(2, "Not here")
             }
@@ -650,9 +874,19 @@ private final class SSHServer: ByteStream, @unchecked Sendable {
         case 9:  // SSH_FXP_SETSTAT
             let path = trim(try request.text())
             let flags = try request.uint32()
+            if flags & 0x1 != 0 { _ = try request.uint64() }
+            if flags & 0x2 != 0 {
+                _ = try request.uint32()
+                _ = try request.uint32()
+            }
             if flags & 0x4 != 0 {
                 let perms = try request.uint32()
                 modes[path] = UInt16(perms & 0o7777)
+            }
+            if flags & 0x8 != 0 {
+                _ = try request.uint32()  // atime
+                let mtime = try request.uint32()
+                modifiedTimes[path] = Date(timeIntervalSince1970: Double(mtime))
             }
             try fail(0, "OK")
         case 13:  // SSH_FXP_REMOVE
@@ -697,6 +931,7 @@ private final class SSHServer: ByteStream, @unchecked Sendable {
             if files[dest] != nil || directories.contains(dest) { return try fail(4, "Exists") }
             if let data = files.removeValue(forKey: source) {
                 files[dest] = data
+                if let mt = modifiedTimes.removeValue(forKey: source) { modifiedTimes[dest] = mt }
                 try fail(0, "OK")
             } else {
                 try fail(2, "No such file")
@@ -717,8 +952,13 @@ private final class SSHServer: ByteStream, @unchecked Sendable {
             handleSequence += 1
             let handle = Data("file-\(handleSequence)".utf8)
             let isWrite = (flags & 0x2) != 0
+            let isTrunc = (flags & 0x10) != 0
             openFileHandles[handle] = (path: path, isWrite: isWrite)
-            if isWrite, files[path] == nil { files[path] = Data() }
+            if isWrite {
+                if isTrunc || files[path] == nil {
+                    files[path] = Data()
+                }
+            }
             try reply(102) { $0.string(handle) }
             if !hasCustomTree() { offerKeys() }
         case 11:
@@ -768,9 +1008,16 @@ private final class SSHServer: ByteStream, @unchecked Sendable {
                 try reply(104) { writer in
                     writer.uint32(UInt32(listed.count))
                     for item in listed {
+                        let itemPath = prefix + item.0
                         writer.string(item.0)
                         writer.string("")
-                        attributes(&writer, kind: item.1, size: item.2, mode: item.3)
+                        attributes(
+                            &writer,
+                            kind: item.1,
+                            size: item.2,
+                            mode: item.3,
+                            modified: modifiedTimes[itemPath]
+                        )
                     }
                 }
             } else {
@@ -788,13 +1035,46 @@ private final class SSHServer: ByteStream, @unchecked Sendable {
                 }
             }
         case 5:
-            _ = try request.string()
-            let start = Int(try request.uint64())
+            let handle = try request.string()
+            let startU64 = try request.uint64()
+            readOffsets.append(startU64)
+            let start = Int(startU64)
             let count = Int(try request.uint32())
-            guard start < file.count else { return try fail(1, "End") }
+            let sourceData: Data =
+                if hasCustomTree(), let info = openFileHandles[handle], let stored = files[info.path] {
+                    stored
+                } else {
+                    file
+                }
+            guard start < sourceData.count else { return try fail(1, "End") }
             // A server may send less than was asked for.
-            let part = file.dropFirst(start).prefix(min(count, 30_000))
+            let part = sourceData.dropFirst(start).prefix(min(count, 30_000))
             try reply(103) { $0.string(part) }
+        case 6:  // SSH_FXP_WRITE
+            let handle = try request.string()
+            let offsetU64 = try request.uint64()
+            let data = try request.string()
+            guard let info = openFileHandles[handle], info.isWrite else {
+                return try fail(4, "Bad handle")
+            }
+            if let limit = failWriteAfterOffset, offsetU64 >= limit {
+                failWriteAfterOffset = nil
+                return try fail(4, "Simulated write break")
+            }
+            var existing = files[info.path] ?? Data()
+            let offset = Int(offsetU64)
+            if offset > existing.count {
+                existing.append(Data(count: offset - existing.count))
+            }
+            let endOffset = offset + data.count
+            if endOffset > existing.count {
+                existing.replaceSubrange(offset..<existing.count, with: data.prefix(existing.count - offset))
+                existing.append(data.dropFirst(existing.count - offset))
+            } else {
+                existing.replaceSubrange(offset..<endOffset, with: data)
+            }
+            files[info.path] = existing
+            try fail(0, "OK")
         case 200:
             let name = try request.text()
             switch name {

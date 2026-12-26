@@ -71,6 +71,7 @@ final class FileConflictOverlayView: KitView {
         card.addSubview(skipButton)
 
         replaceButton.setAccessibilityIdentifier("file-conflict-replace")
+        replaceButton.isHidden = !prompt.allowsReplace
         replaceButton.onPress = { [weak self] in
             guard let self else { return }
             self.onDecision?(.replace(applyToAll: self.applyAllCheckbox.isChecked))
@@ -95,6 +96,7 @@ final class FileConflictOverlayView: KitView {
             case "Copy": "Copying"
             case "Rename": "Renaming"
             case "Upload": "Uploading"
+            case "Download": "Downloading"
             case "New folder": "Creating"
             default: "Moving"
             }

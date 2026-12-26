@@ -28,6 +28,8 @@ public struct ListRow {
     public var showsDisclosure: Bool
     /// Additional context for assistive technology, such as a bookmark's destination.
     public var help: String?
+    /// Optional completion fraction in `0...1` drawn as a slim progress bar along the bottom of the row.
+    public var progress: Double?
     public var isEnabled: Bool
 
     public init(
@@ -42,6 +44,7 @@ public struct ListRow {
         isEnabled: Bool = true,
         indentation: Int = 0,
         help: String? = nil,
+        progress: Double? = nil,
         identifier: String? = nil
     ) {
         self.id = id
@@ -55,6 +58,7 @@ public struct ListRow {
         self.check = check
         self.showsDisclosure = showsDisclosure
         self.help = help
+        self.progress = progress
         self.isEnabled = isEnabled
     }
 }
@@ -634,6 +638,8 @@ public final class ListPanel: InteractiveView {
         private let detail = Label(style: ListPanelStyle.detailText)
         private let trailing: Label
         private let disclosure = IconView(.chevronRight, side: ListPanelStyle.disclosure)
+        private let progressTrack = CALayer()
+        private let progressFill = CALayer()
 
         init(_ row: ListRow, layout: RowLayout, isMenuItem: Bool) {
             self.row = row
@@ -657,6 +663,12 @@ public final class ListPanel: InteractiveView {
                 label.setAccessibilityElement(false)
             }
             for view in [check, slot, title, detail, trailing, disclosure] { addSubview(view) }
+            progressTrack.cornerRadius = 1.5
+            progressFill.cornerRadius = 1.5
+            progressTrack.isHidden = row.progress == nil
+            progressFill.isHidden = row.progress == nil
+            layer?.addSublayer(progressTrack)
+            progressTrack.addSublayer(progressFill)
         }
 
         @available(*, unavailable)
@@ -725,6 +737,19 @@ public final class ListPanel: InteractiveView {
                 let start = x + titleWidth + gap
                 detail.place(textX: start, width: end - start, parentHeight: bounds.height)
             }
+            if let fraction = row.progress {
+                let trackX = ListPanelStyle.padding
+                let trackW = max(0, bounds.width - ListPanelStyle.padding * 2)
+                let clamped = CGFloat(min(1, max(0, fraction)))
+                let trackY: CGFloat = isFlipped ? bounds.height - 4 : 1
+                progressTrack.isHidden = false
+                progressFill.isHidden = false
+                progressTrack.frame = CGRect(x: trackX, y: trackY, width: trackW, height: 3)
+                progressFill.frame = CGRect(x: 0, y: 0, width: trackW * clamped, height: 3)
+            } else {
+                progressTrack.isHidden = true
+                progressFill.isHidden = true
+            }
         }
 
         func apply(_ appearance: ListRowAppearance) {
@@ -736,6 +761,9 @@ public final class ListPanel: InteractiveView {
             disclosure.ink = appearance.ink
             detail.ink = appearance.secondary
             trailing.ink = appearance.secondary
+            let palette = interfaceTheme.palette
+            progressTrack.backgroundColor = palette.track.cgColor
+            progressFill.backgroundColor = palette.accent.cgColor
         }
 
         override func isAccessibilityElement() -> Bool { true }

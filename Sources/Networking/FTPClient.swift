@@ -123,6 +123,134 @@ final class FTPClient: FileServerClient, @unchecked Sendable {
         return .directory(path: path.asDirectory, listing)
     }
 
+    func openForRead(at path: Data, offset: UInt64) async throws -> Int64? {
+        try Self.validateCommandPath(path)
+        if path.first != UInt8(ascii: "/") { try await returnToLoginDirectory() }
+        let size = try await send("SIZE", path)
+        try await openDataConnection()
+        if offset > 0 {
+            guard capabilities.supportsResume else {
+                closeDataConnection()
+                throw URLError(.unsupportedURL, saying: "This server does not support resuming transfers.")
+            }
+            let rest: FTPReply
+            do {
+                rest = try await send("REST \(offset)")
+            } catch {
+                closeDataConnection()
+                markUnusable()
+                throw error
+            }
+            guard (300..<400).contains(rest.code) else {
+                closeDataConnection()
+                throw rest.error
+            }
+        }
+        let reply: FTPReply
+        do {
+            reply = try await send("RETR", path)
+        } catch {
+            closeDataConnection()
+            markUnusable()
+            throw error
+        }
+        if (100..<200).contains(reply.code) {
+            openTransfer.withLock { $0 = true }
+            return size.code == 213 ? Int64(size.text.trimmingCharacters(in: .whitespaces)) : nil
+        }
+        closeDataConnection()
+        throw reply.error
+    }
+
+    func writeFile(
+        at path: Data,
+        offset: UInt64,
+        source: @Sendable () async throws -> Data?
+    ) async throws {
+        try Self.validateCommandPath(path)
+        if path.first != UInt8(ascii: "/") { try await returnToLoginDirectory() }
+        try await openDataConnection()
+        if offset > 0 {
+            guard capabilities.supportsResume else {
+                closeDataConnection()
+                throw URLError(.unsupportedURL, saying: "This server does not support resuming transfers.")
+            }
+            let rest: FTPReply
+            do {
+                rest = try await send("REST \(offset)")
+            } catch {
+                closeDataConnection()
+                markUnusable()
+                throw error
+            }
+            guard (300..<400).contains(rest.code) else {
+                closeDataConnection()
+                throw rest.error
+            }
+        }
+        let reply: FTPReply
+        do {
+            reply = try await send("STOR", path)
+        } catch {
+            closeDataConnection()
+            markUnusable()
+            throw error
+        }
+        guard (100..<200).contains(reply.code) else {
+            closeDataConnection()
+            throw reply.error
+        }
+        openTransfer.withLock { $0 = true }
+        defer {
+            if openTransfer.withLock({ $0 }) {
+                closeDataConnection()
+                markUnusable()
+                openTransfer.withLock { $0 = false }
+            }
+        }
+        guard let data = currentDataStream() else {
+            throw URLError(.networkConnectionLost)
+        }
+        while let chunk = try await source() {
+            try Task.checkCancellation()
+            if !chunk.isEmpty {
+                try await data.write(chunk)
+            }
+        }
+        closeDataConnection()
+        let done = try await finalReply()
+        openTransfer.withLock { $0 = false }
+        guard done.isPositive else { throw done.error }
+    }
+
+    func setModifiedTime(_ date: Date, at path: Data) async throws {
+        try Self.validateCommandPath(path)
+        guard capabilities.supportsSetModifiedTime else {
+            throw URLError(.unsupportedURL, saying: "This server does not offer MFMT.")
+        }
+        if path.first != UInt8(ascii: "/") { try await returnToLoginDirectory() }
+        let stamp = Self.mfmtTimestamp(for: date)
+        let reply = try await send("MFMT \(stamp)", path)
+        guard reply.isPositive else { throw reply.error }
+    }
+
+    private static let mfmtCalendar = Calendar(identifier: .gregorian)
+
+    private static func mfmtTimestamp(for date: Date) -> String {
+        var calendar = mfmtCalendar
+        calendar.timeZone = .gmt
+        let parts = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
+        return String(
+            format: "%04d%02d%02d%02d%02d%02d",
+            parts.year ?? 1970,
+            parts.month ?? 1,
+            parts.day ?? 1,
+            parts.hour ?? 0,
+            parts.minute ?? 0,
+            parts.second ?? 0
+        )
+    }
+
     func read(_ deliver: (Data) throws -> Void) async throws {
         guard let data = currentDataStream() else {
             openTransfer.withLock { $0 = false }
