@@ -2301,6 +2301,32 @@ struct DeclarationTests {
         }
 
         for (input, expected) in [
+            ("none", "none"),
+            ("NONE", "none"),
+            ("all", "all"),
+            ("ALL", "all"),
+            ("--tip", "--tip"),
+            ("--a, --b", "--a, --b"),
+            ("--First,  --second", "--First, --second"),
+        ] {
+            #expect(StyleSheet.supports("anchor-scope: \(input)"), "anchor-scope: \(input)")
+            #expect(CSSParser.normalizedValue(input, for: "anchor-scope") == expected)
+        }
+        for invalid in [
+            "", "tip", "-tip", "--a --b", "none, --a", "all, --a", "--a, none", "--a, all",
+            "none all", "all none", "--a,", ", --a",
+        ] {
+            #expect(!StyleSheet.supports("anchor-scope: \(invalid)"), "anchor-scope: \(invalid)")
+        }
+        let defaultResolved = CSSResolvedStyle(
+            style: ComputedStyle(),
+            viewport: CGSize(width: 800, height: 600),
+            rootFontSize: { 16 },
+            box: nil
+        )
+        #expect(defaultResolved.value(for: "anchor-scope") == "none")
+
+        for (input, expected) in [
             ("auto", "auto"),
             ("normal", "normal"),
             ("AUTO", "auto"),

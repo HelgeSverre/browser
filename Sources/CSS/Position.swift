@@ -193,6 +193,53 @@ package enum CSSAnchorName {
     }
 }
 
+/// CSS Anchor Positioning 1 §2.3: `anchor-scope: none | all | <dashed-ident>#`.
+package enum CSSAnchorScope: Sendable, Equatable {
+    case none
+    case all
+    case names([String])
+
+    package static func parse(_ input: String) -> CSSAnchorScope? {
+        let trimmed = input.trimmingCSSWhitespace()
+        guard !trimmed.isEmpty else { return nil }
+        switch trimmed.asciiLowercased {
+        case "none":
+            return CSSAnchorScope.none
+        case "all":
+            return CSSAnchorScope.all
+        default:
+            let names = CSSAnchorName.parseList(trimmed)
+            return names.isEmpty ? nil : CSSAnchorScope.names(names)
+        }
+    }
+
+    package func scopes(_ name: String) -> Bool {
+        switch self {
+        case .none:
+            false
+        case .all:
+            true
+        case .names(let scoped):
+            scoped.contains(name)
+        }
+    }
+
+    package var serialized: String {
+        switch self {
+        case .none:
+            "none"
+        case .all:
+            "all"
+        case .names(let names):
+            names.joined(separator: ", ")
+        }
+    }
+
+    package static func normalized(_ input: String) -> String? {
+        parse(input)?.serialized
+    }
+}
+
 /// CSS Anchor Positioning 1 §2.2: `position-anchor: auto | normal | <dashed-ident>`.
 package enum CSSPositionAnchor {
     package static func normalized(_ input: String) -> String? {

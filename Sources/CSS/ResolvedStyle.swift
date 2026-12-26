@@ -744,7 +744,7 @@ extension CSSResolvedStyle {
         add(
             "none",
             """
-            animation-name anchor-name appearance backdrop-filter background-image border-bottom-style
+            animation-name anchor-name anchor-scope appearance backdrop-filter background-image border-bottom-style
             border-image-source border-left-style border-right-style border-top-style box-shadow clear
             clip-path column-rule-style column-span contain container-name counter-increment
             counter-reset counter-set d filter float font-size-adjust grid-template-areas
