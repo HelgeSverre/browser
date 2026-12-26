@@ -172,7 +172,9 @@ import Testing
             (name("opacity", "0"), "CSSUnitValue 0"),
             (name("width", "calc(1px + 2%)"), "CSSMathSum calc(1px + 2%)"),
             (name("width", "min(1px, 2%)"), "CSSMathMin min(1px, 2%)"),
-            (name("color", "red"), "CSSStyleValue red"),
+            (name("color", "red"), "CSSRGB rgb(100% 0% 0%)"),
+            (name("object-position", "10px 20%"), "CSSPositionValue 10px 20%"),
+            (name("border", "1px solid red"), "CSSStyleValue 1px solid red"),
             (name("background-image", "url(\"a.png\")"), "CSSImageValue url(\"a.png\")"),
             (name("transform", "scale(2)"), "CSSTransformValue scale(2)"),
             (name("width", "var(--a)"), "CSSUnparsedValue var(--a)"),
@@ -304,6 +306,122 @@ import Testing
                 </style><section><p><b></b></p></section>
                 """,
             setup: "const p = document.querySelector('p'), map = p.computedStyleMap();"
+        )
+    }
+
+    @Test func positionValueConstructsMutatesReifiesAndAppliesToStyleMap() async throws {
+        try await check(
+            [
+                ("pos instanceof CSSPositionValue && pos instanceof CSSStyleValue", "true"),
+                ("pos.x === x && pos.y === y", "true"),
+                ("pos.toString()", "10px 20%"),
+                ("(pos.x = CSS.percent(50), pos.y = CSS.px(8), pos.toString())", "50% 8px"),
+                ("new CSSPositionValue(10, CSS.px(5))", "TypeError"),
+                ("new CSSPositionValue(CSS.deg(10), CSS.px(5))", "TypeError"),
+                ("(pos.x = CSS.s(1))", "TypeError"),
+                ("CSSStyleValue.parse('object-position', 'center').toString()", "50% 50%"),
+                ("CSSStyleValue.parse('object-position', 'left bottom').toString()", "0% 100%"),
+                (
+                    "CSSStyleValue.parse('object-position', 'right 10px bottom 20px').x.toString()",
+                    "calc(100% - 10px)"
+                ),
+                (
+                    "CSSStyleValue.parse('background-position', 'center bottom 20px').toString()",
+                    "50% calc(100% - 20px)"
+                ),
+                (
+                    "CSSStyleValue.parse('background-position', 'right 15px top').toString()",
+                    "calc(100% - 15px) 0%"
+                ),
+                ("CSSStyleValue.parse('background-position', '12px 34px').y.toString()", "34px"),
+                (
+                    "(map.set('object-position', new CSSPositionValue(CSS.px(12), CSS.percent(25))), map.get('object-position').toString())",
+                    "12px 25%"
+                ),
+                ("map.set('width', new CSSPositionValue(CSS.px(1), CSS.px(2)))", "TypeError"),
+            ],
+            body: "<div id='box'></div>",
+            setup: """
+                const x = CSS.px(10), y = CSS.percent(20);
+                const pos = new CSSPositionValue(x, y);
+                const map = document.getElementById('box').attributeStyleMap;
+                """
+        )
+    }
+
+    @Test func colorValuesConstructMutateSerializeParseConvertAndIntegrateWithStyleMap() async throws {
+        try await check(
+            [
+                // Hierarchy and abstract base class
+                ("new CSSColorValue()", "TypeError"),
+                (
+                    "rgb instanceof CSSRGB && rgb instanceof CSSColorValue && rgb instanceof CSSStyleValue",
+                    "true"
+                ),
+                ("rgb.r.value + ',' + rgb.g.value + ',' + rgb.b.value + ',' + rgb.alpha.value", "1,0,0,1"),
+                ("rgb.toString()", "rgb(100% 0% 0%)"),
+                ("(rgb.g = 0.5, rgb.alpha = 0.25, rgb.toString())", "rgb(100% 50% 0% / 0.25)"),
+                ("(rgb.r = 'none', rgb.toString())", "rgb(none 50% 0% / 0.25)"),
+                ("(rgb.r = CSS.px(5))", "TypeError"),
+
+                // All 7 subclasses
+                (
+                    "new CSSHSL(CSS.deg(120), CSS.percent(100), CSS.percent(50)).toString()",
+                    "hsl(120deg 100% 50%)"
+                ),
+                (
+                    "new CSSHWB(120, CSS.percent(10), CSS.percent(20), 0.5).toString()",
+                    "hwb(120deg 10% 20% / 0.5)"
+                ),
+                ("new CSSLab(50, 20, -30).toString()", "lab(50 20 -30)"),
+                ("new CSSLCH(50, 40, CSS.deg(120)).toString()", "lch(50 40 120deg)"),
+                ("new CSSOKLab(0.6, 0.1, -0.1, 0.8).toString()", "oklab(0.6 0.1 -0.1 / 0.8)"),
+                ("new CSSOKLCH(0.6, 0.15, 180).toString()", "oklch(0.6 0.15 180deg)"),
+                ("new CSSHSL(CSS.px(10), 50, 50)", "TypeError"),
+                ("new CSSLab(50, CSS.deg(10), 0)", "TypeError"),
+
+                // CSSColorValue.parse
+                ("CSSColorValue.parse('rgb(255, 0, 128)').constructor.name", "CSSRGB"),
+                ("CSSColorValue.parse('#00ff00').g.value", "1"),
+                ("CSSColorValue.parse('hsl(240deg 100% 50%)').constructor.name", "CSSHSL"),
+                ("CSSColorValue.parse('hwb(120 10% 20%)').constructor.name", "CSSHWB"),
+                ("CSSColorValue.parse('lab(50% 20 -30)').constructor.name", "CSSLab"),
+                ("CSSColorValue.parse('lch(50% 40 120deg)').constructor.name", "CSSLCH"),
+                ("CSSColorValue.parse('oklab(0.5 0.1 -0.1)').constructor.name", "CSSOKLab"),
+                ("CSSColorValue.parse('oklch(0.6 0.15 180deg)').constructor.name", "CSSOKLCH"),
+                ("CSSColorValue.parse('currentcolor').constructor.name", "CSSKeywordValue"),
+                ("CSSColorValue.parse('not-a-color')", "SyntaxError"),
+
+                // .to(colorSpace) conversions and round-trips
+                (
+                    "approx(new CSSRGB(1, 0, 0).to('hsl').h.value, 0) && approx(new CSSRGB(1, 0, 0).to('hsl').s.value, 100) && approx(new CSSRGB(1, 0, 0).to('hsl').l.value, 50)",
+                    "true"
+                ),
+                ("approx(new CSSHSL(120, CSS.percent(100), CSS.percent(50)).to('rgb').g.value, 1)", "true"),
+                ("approx(new CSSHWB(240, CSS.percent(0), CSS.percent(0)).to('rgb').b.value, 1)", "true"),
+                (
+                    "(() => { const orig = new CSSLab(60, 25, -35, 0.75); const rt = orig.to('lch').to('oklab').to('oklch').to('lab'); return approx(rt.l.value, 60, 1e-2) && approx(rt.a.value, 25, 1e-2) && approx(rt.b.value, -35, 1e-2) && approx(rt.alpha.value, 0.75, 1e-6); })()",
+                    "true"
+                ),
+                ("new CSSRGB(0, 0, 1).to('unknown-space')", "TypeError"),
+
+                // CSSStyleValue.parse & StylePropertyMap integration
+                (
+                    "CSSStyleValue.parse('background-color', 'oklch(0.6 0.15 180deg)').constructor.name",
+                    "CSSOKLCH"
+                ),
+                (
+                    "(map.set('color', new CSSHSL(120, CSS.percent(100), CSS.percent(25))), map.get('color').constructor.name)",
+                    "CSSRGB"
+                ),
+                ("map.set('width', new CSSRGB(1, 0, 0))", "TypeError"),
+            ],
+            body: "<div id='swatch'></div>",
+            setup: """
+                const rgb = new CSSRGB(1, 0, 0);
+                const map = document.getElementById('swatch').attributeStyleMap;
+                const approx = (a, b, eps = 1e-3) => Math.abs(a - b) <= eps;
+                """
         )
     }
 }
