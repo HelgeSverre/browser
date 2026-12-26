@@ -261,6 +261,7 @@ struct ParsedStyleSheet: Sendable {
     var fontFaces: [FontFaceRule] = []
     var fontFeatureValues: [FontFeatureValuesRule] = []
     var counterStyles: [CounterStyleRule] = []
+    var positionTries: [PositionTryRule] = []
 
     static func += (lhs: inout ParsedStyleSheet, rhs: ParsedStyleSheet) {
         lhs.rules += rhs.rules
@@ -269,6 +270,7 @@ struct ParsedStyleSheet: Sendable {
         lhs.fontFaces += rhs.fontFaces
         lhs.fontFeatureValues += rhs.fontFeatureValues
         lhs.counterStyles += rhs.counterStyles
+        lhs.positionTries += rhs.positionTries
     }
 }
 
@@ -348,6 +350,9 @@ package struct ParsedAuthorStyleSheet: Sendable {
         }
         for i in result.counterStyles.indices {
             result.counterStyles[i].media = condition(result.counterStyles[i].media)
+        }
+        for i in result.positionTries.indices {
+            result.positionTries[i].media = condition(result.positionTries[i].media)
         }
         return result
     }

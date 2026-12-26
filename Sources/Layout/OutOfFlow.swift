@@ -30,7 +30,7 @@ extension Engine {
         let initial = CGRect(origin: .zero, size: viewport)
         let page = ContainingBlock(area: initial)
         let screen = ContainingBlock(area: initial, isViewport: true)
-        let anchors = AnchorRegistry.collect(from: root)
+        let anchors = AnchorRegistry.collect(from: root, positionTryRules: sheet.positionTryRules)
         var pending = [(root, root.frame, page, screen)]
         while let (box, frame, outerAbsolute, outerFixed) = pending.popLast() {
             let content = box.formattingContent(in: frame)
@@ -57,12 +57,12 @@ extension Engine {
                     let parentBox = topLayer ? root : box
                     let parentContent = topLayer ? initial : content
 
-                    func place(tactics: [AnchorRegistry.FlipTactic]) -> CGRect {
+                    func place(option: AnchorRegistry.TryOption) -> CGRect {
                         let anchorLayout = anchors?.resolve(
                             to: child,
                             in: pageArea,
                             containerDirection: containerDirection,
-                            tactics: tactics
+                            option: option
                         )
                         let effectivePageArea = anchorLayout?.area ?? pageArea
                         // Painting and hit testing still walk the original parent chain,
@@ -89,22 +89,24 @@ extension Engine {
                             && rect.maxY <= bounds.maxY + epsilon
                     }
 
-                    var placed = place(tactics: [])
-                    if anchors != nil, !fits(placed, in: pageArea) {
-                        let fallbacks = AnchorRegistry.parseTryFallbacks(child["position-try-fallbacks"])
-                        if !fallbacks.isEmpty {
-                            var matched = false
-                            for tactics in fallbacks {
-                                let candidate = place(tactics: tactics)
-                                if fits(candidate, in: pageArea) {
-                                    placed = candidate
-                                    matched = true
-                                    break
-                                }
+                    var placed = place(option: AnchorRegistry.TryOption())
+                    if let anchors, !fits(placed, in: pageArea) {
+                        let fallbacks = anchors.orderedTryFallbacks(
+                            for: child,
+                            in: pageArea,
+                            containerDirection: containerDirection
+                        )
+                        var matched = false
+                        for option in fallbacks {
+                            let candidate = place(option: option)
+                            if fits(candidate, in: pageArea) {
+                                placed = candidate
+                                matched = true
+                                break
                             }
-                            if !matched {
-                                placed = place(tactics: [])
-                            }
+                        }
+                        if !fallbacks.isEmpty, !matched {
+                            placed = place(option: AnchorRegistry.TryOption())
                         }
                     }
                     anchors?.updatePositioned(child, borderBox: placed)

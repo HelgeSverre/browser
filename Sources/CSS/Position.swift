@@ -773,3 +773,79 @@ package struct CSSPositionVisibility: OptionSet, Sendable, Equatable {
         return parts.joined(separator: " ")
     }
 }
+
+/// CSS Anchor Positioning 1 §4.1.1 `@position-try --name { <declaration-list> }`.
+///
+/// Only the descriptors in `allowedProperties` are kept. Declarations marked
+/// `!important` are invalid in this rule and ignored. Logical sizes and insets
+/// are stored as the physical longhands the cascade uses.
+package struct PositionTryRule: Sendable {
+    package let name: String
+    package let declarations: [String: String]
+    var media: MediaQuery?
+
+    /// The properties that a `@position-try` rule accepts, as physical longhands.
+    package static let allowedProperties: Set<String> = [
+        "top", "right", "bottom", "left",
+        "margin-top", "margin-right", "margin-bottom", "margin-left",
+        "width", "height", "min-width", "min-height", "max-width", "max-height",
+        "align-self", "justify-self", "position-anchor", "position-area",
+    ]
+
+    private static let logicalSizes = [
+        "inline-size": "width", "block-size": "height",
+        "min-inline-size": "min-width", "max-inline-size": "max-width",
+        "min-block-size": "min-height", "max-block-size": "max-height",
+    ]
+
+    package init(name: String, declarations: [String: String]) {
+        self.name = name
+        self.declarations = declarations
+        self.media = nil
+    }
+
+    func mediaMatches(_ width: Double, height: Double?) -> Bool {
+        media?.matches(width, height: height) ?? true
+    }
+
+    static func parse(prelude: String, body: Substring, media: MediaQuery?) -> PositionTryRule? {
+        let keyword = "@position-try"
+        guard prelude.asciiLowercased.hasPrefix(keyword) else { return nil }
+        let rest = prelude.dropFirst(keyword.count)
+        guard rest.first?.isWhitespace == true else { return nil }
+        let name = String(rest.trimmingCSSWhitespace())
+        guard CSSAnchorName.isDashedIdent(name) else { return nil }
+        var declarations: [String: String] = [:]
+        for declaration in CSSParser.declarations(String(body)) where !declaration.important {
+            let property = logicalSizes[declaration.name] ?? declaration.name
+            guard allowedProperties.contains(property) else { continue }
+            let value = declaration.value.trimmingCSSWhitespace()
+            guard !value.isEmpty, validates(value, for: property) else { continue }
+            declarations[property] = value
+        }
+        var rule = PositionTryRule(name: name, declarations: declarations)
+        rule.media = media
+        return rule
+    }
+
+    private static func validates(_ value: String, for property: String) -> Bool {
+        switch property {
+        case "position-area": CSSPositionArea.normalized(value) != nil
+        case "position-anchor": CSSPositionAnchor.normalized(value) != nil
+        default: true
+        }
+    }
+
+    /// The rules in effect for a viewport. A later rule replaces an earlier one with the same name.
+    package static func active(
+        _ rules: [PositionTryRule],
+        at width: Double,
+        height: Double?
+    ) -> [String: PositionTryRule] {
+        var byName: [String: PositionTryRule] = [:]
+        for rule in rules where rule.mediaMatches(width, height: height) {
+            byName[rule.name] = rule
+        }
+        return byName
+    }
+}

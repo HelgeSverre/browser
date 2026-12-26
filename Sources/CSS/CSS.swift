@@ -23,6 +23,9 @@ public struct StyleSheet: Sendable {
     package private(set) var fontFeatureValues: CSSFontFeatureValues
     private let counterStyleRules: [CounterStyleRule]
     package private(set) var counterStyles: [String: CounterStyle]
+    private let positionTryRuleList: [PositionTryRule]
+    /// The `@position-try` rules in effect for the viewport, by dashed name.
+    package private(set) var positionTryRules: [String: PositionTryRule]
     private var layerDeclarations: [LayerRegistry.Declaration] = []
     private var layerCount = 0
     private var layerRanks: [Int] = []
@@ -135,6 +138,7 @@ public struct StyleSheet: Sendable {
             height: height
         )
         updated.counterStyles = CounterStyleRule.active(counterStyleRules, at: width, height: height)
+        updated.positionTryRules = PositionTryRule.active(positionTryRuleList, at: width, height: height)
         return updated
     }
 
@@ -238,6 +242,12 @@ public struct StyleSheet: Sendable {
         )
         counterStyleRules = parsed.counterStyles
         counterStyles = CounterStyleRule.active(counterStyleRules, at: viewportWidth, height: viewportHeight)
+        positionTryRuleList = parsed.positionTries
+        positionTryRules = PositionTryRule.active(
+            positionTryRuleList,
+            at: viewportWidth,
+            height: viewportHeight
+        )
         layerDeclarations = layers.declarations
         layerCount = layers.entries.count
         layerRanks = LayerRegistry.activeRanks(
@@ -349,6 +359,12 @@ public struct StyleSheet: Sendable {
         )
         counterStyleRules = ua.counterStyles + author.counterStyles
         counterStyles = CounterStyleRule.active(counterStyleRules, at: viewportWidth, height: viewportHeight)
+        positionTryRuleList = ua.positionTries + author.positionTries
+        positionTryRules = PositionTryRule.active(
+            positionTryRuleList,
+            at: viewportWidth,
+            height: viewportHeight
+        )
         layerDeclarations = layers.declarations
         layerCount = layers.entries.count
         layerRanks = LayerRegistry.activeRanks(

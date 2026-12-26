@@ -449,6 +449,10 @@ final class CSSParser {
             let rule = CounterStyleRule.parse(prelude: prelude, body: body, media: media)
         {
             parsed.counterStyles.append(rule)
+        } else if keyword == "@posit",
+            let rule = PositionTryRule.parse(prelude: prelude, body: body, media: media)
+        {
+            parsed.positionTries.append(rule)
         } else if let rule = KeyframesRule(
             prelude,
             body: String(body),
