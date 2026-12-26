@@ -522,8 +522,14 @@ struct ScriptRTCRTPTests {
                   const pc = new RTCPeerConnection();
                   const audioTx = pc.addTransceiver("audio", { direction: "sendonly" });
                   const videoTx = pc.addTransceiver("video", { direction: "sendonly" });
+                  // Accessing sender.dtmf without holding a JS local reference must preserve wrapper identity and handlers.
+                  const handler = () => {};
+                  audioTx.sender.dtmf.ontonechange = handler;
+                  audioTx.sender.dtmf.marker = 42;
+                  const unretainedOk = audioTx.sender.dtmf.ontonechange === handler
+                    && audioTx.sender.dtmf.marker === 42;
                   const dtmf = audioTx.sender.dtmf;
-                  const sameInstance = audioTx.sender.dtmf === dtmf;
+                  const sameInstance = audioTx.sender.dtmf === dtmf && unretainedOk;
                   const videoNull = videoTx.sender.dtmf === null;
                   const nonConstructible = errName(() => new RTCDTMFSender()) === "TypeError";
                   const beforeNeg = !dtmf.canInsertDTMF

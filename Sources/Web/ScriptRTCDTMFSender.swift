@@ -7,7 +7,7 @@ final class ScriptRTCDTMFSender: ScriptEventTarget {
     let target = DOMEventTarget()
     let listeners: ScriptEventListeners
     weak var sender: ScriptRTCRtpSender?
-    weak var wrapperObject: JSObject?
+    var wrapperObject: JSObject?
     private weak var context: JSContext?
     private weak var events: EventInterfaces?
     private weak var timers: ScriptTimers?
