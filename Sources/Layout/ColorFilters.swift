@@ -44,6 +44,9 @@ package func filterOperations(
                 color = currentColor
             }
             operations.append(.dropShadow(offset: CGSize(width: dx, height: dy), blur: blur, color: color))
+        case .url:
+            // URL references require a document node; callers with DOM context resolve them separately.
+            return nil
         }
     }
     return operations

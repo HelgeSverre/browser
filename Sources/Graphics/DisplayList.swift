@@ -341,6 +341,178 @@ package struct TransformFrame: Sendable {
 
 package typealias TransformEffect = @Sendable (ContinuousClock.Instant) -> TransformFrame
 
+/// A resolved SVG `<filter>` primitive graph on a premultiplied sRGB surface.
+package struct SVGFilterGraph: Equatable, Sendable {
+    package enum Units: Equatable, Sendable {
+        case objectBoundingBox
+        case userSpaceOnUse
+    }
+
+    package enum CompositeOperator: Equatable, Sendable {
+        case over
+        case `in`
+        case out
+        case atop
+        case xor
+        case lighter
+        case arithmetic(k1: Float, k2: Float, k3: Float, k4: Float)
+    }
+
+    package enum Input: Equatable, Sendable {
+        case previous
+        case sourceGraphic
+        case sourceAlpha
+        case named(String)
+    }
+
+    /// Optional primitive subregion coordinates (`x`/`y`/`width`/`height`) in `primitiveUnits`.
+    /// Omitted components default to the filter effects region (Filter Effects 1 §9.2).
+    package struct Subregion: Equatable, Sendable {
+        package var x: Double?
+        package var y: Double?
+        package var width: Double?
+        package var height: Double?
+
+        package init(
+            x: Double? = nil,
+            y: Double? = nil,
+            width: Double? = nil,
+            height: Double? = nil
+        ) {
+            self.x = x
+            self.y = y
+            self.width = width
+            self.height = height
+        }
+    }
+
+    package enum Primitive: Equatable, Sendable {
+        case gaussianBlur(
+            input: Input,
+            stdDeviationX: Double,
+            stdDeviationY: Double,
+            subregion: Subregion?,
+            result: String?
+        )
+        /// 20 row-major coefficients (4x5 matrix) operating on unpremultiplied RGBA.
+        case colorMatrix(input: Input, matrix: [Float], subregion: Subregion?, result: String?)
+        case offset(input: Input, dx: Double, dy: Double, subregion: Subregion?, result: String?)
+        case dropShadow(
+            input: Input,
+            dx: Double,
+            dy: Double,
+            stdDeviationX: Double,
+            stdDeviationY: Double,
+            floodColor: Color,
+            subregion: Subregion?,
+            result: String?
+        )
+        case flood(color: Color, subregion: Subregion?, result: String?)
+        case blend(input1: Input, input2: Input, mode: BlendMode, subregion: Subregion?, result: String?)
+        case composite(
+            input1: Input,
+            input2: Input,
+            op: CompositeOperator,
+            subregion: Subregion?,
+            result: String?
+        )
+        case merge(inputs: [Input], subregion: Subregion?, result: String?)
+    }
+
+    package var regionUnits: Units
+    package var primitiveUnits: Units
+    /// Normalized fractions for `objectBoundingBox`, or CSS/user coordinates for `userSpaceOnUse`.
+    package var region: CGRect
+    /// Ordered primitives inside `<filter>`. An empty list produces transparent output (Filter Effects 1 §6).
+    package var primitives: [Primitive]
+
+    package init(
+        regionUnits: Units,
+        primitiveUnits: Units,
+        region: CGRect,
+        primitives: [Primitive]
+    ) {
+        self.regionUnits = regionUnits
+        self.primitiveUnits = primitiveUnits
+        self.region = region
+        self.primitives = primitives
+    }
+
+    /// Resolves the filter effects region in device/surface pixels.
+    package func resolvedRegion(for referenceBox: CGRect, userOrigin: CGPoint, scale: Double) -> CGRect {
+        Self.resolveRect(
+            region,
+            units: regionUnits,
+            referenceBox: referenceBox,
+            userOrigin: userOrigin,
+            scale: scale
+        )
+    }
+
+    package static func resolveRect(
+        _ rect: CGRect,
+        units: Units,
+        referenceBox: CGRect,
+        userOrigin: CGPoint,
+        scale: Double
+    ) -> CGRect {
+        switch units {
+        case .objectBoundingBox:
+            return CGRect(
+                x: referenceBox.minX + rect.minX * referenceBox.width,
+                y: referenceBox.minY + rect.minY * referenceBox.height,
+                width: rect.width * referenceBox.width,
+                height: rect.height * referenceBox.height
+            )
+        case .userSpaceOnUse:
+            return CGRect(
+                x: userOrigin.x + rect.minX * scale,
+                y: userOrigin.y + rect.minY * scale,
+                width: rect.width * scale,
+                height: rect.height * scale
+            )
+        }
+    }
+
+    /// Conservative input padding in device pixels needed by blurs, shadows, and offsets in this graph.
+    package func expandedInputBounds(for output: CGRect, referenceBox: CGRect, scale: Double) -> CGRect {
+        guard scale.isFinite, scale > 0, !output.isNull, !output.isEmpty else { return output }
+        let unitX = primitiveUnits == .objectBoundingBox ? max(0, referenceBox.width) : scale
+        let unitY = primitiveUnits == .objectBoundingBox ? max(0, referenceBox.height) : scale
+        let limit: Double = 1e7
+        var padX = 0.0
+        var padY = 0.0
+        for primitive in primitives {
+            switch primitive {
+            case .gaussianBlur(_, let sx, let sy, _, _):
+                padX += ceil(3 * min(max(0, sx), limit) * min(unitX, limit))
+                padY += ceil(3 * min(max(0, sy), limit) * min(unitY, limit))
+            case .offset(_, let dx, let dy, _, _):
+                padX += ceil(min(abs(dx), limit) * min(unitX, limit)) + 1
+                padY += ceil(min(abs(dy), limit) * min(unitY, limit)) + 1
+            case .dropShadow(_, let dx, let dy, let sx, let sy, _, _, _):
+                padX +=
+                    ceil(
+                        min(abs(dx), limit) * min(unitX, limit) + 3 * min(max(0, sx), limit)
+                            * min(unitX, limit)
+                    ) + 1
+                padY +=
+                    ceil(
+                        min(abs(dy), limit) * min(unitY, limit) + 3 * min(max(0, sy), limit)
+                            * min(unitY, limit)
+                    ) + 1
+            case .colorMatrix, .flood, .blend, .composite, .merge:
+                break
+            }
+        }
+        padX = min(padX, limit)
+        padY = min(padY, limit)
+        let expanded = output.insetBy(dx: -padX, dy: -padY)
+        return expanded.minX.isFinite && expanded.minY.isFinite
+            && expanded.width.isFinite && expanded.height.isFinite ? expanded : output
+    }
+}
+
 /// One filter operation on an isolated group's premultiplied sRGB surface,
 /// evaluated in declaration order.
 package enum FilterOperation: Equatable, Sendable {
@@ -354,6 +526,8 @@ package enum FilterOperation: Equatable, Sendable {
     /// shadow on top, as a CSS `text-shadow` list paints them. Unlike
     /// consecutive drop shadows, no shadow casts another.
     case shadows([CastShadow])
+    /// Referenced SVG `<filter>` primitive graph.
+    case svgFilter(SVGFilterGraph)
 
     /// The shadows this operation casts beneath its input.
     package var castShadows: [CastShadow] {
@@ -362,9 +536,14 @@ package enum FilterOperation: Equatable, Sendable {
             return [CastShadow(offset: offset, blur: blur, color: color)]
         case .shadows(let shadows):
             return shadows
-        case .colorMatrix, .blur:
+        case .colorMatrix, .blur, .svgFilter:
             return []
         }
+    }
+
+    package var isSVGFilter: Bool {
+        if case .svgFilter = self { return true }
+        return false
     }
 }
 
@@ -469,9 +648,14 @@ public struct GroupEffects: Sendable {
             case .blur(let radius): return radius > 0
             case .dropShadow: return true
             case .shadows(let shadows): return !shadows.isEmpty
+            case .svgFilter: return true
             case .colorMatrix: return false
             }
         }
+    }
+
+    package var hasSVGFilter: Bool {
+        filters.contains(where: \.isSVGFilter)
     }
 
     /// Returns the ordered color matrices when no spatial filter is present,
@@ -541,12 +725,19 @@ public struct GroupEffects: Sendable {
                 if isFiniteRect(union) { combined = union }
             }
             return combined
+        case .svgFilter(let graph):
+            guard !graph.primitives.isEmpty else { return bounds }
+            let region = graph.resolvedRegion(for: bounds, userOrigin: bounds.origin, scale: scale)
+            guard isFiniteRect(region) else { return bounds }
+            let union = bounds.union(region)
+            return isFiniteRect(union) ? union : bounds
         }
     }
 
     private static func backwardBounds(
         for output: CGRect,
         through filter: FilterOperation,
+        referenceBox: CGRect,
         scale: Double
     ) -> CGRect {
         guard isFiniteRect(output) else { return output }
@@ -579,6 +770,9 @@ public struct GroupEffects: Sendable {
                 if isFiniteRect(union) { combined = union }
             }
             return combined
+        case .svgFilter(let graph):
+            let expanded = graph.expandedInputBounds(for: output, referenceBox: referenceBox, scale: scale)
+            return isFiniteRect(expanded) ? expanded : output
         }
     }
 
@@ -683,7 +877,12 @@ public struct GroupEffects: Sendable {
                         required = required.union(intermediate)
                     }
                 }
-                backward = Self.backwardBounds(for: backward, through: filters[index], scale: scale)
+                backward = Self.backwardBounds(
+                    for: backward,
+                    through: filters[index],
+                    referenceBox: contentBounds,
+                    scale: scale
+                )
             }
             let stageInput = forward[0].intersection(backward)
             if Self.isFiniteRect(stageInput) {
@@ -692,7 +891,12 @@ public struct GroupEffects: Sendable {
         } else {
             required = output
             for filter in filters.reversed() {
-                required = Self.backwardBounds(for: required, through: filter, scale: scale)
+                required = Self.backwardBounds(
+                    for: required,
+                    through: filter,
+                    referenceBox: output,
+                    scale: scale
+                )
             }
         }
 

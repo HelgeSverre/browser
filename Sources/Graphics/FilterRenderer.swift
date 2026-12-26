@@ -208,6 +208,7 @@ private struct FilterStage {
     var keepsInput = false
     var matrix: simd_float4x4?
     var casts: [Cast] = []
+    var svgFilter: SVGFilterGraph?
 
     /// Consecutive blurs form one blur, because the variances of Gaussians add up.
     static func list(_ filters: [FilterOperation]) -> [FilterStage] {
@@ -225,6 +226,7 @@ private struct FilterStage {
             finishBlur()
             var stage = FilterStage()
             if case .colorMatrix(let matrix) = filter { stage.matrix = matrix }
+            if case .svgFilter(let graph) = filter { stage.svgFilter = graph }
             if case .shadows = filter {} else { stage.keepsInput = true }
             stage.casts = filter.castShadows.map {
                 Cast(offset: $0.offset, sigma: $0.blur, color: $0.color)
@@ -429,6 +431,17 @@ struct FilterRenderer {
                     kept = inputs[owner].resampled(to: output.bounds, scale: ratio, offset: .zero)
                 }
                 if let matrix = stage.matrix { kept.apply(matrix) }
+                if let graph = stage.svgFilter {
+                    graph.evaluate(
+                        buffer: &kept.pixels,
+                        width: kept.width,
+                        height: kept.height,
+                        surfaceBounds: kept.bounds,
+                        referenceBox: kept.bounds,
+                        userOrigin: kept.bounds.origin,
+                        scale: output.scale
+                    )
+                }
                 result = kept
             }
             for cast in stage.casts {
@@ -459,4 +472,767 @@ struct FilterRenderer {
         if let color = cast.color { result.tint(color) }
         return result
     }
+}
+
+// MARK: - SVG <filter> graph evaluation
+
+extension SVGFilterGraph {
+    /// Evaluates the filter graph in-place on a premultiplied 8-bit RGBA buffer (`R, G, B, A`).
+    package func evaluate(
+        rgbaBytes base: UnsafeMutablePointer<UInt8>,
+        bytesPerRow: Int,
+        width: Int,
+        height: Int,
+        surfaceBounds: CGRect,
+        referenceBox: CGRect,
+        userOrigin: CGPoint,
+        scale: Double
+    ) {
+        guard width > 0, height > 0 else { return }
+        let count = width * height
+        var buffer = [SIMD4<Float>](repeating: .zero, count: count)
+        let inv255: Float = 1.0 / 255.0
+        for y in 0..<height {
+            let rowPtr = base.advanced(by: y * bytesPerRow)
+            let row = y * width
+            for x in 0..<width {
+                let offset = x * 4
+                buffer[row + x] =
+                    SIMD4<Float>(
+                        Float(rowPtr[offset]),
+                        Float(rowPtr[offset + 1]),
+                        Float(rowPtr[offset + 2]),
+                        Float(rowPtr[offset + 3])
+                    ) * inv255
+            }
+        }
+        evaluate(
+            buffer: &buffer,
+            width: width,
+            height: height,
+            surfaceBounds: surfaceBounds,
+            referenceBox: referenceBox,
+            userOrigin: userOrigin,
+            scale: scale
+        )
+        for y in 0..<height {
+            let rowPtr = base.advanced(by: y * bytesPerRow)
+            let row = y * width
+            for x in 0..<width {
+                let offset = x * 4
+                let scaled = simd_clamp(buffer[row + x] * 255, .zero, SIMD4(repeating: 255))
+                    .rounded(.toNearestOrAwayFromZero)
+                rowPtr[offset] = UInt8(scaled.x)
+                rowPtr[offset + 1] = UInt8(scaled.y)
+                rowPtr[offset + 2] = UInt8(scaled.z)
+                rowPtr[offset + 3] = UInt8(scaled.w)
+            }
+        }
+    }
+
+    /// Evaluates the filter graph in-place on premultiplied sRGB `SIMD4<Float>` pixels.
+    package func evaluate(
+        buffer: inout [SIMD4<Float>],
+        width: Int,
+        height: Int,
+        surfaceBounds: CGRect,
+        referenceBox: CGRect,
+        userOrigin: CGPoint,
+        scale: Double
+    ) {
+        let count = width * height
+        guard count > 0, buffer.count == count else { return }
+        guard !primitives.isEmpty, scale.isFinite, scale > 0 else {
+            for i in 0..<count { buffer[i] = .zero }
+            return
+        }
+        let regionPx = resolvedRegion(for: referenceBox, userOrigin: userOrigin, scale: scale)
+        guard regionPx.minX.isFinite, regionPx.minY.isFinite,
+            regionPx.width.isFinite, regionPx.height.isFinite,
+            regionPx.width > 0, regionPx.height > 0
+        else {
+            for i in 0..<count { buffer[i] = .zero }
+            return
+        }
+        if regionUnits == .objectBoundingBox, referenceBox.width <= 0 || referenceBox.height <= 0 {
+            for i in 0..<count { buffer[i] = .zero }
+            return
+        }
+
+        let localRegion = regionPx.offsetBy(dx: -surfaceBounds.minX, dy: -surfaceBounds.minY)
+        let unitX = primitiveUnits == .objectBoundingBox ? max(0, referenceBox.width) : scale
+        let unitY = primitiveUnits == .objectBoundingBox ? max(0, referenceBox.height) : scale
+
+        func clipBounds(for subregion: Subregion?) -> (x0: Int, y0: Int, x1: Int, y1: Int) {
+            var rect = localRegion
+            if let subregion {
+                let isBBox = primitiveUnits == .objectBoundingBox
+                let x =
+                    subregion.x.map {
+                        (isBBox ? referenceBox.minX + $0 * referenceBox.width : userOrigin.x + $0 * scale)
+                            - surfaceBounds.minX
+                    } ?? localRegion.minX
+                let y =
+                    subregion.y.map {
+                        (isBBox ? referenceBox.minY + $0 * referenceBox.height : userOrigin.y + $0 * scale)
+                            - surfaceBounds.minY
+                    } ?? localRegion.minY
+                let w =
+                    subregion.width.map { isBBox ? $0 * referenceBox.width : $0 * scale }
+                    ?? localRegion.width
+                let h =
+                    subregion.height.map { isBBox ? $0 * referenceBox.height : $0 * scale }
+                    ?? localRegion.height
+                rect = rect.intersection(CGRect(x: x, y: y, width: w, height: h))
+            }
+            guard !rect.isNull, !rect.isEmpty, rect.minX.isFinite, rect.minY.isFinite,
+                rect.maxX.isFinite, rect.maxY.isFinite
+            else { return (0, 0, 0, 0) }
+            let x0 = max(0, min(width, Int(floor(rect.minX))))
+            let y0 = max(0, min(height, Int(floor(rect.minY))))
+            let x1 = max(x0, min(width, Int(ceil(rect.maxX))))
+            let y1 = max(y0, min(height, Int(ceil(rect.maxY))))
+            return (x0, y0, x1, y1)
+        }
+
+        let sourceGraphic = buffer
+        var cachedSourceAlpha: [SIMD4<Float>]?
+        func sourceAlpha() -> [SIMD4<Float>] {
+            if let cachedSourceAlpha { return cachedSourceAlpha }
+            let alpha = sourceGraphic.map { SIMD4<Float>(0, 0, 0, $0.w) }
+            cachedSourceAlpha = alpha
+            return alpha
+        }
+
+        var named: [String: [SIMD4<Float>]] = [:]
+        var previous: [SIMD4<Float>]?
+
+        func resolve(_ input: Input) -> [SIMD4<Float>] {
+            switch input {
+            case .previous:
+                return previous ?? sourceGraphic
+            case .sourceGraphic:
+                return sourceGraphic
+            case .sourceAlpha:
+                return sourceAlpha()
+            case .named(let key):
+                return named[key] ?? previous ?? sourceGraphic
+            }
+        }
+
+        for primitive in primitives {
+            var output = [SIMD4<Float>](repeating: .zero, count: count)
+            let resultName: String?
+
+            switch primitive {
+            case .gaussianBlur(let input, let sx, let sy, let subregion, let result):
+                resultName = result
+                let clip = clipBounds(for: subregion)
+                guard clip.x0 < clip.x1 && clip.y0 < clip.y1 else { break }
+                var working = resolve(input)
+                let sigmaX = clampedSVGBlurSigma(sx * unitX, dimension: width)
+                let sigmaY = clampedSVGBlurSigma(sy * unitY, dimension: height)
+                if sigmaX > 0 || sigmaY > 0 {
+                    svgSeparableBlurRGBA(
+                        &working,
+                        width: width,
+                        height: height,
+                        sigmaX: sigmaX,
+                        sigmaY: sigmaY
+                    )
+                }
+                copyRegion(from: working, into: &output, width: width, clip: clip)
+
+            case .colorMatrix(let input, let m, let subregion, let result):
+                resultName = result
+                let clip = clipBounds(for: subregion)
+                guard clip.x0 < clip.x1 && clip.y0 < clip.y1 else { break }
+                let src = resolve(input)
+                guard m.count == 20 else {
+                    copyRegion(from: src, into: &output, width: width, clip: clip)
+                    break
+                }
+                for y in clip.y0..<clip.y1 {
+                    let row = y * width
+                    for x in clip.x0..<clip.x1 {
+                        let idx = row + x
+                        let p = src[idx]
+                        let a = p.w
+                        let u: SIMD4<Float> = a > 0 ? SIMD4(p.x / a, p.y / a, p.z / a, a) : .zero
+                        let r = m[0] * u.x + m[1] * u.y + m[2] * u.z + m[3] * u.w + m[4]
+                        let g = m[5] * u.x + m[6] * u.y + m[7] * u.z + m[8] * u.w + m[9]
+                        let b = m[10] * u.x + m[11] * u.y + m[12] * u.z + m[13] * u.w + m[14]
+                        let oa = m[15] * u.x + m[16] * u.y + m[17] * u.z + m[18] * u.w + m[19]
+                        let ca = min(Float(1), max(Float(0), oa))
+                        let cr = min(Float(1), max(Float(0), r))
+                        let cg = min(Float(1), max(Float(0), g))
+                        let cb = min(Float(1), max(Float(0), b))
+                        output[idx] = SIMD4(cr * ca, cg * ca, cb * ca, ca)
+                    }
+                }
+
+            case .offset(let input, let dx, let dy, let subregion, let result):
+                resultName = result
+                let clip = clipBounds(for: subregion)
+                guard clip.x0 < clip.x1 && clip.y0 < clip.y1 else { break }
+                let src = resolve(input)
+                let shiftX = dx * unitX
+                let shiftY = dy * unitY
+                guard shiftX.isFinite, shiftY.isFinite else { break }
+                for y in clip.y0..<clip.y1 {
+                    let row = y * width
+                    let sy = Double(y) - shiftY
+                    guard sy >= -1, sy < Double(height) else { continue }
+                    for x in clip.x0..<clip.x1 {
+                        let sx = Double(x) - shiftX
+                        guard sx >= -1, sx < Double(width) else { continue }
+                        output[row + x] = sampleBilinearRGBA(src, width: width, height: height, x: sx, y: sy)
+                    }
+                }
+
+            case .dropShadow(
+                let input,
+                let dx,
+                let dy,
+                let sx,
+                let sy,
+                let floodColor,
+                let subregion,
+                let result
+            ):
+                resultName = result
+                let clip = clipBounds(for: subregion)
+                guard clip.x0 < clip.x1 && clip.y0 < clip.y1 else { break }
+                let src = resolve(input)
+                let c = simd_clamp(floodColor, .zero, SIMD4(repeating: 1))
+                let premulFlood = SIMD4<Float>(c.x * c.w, c.y * c.w, c.z * c.w, c.w)
+                var alpha = src.map(\.w)
+                let sigmaX = clampedSVGBlurSigma(sx * unitX, dimension: width)
+                let sigmaY = clampedSVGBlurSigma(sy * unitY, dimension: height)
+                if sigmaX > 0 || sigmaY > 0 {
+                    svgSeparableBlurAlpha(
+                        &alpha,
+                        width: width,
+                        height: height,
+                        sigmaX: sigmaX,
+                        sigmaY: sigmaY
+                    )
+                }
+                let shiftX = dx * unitX
+                let shiftY = dy * unitY
+                for y in clip.y0..<clip.y1 {
+                    let row = y * width
+                    let sampleY = Double(y) - shiftY
+                    for x in clip.x0..<clip.x1 {
+                        let idx = row + x
+                        let fg = src[idx]
+                        var shadowAlpha: Float = 0
+                        if premulFlood.w > 0, shiftX.isFinite, shiftY.isFinite {
+                            let sampleX = Double(x) - shiftX
+                            if sampleX >= -1, sampleX < Double(width), sampleY >= -1, sampleY < Double(height)
+                            {
+                                shadowAlpha = sampleBilinearAlpha(
+                                    alpha,
+                                    width: width,
+                                    height: height,
+                                    x: sampleX,
+                                    y: sampleY
+                                )
+                            }
+                        }
+                        let shadow = premulFlood * shadowAlpha
+                        output[idx] = fg + shadow * (1 - fg.w)
+                    }
+                }
+
+            case .flood(let floodColor, let subregion, let result):
+                resultName = result
+                let clip = clipBounds(for: subregion)
+                guard clip.x0 < clip.x1 && clip.y0 < clip.y1 else { break }
+                let c = simd_clamp(floodColor, .zero, SIMD4(repeating: 1))
+                let premul = SIMD4<Float>(c.x * c.w, c.y * c.w, c.z * c.w, c.w)
+                for y in clip.y0..<clip.y1 {
+                    let row = y * width
+                    for x in clip.x0..<clip.x1 {
+                        output[row + x] = premul
+                    }
+                }
+
+            case .blend(let input1, let input2, let mode, let subregion, let result):
+                resultName = result
+                let clip = clipBounds(for: subregion)
+                guard clip.x0 < clip.x1 && clip.y0 < clip.y1 else { break }
+                let in1 = resolve(input1)
+                let in2 = resolve(input2)
+                for y in clip.y0..<clip.y1 {
+                    let row = y * width
+                    for x in clip.x0..<clip.x1 {
+                        let idx = row + x
+                        output[idx] = svgBlendPixel(source: in1[idx], destination: in2[idx], mode: mode)
+                    }
+                }
+
+            case .composite(let input1, let input2, let op, let subregion, let result):
+                resultName = result
+                let clip = clipBounds(for: subregion)
+                guard clip.x0 < clip.x1 && clip.y0 < clip.y1 else { break }
+                let in1 = resolve(input1)
+                let in2 = resolve(input2)
+                for y in clip.y0..<clip.y1 {
+                    let row = y * width
+                    for x in clip.x0..<clip.x1 {
+                        let idx = row + x
+                        output[idx] = svgCompositePixel(i1: in1[idx], i2: in2[idx], op: op)
+                    }
+                }
+
+            case .merge(let inputs, let subregion, let result):
+                resultName = result
+                let clip = clipBounds(for: subregion)
+                guard clip.x0 < clip.x1 && clip.y0 < clip.y1 else { break }
+                for nodeInput in inputs {
+                    let layer = resolve(nodeInput)
+                    for y in clip.y0..<clip.y1 {
+                        let row = y * width
+                        for x in clip.x0..<clip.x1 {
+                            let idx = row + x
+                            let fg = layer[idx]
+                            let bg = output[idx]
+                            output[idx] = fg + bg * (1 - fg.w)
+                        }
+                    }
+                }
+            }
+
+            previous = output
+            if let resultName, !resultName.isEmpty {
+                named[resultName] = output
+            }
+        }
+
+        buffer = previous ?? [SIMD4<Float>](repeating: .zero, count: count)
+    }
+}
+
+private func copyRegion(
+    from source: [SIMD4<Float>],
+    into destination: inout [SIMD4<Float>],
+    width: Int,
+    clip: (x0: Int, y0: Int, x1: Int, y1: Int)
+) {
+    for y in clip.y0..<clip.y1 {
+        let row = y * width
+        for x in clip.x0..<clip.x1 {
+            destination[row + x] = source[row + x]
+        }
+    }
+}
+
+private func clampedSVGBlurSigma(_ value: Double, dimension: Int) -> Double {
+    guard value.isFinite, value > 0, dimension > 0 else { return 0 }
+    return min(value, Double(dimension) * 2)
+}
+
+private func svgBoxWindows(sigma: Double) -> [(left: Int, right: Int)] {
+    let d = max(1, Int(floor(sigma * 3.0 * sqrt(2.0 * .pi) / 4.0 + 0.5)))
+    let half = d / 2
+    return d % 2 == 1
+        ? [(half, half), (half, half), (half, half)] : [(half, half - 1), (half - 1, half), (half, half)]
+}
+
+private func svgSeparableBlurRGBA(
+    _ buffer: inout [SIMD4<Float>],
+    width: Int,
+    height: Int,
+    sigmaX: Double,
+    sigmaY: Double
+) {
+    var scratch = buffer
+    if sigmaX > 0 {
+        if sigmaX <= directGaussianMaxSigma {
+            let weights = gaussianWeights(sigma: sigmaX)
+            let radius = weights.count - 1
+            let w0 = weights[0]
+            for y in 0..<height {
+                let row = y * width
+                for x in 0..<width {
+                    var sum = buffer[row + x] * w0
+                    for k in 1...radius {
+                        let w = weights[k]
+                        if x - k >= 0 { sum += buffer[row + x - k] * w }
+                        if x + k < width { sum += buffer[row + x + k] * w }
+                    }
+                    scratch[row + x] = sum
+                }
+            }
+        } else {
+            let passes = svgBoxWindows(sigma: sigmaX)
+            let pad = min(passes[1].left + passes[2].left, width * 2)
+            var line = [SIMD4<Float>](repeating: .zero, count: width + 2 * pad)
+            var out = line
+            for y in 0..<height {
+                let row = y * width
+                for i in 0..<pad { line[i] = .zero }
+                for x in 0..<width { line[pad + x] = buffer[row + x] }
+                for i in (pad + width)..<(width + 2 * pad) { line[i] = .zero }
+                for (left, right) in passes {
+                    svgBoxLineRGBA(
+                        input: line,
+                        output: &out,
+                        count: width + 2 * pad,
+                        left: left,
+                        right: right
+                    )
+                    swap(&line, &out)
+                }
+                for x in 0..<width { scratch[row + x] = line[pad + x] }
+            }
+        }
+        swap(&buffer, &scratch)
+    }
+
+    if sigmaY > 0 {
+        if sigmaY <= directGaussianMaxSigma {
+            let weights = gaussianWeights(sigma: sigmaY)
+            let radius = weights.count - 1
+            let w0 = weights[0]
+            for y in 0..<height {
+                let row = y * width
+                for x in 0..<width {
+                    var sum = buffer[row + x] * w0
+                    for k in 1...radius {
+                        let w = weights[k]
+                        if y - k >= 0 { sum += buffer[(y - k) * width + x] * w }
+                        if y + k < height { sum += buffer[(y + k) * width + x] * w }
+                    }
+                    scratch[row + x] = sum
+                }
+            }
+        } else {
+            let passes = svgBoxWindows(sigma: sigmaY)
+            let pad = min(passes[1].left + passes[2].left, height * 2)
+            var line = [SIMD4<Float>](repeating: .zero, count: height + 2 * pad)
+            var out = line
+            for x in 0..<width {
+                for i in 0..<pad { line[i] = .zero }
+                for y in 0..<height { line[pad + y] = buffer[y * width + x] }
+                for i in (pad + height)..<(height + 2 * pad) { line[i] = .zero }
+                for (left, right) in passes {
+                    svgBoxLineRGBA(
+                        input: line,
+                        output: &out,
+                        count: height + 2 * pad,
+                        left: left,
+                        right: right
+                    )
+                    swap(&line, &out)
+                }
+                for y in 0..<height { scratch[y * width + x] = line[pad + y] }
+            }
+        }
+        swap(&buffer, &scratch)
+    }
+}
+
+private func svgSeparableBlurAlpha(
+    _ buffer: inout [Float],
+    width: Int,
+    height: Int,
+    sigmaX: Double,
+    sigmaY: Double
+) {
+    var scratch = buffer
+    if sigmaX > 0 {
+        if sigmaX <= directGaussianMaxSigma {
+            let weights = gaussianWeights(sigma: sigmaX)
+            let radius = weights.count - 1
+            let w0 = weights[0]
+            for y in 0..<height {
+                let row = y * width
+                for x in 0..<width {
+                    var sum = buffer[row + x] * w0
+                    for k in 1...radius {
+                        let w = weights[k]
+                        if x - k >= 0 { sum += buffer[row + x - k] * w }
+                        if x + k < width { sum += buffer[row + x + k] * w }
+                    }
+                    scratch[row + x] = sum
+                }
+            }
+        } else {
+            let passes = svgBoxWindows(sigma: sigmaX)
+            let pad = min(passes[1].left + passes[2].left, width * 2)
+            var line = [Float](repeating: 0, count: width + 2 * pad)
+            var out = line
+            for y in 0..<height {
+                let row = y * width
+                for i in 0..<pad { line[i] = 0 }
+                for x in 0..<width { line[pad + x] = buffer[row + x] }
+                for i in (pad + width)..<(width + 2 * pad) { line[i] = 0 }
+                for (left, right) in passes {
+                    svgBoxLineAlpha(
+                        input: line,
+                        output: &out,
+                        count: width + 2 * pad,
+                        left: left,
+                        right: right
+                    )
+                    swap(&line, &out)
+                }
+                for x in 0..<width { scratch[row + x] = line[pad + x] }
+            }
+        }
+        swap(&buffer, &scratch)
+    }
+
+    if sigmaY > 0 {
+        if sigmaY <= directGaussianMaxSigma {
+            let weights = gaussianWeights(sigma: sigmaY)
+            let radius = weights.count - 1
+            let w0 = weights[0]
+            for y in 0..<height {
+                let row = y * width
+                for x in 0..<width {
+                    var sum = buffer[row + x] * w0
+                    for k in 1...radius {
+                        let w = weights[k]
+                        if y - k >= 0 { sum += buffer[(y - k) * width + x] * w }
+                        if y + k < height { sum += buffer[(y + k) * width + x] * w }
+                    }
+                    scratch[row + x] = sum
+                }
+            }
+        } else {
+            let passes = svgBoxWindows(sigma: sigmaY)
+            let pad = min(passes[1].left + passes[2].left, height * 2)
+            var line = [Float](repeating: 0, count: height + 2 * pad)
+            var out = line
+            for x in 0..<width {
+                for i in 0..<pad { line[i] = 0 }
+                for y in 0..<height { line[pad + y] = buffer[y * width + x] }
+                for i in (pad + height)..<(height + 2 * pad) { line[i] = 0 }
+                for (left, right) in passes {
+                    svgBoxLineAlpha(
+                        input: line,
+                        output: &out,
+                        count: height + 2 * pad,
+                        left: left,
+                        right: right
+                    )
+                    swap(&line, &out)
+                }
+                for y in 0..<height { scratch[y * width + x] = line[pad + y] }
+            }
+        }
+        swap(&buffer, &scratch)
+    }
+}
+
+private func svgBoxLineRGBA(
+    input: [SIMD4<Float>],
+    output: inout [SIMD4<Float>],
+    count: Int,
+    left: Int,
+    right: Int
+) {
+    let invWidth = 1.0 / Double(left + right + 1)
+    var sum = SIMD4<Double>.zero
+    for j in 0...min(right, count - 1) { sum += SIMD4<Double>(input[j]) }
+    for i in 0..<count {
+        output[i] = SIMD4<Float>(sum * invWidth)
+        let leaving = i - left
+        if leaving >= 0 && leaving < count { sum -= SIMD4<Double>(input[leaving]) }
+        let entering = i + right + 1
+        if entering >= 0 && entering < count { sum += SIMD4<Double>(input[entering]) }
+    }
+}
+
+private func svgBoxLineAlpha(
+    input: [Float],
+    output: inout [Float],
+    count: Int,
+    left: Int,
+    right: Int
+) {
+    let invWidth = 1.0 / Double(left + right + 1)
+    var sum = 0.0
+    for j in 0...min(right, count - 1) { sum += Double(input[j]) }
+    for i in 0..<count {
+        output[i] = Float(sum * invWidth)
+        let leaving = i - left
+        if leaving >= 0 && leaving < count { sum -= Double(input[leaving]) }
+        let entering = i + right + 1
+        if entering >= 0 && entering < count { sum += Double(input[entering]) }
+    }
+}
+
+private func sampleBilinearRGBA(
+    _ buffer: [SIMD4<Float>],
+    width: Int,
+    height: Int,
+    x: Double,
+    y: Double
+) -> SIMD4<Float> {
+    let x0 = Int(floor(x))
+    let y0 = Int(floor(y))
+    let fx = Float(x - Double(x0))
+    let fy = Float(y - Double(y0))
+    let wx0 = 1 - fx
+    let wy0 = 1 - fy
+    var result = SIMD4<Float>.zero
+    if y0 >= 0 && y0 < height {
+        let r0 = y0 * width
+        if x0 >= 0 && x0 < width { result += buffer[r0 + x0] * (wx0 * wy0) }
+        if x0 + 1 >= 0 && x0 + 1 < width { result += buffer[r0 + x0 + 1] * (fx * wy0) }
+    }
+    if y0 + 1 >= 0 && y0 + 1 < height {
+        let r1 = (y0 + 1) * width
+        if x0 >= 0 && x0 < width { result += buffer[r1 + x0] * (wx0 * fy) }
+        if x0 + 1 >= 0 && x0 + 1 < width { result += buffer[r1 + x0 + 1] * (fx * fy) }
+    }
+    return result
+}
+
+private func sampleBilinearAlpha(
+    _ buffer: [Float],
+    width: Int,
+    height: Int,
+    x: Double,
+    y: Double
+) -> Float {
+    let x0 = Int(floor(x))
+    let y0 = Int(floor(y))
+    let fx = Float(x - Double(x0))
+    let fy = Float(y - Double(y0))
+    let wx0 = 1 - fx
+    let wy0 = 1 - fy
+    var result: Float = 0
+    if y0 >= 0 && y0 < height {
+        let r0 = y0 * width
+        if x0 >= 0 && x0 < width { result += buffer[r0 + x0] * (wx0 * wy0) }
+        if x0 + 1 >= 0 && x0 + 1 < width { result += buffer[r0 + x0 + 1] * (fx * wy0) }
+    }
+    if y0 + 1 >= 0 && y0 + 1 < height {
+        let r1 = (y0 + 1) * width
+        if x0 >= 0 && x0 < width { result += buffer[r1 + x0] * (wx0 * fy) }
+        if x0 + 1 >= 0 && x0 + 1 < width { result += buffer[r1 + x0 + 1] * (fx * fy) }
+    }
+    return result
+}
+
+private func svgCompositePixel(
+    i1: SIMD4<Float>,
+    i2: SIMD4<Float>,
+    op: SVGFilterGraph.CompositeOperator
+) -> SIMD4<Float> {
+    switch op {
+    case .over:
+        return i1 + i2 * (1 - i1.w)
+    case .in:
+        return i1 * i2.w
+    case .out:
+        return i1 * (1 - i2.w)
+    case .atop:
+        return i1 * i2.w + i2 * (1 - i1.w)
+    case .xor:
+        return i1 * (1 - i2.w) + i2 * (1 - i1.w)
+    case .lighter:
+        let alpha = min(Float(1), i1.w + i2.w)
+        return SIMD4(
+            min(alpha, i1.x + i2.x),
+            min(alpha, i1.y + i2.y),
+            min(alpha, i1.z + i2.z),
+            alpha
+        )
+    case .arithmetic(let k1, let k2, let k3, let k4):
+        let result = simd_clamp(k1 * i1 * i2 + k2 * i1 + k3 * i2 + SIMD4(repeating: k4), .zero, .one)
+        let alpha = result.w
+        return SIMD4(min(alpha, result.x), min(alpha, result.y), min(alpha, result.z), alpha)
+    }
+}
+
+private func svgBlendPixel(
+    source: SIMD4<Float>,
+    destination: SIMD4<Float>,
+    mode: BlendMode
+) -> SIMD4<Float> {
+    if mode == .plusLighter {
+        return simd_clamp(source + destination, .zero, .one)
+    }
+    if mode == .normal {
+        return source + destination * (1 - source.w)
+    }
+    if source.w <= 0 { return destination }
+    if destination.w <= 0 { return source }
+    let front = simd_clamp(SIMD3(source.x, source.y, source.z) / source.w, .zero, .one)
+    let back = simd_clamp(SIMD3(destination.x, destination.y, destination.z) / destination.w, .zero, .one)
+    let blended: SIMD3<Float>
+    switch mode {
+    case .hue:
+        blended = svgWithLuminosity(svgWithSaturation(front, of: back), of: back)
+    case .saturation:
+        blended = svgWithLuminosity(svgWithSaturation(back, of: front), of: back)
+    case .color:
+        blended = svgWithLuminosity(front, of: back)
+    case .luminosity:
+        blended = svgWithLuminosity(back, of: front)
+    default:
+        blended = SIMD3(
+            svgSeparableBlend(back.x, front.x, mode: mode),
+            svgSeparableBlend(back.y, front.y, mode: mode),
+            svgSeparableBlend(back.z, front.z, mode: mode)
+        )
+    }
+    let srcRGB = SIMD3(source.x, source.y, source.z)
+    let dstRGB = SIMD3(destination.x, destination.y, destination.z)
+    let color = srcRGB * (1 - destination.w) + dstRGB * (1 - source.w) + source.w * destination.w * blended
+    let alpha = source.w + destination.w * (1 - source.w)
+    return simd_clamp(SIMD4(color.x, color.y, color.z, alpha), .zero, SIMD4(repeating: alpha))
+}
+
+private func svgSeparableBlend(_ back: Float, _ front: Float, mode: BlendMode) -> Float {
+    switch mode {
+    case .multiply: return back * front
+    case .screen: return back + front - back * front
+    case .overlay: return svgHardLight(front, back)
+    case .darken: return min(back, front)
+    case .lighten: return max(back, front)
+    case .colorDodge:
+        if back <= 0 { return 0 }
+        return front >= 1 ? 1 : min(1, back / (1 - front))
+    case .colorBurn:
+        if back >= 1 { return 1 }
+        return front <= 0 ? 0 : 1 - min(1, (1 - back) / front)
+    case .hardLight: return svgHardLight(back, front)
+    case .softLight:
+        if front <= 0.5 { return back - (1 - 2 * front) * back * (1 - back) }
+        let curve = back <= 0.25 ? ((16 * back - 12) * back + 4) * back : back.squareRoot()
+        return back + (2 * front - 1) * (curve - back)
+    case .difference: return abs(back - front)
+    case .exclusion: return back + front - 2 * back * front
+    case .normal, .hue, .saturation, .color, .luminosity, .plusLighter: return front
+    }
+}
+
+private func svgHardLight(_ back: Float, _ front: Float) -> Float {
+    front <= 0.5 ? 2 * front * back : 1 - 2 * (1 - front) * (1 - back)
+}
+
+private func svgLuminosity(_ color: SIMD3<Float>) -> Float {
+    simd_dot(color, SIMD3(0.3, 0.59, 0.11))
+}
+
+private func svgWithLuminosity(_ color: SIMD3<Float>, of other: SIMD3<Float>) -> SIMD3<Float> {
+    var result = color + (svgLuminosity(other) - svgLuminosity(color))
+    let lum = svgLuminosity(result)
+    let low = result.min()
+    let high = result.max()
+    if low < 0 { result = lum + (result - lum) * lum / (lum - low) }
+    if high > 1 { result = lum + (result - lum) * (1 - lum) / (high - lum) }
+    return result
+}
+
+private func svgWithSaturation(_ color: SIMD3<Float>, of other: SIMD3<Float>) -> SIMD3<Float> {
+    let range = color.max() - color.min()
+    return range > 0 ? (color - color.min()) * (other.max() - other.min()) / range : .zero
 }

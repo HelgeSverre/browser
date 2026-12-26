@@ -1,0 +1,371 @@
+import CSS
+import CoreGraphics
+import DOM
+import Foundation
+import Graphics
+
+/// Parses an SVG `<filter>` element into a resolved `SVGFilterGraph` containing
+/// the core Filter Effects 1 primitives.
+///
+/// Colors are kept in premultiplied sRGB to match the rest of the engine's
+/// display-list filter pipeline.
+func svgFilterGraph(
+    from element: Node,
+    viewport: CGSize,
+    lengths: CSSLength,
+    currentColor: Color,
+    styleOf: ((Node) -> ComputedStyle?)? = nil
+) -> SVGFilterGraph? {
+    guard element.tag.lowercased() == "filter" else { return nil }
+
+    let filterUnits: SVGFilterGraph.Units =
+        (svgAttribute(element, "filterUnits")?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            == "userspaceonuse")
+        ? .userSpaceOnUse : .objectBoundingBox
+    let primitiveUnits: SVGFilterGraph.Units =
+        (svgAttribute(element, "primitiveUnits")?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            == "objectboundingbox")
+        ? .objectBoundingBox : .userSpaceOnUse
+
+    let regionLengths = SVGLengthContext(
+        viewport: filterUnits == .objectBoundingBox ? CGSize(width: 1, height: 1) : viewport,
+        lengths: lengths
+    )
+    let rx = resolveFilterCoord(
+        svgAttribute(element, "x"),
+        default: "-10%",
+        axis: .horizontal,
+        units: filterUnits,
+        context: regionLengths
+    )
+    let ry = resolveFilterCoord(
+        svgAttribute(element, "y"),
+        default: "-10%",
+        axis: .vertical,
+        units: filterUnits,
+        context: regionLengths
+    )
+    let rw = resolveFilterCoord(
+        svgAttribute(element, "width"),
+        default: "120%",
+        axis: .horizontal,
+        units: filterUnits,
+        context: regionLengths
+    )
+    let rh = resolveFilterCoord(
+        svgAttribute(element, "height"),
+        default: "120%",
+        axis: .vertical,
+        units: filterUnits,
+        context: regionLengths
+    )
+    let region = CGRect(x: rx, y: ry, width: rw, height: rh)
+
+    let primitiveLengths = SVGLengthContext(
+        viewport: primitiveUnits == .objectBoundingBox ? CGSize(width: 1, height: 1) : viewport,
+        lengths: lengths
+    )
+
+    var primitives: [SVGFilterGraph.Primitive] = []
+    for child in element.children where child.isElement {
+        let tag = child.tag.lowercased()
+        let childStyle = styleOf?(child)
+        let subregion = parseSubregion(
+            child,
+            primitiveUnits: primitiveUnits,
+            context: primitiveLengths
+        )
+        let result = svgAttribute(child, "result").flatMap { $0.isEmpty ? nil : $0 }
+
+        switch tag {
+        case "fegaussianblur":
+            let (sx, sy) = parseStdDeviation(svgAttribute(child, "stdDeviation"), default: 0)
+            primitives.append(
+                .gaussianBlur(
+                    input: parseFilterInput(svgAttribute(child, "in")),
+                    stdDeviationX: sx,
+                    stdDeviationY: sy,
+                    subregion: subregion,
+                    result: result
+                )
+            )
+
+        case "fecolormatrix":
+            let matrix = parseColorMatrix(
+                type: svgAttribute(child, "type"),
+                values: svgAttribute(child, "values")
+            )
+            primitives.append(
+                .colorMatrix(
+                    input: parseFilterInput(svgAttribute(child, "in")),
+                    matrix: matrix,
+                    subregion: subregion,
+                    result: result
+                )
+            )
+
+        case "feoffset":
+            let dx = parseSVGNumber(svgAttribute(child, "dx")) ?? 0
+            let dy = parseSVGNumber(svgAttribute(child, "dy")) ?? 0
+            primitives.append(
+                .offset(
+                    input: parseFilterInput(svgAttribute(child, "in")),
+                    dx: dx,
+                    dy: dy,
+                    subregion: subregion,
+                    result: result
+                )
+            )
+
+        case "fedropshadow":
+            let dx = parseSVGNumber(svgAttribute(child, "dx")) ?? 2
+            let dy = parseSVGNumber(svgAttribute(child, "dy")) ?? 2
+            let (sx, sy) = parseStdDeviation(svgAttribute(child, "stdDeviation"), default: 2)
+            let floodColor = resolveFloodColor(child, style: childStyle, currentColor: currentColor)
+            primitives.append(
+                .dropShadow(
+                    input: parseFilterInput(svgAttribute(child, "in")),
+                    dx: dx,
+                    dy: dy,
+                    stdDeviationX: sx,
+                    stdDeviationY: sy,
+                    floodColor: floodColor,
+                    subregion: subregion,
+                    result: result
+                )
+            )
+
+        case "feflood":
+            let floodColor = resolveFloodColor(child, style: childStyle, currentColor: currentColor)
+            primitives.append(
+                .flood(color: floodColor, subregion: subregion, result: result)
+            )
+
+        case "feblend":
+            let modeName = (svgAttribute(child, "mode") ?? "normal")
+                .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let mode = BlendMode(name: modeName) ?? .normal
+            primitives.append(
+                .blend(
+                    input1: parseFilterInput(svgAttribute(child, "in")),
+                    input2: parseFilterInput(svgAttribute(child, "in2")),
+                    mode: mode,
+                    subregion: subregion,
+                    result: result
+                )
+            )
+
+        case "fecomposite":
+            let opName = (svgAttribute(child, "operator") ?? "over")
+                .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let op: SVGFilterGraph.CompositeOperator
+            switch opName {
+            case "in": op = .in
+            case "out": op = .out
+            case "atop": op = .atop
+            case "xor": op = .xor
+            case "lighter": op = .lighter
+            case "arithmetic":
+                op = .arithmetic(
+                    k1: Float(parseSVGNumber(svgAttribute(child, "k1")) ?? 0),
+                    k2: Float(parseSVGNumber(svgAttribute(child, "k2")) ?? 0),
+                    k3: Float(parseSVGNumber(svgAttribute(child, "k3")) ?? 0),
+                    k4: Float(parseSVGNumber(svgAttribute(child, "k4")) ?? 0)
+                )
+            default:
+                op = .over
+            }
+            primitives.append(
+                .composite(
+                    input1: parseFilterInput(svgAttribute(child, "in")),
+                    input2: parseFilterInput(svgAttribute(child, "in2")),
+                    op: op,
+                    subregion: subregion,
+                    result: result
+                )
+            )
+
+        case "femerge":
+            let inputs = child.children
+                .filter { $0.isElement && $0.tag.lowercased() == "femergenode" }
+                .map { parseFilterInput(svgAttribute($0, "in")) }
+            primitives.append(
+                .merge(inputs: inputs, subregion: subregion, result: result)
+            )
+
+        default:
+            continue
+        }
+    }
+
+    return SVGFilterGraph(
+        regionUnits: filterUnits,
+        primitiveUnits: primitiveUnits,
+        region: region,
+        primitives: primitives
+    )
+}
+
+private func resolveFilterCoord(
+    _ raw: String?,
+    default fallback: String,
+    axis: SVGAxis,
+    units: SVGFilterGraph.Units,
+    context: SVGLengthContext
+) -> Double {
+    let text = (raw ?? fallback).trimmingCharacters(in: .whitespacesAndNewlines)
+    if units == .objectBoundingBox {
+        if text.hasSuffix("%"), let number = parseSVGNumber(String(text.dropLast())) {
+            return number / 100
+        }
+        if let number = parseSVGNumber(text) {
+            return number
+        }
+    }
+    return context.value(text, axis) ?? context.value(fallback, axis) ?? 0
+}
+
+private func parseSubregion(
+    _ element: Node,
+    primitiveUnits: SVGFilterGraph.Units,
+    context: SVGLengthContext
+) -> SVGFilterGraph.Subregion? {
+    let rawX = svgAttribute(element, "x")
+    let rawY = svgAttribute(element, "y")
+    let rawW = svgAttribute(element, "width")
+    let rawH = svgAttribute(element, "height")
+    guard rawX != nil || rawY != nil || rawW != nil || rawH != nil else { return nil }
+    func coord(_ raw: String?, axis: SVGAxis) -> Double? {
+        guard let raw else { return nil }
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if primitiveUnits == .objectBoundingBox {
+            if text.hasSuffix("%"), let number = parseSVGNumber(String(text.dropLast())) {
+                return number / 100
+            }
+            if let number = parseSVGNumber(text) {
+                return number
+            }
+        }
+        return context.value(text, axis)
+    }
+    let x = coord(rawX, axis: .horizontal)
+    let y = coord(rawY, axis: .vertical)
+    let w = coord(rawW, axis: .horizontal)
+    let h = coord(rawH, axis: .vertical)
+    guard x != nil || y != nil || w != nil || h != nil else { return nil }
+    return SVGFilterGraph.Subregion(x: x, y: y, width: w, height: h)
+}
+
+private func parseFilterInput(_ raw: String?) -> SVGFilterGraph.Input {
+    guard let raw else { return .previous }
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return .previous }
+    switch trimmed {
+    case "SourceGraphic": return .sourceGraphic
+    case "SourceAlpha": return .sourceAlpha
+    default: return .named(trimmed)
+    }
+}
+
+private func parseSVGNumber(_ raw: String?) -> Double? {
+    guard let raw else { return nil }
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let value = cssNumber(trimmed), value.isFinite else { return nil }
+    return value
+}
+
+private func parseSVGNumberList(_ raw: String?) -> [Double] {
+    guard let raw else { return [] }
+    return splitTopLevel(raw, separator: ",")
+        .flatMap { splitWhitespace($0) }
+        .compactMap { parseSVGNumber($0) }
+}
+
+private func parseStdDeviation(_ raw: String?, default fallback: Double) -> (Double, Double) {
+    let numbers = parseSVGNumberList(raw)
+    guard let first = numbers.first else { return (fallback, fallback) }
+    let x = max(0, first)
+    let y = numbers.count > 1 ? max(0, numbers[1]) : x
+    return (x, y)
+}
+
+private let identityColorMatrix: [Float] = [
+    1, 0, 0, 0, 0,
+    0, 1, 0, 0, 0,
+    0, 0, 1, 0, 0,
+    0, 0, 0, 1, 0,
+]
+
+private func parseColorMatrix(type rawType: String?, values rawValues: String?) -> [Float] {
+    let type = (rawType ?? "matrix").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let numbers = parseSVGNumberList(rawValues)
+    switch type {
+    case "saturate":
+        let s = Float(numbers.first ?? 1)
+        return [
+            0.213 + 0.787 * s, 0.715 - 0.715 * s, 0.072 - 0.072 * s, 0, 0,
+            0.213 - 0.213 * s, 0.715 + 0.285 * s, 0.072 - 0.072 * s, 0, 0,
+            0.213 - 0.213 * s, 0.715 - 0.715 * s, 0.072 + 0.928 * s, 0, 0,
+            0, 0, 0, 1, 0,
+        ]
+    case "huerotate":
+        let degrees = (numbers.first ?? 0).truncatingRemainder(dividingBy: 360)
+        let radians = Float(degrees * .pi / 180)
+        let c = cos(radians)
+        let s = sin(radians)
+        return [
+            0.213 + c * 0.787 - s * 0.213, 0.715 - c * 0.715 - s * 0.715, 0.072 - c * 0.072 + s * 0.928, 0, 0,
+            0.213 - c * 0.213 + s * 0.143, 0.715 + c * 0.285 + s * 0.140, 0.072 - c * 0.072 - s * 0.283, 0, 0,
+            0.213 - c * 0.213 - s * 0.787, 0.715 - c * 0.715 + s * 0.715, 0.072 + c * 0.928 + s * 0.072, 0, 0,
+            0, 0, 0, 1, 0,
+        ]
+    case "luminancetoalpha":
+        return [
+            0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0,
+            0.2126, 0.7152, 0.0722, 0, 0,
+        ]
+    default:
+        guard numbers.count == 20 else { return identityColorMatrix }
+        return numbers.map(Float.init)
+    }
+}
+
+private func inlineStyleValue(_ element: Node, property: String) -> String? {
+    guard let styleAttr = element["style"] else { return nil }
+    var matched: String?
+    for part in splitTopLevel(styleAttr, separator: ";") {
+        guard let colon = part.firstIndex(of: ":") else { continue }
+        let name = part[..<colon].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if name == property {
+            matched = part[part.index(after: colon)...].trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+    return matched
+}
+
+private func resolveFloodColor(_ element: Node, style: ComputedStyle?, currentColor: Color) -> Color {
+    let rawColor =
+        style?["flood-color"]
+        ?? inlineStyleValue(element, property: "flood-color")
+        ?? svgAttribute(element, "flood-color")
+    let rawOpacity =
+        style?["flood-opacity"]
+        ?? inlineStyleValue(element, property: "flood-opacity")
+        ?? svgAttribute(element, "flood-opacity")
+    var color = rawColor.flatMap { parseColor($0, currentColor: currentColor) } ?? Color(0, 0, 0, 1)
+    if let rawOpacity {
+        let trimmed = rawOpacity.trimmingCharacters(in: .whitespacesAndNewlines)
+        let alpha: Double?
+        if trimmed.hasSuffix("%"), let pct = parseSVGNumber(String(trimmed.dropLast())) {
+            alpha = pct / 100
+        } else {
+            alpha = parseSVGNumber(trimmed)
+        }
+        if let alpha {
+            color.w *= Float(min(1, max(0, alpha)))
+        }
+    }
+    return color
+}

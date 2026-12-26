@@ -18,9 +18,19 @@ func clampedBlurSigma(radius: Double, scale: Double, width: Int, height: Int) ->
 
 extension Raster {
     /// A blur reads transparent pixels beyond the edges, or a mirror image of the raster.
-    mutating func applyFilters(_ filters: [FilterOperation], scale: Double, mirrorsEdges: Bool = false) {
+    mutating func applyFilters(
+        _ filters: [FilterOperation],
+        scale: Double,
+        mirrorsEdges: Bool = false,
+        surfaceBounds: CGRect? = nil,
+        referenceBox: CGRect? = nil
+    ) {
         let count = width * height
         guard count > 0, !filters.isEmpty else { return }
+
+        let resolvedSurface =
+            surfaceBounds ?? CGRect(origin: .zero, size: CGSize(width: width, height: height))
+        let resolvedReference = referenceBox ?? resolvedSurface
 
         var buffer = [SIMD4<Float>](repeating: .zero, count: count)
         pixels.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
@@ -67,6 +77,17 @@ extension Raster {
                 for shadow in operation.castShadows {
                     compositeShadow(shadow, castBy: caster, under: &buffer, scratch: &scratch, scale: scale)
                 }
+
+            case .svgFilter(let graph):
+                graph.evaluate(
+                    buffer: &buffer,
+                    width: width,
+                    height: height,
+                    surfaceBounds: resolvedSurface,
+                    referenceBox: resolvedReference,
+                    userOrigin: resolvedReference.origin,
+                    scale: scale
+                )
             }
         }
 

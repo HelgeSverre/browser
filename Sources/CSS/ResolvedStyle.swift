@@ -326,6 +326,8 @@ package struct CSSResolvedStyle {
                     + ([color(ink ?? "currentcolor", for: "")]
                     + [x, y, blur ?? "0px"].map { absolute($0, zero: true) }).joined(separator: " ")
                     + ")"
+            case .url(let reference):
+                "url(\(serializedCSSString(reference)))"
             }
         }.joined(separator: " ")
     }

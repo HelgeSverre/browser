@@ -1056,6 +1056,9 @@ package enum CSSInterpolation {
                     color = context.currentColor ?? SIMD4<Float>(0, 0, 0, 1)
                 }
                 ops.append(.dropShadow(offsetX: offsetX, offsetY: offsetY, blur: blur, color: color))
+            case .url:
+                // Filter Effects 1 §9: SVG filter references are not interpolable (discrete fallback).
+                return nil
             }
         }
         return ops
