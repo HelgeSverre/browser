@@ -1861,7 +1861,7 @@ struct JSBytecodeCompiler {
                 assembler.emit(.deleteVariable, .register(result.register), variable(identifier.name))
                 return
             case .superMember(let key):
-                if node.isArrow { assembler.emit(.getOuterThis, .register(register())) }
+                if thisRegister() == nil { assembler.emit(.getOuterThis, .register(register())) }
                 try effect(key)
                 let message = JSString("a 'super' property cannot be deleted")
                 return assembler.emit(.throwReferenceError, .constant(.string(message)))
