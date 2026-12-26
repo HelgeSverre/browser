@@ -353,7 +353,8 @@ extension Engine {
                 }
             }
         }
-        func visit(_ current: Box, in boxRect: CGRect, depth: Int) {
+        var stack: [(box: Box, rect: CGRect)] = [(box, rect)]
+        while let (current, boxRect) = stack.popLast() {
             if !boxRect.isNull, !boxRect.isEmpty {
                 area = area.union(space.snapped(boxRect))
             }
@@ -367,15 +368,13 @@ extension Engine {
                 area = area.union(space.snapped(overflowRect))
             }
             includeShadows(of: current, in: boxRect)
-            guard depth < 64 else { return }
             let scroll = current.contentScroll
             let childOrigin = CGPoint(x: boxRect.minX - scroll.x, y: boxRect.minY - scroll.y)
-            for child in current.children {
+            for child in current.children.reversed() {
                 let childRect = child.frame.offsetBy(dx: childOrigin.x, dy: childOrigin.y)
-                visit(child, in: childRect, depth: depth + 1)
+                stack.append((child, childRect))
             }
         }
-        visit(box, in: rect, depth: 0)
         return area
     }
 }
