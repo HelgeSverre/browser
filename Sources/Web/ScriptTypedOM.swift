@@ -254,6 +254,7 @@ final class TypedOMInterfaces {
         case matrix = "CSSMatrixComponent"
         case position = "CSSPositionValue"
         case color = "CSSColorValue"
+        case colorFunction = "CSSColor"
         case rgb = "CSSRGB"
         case hsl = "CSSHSL"
         case hwb = "CSSHWB"
