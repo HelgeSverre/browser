@@ -18,6 +18,15 @@ final class DocumentSelection: JSReferenceHolder {
 
     init(bridge: ScriptBridge) {
         self.bridge = bridge
+        bridge.focus.textEditing.selectionProvider = { [weak self] in
+            guard let self else { return (nil, { _ in }) }
+            return (
+                self.range,
+                { [weak self] updated in
+                    self?.replace(with: updated, direction: .none)
+                }
+            )
+        }
     }
 
     func visitReferences(_ graph: inout JSReferenceGraph) {
