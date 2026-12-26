@@ -535,16 +535,20 @@ extension Engine {
             }
             let activeBox = styledBox
             let pieces = inlinePieces(activeBox, mode: mode)
-            let fallbackPieces =
+            var originalPieces: [InlinePiece]? =
                 usesFirstLine && activeBox.textTransform != box.textTransform
                 ? inlinePieces(box, mode: mode)
                 : nil
             for (index, rawPiece) in pieces.enumerated() {
                 let pieceBox = output.firstLineActive ? activeBox : box
-                let piece =
-                    !output.firstLineActive && usesFirstLine
-                    ? (fallbackPieces?[index] ?? rawPiece)
-                    : rawPiece
+                let piece: InlinePiece
+                if !output.firstLineActive && usesFirstLine {
+                    if originalPieces == nil { originalPieces = inlinePieces(box, mode: mode) }
+                    piece =
+                        originalPieces.flatMap { $0.indices.contains(index) ? $0[index] : nil } ?? rawPiece
+                } else {
+                    piece = rawPiece
+                }
                 switch piece {
                 case .break:
                     output.forceBreak(in: context)
@@ -592,8 +596,8 @@ extension Engine {
                 case .word(let value, let advanceWidth, let breaks, let hyphenBreaks):
                     let breakBefore = output.allowsBreak(before: value, in: context)
                     let fallbackWord: String? =
-                        if output.firstLineActive, let fallbackPieces, fallbackPieces.indices.contains(index),
-                            case .word(let original, _, _, _) = fallbackPieces[index]
+                        if output.firstLineActive, let originalPieces, originalPieces.indices.contains(index),
+                            case .word(let original, _, _, _) = originalPieces[index]
                         {
                             original
                         } else {

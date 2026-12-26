@@ -1888,6 +1888,13 @@ struct InlineTests {
         let normalLine1Text = normalWrap.runs.filter { abs($0.y - normalFirstY) < 0.5 }.map(\.text).joined()
         let wideLine1Text = wideFirstLine.runs.filter { abs($0.y - wideFirstY) < 0.5 }.map(\.text).joined()
         #expect(wideLine1Text.count < normalLine1Text.count)
+        // Words on line 2+ must wrap using normal 12px metrics (both "three" and "four" fit on line 2;
+        // under ::first-line's 20px + 2px letter-spacing advance widths, "four" would wrap to line 3).
+        let wideLine2Runs = wideFirstLine.runs.filter { $0.y > wideFirstY + 1 }
+        let wideLine2Y = try #require(wideLine2Runs.first?.y)
+        let wideLine2Text = wideLine2Runs.filter { abs($0.y - wideLine2Y) < 0.5 }.map(\.text).joined()
+        #expect(wideLine2Text == "threefour")
+        #expect(wideLine2Runs.allSatisfy { $0.size == 12 })
 
         // 3. Inline descendants inherit ::first-line unless overridden by their own rule.
         let inherited = textRuns(
