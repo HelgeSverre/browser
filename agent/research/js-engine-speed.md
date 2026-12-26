@@ -542,7 +542,7 @@ Step 6:
 | Record of a function | `JSBytecode.environment`. It holds `this` only if a closure or evaluated syntax reads it, and the function object only if the function uses `super` or `new.target` | A record without them needs no second object. |
 | Leaving blocks | `break` and `continue` pop the records entered since their target. The verifier checks that all ways to an instruction have entered equally many | |
 | `copyScope` | Does nothing if no closure holds the record | Nothing can tell the copy from the original. |
-| Evaluated syntax | `evaluate` runs the expressions that `staysEvaluated` lists, and class declarations, in the current record | Their names are all in records. |
+| Evaluated syntax | `evaluate` runs the expressions that `staysEvaluated` lists in the current record. Since 4.0 that is `super()` in an arrow function alone | Their names are all in records. |
 
 The release build of `execute` still has a native frame of 128 bytes and calls no reference counting. The debug build needs 12.5 KB. Reads and writes of captured names in loops take 0.35 to 0.6 of the instructions of the tree, and a loop whose names a closure can capture takes a quarter if none is created. Calls of small functions still took about 10% more instructions than in the tree, until step 7.
 
@@ -554,7 +554,7 @@ Step 7:
 | Window | `[function][this][arguments]`, and register 0 of the callee is the first argument. All registers below `frameStack.top` are initialized. A frame notes where its caller's registers ended (`callerTop`) | Arguments never move. A callee may overlap registers that its caller has used, which it sets to undefined. |
 | Outer catch | `run` pushes a frame marked `isEntry`, calls `execute` and catches around it. On an error it notes the trace, unwinds to the frame of its caller and throws again | Step 8 finds the handlers of functions before the error gets here. |
 | `execute` | Takes a frame and returns nothing: the result is in the register that the frame names. After every call and return it reads the frame, the registers and the tables again | The native frame of the release build is still 128 bytes. |
-| Instructions | `call`, `callMethod`, `callWithSpread`, `applyElements`, `applyElementsTo` (for `Reflect.apply`), `construct`, `constructWithSpread`, `matchPattern`, `evaluateCallee`. Every instruction that can enter a function has four words (`JSBytecode.callLength`) | `leave` moves the caller to the next instruction without reading its opcode. |
+| Instructions | `call`, `callMethod`, `callWithSpread`, `applyElements`, `applyElementsTo` (for `Reflect.apply`), `construct`, `constructWithSpread`, `matchPattern`. Every instruction that can enter a function has four words (`JSBytecode.callLength`) | `leave` moves the caller to the next instruction without reading its opcode. |
 | Plain entry | A `JSBytecode` knows when a call has only to fill registers: no record, no `arguments`, and strict or without `this`. `pushFrame` does that, and `prepareFrame` does the rest out of line | The common call has one test for all of it. |
 | Function to code | `JSFunction.code` holds the bytecode after the first call | A call reads one field instead of function, syntax and compiled code. |
 | Steps | The charge of the call and that of the function are one | Totals are the same as in the tree, except that `o.f?.()` and `match` with a literal pattern take one or two steps less. |
@@ -563,7 +563,7 @@ Step 7:
 | Callbacks | `callBack` calls a function from native code through a window, without a list. The iteration methods of arrays, `reduce` and `sort` use it, and read elements of dense arrays directly | These calls took most of their time to build lists. |
 | `arguments` | The object is made from the window before the parameters are cleared. The shape for each small count is remembered, so all properties are stored at once | Defining each property took over 80% of such a call. |
 | Derived constructors | Still run in the evaluator, and `super()` with them. A bytecode function constructs them through `construct` | They belong to #1659 (4.3). |
-| `super.m()` and tagged templates | `evaluateCallee` asks the evaluator for the function and its receiver, and the call itself is an instruction | |
+| `super.m()` and tagged templates | Instructions of their own since 4.0 | |
 | Traces | A `JSTrace` holds one `JSCodeSites` and one instruction index for each function. The `stack` of an error is a lazy property (`JSErrorStack`), and its text is made on the first read | With a trace, runaway recursion took 180 ms and made a text of 12.5 MB. Now it takes 36 ms. `new Error()` below 100 calls takes 10 µs instead of 146 µs. |
 | `ExecutionState.sourceDepth` | Not next to `frame` | A frame stores both next to each other. The compiler read them with one load, which had to wait for the store of `frame` before it. |
 | Private names | Looked up by the string of the code, without a conversion to `String` | |
@@ -640,7 +640,7 @@ Step 9:
 | `JSFrame` | Without `site`, `label` and `arguments`, 72 bytes instead of 96 | The tree alone used them. Recursion of plain functions now ends after 233,016 calls instead of 174,762. |
 | What stays | `JSEnvironmentLayout` and `JSBlockEnvironment` (`EnvironmentLayout.swift`), `receiver`, `compiledCode(for:)` and `JSArgumentLists` (`ExecuteCalls.swift`) | Bytecode uses them. |
 | A function that bytecode refuses | Runs in the evaluator of the syntax tree: async functions, generators, derived constructors, and functions with a direct `eval`, `with`, `using` or `for await` | #1659 compiles them. |
-| Position of evaluated syntax in a trace | The instruction that runs the syntax (`evaluate`, `evaluateCallee`) gives the position of a function that runs as bytecode | A frame has no site any more. This is what traces showed before, because they never read the site of a bytecode frame. |
+| Position of evaluated syntax in a trace | The instruction that runs the syntax (`evaluate`) gives the position of a function that runs as bytecode | A frame has no site any more. This is what traces showed before, because they never read the site of a bytecode frame. |
 
 Step 10:
 
@@ -890,6 +890,86 @@ Keep the period with two compilers (steps 4 to 9) short: a language fix in that 
 ---
 
 ## 4. #1659 Coverage
+
+### 4.0 Finished code
+
+Steps 1 to 3 of 4.3 are done. This section says how the code works where it differs from 4.1 to 4.4, and replaces older statements there.
+
+Steps 1 and 2, benchmarks and expressions:
+
+| Topic | Finished code | Reason |
+|---|---|---|
+| Benchmarks | `collections/yield-star-chain`, `async/async-no-await`, `calls/top-level-loop` and `classes/fields-and-super` in `agent/js-bench/language.js`. The generator loop and the await loop are `collections/generators` and `async/await-loop` | Those two existed. |
+| Outcome of a function | `JSBytecodeCompiler.compile` throws `Failure.unsupported(JSEvaluatorReason)`, and `JSFunctionNode.evaluatorReason` keeps it. The cases are `suspends`, `derivedConstructor`, `directEval`, `with` and `resourceDeclaration`. The test `forms` lists every form of a function with its reason, or none | The plan names only the cases that remain after step 12. Each step takes one away. |
+| `staysEvaluated` | Holds only for `super()`, which a function without a direct `eval` can have in an arrow of a derived constructor | Step 4. |
+| `new.target` | A constructor that uses it has a register for it (`JSBytecodeEntry.newTargetRegister`), filled after the frame is entered. An arrow function reads it from the function around it with `getOuterNewTarget` | A register costs a function without it nothing. |
+| `super.a` and `super[k]` | `getSuperBase` finds the prototype of the home object after the key and before the value. `getSuperNamed` reads through a cache like `getNamed`, with the receiver in an operand of its own. `getSuper` and `setSuper` are the general functions | The standard fixes this order. Methods read far more names of `super` than they assign. |
+| Tagged templates | A template is a link in a chain of members and calls. `templateObject` puts the array of strings in the first argument, from the table `templates` | They need no call instruction of their own. |
+| Assignment to a call | Runs the call and throws with `throwReferenceError` | The evaluator did this. |
+| Compile time | The instructions for `super` are emitted by functions of their own (`readSuper`, `superReference`) | In the functions that all members go through, the list of operands no longer fitted on the stack: 1,500 machine instructions for each member that is compiled. |
+
+Step 3, classes and private names:
+
+| Topic | Finished code | Reason |
+|---|---|---|
+| `JSPrivateName` | A struct around a `JSSymbol` that no script can get hold of | A record can hold it as a value, so a private name is a binding like any other. |
+| Names of the bindings | `#x`, and a short number instead of a name that is not ASCII or too long for a slot (`JSIdentifier(privateName:)`) | Every private name has a fixed slot, and none can meet a name of a script. |
+| Record of a class | `JSClassNode.environment` describes the name of the class and the private names. Each record gets new private names when it is made (`JSScope.install`). A class whose members use none of these names has no record | Both engines make the same record, so the methods of an evaluated class find the names by distance and index too. |
+| Class definition | A window with the constructor, the prototype and the computed keys. `beginClass` takes the superclass from the first register, `classKey` converts a key, and `finishClass` makes the members in native code for both engines | `finishClass` needs all keys, and the registers keep them alive. |
+| Strict code | `setStrict` stands around a superclass or a key that calls or assigns, in a function that is not strict. A handler of the function sets the mode of the function again | The mode is state of the interpreter. Most classes have only literal keys and a name as the superclass. |
+| Private elements | Slots under `.privateName` keys: a field is writable, a method is not, an accessor has two slots. None is enumerable, so `allPlain` is gone and listing, copying, freezing and `hasStoredNames` pass over them | |
+| Access | `getPrivate`, `setPrivate` and `hasPrivate` find the name through the environment cache, compare it with the name that the site saw last and the shape with the one the object had last, and use the slot. Accessors, methods as targets and missing names take the general function | One site can serve several evaluations of a class, and one object can have the names of two of them, so the shape alone does not say which slot is meant. |
+| Fields | A field whose initializer is a literal has a value instead of a function. Every field and private method remembers the shape before and after it (`JSRememberedAddition`), like the cache of an assignment that adds a property | Each new object looked up a transition for each field, and called a function for each. |
+| Names of methods | `JSFunctionNode.memberName` has the name of a method whose key is not computed, and the constructor's name. The `name` property stays lazy | Naming a method took a record on the heap for each function. |
+| Direct `eval` | Looks through the names of a record only if the record holds a symbol | It asked every name of every record around it. |
+
+Kernels, best of five runs, million cycles (million instructions). `Before` is the shell before this change:
+
+| Kernel | Now | Before | qjs |
+|---|---:|---:|---:|
+| `super.a` | 447 (2424) | 730 (3867) | 490 (1753) |
+| `super[k]` | 403 (2092) | 493 (2698) | 329 (1122) |
+| `super.m()` | 652 (3376) | 1444 (6882) | 679 (2740) |
+| `super.a = v` | 1271 (6390) | 1565 (7992) | 421 (1643) |
+| `new.target` in a constructor | 1391 (6812) | 2091 (9587) | 793 (3739) |
+| `new.target` in an arrow function | 404 (2315) | 1479 (6760) | 619 (2018) |
+| Tagged template | 235 (1384) | 2695 (14287) | 426 (1375) |
+| Read of `this.#x` | 120 (682) | 1228 (5651) | 582 (1569) |
+| `this.#x = v` with a number | 107 (557) | 3343 (19312) | 586 (1480) |
+| `this.#x++` | 163 (897) | 4563 (24371) | 691 (1990) |
+| Call of a private method | 205 (1126) | 1554 (7301) | 582 (2186) |
+| Read of a private getter | 694 (4150) | 1279 (6208) | 395 (1464) |
+| `#x in o` | 121 (627) | 1759 (8215) | 703 (1820) |
+| New object with two public fields | 804 (3761) | 1498 (6873) | 673 (3055) |
+| New object with two private fields | 798 (3806) | 3303 (15660) | 622 (2990) |
+| The same, assigned by the constructor too | 830 (3965) | 4984 (23059) | 734 (3306) |
+| New object with a private method | 1029 (5079) | 2914 (14171) | 634 (3127) |
+| Class with a constructor and two methods | 966 (4515) | 1643 (7231) | 391 (2110) |
+| Class with a private field, and an object of it | 2223 (9933) | 2531 (11015) | 498 (2592) |
+| Class with computed keys | 1393 (6210) | 1502 (6755) | 432 (2325) |
+| Class with a superclass | 826 (3916) | 1369 (6178) | 290 (1533) |
+
+What limits the rest:
+
+- **Defining a class** takes 2.5 to 4.5 times as long as in qjs. In a loop that defines a class with a private field and drops it, 43% of the time goes to the cycle pass, because the constructor and the prototype hold each other, and 17% to new shapes: a private name is new for each evaluation, so no shape is found again. A class with a static private element takes 14% longer to define than before for this reason, and accesses are 7 to 31 times as fast.
+- **Creating an instance** takes 1.1 to 1.6 times as long as in qjs. An empty instance is already 1.6 times as slow, which is the object itself, and an initializer that is not a literal is a call through native code.
+- **Private accessors** call their function through native code, like accessors of properties.
+- **Assignments to `super.a`** take the general path with a receiver. They are rare.
+
+Sections of `agent/js-bench` that changed, best of six rounds at two positions of the native stack, thousand cycles (thousand instructions):
+
+| Section | Now | Before | qjs |
+|---|---:|---:|---:|
+| `classes/private-fields` | 601 (3223) | 3153 (15618) | 713 (2773) |
+| `classes/super-methods` | 618 (3456) | 1249 (6219) | 688 (3038) |
+| `calls/tagged-templates` | 1207 (6639) | 2411 (12858) | 806 (3977) |
+| `classes/fields-and-super` | 1518 (7572) | 2469 (11484) | 611 (2822) |
+| `classes/define-classes` | 1348 (6151) | 1639 (7254) | 465 (2354) |
+| `classes/construct-derived` | 2422 (11815) | 2760 (13361) | 738 (3418) |
+
+The other sections and the `js.*` workloads are within 5% of before. `fields-and-super` and `construct-derived` wait for step 4.
+
+Scripts that run once, whole load, best of five, million cycles (million instructions): 6,000 functions in a function 1674 (6461), before 1684 (6447); the same at the top level 1663 (6196), before 1639 (6216); 3,000 classes in functions 1017 (3669), before 1015 (3676); the same at the top level 729 (2694), before 784 (2937).
 
 ### 4.1 Data structures
 
