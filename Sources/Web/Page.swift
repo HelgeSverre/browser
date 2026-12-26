@@ -1299,14 +1299,12 @@ public final class Page {
         let inspector = network.source(.document, from: initiator)
         let response: Response
         if url.isFileURL {
+            if case .initiatedBy(let origin) = source, !origin.isFileURL {
+                throw BrowserSessionError.policyRejected
+            }
             let hop = inspector.begin(url)
             do {
-                response = Response(
-                    data: try Data(contentsOf: url),
-                    url: url,
-                    status: 200,
-                    mimeType: "text/html"
-                )
+                response = try LocalFileListing.loadResponse(at: url)
                 hop.finish(response)
             } catch {
                 hop.fail(error)
