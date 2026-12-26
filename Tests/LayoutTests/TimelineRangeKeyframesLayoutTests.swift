@@ -17,14 +17,22 @@ struct TimelineRangeKeyframesLayoutTests {
         timeline: DocumentTimeline
     ) -> (document: Node, layout: LayoutEngine) {
         let document = HTMLParser.parse(html)
-        let layout = LayoutEngine(
-            document,
+        let sheet = LayoutEngine.styleSheet(
             css: "body { margin: 0; } " + css,
+            scriptingEnabled: false,
+            viewportWidth: viewport.width
+        )
+        let prepared = PreparedLayout(
+            document,
+            sheet: sheet,
             viewport: viewport,
             images: [:],
-            fonts: [:],
-            timeline: timeline
+            fontSources: [],
+            scale: 1,
+            scrollbarStyle: .overlay,
+            scrollOffsets: ElementScrollOffsets()
         )
+        let layout = LayoutEngine(prepared, timeline: timeline)
         return (document, layout)
     }
 
@@ -82,7 +90,7 @@ struct TimelineRangeKeyframesLayoutTests {
             timeline: timeline
         )
 
-        func computed(_ id: String, _ prop: String, base: [String: String]) throws -> String {
+        func computed(_ id: String, _ prop: String, base: ComputedStyle) throws -> String {
             let node = try #require(document.descendants.first { $0["id"] == id })
             let style = timeline.computedStyle(for: node, pseudo: nil, base: base)
             return try #require(style[prop])

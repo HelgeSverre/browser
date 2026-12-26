@@ -71,7 +71,7 @@ struct TimelineRangeKeyframesTests {
         )
         let card = Node(tag: "div", attributes: ["class": "card"])
         let style = sheet.style(for: card)
-        let effects = sheet.animations(for: card, style: style)
+        let effects = sheet.cssAnimations(for: card, style: style).rules
         let effect = try #require(effects.first)
         let stops = try #require(effect.properties["opacity"])
         #expect(stops.count == 4)
