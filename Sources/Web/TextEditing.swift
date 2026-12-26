@@ -13,6 +13,8 @@ final class TextEditing {
     private var uncommittedValue: DOMString?
     private var preferredX: Double?
     private var dragAnchor: Range<Int>?
+    private var hostSelectionAnchor: DOMRange.BoundaryPoint?
+    private var hostClipboardText = ""
     private var granularity = TextGranularity.character
 
     /// Resolve once against the next layout of the edited value, before a
@@ -943,12 +945,7 @@ final class TextEditing {
         return true
     }
 
-    private static func adjacentEditableLeaf(
-        from node: Node,
-        offset: Int,
-        backward: Bool,
-        within host: Node
-    ) -> Node? {
+    private static func editableLeaves(in host: Node) -> [Node] {
         var leaves: [Node] = []
         func collect(_ current: Node) {
             if current.isText {
@@ -960,6 +957,16 @@ final class TextEditing {
             }
         }
         collect(host)
+        return leaves
+    }
+
+    private static func adjacentEditableLeaf(
+        from node: Node,
+        offset: Int,
+        backward: Bool,
+        within host: Node
+    ) -> Node? {
+        let leaves = editableLeaves(in: host)
         let caret = DOMRange.BoundaryPoint(node: node, offset: offset)
         if backward {
             return leaves.last { leaf in
@@ -977,6 +984,141 @@ final class TextEditing {
                 return DOMRange.comparePoints(start, caret) >= 0
             }
         }
+    }
+
+    private enum HostMove {
+        case backward
+        case forward
+        case start
+        case end
+    }
+
+    private static func hostLeafBoundary(_ leaf: Node, atEnd: Bool, within host: Node)
+        -> DOMRange.BoundaryPoint
+    {
+        if leaf.isText {
+            return DOMRange.BoundaryPoint(node: leaf, offset: atEnd ? leaf.data.utf16.count : 0)
+        }
+        if let parent = leaf.parent, let index = parent.children.firstIndex(where: { $0 === leaf }) {
+            return DOMRange.BoundaryPoint(node: parent, offset: atEnd ? index + 1 : index)
+        }
+        return DOMRange.BoundaryPoint(node: host, offset: atEnd ? host.children.count : 0)
+    }
+
+    private static func hostBoundary(
+        from point: DOMRange.BoundaryPoint,
+        moving move: HostMove,
+        within host: Node
+    ) -> DOMRange.BoundaryPoint {
+        let leaves = editableLeaves(in: host)
+        switch move {
+        case .start:
+            if let first = leaves.first { return hostLeafBoundary(first, atEnd: false, within: host) }
+            return DOMRange.BoundaryPoint(node: host, offset: 0)
+        case .end:
+            if let last = leaves.last { return hostLeafBoundary(last, atEnd: true, within: host) }
+            return DOMRange.BoundaryPoint(node: host, offset: host.children.count)
+        case .backward:
+            if point.node.isText, point.offset > 0 {
+                let target = TextGranularity.character.destination(
+                    from: point.offset,
+                    in: point.node.data,
+                    backward: true
+                )
+                return DOMRange.BoundaryPoint(node: point.node, offset: target)
+            }
+            let prev = leaves.last { leaf in
+                if point.node.isText, leaf === point.node { return false }
+                let end = hostLeafBoundary(leaf, atEnd: true, within: host)
+                return DOMRange.comparePoints(end, point) <= 0
+            }
+            guard let prev else { return point }
+            if prev.isText {
+                let target = TextGranularity.character.destination(
+                    from: prev.data.utf16.count,
+                    in: prev.data,
+                    backward: true
+                )
+                return DOMRange.BoundaryPoint(node: prev, offset: target)
+            }
+            return hostLeafBoundary(prev, atEnd: false, within: host)
+        case .forward:
+            if point.node.isText, point.offset < point.node.data.utf16.count {
+                let target = TextGranularity.character.destination(
+                    from: point.offset,
+                    in: point.node.data,
+                    backward: false
+                )
+                return DOMRange.BoundaryPoint(node: point.node, offset: target)
+            }
+            let next = leaves.first { leaf in
+                if point.node.isText, leaf === point.node { return false }
+                let start = hostLeafBoundary(leaf, atEnd: false, within: host)
+                return DOMRange.comparePoints(start, point) >= 0
+            }
+            guard let next else { return point }
+            if next.isText {
+                let target = TextGranularity.character.destination(
+                    from: 0,
+                    in: next.data,
+                    backward: false
+                )
+                return DOMRange.BoundaryPoint(node: next, offset: target)
+            }
+            return hostLeafBoundary(next, atEnd: true, within: host)
+        }
+    }
+
+    private func moveInEditingHost(_ move: HostMove, extending: Bool, in host: Node) {
+        let (activeRange, updateSelection) = activeHostSelection(in: host)
+        guard let activeRange, let document = host.nodeDocument else { return }
+        let start = DOMRange.BoundaryPoint(node: activeRange.startContainer, offset: activeRange.startOffset)
+        let end = DOMRange.BoundaryPoint(node: activeRange.endContainer, offset: activeRange.endOffset)
+        if !extending {
+            hostSelectionAnchor = nil
+            let destination: DOMRange.BoundaryPoint
+            if !activeRange.collapsed, move == .backward || move == .forward {
+                destination = move == .backward ? start : end
+            } else {
+                let origin = move == .forward ? end : start
+                destination = Self.hostBoundary(from: origin, moving: move, within: host)
+            }
+            Self.collapseCaret(
+                to: destination.node,
+                offset: destination.offset,
+                in: document,
+                updateSelection: updateSelection
+            )
+            return
+        }
+        let anchor: DOMRange.BoundaryPoint
+        let focus: DOMRange.BoundaryPoint
+        if let saved = hostSelectionAnchor, Self.isInside(saved.node, of: host) {
+            if DOMRange.comparePoints(saved, start) == 0 {
+                anchor = saved
+                focus = end
+            } else if DOMRange.comparePoints(saved, end) == 0 {
+                anchor = saved
+                focus = start
+            } else {
+                anchor = start
+                focus = end
+            }
+        } else {
+            anchor = start
+            focus = end
+        }
+        hostSelectionAnchor = anchor
+        let nextFocus = Self.hostBoundary(from: focus, moving: move, within: host)
+        let updated = DOMRange(document: document)
+        if DOMRange.comparePoints(anchor, nextFocus) <= 0 {
+            try? updated.setStart(anchor.node, anchor.offset)
+            try? updated.setEnd(nextFocus.node, nextFocus.offset)
+        } else {
+            try? updated.setStart(nextFocus.node, nextFocus.offset)
+            try? updated.setEnd(anchor.node, anchor.offset)
+        }
+        updateSelection(updated)
     }
 
     private static func deleteBoundaryChild(in host: Node, backward: Bool) -> Bool {
@@ -1109,6 +1251,67 @@ final class TextEditing {
         focused: () -> Bool
     ) throws -> (handled: Bool, entries: [DataTransfer.Entry]) {
         finishComposition(in: field)
+        if !field.isTextEntryControl {
+            guard focused(), field.isEditable else { return (false, []) }
+            let result = try field.dispatchClipboardTransfer(action)
+            guard result.allowed else {
+                if let custom = result.entries.first(where: {
+                    if case .string("text/plain", _) = $0 { return true }
+                    return false
+                }), case .string(_, let value) = custom {
+                    hostClipboardText = value
+                }
+                return (true, result.entries)
+            }
+            guard focused(), field.isEditable else { return (false, []) }
+            switch action {
+            case .paste, .pasteRich:
+                guard let text = action.pasteText, !text.isEmpty else { return (false, []) }
+                let details = InputEventDetails(data: text, inputType: "insertFromPaste")
+                guard try field.dispatchBeforeInput(details), focused(), field.isEditable else {
+                    return (true, [])
+                }
+                let before = HostSnapshot.capture(field)
+                let (activeRange, updateSelection) = activeHostSelection(in: field)
+                Self.insertTextInHost(
+                    text,
+                    in: field,
+                    range: activeRange,
+                    updateSelection: updateSelection
+                )
+                hostSelectionAnchor = nil
+                recordHostMutation(for: field, before: before)
+                onHostEdit?()
+                try field.dispatchInput(details)
+                return (true, [])
+            case .copy, .cut:
+                let (activeRange, _) = activeHostSelection(in: field)
+                guard let activeRange, !activeRange.collapsed else { return (false, []) }
+                let text = activeRange.domString().text
+                hostClipboardText = text
+                if case .cut = action {
+                    let details = InputEventDetails(data: nil, inputType: "deleteByCut")
+                    guard try field.dispatchBeforeInput(details), focused(), field.isEditable else {
+                        return (true, [.string(type: "text/plain", value: text)])
+                    }
+                    let (currentRange, currentUpdate) = activeHostSelection(in: field)
+                    if let currentRange, !currentRange.collapsed {
+                        let before = HostSnapshot.capture(field)
+                        _ = Self.deleteInHost(
+                            backward: true,
+                            in: field,
+                            range: currentRange,
+                            updateSelection: currentUpdate
+                        )
+                        hostSelectionAnchor = nil
+                        recordHostMutation(for: field, before: before)
+                        onHostEdit?()
+                        try field.dispatchInput(details)
+                    }
+                }
+                return (true, [.string(type: "text/plain", value: text)])
+            }
+        }
         guard focused(), field.allows(action) else { return (false, []) }
         let result = try field.dispatchClipboardTransfer(action)
         guard result.allowed else { return (true, result.entries) }
@@ -1191,6 +1394,7 @@ final class TextEditing {
                 || (lower == "y" && modifiers.ctrlKey && !modifiers.metaKey && !modifiers.shiftKey)
             if isUndo || isRedo {
                 finishComposition(in: host)
+                hostSelectionAnchor = nil
                 guard focused(), host.isEditable else { return true }
                 let details = InputEventDetails(
                     data: nil,
@@ -1224,9 +1428,48 @@ final class TextEditing {
                 try host.dispatchInput(details)
                 return true
             }
+            if !modifiers.shiftKey, lower == "c" || lower == "x" || lower == "v" {
+                let action: ClipboardAction =
+                    switch lower {
+                    case "c": .copy
+                    case "x": .cut
+                    default: .paste(hostClipboardText)
+                    }
+                _ = try performClipboard(action, in: host, focused: focused)
+                return true
+            }
+            if modifiers.metaKey && !modifiers.ctrlKey {
+                switch key.key {
+                case "ArrowLeft":
+                    finishComposition(in: host)
+                    moveInEditingHost(.start, extending: modifiers.shiftKey, in: host)
+                    return true
+                case "ArrowRight":
+                    finishComposition(in: host)
+                    moveInEditingHost(.end, extending: modifiers.shiftKey, in: host)
+                    return true
+                default:
+                    break
+                }
+            }
             return false
         }
         guard !modifiers.ctrlKey, !modifiers.metaKey else { return false }
+        if !modifiers.altKey {
+            let move: HostMove? =
+                switch key.key {
+                case "ArrowLeft": .backward
+                case "ArrowRight": .forward
+                case "Home": .start
+                case "End": .end
+                default: nil
+                }
+            if let move {
+                finishComposition(in: host)
+                moveInEditingHost(move, extending: modifiers.shiftKey, in: host)
+                return true
+            }
+        }
         let edit: Edit
         switch key.key {
         case "Enter":
@@ -1242,6 +1485,7 @@ final class TextEditing {
             edit = .insert(key.key)
         }
         finishComposition(in: host)
+        hostSelectionAnchor = nil
         guard focused(), host.isEditable else { return true }
         let details = edit.event
         guard try host.dispatchBeforeInput(details), focused(), host.isEditable else { return true }

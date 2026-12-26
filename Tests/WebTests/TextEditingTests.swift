@@ -1335,4 +1335,137 @@ import Testing
         #expect(host.textContent == "abc")
         #expect(page.diagnostics.isEmpty)
     }
+
+    @Test func editingHostSupportsCaretNavigationShiftSelectionAndClipboard() async throws {
+        let page = Page(
+            html: """
+                <div id="host" contenteditable><span>a😀</span><span>bc</span></div>
+                <script>
+                  window.events = [];
+                  window.cancelClip = false;
+                  window.cancelBefore = false;
+                  const host = document.getElementById("host");
+                  for (const type of ["copy", "cut", "paste"]) {
+                    host.addEventListener(type, e => {
+                      window.events.push(type);
+                      if (window.cancelClip) e.preventDefault();
+                    });
+                  }
+                  host.addEventListener("beforeinput", e => {
+                    window.events.push("before:" + e.inputType);
+                    if (window.cancelBefore) e.preventDefault();
+                  });
+                  host.addEventListener("input", e => {
+                    window.events.push("input:" + e.inputType);
+                  });
+                </script>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(
+            session: session,
+            viewport: LayoutViewport(size: CGSize(width: 320, height: 160))
+        )
+        let host = try #require(page.document.descendants.first { $0["id"] == "host" })
+        let hostID = ObjectIdentifier(host)
+        let scripts = try #require(page.scripts)
+        @discardableResult func send(_ action: DocumentInput.Action) async throws -> String? {
+            let event = DocumentInput(documentID: ObjectIdentifier(page.document), action: action)
+            return try await page.runDueTask(session: session, input: event)?.clipboardText
+        }
+        func key(_ name: String, meta: Bool = false, shift: Bool = false) async throws {
+            var details = KeyboardEventDetails(key: name, code: name)
+            details.modifiers.metaKey = meta
+            details.modifiers.shiftKey = shift
+            _ = try await send(.key(details, down: true))
+        }
+        func eval(_ source: String) throws -> String {
+            try scripts.context.evaluate(source).description
+        }
+
+        // 1. ArrowLeft/ArrowRight/Home/End step by grapheme cluster across nested spans.
+        try await send(.focus(hostID))
+        _ = try eval(
+            """
+            (() => {
+              const first = document.getElementById('host').firstChild.firstChild;
+              const r = document.createRange();
+              r.setStart(first, 0); r.setEnd(first, 0);
+              const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+            })()
+            """
+        )
+        try await key("ArrowRight")
+        #expect(try eval("getSelection().toString()") == "")
+        try await key("ArrowRight")
+        // Skips the full surrogate pair 😀 (UTF-16 length 2) to offset 3.
+        #expect(try eval("getSelection().anchorOffset") == "3")
+        // Crossing boundary from end of first span into second span lands after 'b'.
+        try await key("ArrowRight")
+        #expect(try eval("getSelection().anchorOffset") == "1")
+        try await key("Home")
+        #expect(try eval("getSelection().anchorOffset") == "0")
+        try await key("End")
+        #expect(try eval("getSelection().anchorOffset") == "2")
+
+        // 2. Shift+Home selects entire host across nested spans; ArrowLeft collapses to start.
+        try await key("Home", shift: true)
+        #expect(try eval("getSelection().toString()") == "a😀bc")
+        try await key("ArrowLeft")
+        #expect(try eval("getSelection().isCollapsed") == "true")
+        #expect(try eval("getSelection().anchorOffset") == "0")
+
+        // 3. Shift+ArrowRight extends across emoji & span boundary; copy/cut/paste + undo/redo.
+        try await key("ArrowRight", shift: true)
+        try await key("ArrowRight", shift: true)
+        try await key("ArrowRight", shift: true)
+        #expect(try eval("getSelection().toString()") == "a😀b")
+
+        // Cancelable copy prevents clipboard write.
+        _ = try eval("window.events = []; window.cancelClip = true;")
+        try await key("c", meta: true)
+        #expect(try eval("window.events.join(',')") == "copy")
+
+        // Real copy + cut + paste via keyboard shortcuts.
+        _ = try eval("window.events = []; window.cancelClip = false;")
+        let copied = try await send(.edit(.clipboard(.copy), target: hostID))
+        #expect(copied == "a😀b")
+
+        // Cancelable beforeinput prevents cut mutation.
+        _ = try eval("window.events = []; window.cancelBefore = true;")
+        try await key("x", meta: true)
+        #expect(host.textContent == "a😀bc")
+        #expect(try eval("window.events.join(',')") == "cut,before:deleteByCut")
+
+        _ = try eval("window.events = []; window.cancelBefore = false;")
+        try await key("x", meta: true)
+        #expect(host.textContent == "c")
+        #expect(try eval("window.events.join(',')") == "cut,before:deleteByCut,input:deleteByCut")
+
+        // Paste literal HTML tags as sanitized plain text (no <b> element injected).
+        _ = try eval("window.events = [];")
+        _ = try await send(.edit(.clipboard(.paste("<b>tag</b>")), target: hostID))
+        #expect(host.textContent == "<b>tag</b>c")
+        #expect(try eval("document.getElementById('host').querySelector('b') === null") == "true")
+        #expect(
+            try eval("window.events.join(',')") == "paste,before:insertFromPaste,input:insertFromPaste"
+        )
+
+        // Keyboard paste replays last copied/cut plain text.
+        try await key("v", meta: true)
+        #expect(host.textContent == "<b>tag</b>a😀bc")
+
+        // Undo/redo restores pasted and cut state.
+        try await key("z", meta: true)
+        #expect(host.textContent == "<b>tag</b>c")
+        try await key("z", meta: true)
+        #expect(host.textContent == "c")
+        try await key("z", meta: true)
+        #expect(host.textContent == "a😀bc")
+        try await key("z", meta: true, shift: true)
+        #expect(host.textContent == "c")
+        #expect(page.diagnostics.isEmpty)
+    }
 }
