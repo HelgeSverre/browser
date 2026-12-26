@@ -44,6 +44,10 @@ details[open] > summary:first-of-type {
     list-style-type: disclosure-open;
 }
 
+details::details-content {
+    display: block;
+}
+
 dd {
     margin-left: 40px;
 }
